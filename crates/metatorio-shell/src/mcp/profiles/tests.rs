@@ -26,7 +26,7 @@ fn response(result: Result<CallToolResult, McpError>) -> Value {
 
 async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, MetatorioMcp, String) {
     let temp = tempfile::tempdir().unwrap();
-    let mut plugins = Extensions::bundled().unwrap();
+    let mut plugins = metatorio_bundle::BUNDLED.install().unwrap();
     plugins.compilers = Extensions::profiles([PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions")
         .join(name)
@@ -60,7 +60,7 @@ fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
 
 fn local_mcp(dir: &std::path::Path) -> MetatorioMcp {
     let host: Arc<dyn Host> = Arc::new(MemoryHost(
-        AppState::with_extensions(Extensions::bundled().unwrap()),
+        AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()),
         dir.to_owned(),
     ));
     app::restore_contexts(&host);

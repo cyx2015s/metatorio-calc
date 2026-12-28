@@ -13,15 +13,13 @@
 pub use metatorio_activity_io as activities;
 pub mod app;
 mod auto_plan_progress;
-pub mod extensions;
+pub use metatorio_extensions as extensions;
 pub use metatorio_games as games;
 pub mod host;
 pub mod mcp;
 pub mod network_png;
 pub mod options;
-pub mod profiles;
-pub mod prototype_calculation;
-mod rich_text;
+pub use metatorio_extensions::profiles;
 pub mod solve_jobs;
 #[cfg(test)]
 mod universe_tests;

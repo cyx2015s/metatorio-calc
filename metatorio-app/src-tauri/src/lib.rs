@@ -863,8 +863,8 @@ fn prepare_host(
     };
     let state = match installed {
         Some(state) => state,
-        None if options.headless => config.headless_state()?,
-        None => AppState::default(),
+        None if options.headless => config.headless_state(metatorio_bundle::BUNDLED)?,
+        None => AppState::configured(metatorio_bundle::BUNDLED),
     };
     Ok((
         state.with_solve_timeout(options.solve_timeout_ms),

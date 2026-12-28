@@ -1,13 +1,10 @@
 //! Standalone activity workbench. The document, form, compiled coefficients
 //! and solution come from the same providers as the other shells.
 
-use metatorio_shell::{
-    activities::{
-        Evaluation, Fidelity, Mode, Outcome, Report,
-        editor::{Change, Field},
-        loaders::{LoaderDescriptor, Loaders},
-    },
-    extensions::Extensions,
+use metatorio_shell::activities::{
+    Evaluation, Fidelity, Mode, Outcome, Report,
+    editor::{Change, Field},
+    loaders::{LoaderDescriptor, Loaders},
 };
 use metatorio_solver::{LpSolver, activities::Row};
 use metatorio_tasks::CancellationToken;
@@ -231,7 +228,7 @@ impl Default for ProcessPanel {
 
 impl ProcessPanel {
     pub fn new() -> Self {
-        Self::from_providers(Extensions::configured_loaders())
+        Self::from_providers(metatorio_bundle::BUNDLED.configured_loaders())
     }
 
     pub fn from_providers(loaders: Result<Loaders, String>) -> Self {

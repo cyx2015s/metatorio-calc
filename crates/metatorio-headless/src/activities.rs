@@ -8,7 +8,6 @@ use metatorio_shell::activities::{
     loaders::{self, Loaders},
     project::{self, ActivityCompatibility, ActivityRecovery},
 };
-use metatorio_shell::extensions::Extensions;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -120,16 +119,18 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
         return replay_project(&args, replay);
     }
     if args.list_loaders {
-        let loaders = Extensions::configured_loaders().map_err(extension_error)?;
+        let loaders = metatorio_bundle::BUNDLED
+            .configured_loaders()
+            .map_err(extension_error)?;
         return write_json(&loaders.descriptors());
     }
     // An editor can be registered separately, even on the reserved
     // catalogue decoder. Resolve forms against the same group as discovery.
     let editing = args.fields || !args.set.is_empty();
     let loaders = if editing {
-        Extensions::configured_loaders()
+        metatorio_bundle::BUNDLED.configured_loaders()
     } else {
-        Extensions::for_loader(&args.loader)
+        metatorio_bundle::BUNDLED.for_loader(&args.loader)
     }
     .map_err(extension_error)?;
     let input = read_input(&args)?;
@@ -203,7 +204,7 @@ fn recover(
 ) -> Result<(ActivityRecovery, Option<Loaders>), Value> {
     let input = read_input(args)?;
     let installed = if inspect_installation {
-        Extensions::configured_loaders().ok()
+        metatorio_bundle::BUNDLED.configured_loaders().ok()
     } else {
         None
     };

@@ -111,7 +111,9 @@ async fn broken_external_loader_cannot_disable_factorio_inspectors() {
         (vec![missing], "missing.json"),
         (vec![twin.clone(), twin], "twin-mill"),
     ] {
-        let (mcp, request, before) = fixture(AppState::from_assembly(Extensions::with_lua(paths)));
+        let (mcp, request, before) = fixture(AppState::from_assembly(
+            metatorio_bundle::BUNDLED.with_lua(paths),
+        ));
         let state = mcp.host.state();
         assert!(app::activity_loaders(state).unwrap_err().contains(reason));
         let report = app::analyze_factory(&mcp.host, "isolated".into(), request)
@@ -303,7 +305,8 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         original.export_document()
     );
     let mut published = desktop.clone();
-    Extensions::inspectors([se_exposure()])
+    metatorio_bundle::BUNDLED
+        .inspectors([se_exposure()])
         .unwrap()
         .inspect(AnalysisScope::Factory(factory_id), false, &mut published)
         .unwrap();
@@ -351,8 +354,11 @@ fn se_exposure() -> std::path::PathBuf {
 async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loader() {
     let paths = [se_exposure()];
     let state = AppState::from_groups(
-        Extensions::loaders([se_exposure().with_file_name("missing.json")]),
-        Extensions::inspection_group(&paths),
+        metatorio_bundle::BUNDLED.loaders([se_exposure().with_file_name("missing.json")]),
+        metatorio_bundle::BUNDLED.inspection_group_for(
+            &metatorio_bundle::BUNDLED.configured_games().unwrap(),
+            &paths,
+        ),
     );
     let (mcp, request, before) = fixture(state);
     assert!(app::activity_loaders(mcp.host.state()).is_err());
@@ -400,7 +406,8 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     rare.amount = 1000.;
     rare.cost = 1000.;
     supplies.extend([planet, rare]);
-    Extensions::inspectors(paths)
+    metatorio_bundle::BUNDLED
+        .inspectors(paths)
         .unwrap()
         .inspect(AnalysisScope::Universe(UniverseId(3)), false, &mut report)
         .unwrap();
@@ -463,8 +470,11 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
         (vec![broken, se_exposure()], "stats", "deliberate"),
     ] {
         let (mcp, request, before) = fixture(AppState::from_groups(
-            Extensions::loaders([&twin]),
-            Extensions::inspection_group(&paths),
+            metatorio_bundle::BUNDLED.loaders([&twin]),
+            metatorio_bundle::BUNDLED.inspection_group_for(
+                &metatorio_bundle::BUNDLED.configured_games().unwrap(),
+                &paths,
+            ),
         ));
         let state = mcp.host.state();
         assert!(

@@ -32,14 +32,15 @@ required-features = ["workspace"]
 [features]
 default = ["highs"]
 # The standalone panel uses whichever solver (if any) its games install.
-workspace = ["dep:metatorio-core", "dep:metatorio-data", "dep:metatorio-runtime", "dep:metatorio-solver", "dep:metatorio-shell", "dep:clap"]
+workspace = ["dep:metatorio-bundle", "dep:metatorio-core", "dep:metatorio-data", "dep:metatorio-runtime", "dep:metatorio-solver", "dep:metatorio-shell", "dep:clap"]
 workshop = ["dep:metatorio-foundry"]
 workshop-highs = ["workshop", "metatorio-foundry/highs"]
-highs = ["workspace", "metatorio-shell/highs"]
+highs = ["metatorio-bundle/highs", "workspace", "metatorio-shell/highs"]
 microlp = ["workspace", "metatorio-shell/microlp"]
 desktop = ["dep:eframe", "dep:rfd"]
 
 [dependencies]
+metatorio-bundle = { workspace = true, optional = true }
 metatorio-tasks.workspace = true
 metatorio-games = { workspace = true, features = ["host"] }
 metatorio-foundry = { path = "../metatorio-foundry", optional = true, default-features = false, features = ["microlp"] }

@@ -42,8 +42,9 @@ fn main() {
         mcp: !cli.no_mcp,
     };
     if cli.games {
-        let games =
-            metatorio_shell::extensions::Extensions::configured_games().unwrap_or_else(|error| {
+        let games = metatorio_bundle::BUNDLED
+            .configured_games()
+            .unwrap_or_else(|error| {
                 eprintln!("无法安装游戏加载器：{error}");
                 std::process::exit(2)
             });

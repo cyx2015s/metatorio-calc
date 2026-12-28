@@ -207,7 +207,7 @@ fn main() {
     if let Some(command) = cli.command {
         let result = match command {
             Command::Games(command) => {
-                command.execute(metatorio_shell::extensions::Extensions::configured_games())
+                command.execute(metatorio_bundle::BUNDLED.configured_games())
             }
             Command::Activities(args) => activities::run(args),
             Command::Analyze(args) => analysis::run(args),
@@ -231,10 +231,12 @@ fn main() {
         allow_hosts: cli.mcp_allow_hosts.clone(),
         tools: cli.mcp_tools.clone(),
     };
-    let state = config.headless_state().unwrap_or_else(|error| {
-        eprintln!("metatorio MCP server 未启动：{error}");
-        std::process::exit(1);
-    });
+    let state = config
+        .headless_state(metatorio_bundle::BUNDLED)
+        .unwrap_or_else(|error| {
+            eprintln!("metatorio MCP server 未启动：{error}");
+            std::process::exit(1);
+        });
     let host: Arc<dyn Host> = Arc::new(HeadlessHost {
         state: Arc::new(state),
     });

@@ -16,26 +16,26 @@ use std::{
 };
 
 use crate::host::{Host, Solution};
-use crate::options::Options;
+use metatorio_browser::{
+    Browser, Prototype, localized_name,
+    rich_text::{self, normalize_for_match},
+};
 use metatorio_core::{Accessible, DualVar};
 #[cfg(test)]
 use metatorio_core::{IdWithQuality, Mechanic};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
-    BeaconComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
-    EntityComponent, FluidComponent, FusionGeneratorComponent, FusionReactorComponent,
-    GeneratorComponent, ItemComponent, MiningDrillComponent, ModuleComponent,
-    PrototypeBaseComponent, QualityComponent, ReactorComponent, RecipeComponent,
-    ResourceEntityComponent, TechnologyComponent,
+    CraftingMachineComponent, MiningDrillComponent, ModuleComponent, ReactorComponent,
+    RecipeComponent, ResourceEntityComponent, TechnologyComponent,
 };
 use metatorio_runtime::{
     analysis::AnalysisScope,
     id::{FactoryId, ProjectId},
     message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
     prototype::{
-        effective_probability, effective_recipe_categories, effective_resource_category,
-        fluid_fuel_info, fluid_tags, item_fuel_info, item_tags, surface_condition_text,
+        effective_recipe_categories, effective_resource_category, fluid_fuel_info, fluid_tags,
+        item_fuel_info, item_tags,
     },
     solve::{Runtime, WorkspaceId},
     state::DispatchResult,
@@ -107,17 +107,25 @@ pub(crate) use background::{AutoPlanState, spawn_auto_plan};
 
 const STALE_PLAN: &str = "stale-plan";
 
+// In-memory fixtures share the shipped preset without reading user preferences.
+#[cfg(test)]
 impl Default for AppState {
     fn default() -> Self {
+        Self::with_extensions(metatorio_bundle::BUNDLED.install().unwrap())
+    }
+}
+
+impl AppState {
+    /// The caller chooses the distribution. Only this path reads host plugin settings.
+    pub fn configured(distribution: metatorio_extensions::Distribution) -> Self {
         use crate::extensions::Extensions;
-        let games = Extensions::configured_games();
+        let games = distribution.configured_games();
         let loaders = games
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(Extensions::loaders_for_installation);
-        let inspections = Extensions::configured_inspections(
-            games.as_ref().unwrap_or(&metatorio_games::Games::default()),
-        );
+            .and_then(|g| distribution.loaders_for_installation(g));
+        let inspections = distribution
+            .configured_inspections(games.as_ref().unwrap_or(&metatorio_games::Games::default()));
         Self {
             compilers: Extensions::configured_profiles(),
             ..Self::from_plugins(games, loaders, inspections)
@@ -188,10 +196,7 @@ impl AppState {
     /// or profile compilers should supply the original AppState instead.
     pub fn from_runtime(runtime: Runtime) -> Result<Self, String> {
         let games = runtime.games().clone();
-        let adapters = crate::extensions::Extensions::loaders_for(
-            &games,
-            std::iter::empty::<std::path::PathBuf>(),
-        )?;
+        let adapters = metatorio_extensions::portable_loaders(&games)?;
         let mut state = Self::independent(Ok(games), Some(Ok(adapters)));
         state.inspections = Ok(Arc::new(
             metatorio_runtime::analysis::inspection::Inspectors::for_runtime(&runtime),
@@ -250,7 +255,11 @@ impl AppState {
     }
 
     pub fn with_extensions(extensions: crate::extensions::Extensions) -> Self {
-        Self::from_assembly(Ok(extensions))
+        let (games, loaders, inspections, compilers) = extensions.into_parts();
+        Self {
+            compilers: Ok(compilers),
+            ..Self::from_plugins(Ok(games), Ok(loaders), Ok(inspections))
+        }
     }
 
     /// Host only native document sessions. No Factorio workspace, filesystem
@@ -262,20 +271,18 @@ impl AppState {
     /// Run installed games and activity adapters from explicit documents only,
     /// even if the installation also includes the Factorio document reader.
     pub fn without_workspace(extensions: crate::extensions::Extensions) -> Self {
-        Self::independent(Ok(extensions.games), Some(Ok(extensions.loaders)))
+        let (games, loaders, _, _) = extensions.into_parts();
+        Self::independent(Ok(games), Some(Ok(loaders)))
     }
 
+    #[cfg(test)]
     pub(crate) fn from_assembly(assembly: Result<crate::extensions::Extensions, String>) -> Self {
-        use crate::extensions::Extensions;
         match assembly {
-            Ok(e) => Self {
-                compilers: Ok(e.compilers),
-                ..Self::from_plugins(Ok(e.games), Ok(e.loaders), Ok(e.inspections))
-            },
+            Ok(extensions) => Self::with_extensions(extensions),
             Err(error) => Self::from_plugins(
                 Err(error.clone()),
                 Err(error),
-                Extensions::inspectors(std::iter::empty::<PathBuf>()),
+                metatorio_bundle::BUNDLED.inspectors(std::iter::empty::<PathBuf>()),
             ),
         }
     }
@@ -346,9 +353,6 @@ impl AppState {
             dispatch_cache: DispatchCache::default(),
             auto_plans: Mutex::new(HashMap::new()),
         }
-    }
-    pub fn with_options(options: &Options) -> Self {
-        Self::default().with_solve_timeout(options.solve_timeout_ms)
     }
 
     /// Configure a fresh host before it is shared with any background job.
@@ -505,113 +509,7 @@ pub struct ResolvedName {
     pub distance: Option<usize>,
 }
 
-/// 配方原料/产物条目（含概率/产能/品质修饰）。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct FlowAmount {
-    /// 速度为 1 时的期望每秒速率；周期时间未知时为空。
-    pub base_rate: Option<f64>,
-    pub kind: String,
-    pub name: String,
-    /// 单次期望量（概率已折算）。
-    pub amount: f64,
-    /// 产出概率（0..1；常规产物为 1）。
-    pub probability: f64,
-    /// 有概率时的原始量区间（amount_min/amount_max）。
-    pub amount_min: Option<f64>,
-    pub amount_max: Option<f64>,
-    /// 产能加成作用的期望产量基数（仅产物），不是已结算额外产量。
-    pub productivity: f64,
-    /// 流体温度。
-    pub temperature: Option<f64>,
-    pub min_temperature: Option<f64>,
-    pub max_temperature: Option<f64>,
-    /// 产物品质下限/上限（如 "uncommon"）。
-    pub quality_min: Option<String>,
-    pub quality_max: Option<String>,
-    /// 品质偏移（品质等级偏移量，0 不显示）。
-    pub quality_change: Option<i32>,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct PrototypeDetail {
-    pub calculation: crate::prototype_calculation::CalculationDetail,
-    pub name: String,
-    pub localized_name: String,
-    pub kind: String,
-    pub subgroup: Option<String>,
-    pub order: String,
-    pub hidden: bool,
-    // item
-    pub stack_size: Option<f64>,
-    /// 燃料能量（焦耳）。
-    pub fuel_value_j: Option<f64>,
-    /// 燃料类别（可多个，如 ["chemical"]）。
-    pub fuel_categories: Vec<String>,
-    /// 燃烧产物。
-    pub burnt_result: String,
-    /// 变质产物。
-    pub spoil_result: String,
-    /// 变质时间（刻）。
-    pub spoil_ticks: Option<u32>,
-    /// 种植产物（种子 → 实体）。
-    pub plant_result: String,
-    /// 是否可火箭发射。
-    pub launchable: bool,
-    /// 火箭发射产物物品名列表（`rocket_launch_products`，如 satellite）。
-    pub rocket_launch_products: Vec<String>,
-    // recipe
-    pub category: Option<String>,
-    pub categories: Vec<String>,
-    pub energy_required: Option<f64>,
-    /// 配方最大产能加成（默认 3.0）。
-    pub maximum_productivity: Option<f64>,
-    /// 配方表面条件（如 "gravity: 1"）。
-    pub surface_conditions: Vec<String>,
-    pub ingredients: Vec<FlowAmount>,
-    pub results: Vec<FlowAmount>,
-    // machine
-    pub crafting_speed: Option<f64>,
-    #[serde(flatten)]
-    pub editor: EditorFacts,
-    /// 机器允许的插件类别（空 = 不限制）。
-    pub allowed_module_categories: Vec<String>,
-    /// 焦耳/刻（功率）；前端换算为 W。
-    pub energy_usage_j: Option<f64>,
-    // generator / boiler / reactor
-    /// 发电效率。
-    pub effectivity: Option<f64>,
-    /// 最大出力（焦耳/刻）。
-    pub max_power_output_j: Option<f64>,
-    /// 最高/目标温度。
-    pub maximum_temperature: Option<f64>,
-    /// 发电机流体用量（单位/刻）。
-    pub fluid_usage_per_tick: Option<f64>,
-    /// 锅炉能耗（焦耳/刻）。
-    pub energy_consumption_j: Option<f64>,
-    /// 锅炉目标温度。
-    pub target_temperature: Option<f64>,
-    /// 反应堆相邻加成。
-    pub neighbour_bonus: Option<f64>,
-    /// 反应堆加热半径。
-    pub heating_radius: Option<f64>,
-    /// 反应堆热输出（焦耳/刻）。
-    pub heat_output_j: Option<f64>,
-    /// 流体箱过滤（如 "steam"）。
-    pub fluid_filter: Option<String>,
-    pub output_fluid_filter: Option<String>,
-    pub fusion_fuel_power_j: Option<f64>,
-    // fluid
-    pub default_temperature: Option<f64>,
-    // quality（kind = "quality"）
-    pub quality_level: Option<u32>,
-    pub quality_next: Option<String>,
-    pub quality_next_probability: Option<f64>,
-    pub quality_crafting_speed: Option<f64>,
-    pub quality_module_speed: Option<f64>,
-    pub quality_module_productivity: Option<f64>,
-}
+pub use metatorio_browser::PrototypeDetail;
 
 // ── Registry helpers ──────────────────────────────────────────────
 
@@ -832,41 +730,6 @@ pub(crate) fn collect_locale_map(dir: &Path) -> HashMap<String, String> {
     map
 }
 
-/// 按 kind 查询本地化名。
-///
-/// 目录索引里的 `kind` 是**界面归类**（`machine` / `module` / `resource` / `planet` …），
-/// 而 locale 的 section 用的是**游戏的类型名**，两者不总一致，所以要映射：
-/// - `planet` → `space-location`（星球原型的汉化就存在 `space-location-name.*` 里，
-///   实测 locale.json 里只有 `space-location/nauvis`，**没有** `planet/…`）；
-/// - 其余没有映射的 kind（`machine`/`module`/`resource`/`beacon`/…）按归类回退到
-///   `entity` / `item` / `recipe` / `fluid` / `technology`。
-///
-/// 都查不到时返回空串（调用方自己决定显示原 id）。
-pub(crate) fn localized_name(map: &HashMap<String, String>, kind: &str, name: &str) -> String {
-    let section = match kind {
-        "planet" => "space-location",
-        other => other,
-    };
-    let direct = format!("{section}/{name}");
-    if let Some(label) = map.get(&direct) {
-        return label.clone();
-    }
-    for fallback in [
-        "entity",
-        "item",
-        "recipe",
-        "fluid",
-        "technology",
-        "space-location",
-    ] {
-        let key = format!("{fallback}/{name}");
-        if let Some(label) = map.get(&key) {
-            return label.clone();
-        }
-    }
-    String::new()
-}
-
 // ── Context loading / registration ────────────────────────────────
 
 /// 上下文的 dump 文件路径（短暂持有 registry 锁）。
@@ -887,15 +750,18 @@ pub fn load_store_from_dump(dump_path: &Path) -> Result<PrototypeStore, String> 
     load_context_dump(dump_path, None).map(|(_, store)| store)
 }
 
-/// Detached load using a fresh installation of the built-ins. Return the
+/// Detached load without product-specific catalog passes. Return the
 /// content ID when the caller has no binding. To open a native workspace
 /// with its configured passes, prefer [AppState::with_local_dump].
 pub fn load_context_dump(
     dump_path: &Path,
     expected: Option<&str>,
 ) -> Result<(String, PrototypeStore), String> {
-    let providers = crate::extensions::Extensions::inspectors(std::iter::empty::<PathBuf>())?;
-    load_context_dump_with(dump_path, expected, providers.catalog_passes())
+    load_context_dump_with(
+        dump_path,
+        expected,
+        &metatorio_runtime::factorio::CatalogPasses::default(),
+    )
 }
 
 /// Load a detached catalog for a caller-owned native plugin group. Pass the
@@ -1550,40 +1416,6 @@ pub(crate) async fn delete_registered_context(
     .map_err(|error| error.to_string())?
 }
 
-/// 匹配用的归一化：小写 + 去掉分隔符（连字符/下划线/空白，含全角与 Unicode 破折号）。
-///
-/// 名字里的分隔符几乎不可预测——同一个原型会被写成 `processing-unit`、
-/// `processing_unit`、`processing unit`，中文 mod 名里也常夹空格。因此**只对
-/// 比较用的字符串**去掉这些字符；返回给调用方的 `name` / `localized_name`
-/// 仍是原型原名（要拿它去 dispatch）。
-pub(crate) fn normalize_for_match(value: &str) -> String {
-    crate::rich_text::plain_text(value)
-        .chars()
-        .map(|ch| {
-            if ('\u{ff01}'..='\u{ff5e}').contains(&ch) {
-                char::from_u32(ch as u32 - 0xfee0).unwrap()
-            } else {
-                ch
-            }
-        })
-        .flat_map(char::to_lowercase)
-        .filter(|ch| !is_separator(*ch))
-        .collect()
-}
-
-pub(crate) fn is_separator(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(
-            ch,
-            '-' | '_' | '\u{2010}'
-                ..='\u{2015}' // 各种 Unicode 连字符/破折号
-                | '\u{2212}'               // 减号
-                | '\u{ff0d}'               // 全角连字符
-                | '\u{ff3f}' // 全角下划线
-                | '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
-        )
-}
-
 fn catalog_label_map<'a>(
     entries: impl IntoIterator<Item = &'a IndexEntry>,
 ) -> HashMap<(&'a str, &'a str), &'a str> {
@@ -1599,7 +1431,7 @@ fn catalog_label_map<'a>(
 }
 
 fn normalized_catalog_label(value: &str, labels: &HashMap<(&str, &str), &str>) -> String {
-    normalize_for_match(&crate::rich_text::plain_text_with(value, |kind, name| {
+    normalize_for_match(&rich_text::plain_text_with(value, |kind, name| {
         let kind = if kind == "space-location" {
             "planet"
         } else {
@@ -1608,7 +1440,7 @@ fn normalized_catalog_label(value: &str, labels: &HashMap<(&str, &str), &str>) -
         labels
             .get(&(kind, name))
             .filter(|label| !label.is_empty())
-            .map(|label| crate::rich_text::plain_text(label))
+            .map(|label| rich_text::plain_text(label))
     }))
 }
 
@@ -2255,75 +2087,6 @@ pub(crate) fn catalog_index_from_store(
     out
 }
 
-pub(crate) fn ingredient_flow(ingredient: &metatorio_data::types::Ingredient) -> FlowAmount {
-    use metatorio_data::types::Ingredient;
-    match ingredient {
-        Ingredient::Item(item) => FlowAmount {
-            kind: "item".to_string(),
-            name: item.name.clone(),
-            amount: f64::from(item.amount),
-            quality_min: item.quality_min.clone(),
-            quality_max: item.quality_max.clone(),
-            quality_change: (item.quality_change != 0).then_some(i32::from(item.quality_change)),
-            ..Default::default()
-        },
-        Ingredient::Fluid(fluid) => FlowAmount {
-            kind: "fluid".to_string(),
-            name: fluid.name.clone(),
-            amount: fluid.amount,
-            temperature: fluid.temperature,
-            min_temperature: fluid.minimum_temperature,
-            max_temperature: fluid.maximum_temperature,
-            ..Default::default()
-        },
-    }
-}
-
-pub(crate) fn product_flow(product: &metatorio_data::types::Product) -> FlowAmount {
-    use metatorio_data::types::{Product, Production};
-    match product {
-        Product::Item(item) => {
-            let Production { base, productivity } = item.normalized_output();
-            FlowAmount {
-                kind: "item".to_string(),
-                name: item.name.clone(),
-                amount: base,
-                probability: effective_probability(
-                    item.probability_info.independent_probability,
-                    item.probability_info.shared_probability.min,
-                    item.probability_info.shared_probability.max,
-                ),
-                amount_min: item.amount_min.map(f64::from),
-                amount_max: item.amount_max.map(f64::from),
-                productivity,
-                quality_min: item.quality_min.clone(),
-                quality_max: item.quality_max.clone(),
-                quality_change: (item.quality_change != 0)
-                    .then_some(i32::from(item.quality_change)),
-                ..Default::default()
-            }
-        }
-        Product::Fluid(fluid) => {
-            let Production { base, productivity } = fluid.normalized_output();
-            FlowAmount {
-                kind: "fluid".to_string(),
-                name: fluid.name.clone(),
-                amount: base,
-                probability: effective_probability(
-                    fluid.probability_info.independent_probability,
-                    fluid.probability_info.shared_probability.min,
-                    fluid.probability_info.shared_probability.max,
-                ),
-                amount_min: fluid.amount_min,
-                amount_max: fluid.amount_max,
-                productivity,
-                temperature: fluid.temperature,
-                ..Default::default()
-            }
-        }
-    }
-}
-
 pub(crate) fn emit<T: Serialize>(host: &Arc<dyn Host>, event: &str, payload: T) {
     let payload = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
     host.emit(event, payload);
@@ -2392,8 +2155,6 @@ mod analysis;
 pub use analysis::*;
 #[cfg(feature = "blueprint")]
 mod blueprint;
-#[cfg(feature = "blueprint")]
-pub mod blueprint_plugins;
 #[cfg(feature = "blueprint")]
 pub use blueprint::*;
 
@@ -3253,7 +3014,8 @@ pub async fn editor_facts(
         .map(|r| EditorFacts::read(&store, r)))
 }
 
-pub mod browse;
+#[cfg(test)]
+mod browser_tests;
 
 pub fn prototype_detail(
     state: &AppState,
@@ -3282,7 +3044,7 @@ pub(crate) fn prototype_detail_with(
     let catalog = catalog::Slot::for_store(state, &context_id, &pinned)?;
     let locale = catalog.locale(state)?;
     let plugins = state.games()?;
-    (plugins.select::<browse::Browser>(provider)?.provider)(browse::Prototype {
+    (plugins.select::<Browser>(provider)?.provider)(Prototype {
         store: &pinned,
         locale,
         kind: &kind,
@@ -3777,7 +3539,7 @@ mod tests {
         use metatorio_runtime::message::HistoryAction::{Redo, Undo};
         let dir = tempfile::tempdir().unwrap();
         let host: Arc<dyn Host> = Arc::new(FileHost {
-            state: AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap()),
+            state: AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()),
             dir: dir.path().to_owned(),
         });
         let add = |name: &str| {
@@ -3876,7 +3638,7 @@ mod tests {
             }]}))
             .unwrap()
         };
-        let state = AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap());
+        let state = AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap());
         *state.runtime.lock().unwrap() = Runtime::from_document(doc()).unwrap();
         let host: Arc<dyn Host> = Arc::new(FileHost {
             state,
@@ -3999,7 +3761,7 @@ mod tests {
             .unwrap();
         let fresh = runtime.edit_guard(project).unwrap();
         let file = Arc::new(FileHost {
-            state: AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap()),
+            state: AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()),
             dir: PathBuf::new(),
         });
         *file.state.runtime.lock().unwrap() = runtime;
@@ -4240,7 +4002,7 @@ mod tests {
             ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
         };
         let dir = tempfile::tempdir().unwrap();
-        let state = AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap());
+        let state = AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap());
         state.contexts.lock().unwrap().dir = dir.path().join("contexts");
         let (cached, _) = register_context_files(
             &state,
@@ -4724,7 +4486,7 @@ mod tests {
         let project = ProjectId(1);
         let universe = UniverseId(2);
         let host: Arc<dyn Host> = Arc::new(FileHost {
-            state: AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap()),
+            state: AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()),
             dir: std::env::temp_dir(),
         });
         let mut runtime = Runtime::from_document(

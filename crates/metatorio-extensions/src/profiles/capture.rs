@@ -1,8 +1,8 @@
 //! A provider describes the fields in its own save fragment. The host owns
 //! the force, base, source identity and editor. Saved values are inert data.
 //! A recompiled projection is always derived from the original dump.
-use crate::activities::editor::{Change, Choice, Field, FieldKind, Fields};
 use ecs_app::{App, Slot, Slots};
+use metatorio_activity_io::editor::{Change, Choice, Field, FieldKind, Fields};
 use metatorio_data::profile::{Authoring, Profile, Selection};
 use metatorio_json::json_record;
 use metatorio_lua::form::{Lookup, Number, Program};
@@ -181,7 +181,7 @@ fn parse(text: &str) -> Result<Value, String> {
 impl Compilers {
     /// Public identities for capture commands and remote discovery. Never
     /// return an installation path, executable source or loader diagnostics.
-    pub(crate) fn catalog(&self) -> Vec<(String, String)> {
+    pub fn catalog(&self) -> Vec<(String, String)> {
         self.0
             .iter()
             .map(|(id, compiler)| (id.clone(), compiler.program.title.clone()))
@@ -231,7 +231,7 @@ impl Compilers {
         self.preview_with(source.id(), input, changes, || source.store())
     }
 
-    pub(crate) fn preview_with(
+    pub fn preview_with(
         &self,
         base: &str,
         input: &str,
@@ -286,7 +286,7 @@ impl Compilers {
             let installed = self.0.get(id).ok_or_else(|| {
                 format!(
                     "未安装 {id} 的规则扩展，请配置 {} 并重启",
-                    crate::extensions::LUA_PROFILES
+                    crate::LUA_PROFILES
                 )
             })?;
             if entry.version.trim().is_empty()
@@ -363,7 +363,9 @@ impl Compilers {
                         result.resolve(fields, id, form)
                     })
                     .and_then(|v| result.append(id, v))
-                    .map_err(|message| crate::activities::Failure::new("profile-error", message))?;
+                    .map_err(|message| {
+                        metatorio_activity_io::Failure::new("profile-error", message)
+                    })?;
             }
             Ok(())
         })
@@ -450,7 +452,7 @@ impl NumberSpec {
         };
         let mut value = read(&self.value)?;
         check(value.value())?;
-        let captured = crate::activities::editor::number_text(value.value());
+        let captured = metatorio_activity_io::editor::number_text(value.value());
         value
             .edit(fields, key, &self.label, &self.unit)
             .map_err(|e| e.to_string())?;

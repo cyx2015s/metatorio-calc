@@ -2,7 +2,7 @@
 //! never consults a user's cached contexts, preferences or save paths.
 
 use super::{AnalysisReport, AnalysisRequest, AnalysisSnapshot};
-use crate::extensions::Extensions;
+use metatorio_extensions::Distribution;
 use metatorio_runtime::{
     Diagnostic, ProjectImport,
     analysis::{AnalysisQuery, AnalysisScope},
@@ -35,13 +35,15 @@ pub(super) fn receipt<T>(project: Project, result: T) -> Receipt<T> {
 }
 
 pub(super) fn read(
+    distribution: Distribution,
     project_path: &Path,
     dump_path: &Path,
     project: Option<u64>,
     scope: Option<AnalysisScope>,
 ) -> Result<Project, String> {
-    let games = Extensions::configured_games()?;
-    let providers = Extensions::inspectors_for(&games, std::iter::empty::<std::path::PathBuf>())?;
+    let games = distribution.configured_games()?;
+    let providers =
+        distribution.inspectors_for(&games, std::iter::empty::<std::path::PathBuf>())?;
     read_with(project_path, dump_path, project, scope, &providers)
 }
 
@@ -62,11 +64,12 @@ fn read_with(
 /// Same analysis and inspectors as the live hosts, without a writable
 /// preview or an application service. Report explicit budget replacement.
 pub fn analyze(
+    distribution: Distribution,
     project_path: &Path,
     dump_path: &Path,
     json: &str,
 ) -> Result<Receipt<Analysis>, String> {
-    analyze_window(project_path, dump_path, json, None)
+    analyze_window(distribution, project_path, dump_path, json, None)
 }
 
 /// A CLI invocation owns its input files and solves one price basis. Live
@@ -78,6 +81,7 @@ pub struct QuoteRange<'a> {
 }
 
 pub fn analyze_window(
+    distribution: Distribution,
     project_path: &Path,
     dump_path: &Path,
     json: &str,
@@ -91,8 +95,8 @@ pub fn analyze_window(
                 .into(),
         );
     }
-    let games = Extensions::configured_games()?;
-    let inspections = Extensions::configured_inspections(&games)?;
+    let games = distribution.configured_games()?;
+    let inspections = distribution.configured_inspections(&games)?;
     let project = read_with(
         project_path,
         dump_path,
@@ -170,7 +174,13 @@ mod tests {
         let mut request: Value =
             serde_json::from_slice(&fs::read(root.join("factory.json")).unwrap()).unwrap();
         request["scope"]["factory"] = json!(3);
-        let selected = analyze(&path, &dump, &request.to_string()).unwrap();
+        let selected = analyze(
+            metatorio_bundle::BUNDLED,
+            &path,
+            &dump,
+            &request.to_string(),
+        )
+        .unwrap();
         assert!(
             selected
                 .import_notices
@@ -183,22 +193,46 @@ mod tests {
         assert!((point["cost"].as_f64().unwrap() - 182.).abs() < 1e-6);
 
         let old = AnalysisScope::Factory(metatorio_runtime::FactoryId(3));
-        let remapped = read(&path, &dump, Some(1), Some(old)).unwrap().scope();
+        let remapped = read(metatorio_bundle::BUNDLED, &path, &dump, Some(1), Some(old))
+            .unwrap()
+            .scope();
         assert_ne!(remapped, old);
-        assert!(read(&path, &dump, Some(1), Some(remapped)).is_err());
-        assert!(read(&path, &dump, Some(1), None).is_err());
+        assert!(
+            read(
+                metatorio_bundle::BUNDLED,
+                &path,
+                &dump,
+                Some(1),
+                Some(remapped)
+            )
+            .is_err()
+        );
+        assert!(read(metatorio_bundle::BUNDLED, &path, &dump, Some(1), None).is_err());
 
         // Universe and factory IDs live in distinct namespaces.
         doc["projects"][0]["universes"][0]["id"] = json!(3);
         write(&doc);
         let universe = AnalysisScope::Universe(metatorio_runtime::UniverseId(3));
-        let selected = read(&path, &dump, Some(1), Some(universe)).unwrap();
+        let selected = read(
+            metatorio_bundle::BUNDLED,
+            &path,
+            &dump,
+            Some(1),
+            Some(universe),
+        )
+        .unwrap();
         assert!(matches!(selected.scope(), AnalysisScope::Universe(_)));
-        assert!(read(&path, &dump, Some(1), Some(old)).is_ok());
+        assert!(read(metatorio_bundle::BUNDLED, &path, &dump, Some(1), Some(old)).is_ok());
 
         doc["projects"][0]["factories"][0]["id"] = json!(3);
         write(&doc);
-        let error = analyze(&path, &dump, &request.to_string()).unwrap_err();
+        let error = analyze(
+            metatorio_bundle::BUNDLED,
+            &path,
+            &dump,
+            &request.to_string(),
+        )
+        .unwrap_err();
         assert!(
             error.contains("重复") && error.contains("factory"),
             "{error}"
@@ -206,7 +240,13 @@ mod tests {
         let duplicate = doc["projects"][0].clone();
         doc["projects"].as_array_mut().unwrap().push(duplicate);
         write(&doc);
-        let error = analyze(&path, &dump, &request.to_string()).unwrap_err();
+        let error = analyze(
+            metatorio_bundle::BUNDLED,
+            &path,
+            &dump,
+            &request.to_string(),
+        )
+        .unwrap_err();
         assert!(
             error.contains("重复") && error.contains("project"),
             "{error}"
@@ -232,7 +272,7 @@ mod tests {
         fs::write(&project, &bytes).unwrap();
         let dump = root.join("dump.json");
         let request = fs::read_to_string(root.join("factory.json")).unwrap();
-        let checked = analyze(&project, &dump, &request).unwrap();
+        let checked = analyze(metatorio_bundle::BUNDLED, &project, &dump, &request).unwrap();
         assert_eq!(checked.import_notices.len(), 2);
         assert_eq!(checked.import_notices[0].code, "merged-external-price");
         let point =
@@ -241,7 +281,7 @@ mod tests {
         assert_eq!(fs::read(&project).unwrap(), bytes);
         doc["projects"][0]["context_id"] = json!("1111111111111111");
         fs::write(&project, serde_json::to_vec(&doc).unwrap()).unwrap();
-        let error = analyze(&project, &dump, &request).unwrap_err();
+        let error = analyze(metatorio_bundle::BUNDLED, &project, &dump, &request).unwrap_err();
         assert!(error.contains("1111111111111111"), "{error}");
     }
 }

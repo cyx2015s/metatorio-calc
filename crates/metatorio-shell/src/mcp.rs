@@ -2360,24 +2360,25 @@ impl ServerConfig {
     /// A standalone MCP process needs a live editor only if one of the
     /// requested tools uses it. A desktop server always shares its GUI's
     /// existing state, regardless of this server's tool selection.
-    pub fn headless_state(&self) -> Result<AppState, String> {
-        use crate::extensions::Extensions;
-
+    pub fn headless_state(
+        &self,
+        distribution: metatorio_extensions::Distribution,
+    ) -> Result<AppState, String> {
         let names = resolve_tools(&self.tools)?;
         if names.is_empty()
             || names
                 .iter()
                 .any(|n| !MetatorioMcp::independent_tools().has_route(n))
         {
-            return Ok(AppState::default());
+            return Ok(AppState::configured(distribution));
         }
-        let games = Extensions::configured_games();
+        let games = distribution.configured_games();
         let game_tools = MetatorioMcp::game_tools();
         let loaders = names.iter().any(|n| !game_tools.has_route(n)).then(|| {
             games
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(Extensions::loaders_for_installation)
+                .and_then(|g| distribution.loaders_for_installation(g))
         });
         Ok(AppState::independent(games, loaders))
     }

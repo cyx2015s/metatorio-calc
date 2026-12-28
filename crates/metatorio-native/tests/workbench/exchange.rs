@@ -1,6 +1,5 @@
 use super::*;
 use metatorio_native::session::Dialog;
-use metatorio_shell::extensions::Extensions;
 
 #[test]
 fn an_installed_activity_can_supply_a_live_factory_without_publishing_machine_rows() {
@@ -8,7 +7,9 @@ fn an_installed_activity_can_supply_a_live_factory_without_publishing_machine_ro
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/line-exchange");
-    let extensions = Extensions::with_lua([root.join("adapter.json")]).unwrap();
+    let extensions = metatorio_bundle::BUNDLED
+        .with_lua([root.join("adapter.json")])
+        .unwrap();
     let mut runtime = Runtime::new();
     let (id, store) = app::load_context_dump(&root.join("dump.json"), None).unwrap();
     runtime.install_context(id.clone(), store).unwrap();

@@ -11,9 +11,11 @@ const PORTS: &str = include_str!("../../../../../../example/extensions/line-exch
 fn fixture(extensions: Option<Extensions>) -> MetatorioMcp {
     let dir =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/line-exchange");
-    let mcp = handler(
-        extensions.unwrap_or_else(|| Extensions::with_lua([dir.join("adapter.json")]).unwrap()),
-    );
+    let mcp = handler(extensions.unwrap_or_else(|| {
+        metatorio_bundle::BUNDLED
+            .with_lua([dir.join("adapter.json")])
+            .unwrap()
+    }));
     with_factory(mcp)
 }
 
@@ -100,7 +102,7 @@ async fn port_paging_keeps_units_and_costs_and_freezing_removes_the_script_depen
     .await
     .unwrap_err();
     assert!(err.contains("missing manifest"));
-    let unloaded = fixture(Some(Extensions::bundled().unwrap()));
+    let unloaded = fixture(Some(metatorio_bundle::BUNDLED.install().unwrap()));
     for guest in [&unloaded, &broken] {
         let copy: Input = serde_json::from_value(serde_json::to_value(&frozen).unwrap()).unwrap();
         let replay = analyze(

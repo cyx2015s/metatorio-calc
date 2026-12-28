@@ -9,8 +9,8 @@ use metatorio_runtime::{
 use metatorio_shell::{
     Host,
     activities::loaders,
-    app::{self, AppState, browse},
-    extensions::{Extensions, bundled_games, select_providers},
+    app::{self, AppState},
+    extensions::{Extensions, select_providers},
 };
 use serde_json::{Value, json};
 use std::{
@@ -264,14 +264,14 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         }
     };
     let unlocked2 = unlocked.clone();
-    let mut app = App::new().add(bundled_games);
-    app.provide::<Provider>(Provider::new::<browse::Browser>(
+    let mut app = App::new().add(metatorio_bundle::bundled_games);
+    app.provide::<Provider>(Provider::new::<metatorio_browser::Browser>(
         "alternate",
         "Third-party inspector",
         "Synthetic facts",
         Arc::new(move |p| {
             unlocked();
-            let mut detail = browse::details(p)?.unwrap();
+            let mut detail = metatorio_browser::details(p)?.unwrap();
             detail.editor.module_slots = Some(999);
             Ok(Some(detail))
         }),
@@ -293,7 +293,11 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         "factorio/browse=alternate, factorio/recommend=consumers",
     )
     .unwrap();
-    let host = local(Extensions::with_games(games, Vec::<PathBuf>::new()).unwrap());
+    let host = local(
+        metatorio_bundle::BUNDLED
+            .with_games(games, Vec::<PathBuf>::new())
+            .unwrap(),
+    );
     local_host.set(Arc::downgrade(&host)).unwrap();
     let detail = app::prototype_detail(
         host.state(),
@@ -316,7 +320,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
 #[test]
 fn installation_config_is_local_atomic_and_strict() {
     let base = App::new()
-        .add(bundled_games)
+        .add(metatorio_bundle::bundled_games)
         .try_finish(Games::assemble)
         .unwrap();
     let name = |g: &Games| g.resolve("factorio", "plan", None).unwrap().to_owned();
@@ -352,7 +356,7 @@ fn embedded_hosts_bind_only_adapters_of_installed_games() {
     };
     let readers = |extensions: &Extensions| {
         extensions
-            .loaders
+            .loaders()
             .descriptors()
             .into_iter()
             .map(|d| d.id)
@@ -362,7 +366,9 @@ fn embedded_hosts_bind_only_adapters_of_installed_games() {
         .add(factorio::install_game)
         .try_finish(Games::assemble)
         .unwrap();
-    let just_factorio = Extensions::with_games(first, Vec::<PathBuf>::new()).unwrap();
+    let just_factorio = metatorio_bundle::BUNDLED
+        .with_games(first, Vec::<PathBuf>::new())
+        .unwrap();
     assert_eq!(readers(&just_factorio), ["catalog"]);
     let mut app = App::new().add(loaders::install);
     app.provide::<Game>(
@@ -379,9 +385,9 @@ fn embedded_hosts_bind_only_adapters_of_installed_games() {
     );
     let loom = Extensions::assemble(app).unwrap();
     assert_eq!(readers(&loom), ["catalog", "loom"]);
-    assert!(loom.loaders.startup_example().is_none());
+    assert!(loom.loaders().startup_example().is_none());
     assert_eq!(
-        loom.loaders
+        loom.loaders()
             .evaluate("loom", String::new(), Mode::Preview, false)
             .unwrap_err()
             .code,
@@ -395,7 +401,7 @@ fn embedded_hosts_bind_only_adapters_of_installed_games() {
     .unwrap();
     assert_eq!(readers(&other), ["catalog", "foundry"]);
     assert_eq!(other.games().descriptors().len(), 1);
-    assert!(other.loaders.startup_example().is_none());
+    assert!(other.loaders().startup_example().is_none());
     assert_eq!(readers(&just_factorio), ["catalog"]);
 }
 
@@ -404,14 +410,18 @@ fn embedded_hosts_bind_only_adapters_of_installed_games() {
 fn pricing_policy_applies_to_the_real_host_loader() {
     use metatorio_shell::activities::Mode;
     let installation = App::new()
-        .add(bundled_games)
+        .add(metatorio_bundle::bundled_games)
         .try_finish(Games::assemble)
         .unwrap();
     let disabled = select_providers(installation.clone(), "foundry/pricing=-").unwrap();
-    let host = |games| Extensions::with_games(games, Vec::<PathBuf>::new()).unwrap();
+    let host = |games| {
+        metatorio_bundle::BUNDLED
+            .with_games(games, Vec::<PathBuf>::new())
+            .unwrap()
+    };
     let source = include_str!("../../metatorio-foundry/fixtures/brass.json");
     let attempt =
-        |ext: &Extensions, mode| ext.loaders.evaluate("foundry", source.into(), mode, true);
+        |ext: &Extensions, mode| ext.loaders().evaluate("foundry", source.into(), mode, true);
     let disabled = host(disabled);
     let ordinary = attempt(&disabled, Mode::Full(None)).unwrap();
     let denied = attempt(&disabled, Mode::ColumnGeneration).unwrap_err();

@@ -6,7 +6,10 @@ const ID: &str = "etching-lab";
 fn open(ctx: &Context, offers: Value) -> ProcessPanel {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions/etching-lab/adapter.json");
-    let loaders = Extensions::with_lua([path]).unwrap().loaders;
+    let loaders = metatorio_bundle::BUNDLED
+        .with_lua([path])
+        .unwrap()
+        .into_loaders();
     let mut panel = ProcessPanel::from_providers(Ok(loaders));
     finish(&mut panel, ctx);
     let example = panel

@@ -13,6 +13,7 @@ pub mod extract;
 pub mod fluid_ports;
 pub mod layout;
 mod planner;
+pub mod plugin;
 pub use planner::{
     ActivityPort, AgingBank, BlueprintActivity, Dense, DeviceLoad, DevicePlacement, EquipmentCheck,
     EquipmentContract, FluidCircuit, FluidContact, FluidPower, InstalledDevice, LayoutEffects,

@@ -1,9 +1,11 @@
 //! 悬停详情视图共用的国际单位制计算事实，按原型缓存。
 //! 线协议只传数值与稳定语义键，不携带 HTML 或排版布局。
+use crate::{
+    CalculationDetail, CalculationStat, QualityCalculation, ResearchCalculation,
+    ResearchIngredient, StatUnit,
+};
 use metatorio_core::{
-    IdWithQuality,
-    mechanic::module_effect_at_quality,
-    planet::{TileCapabilities, tile_capabilities},
+    IdWithQuality, mechanic::module_effect_at_quality, planet::tile_capabilities,
     science::science_value,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
@@ -12,64 +14,7 @@ use metatorio_data::{
     FluidComponent, MiningDrillComponent, ModuleComponent, OffshorePumpComponent, PlanetComponent,
     QualityComponent, RecipeComponent, SolarPanelComponent, SurfaceComponent, TechnologyComponent,
 };
-use serde::Serialize;
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum StatUnit {
-    Number,
-    Seconds,
-    Watts,
-    Joules,
-    JoulesPerDegree,
-    Percent,
-    Multiplier,
-    PerSecond,
-    Grams,
-}
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct CalculationStat {
-    pub key: &'static str,
-    pub value: f64,
-    pub unit: StatUnit,
-}
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct QualityCalculation {
-    pub quality: String,
-    pub stats: Vec<CalculationStat>,
-}
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct CalculationDetail {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_weight: Option<metatorio_data::item_weight::ItemWeight>,
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub surface_properties: std::collections::BTreeMap<String, f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub research: Option<ResearchCalculation>,
-    pub stats: Vec<CalculationStat>,
-    pub qualities: Vec<QualityCalculation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tile: Option<TileCapabilities>,
-}
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct ResearchCalculation {
-    pub units: Option<u64>,
-    pub unit_seconds: f64,
-    pub ingredients: Vec<ResearchIngredient>,
-    pub prerequisites: Vec<String>,
-}
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct ResearchIngredient {
-    pub name: String,
-    pub per_unit: u16,
-    pub total: Option<f64>,
-}
 fn stat(out: &mut Vec<CalculationStat>, key: &'static str, value: f64, unit: StatUnit) {
     if value.is_finite() {
         out.push(CalculationStat { key, value, unit });
@@ -473,16 +418,9 @@ mod tests {
             "item": {"red":{"science_capacity":2},"ore":{}},
             "tool": {"green":{"durability":20}},
             "lab": {"lab":{"inputs":["red","green"]}},
-            "technology": {"test-tech":{"unit":{"count":10,"time":5,"ingredients":[["red",2]]}}},
-            "planet": {"test-planet":{"surface_properties":{"gravity":10}}},
-            "fluid": {"water":{"default_temperature":15}},
-            "tile": {"water":{"fluid":"water"},"land":{},"lava":{"destroys_dropped_items":true},"empty-space":{},"bad":{"fluid":"missing"}},
-            "offshore-pump": {"pump":{"pumping_speed":0.5}},
-            "resource": {"ore-node":{"minable":{"mining_time":2,"result":"ore","count":2,"required_fluid":"water","fluid_amount":10}}},
             "beacon": {"tower":{"module_slots":2,"quality_affects_module_slots":true,"energy_usage":"480kW","distribution_effectivity":0.5}},
             "assembling-machine": {"assembler":{"crafting_speed":2,"crafting_speed_quality_multiplier":{"rare":9},"module_slots":3,"quality_affects_module_slots":true,"module_slots_quality_bonus":{"rare":2},"energy_usage":"60kW"}},
-            "module": {"speed":{"effect":{"speed":0.5}}},
-            "recipe": {"ore":{"energy_required":2,"ingredients":[{"type":"item","name":"ore","amount":3}],"results":[{"type":"item","name":"red","amount":4,"probability":0.5}]}}
+            "module": {"speed":{"effect":{"speed":0.5}}}
         })).unwrap()
     }
     fn value(detail: &CalculationDetail, quality: &str, key: &str) -> f64 {
@@ -588,136 +526,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tile_metadata_and_detail_lookup_share_the_same_capabilities() {
-        let store = store();
-        let index = crate::app::catalog_index_from_store(&store, &std::collections::HashMap::new());
-        let tiles: Vec<_> = index.iter().filter(|entry| entry.kind == "tile").collect();
-        assert_eq!(
-            tiles
-                .iter()
-                .filter(|entry| entry.tile.as_ref().unwrap().fluid.is_some())
-                .count(),
-            1
-        );
-        assert_eq!(
-            tiles
-                .iter()
-                .filter(|entry| entry.tile.as_ref().unwrap().destroys_dropped_items)
-                .count(),
-            2
-        );
-        let state = crate::app::AppState::default();
-        state
-            .runtime
-            .lock()
-            .unwrap()
-            .install_context("test".into(), store)
-            .unwrap();
-        for (name, fluid, destroy) in [
-            ("water", Some("water"), false),
-            ("land", None, false),
-            ("lava", None, true),
-            ("empty-space", None, true),
-            ("bad", None, false),
-        ] {
-            let detail =
-                crate::app::prototype_detail(&state, "test".into(), "tile".into(), name.into())
-                    .unwrap()
-                    .unwrap();
-            let entry = tiles.iter().find(|entry| entry.name == name).unwrap();
-            for tile in [
-                entry.tile.as_ref().unwrap(),
-                detail.calculation.tile.as_ref().unwrap(),
-            ] {
-                assert_eq!(tile.fluid.as_deref(), fluid, "{name}");
-                assert_eq!(tile.destroys_dropped_items, destroy, "{name}");
-            }
-        }
-        let fluid =
-            crate::app::prototype_detail(&state, "test".into(), "fluid".into(), "water".into())
-                .unwrap()
-                .unwrap();
-        assert_eq!(
-            fluid
-                .calculation
-                .stats
-                .iter()
-                .find(|s| s.key == "heat-capacity")
-                .unwrap()
-                .value,
-            1000.0
-        );
-        let pump = crate::app::prototype_detail(
-            &state,
-            "test".into(),
-            "offshore-pump".into(),
-            "pump".into(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            pump.calculation
-                .stats
-                .iter()
-                .find(|s| s.key == "pumping-rate")
-                .unwrap()
-                .value,
-            30.0
-        );
-    }
-    #[test]
-    fn recipe_rows_distinguish_expected_quantities_from_baseline_rates() {
-        let state = crate::app::AppState::default();
-        state
-            .runtime
-            .lock()
-            .unwrap()
-            .install_context("test".into(), store())
-            .unwrap();
-        let detail =
-            crate::app::prototype_detail(&state, "test".into(), "recipe".into(), "ore".into())
-                .unwrap()
-                .unwrap();
-        assert_eq!(detail.ingredients[0].base_rate, Some(1.5));
-        assert_eq!(detail.results[0].amount, 2.0);
-        assert_eq!(detail.results[0].base_rate, Some(1.0));
-        assert_eq!(detail.results[0].probability, 0.5);
-        let resource = crate::app::prototype_detail(
-            &state,
-            "test".into(),
-            "resource".into(),
-            "ore-node".into(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(resource.ingredients[0].name, "water");
-        assert_eq!(resource.ingredients[0].amount, 1.0);
-        assert_eq!(resource.ingredients[0].base_rate, Some(0.5));
-        assert_eq!(resource.results[0].base_rate, Some(1.0));
-        let tech = crate::app::prototype_detail(
-            &state,
-            "test".into(),
-            "technology".into(),
-            "test-tech".into(),
-        )
-        .unwrap()
-        .unwrap()
-        .calculation
-        .research
-        .unwrap();
-        assert_eq!(tech.units, Some(10));
-        assert_eq!(tech.ingredients[0].total, Some(20.0));
-        let planet = crate::app::prototype_detail(
-            &state,
-            "test".into(),
-            "planet".into(),
-            "test-planet".into(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(planet.calculation.surface_properties["gravity"], 10.0);
-    }
     #[test]
     fn vanilla_calculation_facts_serialize_as_finite_si_values() {
         let dump =

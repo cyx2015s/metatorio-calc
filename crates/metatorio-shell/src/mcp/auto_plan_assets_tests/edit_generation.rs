@@ -142,7 +142,7 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
 
 #[tokio::test]
 async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project() {
-    let state = AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap());
+    let state = AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap());
     // Restoring the focused factory schedules its ordinary solve as a follow-up.
     {
         let mut runtime = state.runtime.lock().unwrap();

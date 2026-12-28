@@ -16,6 +16,9 @@ members = [
     "crates/metatorio-core",
     "crates/metatorio-runtime",
     "crates/metatorio-insights",
+    "crates/metatorio-browser",
+    "crates/metatorio-extensions",
+    "crates/metatorio-bundle",
     "crates/metatorio-blueprint",
     "crates/metatorio-icons",
     "crates/metatorio-shell",
@@ -42,6 +45,9 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-browser = { path = "crates/metatorio-browser", default-features = false }
+metatorio-extensions = { path = "crates/metatorio-extensions", default-features = false }
+metatorio-bundle = { path = "crates/metatorio-bundle", default-features = false }
 metatorio-tasks = { path = "crates/metatorio-tasks" }
 metatorio-games = { path = "crates/metatorio-games" }
 metatorio-ecs = { path = "vendor/ecs" }

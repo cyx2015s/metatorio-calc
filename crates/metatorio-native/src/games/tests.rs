@@ -217,7 +217,7 @@ mod bundled_plugins {
     use super::*;
     fn foundry_panel(rt: &tokio::runtime::Runtime, disable_editor: bool) -> GamesPanel {
         let mut games = App::new()
-            .add(metatorio_shell::extensions::bundled_games)
+            .add(metatorio_bundle::bundled_games)
             .try_finish(Games::assemble)
             .unwrap();
         if disable_editor {
@@ -413,7 +413,7 @@ mod bundled_plugins {
         let rt = runtime();
         let ctx = Context::default();
         let games = App::new()
-            .add(metatorio_shell::extensions::bundled_games)
+            .add(metatorio_bundle::bundled_games)
             .try_finish(Games::assemble)
             .unwrap();
         let dir = tempfile::tempdir().unwrap();

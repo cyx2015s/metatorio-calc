@@ -77,7 +77,8 @@ pub(super) fn mixed() -> String {
 #[test]
 fn detached_commands_select_different_cuts_of_one_solved_non_recipe_plant() {
     let games = App::new()
-        .add(crate::extensions::bundled_games)
+        .add(metatorio_runtime::factorio::install)
+        .add(install)
         .try_finish(Games::assemble)
         .unwrap();
     let descriptors = games.descriptors();
@@ -120,8 +121,7 @@ fn detached_commands_select_different_cuts_of_one_solved_non_recipe_plant() {
     assert_eq!(result["covers_all_activities"], false);
     assert!(!result["assumptions"].as_array().unwrap().is_empty());
     let blueprint =
-        metatorio_blueprint::decode_blueprint_string(result["blueprint_string"].as_str().unwrap())
-            .unwrap();
+        crate::decode_blueprint_string(result["blueprint_string"].as_str().unwrap()).unwrap();
     assert_eq!(blueprint.label.as_deref(), Some("菌株转化与太阳能"));
     let devices = blueprint.entities;
     assert!(devices.iter().any(|e| e.name == "solar-panel"));
@@ -158,7 +158,8 @@ fn detached_commands_select_different_cuts_of_one_solved_non_recipe_plant() {
 #[test]
 fn detached_command_keeps_the_solved_transfer_chain_outside_the_installed_pipe() {
     let games = App::new()
-        .add(crate::extensions::bundled_games)
+        .add(metatorio_runtime::factorio::install)
+        .add(install)
         .try_finish(Games::assemble)
         .unwrap();
     let mut doc: AppDocument = serde_json::from_str(&mixed()).unwrap();
@@ -249,13 +250,14 @@ fn detached_command_keeps_the_solved_transfer_chain_outside_the_installed_pipe()
 #[test]
 fn catalog_attachment_follows_service_and_universe_is_not_an_implicit_local_factory() {
     let mut games = App::new()
-        .add(crate::extensions::bundled_games)
+        .add(metatorio_runtime::factorio::install)
+        .add(install)
         .try_finish(Games::assemble)
         .unwrap();
     let document = mixed();
     let source = Source {
         document: &document,
-        data: Some(crate::app::DEMO_DUMP.as_bytes()),
+        data: Some(include_bytes!("../../../../assets/demo_dump.json")),
     };
     let installed = |games: &Games| games.open(ID, source, "{}").unwrap();
     let loaded = installed(&games);

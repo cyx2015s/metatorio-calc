@@ -92,22 +92,22 @@ fn check(id: &'static str) -> Node<Box<dyn Inspector>> {
 #[test]
 fn only_the_bundled_host_chooses_a_catalog_example_and_startup_document() {
     let custom = Extensions::assemble(App::new().add(loaders::install)).unwrap();
-    let bundled = Extensions::bundled().unwrap();
+    let bundled = metatorio_bundle::BUNDLED.install().unwrap();
     let catalog = |extensions: &Extensions| {
         extensions
-            .loaders
+            .loaders()
             .descriptors()
             .into_iter()
             .find(|d| d.is_default)
             .unwrap()
     };
     assert!(catalog(&custom).example.is_none());
-    assert!(custom.loaders.startup_example().is_none());
+    assert!(custom.loaders().startup_example().is_none());
     assert_eq!(
         catalog(&bundled).example.unwrap().document,
         include_str!("../../../example/extensions/ore-washing/washing.json")
     );
-    assert_eq!(bundled.loaders.startup_example().unwrap().0, "foundry");
+    assert_eq!(bundled.loaders().startup_example().unwrap().0, "foundry");
 }
 
 #[test]

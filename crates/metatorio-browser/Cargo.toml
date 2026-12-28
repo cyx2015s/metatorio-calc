@@ -1,0 +1,24 @@
+[package]
+name = "metatorio-browser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Factorio prototype browser contract and optional detail provider"
+
+[features]
+default = []
+details = []
+specta = ["dep:specta", "metatorio-runtime/specta", "metatorio-core/specta", "metatorio-data/specta"]
+
+[dependencies]
+ecs-app.workspace = true
+metatorio-games.workspace = true
+metatorio-core = { path = "../metatorio-core" }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

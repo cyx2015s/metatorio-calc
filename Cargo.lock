@@ -3454,6 +3454,7 @@ name = "metatorio-app"
 version = "1.7.5"
 dependencies = [
  "clap",
+ "metatorio-bundle",
  "metatorio-core",
  "metatorio-runtime",
  "metatorio-shell",
@@ -3477,9 +3478,11 @@ name = "metatorio-blueprint"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "ecs-app",
  "flate2",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-games",
  "metatorio-runtime",
  "metatorio-solver",
  "rayon",
@@ -3487,6 +3490,35 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+]
+
+[[package]]
+name = "metatorio-browser"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "specta",
+]
+
+[[package]]
+name = "metatorio-bundle"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-activity-io",
+ "metatorio-blueprint",
+ "metatorio-browser",
+ "metatorio-extensions",
+ "metatorio-foundry",
+ "metatorio-insights",
+ "metatorio-runtime",
 ]
 
 [[package]]
@@ -3532,6 +3564,24 @@ name = "metatorio-ecs"
 version = "0.1.0"
 
 [[package]]
+name = "metatorio-extensions"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-activity-io",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-json",
+ "metatorio-lua",
+ "metatorio-runtime",
+ "serde",
+ "serde_json",
+ "specta",
+ "tempfile",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "metatorio-foundry"
 version = "0.1.0"
 dependencies = [
@@ -3566,6 +3616,7 @@ name = "metatorio-headless"
 version = "1.7.5"
 dependencies = [
  "clap",
+ "metatorio-bundle",
  "metatorio-games",
  "metatorio-shell",
  "serde",
@@ -3629,6 +3680,7 @@ dependencies = [
  "ecs-app",
  "eframe",
  "egui",
+ "metatorio-bundle",
  "metatorio-core",
  "metatorio-data",
  "metatorio-foundry",
@@ -3689,14 +3741,16 @@ dependencies = [
  "ecs-app",
  "metatorio-activity-io",
  "metatorio-blueprint",
+ "metatorio-browser",
+ "metatorio-bundle",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-extensions",
  "metatorio-foundry",
  "metatorio-games",
  "metatorio-icons",
  "metatorio-insights",
  "metatorio-json",
- "metatorio-lua",
  "metatorio-runtime",
  "metatorio-solver",
  "metatorio-tasks",

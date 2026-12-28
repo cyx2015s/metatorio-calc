@@ -1,12 +1,12 @@
 //! Use the generic game host only. Neither production nor the LP needs a
 //! dispatch branch for this transport. Legacy inputs follow the file importer.
 use ecs_app::App;
+use metatorio_bundle::bundled_games;
 use metatorio_core::DualVar;
 #[cfg(feature = "highs")]
 use metatorio_games::Request;
 use metatorio_games::{Games, Source};
 use metatorio_runtime::factorio;
-use metatorio_shell::extensions::bundled_games;
 #[cfg(feature = "highs")]
 use metatorio_shell::extensions::select_providers;
 use serde_json::{Value, json};
@@ -30,12 +30,12 @@ fn input(document: &str) -> Source<'_> {
 #[test]
 fn a_mixed_extension_bundle_cannot_mount_an_unrelated_project_loader() {
     use metatorio_runtime::Runtime;
-    use metatorio_shell::{app::AppState, extensions::Extensions};
+    use metatorio_shell::app::AppState;
 
     // Both installations expose the same labels and providers, but a
     // prepared loader may have captured private, per-host configuration.
-    let mut mixed = Extensions::bundled().unwrap();
-    let other = Extensions::bundled().unwrap();
+    let mut mixed = metatorio_bundle::BUNDLED.install().unwrap();
+    let other = metatorio_bundle::BUNDLED.install().unwrap();
     assert!(!other.games().same_instance(mixed.games()));
     mixed.inspections = other.inspections;
     let state = AppState::with_extensions(mixed);
@@ -214,7 +214,7 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
     use ecs_app::order::Node;
     use metatorio_data::store::{Annotation, CatalogBuilder};
     use metatorio_games::{Capability, Operation, Preference, Provider, Service};
-    use metatorio_shell::{app::AppState, extensions::Extensions};
+    use metatorio_shell::app::AppState;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -243,7 +243,9 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
         }
     }
     let workspace_receipt = |games: &Games| {
-        let plugins = Extensions::with_games(games.clone(), std::iter::empty::<&Path>()).unwrap();
+        let plugins = metatorio_bundle::BUNDLED
+            .with_games(games.clone(), std::iter::empty::<&Path>())
+            .unwrap();
         let dump = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../example/extensions/purchases/dump.json");
         let host = AppState::with_extensions(plugins)
@@ -516,7 +518,7 @@ fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
     let error = games.open(factorio::ID, input(ORDERS), "{}").err().unwrap();
     assert!(error.contains("Inspector"), "{error}");
     for assembly in [
-        Extensions::with_games(games, std::iter::empty::<&Path>()),
+        metatorio_bundle::BUNDLED.with_games(games, std::iter::empty::<&Path>()),
         Extensions::assemble(app().add(loaders::install)),
     ] {
         assert_eq!(assembly.err().as_deref(), Some(error.as_str()));
@@ -531,7 +533,6 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
         message::InspectionAction,
         settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
     };
-    use metatorio_shell::extensions::Extensions;
     use std::{path::Path, sync::Arc};
 
     struct Batch;
@@ -556,7 +557,9 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
     );
     let mut games = app.try_finish(Games::assemble).unwrap();
 
-    let groups = Extensions::with_games(games.clone(), std::iter::empty::<&Path>()).unwrap();
+    let groups = metatorio_bundle::BUNDLED
+        .with_games(games.clone(), std::iter::empty::<&Path>())
+        .unwrap();
     let reader = groups.inspections.project_loader();
     assert!(
         reader
@@ -638,5 +641,9 @@ fn native_embedded_and_offline_projects_share_service_fields_without_an_inspecto
     );
     let duplicate = repeat.try_finish(Games::assemble).unwrap();
     assert!(duplicate.open(factorio::ID, input(ORDERS), "{}").is_err());
-    assert!(Extensions::with_games(duplicate, std::iter::empty::<&Path>()).is_err());
+    assert!(
+        metatorio_bundle::BUNDLED
+            .with_games(duplicate, std::iter::empty::<&Path>())
+            .is_err()
+    );
 }

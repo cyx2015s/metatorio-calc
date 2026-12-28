@@ -5,8 +5,8 @@ fn a_retired_choice_stays_visible_until_explicitly_repaired() {
     let ctx = Context::default();
     let adapter = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions/twin-mill/adapter.json");
-    let providers = Extensions::with_lua([adapter]).unwrap();
-    let mut panel = ProcessPanel::from_providers(Ok(providers.loaders));
+    let providers = metatorio_bundle::BUNDLED.with_lua([adapter]).unwrap();
+    let mut panel = ProcessPanel::from_providers(Ok(providers.into_loaders()));
     let source = include_str!("../../../../../example/extensions/twin-mill/order.json")
         .replace("\"once\"", "\"old\"");
     panel.open("twin-mill", source.clone());
@@ -39,12 +39,13 @@ fn a_retired_choice_stays_visible_until_explicitly_repaired() {
 // The next file has a *valid* enum value the adapter cannot turn into an LP.
 fn unsupported_import(ctx: &Context) -> ProcessPanel {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions");
-    let providers = Extensions::with_lua([
-        root.join("twin-mill/adapter.json"),
-        root.join("line-exchange/adapter.json"),
-    ])
-    .unwrap();
-    let mut panel = ProcessPanel::from_providers(Ok(providers.loaders));
+    let providers = metatorio_bundle::BUNDLED
+        .with_lua([
+            root.join("twin-mill/adapter.json"),
+            root.join("line-exchange/adapter.json"),
+        ])
+        .unwrap();
+    let mut panel = ProcessPanel::from_providers(Ok(providers.into_loaders()));
     let example = |p: &ProcessPanel, id: &str| {
         p.providers
             .iter()

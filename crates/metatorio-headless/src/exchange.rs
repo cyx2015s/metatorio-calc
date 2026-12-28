@@ -50,6 +50,7 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
     )
     .and_then(|input| {
         offline(
+            metatorio_bundle::BUNDLED,
             &args.project_path,
             &args.dump,
             args.project,

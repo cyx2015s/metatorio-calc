@@ -227,7 +227,7 @@ fn a_foreign_text_order_survives_copy_solve_and_save_as() {
     finish(&mut panel, &ctx);
     assert_eq!(fs::read(copy).unwrap(), original);
 
-    let bundled = Extensions::bundled().unwrap().loaders;
+    let bundled = metatorio_bundle::BUNDLED.install().unwrap().into_loaders();
     let installed = bundled.descriptors().iter().any(|d| d.id == "weaving");
     let mut host = ProcessPanel::from_providers(Ok(bundled));
     finish(&mut host, &ctx);
@@ -258,7 +258,10 @@ fn a_foreign_text_order_survives_copy_solve_and_save_as() {
 fn save_checkpoint_tracks_undo_and_failed_replacement_keeps_drafts() {
     let ctx = Context::default();
     let temp = tempfile::tempdir().unwrap();
-    let mut panel = ProcessPanel::from_providers(Ok(Extensions::bundled().unwrap().loaders));
+    let mut panel = ProcessPanel::from_providers(Ok(metatorio_bundle::BUNDLED
+        .install()
+        .unwrap()
+        .into_loaders()));
     finish(&mut panel, &ctx);
     panel.document.as_mut().unwrap().form.draft[0] = "101".into();
     panel.apply();
@@ -325,9 +328,10 @@ fn offline_replay_preserves_lua_source_and_requires_fresh_consent() {
     let ctx = Context::default();
     let tmp = tempfile::tempdir().unwrap();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/twin-mill");
-    let loaders = Extensions::with_lua([dir.join("adapter.json")])
+    let loaders = metatorio_bundle::BUNDLED
+        .with_lua([dir.join("adapter.json")])
         .unwrap()
-        .loaders;
+        .into_loaders();
     let order = fs::read_to_string(dir.join("order.json")).unwrap();
     let source = format!("\u{feff}{}\n", order.replace("\"once\"", "\"recover\""));
     let raw = pack(&loaders, "twin-mill", &source, None).unwrap();
@@ -392,7 +396,7 @@ fn offline_replay_preserves_lua_source_and_requires_fresh_consent() {
 }
 
 fn counted(revision: &'static str, calls: Arc<AtomicUsize>, changed: bool) -> Loaders {
-    let mut app = ecs_app::App::new().add(metatorio_shell::extensions::bundled_catalog);
+    let mut app = ecs_app::App::new().add(metatorio_bundle::bundled_catalog);
     let loader = Loader::new("refinery", "for replay", move |_| {
         calls.fetch_add(1, SeqCst);
         let text = if changed {
@@ -440,7 +444,7 @@ fn inspection_is_inert_and_even_a_matching_adapter_must_reproduce_the_preview() 
 #[test]
 fn an_editable_example_does_not_run_on_entry_in_an_embedded_host() {
     use metatorio_shell::activities::editor::Editor;
-    let mut app = ecs_app::App::new().add(metatorio_shell::extensions::bundled_catalog);
+    let mut app = ecs_app::App::new().add(metatorio_bundle::bundled_catalog);
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let loader = Loader::new("refinery", "external", move |text| {

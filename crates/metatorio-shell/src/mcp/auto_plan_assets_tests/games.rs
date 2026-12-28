@@ -1,11 +1,11 @@
 use super::*;
-use crate::extensions::{Extensions, select_providers};
+use crate::extensions::select_providers;
 use ecs_app::App;
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::suggestion::Recommendations;
 
 fn configured(selection: &str) -> MetatorioMcp {
-    let mut app = App::new().add(crate::extensions::bundled_games);
+    let mut app = App::new().add(metatorio_bundle::bundled_games);
     app.provide::<Provider>(Provider::new::<Recommendations>(
         "quiet",
         "Quiet",
@@ -14,7 +14,9 @@ fn configured(selection: &str) -> MetatorioMcp {
     ));
     let games = select_providers(app.try_finish(Games::assemble).unwrap(), selection).unwrap();
     let state = AppState::with_extensions(
-        Extensions::with_games(games, Vec::<std::path::PathBuf>::new()).unwrap(),
+        metatorio_bundle::BUNDLED
+            .with_games(games, Vec::<std::path::PathBuf>::new())
+            .unwrap(),
     );
     {
         let mut rt = state.runtime.lock().unwrap();
@@ -182,7 +184,7 @@ async fn check_native_cancellation(mounted: bool) {
     let ready = Arc::new(tokio::sync::Notify::new());
     let (release, wait) = std::sync::mpsc::channel();
     let wait = std::sync::Mutex::new(wait);
-    let mut app = App::new().add(crate::extensions::bundled_games);
+    let mut app = App::new().add(metatorio_bundle::bundled_games);
     let started = ready.clone();
     app.provide::<Provider>(Provider::new::<Recommendations>(
         "slow",
@@ -198,7 +200,9 @@ async fn check_native_cancellation(mounted: bool) {
         }),
     ));
     let games = app.try_finish(Games::assemble).unwrap();
-    let extensions = Extensions::with_games(games, Vec::<std::path::PathBuf>::new()).unwrap();
+    let extensions = metatorio_bundle::BUNDLED
+        .with_games(games, Vec::<std::path::PathBuf>::new())
+        .unwrap();
     let state = if mounted {
         AppState::with_extensions(extensions)
     } else {

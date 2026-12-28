@@ -32,7 +32,13 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
         limit,
         recipe: args.quote_recipe.as_deref(),
     });
-    let report = analyze_window(&args.project_path, &args.dump, &read(&args.request)?, range)
-        .map_err(|e| json!({"code":"analysis-error","message":e}))?;
+    let report = analyze_window(
+        metatorio_bundle::BUNDLED,
+        &args.project_path,
+        &args.dump,
+        &read(&args.request)?,
+        range,
+    )
+    .map_err(|e| json!({"code":"analysis-error","message":e}))?;
     write_json(&report)
 }

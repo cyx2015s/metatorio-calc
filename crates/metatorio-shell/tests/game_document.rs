@@ -2,7 +2,6 @@
 //! Test the same commands as the desktop, with a host-supplied file picker.
 use metatorio_shell::{
     app::{AppState, cancel_analysis},
-    extensions::Extensions,
     games::host::{
         Companion, GameDocumentEdit, close_game_document, edit_game_document, open_game_document,
         query_game_document, save_game_document,
@@ -16,7 +15,7 @@ const DATA: &[u8] = include_bytes!("../../../example/extensions/purchases/dump.j
 const FOUNDRY: &str = include_str!("../../metatorio-foundry/fixtures/brass-oriented.json");
 
 fn host() -> AppState {
-    AppState::with_extensions(Extensions::bundled().unwrap())
+    AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap())
 }
 
 fn data(prompt: &str) -> Result<Option<Companion>, String> {
@@ -282,7 +281,7 @@ fn parameters(input: &str) -> GameDocumentEdit {
 
 #[tokio::test]
 async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() {
-    let state = AppState::games_only(Extensions::bundled().unwrap().games().clone());
+    let state = AppState::games_only(metatorio_bundle::BUNDLED.install().unwrap().games().clone());
     assert!(!state.has_workspace());
     for (game, source, selection, change, field, before, after) in [
         (

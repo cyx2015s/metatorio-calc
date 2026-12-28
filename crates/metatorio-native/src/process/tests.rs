@@ -115,7 +115,7 @@ fn a_host_can_omit_the_editable_adapter_and_even_all_examples() {
     let ctx = Context::default();
     let mut panel = ProcessPanel::from_providers(
         App::new()
-            .add(metatorio_shell::extensions::bundled_catalog)
+            .add(metatorio_bundle::bundled_catalog)
             .try_finish(Loaders::assemble),
     );
     finish(&mut panel, &ctx);
@@ -313,7 +313,11 @@ fn native_controls_require_consent_and_copy_the_registered_export() {
 #[test]
 fn native_pricing_and_full_highs_use_the_same_document_and_manifest() {
     let ctx = Context::default();
-    let mut panel = ProcessPanel::from_providers(Extensions::bundled().map(|e| e.loaders));
+    let mut panel = ProcessPanel::from_providers(
+        metatorio_bundle::BUNDLED
+            .install()
+            .map(|e| e.into_loaders()),
+    );
     finish(&mut panel, &ctx);
     let revision = panel
         .document
@@ -473,9 +477,9 @@ fn lua_mill_rewires_a_grid_and_replays_without_reusing_results_or_consent() {
     const ORDER: &str = include_str!("../../../../example/extensions/twin-mill/order.json");
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions/twin-mill/adapter.json");
-    let providers = Extensions::with_lua([manifest]).unwrap();
+    let providers = metatorio_bundle::BUNDLED.with_lua([manifest]).unwrap();
     let ctx = Context::default();
-    let mut panel = ProcessPanel::from_providers(Ok(providers.loaders));
+    let mut panel = ProcessPanel::from_providers(Ok(providers.into_loaders()));
     finish(&mut panel, &ctx);
     for button in ["载入模型", "每秒 12 份铁粉", "校验并载入"] {
         click(&mut panel, &ctx, button);
@@ -562,7 +566,7 @@ fn lua_mill_rewires_a_grid_and_replays_without_reusing_results_or_consent() {
             }
         })
         .unwrap();
-    let standalone = Extensions::bundled().unwrap().loaders;
+    let standalone = metatorio_bundle::BUNDLED.install().unwrap().into_loaders();
     let replay = standalone
         .evaluate("catalog", frozen, Mode::Full(None), true)
         .unwrap();

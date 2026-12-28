@@ -94,7 +94,7 @@ fn open(root: &Path) -> Arc<dyn Host> {
     let mut a = App::new()
         .add(loaders::install)
         .add(metatorio_runtime::factorio::install_game)
-        .add(metatorio_shell::app::browse::install)
+        .add(metatorio_browser::install)
         .add(metatorio_insights::equipment)
         .add(metatorio_insights::profile_trace);
     // Intentionally reversed. A dependency orders columns, not UI panels.
@@ -248,7 +248,7 @@ fn embedding_checks_every_context_against_the_actual_installation() {
             .with_workspace(preloaded(bare.clone()))
             .is_err()
     );
-    AppState::with_extensions(Extensions::bundled().unwrap())
+    AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap())
         .with_workspace(preloaded(bare))
         .unwrap();
 }
@@ -270,7 +270,7 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
     AppState::with_extensions(no_passes)
         .with_workspace(preloaded(bare.clone()))
         .unwrap();
-    let builtin = || Extensions::bundled().unwrap();
+    let builtin = || metatorio_bundle::BUNDLED.install().unwrap();
     assert!(
         AppState::with_extensions(builtin())
             .with_workspace(preloaded(bare))
@@ -417,7 +417,8 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
         .unwrap()
         .analyze_run(false, req.query, |_, _| {})
         .unwrap();
-    Extensions::bundled()
+    metatorio_bundle::BUNDLED
+        .install()
         .unwrap()
         .inspections
         .inspect_run(&mut run)
@@ -430,7 +431,7 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
     assert!(error.contains("CatalogPasses"), "{error}");
     assert_eq!(serde_json::to_value(run.report()).unwrap(), before);
 
-    let offline = app::offline::analyze(&source, &data, query)
+    let offline = app::offline::analyze(metatorio_bundle::BUNDLED, &source, &data, query)
         .unwrap()
         .result
         .report;

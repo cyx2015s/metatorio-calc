@@ -1,0 +1,21 @@
+[package]
+name = "metatorio-bundle"
+version = "0.1.0"
+edition = "2024"
+description = "Plugin choices and example data for the Metatorio distribution"
+license = "MIT"
+publish = false
+
+[features]
+blueprint = ["dep:metatorio-blueprint"]
+highs = ["metatorio-foundry/highs", "metatorio-runtime/highs", "metatorio-blueprint?/highs"]
+
+[dependencies]
+ecs-app.workspace = true
+metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
+metatorio-extensions.workspace = true
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+metatorio-browser = { workspace = true, features = ["details"] }
+metatorio-blueprint = { path = "../metatorio-blueprint", default-features = false, optional = true }
+metatorio-insights = { path = "../metatorio-insights" }
+metatorio-foundry = { path = "../metatorio-foundry", default-features = false }

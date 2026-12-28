@@ -31,7 +31,7 @@ fn handler(extensions: Extensions) -> MetatorioMcp {
 fn mill() -> MetatorioMcp {
     let adapter = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../example/extensions/twin-mill/adapter.json");
-    handler(Extensions::with_lua([adapter]).unwrap())
+    handler(metatorio_bundle::BUNDLED.with_lua([adapter]).unwrap())
 }
 
 fn args<T: serde::de::DeserializeOwned>(value: Value) -> Parameters<T> {
@@ -184,7 +184,7 @@ async fn installed_mill_rewires_a_private_document_with_a_complete_export() {
 
 #[tokio::test]
 async fn consent_and_loader_selection_stay_explicit() {
-    let plain = handler(Extensions::bundled().unwrap());
+    let plain = handler(metatorio_bundle::BUNDLED.install().unwrap());
     let error = plain
         .activity_loaders(args(json!({"loader":MILL})))
         .await
@@ -230,7 +230,7 @@ async fn cancellation_targets_the_mcp_job_and_never_a_desktop_operation() {
     let (release, wait_for_release) = std::sync::mpsc::channel();
     let wait_for_release = Mutex::new(wait_for_release);
     let timeout = Duration::from_secs(30);
-    let mut assembly = App::new().add(crate::extensions::bundled_catalog);
+    let mut assembly = App::new().add(metatorio_bundle::bundled_catalog);
     assembly.provide::<Loaders>(Node::new(
         "gate",
         Loader::new("gate", "wait for cancellation", move |_| {
@@ -374,7 +374,7 @@ async fn custom_text_survives_field_edits_and_recovery_in_a_different_host() {
             })))
             .await,
     );
-    let offline = handler(Extensions::bundled().unwrap());
+    let offline = handler(metatorio_bundle::BUNDLED.install().unwrap());
     let read = payload(
         offline
             .inspect_activity_project(args(json!({
@@ -409,7 +409,7 @@ async fn package_replays_all_columns_even_from_a_paged_preview_without_the_loade
             .is_err()
     );
     let file = payload(mcp.pack_activity_project(pack(rev)).await);
-    let offline = handler(Extensions::bundled().unwrap());
+    let offline = handler(metatorio_bundle::BUNDLED.install().unwrap());
     for (client, expected) in [(&mcp, "matching"), (&offline, "missing")] {
         let contents = payload(
             client

@@ -11,6 +11,8 @@ default = ["highs"]
 highs = ["metatorio-runtime/highs", "metatorio-solver/highs"]
 
 [dependencies]
+ecs-app.workspace = true
+metatorio-games.workspace = true
 base64 = "0.22"
 flate2 = "1"
 rayon = "1"

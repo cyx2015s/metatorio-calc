@@ -118,7 +118,7 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
     std::fs::write(&dump_path, synthetic_dump_json().to_string()).unwrap();
 
     let host: Arc<dyn Host> = Arc::new(TestHost {
-        state: AppState::default(),
+        state: AppState::configured(metatorio_bundle::BUNDLED),
         dir: app_dir,
     });
     restore_contexts(&host);

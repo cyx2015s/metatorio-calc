@@ -1,7 +1,7 @@
 //! Plugin boundaries, including protocol and replay failures, with tiny
 //! modules independent of the large game-data regression.
 use super::*;
-use crate::extensions::Extensions;
+use crate::Extensions;
 use std::{fs, path::PathBuf};
 
 use crate::profiles::ProfileSource;

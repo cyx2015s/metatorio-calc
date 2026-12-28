@@ -157,7 +157,7 @@ fn load_project(
         Runtime::new()
     };
     Ok(Some(
-        AppState::default()
+        AppState::configured(metatorio_bundle::BUNDLED)
             .with_workspace(runtime)?
             .with_local_dump(
                 &dump,
@@ -171,10 +171,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     const TITLE: &str = "Metatorio · 原生实验编辑器";
     let options = Options::parse();
     if options.games {
-        return desktop::run_games(
-            TITLE,
-            metatorio_shell::extensions::Extensions::configured_games()?,
-        );
+        return desktop::run_games(TITLE, metatorio_bundle::BUNDLED.configured_games()?);
     }
     let profile = options.dump.clone().zip(options.capture.clone());
     let projects = if options.processes || profile.is_some() {

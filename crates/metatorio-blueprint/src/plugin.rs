@@ -1,9 +1,11 @@
 //! The Factorio layout SDK. An unpinned host offers all strategies in
 //! installation order. Both a user choice and a configured default are
 //! strict: an inapplicable strategy may not fall through to another one.
-use super::BlueprintGenerateOptions;
+mod report;
+pub use report::*;
+
+use crate::{FluidPortRegistry, Planner, PlannerInfo};
 use ecs_app::{App, Slots, order::Node};
-use metatorio_blueprint::{FluidPortRegistry, Planner, PlannerInfo};
 use metatorio_data::store::{CatalogBuilder, PrototypeCatalog};
 use metatorio_games::{Capability, Games, Operation, Provider, Selected, Service};
 use metatorio_runtime::{
@@ -88,12 +90,12 @@ pub fn register(app: &mut App, planner: Arc<dyn Planner>) {
 
 pub fn install(app: &mut App) {
     install_service(app);
-    for planner in metatorio_blueprint::standard_planners() {
+    for planner in crate::standard_planners() {
         register(app, planner);
     }
 }
 
-pub(super) type Binding<'a> = (PlannerInfo, &'a dyn Planner);
+type Binding<'a> = (PlannerInfo, &'a dyn Planner);
 
 fn bind(selected: Selected<'_, Layout>) -> Binding<'_> {
     let info = PlannerInfo {
@@ -103,7 +105,7 @@ fn bind(selected: Selected<'_, Layout>) -> Binding<'_> {
     (info, selected.provider)
 }
 
-pub(super) fn available(games: &Games) -> Result<Vec<PlannerInfo>, String> {
+fn available(games: &Games) -> Result<Vec<PlannerInfo>, String> {
     Ok(games
         .alternatives::<Layout>()?
         .into_iter()
@@ -114,10 +116,7 @@ pub(super) fn available(games: &Games) -> Result<Vec<PlannerInfo>, String> {
 /// Only the workspace's automatic layout mode tries applicable providers
 /// in installation order. A pinned provider or an explicit user choice
 /// always runs alone. Disabled and empty installations remain errors.
-pub(super) fn choose<'a>(
-    games: &'a Games,
-    requested: Option<&str>,
-) -> Result<Vec<Binding<'a>>, String> {
+fn choose<'a>(games: &'a Games, requested: Option<&str>) -> Result<Vec<Binding<'a>>, String> {
     if let Some(id) = requested {
         return Ok(vec![bind(games.select::<Layout>(Some(id))?)]);
     }

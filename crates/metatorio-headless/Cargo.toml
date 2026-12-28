@@ -9,14 +9,15 @@ description = "切向量化：纯 MCP 服务（无 GUI，不链接 tauri/webview
 
 [features]
 default = ["all-lp"]
-blueprint = ["metatorio-shell/blueprint"]
+blueprint = ["metatorio-shell/blueprint", "metatorio-bundle/blueprint"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["metatorio-shell/clarabel"]
-highs = ["metatorio-shell/highs"]
+highs = ["metatorio-bundle/highs", "metatorio-shell/highs"]
 microlp = ["metatorio-shell/microlp"]
 soplex = ["metatorio-shell/soplex"]
 
 [dependencies]
+metatorio-bundle.workspace = true
 metatorio-shell = { path = "../metatorio-shell", default-features = false }
 metatorio-games = { workspace = true, features = ["cli"] }
 serde = "1"

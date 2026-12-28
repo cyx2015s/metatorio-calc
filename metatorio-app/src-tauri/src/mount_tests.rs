@@ -7,7 +7,9 @@ use metatorio_shell::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn extensions(games: Games) -> Extensions {
-    Extensions::with_games(games, std::iter::empty::<PathBuf>()).unwrap()
+    metatorio_bundle::BUNDLED
+        .with_games(games, std::iter::empty::<PathBuf>())
+        .unwrap()
 }
 
 #[test]

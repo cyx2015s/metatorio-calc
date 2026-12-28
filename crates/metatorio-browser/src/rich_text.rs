@@ -139,6 +139,40 @@ pub fn plain_text_with(
     result
 }
 
+/// 匹配用的归一化：小写 + 去掉分隔符（连字符/下划线/空白，含全角与 Unicode 破折号）。
+///
+/// 名字里的分隔符几乎不可预测——同一个原型会被写成 `processing-unit`、
+/// `processing_unit`、`processing unit`，中文 mod 名里也常夹空格。因此**只对
+/// 比较用的字符串**去掉这些字符；返回给调用方的 `name` / `localized_name`
+/// 仍是原型原名（要拿它去 dispatch）。
+pub fn normalize_for_match(value: &str) -> String {
+    plain_text(value)
+        .chars()
+        .map(|ch| {
+            if ('\u{ff01}'..='\u{ff5e}').contains(&ch) {
+                char::from_u32(ch as u32 - 0xfee0).unwrap()
+            } else {
+                ch
+            }
+        })
+        .flat_map(char::to_lowercase)
+        .filter(|ch| !is_separator(*ch))
+        .collect()
+}
+
+fn is_separator(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '-' | '_' | '\u{2010}'
+                ..='\u{2015}' // 各种 Unicode 连字符/破折号
+                | '\u{2212}'               // 减号
+                | '\u{ff0d}'               // 全角连字符
+                | '\u{ff3f}' // 全角下划线
+                | '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+        )
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -153,11 +187,7 @@ mod tests {
                 "{source}"
             );
             if let Some(normalized) = case["normalized"].as_str() {
-                assert_eq!(
-                    crate::app::normalize_for_match(source),
-                    normalized,
-                    "{source}"
-                );
+                assert_eq!(super::normalize_for_match(source), normalized, "{source}");
             }
         }
     }

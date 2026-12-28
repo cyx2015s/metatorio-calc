@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["all-lp"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["metatorio-runtime/clarabel", "metatorio-shell/clarabel"]
-highs = ["metatorio-runtime/highs", "metatorio-shell/highs"]
+highs = ["metatorio-bundle/highs", "metatorio-runtime/highs", "metatorio-shell/highs"]
 microlp = ["metatorio-runtime/microlp", "metatorio-shell/microlp"]
 soplex = ["metatorio-runtime/soplex", "metatorio-shell/soplex"]
 
@@ -26,6 +26,7 @@ soplex = ["metatorio-runtime/soplex", "metatorio-shell/soplex"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+metatorio-bundle = { workspace = true, features = ["blueprint"] }
 specta = { workspace = true }
 specta-typescript = "=0.0.13"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }

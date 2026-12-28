@@ -22,7 +22,7 @@ pub(super) async fn panel(
 #[tokio::test]
 async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_quality() {
     let directory = tempfile::tempdir().unwrap();
-    let state = AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap());
+    let state = AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap());
     state.contexts.lock().unwrap().dir = directory.path().join("contexts");
     let resource =
         json!({"autoplace":{"control":"ores"},"minable":{"result":"ore","mining_time":1}});

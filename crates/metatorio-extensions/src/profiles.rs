@@ -16,9 +16,9 @@ pub struct Description {
     pub profile: Option<profile::Profile>,
 }
 
-pub(crate) use metatorio_data::dump::{Parsed, parse, read_rules};
+pub use metatorio_data::dump::{Parsed, parse, read_rules};
 
-pub(crate) fn parse_with(
+pub fn parse_with(
     raw: &[u8],
     passes: &metatorio_runtime::factorio::CatalogPasses,
 ) -> Result<Parsed, String> {

@@ -5,10 +5,7 @@ use super::{
     offline::{self, Receipt},
     with_runtime,
 };
-use crate::{
-    activities::{Model, loaders::Loaders},
-    extensions::Extensions,
-};
+use crate::activities::{Model, loaders::Loaders};
 use metatorio_runtime::{
     AppMessage, EditGuard, FactoryId, ProjectId, ScopeAction, SolveAction, SolveSnapshot,
     analysis::exchange::{self, Port, Report},
@@ -138,6 +135,7 @@ fn run(snapshot: &SolveSnapshot, loaders: &Loaders, input: Input) -> Result<Outp
 
 /// No registry, settings, project paths or service are opened by the CLI.
 pub fn offline(
+    distribution: metatorio_extensions::Distribution,
     project_path: &Path,
     dump_path: &Path,
     project: Option<u64>,
@@ -146,7 +144,7 @@ pub fn offline(
 ) -> Result<Receipt<Output>, String> {
     use metatorio_runtime::analysis::AnalysisScope;
     let scope = factory.map(|id| AnalysisScope::Factory(FactoryId(id)));
-    let project = offline::read(project_path, dump_path, project, scope)?;
+    let project = offline::read(distribution, project_path, dump_path, project, scope)?;
     let AnalysisScope::Factory(factory) = project.scope() else {
         unreachable!()
     };
@@ -154,7 +152,7 @@ pub fn offline(
         .runtime()
         .solve_snapshot_inputs(project.id(), factory)
         .map_err(|e| e.to_string())?;
-    let output = run(&snapshot, &Extensions::for_loader(&input.loader)?, input)?;
+    let output = run(&snapshot, &distribution.for_loader(&input.loader)?, input)?;
     Ok(offline::receipt(project, output))
 }
 

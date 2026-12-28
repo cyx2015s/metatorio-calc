@@ -1,54 +1,19 @@
-//! Optional prototype inspector. The edit catalog used to validate pickers
-//! remains available even in a host with no inspection UI.
-use super::*;
+//! Optional projection of Factorio catalog components into display facts.
+use crate::{Browser, FlowAmount, Prototype, PrototypeDetail, install_service, localized_name};
 use ecs_app::App;
-use metatorio_games::{Capability, Provider, Service};
-
-pub struct Browser;
-impl Capability for Browser {
-    const GAME: &'static str = metatorio_runtime::factorio::ID;
-    const ID: &'static str = "browse";
-    type Provider = dyn Fn(Prototype<'_>) -> Result<Option<PrototypeDetail>, String> + Send + Sync;
-}
-
-pub struct Prototype<'a> {
-    pub store: &'a PrototypeStore,
-    pub locale: &'a HashMap<String, String>,
-    pub kind: &'a str,
-    pub name: &'a str,
-}
-
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Lookup {
-    pub kind: String,
-    pub name: String,
-}
-
-impl metatorio_games::Operation for Browser {
-    type Document = metatorio_runtime::factorio::Project;
-    type Input = Lookup;
-    fn invoke<'a>(
-        document: &'a Self::Document,
-        inspect: metatorio_games::Selected<'a, Self>,
-        input: Lookup,
-    ) -> Result<impl serde::Serialize + 'a, String> {
-        let details = (inspect.provider)(Prototype {
-            store: document.store(),
-            locale: &HashMap::new(),
-            kind: &input.kind,
-            name: &input.name,
-        })?;
-        Ok(document.answer(details))
-    }
-}
-
-pub fn install_service(app: &mut App) {
-    app.provide::<Service>(Service::command::<Browser>(
-        "原型浏览",
-        "查看目录原型的属性和计算依据",
-    ));
-}
+use metatorio_data::{
+    BeaconComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
+    EntityComponent, FluidComponent, FusionGeneratorComponent, FusionReactorComponent,
+    GeneratorComponent, ItemComponent, MiningDrillComponent, PrototypeBaseComponent,
+    QualityComponent, ReactorComponent, RecipeComponent, ResourceEntityComponent,
+    store::PrototypeGroup,
+};
+use metatorio_games::Provider;
+use metatorio_runtime::prototype::{
+    EditorFacts, effective_probability, effective_recipe_categories, effective_resource_category,
+    surface_condition_text,
+};
+use std::sync::Arc;
 
 pub fn install(app: &mut App) {
     install_service(app);
@@ -271,6 +236,75 @@ pub fn details(
         detail.quality_module_speed = quality.module_speed_multiplier;
         detail.quality_module_productivity = quality.module_productivity_multiplier;
     }
-    detail.calculation = crate::prototype_calculation::calculation_detail(store, record);
+    detail.calculation = crate::calculation_detail(store, record);
     Ok(Some(detail))
+}
+
+fn ingredient_flow(ingredient: &metatorio_data::types::Ingredient) -> FlowAmount {
+    use metatorio_data::types::Ingredient;
+    match ingredient {
+        Ingredient::Item(item) => FlowAmount {
+            kind: "item".to_string(),
+            name: item.name.clone(),
+            amount: f64::from(item.amount),
+            quality_min: item.quality_min.clone(),
+            quality_max: item.quality_max.clone(),
+            quality_change: (item.quality_change != 0).then_some(i32::from(item.quality_change)),
+            ..Default::default()
+        },
+        Ingredient::Fluid(fluid) => FlowAmount {
+            kind: "fluid".to_string(),
+            name: fluid.name.clone(),
+            amount: fluid.amount,
+            temperature: fluid.temperature,
+            min_temperature: fluid.minimum_temperature,
+            max_temperature: fluid.maximum_temperature,
+            ..Default::default()
+        },
+    }
+}
+
+fn product_flow(product: &metatorio_data::types::Product) -> FlowAmount {
+    use metatorio_data::types::{Product, Production};
+    match product {
+        Product::Item(item) => {
+            let Production { base, productivity } = item.normalized_output();
+            FlowAmount {
+                kind: "item".to_string(),
+                name: item.name.clone(),
+                amount: base,
+                probability: effective_probability(
+                    item.probability_info.independent_probability,
+                    item.probability_info.shared_probability.min,
+                    item.probability_info.shared_probability.max,
+                ),
+                amount_min: item.amount_min.map(f64::from),
+                amount_max: item.amount_max.map(f64::from),
+                productivity,
+                quality_min: item.quality_min.clone(),
+                quality_max: item.quality_max.clone(),
+                quality_change: (item.quality_change != 0)
+                    .then_some(i32::from(item.quality_change)),
+                ..Default::default()
+            }
+        }
+        Product::Fluid(fluid) => {
+            let Production { base, productivity } = fluid.normalized_output();
+            FlowAmount {
+                kind: "fluid".to_string(),
+                name: fluid.name.clone(),
+                amount: base,
+                probability: effective_probability(
+                    fluid.probability_info.independent_probability,
+                    fluid.probability_info.shared_probability.min,
+                    fluid.probability_info.shared_probability.max,
+                ),
+                amount_min: fluid.amount_min,
+                amount_max: fluid.amount_max,
+                productivity,
+                temperature: fluid.temperature,
+                ..Default::default()
+            }
+        }
+    }
 }
