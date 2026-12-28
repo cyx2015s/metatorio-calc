@@ -37,17 +37,31 @@
     }
     return null;
   }
-  const root = $derived(object(schema));
+  // Only a known flat object can be reduced to a list of fields. In
+  // particular, additionalProperties:false still allows patternProperties.
+  // null uses the complete JSON text. [] means a closed, empty object.
+  const namedObject = new Set([
+    "$schema", "$id", "$defs", "title", "description", "default", "examples",
+    "type", "properties", "required", "additionalProperties",
+  ]);
   const fields = $derived.by(() => {
-    const names = object(root?.properties);
-    if (root?.type !== "object" || !names) return null;
-    return Object.entries(names).map(([key, rule]) => {
+    const root = object(schema);
+    if (root?.type !== "object" || Object.keys(root).some(key => !namedObject.has(key)) ||
+        (root.additionalProperties !== undefined && typeof root.additionalProperties !== "boolean")) return null;
+    const names = object(root.properties === undefined ? {} : root.properties);
+    const required = root.required === undefined ? [] : root.required;
+    if (!names || !Array.isArray(required) ||
+        required.some(key => typeof key !== "string" || !Object.hasOwn(names, key))) return null;
+    const entries = Object.entries(names);
+    if (!entries.length && root.additionalProperties !== false) return null;
+    const mandatory = new Set(required);
+    return entries.map(([key, rule]) => {
       const field = object(rule);
       return {
         key, kind: kind(rule),
         label: typeof field?.title === "string" ? field.title : key,
         note: typeof field?.description === "string" ? field.description : "",
-        required: Array.isArray(root?.required) && root.required.includes(key),
+        required: mandatory.has(key),
         choices: choices(field),
         initial: edit && (typeof field?.default === "string" || typeof field?.default === "boolean")
           ? String(field.default) : undefined,
@@ -55,8 +69,6 @@
       };
     });
   });
-  const empty = $derived(root?.type === "object" && root.additionalProperties === false &&
-    !root.properties && !root.anyOf && !root.oneOf && !root.allOf && !root.$ref);
   let values = $state<Array<string | undefined>>([]);
   let raw = $state("{}");
   let editingRaw = $state(false);
@@ -81,7 +93,7 @@
   }
 
   export function argumentText(): string {
-    return empty ? "{}" : editingRaw || !fields ? raw : build();
+    return editingRaw || !fields ? raw : build();
   }
 
   function set(index: number, value: string | undefined) {
@@ -101,7 +113,7 @@
   }
 </script>
 
-{#if !empty}
+{#if fields?.length !== 0}
   <fieldset {disabled}>
     <legend>{label}</legend>
     {#if fields}

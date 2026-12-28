@@ -35,6 +35,13 @@ async function verifyGameTools(browser, url) {
     writable:false,data:'砝码',selection_schema:{type:'object',properties:{piece:{type:'integer'}}},solve_schema:empty},
     capabilities:[cap,{...cap,id:'off',label:'失效功能',unavailable:'缺少天平'},
       {...cap,id:'protocol',label:'内部能力',input_schema:null}]});
+  // A closed object can still have infinitely many legal keys.
+  const readings = {...empty,patternProperties:{'^meter-':{type:'integer'}}};
+  games.push({id:'meters',label:'计量表',description:'按编号校准',document:{
+    writable:true,data:null,selection_schema:readings,solve_schema:{type:'object',
+      properties:{unit:{type:'string'}},oneOf:[{required:['ratio']},{required:['offset']}]}},
+    capabilities:[{...cap,id:'adjust',label:'校准',editor:true,default_provider:'scale',
+      providers:[...cap.providers,{id:'batch',label:'批量',description:'按编号'}]}]});
   await seed(page,3);
   const opened = [], requests = [], released = [], canceled = [], edits = [];
   // Model only the in-memory host stack. The reader, editor, writer, schema
@@ -63,6 +70,7 @@ async function verifyGameTools(browser, url) {
     if (cmd === 'edit_game_document') {
       const edit = args.edit;
       edits.push(edit);
+      if (doc.game === 'meters') return receipt(false);
       if (edit.kind === 'undo') cursor--;
       else if (edit.kind === 'redo') cursor++;
       else {
@@ -80,6 +88,11 @@ async function verifyGameTools(browser, url) {
     }
     requests.push(args);
     if (doc.game === 'weigh') return '{"id":18446744073709551615}';
+    if (doc.game === 'meters') {
+      if (!args.capability) return args.input;
+      return JSON.stringify({result:args.provider === 'batch' ? readings :
+        {type:'object',properties:{piece:{type:'integer'}}}});
+    }
     return run(['game',doc.game,'-','--selection',doc.selection,...data,'--input',args.input,
       ...(args.capability ? ['--capability',args.capability] : []),
       ...(args.provider ? ['--provider',args.provider] : [])],doc.document);
@@ -227,6 +240,40 @@ async function verifyGameTools(browser, url) {
   assert.equal(requests.at(-1).provider,null);
   const weighSession = session;
   await button('更换文档或范围').click();
+  await loader.selectOption('meters');
+  const exact = '{"meter-2": 18446744073709551615}';
+  await dialog.getByLabel('读取范围 JSON').fill(exact);
+  await button('打开文档').click();
+  const params = '{"unit":"kg", "ratio":1.1234567890123456789e-9}';
+  await dialog.getByLabel('运行参数 JSON').fill(params);
+  await button('运行基础求解').click();
+  assert.equal(await answer.inputValue(),params);
+  assert.equal(opened.at(-1).selection,exact);
+
+  // Same document, same editor, different provider. The first form's
+  // delayed reply must not replace the newer free-form JSON draft.
+  await page.evaluate(()=>{ window.releaseRead = null; window.holdRead = true; });
+  await operation.selectOption('adjust');
+  await page.waitForFunction(()=>!!window.releaseRead);
+  const late = requests.at(-1);
+  await button('取消任务').click();
+  await waitFor(()=>canceled.includes(late.runId));
+  const provider = dialog.getByLabel('功能实现');
+  await provider.selectOption('batch');
+  const draft = fields.getByLabel('校准 JSON');
+  await draft.fill(exact);
+  await page.evaluate(()=>window.releaseRead());
+  assert.ok(await download.isDisabled());
+  await provider.selectOption('scale');
+  await button('继续编辑').click();
+  assert.equal(await provider.inputValue(),'batch');
+  assert.equal(await draft.inputValue(),exact);
+  await apply.click();
+  await dialog.getByText('参数没有变化',{exact:true}).waitFor();
+  assert.deepEqual(edits.at(-1),{kind:'apply',capability:'adjust',provider:'batch',input:exact});
+  assert.equal(await draft.inputValue(),'{}');
+  const metersSession = session;
+  await button('更换文档或范围').click();
   await loader.selectOption('factorio');
   // A legacy ID exceeds the editor's safe range. Use only addresses
   // assigned by the reader and keep the input document intact.
@@ -243,7 +290,7 @@ async function verifyGameTools(browser, url) {
   const original = await row.locator('option:not([disabled])').first().getAttribute('value');
   assert.match(original,/^project\/1\/factory\/2\/row\/\d+$/);
   assert.doesNotMatch(original,/900719925474099[23]/);
-  assert.equal(opened[2].document,source);
+  assert.equal(opened[3].document,source);
   const peer = 'project/1/universe/4/row/5';
   assert.match(await related.locator('option').allTextContents().then(v => v.join(' ')),/运输/);
   await row.selectOption(original);
@@ -315,9 +362,9 @@ async function verifyGameTools(browser, url) {
   await page.keyboard.press('Escape');
   await button('放弃修改').click();
   await dialog.waitFor({state:'detached'});
-  await waitFor(()=>released.length===3);
-  assert.deepEqual(released,[editedSession,weighSession,session]);
-  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), ['listen','unlisten','listen','unlisten']);
+  await waitFor(()=>released.length===4);
+  assert.deepEqual(released,[editedSession,weighSession,metersSession,session]);
+  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), ['listen','unlisten','listen','unlisten','listen','unlisten']);
   assert.deepEqual(errors,[]);
   await page.close();
 }
