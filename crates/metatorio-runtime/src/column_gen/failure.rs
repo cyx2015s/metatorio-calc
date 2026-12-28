@@ -1,5 +1,8 @@
-use metatorio_production::FailureReason;
-use metatorio_solver::Error;
+use super::{CargoRoutes, PricingGroup, pricing::pricing_group_io};
+use crate::analysis::metrics::Key;
+use metatorio_core::{Context, DualVar, LocatedDualVar};
+use metatorio_production::{BalanceModel, FailureReason};
+use metatorio_solver::{AIndexSet, Error, IndexKey, Sparse};
 
 /// A callback that failed or made an invalid proposal must never be
 /// silently replaced by the budget verification fallback.
@@ -38,5 +41,102 @@ impl<I> Failure<I> {
 
     pub(super) fn master(context: &str, error: Error) -> Self {
         Self::model((&error).into(), format!("{context}: {error}"))
+    }
+
+    pub(super) fn assembly(context: &str, error: Error) -> Self {
+        Self::model(
+            FailureReason::during_assembly(&error),
+            format!("{context}: {error}"),
+        )
+    }
+}
+
+/// Phase I can price every step in a chain. Keep a directional hint only
+/// if the active columns and all still-delayed families lack that direction.
+/// An overestimate of possible support can only suppress a hint.
+pub(super) struct Gaps<I> {
+    providers: AIndexSet<I>,
+    consumers: AIndexSet<I>,
+}
+
+impl<I: Key> Gaps<I> {
+    pub(super) fn of<R: IndexKey>(
+        active: BalanceModel<I, R>,
+        prices: &Sparse<I>,
+    ) -> Result<Self, Failure<I>> {
+        let (mut providers, mut consumers) =
+            active.phase_one_gaps(prices).map_err(Failure::backend)?;
+        providers.retain(|k| !k.flow().internal());
+        consumers.retain(|k| !k.flow().internal());
+        Ok(Self {
+            providers,
+            consumers,
+        })
+    }
+
+    pub(super) fn exclude_groups(
+        &mut self,
+        ctx: &Context<'_>,
+        groups: &[PricingGroup],
+        locate: impl Fn(DualVar) -> I,
+    ) -> Result<(), Failure<I>> {
+        for (i, group) in groups.iter().enumerate() {
+            if self.providers.is_empty() && self.consumers.is_empty() {
+                break;
+            }
+            if i.is_multiple_of(256) {
+                crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+            }
+            let (inputs, outputs) = pricing_group_io(group, ctx);
+            for key in inputs {
+                self.consumers.swap_remove(&locate(key));
+            }
+            for key in outputs {
+                self.providers.swap_remove(&locate(key));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn infeasible(self, notices: &[String]) -> Failure<I> {
+        let mut message = String::from("当前候选范围内无可行解");
+        for (label, keys) in [("无供给", &self.providers), ("无消耗", &self.consumers)] {
+            if !keys.is_empty() {
+                message.push_str(&format!("，{label}的流共 {} 项", keys.len()));
+            }
+        }
+        Failure::Model {
+            reason: FailureReason::Infeasible,
+            description: crate::auto_plan::with_planning_notices(message, notices),
+            no_provider: self.providers.into_iter().collect(),
+            no_consumer: self.consumers.into_iter().collect(),
+        }
+    }
+}
+
+impl Gaps<LocatedDualVar> {
+    pub(super) fn exclude_routes(
+        &mut self,
+        routes: &CargoRoutes,
+        prices: &Sparse<LocatedDualVar>,
+    ) -> Result<(), Failure<LocatedDualVar>> {
+        for (key, &price) in prices {
+            let gaps = if price > 0. {
+                &mut self.providers
+            } else {
+                &mut self.consumers
+            };
+            if gaps.contains(key) {
+                routes
+                    .visit_direction(key, price > 0., |planet, item, route| {
+                        if routes.can_offer(route, planet, item) {
+                            gaps.swap_remove(key);
+                        }
+                        Ok(())
+                    })
+                    .map_err(Failure::backend)?;
+            }
+        }
+        Ok(())
     }
 }

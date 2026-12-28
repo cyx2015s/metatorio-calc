@@ -166,6 +166,19 @@ impl From<&Error> for FailureReason {
     }
 }
 
+impl FailureReason {
+    /// Classify a failure before the LP has been handed to any backend.
+    /// Cancellation cannot establish that the input model is invalid.
+    pub fn during_assembly(error: &Error) -> Self {
+        match Self::from(error) {
+            Self::Backend if metatorio_solver::control::check_cancelled().is_ok() => {
+                Self::InvalidModel
+            }
+            reason => reason,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum ProductionSolution<I, R> {
@@ -267,6 +280,11 @@ pub(crate) fn missing_directions<I>(
 
 struct Balance {
     row: SparseRow,
+    directions: Directions,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Directions {
     // A declared producer prevents a free import even at fixed load zero.
     // Only a column capable of running is evidence for either direction.
     declared_supply: bool,
@@ -274,20 +292,39 @@ struct Balance {
     consumption: bool,
 }
 
+impl Directions {
+    fn observe(&mut self, weight: f64, active: bool) {
+        self.declared_supply |= weight > 0.;
+        self.supply |= active && weight > 0.;
+        self.consumption |= active && weight < 0.;
+    }
+
+    fn check<I: IndexKey>(
+        self,
+        key: &I,
+        bound: Bounds,
+        missing: &mut AIndexSet<I>,
+        excess: &mut AIndexSet<I>,
+    ) {
+        if self.consumption && !self.supply {
+            missing.insert(key.clone());
+        }
+        if bound.upper == 0. && self.supply && !self.consumption {
+            excess.insert(key.clone());
+        }
+    }
+}
+
 impl Balance {
     fn new(matrix: &Matrix) -> Self {
         Self {
             row: matrix.sparse_row(),
-            declared_supply: false,
-            supply: false,
-            consumption: false,
+            directions: Directions::default(),
         }
     }
     fn add(&mut self, column: ColumnId, weight: f64, active: bool) -> Result<(), Error> {
         self.row.add(column, weight)?;
-        self.declared_supply |= weight > 0.;
-        self.supply |= active && weight > 0.;
-        self.consumption |= active && weight < 0.;
+        self.directions.observe(weight, active);
         Ok(())
     }
 }
@@ -358,7 +395,7 @@ where
     /// A weighted basket in general does not require any one member.
     fn disconnected_targets(
         &self,
-        rows: &AIndexMap<I, Balance>,
+        directions: impl Fn(&I) -> Option<Directions>,
         missing: &mut AIndexSet<I>,
         excess: &mut AIndexSet<I>,
     ) {
@@ -367,18 +404,63 @@ where
             if target.constant != 0.
                 && let Some((item, &coef)) = terms.next()
                 && terms.next().is_none()
+                && let Some(row) = directions(item)
             {
-                let row = rows.get(item);
                 // Use signs directly. A ratio of unlike units could overflow.
                 if coef.is_sign_positive() == target.constant.is_sign_positive() {
-                    if !row.is_some_and(|r| r.supply) {
+                    if !row.supply {
                         missing.insert(item.clone());
                     }
-                } else if !row.is_some_and(|r| r.consumption) {
+                } else if !row.consumption {
                     excess.insert(item.clone());
                 }
             }
         }
+    }
+
+    /// Intersect a signed Phase I certificate with actual structural gaps.
+    /// A price can propagate through a whole chain of working activities.
+    /// The caller must also exclude directions available in delayed families.
+    /// Track directions only for priced keys. No matrix is built here.
+    pub fn phase_one_gaps(&self, prices: &Flow<I>) -> Result<(AIndexSet<I>, AIndexSet<I>), Error> {
+        let ports = Ports::new(self)?;
+        let mut directions = vec![Directions::default(); prices.len()];
+        for (i, spec) in self.flows.values().enumerate() {
+            if i.is_multiple_of(4096) {
+                metatorio_solver::control::check_cancelled().map_err(Error::Str)?;
+            }
+            let active = spec.bounds()?.upper > 0.;
+            for (key, &weight) in &spec.coefficients {
+                if let Some(index) = prices.get_index_of(key) {
+                    directions[index].observe(weight, active);
+                }
+            }
+        }
+        for (key, d) in prices.keys().zip(&mut directions) {
+            if self.sources.contains_key(key) {
+                d.observe(1., true);
+            }
+            if self.sinks.contains_key(key) {
+                d.observe(-1., true);
+            }
+        }
+        let mut missing = AIndexSet::default();
+        let mut excess = AIndexSet::default();
+        self.disconnected_targets(
+            |k| prices.get_index_of(k).map(|i| directions[i]),
+            &mut missing,
+            &mut excess,
+        );
+        for (key, d) in prices.keys().zip(directions) {
+            if (self.strict_source || d.declared_supply)
+                && let Port::Material(bound) = ports.classify(key)
+            {
+                d.check(key, bound, &mut missing, &mut excess);
+            }
+        }
+        missing.retain(|k| prices.get(k).is_some_and(|&p| p > 0.));
+        excess.retain(|k| prices.get(k).is_some_and(|&p| p < 0.));
+        Ok((missing, excess))
     }
 
     /// Project the production boundary into an ordinary sparse LP. Target
@@ -432,7 +514,11 @@ where
         let mut targets = Vec::with_capacity(self.target.len());
         let mut expressions: Vec<_> = self.target.iter().map(|_| matrix.sparse_row()).collect();
         let mut balances = AIndexMap::default();
-        self.disconnected_targets(&rows, &mut no_providers, &mut no_consumers);
+        self.disconnected_targets(
+            |k| Some(rows.get(k).map(|r| r.directions).unwrap_or_default()),
+            &mut no_providers,
+            &mut no_consumers,
+        );
         for (key, balance) in rows {
             match ports.classify(&key) {
                 Port::Target(terms) => {
@@ -448,13 +534,12 @@ where
                         expressions[index].add_scaled(&balance.row, weight)?;
                     }
                 }
-                Port::Material(bound) if self.strict_source || balance.declared_supply => {
-                    if balance.consumption && !balance.supply {
-                        no_providers.insert(key.clone());
-                    }
-                    if bound.upper == 0. && balance.supply && !balance.consumption {
-                        no_consumers.insert(key.clone());
-                    }
+                Port::Material(bound)
+                    if self.strict_source || balance.directions.declared_supply =>
+                {
+                    balance
+                        .directions
+                        .check(&key, bound, &mut no_providers, &mut no_consumers);
                     balances.insert(key, matrix.submit(bound, balance.row)?);
                 }
                 Port::Indicator | Port::Material(_) => {}
@@ -534,16 +619,8 @@ where
         } = match self.assemble(phase) {
             Ok(model) => model,
             Err(error) => {
-                let reason = match FailureReason::from(&error) {
-                    FailureReason::Backend
-                        if metatorio_solver::control::check_cancelled().is_ok() =>
-                    {
-                        FailureReason::InvalidModel
-                    }
-                    other => other,
-                };
                 return ProductionSolution::NotSolved {
-                    reason,
+                    reason: FailureReason::during_assembly(&error),
                     no_provider: vec![],
                     no_consumer: vec![],
                     description: error.to_string(),

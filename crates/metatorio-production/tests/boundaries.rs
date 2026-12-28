@@ -60,6 +60,21 @@ fn diagnostics_describe_active_balance_requirements() {
     data.target[0].coefficients.insert("open", 0.);
     data.unconstrained.insert("cooling");
     data.exact_balance.extend(["ash", "T", "open", "cooling"]);
+    // A signed price alone is insufficient. Only a missing direction
+    // at a constrained material port may produce a structural hint.
+    let prices = [
+        ("T", 1.),
+        ("ore", 1.),
+        ("cooling", 1.),
+        ("open", 1.),
+        ("ash", -1.),
+        ("waste", -1.),
+    ]
+    .into_iter()
+    .collect();
+    let (providers, consumers) = data.phase_one_gaps(&prices).unwrap();
+    assert_eq!(providers.as_slice(), &["ore"]);
+    assert_eq!(consumers.as_slice(), &["ash"]);
     missing(data.clone(), &["ore"], &["ash"]);
     data.sinks.insert("ash", 3.);
     let loose = data.clone().with_strict_source(false);
@@ -86,6 +101,12 @@ fn opposite_ports_cannot_cover_a_signed_demand() {
     plan.unconstrained.extend(["a", "c"]);
     plan.sinks = [("a", 1.), ("d", 1.), ("idle", 1.)].into_iter().collect();
     plan.sources = [("b", 1.), ("c", 1.)].into_iter().collect();
+    let partial = [("a", 0.), ("c", -1.), ("d", 1.), ("idle", -1.)]
+        .into_iter()
+        .collect();
+    let (providers, consumers) = plan.phase_one_gaps(&partial).unwrap();
+    assert_eq!(providers.as_slice(), &["d"]);
+    assert_eq!(consumers.as_slice(), &["c"]);
     missing(plan, &["a", "d"], &["b", "c"]);
 }
 
@@ -112,6 +133,38 @@ fn a_declared_but_fixed_zero_provider_is_not_an_implicit_supply() {
 
 #[cfg(feature = "highs")]
 type Master = HighsColumnGenMaster<&'static str, u64>;
+
+#[cfg(feature = "highs")]
+#[test]
+fn a_positive_repair_price_on_a_capped_purchase_is_not_a_missing_supply() {
+    let mut plan = Data::new_simple([("T", 1.)].into_iter().collect(), Default::default())
+        .with_solver(SOLVER)
+        .with_strict_source(true);
+    plan.sources.insert("T", 2.);
+    let row = SideRow {
+        min: None,
+        max: Some(1.),
+        supplies: [("T", 2.)].into_iter().collect(),
+        activities: Default::default(),
+    };
+    let mut master = Master::from_seed_with_side_rows(&plan, &[row]).unwrap();
+    assert!(matches!(
+        master.solve_phase2().unwrap(),
+        MasterSolveState::Infeasible
+    ));
+    let repair = master.solve_phase1().unwrap();
+    assert!(repair.artificial_sum > 0.);
+    assert!(repair.effective_duals["T"] > 0.);
+    let (providers, consumers) = plan.phase_one_gaps(&repair.effective_duals).unwrap();
+    assert!(providers.is_empty() && consumers.is_empty());
+
+    // An unavailable member has a positive effective price too, but the
+    // target permits substitution. Neither member is individually required.
+    plan.target[0].coefficients.insert("substitute", 1.);
+    let prices = [("T", 1.), ("substitute", 1.)].into_iter().collect();
+    let (providers, consumers) = plan.phase_one_gaps(&prices).unwrap();
+    assert!(providers.is_empty() && consumers.is_empty());
+}
 
 #[cfg(feature = "highs")]
 fn optimum(m: &mut Master) -> f64 {

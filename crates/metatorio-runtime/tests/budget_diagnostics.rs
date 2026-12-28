@@ -14,6 +14,10 @@ use metatorio_runtime::{
 };
 use serde_json::json;
 
+#[path = "support/planner.rs"]
+mod planner;
+use planner::PlanMode;
+
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
 const UNIVERSE: UniverseId = UniverseId(3);
@@ -33,7 +37,7 @@ fn at(flow: DualVar) -> LocatedDualVar {
     LocatedDualVar::new(Location::planet("nauvis"), flow)
 }
 
-fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>) -> Runtime {
+fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Runtime {
     let store = PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0}},
         "item":{"ore":{"stack_size":50,"weight":1000},"part":{"stack_size":50,"weight":1000}},
@@ -114,6 +118,15 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>) -> Runtime {
             penalty: 2.,
         });
     }
+    if cargo {
+        // Planning also considers every launch route. Supply its capacity so
+        // even idle alternatives have a provider for each of their inputs.
+        universe.external_inputs.push(LocatedExternalInput {
+            id: ExternalInputId(10),
+            flow: at(DualVar::RocketWeightCapacity),
+            penalty: 1.,
+        });
+    }
     let mut rt = Runtime::from_document(AppDocument {
         projects: vec![ProjectDocument {
             id: PROJECT,
@@ -135,7 +148,7 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>) -> Runtime {
 }
 
 fn solve(supply: bool, keep_waste: bool, cap: Option<f64>) -> (SolveStatus, UniverseSolveStatus) {
-    let mut rt = runtime(supply, keep_waste, cap);
+    let rt = runtime(supply, keep_waste, cap, false);
     (
         rt.solve_factory(PROJECT, FACTORY).unwrap().status,
         rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
@@ -189,10 +202,65 @@ fn a_nonbinding_budget_preserves_both_directions_and_their_sites() {
 }
 
 #[test]
+fn phase_one_prices_are_not_evidence_of_absent_providers() {
+    // With no outlet the strict recipe must run at x=0. Relaxing the
+    // balances minimizes |x−1| + 2x, so the target has a positive price,
+    // even though the recipe produces it and its sole input can be bought.
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = runtime(true, true, None, true);
+        mode.install(&mut rt);
+        let revision = rt.state().revision;
+        let factory = Diagnostic::from(rt.auto_plan(PROJECT, FACTORY).unwrap_err());
+        let universe = Diagnostic::from(rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err());
+        assert_eq!(rt.state().revision, revision);
+        for diagnostic in [&factory, &universe] {
+            assert_eq!(
+                diagnostic.reason,
+                Some(FailureReason::Infeasible),
+                "{mode:?} {diagnostic:?}"
+            );
+            assert!(
+                diagnostic.no_provider.is_empty() && diagnostic.located_no_provider.is_empty(),
+                "{mode:?} {diagnostic:?}"
+            );
+        }
+        assert_eq!(factory.no_consumer, [effluent()], "{mode:?} {factory:?}");
+        assert_eq!(
+            universe.located_no_consumer,
+            [at(effluent())],
+            "{mode:?} {universe:?}"
+        );
+    }
+}
+
+#[test]
 fn violating_the_purchase_cap_alone_does_not_invent_a_missing_provider() {
     // One unit of ore must be bought at price 2. Both scopes can buy
     // the material, but a purchase-cost cap of 1 forbids that transaction.
     missing(solve(true, false, Some(1.)), vec![], vec![]);
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = runtime(true, false, Some(1.), true);
+        mode.install(&mut rt);
+        let revision = rt.state().revision;
+        for diagnostic in [
+            Diagnostic::from(rt.auto_plan(PROJECT, FACTORY).unwrap_err()),
+            Diagnostic::from(rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err()),
+        ] {
+            assert_eq!(
+                diagnostic.reason,
+                Some(FailureReason::Infeasible),
+                "{mode:?} {diagnostic:?}"
+            );
+            assert!(
+                diagnostic.no_provider.is_empty()
+                    && diagnostic.no_consumer.is_empty()
+                    && diagnostic.located_no_provider.is_empty()
+                    && diagnostic.located_no_consumer.is_empty(),
+                "{mode:?} {diagnostic:?}"
+            );
+        }
+        assert_eq!(rt.state().revision, revision);
+    }
     let (factory, universe) = solve(true, false, Some(2.));
     assert!(matches!(factory, SolveStatus::Solved { .. }), "{factory:?}");
     assert!(

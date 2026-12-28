@@ -522,18 +522,20 @@ pub(crate) fn solve_factory_columns(
     active_mechanics.extend(missing.into_iter().cloned());
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
-    let mut seed_problem = build_seed_problem(&active_mechanics);
-    let routing = if price_emissions {
-        let routing =
-            crate::solve::combustion::candidates(store, &active_mechanics, &mut seed_problem)
-                .map_err(Failure::invalid)?;
-        if routing.ambiguous() {
-            return Ok(None);
-        }
-        routing
-    } else {
-        Default::default()
+    let columns = |rows: &[Mechanic]| {
+        let mut problem = build_seed_problem(rows);
+        let routing = if price_emissions {
+            crate::solve::combustion::candidates(store, rows, &mut problem)
+                .map_err(Failure::invalid)?
+        } else {
+            Default::default()
+        };
+        Ok::<_, Failure<DualVar>>((problem, routing))
     };
+    let (mut seed_problem, routing) = columns(&active_mechanics)?;
+    if routing.ambiguous() {
+        return Ok(None);
+    }
     let conversions =
         crate::solve::support::ConversionSupport::collect(&seed_problem, &routing, |id| {
             id.mechanic().is_some()
@@ -571,7 +573,7 @@ pub(crate) fn solve_factory_columns(
     } else {
         HighsColumnGenMaster::from_seed_with_side_rows(&seed_problem, &side_rows)
     }
-    .map_err(|e| Failure::master("初始化列生成主问题失败", e))?;
+    .map_err(|e| Failure::assembly("初始化列生成主问题失败", e))?;
     drop(side_rows);
     crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
     reserve_pricing_slots(groups.iter_mut());
@@ -615,7 +617,7 @@ pub(crate) fn solve_factory_columns(
                     var.cost + penalty,
                     group_rows.column(g_idx),
                 )
-                .map_err(|e| Failure::master("追加生产列失败", e))?;
+                .map_err(|e| Failure::assembly("追加生产列失败", e))?;
             added += 1;
         }
         Ok(added)
@@ -664,42 +666,13 @@ pub(crate) fn solve_factory_columns(
                     stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                     if winners.is_empty() {
-                        let no_provider: Vec<DualVar> = p1
-                            .effective_duals
-                            .iter()
-                            .filter(|&(key, &y)| y > 1e-6 && !key.internal())
-                            .map(|(item, _)| item.clone())
-                            .collect();
-                        let description = if no_provider.is_empty() {
-                            "Phase I 在当前候选范围内未找到可行解".to_string()
-                        } else {
-                            let names: Vec<String> = no_provider
-                                .iter()
-                                .take(5)
-                                .map(|d| match d {
-                                    DualVar::Item(id) | DualVar::Entity(id) => id.id.clone(),
-                                    DualVar::Fluid { name, .. } => name.clone(),
-                                    DualVar::VirtualScience(name) => name.clone(),
-                                    DualVar::Electricity => "电力".to_string(),
-                                    DualVar::Heat => "热量".to_string(),
-                                    DualVar::HeatAt { temperature } => {
-                                        format!("热量 ≥ {} °C", temperature.0)
-                                    }
-                                    DualVar::HeatSupply => "外供热量".to_string(),
-                                    _ => "上游流".to_string(),
-                                })
-                                .collect();
-                            format!("无可行解（无供给：{}）", names.join("、"))
-                        };
-                        return Err(Failure::Model {
-                            reason: FailureReason::Infeasible,
-                            description: crate::auto_plan::with_planning_notices(
-                                description,
-                                &stats.planning_notices,
-                            ),
-                            no_provider,
-                            no_consumer: vec![],
-                        });
+                        // Only the failure path needs physical directions.
+                        // Release the RMP before replaying its active columns.
+                        drop(master);
+                        let mut gaps =
+                            failure::Gaps::of(columns(&active_mechanics)?.0, &p1.effective_duals)?;
+                        gaps.exclude_groups(ctx, &groups, std::convert::identity)?;
+                        return Err(gaps.infeasible(&stats.planning_notices));
                     }
                     stats.added_columns +=
                         add_winners(winners, &mut groups, &mut active_mechanics, &mut master)?;
@@ -1094,7 +1067,7 @@ fn verify_universe_support(
     mut selected: HashSet<MechanicId>,
     alternatives: impl Iterator<Item = MechanicId>,
     accept_cost: impl Fn(f64) -> bool,
-) -> Result<Vec<metatorio_core::LocatedMechanic>, (String, Vec<metatorio_core::LocatedDualVar>)> {
+) -> Result<Vec<metatorio_core::LocatedMechanic>, String> {
     use crate::universe::UniverseSolveStatus;
     let (_, _, universe, _) = inputs.parts();
     let mut probe = crate::document::UniverseDocument {
@@ -1109,28 +1082,23 @@ fn verify_universe_support(
             .filter(|e| ids.contains(&e.id))
             .cloned()
             .collect();
-        let result =
-            crate::universe::solve_universe_probe(inputs, &probe).map_err(|e| (e, Vec::new()))?;
+        let result = crate::universe::solve_universe_probe(inputs, &probe)?;
         match result.status {
             UniverseSolveStatus::Solved {
                 cost, mechanics, ..
             } if cost.is_finite() && accept_cost(cost) => Ok(mechanics),
-            UniverseSolveStatus::NotSolved {
-                description,
-                no_provider,
-                ..
-            } => Err((
-                format!("宇宙自动规划回写验证失败：{description}"),
-                no_provider,
-            )),
-            _ => Err(("宇宙自动规划回写成本偏离主问题".into(), Vec::new())),
+            // A gap in a replay subset is not a gap in the full catalogue.
+            UniverseSolveStatus::NotSolved { description, .. } => {
+                Err(format!("宇宙自动规划回写验证失败：{description}"))
+            }
+            _ => Err("宇宙自动规划回写成本偏离主问题".to_owned()),
         }
     };
     let mut repaired = false;
     let solution = match solve_subset(&selected) {
         Ok(solution) => solution,
         Err(initial_error) => {
-            crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+            crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
             let initial_count = selected.len();
             selected.extend(alternatives);
             if selected.len() == initial_count {
@@ -1149,7 +1117,7 @@ fn verify_universe_support(
         .collect();
     if compact.len() < selected.len() {
         if let Err(error) = solve_subset(&compact) {
-            crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+            crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
             if repaired {
                 return Err(error);
             }
@@ -1205,12 +1173,15 @@ pub(crate) fn plan_universe_selected(
     }
     crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
     let t_enum = Instant::now();
-    let emissions: HashSet<_> = crate::solve::combustion::emission_targets(
-        &universe_doc.targets,
-        &universe_doc.target_expressions,
-    )
-    .map(|flow| &flow.location)
-    .collect();
+    let emission_sites = || {
+        crate::solve::combustion::emission_targets(
+            &universe_doc.targets,
+            &universe_doc.target_expressions,
+        )
+        .map(|flow| &flow.location)
+        .collect::<HashSet<_>>()
+    };
+    let emissions = emission_sites();
     let mut sites = inputs
         .sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))
         .map_err(|e| Failure::Pricing(e.to_string()))?;
@@ -1316,30 +1287,31 @@ pub(crate) fn plan_universe_selected(
 
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
-    let temp = UniverseDocument {
+    let mut temp = UniverseDocument {
         mechanics: entries.into(),
         strict_source: true,
         ..universe_doc.clone()
     };
 
-    let pending_planets = if transport_pool.is_empty() {
-        &[][..]
-    } else {
-        &transport_pool.planets
-    };
-    let (mut seed_problem, mut var_to_mechanic, mut next_var_id, routing) =
+    // The same implicit sites are needed for a diagnostic replay even when
+    // all pending routes have subsequently been priced and removed.
+    let cargo_sites = !transport_pool.is_empty();
+    let columns = |document: &UniverseDocument, cargo: &CargoRoutes, emissions| {
         crate::universe::build_universe_problem(
             inputs,
-            &temp,
+            document,
             budgets.iter().map(|b| &b.metric),
             &crate::auto_plan::Enumeration::Physical,
             Some(crate::universe::RestrictedSites {
-                planets: pending_planets,
+                planets: if cargo_sites { &cargo.planets } else { &[] },
                 emissions,
             }),
             None,
         )
-        .map_err(Failure::invalid)?;
+        .map_err(Failure::invalid)
+    };
+    let (mut seed_problem, mut var_to_mechanic, mut next_var_id, routing) =
+        columns(&temp, &transport_pool, emissions)?;
     if routing.ambiguous() {
         return Ok(None);
     }
@@ -1414,7 +1386,7 @@ pub(crate) fn plan_universe_selected(
     } else {
         HighsColumnGenMaster::from_seed_with_side_rows(&seed_problem, &side_rows)
     }
-    .map_err(|e| Failure::master("初始化宇宙列生成主问题失败", e))?;
+    .map_err(|e| Failure::assembly("初始化宇宙列生成主问题失败", e))?;
     drop(side_rows);
     drop(seed_problem);
     master.use_compact_phase_one();
@@ -1537,7 +1509,7 @@ pub(crate) fn plan_universe_selected(
                         var.cost + penalty,
                         group_rows.column(lp.first_group + g_idx),
                     )
-                    .map_err(|e| Failure::master("追加生产列失败", e))?;
+                    .map_err(|e| Failure::assembly("追加生产列失败", e))?;
                 added += 1;
             }
             Ok(added)
@@ -1576,7 +1548,7 @@ pub(crate) fn plan_universe_selected(
                     var_to_mechanic.insert(var_id, mech_id);
                     master
                         .add_flow_with_side_rows(var_id, flow, cost, &transport_side)
-                        .map_err(|e| Failure::master("追加生产列失败", e))?;
+                        .map_err(|e| Failure::assembly("追加生产列失败", e))?;
                     added += 1;
                 }
             }
@@ -1633,26 +1605,19 @@ pub(crate) fn plan_universe_selected(
                     stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                     if local_w.is_empty() && trans_w.is_empty() {
-                        let no_provider: Vec<LocatedDualVar> = p1
-                            .effective_duals
-                            .iter()
-                            .filter(|&(key, &y)| y > 1e-6 && !key.flow.internal())
-                            .map(|(item, _)| item.clone())
-                            .collect();
-                        let desc = if no_provider.is_empty() {
-                            "宇宙 Phase I 在当前候选范围内未找到可行解".to_string()
-                        } else {
-                            format!("无可行解（无供给：共 {} 项）", no_provider.len())
-                        };
-                        return Err(Failure::Model {
-                            reason: FailureReason::Infeasible,
-                            description: crate::auto_plan::with_planning_notices(
-                                desc,
-                                &stats.planning_notices,
-                            ),
-                            no_provider,
-                            no_consumer: vec![],
-                        });
+                        drop(master);
+                        drop(var_to_mechanic);
+                        temp.mechanics = active_entries;
+                        let problem = columns(&temp, &transport_pool, emission_sites())?.0;
+                        let mut gaps = failure::Gaps::of(problem, &p1.effective_duals)?;
+                        for site in &loc_pricings {
+                            let ctx = Context::new(store, &site.game);
+                            gaps.exclude_groups(&ctx, &site.groups, |v| {
+                                LocatedDualVar::new(site.location.clone(), v)
+                            })?;
+                        }
+                        gaps.exclude_routes(&transport_pool, &p1.effective_duals)?;
+                        return Err(gaps.infeasible(&stats.planning_notices));
                     }
                     let a1 = add_local_winners(
                         local_w,
@@ -1824,7 +1789,7 @@ pub(crate) fn plan_universe_selected(
                             stagnant_rounds = 0;
                             continue;
                         }
-                        Err(error) => return Err(Failure::backend(error.0)),
+                        Err(error) => return Err(Failure::backend(error)),
                     };
                     return Ok(Some((used, cost, stats)));
                 }

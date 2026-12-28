@@ -25,6 +25,40 @@ impl CargoRoutes {
         self.items.get(name).is_some_and(|item| item.weight > 0.0)
     }
 
+    /// A pending route can both propagate a feasibility price and disprove
+    /// a missing-direction hint. Keep the signed trigger rules together.
+    pub(super) fn visit_direction(
+        &self,
+        trigger: &LocatedDualVar,
+        supplies: bool,
+        mut offer: impl FnMut(&Location, &IdWithQuality, Route) -> Result<(), String>,
+    ) -> Result<(), String> {
+        match (&trigger.location, &trigger.flow) {
+            (Location::Space, DualVar::Item(item)) => {
+                let route = if supplies { Route::Export } else { Route::Drop };
+                for planet in &self.planets {
+                    offer(planet, item, route)?;
+                }
+            }
+            (planet, DualVar::Item(item)) if self.planets.contains(planet) => {
+                let route = if supplies { Route::Drop } else { Route::Export };
+                offer(planet, item, route)?;
+            }
+            (planet, DualVar::RocketWeightCapacity)
+                if !supplies && self.planets.contains(planet) =>
+            {
+                for name in self.items.keys() {
+                    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+                    for quality in self.qualities.keys() {
+                        offer(planet, &IdWithQuality::new(name, quality), Route::Export)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// No mutation until the caller has applied its batch limit.
     pub fn price_candidates(
         &self,
@@ -37,7 +71,7 @@ impl CargoRoutes {
             if pi == 0.0 {
                 continue;
             }
-            let mut offer =
+            let offer =
                 |planet: &Location, item: &IdWithQuality, route: Route| -> Result<(), String> {
                     let Some(&data) = self.items.get(&item.id) else {
                         return Ok(());
@@ -78,29 +112,7 @@ impl CargoRoutes {
                     Ok(())
                 };
 
-            match (&trigger.location, &trigger.flow) {
-                (Location::Space, DualVar::Item(item)) => {
-                    let route = if pi > 0.0 { Route::Export } else { Route::Drop };
-                    for planet in &self.planets {
-                        offer(planet, item, route)?;
-                    }
-                }
-                (planet, DualVar::Item(item)) if self.planets.contains(planet) => {
-                    let route = if pi > 0.0 { Route::Drop } else { Route::Export };
-                    offer(planet, item, route)?;
-                }
-                (planet, DualVar::RocketWeightCapacity)
-                    if pi < 0.0 && self.planets.contains(planet) =>
-                {
-                    for name in self.items.keys() {
-                        crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-                        for quality in self.qualities.keys() {
-                            offer(planet, &IdWithQuality::new(name, quality), Route::Export)?;
-                        }
-                    }
-                }
-                _ => {}
-            }
+            self.visit_direction(trigger, pi > 0., offer)?;
         }
         Ok(winners)
     }

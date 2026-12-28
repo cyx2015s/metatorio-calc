@@ -65,7 +65,7 @@ pub struct Phase1State<I>
 where
     I: IndexKey,
 {
-    /// 人工变量之和；`<= 1e-9` 表示当前列集已可行。
+    /// 加权人工变量之和。恢复至零后仍需通过 Phase II 求解确认可行性。
     pub artificial_sum: f64,
     /// 各物品/流对应的 Phase I（Farkas）有效影子价格。
     pub effective_duals: AIndexMap<I, f64>,
