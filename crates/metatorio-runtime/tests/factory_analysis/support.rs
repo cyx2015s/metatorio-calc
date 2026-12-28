@@ -201,7 +201,7 @@ fn vertex_solvers() -> impl Iterator<Item = LpSolver> {
 
 #[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
 #[test]
-fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms() {
+fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
     use metatorio_runtime::{message::CleanupAction, solve::CommandEffect};
 
     let action = CleanupAction::RemoveUnused;
@@ -235,30 +235,34 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
         action,
     };
     let before = rt.state().read_snapshot();
-    let CommandEffect::Solve(result) = rt.run_command(&f).unwrap() else {
-        panic!()
-    };
-    assert_eq!(result.report.conversion_witnesses, Some(1));
+    assert!(matches!(
+        rt.run_command(&f).unwrap(),
+        CommandEffect::Mutated
+    ));
+    let result = rt.solve_factory(PROJECT, FACTORY).unwrap();
+    assert_eq!(result.report.conversion_witnesses, None);
     let frame = rt.state().read_snapshot();
     let table = ordinary(&frame);
     let ids: Vec<_> = (0..table.len())
         .map(|i| table.row_id(i).unwrap().0)
         .collect();
-    assert_eq!(ids, [50, 51]);
+    assert_eq!(ids, [51]);
     close(result.report.budgets[0].value, 1.);
     check_history(&mut rt, before);
     close(cost(&mut rt), 1.);
     let before = rt.state().read_snapshot();
-    let CommandEffect::UniverseSolve(result) = rt.run_command(&u).unwrap() else {
-        panic!()
-    };
-    assert_eq!(result.report.conversion_witnesses, Some(1));
+    assert!(matches!(
+        rt.run_command(&u).unwrap(),
+        CommandEffect::Mutated
+    ));
+    let result = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+    assert_eq!(result.report.conversion_witnesses, None);
     let frame = rt.state().read_snapshot();
     let table = located_rows(&frame);
     let ids: Vec<_> = (0..table.len())
         .map(|i| table.row_id(i).unwrap().0)
         .collect();
-    assert_eq!(ids, [60, 61]);
+    assert_eq!(ids, [61]);
     assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
     check_history(&mut rt, before);
     let revision = rt.state().revision();
@@ -338,9 +342,9 @@ fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budget
 
 #[cfg(feature = "highs")]
 #[test]
-fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
-    // 500 -> 165 releases heat. 165 can then satisfy [120,200]. Removing the
-    // unused recipe that observes 165 breaks this path in the compact LP.
+fn automatic_plans_do_not_install_idle_rows_to_reach_a_fluid_range() {
+    // The [120,200] order itself allows cooling. Only the user's explicit
+    // preservation policy may keep an idle producer of 165 °C steam.
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         for budgeted in [false, true] {
             for existing in [false, true] {
@@ -376,11 +380,14 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 };
                 close(objective, 1.);
                 assert_eq!(f.report.plan.as_ref().unwrap().candidates_used, 1);
-                assert_eq!(f.report.conversion_witnesses, (!existing).then_some(1));
+                assert_eq!(f.report.conversion_witnesses, None);
                 if budgeted {
                     close(f.report.budgets[0].value, 1.);
                 }
-                assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 2);
+                assert_eq!(
+                    ordinary(&rt.state().read_snapshot()).len(),
+                    1 + usize::from(existing)
+                );
                 check_history(&mut rt, before);
                 close(cost(&mut rt), 1.);
                 let before = rt.state().read_snapshot();
@@ -393,13 +400,13 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 };
                 close(objective, 1.);
                 assert_eq!(u.report.plan.as_ref().unwrap().candidates_used, 1);
-                assert_eq!(u.report.conversion_witnesses, (!existing).then_some(1));
+                assert_eq!(u.report.conversion_witnesses, None);
                 if budgeted {
                     close(u.report.budgets[0].value, 1.);
                 }
                 let frame = rt.state().read_snapshot();
                 let rows = located_rows(&frame);
-                assert_eq!(rows.len(), 2);
+                assert_eq!(rows.len(), 1 + usize::from(existing));
                 assert!(
                     (0..rows.len())
                         .all(|i| rows.row(i).location == Some(&Location::planet("nauvis")))
@@ -439,15 +446,29 @@ fn disabled_candidate_is_not_resurrected_to_supply_a_temperature_in_either_scope
                 }
             });
             mode.install(&mut rt);
-            let before = rt.state().read_snapshot();
-            let revision = rt.state().revision();
-            assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
-            assert!(
-                rt.auto_plan_universe(PROJECT, UNIVERSE).is_err(),
-                "{mode:?} budgeted={budgeted}"
-            );
-            assert_untouched(&rt, &before);
-            assert_eq!(rt.state().revision(), revision);
+            let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
+            let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
+            assert_eq!(f.report.conversion_witnesses, None);
+            assert_eq!(u.report.conversion_witnesses, None);
+            let snapshot = rt.state().read_snapshot();
+            for (scope, id) in [(ordinary(&snapshot), 99), (located_rows(&snapshot), 100)] {
+                assert_eq!(scope.len(), 2);
+                let row = scope.rows().find(|r| r.id == MechanicId(id)).unwrap();
+                assert!(!row.enabled);
+                assert_eq!(row.local().unwrap().recipe.unwrap().id, "witness");
+                assert!(
+                    scope
+                        .rows()
+                        .all(|r| !r.enabled || r.local().unwrap().recipe.unwrap().id == "smelt")
+                );
+            }
+            close(cost(&mut rt), 1.);
+            let UniverseSolveStatus::Solved { cost: value, .. } =
+                rt.solve_universe(PROJECT, UNIVERSE).unwrap().status
+            else {
+                panic!()
+            };
+            close(value, 1.);
         }
     }
 }
@@ -472,7 +493,7 @@ fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
 
 #[cfg(feature = "highs")]
 #[test]
-fn applying_a_candidate_vertex_retains_its_temperature_support() {
+fn applying_a_candidate_vertex_replays_its_interval_without_idle_producers() {
     for scope in [
         AnalysisScope::Factory(FACTORY),
         AnalysisScope::Universe(UNIVERSE),
@@ -486,8 +507,8 @@ fn applying_a_candidate_vertex_retains_its_temperature_support() {
             panic!()
         };
         let point = &frontier.points[0];
-        assert_eq!(point.mechanics.len(), 2);
-        assert_eq!(point.mechanics.iter().filter(|m| m.amount == 0.).count(), 1);
+        assert_eq!(point.mechanics.len(), 1);
+        close(point.mechanics[0].amount, 1.);
         close(point.x, 1.);
         close(point.cost, 1.);
         run.apply(&mut rt, 0).unwrap();
@@ -650,32 +671,55 @@ fn candidate_prices_track_disabled_locked_site() {
 
 #[cfg(feature = "highs")]
 #[test]
-fn a_temperature_witness_must_be_eligible_at_the_same_location() {
+fn only_the_source_at_the_receiving_site_can_cool_to_its_order() {
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         for budgeted in [true, false] {
-            let mut rt = setup(LpSolver::Highs, false, true, |p| {
-                let u = &mut p.universes[0];
-                // The 165° recipe is only available on the pressurized planet.
-                // Both the 500° supply and [120,200] target are elsewhere.
-                u.targets[1].flow.location = Location::planet("remote");
-                u.external_inputs[1].flow.location = Location::planet("remote");
-                if budgeted {
-                    u.budgets = vec![budget(resource_metric(false))];
+            for local in [false, true] {
+                let mut rt = setup(LpSolver::Highs, false, true, |p| {
+                    let u = &mut p.universes[0];
+                    // The 165° recipe is only available on the pressurized planet.
+                    // A remote [120,200] order needs the 500° source there,
+                    // even though the 165° recipe itself is never needed.
+                    u.targets[1].flow.location = Location::planet("remote");
+                    if local {
+                        u.external_inputs[1].flow.location = Location::planet("remote");
+                    }
+                    if budgeted {
+                        u.budgets = vec![budget(resource_metric(false))];
+                    }
+                });
+                mode.install(&mut rt);
+                let before = rt.state().read_snapshot();
+                let revision = rt.state().revision();
+                let result = rt.auto_plan_universe(PROJECT, UNIVERSE);
+                if local {
+                    let result = result.unwrap();
+                    let UniverseSolveStatus::Solved { cost, .. } = result.status else {
+                        panic!()
+                    };
+                    close(cost, 1.);
+                    assert_eq!(result.report.conversion_witnesses, None);
+                    assert!(
+                        result
+                            .report
+                            .transfers
+                            .iter()
+                            .any(|t| t.location == Some(Location::planet("remote"))
+                                && t.released_heat_watts > 0.)
+                    );
+                } else {
+                    assert!(result.is_err());
+                    assert_eq!(rt.state().revision(), revision);
+                    assert_untouched(&rt, &before);
                 }
-            });
-            mode.install(&mut rt);
-            let before = rt.state().read_snapshot();
-            let revision = rt.state().revision();
-            assert!(rt.auto_plan_universe(PROJECT, UNIVERSE).is_err());
-            assert_eq!(rt.state().revision(), revision);
-            assert_untouched(&rt, &before);
+            }
         }
     }
 }
 
 #[cfg(feature = "highs")]
 #[test]
-fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
+fn strict_sink_cooling_delivers_the_exact_enthalpy_without_an_intermediate_device() {
     for mode in [PlanMode::Optimized, PlanMode::Physical] {
         let mut rt = setup(LpSolver::Highs, false, true, |p| {
             let heat = DualVar::FluidHeat {
@@ -706,7 +750,7 @@ fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
             .find(|f| matches!(f.flow, DualVar::FluidHeat { .. }))
             .unwrap();
         close(heat.amount, 67000.);
-        assert_eq!(f.report.conversion_witnesses, Some(1));
+        assert_eq!(f.report.conversion_witnesses, None);
         let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
         let UniverseSolveStatus::Solved { cost, flows, .. } = u.status else {
             panic!("{u:?}")
@@ -717,7 +761,7 @@ fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
             .find(|f| matches!(f.flow.flow, DualVar::FluidHeat { .. }))
             .unwrap();
         close(heat.amount, 67000.);
-        assert_eq!(u.report.conversion_witnesses, Some(1));
+        assert_eq!(u.report.conversion_witnesses, None);
     }
 }
 
@@ -725,7 +769,22 @@ fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
 #[test]
 fn planned_support_replays_without_cutting_small_positive_amounts() {
     for budgeted in [false, true] {
+        // Fix the incoming 500 °C volume just below demand. The deficit
+        // must come from a positive but small 165 °C production activity.
+        let missing = 1e-5;
         let mut rt = setup(LpSolver::Highs, false, true, |p| {
+            let f = &mut p.factories[0];
+            f.targets.push(FlowTarget {
+                id: TargetId(87),
+                flow: f.external_inputs.pop().unwrap().flow,
+                amount: missing - 1.,
+            });
+            let u = &mut p.universes[0];
+            u.targets.push(LocatedTarget {
+                id: TargetId(88),
+                flow: u.external_inputs.pop().unwrap().flow,
+                amount: missing - 1.,
+            });
             if budgeted {
                 p.factories[0].budgets = vec![budget(Indicator::Machines)];
                 p.universes[0].budgets = vec![budget(Indicator::Machines)];
@@ -733,13 +792,14 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         });
         let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
         assert_eq!(f.report.solver, LpSolver::Highs);
+        assert_eq!(f.report.conversion_witnesses, None);
         let SolveStatus::Solved {
             cost: objective, ..
         } = f.status
         else {
             panic!("{f:?}")
         };
-        close(objective, 1.);
+        close(objective, 1. + missing);
         let frame = rt.state().read_snapshot();
         let entries = ordinary(&frame);
         assert!(
@@ -751,16 +811,17 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
             f.report.plan.as_ref().unwrap().candidates_used
                 + f.report.conversion_witnesses.unwrap_or_default()
         );
-        close(cost(&mut rt), 1.);
+        close(cost(&mut rt), 1. + missing);
         let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
         assert_eq!(u.report.solver, LpSolver::Highs);
+        assert_eq!(u.report.conversion_witnesses, None);
         let UniverseSolveStatus::Solved {
             cost: objective, ..
         } = u.status
         else {
             panic!("{u:?}")
         };
-        close(objective, 1.);
+        close(objective, 1. + missing);
         let frame = rt.state().read_snapshot();
         let entries = located_rows(&frame);
         assert!((0..entries.len()).any(|i|matches!(entries.universe_entry(i).unwrap().mechanic,
@@ -781,7 +842,7 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
                 action: SettingAction::replace::<settings::fields::Solver>(LpSolver::Clarabel),
             })
             .unwrap();
-            close(cost(&mut rt), 1.);
+            close(cost(&mut rt), 1. + missing);
         }
         assert!(matches!(
             rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,

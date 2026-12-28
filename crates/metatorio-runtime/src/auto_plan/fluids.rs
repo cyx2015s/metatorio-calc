@@ -25,6 +25,9 @@ pub(crate) struct LocalInputs<'a> {
     // A range names useful endpoints for controllable devices but cannot
     // itself attest that either endpoint is supplied.
     requested: Grades,
+    // Only explicit physical-column meters distinguish an otherwise
+    // interchangeable chemical inlet from a locked one.
+    measured: Grades,
     pub(super) heat_temperatures: Vec<f64>,
     abstract_balance: Vec<&'a DualVar>,
     retained: Vec<&'a Mechanic>,
@@ -42,7 +45,7 @@ impl<'a> LocalInputs<'a> {
         for key in measured {
             match key {
                 DualVar::HeatAt { temperature } => self.heat_temperatures.push(temperature.0),
-                _ => include_grade(&mut self.requested, key),
+                _ => include_grade(&mut self.measured, key),
             }
         }
         self
@@ -159,7 +162,10 @@ impl<'a> LocalInputs<'a> {
             // Preserve the existing rated fallback, even with a local supply.
             points.extend(fallback.filter(usable));
         }
-        if self.grades.contains_key(name) || self.requested.contains_key(name) {
+        if self.grades.contains_key(name)
+            || self.requested.contains_key(name)
+            || self.measured.contains_key(name)
+        {
             points.extend(self.local_points(name).filter(usable));
             points.sort_unstable();
             points.dedup();
@@ -172,8 +178,27 @@ impl<'a> LocalInputs<'a> {
             .get(name)
             .into_iter()
             .chain(self.requested.get(name))
+            .chain(self.measured.get(name))
             .flatten()
             .copied()
+    }
+
+    /// Combustion is independent of temperature. The transfer graph
+    /// handles every accepted supply with one interval column. Only
+    /// a physical measurement of a particular point needs another
+    /// choice, and a singleton inlet already has exactly that flow key.
+    pub(super) fn combustion_grades<'p>(
+        &'p self,
+        name: &str,
+        [lo, hi]: [Temperature; 2],
+    ) -> impl Iterator<Item = Option<Temperature>> + use<'p> {
+        let points = self
+            .measured
+            .get(name)
+            .filter(|_| lo < hi)
+            .into_iter()
+            .flat_map(move |t| t.range(lo..=hi).copied().map(Some));
+        std::iter::once(None).chain(points)
     }
 
     fn has_abstract_balance(&self, source: &FluidEnergySource) -> bool {
@@ -293,8 +318,7 @@ impl FuelCatalog {
                 })))
             };
             if s.burns_fluid() {
-                // One interval-valued inlet, independent of temperature.
-                add(None);
+                inputs.combustion_grades(name, [lo, hi]).for_each(add);
             } else {
                 // A measured inlet can consume a hotter supply via cooling.
                 // Like a generator it can request a grade, but that request

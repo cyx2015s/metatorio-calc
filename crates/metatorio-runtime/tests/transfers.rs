@@ -176,3 +176,7 @@ fn path_and_complete_graph_agree_on_prices_and_infeasibility() {
     }
     assert!(feasible > 10 && infeasible > 10, "{feasible}, {infeasible}");
 }
+
+#[cfg(feature = "highs")]
+#[path = "transfers/enthalpy.rs"]
+mod enthalpy;

@@ -243,7 +243,7 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
 }
 
 #[test]
-fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
+fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
     column_generation_session(|| {
         let mut data = press(130);
         data["fluid"] = json!({"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}});
@@ -270,10 +270,9 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
             flow: steam([500, 500]),
             penalty: 0.,
         }];
-        // The LP can downcast its free 500 °C supply via 165 °C without
-        // operating this recipe. Its empty configuration is not eligible.
-        // Also disable the other physical 165 °C interface. Otherwise a
-        // standalone heat converter can witness the same grade by itself.
+        // A hot supply can serve the interval directly. A colder one needs
+        // the actual recipe, whose empty configuration and standalone heat
+        // extractor are both explicitly disabled.
         f.mechanics = vec![
             saved(81, false, "witness", 0),
             MechanicEntry {
@@ -288,58 +287,70 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
         .into();
         with_cap_and_universe(&mut d, 1.01);
         let store = PrototypeStore::load(&data).unwrap();
-        for apply in [false, true] {
-            let mut rt = Runtime::from_document(d.clone()).unwrap();
-            rt.install_context("bench".into(), store.clone()).unwrap();
-            if apply {
-                let scope = AnalysisScope::Factory(FactoryId(2));
-                let snap = rt
-                    .analysis_task(ProjectId(1), scope)
-                    .unwrap()
-                    .resolve()
-                    .unwrap();
-                let q = AnalysisQuery::Frontier {
-                    x: Indicator::Cost,
-                    y: Indicator::Machines,
-                    budgets: vec![],
-                    budget: 5,
-                    tolerance: 1e-6,
-                };
-                let run = snap.analyze_run(true, q, |_, _| {}).unwrap();
-                let report = run.report();
-                let AnalysisResult::Frontier(points) = &report.result else {
-                    panic!()
-                };
-                let witness = points.points[0]
-                    .mechanics
-                    .iter()
-                    .find(|m| m.amount == 0.)
-                    .unwrap();
-                assert!(
-                    matches!(&witness.column,PlanColumn::Factory(Mechanic::Recipe(r))
-                if r.recipe.id=="witness" && !r.module_config.modules.is_empty())
-                );
-                run.apply(&mut rt, 0).unwrap();
-            } else {
-                disable_pricing(&mut rt);
-                let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-                assert_eq!(result.report.conversion_witnesses, Some(1));
+        for cold in [false, true] {
+            if cold {
+                d.projects[0].factories[0].external_inputs[0].flow = steam([100, 100]);
             }
-            let scope = bench_factory(&rt);
-            assert!(
-                scope.rows().any(|row| {
-                    let m = row.local().unwrap();
-                    row.enabled
-                        && m.kind == MechanicKind::Recipe
-                        && m.recipe.unwrap().id == "witness"
-                        && !m.modules.unwrap().modules.is_empty()
-                }),
-                "apply={apply} {:?}",
-                scope
-                    .rows()
-                    .map(|r| (r.enabled, r.local()))
-                    .collect::<Vec<_>>()
-            );
+            for apply in [false, true] {
+                let mut rt = Runtime::from_document(d.clone()).unwrap();
+                rt.install_context("bench".into(), store.clone()).unwrap();
+                if apply {
+                    let scope = AnalysisScope::Factory(FactoryId(2));
+                    let snap = rt
+                        .analysis_task(ProjectId(1), scope)
+                        .unwrap()
+                        .resolve()
+                        .unwrap();
+                    let q = AnalysisQuery::Frontier {
+                        x: Indicator::Cost,
+                        y: Indicator::Machines,
+                        budgets: vec![],
+                        budget: 5,
+                        tolerance: 1e-6,
+                    };
+                    let run = snap.analyze_run(true, q, |_, _| {}).unwrap();
+                    let report = run.report();
+                    let AnalysisResult::Frontier(points) = &report.result else {
+                        panic!()
+                    };
+                    let active = &points.points[0].mechanics;
+                    assert_eq!(active.len(), 1 + usize::from(cold));
+                    assert!(active.iter().all(|row| row.amount > 0.));
+                    let witness = active.iter().find(|row| {
+                        matches!(&row.column,
+                    PlanColumn::Factory(Mechanic::Recipe(r)) if r.recipe.id=="witness")
+                    });
+                    assert_eq!(witness.is_some(), cold);
+                    if let Some(row) = witness {
+                        assert!(
+                            matches!(&row.column,PlanColumn::Factory(Mechanic::Recipe(r))
+                        if r.module_config.modules.len()==130)
+                        );
+                        assert!((row.amount - 1. / 131.).abs() < 1e-8);
+                    }
+                    run.apply(&mut rt, 0).unwrap();
+                } else {
+                    disable_pricing(&mut rt);
+                    let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+                    assert_eq!(result.report.conversion_witnesses, None);
+                }
+                let scope = bench_factory(&rt);
+                assert_eq!(
+                    cold,
+                    scope.rows().any(|row| {
+                        let m = row.local().unwrap();
+                        row.enabled
+                            && m.kind == MechanicKind::Recipe
+                            && m.recipe.unwrap().id == "witness"
+                            && m.modules.unwrap().modules.len() == 130
+                    }),
+                    "apply={apply} {:?}",
+                    scope
+                        .rows()
+                        .map(|r| (r.enabled, r.local()))
+                        .collect::<Vec<_>>()
+                );
+            }
         }
     });
 }

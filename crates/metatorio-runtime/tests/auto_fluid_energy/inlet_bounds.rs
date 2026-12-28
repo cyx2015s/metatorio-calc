@@ -104,7 +104,36 @@ fn replay_must_respect_narrow_inlets_after_changing_the_catalog() {
         rt.auto_plan_universe(P, U).unwrap();
         let before = rt.state().read_snapshot().export_document();
         // Loading revised prototype data must not change the user's mechanisms.
-        for (lo, hi) in [(15.5, 15.9), (15.9, 15.5), (17., 18.)] {
+        // The revised inlet no longer accepts 16 °C directly. A
+        // downward transfer is allowed without a spare exact-grade row.
+        let (d, _, _) = source(kind, 15.5, 15.9);
+        rt.install_context("energy".into(), PrototypeStore::load(&d).unwrap())
+            .unwrap();
+        let f = rt.solve_factory(P, F).unwrap();
+        let u = rt.solve_universe(P, U).unwrap();
+        assert!(
+            matches!(f.status, SolveStatus::Solved { .. })
+                && matches!(u.status, UniverseSolveStatus::Solved { .. }),
+            "{kind}"
+        );
+        for report in [f.report, u.report] {
+            assert!(
+                report
+                    .transfers
+                    .iter()
+                    .any(|step| step.from == fluid("oil", 16)
+                        && step.to
+                            == DualVar::Fluid {
+                                name: "oil".into(),
+                                temperature: [at(15.5), at(15.9)]
+                            }
+                        && step.amount > 0.),
+                "{kind}: {:?}",
+                report.transfers
+            );
+        }
+        assert_eq!(rt.state().read_snapshot().export_document(), before);
+        for (lo, hi) in [(15.9, 15.5), (17., 18.)] {
             let (d, _, _) = source(kind, lo, hi);
             rt.install_context("energy".into(), PrototypeStore::load(&d).unwrap())
                 .unwrap();

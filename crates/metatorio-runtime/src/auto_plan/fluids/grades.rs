@@ -48,7 +48,8 @@ impl LocalInputs<'_> {
                 .is_some_and(|points| points.contains(&t))
                 && let Some(f) = fluid_record(ctx, name)
                 && f64::from(t) > f.default_temperature
-                && heat_converter_maximum(f).is_some_and(|high| t < high)
+                && heat_converter_maximum(f)
+                    .is_some_and(|high| t < high || (t == high && self.measured.contains_key(name)))
             {
                 missing.push((name.to_owned(), t));
             }
@@ -98,13 +99,18 @@ impl LocalInputs<'_> {
     }
 
     pub(crate) fn add_converters(self, ctx: &Context<'_>, out: &mut Vec<Mechanic>) {
-        for (name, points) in self.grades {
+        for (name, mut points) in self.grades {
             let Some(f) = fluid_record(ctx, &name) else {
                 continue;
             };
             let Some(high) = heat_converter_maximum(f) else {
                 continue;
             };
+            // A point measurement can request cooling before extraction,
+            // but cannot by itself provide any fluid at this location.
+            if let (Some(requested), Some(&hottest)) = (self.measured.get(&name), points.last()) {
+                points.extend(requested.range(..hottest).copied());
+            }
             for point in points {
                 // The fixed list already contains the maximum point.
                 if f64::from(point) > f.default_temperature && point < high {

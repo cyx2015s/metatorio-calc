@@ -17,24 +17,18 @@ use metatorio_data::{
 enum Route {
     Direct,
     Cool,
-    ViaPoint,
     Missing,
 }
 
-// Exactly the directions in solve::add_conversion_flows. A fixed source may
-// cool to a point, not straight into an interval. A catalog cannot tell if
-// that intermediate key occurs in the current factory.
+// A fixed source may cool into an interval. An uncertain supply
+// must fit in full and cannot promise an endpoint.
 fn route(from: [Temperature; 2], to: [Temperature; 2]) -> Option<Route> {
     if from[0] > from[1] || to[0] > to[1] {
         None
     } else if from[0] >= to[0] && from[1] <= to[1] {
         Some(Route::Direct)
     } else if from[0] == from[1] && from[0] > to[1] {
-        Some(if to[0] == to[1] {
-            Route::Cool
-        } else {
-            Route::ViaPoint
-        })
+        Some(Route::Cool)
     } else {
         None
     }
@@ -105,7 +99,6 @@ impl Ports {
             note.push_str(match path {
                 Route::Direct => "",
                 Route::Cool => "需要降温转换，请核对余热去向。",
-                Route::ViaPoint => "降温需要工厂中另有落在目标温区内的定温流，请核对余热去向。",
                 Route::Missing => "流体原型不完整，仅按名称匹配，无法确认温度和出力。",
             });
             out.push(Suggestion {

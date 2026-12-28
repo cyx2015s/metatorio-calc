@@ -65,9 +65,7 @@ impl LocalInputs<'_> {
                 }))
             };
             if g.burns_fluid {
-                // Combustion (or destruction of an inert carrier) is independent
-                // of temperature. One interval-valued input covers all grades.
-                add(None);
+                self.combustion_grades(name, [lo, hi]).for_each(add);
                 continue;
             }
             // Disposing of cold fluid is a real sink, including when the

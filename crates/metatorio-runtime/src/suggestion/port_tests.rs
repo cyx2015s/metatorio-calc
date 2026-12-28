@@ -130,14 +130,15 @@ fn steam_ports_are_directional_and_conditionally_cool() {
         name: "steam".into(),
         temperature: [15, 165].map(Into::into),
     };
-    assert!(!connects(&store, &steam(500), &range));
+    assert!(connects(&store, &steam(500), &range));
+    assert!(!connects(&store, &range, &steam(165)));
     assert!(
         pick(&high, "range", "consumer")
             .unwrap()
             .note
             .as_ref()
             .unwrap()
-            .contains("定温流")
+            .contains("降温")
     );
     assert!(pick(&suggest_for_flow(&store, range), "low-in", "consumer").is_none());
     let unknown = suggest_for_flow(

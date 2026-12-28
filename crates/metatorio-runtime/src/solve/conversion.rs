@@ -3,7 +3,7 @@
 //! columns mentioning a port. Compute the same closure for both scopes.
 use super::{ExpandedVarId, SolveDiagnostics};
 use crate::flow::FlowKey as Key;
-use metatorio_core::{DualVar, Flow, Location};
+use metatorio_core::{DualVar, Flow, Location, Temperature};
 use metatorio_data::{
     FluidComponent,
     store::{PrototypeGroup, PrototypeStore},
@@ -174,8 +174,14 @@ enum Origin {
 struct Ports<'a> {
     // True if a heat grade can start a downgrade path. Membership in a
     // target matters even at zero RHS since an edit can reverse its sign.
-    keys: AIndexMap<&'a DualVar, bool>,
+    keys: AIndexMap<&'a DualVar, Directions>,
     external_heat: bool,
+}
+
+#[derive(Default)]
+struct Directions {
+    supplies: bool,
+    receives: bool,
 }
 
 fn observe<'a, K: Key>(
@@ -203,11 +209,18 @@ fn observe<'a, K: Key>(
     if *flow == DualVar::HeatSupply {
         ports.external_heat |= matches!(origin, Origin::Source);
     } else {
-        let can_supply = match origin {
-            Origin::Target | Origin::Source => true,
-            Origin::Column(value) => value > 0.,
-        };
-        *ports.keys.entry(flow).or_default() |= can_supply;
+        let roles = ports.keys.entry(flow).or_default();
+        match origin {
+            Origin::Target => {
+                roles.supplies = true;
+                roles.receives = true;
+            }
+            Origin::Source => roles.supplies = true,
+            Origin::Column(value) => {
+                roles.supplies |= value > 0.;
+                roles.receives |= value < 0.;
+            }
+        }
     }
 }
 
@@ -219,17 +232,20 @@ impl Ports<'_> {
     ) {
         let keys = || self.keys.keys().copied();
         let mut grades = Vec::new();
-        let mut fluids = BTreeMap::<&str, Vec<[metatorio_core::Temperature; 2]>>::new();
+        let mut fluids = BTreeMap::<&str, FluidPorts>::new();
         let mut demands = Vec::new();
         let mut supplies = Vec::new();
         let mut wildcard = false;
-        for (&key, &can_supply) in &self.keys {
+        for (&key, roles) in &self.keys {
             match key {
-                DualVar::HeatAt { temperature } => grades.push((temperature.0, key, can_supply)),
-                DualVar::Heat => grades.push((f64::NEG_INFINITY, key, can_supply)),
-                DualVar::Fluid { name, temperature } => {
-                    fluids.entry(name).or_default().push(*temperature)
+                DualVar::HeatAt { temperature } => {
+                    grades.push((temperature.0, key, roles.supplies))
                 }
+                DualVar::Heat => grades.push((f64::NEG_INFINITY, key, roles.supplies)),
+                DualVar::Fluid { name, temperature } => fluids
+                    .entry(name)
+                    .or_default()
+                    .push(*temperature, roles.receives),
                 DualVar::ItemFuel { .. } => demands.push(key),
                 DualVar::ItemFuelSupply { .. } => supplies.push(key),
                 DualVar::FluidHeat { filter } if filter.is_empty() => wildcard = true,
@@ -252,53 +268,10 @@ impl Ports<'_> {
         }
 
         let mut extra_heat = Vec::new();
-        for (name, temps) in fluids {
-            let fluid = |temperature| DualVar::Fluid {
-                name: name.into(),
-                temperature,
-            };
-            // A narrow port satisfies a broader one, never the reverse.
-            // Only ranges can accept a distinct valid interval. A set of
-            // n point temperatures needs no quadratic containment scan.
-            let ranges = temps
-                .iter()
-                .copied()
-                .filter(|p| p[0] < p[1])
-                .collect::<Vec<_>>();
-            for &narrow in &temps {
-                for &broad in &ranges {
-                    if narrow != broad && narrow[0] >= broad[0] && narrow[1] <= broad[1] {
-                        transfer(fluid(narrow), fluid(broad), 1., None);
-                    }
-                }
-            }
-            let mut fixed = temps
-                .into_iter()
-                .filter_map(|[a, b]| (a == b).then_some(a))
-                .collect::<Vec<_>>();
-            if fixed.len() < 2 {
-                continue;
-            }
-            let capacity = prototype
-                .get(PrototypeGroup::Fluid, name)
-                .and_then(|r| r.component::<FluidComponent>())
-                .map(|f| f.heat_capacity().amount)
-                .unwrap_or_default();
-
-            // A single observed point can discharge to any lower point.
-            // Adjacent, unbounded, zero-cost steps have exactly the same
-            // projection: intermediate quantities cancel and c*(a-b) +
-            // c*(b-d) = c*(a-d). No unobserved temperature is introduced.
-            // A scalar heat balance cannot justify a reverse heating step.
-            fixed.sort_unstable_by(|a, b| b.cmp(a));
-            for pair in fixed.windows(2) {
-                let [a, b] = [pair[0], pair[1]];
-                let heat = capacity * (f64::from(a) - f64::from(b));
-                transfer(fluid([a; 2]), fluid([b; 2]), 1., Some((name, heat)));
-            }
+        for (name, ports) in fluids {
+            let produced = ports.emit(name, prototype, &mut transfer);
             // Cooling may be the only producer of this named heat.
-            // Forward to an existing wildcard without creating a new outlet.
-            if capacity > 0. && wildcard {
+            if produced && wildcard {
                 let key = DualVar::FluidHeat {
                     filter: name.into(),
                 };
@@ -328,5 +301,102 @@ impl Ports<'_> {
             };
             transfer(key.clone(), to, 1., None);
         }
+    }
+}
+
+/// A range is a receiving contract, not a source of its endpoints.
+/// Only points can release sensible heat. Keep intermediate grades out of
+/// the published flows and the balance matrix unless actually observed.
+#[derive(Default)]
+struct FluidPorts {
+    fixed: Vec<Temperature>,
+    ranges: Vec<([Temperature; 2], bool)>,
+}
+
+impl FluidPorts {
+    fn push(&mut self, interval: [Temperature; 2], receives: bool) {
+        if interval[0] == interval[1] {
+            self.fixed.push(interval[0]);
+        } else if interval[0] < interval[1] {
+            self.ranges.push((interval, receives));
+        }
+    }
+
+    fn emit(
+        mut self,
+        name: &str,
+        prototype: &PrototypeStore,
+        transfer: &mut impl FnMut(DualVar, DualVar, f64, Option<(&str, f64)>),
+    ) -> bool {
+        let fluid = |temperature| DualVar::Fluid {
+            name: name.into(),
+            temperature,
+        };
+        self.fixed.sort_unstable();
+        let physical = prototype
+            .get(PrototypeGroup::Fluid, name)
+            .and_then(|r| r.component::<FluidComponent>());
+        let capacity = physical.map_or(0., |f| f.heat_capacity().amount);
+        let mut heat_output = false;
+        let mut step = |from, to, delta: f64| {
+            let watts = capacity * delta;
+            heat_output |= watts > 0.;
+            transfer(
+                fluid(from),
+                fluid(to),
+                1.,
+                (watts != 0.).then_some((name, watts)),
+            );
+        };
+        for &(broad, receives) in &self.ranges {
+            // An uncertain supply only satisfies a contract containing
+            // the entire interval. Its enthalpy is not known.
+            for &(narrow, _) in &self.ranges {
+                if narrow != broad && narrow[0] >= broad[0] && narrow[1] <= broad[1] {
+                    step(narrow, broad, 0.);
+                }
+            }
+            let first = self.fixed.partition_point(|t| *t < broad[0]);
+            let end = self.fixed.partition_point(|t| *t <= broad[1]);
+            for &point in &self.fixed[first..end] {
+                step(point.point(), broad, 0.);
+            }
+            if !receives || first == self.fixed.len() {
+                continue;
+            }
+            // A point S can enter [l,h] at any T in [l,min(S,h)].
+            // Both material and heat are affine in T, so the two extreme
+            // heat yields span every feasible mixture in a continuous LP.
+            // Clamp the bounds of a wildcard order to the physical fluid.
+            let [lo, hi] = broad.map(Temperature::degrees);
+            let [lo, hi] = physical.map_or([lo, hi], |f| f.input_bounds(Some(lo), Some(hi)));
+            if lo > hi {
+                continue;
+            }
+            // Only connect the first fixed grade >= each endpoint. Hotter
+            // grades can reach it via the adjacent chain below, releasing
+            // c*(S-M) + c*(M-T) = c*(S-T). If S==T we already have the
+            // direct containment edge. With zero heat capacity either
+            // endpoint suffices and no edge is needed inside the range.
+            if capacity == 0. {
+                if first == end {
+                    step(self.fixed[first].point(), broad, 0.);
+                }
+                continue;
+            }
+            for t in std::iter::once(lo).chain((hi > lo).then_some(hi)) {
+                let index = self.fixed.partition_point(|point| point.degrees() < t);
+                if let Some(&point) = self.fixed.get(index)
+                    && point.degrees() > t
+                {
+                    step(point.point(), broad, point.degrees() - t);
+                }
+            }
+        }
+        for pair in self.fixed.windows(2).rev() {
+            let [a, b] = [pair[1], pair[0]];
+            step(a.point(), b.point(), a.degrees() - b.degrees());
+        }
+        heat_output
     }
 }

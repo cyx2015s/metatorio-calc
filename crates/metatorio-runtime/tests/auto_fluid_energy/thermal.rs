@@ -292,8 +292,7 @@ fn a_budget_alone_can_require_an_intermediate_temperature() {
 
 #[test]
 fn disabled_hot_output_is_not_a_local_temperature_witness() {
-    let mut rt = make_runtime(
-        &hot_output(),
+    let mut p = energy_project(
         fluid("steam", 500),
         &[
             (
@@ -311,6 +310,16 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
             ),
         ],
     );
+    // With free unlimited supply a second purchase could be turned
+    // into heat in a standalone converter. Fix total steam at one.
+    let f = &mut p.factories[0];
+    f.strict_sink = true;
+    f.targets.push(FlowTarget {
+        id: TargetId(41),
+        flow: f.external_inputs.pop().unwrap().flow,
+        amount: -1.,
+    });
+    let mut rt = install(&hot_output(), p);
     let candidate = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()
         .into_iter()
@@ -321,7 +330,24 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
     assert!(!candidates.iter().any(
         |m| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165.into()))
     ));
-    assert!(rt.auto_plan(P, F).is_err());
+    // The declared [120,200] receiver and hot external supply already
+    // span the requested heat. The disabled recipe never runs.
+    let result = rt.auto_plan(P, F).unwrap();
+    let SolveStatus::Solved { cost, .. } = result.status else {
+        panic!("{result:?}")
+    };
+    close(cost, 0.);
+    assert_eq!(result.report.conversion_witnesses, None);
+    assert!(factory_scope(&rt).rows().all(|r| !r.enabled));
+    close(
+        result
+            .report
+            .transfers
+            .iter()
+            .map(|row| row.released_heat_watts)
+            .sum::<f64>(),
+        335.,
+    );
 }
 
 #[test]

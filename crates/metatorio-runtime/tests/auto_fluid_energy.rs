@@ -292,6 +292,8 @@ fn preserve_existing(rt: &mut Runtime) {
 mod abstract_inputs;
 #[path = "auto_fluid_energy/boilers.rs"]
 mod boilers;
+#[path = "auto_fluid_energy/chemical_locks.rs"]
+mod chemical_locks;
 #[path = "auto_fluid_energy/cooling.rs"]
 mod cooling;
 #[path = "auto_fluid_energy/devices.rs"]

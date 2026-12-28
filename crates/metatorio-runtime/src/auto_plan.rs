@@ -1120,12 +1120,17 @@ pub(crate) fn enumerate_energy(
             ))
         {
             if generator.burns_fluid && fluid.fuel_value().amount > 0.0 {
-                out.push(Mechanic::FusionGenerator(
-                    metatorio_core::FusionGeneratorMechanic {
-                        generator: IdWithQuality::new(record.name.clone(), major_quality.clone()),
-                        temperature: None,
-                    },
-                ));
+                for temperature in inputs.combustion_grades(name, [lo, hi]) {
+                    out.push(Mechanic::FusionGenerator(
+                        metatorio_core::FusionGeneratorMechanic {
+                            generator: IdWithQuality::new(
+                                record.name.clone(),
+                                major_quality.clone(),
+                            ),
+                            temperature,
+                        },
+                    ));
+                }
             } else if !generator.burns_fluid {
                 // 聚变发电机按绝对温度计算能量，非燃烧蒸汽机按温差计算。
                 for temperature in inputs.generator_points(

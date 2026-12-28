@@ -63,12 +63,18 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
             }
             for (key, amount) in &spec.coefficients {
                 match key.flow() {
-                    // A fixed grade may feed a wider interval. In relaxed
-                    // supply mode a missing input may itself be borrowed.
-                    DualVar::Fluid {
-                        temperature: [a, b],
-                        ..
-                    } if (*amount > 0. && a == b) || (*amount < 0. && !problem.strict_source) => {
+                    // A loose sink may dispose of the cooled fluid after
+                    // recovering its heat. An otherwise idle consumer can
+                    // be the only declaration of that outlet. In relaxed
+                    // supply mode a missing input can itself be borrowed.
+                    DualVar::Fluid { .. }
+                        if (*amount > 0.
+                            && !problem.strict_sink
+                            && spec.coefficients.iter().any(|(k, q)| {
+                                *q > 0. && matches!(k.flow(), DualVar::FluidHeat { .. })
+                            }))
+                            || (*amount < 0. && !problem.strict_source) =>
+                    {
                         record(id, key)
                     }
                     // Without a target on the supply, an ordinary fuel can
