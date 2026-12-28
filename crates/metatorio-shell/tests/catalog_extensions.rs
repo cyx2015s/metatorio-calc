@@ -5,7 +5,8 @@ use metatorio_data::{
     profile,
     store::{Annotation, CatalogBuilder, PrototypeStore},
 };
-use metatorio_insights::{CatalogPass, Findings, InspectionFact, Inspector, PointViewV1};
+use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
+use metatorio_runtime::factorio::CatalogPass;
 use metatorio_runtime::solve::Runtime;
 use metatorio_shell::{
     Host,

@@ -9,7 +9,7 @@ use crate::activities::loaders::{self, Adapter, Loader, Loaders};
 use ecs_app::{App, order::Node};
 pub use metatorio_games::select_providers;
 use metatorio_games::{Games, finish};
-use metatorio_insights::{Inspector, Inspectors};
+use metatorio_runtime::analysis::inspection::{Inspector, Inspectors};
 use std::path::{Path, PathBuf};
 
 /// Explicit host-owned lists using the platform's path separator.

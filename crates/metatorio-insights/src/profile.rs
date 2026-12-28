@@ -1,11 +1,12 @@
 //! Attach the provenance of resolved rule targets to the actual final
 //! prototypes. A row can mention a choice both through its recipe and its
 //! machine. Count it once for that choice, including in a located plan.
-use crate::{CatalogPass, Findings, InspectionFact, Inspector, PointViewV1};
 use ecs_app::{App, order::Node};
 use metatorio_core::{LocatedMechanic, Mechanic};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeGroup};
 use metatorio_runtime::analysis::PlanColumn;
+use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
+use metatorio_runtime::factorio::CatalogPass;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

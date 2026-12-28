@@ -272,7 +272,7 @@ async fn run_read_task<T: Send + 'static, E: std::fmt::Display + Send + 'static>
 fn evaluate(
     snapshot: AnalysisSnapshot,
     request: AnalysisRequest,
-    inspectors: Result<&metatorio_insights::Inspectors, &str>,
+    inspectors: Result<&metatorio_runtime::analysis::inspection::Inspectors, &str>,
     progress: impl FnMut(usize, usize),
 ) -> Result<AnalysisRun, String> {
     let mut run = snapshot

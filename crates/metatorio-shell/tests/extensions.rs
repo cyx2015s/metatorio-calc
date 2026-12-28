@@ -1,6 +1,6 @@
 //! Exercise the public assembly API from outside the host crate.
 use ecs_app::{App, Slot, order::Node};
-use metatorio_insights::{Findings, Inspector, PointViewV1};
+use metatorio_runtime::analysis::inspection::{Findings, Inspector, PointViewV1};
 use metatorio_shell::{
     activities::loaders,
     app::{AppState, activity_loaders},

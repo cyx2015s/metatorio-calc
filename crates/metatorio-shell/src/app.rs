@@ -61,7 +61,7 @@ pub struct AppState {
     /// Opening a detached game never needs the editor's write lock.
     documents: metatorio_games::host::DocumentHost,
     loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
-    inspections: Result<Arc<metatorio_insights::Inspectors>, String>,
+    inspections: Result<Arc<metatorio_runtime::analysis::inspection::Inspectors>, String>,
     compilers: Result<crate::profiles::Compilers, String>,
     pub(crate) runtime: workspace::Workspace,
     // Workspace tools wait for the complete scan and activation.
@@ -126,7 +126,7 @@ impl Default for AppState {
 }
 
 impl AppState {
-    fn catalog_passes(&self) -> Result<metatorio_insights::CatalogPasses, String> {
+    fn catalog_passes(&self) -> Result<metatorio_runtime::factorio::CatalogPasses, String> {
         self.inspections
             .as_ref()
             .map(|s| s.catalog_passes().clone())
@@ -193,9 +193,9 @@ impl AppState {
             std::iter::empty::<std::path::PathBuf>(),
         )?;
         let mut state = Self::independent(Ok(games), Some(Ok(adapters)));
-        state.inspections = Ok(Arc::new(metatorio_insights::Inspectors::for_runtime(
-            &runtime,
-        )));
+        state.inspections = Ok(Arc::new(
+            metatorio_runtime::analysis::inspection::Inspectors::for_runtime(&runtime),
+        ));
         state.runtime = workspace::Workspace::new(runtime);
         Ok(state)
     }
@@ -283,7 +283,7 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn from_groups(
         loaders: Result<crate::activities::loaders::Loaders, String>,
-        inspections: Result<metatorio_insights::Inspectors, String>,
+        inspections: Result<metatorio_runtime::analysis::inspection::Inspectors, String>,
     ) -> Self {
         Self::from_plugins(
             inspections
@@ -298,7 +298,7 @@ impl AppState {
     fn from_plugins(
         games: Result<metatorio_games::Games, String>,
         loaders: Result<crate::activities::loaders::Loaders, String>,
-        inspections: Result<metatorio_insights::Inspectors, String>,
+        inspections: Result<metatorio_runtime::analysis::inspection::Inspectors, String>,
     ) -> Self {
         let mut state = Self::independent(games, Some(loaders));
         // A broken startup preference must not lock the desktop user out
@@ -903,7 +903,7 @@ pub fn load_context_dump(
 pub fn load_context_dump_with(
     dump_path: &Path,
     expected: Option<&str>,
-    passes: &metatorio_insights::CatalogPasses,
+    passes: &metatorio_runtime::factorio::CatalogPasses,
 ) -> Result<(String, PrototypeStore), String> {
     let loaded = profiles::Loaded::read(dump_path, expected, passes)?;
     Ok((loaded.id, loaded.store))

@@ -1,8 +1,9 @@
 use super::*;
-use ecs_app::App;
+use ecs_app::{App, order::Node};
 use metatorio_core::{
     DualVar, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
 };
+use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
 use metatorio_runtime::{MechanicId, UniverseId, analysis::*};
 
 const SCOPE: AnalysisScope = AnalysisScope::Universe(UniverseId(2));

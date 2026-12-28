@@ -1,6 +1,6 @@
-use crate::{Findings, InspectionFact, Inspector, PointViewV1};
 use ecs_app::{App, order::Node};
 use metatorio_core::{DualVar, IdWithQuality};
+use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
 use metatorio_runtime::analysis::{LinearIndicator, Measure};
 use metatorio_solver::CompensatedSum;
 use std::collections::HashMap;

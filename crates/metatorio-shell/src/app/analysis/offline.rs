@@ -50,7 +50,7 @@ fn read_with(
     dump_path: &Path,
     project: Option<u64>,
     scope: Option<AnalysisScope>,
-    providers: &metatorio_insights::Inspectors,
+    providers: &metatorio_runtime::analysis::inspection::Inspectors,
 ) -> Result<Project, String> {
     let file = ProjectImport::read(project_path).map_err(|e| e.to_string())?;
     let raw = std::fs::read(dump_path).map_err(|e| e.to_string())?;

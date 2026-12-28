@@ -1,7 +1,7 @@
 use super::*;
 use crate::{activities::loaders, app, extensions::Extensions};
 use ecs_app::{App, order::Node};
-use metatorio_insights::{Findings, Inspector, PointViewV1};
+use metatorio_runtime::analysis::inspection::{Findings, Inspector, PointViewV1};
 use metatorio_runtime::{AppDocument, RuntimeState, analysis::AnalysisRequest};
 use std::sync::{Mutex, mpsc};
 

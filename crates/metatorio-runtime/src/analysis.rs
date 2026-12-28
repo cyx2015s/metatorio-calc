@@ -2,6 +2,7 @@
 //! Only an explicitly chosen vertex becomes a set of persisted budgets.
 
 pub mod exchange;
+pub mod inspection;
 mod linear;
 mod loads;
 pub(crate) mod metrics;

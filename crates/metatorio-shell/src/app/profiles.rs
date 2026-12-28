@@ -20,7 +20,7 @@ impl Loaded {
     pub fn read(
         path: &Path,
         expected: Option<&str>,
-        passes: &metatorio_insights::CatalogPasses,
+        passes: &metatorio_runtime::factorio::CatalogPasses,
     ) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| e.to_string())?;
         let raw = raw.as_slice();

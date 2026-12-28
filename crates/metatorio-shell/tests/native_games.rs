@@ -482,7 +482,7 @@ fn absent_candidates_do_not_waive_the_demand_or_forbid_zero_demand() {
 #[test]
 fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
     use metatorio_games::{Capability, Provider, Service};
-    use metatorio_insights::{Findings, Inspector, PointViewV1};
+    use metatorio_runtime::analysis::inspection::{Findings, Inspector, PointViewV1};
     use metatorio_shell::{activities::loaders, extensions::Extensions};
     use std::{path::Path, sync::Arc};
 

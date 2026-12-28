@@ -1,7 +1,7 @@
-use crate::{Findings, InspectionFact, Inspector, PointViewV1};
 use ecs_app::{App, order::Node};
 use metatorio_core::LocatedMechanic;
 use metatorio_runtime::analysis::PlanColumn;
+use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
 use metatorio_runtime::settings::{Definition, InspectionRegistry, SettingField, SettingImpact};
 use metatorio_solver::CompensatedSum;
 use std::collections::BTreeMap;
