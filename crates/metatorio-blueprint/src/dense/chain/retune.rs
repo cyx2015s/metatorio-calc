@@ -221,8 +221,7 @@ pub(super) fn search(
 pub(super) fn bank(block: &Block, links: &Links, parts: &Parts<'_>) -> Option<(Block, f64)> {
     let b = &block.branch;
     let field = links.exposures.get(b.index)?.as_ref()?;
-    if b.is_direct_drop || b.item_outputs.len() > 1 || b.item_inputs.len() > 4
-    {
+    if b.is_direct_drop || b.item_outputs.len() > 1 || b.item_inputs.len() > 4 {
         return None;
     }
     let base = b.beacon.as_ref().or(links.template.as_ref())?;

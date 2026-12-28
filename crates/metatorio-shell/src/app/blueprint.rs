@@ -571,98 +571,98 @@ pub async fn get_blueprint_logistics_catalog(
         )?;
         let (fluid_ports, catalog) =
             logistics(snapshot, &settings, ports, manual.unwrap_or_default());
-            let max_stack = catalog.max_achievable_belt_stack_size();
-            let (default_opts, _) =
-                metatorio_blueprint::LayoutOptions::from_catalog(&catalog, None, 1, None);
-            let default_output_inserter_name = if max_stack > 1 {
-                catalog
-                    .pick_inserter(1, 10.0, max_stack, None)
-                    .map(|ins| ins.name.clone())
-            } else {
-                None
-            };
-
-            Ok(BlueprintLogisticsCatalog {
-                planners: planners.iter().map(|p| p.as_ref().into()).collect(),
-                output_container: fluid_ports.output_container().map(str::to_owned),
-                roboports: catalog.roboports.clone(),
-                qualities: catalog
-                    .qualities
-                    .iter()
-                    .map(|q| BlueprintLogisticsQuality {
-                        name: q.name.clone(),
-                        inserter_speed_multiplier: q.inserter_speed_multiplier,
-                        supply_distance_bonus: q.supply_distance_bonus,
-                        wire_reach_bonus: q.wire_reach_bonus,
-                        inserter_rates: catalog
-                            .inserters
-                            .iter()
-                            .map(|arm| (arm.name.clone(), arm.estimated_rate_at(q)))
-                            .collect(),
-                    })
-                    .collect(),
-                belts: catalog
-                    .belts
-                    .iter()
-                    .map(|b| BlueprintBeltOption {
-                        belt_name: b.belt_name.clone(),
-                        underground_name: b.underground_name.clone(),
-                        splitter_name: b.splitter_name.clone(),
-                        base_items_per_sec: b.transport_items_per_sec,
-                        max_underground_gap: b.max_underground_gap,
-                    })
-                    .collect(),
-                undergrounds: catalog
-                    .undergrounds
-                    .iter()
-                    .map(|p| BlueprintUndergroundOption {
-                        name: p.name.clone(),
-                        base_items_per_sec: p.base_items_per_sec,
-                        max_underground_gap: p.max_underground_gap,
-                    })
-                    .collect(),
-                splitters: catalog
-                    .splitters
-                    .iter()
-                    .map(|p| BlueprintSplitterOption {
-                        name: p.name.clone(),
-                        base_items_per_sec: p.base_items_per_sec,
-                    })
-                    .collect(),
-                poles: catalog
-                    .poles
-                    .iter()
-                    .map(|p| BlueprintPoleOption {
-                        name: p.name.clone(),
-                        footprint_w: p.footprint.0,
-                        footprint_h: p.footprint.1,
-                        wire_reach: p.wire_reach,
-                        supply_radius: p.supply_radius,
-                    })
-                    .collect(),
-                inserters: catalog
-                    .inserters
-                    .iter()
-                    .map(|i| BlueprintInserterOption {
-                        name: i.name.clone(),
-                        reach: i.reach,
-                        bulk: i.bulk,
-                        max_belt_stack_size: i.max_belt_stack_size,
-                        hand_capacity: i.hand_capacity,
-                        estimated_items_per_sec: i.estimated_items_per_sec,
-                    })
-                    .collect(),
-                max_achievable_belt_stack_size: max_stack,
-                tech_max_belt_stack_size: catalog.tech_bonuses.max_belt_stack_size(),
-                default_belt_name: catalog.best_belt().map(|b| b.belt_name.clone()),
-                default_pole_name: default_opts.pole_name,
-                default_inserter_name: default_opts.inserter_name,
-                default_long_inserter_name: default_opts.long_inserter_name,
-                default_output_inserter_name,
-                default_placement_trials: default_opts.search.placement_trials,
-                default_layout_seed: default_opts.search.seed,
-            })
+        let max_stack = catalog.max_achievable_belt_stack_size();
+        let (default_opts, _) =
+            metatorio_blueprint::LayoutOptions::from_catalog(&catalog, None, 1, None);
+        let default_output_inserter_name = if max_stack > 1 {
+            catalog
+                .pick_inserter(1, 10.0, max_stack, None)
+                .map(|ins| ins.name.clone())
+        } else {
+            None
         };
+
+        Ok(BlueprintLogisticsCatalog {
+            planners: planners.iter().map(|p| p.as_ref().into()).collect(),
+            output_container: fluid_ports.output_container().map(str::to_owned),
+            roboports: catalog.roboports.clone(),
+            qualities: catalog
+                .qualities
+                .iter()
+                .map(|q| BlueprintLogisticsQuality {
+                    name: q.name.clone(),
+                    inserter_speed_multiplier: q.inserter_speed_multiplier,
+                    supply_distance_bonus: q.supply_distance_bonus,
+                    wire_reach_bonus: q.wire_reach_bonus,
+                    inserter_rates: catalog
+                        .inserters
+                        .iter()
+                        .map(|arm| (arm.name.clone(), arm.estimated_rate_at(q)))
+                        .collect(),
+                })
+                .collect(),
+            belts: catalog
+                .belts
+                .iter()
+                .map(|b| BlueprintBeltOption {
+                    belt_name: b.belt_name.clone(),
+                    underground_name: b.underground_name.clone(),
+                    splitter_name: b.splitter_name.clone(),
+                    base_items_per_sec: b.transport_items_per_sec,
+                    max_underground_gap: b.max_underground_gap,
+                })
+                .collect(),
+            undergrounds: catalog
+                .undergrounds
+                .iter()
+                .map(|p| BlueprintUndergroundOption {
+                    name: p.name.clone(),
+                    base_items_per_sec: p.base_items_per_sec,
+                    max_underground_gap: p.max_underground_gap,
+                })
+                .collect(),
+            splitters: catalog
+                .splitters
+                .iter()
+                .map(|p| BlueprintSplitterOption {
+                    name: p.name.clone(),
+                    base_items_per_sec: p.base_items_per_sec,
+                })
+                .collect(),
+            poles: catalog
+                .poles
+                .iter()
+                .map(|p| BlueprintPoleOption {
+                    name: p.name.clone(),
+                    footprint_w: p.footprint.0,
+                    footprint_h: p.footprint.1,
+                    wire_reach: p.wire_reach,
+                    supply_radius: p.supply_radius,
+                })
+                .collect(),
+            inserters: catalog
+                .inserters
+                .iter()
+                .map(|i| BlueprintInserterOption {
+                    name: i.name.clone(),
+                    reach: i.reach,
+                    bulk: i.bulk,
+                    max_belt_stack_size: i.max_belt_stack_size,
+                    hand_capacity: i.hand_capacity,
+                    estimated_items_per_sec: i.estimated_items_per_sec,
+                })
+                .collect(),
+            max_achievable_belt_stack_size: max_stack,
+            tech_max_belt_stack_size: catalog.tech_bonuses.max_belt_stack_size(),
+            default_belt_name: catalog.best_belt().map(|b| b.belt_name.clone()),
+            default_pole_name: default_opts.pole_name,
+            default_inserter_name: default_opts.inserter_name,
+            default_long_inserter_name: default_opts.long_inserter_name,
+            default_output_inserter_name,
+            default_placement_trials: default_opts.search.placement_trials,
+            default_layout_seed: default_opts.search.seed,
+        })
+    };
     super::flow::preview(
         state,
         task,
@@ -691,10 +691,17 @@ pub async fn generate_factory_blueprint(
 
     tokio::task::spawn_blocking(move || {
         let ports = super::catalog::blueprint_ports(
-            worker.state(), &snapshot.resolved_context_id, &snapshot.store,
+            worker.state(),
+            &snapshot.resolved_context_id,
+            &snapshot.store,
         )?;
         opts.generate(snapshot, ports, |demand, options| {
-            metatorio_blueprint::build_with_planners(demand, options, &planners, selected.as_deref())
+            metatorio_blueprint::build_with_planners(
+                demand,
+                options,
+                &planners,
+                selected.as_deref(),
+            )
         })
     })
     .await
@@ -719,7 +726,10 @@ impl BlueprintGenerateOptions {
         let (solve_res, game) = snapshot
             .solve_with_environment()
             .map_err(|e| format!("工厂求解失败，无法生成蓝图: {e}"))?;
-        if !matches!(solve_res.status, metatorio_runtime::SolveStatus::Solved { .. }) {
+        if !matches!(
+            solve_res.status,
+            metatorio_runtime::SolveStatus::Solved { .. }
+        ) {
             return Err("当前工厂未处于已求解状态，请先完成求解或自动规划。".to_string());
         }
 
@@ -744,7 +754,10 @@ impl BlueprintGenerateOptions {
         );
         options.output_side = opts.output_side.unwrap_or_default();
         let boxed_outputs = opts.boxed_outputs.unwrap_or_default();
-        options.boxed_outputs = boxed_outputs.iter().map(metatorio_blueprint::extract::item_key).collect();
+        options.boxed_outputs = boxed_outputs
+            .iter()
+            .map(metatorio_blueprint::extract::item_key)
+            .collect();
         options.input_side = opts.input_side.unwrap_or_default();
         options.roboport = match opts.roboport_name.as_deref() {
             None | Some("") => None,
@@ -761,9 +774,19 @@ impl BlueprintGenerateOptions {
         };
         // A power array or stock bank does not require a belt family.
         // Validate explicit choices now and actual equipment after layout.
-        let underground = opts.underground_name.as_deref().filter(|s| !s.is_empty() && *s != "auto");
-        let splitter = opts.splitter_name.as_deref().filter(|s| !s.is_empty() && *s != "auto");
-        if !catalog.belts.is_empty() || belt_proto_name.is_some() || underground.is_some() || splitter.is_some() {
+        let underground = opts
+            .underground_name
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "auto");
+        let splitter = opts
+            .splitter_name
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "auto");
+        if !catalog.belts.is_empty()
+            || belt_proto_name.is_some()
+            || underground.is_some()
+            || splitter.is_some()
+        {
             catalog.apply_belt_parts(&mut options, underground, splitter)?;
         }
 
@@ -789,7 +812,11 @@ impl BlueprintGenerateOptions {
             .as_deref()
             .filter(|s| !s.is_empty() && *s != "auto")
         {
-            if catalog.inserters.iter().any(|i| i.name == name && i.reach == 1) {
+            if catalog
+                .inserters
+                .iter()
+                .any(|i| i.name == name && i.reach == 1)
+            {
                 options.inserter_name = name.to_string();
             } else {
                 catalog_warnings.push(format!(
@@ -803,7 +830,11 @@ impl BlueprintGenerateOptions {
             .as_deref()
             .filter(|s| !s.is_empty() && *s != "auto")
         {
-            if catalog.inserters.iter().any(|i| i.name == name && i.reach == 2) {
+            if catalog
+                .inserters
+                .iter()
+                .any(|i| i.name == name && i.reach == 2)
+            {
                 options.long_inserter_name = name.to_string();
             } else {
                 catalog_warnings.push(format!(
@@ -819,7 +850,11 @@ impl BlueprintGenerateOptions {
         {
             if name == "none" {
                 catalog_warnings.extend(options.set_output_inserter(None));
-            } else if let Some(ins) = catalog.inserters.iter().find(|i| i.name == name && i.reach == 1) {
+            } else if let Some(ins) = catalog
+                .inserters
+                .iter()
+                .find(|i| i.name == name && i.reach == 1)
+            {
                 catalog_warnings.extend(options.set_output_inserter(Some(ins)));
             } else {
                 catalog_warnings.push(format!(
@@ -839,19 +874,25 @@ impl BlueprintGenerateOptions {
         }
         options.search = metatorio_blueprint::SearchLimits {
             fixed_beacons: opts.fixed_beacons.unwrap_or(options.search.fixed_beacons),
-            placement_trials: opts.placement_trials.unwrap_or(options.search.placement_trials),
+            placement_trials: opts
+                .placement_trials
+                .unwrap_or(options.search.placement_trials),
             seed: opts.layout_seed.unwrap_or(options.search.seed),
             max_width: opts.max_width,
             max_height: opts.max_height,
             max_extra_machines: opts.max_extra_machines,
         };
-        options.pace_recovery=opts.pace_recovery.unwrap_or(options.pace_recovery);
+        options.pace_recovery = opts.pace_recovery.unwrap_or(options.pace_recovery);
         options.include_port_labels = opts.include_port_labels.unwrap_or(false);
         options.include_sandbox_io = opts.include_sandbox_io.unwrap_or(false);
 
         let demand = metatorio_blueprint::ProductionDemand::from_snapshot(
-            &snapshot, &solve_res, &fluid_ports, &game,
-        ).map_err(|e| format!("无法还原蓝图生产需求。{e}"))?;
+            &snapshot,
+            &solve_res,
+            &fluid_ports,
+            &game,
+        )
+        .map_err(|e| format!("无法还原蓝图生产需求。{e}"))?;
         let generated = build(&demand, &options).map_err(|e| format!("蓝图生成失败。{e}"))?;
         catalog.check_logistics(&generated, &options)?;
         let glyphs = preview(&generated, &options, &catalog);
@@ -881,7 +922,9 @@ impl BlueprintGenerateOptions {
             ));
         }
         let budget = metatorio_blueprint::boundary::measure(
-            &generated.plan, &generated.layout_report, &options,
+            &generated.plan,
+            &generated.layout_report,
+            &options,
         );
         if manual {
             warnings.push("物流设备按原型目录手动选取。请确认这些设备在目标表面可用，堆叠与抓取容量仍按工程科技计算。".into());
@@ -896,11 +939,16 @@ impl BlueprintGenerateOptions {
             }
         }
         let controls = |arms: bool| {
-            generated.layout_report.metered_inputs.iter()
+            generated
+                .layout_report
+                .metered_inputs
+                .iter()
                 .filter(|m| m.output_arm.is_some() == arms)
                 .map(|m| format!("{} < {}", m.item, m.limit))
                 .collect::<std::collections::BTreeSet<_>>()
-                .into_iter().collect::<Vec<_>>().join("、")
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join("、")
         };
         let perishable = controls(false);
         if !perishable.is_empty() {
@@ -908,18 +956,41 @@ impl BlueprintGenerateOptions {
                 "蓝图用红线控制易腐物品的进料量（{perishable}）。请保留接线和读数传送带，停产前清空虫卵。"
             ));
         }
-        let outlets=generated.layout_report.metered_inputs.iter().filter_map(|m|
-            m.outlet.as_ref().map(|o|format!("{} < {}",m.item,o.limit)))
-            .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("、");
-        if !outlets.is_empty(){
+        let outlets = generated
+            .layout_report
+            .metered_inputs
+            .iter()
+            .filter_map(|m| {
+                m.outlet
+                    .as_ref()
+                    .map(|o| format!("{} < {}", m.item, o.limit))
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("、");
+        if !outlets.is_empty() {
             warnings.push(format!(
                 "循环产物的出料机械臂会根据分流器下游的库存启停（{outlets}）。请让这组红线和回流带的红线保持独立。"
             ));
         }
-        let fluid_controls=generated.layout_report.fluid_controls.iter().map(|c|
-            format!("{} {} {}",c.fluid,if c.reserve_input {">"} else {"<"},c.limit)
-        ).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("、");
-        if !fluid_controls.is_empty(){
+        let fluid_controls = generated
+            .layout_report
+            .fluid_controls
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} {} {}",
+                    c.fluid,
+                    if c.reserve_input { ">" } else { "<" },
+                    c.limit
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("、");
+        if !fluid_controls.is_empty() {
             warnings.push(format!(
                 "部分流体配方按管网存量启停（{fluid_controls}），为其他配方保留原料。请保留机器与相邻管道之间的红线。"
             ));
@@ -942,7 +1013,7 @@ impl BlueprintGenerateOptions {
                 feed.item, feed.planned_per_sec, feed.installed_per_sec
             ));
         }
-        if let Some(pacing)=&generated.layout_report.paced_output {
+        if let Some(pacing) = &generated.layout_report.paced_output {
             warnings.push(format!(
                 "为缓冲随机回收的产量波动，{} 出口按目标 {:.4} 件/秒放行（每 {} 刻开启 {} 刻）。请为两个算术运算器供电并保留红线。需要送出全部余量时，可关闭回收产线定速。",
                 pacing.item,pacing.rate_per_sec,pacing.cycle_ticks,pacing.open_ticks
@@ -966,8 +1037,11 @@ impl BlueprintGenerateOptions {
                 generated.layout_report.unmetered_inputs.join("、")
             ));
         }
-        if !generated.plan.cold_start_loops.is_empty() && generated.layout_report.cleanup_chests > 0 {
-            warnings.push("回供链存在长时间运行后失速和孵化的风险。请监测库存并及时移走变质物。".into());
+        if !generated.plan.cold_start_loops.is_empty() && generated.layout_report.cleanup_chests > 0
+        {
+            warnings.push(
+                "回供链存在长时间运行后失速和孵化的风险。请监测库存并及时移走变质物。".into(),
+            );
         }
         if generated.layout_report.cleanup_chests > 0 {
             warnings.push(format!(
@@ -982,7 +1056,12 @@ impl BlueprintGenerateOptions {
                 generated.plan.overflow_fluids.len()
             ));
         }
-        if generated.plan.overflow_items.iter().any(|(_, rate)| *rate == 0.0) {
+        if generated
+            .plan
+            .overflow_items
+            .iter()
+            .any(|(_, rate)| *rate == 0.0)
+        {
             warnings.push("随机副产物优先供给产线。请接通按需溢流口，防止余料堵塞回收机。端口速率按求解均值显示，额外设备追补缺料时可能短时超出。".into());
         }
         if !generated.plan.offsite.is_empty() {
@@ -995,48 +1074,81 @@ impl BlueprintGenerateOptions {
         let port_flow = |raw: &str, rate, force_fluid| {
             let resource = parse_blueprint_resource(raw, force_fluid);
             let temperature = if resource.kind == "fluid" {
-                generated.plan.fluid_temperatures.get(&resource.name).copied()
+                generated
+                    .plan
+                    .fluid_temperatures
+                    .get(&resource.name)
+                    .copied()
             } else {
                 None
             };
-            BlueprintPortFlow { resource, temperature, rate }
+            BlueprintPortFlow {
+                resource,
+                temperature,
+                rate,
+            }
         };
-        let map_port_flows = |entries: &[(String, f64)], force_fluid: bool| -> Vec<BlueprintPortFlow> {
-            entries.iter().map(|(raw, rate)| port_flow(raw, *rate, force_fluid)).collect()
-        };
+        let map_port_flows =
+            |entries: &[(String, f64)], force_fluid: bool| -> Vec<BlueprintPortFlow> {
+                entries
+                    .iter()
+                    .map(|(raw, rate)| port_flow(raw, *rate, force_fluid))
+                    .collect()
+            };
         let layout = &generated.layout_report;
-        let mut connections: Vec<_> = layout.item_ports.iter().map(|port|(false,port))
-            .chain(layout.fluid_ports.iter().map(|port|(true,port)))
-            .map(|(fluid,port)| BlueprintConnection {
-                x: port.x, y: port.y, side: port.side.into(), output: port.output,
-                flow: port_flow(&port.resource,port.rate,fluid),
-            }).collect();
+        let mut connections: Vec<_> = layout
+            .item_ports
+            .iter()
+            .map(|port| (false, port))
+            .chain(layout.fluid_ports.iter().map(|port| (true, port)))
+            .map(|(fluid, port)| BlueprintConnection {
+                x: port.x,
+                y: port.y,
+                side: port.side.into(),
+                output: port.output,
+                flow: port_flow(&port.resource, port.rate, fluid),
+            })
+            .collect();
         for circuit in &generated.plan.circuits {
-            let Some(face) = &circuit.access else { continue; };
+            let Some(face) = &circuit.access else {
+                continue;
+            };
             let metatorio_core::DualVar::Fluid { name, temperature } = &circuit.flow else {
                 return Err("独立流体回路的流类型不正确。".into());
             };
             let dir = Direction::from_u8(face.direction).ok_or("无效的管口朝向")?;
-            let (dx,dy) = dir.delta();
+            let (dx, dy) = dir.delta();
             // The preview marks the edge of the entity. The neighbouring
             // tile for a user-supplied pipe is retained in circuit.access.
             connections.push(BlueprintConnection {
-                x: face.tile.0 - dx, y: face.tile.1 - dy,
-                side: dir.into(), output: circuit.rate > 0.,
+                x: face.tile.0 - dx,
+                y: face.tile.1 - dy,
+                side: dir.into(),
+                output: circuit.rate > 0.,
                 flow: BlueprintPortFlow {
-                    resource: BlueprintResourceRef { kind: "fluid".into(), name: name.clone(), quality: None },
-                    temperature: Some(*temperature), rate: circuit.rate.abs(),
+                    resource: BlueprintResourceRef {
+                        kind: "fluid".into(),
+                        name: name.clone(),
+                        quality: None,
+                    },
+                    temperature: Some(*temperature),
+                    rate: circuit.rate.abs(),
                 },
             });
         }
         let mut output_chests = Vec::with_capacity(layout.output_chests.len());
         if !layout.output_chests.is_empty() {
-            let sites: std::collections::HashMap<_,_> = generated.production_entities(&options)
-                .map(|(e, (x, y, _, _))| (e.entity_number, (x, y, &e.name))).collect();
+            let sites: std::collections::HashMap<_, _> = generated
+                .production_entities(&options)
+                .map(|(e, (x, y, _, _))| (e.entity_number, (x, y, &e.name)))
+                .collect();
             for d in &layout.output_chests {
                 let &(x, y, name) = sites.get(&d.entity).ok_or("成品箱缺少蓝图实体")?;
                 output_chests.push(BlueprintOutputChest {
-                    x, y, name: name.clone(), flow: port_flow(&d.resource, d.rate, false),
+                    x,
+                    y,
+                    name: name.clone(),
+                    flow: port_flow(&d.resource, d.rate, false),
                 });
             }
         }
@@ -1075,13 +1187,26 @@ impl BlueprintGenerateOptions {
                 "按求解的平均速率交接，外购和场外生产需要另行落实。".into(),
                 "静态校验不能保证冷启动、逐周期调度、存量波动和脚本运行时的实测产量。".into(),
             ],
-            machine_area: generated.plan.branches.iter().map(|branch| {
-                let (w, h) = branch.footprint;
-                branch.machine_count * w as usize * h as usize
-            }).chain(generated.plan.installations.iter().flat_map(|a| &a.devices).map(|d| {
-                let (w,h) = d.footprint.unwrap_or_default();
-                d.placements.len() * w as usize * h as usize
-            })).sum(),
+            machine_area: generated
+                .plan
+                .branches
+                .iter()
+                .map(|branch| {
+                    let (w, h) = branch.footprint;
+                    branch.machine_count * w as usize * h as usize
+                })
+                .chain(
+                    generated
+                        .plan
+                        .installations
+                        .iter()
+                        .flat_map(|a| &a.devices)
+                        .map(|d| {
+                            let (w, h) = d.footprint.unwrap_or_default();
+                            d.placements.len() * w as usize * h as usize
+                        }),
+                )
+                .sum(),
             output_chests,
             glyphs,
             connections,
@@ -1100,20 +1225,32 @@ impl BlueprintGenerateOptions {
             total_machines: generated.layout_report.total_machines,
             total_beacons: generated.layout_report.total_beacons,
             total_roboports: generated.layout_report.total_roboports,
-            beacon_adjustments: generated.layout_report.beacon_adjustments.iter()
+            beacon_adjustments: generated
+                .layout_report
+                .beacon_adjustments
+                .iter()
                 .map(|row| BlueprintBeaconAdjustment {
                     recipe: row.recipe.clone(),
                     planned_coverage: row.planned_coverage,
                     required: row.required,
                     installed: row.installed,
-                    receivers: row.receivers.iter().map(|r| BlueprintReceiverLoad {
-                        center: r.entity(&generated.blueprint, &generated.layout_report.branch_layouts)
-                            .map(|machine| (machine.position.x, machine.position.y)),
-                        coverage: r.coverage,
-                        relative_capacity: r.relative_capacity,
-                        utilization: r.utilization,
-                    }).collect(),
-                }).collect(),
+                    receivers: row
+                        .receivers
+                        .iter()
+                        .map(|r| BlueprintReceiverLoad {
+                            center: r
+                                .entity(
+                                    &generated.blueprint,
+                                    &generated.layout_report.branch_layouts,
+                                )
+                                .map(|machine| (machine.position.x, machine.position.y)),
+                            coverage: r.coverage,
+                            relative_capacity: r.relative_capacity,
+                            utilization: r.utilization,
+                        })
+                        .collect(),
+                })
+                .collect(),
             total_poles: generated.layout_report.total_poles,
             total_wires: generated.layout_report.total_wires,
             bounding_box: BlueprintBounds::from_tuple(generated.layout_report.bounding_box),
@@ -1134,16 +1271,20 @@ impl BlueprintGenerateOptions {
                         .map(|r| parse_blueprint_resource(r, true))
                         .collect(),
                     suggested_seed: parse_blueprint_resource(&l.suggested_seed, false),
-                    seeds: l.seeds.iter().map(|seed| BlueprintColdStartSeed {
-                        recipe: seed.recipe.clone(),
-                        recipe_quality: seed.recipe_quality.clone(),
-                        machine: seed.machine.clone(),
-                        machine_quality: seed.machine_quality.clone(),
-                        resource: parse_blueprint_resource(&seed.item, false),
-                        fuel: seed.fuel,
-                        per_machine: seed.per_machine,
-                        machines: seed.machines,
-                    }).collect(),
+                    seeds: l
+                        .seeds
+                        .iter()
+                        .map(|seed| BlueprintColdStartSeed {
+                            recipe: seed.recipe.clone(),
+                            recipe_quality: seed.recipe_quality.clone(),
+                            machine: seed.machine.clone(),
+                            machine_quality: seed.machine_quality.clone(),
+                            resource: parse_blueprint_resource(&seed.item, false),
+                            fuel: seed.fuel,
+                            per_machine: seed.per_machine,
+                            machines: seed.machines,
+                        })
+                        .collect(),
                 })
                 .collect(),
             ports: BlueprintPortSummary {

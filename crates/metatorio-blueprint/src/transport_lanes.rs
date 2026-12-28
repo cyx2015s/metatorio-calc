@@ -55,11 +55,8 @@ impl Lanes {
             return false;
         };
         from != to
-            && machines
-                .get(&from.0)
-                .is_some_and(|b| !b.is_direct_drop)
-            && (machines.contains_key(&to.0)
-                || deliveries.iter().any(|d| d.entity == to.0))
+            && machines.get(&from.0).is_some_and(|b| !b.is_direct_drop)
+            && (machines.contains_key(&to.0) || deliveries.iter().any(|d| d.entity == to.0))
     }
 
     pub fn points(&self, id: u32) -> impl Iterator<Item = Point> {
