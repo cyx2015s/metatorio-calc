@@ -53,6 +53,10 @@ fn local(previews: Vec<Option<MechanicPreview>>) -> Vec<Option<Vec<(DualVar, f64
 }
 
 fn host(size: usize) -> Arc<dyn Host> {
+    with_heat_input(size, None)
+}
+
+fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<dyn Host> {
     let mut dump: Value = serde_json::from_str(DEMO_DUMP).unwrap();
     dump["planet"] = json!({"home":{"solar_power_in_space":300}});
     dump["solar-panel"] = json!({"panel":{"production":"60kW"}});
@@ -67,7 +71,7 @@ fn host(size: usize) -> Arc<dyn Host> {
                  "recipe":{"id":"iron-gear-wheel","quality":"rare"},
                  "machine":{"id":"assembling-machine-1","quality":"normal"}}},
                 {"id":11,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":65}},
-                {"id":12,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":15}},
+                {"id":12,"mechanic":{"type":"fluid-heat","fluid":"water","temperature":temperature}},
                 {"id":13,"mechanic":{"type":"solar","solar_panel":{"id":"panel","quality":"normal"}}}
             ]}]
         }]
@@ -85,6 +89,27 @@ fn host(size: usize) -> Arc<dyn Host> {
     let state = AppState::default();
     *state.runtime.lock().unwrap() = runtime;
     Arc::new(MemoryHost(state))
+}
+
+#[tokio::test]
+async fn a_configured_converter_at_the_default_grade_is_not_an_unfinished_draft() {
+    let host = with_heat_input(4, Some(15));
+    let page = mechanic_preview_batch(
+        &host,
+        at(&host, FACTORY, 0),
+        vec![(2, MechanicId(12)), (1, MechanicId(11))],
+    )
+    .await
+    .unwrap();
+    let rejected = page[0].as_ref().unwrap();
+    assert!(
+        rejected
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("15℃") && e.contains("water"))
+    );
+    assert!(rejected.flows.is_empty());
+    assert!(page[1].as_ref().unwrap().error.is_none());
 }
 
 #[tokio::test]
