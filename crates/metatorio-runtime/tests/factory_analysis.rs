@@ -358,7 +358,9 @@ fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
 #[test]
 fn auto_candidates_are_not_written_until_confirmation() {
     let mut rt = fixture();
-    rt.publish_plan(&rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(), vec![])
+    rt.solve_snapshot_inputs(PROJECT, FACTORY)
+        .unwrap()
+        .publish(&mut rt, vec![])
         .unwrap();
     let before = rt.state().read_snapshot();
     let query = frontier(supply(None), vec![]);
@@ -534,11 +536,10 @@ fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_f
         .factory_entry(1)
         .unwrap()
         .mechanic;
-    rt.publish_plan(
-        &rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(),
-        vec![lean],
-    )
-    .unwrap();
+    rt.solve_snapshot_inputs(PROJECT, FACTORY)
+        .unwrap()
+        .publish(&mut rt, vec![lean])
+        .unwrap();
     save(
         &mut rt,
         vec![Budget {
@@ -602,11 +603,10 @@ fn quotes_never_borrow_a_price_from_another_location() {
         .universe_entry(1)
         .unwrap()
         .mechanic;
-    rt.publish_universe_plan(
-        &rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap(),
-        vec![current],
-    )
-    .unwrap();
+    rt.universe_snapshot_inputs(PROJECT, UNIVERSE)
+        .unwrap()
+        .publish(&mut rt, vec![current])
+        .unwrap();
     let before = rt.state().read_snapshot();
     let s = rt
         .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
@@ -642,20 +642,18 @@ fn indexed_quotes_match_full_column_valuation_and_reject_replaced_inputs() {
         .factory_entry(1)
         .unwrap()
         .mechanic;
-    rt.publish_plan(
-        &rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(),
-        vec![lean],
-    )
-    .unwrap();
+    rt.solve_snapshot_inputs(PROJECT, FACTORY)
+        .unwrap()
+        .publish(&mut rt, vec![lean])
+        .unwrap();
     let current = located_rows(&rt.state().read_snapshot())
         .universe_entry(1)
         .unwrap()
         .mechanic;
-    rt.publish_universe_plan(
-        &rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap(),
-        vec![current],
-    )
-    .unwrap();
+    rt.universe_snapshot_inputs(PROJECT, UNIVERSE)
+        .unwrap()
+        .publish(&mut rt, vec![current])
+        .unwrap();
     save(
         &mut rt,
         vec![Budget {

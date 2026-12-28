@@ -25,7 +25,6 @@ pub struct QuoteWindow {
 /// No physical rows per candidate are retained. The snapshot supplies the
 /// exact prototypes, budgets, price basis and edit versions for all reads.
 pub struct RecipeQuotes {
-    pub(crate) version: Option<solve::InputVersion>,
     snapshot: AnalysisSnapshot,
     access: Accessibility,
     report: AnalysisReport,
@@ -52,7 +51,6 @@ impl AnalysisSnapshot {
             pricing::Rows::Indexed(&mut values),
         )?;
         Ok(RecipeQuotes {
-            version: None,
             snapshot: self,
             access,
             report,
@@ -123,7 +121,6 @@ impl AnalysisSnapshot {
             unreachable!()
         };
         Ok(RecipeQuotes {
-            version: None,
             snapshot: self,
             access,
             report,
@@ -134,13 +131,13 @@ impl AnalysisSnapshot {
 
 impl RecipeQuotes {
     pub fn current(&self, runtime: &Runtime) -> bool {
-        self.snapshot.current_at(runtime, self.version)
+        self.snapshot.current(runtime)
     }
 
     /// Pin this book's numerical inputs now. Finish any cold comparison
     /// after releasing the runtime lock.
     pub fn page_check<'a>(&'a self, runtime: &Runtime) -> impl FnOnce() -> bool + use<'a> {
-        self.snapshot.check_at(runtime, self.version, false)
+        self.snapshot.report_check(runtime, false)
     }
 
     /// For clients choosing the size of one message. The hint budgets

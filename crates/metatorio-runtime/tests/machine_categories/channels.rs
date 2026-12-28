@@ -110,9 +110,9 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
         for err in [
             rt.solve_factory(P, F).unwrap_err(),
             rt.solve_universe(P, U).unwrap_err(),
-            rt.publish_plan(&f, vec![f.frame().mechanics[0].mechanic.clone()])
+            f.publish(&mut rt, vec![f.frame().mechanics[0].mechanic.clone()])
                 .unwrap_err(),
-            rt.publish_universe_plan(&u, vec![u.frame().mechanics[0].mechanic.clone()])
+            u.publish(&mut rt, vec![u.frame().mechanics[0].mechanic.clone()])
                 .unwrap_err(),
         ] {
             let message = err.to_string();

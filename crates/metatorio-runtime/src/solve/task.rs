@@ -105,115 +105,106 @@ impl<T> SnapshotTask<T> {
     }
 
     /// Call outside the runtime mutex, preferably on a blocking worker.
-    pub fn resolve(self) -> Result<FixedSnapshot<T>, RuntimeError> {
-        let version = self.version();
+    pub fn resolve(self) -> Result<T, RuntimeError> {
         let selected =
             self.view
                 .resolved_inputs(self.project, self.target, &self.source.installed.store)?;
         let inputs = self
             .source
             .assemble(self.project, self.target, selected, self.generation);
-        Ok(FixedSnapshot {
-            version,
-            value: (self.build)(&self.view, inputs)?,
-        })
+        (self.build)(&self.view, inputs)
     }
 }
 
-/// Worker results carry their publication ticket until consumed.
-pub struct FixedSnapshot<T> {
-    version: InputVersion,
-    value: T,
+/// A frozen production frame and the World inputs used to interpret it.
+/// The scope and capture are inseparable: editing a detached frame can
+/// never authorize a publication against this capture.
+///
+/// ```compile_fail
+/// fn reroute(mut capture: metatorio_runtime::SolveSnapshot) {
+///     capture.frame.id = metatorio_runtime::FactoryId(2);
+/// }
+/// ```
+/// ```compile_fail
+/// fn change_price(mut capture: metatorio_runtime::UniverseSnapshot) {
+///     capture.frame().external_inputs[0].penalty = 1.;
+/// }
+/// ```
+/// ```compile_fail
+/// fn change_rules(mut capture: metatorio_runtime::SolveSnapshot) {
+///     capture.selected.settings.quality_limit = None;
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub struct ScopeSnapshot<T> {
+    inputs: ProjectSnapshot,
+    // Publication metadata, not numerical dependencies. Keep only the
+    // keys: resolved field values already live in inputs.selected.
+    name: Arc<str>,
+    local: Vec<crate::SettingKey>,
+    frame: T,
 }
 
-impl<T> std::ops::Deref for FixedSnapshot<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.value
+pub type SolveSnapshot = ScopeSnapshot<FactoryFrame>;
+pub type UniverseSnapshot = ScopeSnapshot<UniverseFrame>;
+
+impl<T> ScopeSnapshot<T> {
+    fn capture(
+        inputs: ProjectSnapshot,
+        scope: crate::state::read::ReadScope<'_>,
+        frame: T,
+    ) -> Self {
+        Self {
+            inputs,
+            frame,
+            name: Arc::from(scope.name()),
+            local: scope
+                .local_fields()
+                .filter(|k| k.impact().planning())
+                .collect(),
+        }
+    }
+
+    pub(super) fn matches_header(&self, live: crate::state::read::ReadScope<'_>) -> bool {
+        live.name() == self.name()
+            && live
+                .local_fields()
+                .filter(|k| k.impact().planning())
+                .eq(self.local.iter().copied())
+    }
+
+    // Numerical unit tests exercise a modified model with the exact
+    // same session and template. No mutable frame leaves this module
+    // in a normal build.
+    #[cfg(test)]
+    pub(super) fn trial(&mut self) -> &mut T {
+        &mut self.frame
+    }
+
+    #[cfg(test)]
+    pub(super) fn trial_settings(&mut self) -> &mut crate::ProjectSettings {
+        &mut Arc::get_mut(&mut self.inputs.0)
+            .expect("unique trial")
+            .selected
+            .settings
+    }
+
+    pub fn frame(&self) -> &T {
+        &self.frame
+    }
+    /// For labels and exports only. Numeric jobs don't request this.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn into_inputs(self) -> ProjectSnapshot {
+        self.inputs
     }
 }
 
-impl<T> FixedSnapshot<T> {
-    pub fn into_inner(self) -> T {
-        self.value
-    }
-}
-
-impl FixedSnapshot<SolveSnapshot> {
-    pub fn current(&self, runtime: &Runtime) -> bool {
-        PlanSource::Factory(self).current(runtime, Some(self.version))
-    }
-
-    pub fn publish(
-        &self,
-        runtime: &mut Runtime,
-        mechanics: Vec<Mechanic>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        runtime.write_plan(self, mechanics, self.current(runtime))
-    }
-}
-
-impl FixedSnapshot<UniverseSnapshot> {
-    pub fn publish(
-        &self,
-        runtime: &mut Runtime,
-        mechanics: Vec<metatorio_core::LocatedMechanic>,
-    ) -> Result<DispatchResult, RuntimeError> {
-        runtime.write_universe_plan(
-            self,
-            mechanics,
-            PlanSource::Universe(self).current(runtime, Some(self.version)),
-        )
-    }
-}
-
-impl FixedSnapshot<AnalysisSnapshot> {
-    pub fn current(&self, runtime: &Runtime) -> bool {
-        self.value.current_at(runtime, Some(self.version))
-    }
-
-    pub fn inspections_current(&self, runtime: &Runtime) -> bool {
-        self.version == runtime.input_version() || self.value.inspections_current(runtime)
-    }
-
-    /// Pin report dependencies at one instant. Call the returned check after
-    /// unlocking: inspector fields can have custom Clone, PartialEq and Serialize.
-    /// Committing a plan still checks inputs in the transaction itself.
-    pub fn report_check<'a>(
-        &'a self,
-        runtime: &Runtime,
-        inspections: bool,
-    ) -> impl FnOnce() -> bool + use<'a> {
-        self.value
-            .check_at(runtime, Some(self.version), inspections)
-    }
-
-    /// Retain the immutable worker origin for every page of the price book.
-    pub fn recipe_quotes(
-        self,
-        progress: impl FnMut(usize, usize),
-    ) -> Result<crate::analysis::RecipeQuotes, RuntimeError> {
-        let mut book = self.value.recipe_quotes(progress)?;
-        book.version = Some(self.version);
-        Ok(book)
-    }
-
-    pub fn candidate_recipe_prices(
-        self,
-        progress: impl FnMut(usize, usize),
-    ) -> Result<crate::analysis::RecipeQuotes, RuntimeError> {
-        let mut book = self.value.candidate_recipe_prices(progress)?;
-        book.version = Some(self.version);
-        Ok(book)
-    }
-
-    pub fn prepare_cleanup(
-        self,
-        action: crate::message::CleanupAction,
-    ) -> Result<PreparedCleanup, RuntimeError> {
-        let mut plan = self.value.prepare_cleanup(action)?;
-        plan.version = Some(self.version);
-        Ok(plan)
+impl<T> std::ops::Deref for ScopeSnapshot<T> {
+    type Target = ProjectSnapshot;
+    fn deref(&self) -> &Self::Target {
+        &self.inputs
     }
 }
 

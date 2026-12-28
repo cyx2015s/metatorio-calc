@@ -113,7 +113,7 @@ pub fn analyze_window(
         .analysis_task(project.id(), project.scope())
         .and_then(|task| task.resolve())
         .map_err(|e| e.to_string())?;
-    let saved = match &*snapshot {
+    let saved = match &snapshot {
         AnalysisSnapshot::Factory(s) => &s.frame().budgets,
         AnalysisSnapshot::Universe(s) => &s.frame().budgets,
     };

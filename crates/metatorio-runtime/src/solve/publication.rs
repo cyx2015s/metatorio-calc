@@ -29,11 +29,14 @@ impl<'a> PlanSource<'a> {
         }
     }
 
-    fn check(self, runtime: &Runtime, sealed: Option<InputVersion>, inspections: bool) -> Check {
-        if sealed == Some(runtime.input_version()) {
+    fn check(self, runtime: &Runtime, inspections: bool) -> Check {
+        let (snapshot, scope) = self.inputs();
+        if snapshot.target != Some(scope) {
+            return Check::Known(false);
+        }
+        if snapshot.version() == runtime.input_version() {
             return Check::Known(true);
         }
-        let (snapshot, scope) = self.inputs();
         let state = &runtime.state;
         let Some(live) = state.read_scope(snapshot.project, scope) else {
             return Check::Known(false);
@@ -46,8 +49,7 @@ impl<'a> PlanSource<'a> {
             return Check::Known(false);
         };
         // Byte equality misses an input restored during the solve (ABA).
-        if snapshot.target != Some(scope)
-            || snapshot.session != runtime.workspace_id()
+        if snapshot.session != runtime.workspace_id()
             || snapshot.revision > state.revision
             || live.planning_version() > snapshot.revision
             || generation != snapshot.context_generation
@@ -55,8 +57,8 @@ impl<'a> PlanSource<'a> {
         {
             return Check::Known(false);
         }
-        // Internal trial frames may differ from the original capture.
-        let compare_table = sealed.is_none() || !live.unchanged_for_plan(snapshot.revision);
+        // Only display edits to the same scope may need a comparison.
+        let compare_table = !live.unchanged_for_plan(snapshot.revision);
         if compare_table || inspections {
             Check::Read {
                 view: state.read_snapshot(),
@@ -82,8 +84,8 @@ impl<'a> PlanSource<'a> {
         }
     }
 
-    pub(super) fn current(self, runtime: &Runtime, sealed: Option<InputVersion>) -> bool {
-        match self.check(runtime, sealed, false) {
+    fn current(self, runtime: &Runtime) -> bool {
+        match self.check(runtime, false) {
             Check::Known(valid) => valid,
             Check::Read { view, .. } => self.same_inputs(&view),
         }
@@ -103,18 +105,19 @@ impl AnalysisSnapshot {
         self.source().inputs()
     }
 
-    pub(crate) fn current_at(&self, runtime: &Runtime, sealed: Option<InputVersion>) -> bool {
-        self.source().current(runtime, sealed)
+    pub fn current(&self, runtime: &Runtime) -> bool {
+        self.source().current(runtime)
     }
 
-    pub(crate) fn check_at<'a>(
+    /// Pin the report's read version in the critical section. Inspection
+    /// fields may define expensive equality; compare after unlocking.
+    pub fn report_check<'a>(
         &'a self,
         runtime: &Runtime,
-        sealed: Option<InputVersion>,
         inspections: bool,
     ) -> impl FnOnce() -> bool + use<'a> {
         let source = self.source();
-        let check = source.check(runtime, sealed, inspections);
+        let check = source.check(runtime, inspections);
         move || match check {
             Check::Known(valid) => valid,
             Check::Read {
@@ -128,11 +131,61 @@ impl AnalysisSnapshot {
     }
 }
 
+impl SolveSnapshot {
+    pub fn current(&self, runtime: &Runtime) -> bool {
+        PlanSource::Factory(self).current(runtime)
+    }
+
+    /// Apply an explicit replacement to this exact factory. Prefer
+    /// PreparedAutoPlan::publish for plans made by a registered provider.
+    pub fn publish(
+        &self,
+        runtime: &mut Runtime,
+        rows: Vec<Mechanic>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        if !self.current(runtime) {
+            return Err(RuntimeError::InvalidOperation(
+                "该工厂或项目设置在自动规划期间被修改，已放弃本次回写，请重试",
+            ));
+        }
+        runtime.state.commit_plan(
+            self.project,
+            crate::state::ProductionPlan::Factory(self.frame().id, rows),
+            &self.store,
+            None,
+        )
+    }
+}
+
+impl UniverseSnapshot {
+    pub fn current(&self, runtime: &Runtime) -> bool {
+        PlanSource::Universe(self).current(runtime)
+    }
+
+    pub fn publish(
+        &self,
+        runtime: &mut Runtime,
+        rows: Vec<metatorio_core::LocatedMechanic>,
+    ) -> Result<DispatchResult, RuntimeError> {
+        if !self.current(runtime) {
+            return Err(RuntimeError::InvalidOperation(
+                "该宇宙工厂或项目设置在规划期间被修改，已放弃回写，请重试",
+            ));
+        }
+        runtime.state.commit_plan(
+            self.project,
+            crate::state::ProductionPlan::Universe(self.frame().id, rows),
+            &self.store,
+            None,
+        )
+    }
+}
+
 /// The rows, planner diagnostics and exact input version travel as one value.
 /// Only a frozen task can construct it. A host can neither switch its owner
 /// nor pair a report with the rows of a different calculation.
 pub struct PreparedAutoPlan {
-    source: FixedSnapshot<AnalysisSnapshot>,
+    source: AnalysisSnapshot,
     rows: crate::state::ProductionPlan,
     report: AutoPlanReport,
 }
@@ -140,12 +193,12 @@ pub struct PreparedAutoPlan {
 /// Keep the original snapshot alive until the caller has released the write
 /// lock. The host uses its identity to check the subsequent numerical solve.
 pub struct CommittedAutoPlan {
-    source: FixedSnapshot<AnalysisSnapshot>,
+    source: AnalysisSnapshot,
     pub written: DispatchResult,
     pub report: AutoPlanReport,
 }
 
-impl FixedSnapshot<AnalysisSnapshot> {
+impl AnalysisSnapshot {
     /// Compute outside the runtime lock. Planning and the post-write solve
     /// use the same physical enumerators as the synchronous entry points.
     pub fn prepare_auto_plan(
@@ -193,7 +246,7 @@ impl CommittedAutoPlan {
     }
 }
 
-impl FixedSnapshot<AnalysisSnapshot> {
+impl AnalysisSnapshot {
     pub(crate) fn prepare_frontier<'a>(
         &'a self,
         edit: crate::BudgetEdit,

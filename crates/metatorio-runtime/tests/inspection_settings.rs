@@ -83,8 +83,8 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     assert_eq!(base.schema_version(), 2);
     assert_eq!(base.project(P).unwrap().setting::<Top>().unwrap(), &5);
     assert_eq!(r.state().read_snapshot().schema_version(), 4);
-    assert!(r.document_matches(&a));
-    assert!(r.universe_document_matches(&u));
+    assert!(a.current(&r));
+    assert!(u.current(&r));
     for s in [F, U] {
         let scope = r.state().read_scope(P, s).unwrap();
         assert_eq!(scope.solve_version(), 0);
@@ -580,7 +580,7 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     CLONED.store(0, Relaxed);
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
-    assert!(r.document_matches(&f) && r.universe_document_matches(&u));
+    assert!(f.current(&r) && u.current(&r));
     let local = &r.state().read_scope(P, F).unwrap().inspection_settings();
     assert_eq!(local.get::<Counter>(), Some(&Counter(BIG)));
     assert_eq!(local.raw("unavailable.list@1"), Some(absent));

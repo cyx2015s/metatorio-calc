@@ -1,7 +1,7 @@
 //! Bind an applicable frontier to the run which computed it.
 //! Serialized reports and plugin observations never supply rows or limits.
 use super::*;
-use crate::{BudgetEdit, DispatchResult, solve::FixedSnapshot};
+use crate::{BudgetEdit, DispatchResult};
 
 /// 一次分析的不可变输入和结果。宿主保管本对象，只把报告副本交给外部。
 /// 折点的约束、候选及目标由本次运行决定。
@@ -13,13 +13,13 @@ use crate::{BudgetEdit, DispatchResult, solve::FixedSnapshot};
 /// }
 /// ```
 pub struct AnalysisRun {
-    source: FixedSnapshot<AnalysisSnapshot>,
+    source: AnalysisSnapshot,
     candidates: bool,
     query: AnalysisQuery,
     report: AnalysisReport,
 }
 
-impl FixedSnapshot<AnalysisSnapshot> {
+impl AnalysisSnapshot {
     /// 需要应用结果时，保留运行对象。只读分析也可以直接调用 AnalysisSnapshot::analyze。
     pub fn analyze_run(
         self,

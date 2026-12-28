@@ -10,7 +10,7 @@
 | 撤销与重做 | 桌面端使用已显示的会话与修订号 | 必须与当前工作区历史栈顶匹配，其他项目的操作也会推进历史 |
 | 增量刷新文档 | 界面已应用的文档所属会话和 `revision` | 先核对会话、`base`、行身份和求解代际，再应用同一帧的值和元数据 |
 | 展示已有生产线的数值解 | 工厂或宇宙的求解代际和游戏数据代际 | 两者都有效时可以跨过无关的界面改动复用 |
-| 发布自动规划 | 原始作用域快照，包含有效设置、候选偏好和待替换的生产线 | 在运行时锁内用 `FixedSnapshot::publish` 复核，写入后再核对重解来源 |
+| 发布自动规划 | 原始作用域快照，包含有效设置、候选偏好和待替换的生产线 | 在运行时锁内用 `PreparedAutoPlan::publish` 复核，写入后再核对重解来源 |
 
 ## 一次编辑的边界
 
@@ -47,7 +47,7 @@
 
 ## 在锁外执行长任务
 
-[SnapshotTask](../crates/metatorio-runtime/src/solve/task.rs) 在 `AppState::runtime` 锁内固定只读 World、工作区版本、作用域和已安装的原型库与依赖图。工作线程调用 `resolve` 构造所需输入，随后释放任务对 World 的引用。`FixedSnapshot` 保留原版本。普通和宇宙工厂只算数值用 `factory_calculation` 和 `universe_calculation`，要编辑行表用 `factory_task` 和 `universe_task`。分析和设置读取分别用 `analysis_task` 和 `settings_task`。
+[SnapshotTask](../crates/metatorio-runtime/src/solve/task.rs) 在 `AppState::runtime` 锁内固定只读 World、工作区版本、作用域和已安装的原型库与依赖图。工作线程调用 `resolve` 构造所需输入，随后释放任务对 World 的引用。同步与异步请求共用不可变的 `ProjectSnapshot`，版本随请求保留到结果发布。工作线程可以复制 `frame()` 返回的输入做试算，无法将试算行重新装回原快照。普通和宇宙工厂只算数值用 `factory_calculation` 和 `universe_calculation`，要编辑行表用 `factory_task` 和 `universe_task`。分析和设置读取分别用 `analysis_task` 和 `settings_task`。
 
 - `ProjectSnapshot` 的克隆共享有效设置、目录、版本和一次性初始化的可达性结果。运行时按原型库实例和完整选项最多缓存八组结果。未命中时在锁外调用 `resolve_accessibility`，完成后只能把原快照传给 [cache_accessibility_if_current](../crates/metatorio-runtime/src/solve/access.rs)。它不触发冷计算，会核对工作区、修订号、可达性代次、上下文代次和原型库身份。工厂的本地科技进度不能借另一工厂的凭据填入缓存。
 - [mechanic_preview_batch](../crates/metatorio-shell/src/app/flow.rs) 读取同一版本中的普通或宇宙工厂行，每批最多 `MECHANIC_FLOW_BATCH_LIMIT` 对位置与 ID。停用行也能预览。缺行或位置已变返回 `None`，配置错误保留在该行的 `error` 中，空流量也可代表成功。`preview_local_edit` 用原凭据试算单条本地生产行的字段修改，返回换机、删插件、清空字段或保留冲突的提示。页面收到迟到的结果与错误时要再确认工作区、所选工厂和原行。

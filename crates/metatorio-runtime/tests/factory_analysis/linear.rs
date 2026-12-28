@@ -55,7 +55,9 @@ fn same_definition_drives_solve_prices_and_auto_plan() {
             if row.recipe.id == "cheap" { 14.4 } else { 7.2 },
         );
     }
-    rt.publish_plan(&rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(), vec![])
+    rt.solve_snapshot_inputs(PROJECT, FACTORY)
+        .unwrap()
+        .publish(&mut rt, vec![])
         .unwrap();
     let applied = rt.auto_plan(PROJECT, FACTORY).unwrap();
     close(applied.report.budgets[0].value, 7.5);
@@ -92,11 +94,10 @@ fn signed_coefficient_prices_a_column_missing_from_the_current_factory() {
         .factory_entry(1)
         .unwrap()
         .mechanic;
-    rt.publish_plan(
-        &rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap(),
-        vec![lean],
-    )
-    .unwrap();
+    rt.solve_snapshot_inputs(PROJECT, FACTORY)
+        .unwrap()
+        .publish(&mut rt, vec![lean])
+        .unwrap();
     let mut d = definition();
     d.terms.truncate(1);
     // A floor on -2 * cheap with a positive penalty. The existing single

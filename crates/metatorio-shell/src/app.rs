@@ -2322,7 +2322,7 @@ pub(crate) async fn factory_snapshot(
             .factory_task(project, factory)
             .map_err(|error| error.to_string())
     })?;
-    tokio::task::spawn_blocking(move || task.resolve().map(|s| s.into_inner()))
+    tokio::task::spawn_blocking(move || task.resolve())
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())

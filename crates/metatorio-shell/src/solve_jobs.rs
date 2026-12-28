@@ -22,7 +22,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, ProjectId, SolveSnapshot,
     analysis::AnalysisScope,
-    solve::{FixedSnapshot, InputVersion, SnapshotTask, WorkspaceId},
+    solve::{InputVersion, SnapshotTask, WorkspaceId},
 };
 use metatorio_solver::control::CancellationToken;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -247,7 +247,7 @@ impl<
         &self,
         key: SolveKey<K>,
         take: impl FnOnce() -> Result<SnapshotTask<S>, E> + Send,
-        compute: impl FnOnce(FixedSnapshot<S>) -> Result<T, E> + Send + 'static,
+        compute: impl FnOnce(S) -> Result<T, E> + Send + 'static,
     ) -> Result<T, E>
     where
         E: From<metatorio_runtime::RuntimeError>,
@@ -265,8 +265,8 @@ impl<
 
     /// Cache one revision-sensitive computation per queue. Use a dedicated
     /// queue for each computation. Capture a task under the runtime lock;
-    /// its projection runs off-lock, only on a cache miss. A detached DTO
-    /// can have different rows under an unchanged revision and is ineligible.
+    /// its projection runs off-lock, only on a cache miss. A resolved snapshot is not a new
+    /// request and cannot establish the live revision on a cache hit.
     ///
     /// ```compile_fail
     /// use metatorio_runtime::{FactoryId,ProjectId,SolveSnapshot};
@@ -884,7 +884,7 @@ mod tests {
         assert_eq!(run().await.unwrap(), (0, revision + 1));
         {
             let mut r = runtime.lock().unwrap();
-            assert!(r.document_matches(&frozen));
+            assert!(frozen.current(&r));
             let again = r
                 .dispatch(action(Change::add(DualVar::Electricity, 999.0)))
                 .unwrap();
@@ -894,10 +894,10 @@ mod tests {
         assert_eq!(run().await.unwrap(), (0, revision + 1));
         runtime.lock().unwrap().dispatch(price(8.0)).unwrap();
         assert_eq!(run().await.unwrap(), (1, revision + 2));
-        assert!(!runtime.lock().unwrap().document_matches(&frozen));
+        assert!(!frozen.current(&runtime.lock().unwrap()));
         runtime.lock().unwrap().undo().unwrap();
         assert_eq!(run().await.unwrap(), (2, revision + 3));
-        assert!(!runtime.lock().unwrap().document_matches(&frozen));
+        assert!(!frozen.current(&runtime.lock().unwrap()));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
@@ -943,7 +943,6 @@ mod tests {
         assert_eq!(restored, original);
         let before = r.state().clone();
         assert!(snapshot.publish(&mut r, Vec::new()).is_err());
-        assert!(r.publish_plan(&snapshot, Vec::new()).is_err());
         assert_eq!(&before, r.state());
     }
 

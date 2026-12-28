@@ -285,9 +285,9 @@ fn stale_universe_snapshot_rejects_writeback_but_ignores_unrelated_factory_chang
         .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
         .unwrap();
     runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": {"factory": 2},"action":{"set-name":{"name":"other"}}}})).unwrap()).unwrap();
-    assert!(runtime.universe_document_matches(&snapshot));
+    assert!(snapshot.current(&runtime));
     runtime.dispatch(serde_json::from_value(json!({"scope":"edit","action":{"project":1,"target": {"universe": 3},"action":{"set-strict-source":{"strict":true}}}})).unwrap()).unwrap();
-    assert!(!runtime.universe_document_matches(&snapshot));
+    assert!(!snapshot.current(&runtime));
 }
 
 #[test]

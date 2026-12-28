@@ -11,7 +11,7 @@ pub struct BestModulesTask {
 }
 
 pub struct PreparedBestModules {
-    inputs: FixedSnapshot<ProjectSnapshot>,
+    inputs: ProjectSnapshot,
     target: Option<AnalysisScope>,
     modules: Vec<IdWithQuality>,
 }

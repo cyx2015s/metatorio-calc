@@ -279,8 +279,16 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
             ],
         },
     ))));
-    rejected(rt.publish_plan(&rt.solve_snapshot_inputs(P, F).unwrap(), vec![old]));
-    rejected(rt.publish_universe_plan(&rt.universe_snapshot_inputs(P, U).unwrap(), vec![located]));
+    rejected(
+        rt.solve_snapshot_inputs(P, F)
+            .unwrap()
+            .publish(&mut rt, vec![old]),
+    );
+    rejected(
+        rt.universe_snapshot_inputs(P, U)
+            .unwrap()
+            .publish(&mut rt, vec![located]),
+    );
     let project = |action| AppMessage::Project { project: P, action };
     let node = Accessible::Recipe("basic".into());
     rejected(rt.dispatch(project(ProjectAction::AddMilestone {

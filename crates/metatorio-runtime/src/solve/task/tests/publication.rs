@@ -253,7 +253,6 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
                 .quality_limit,
             None
         );
-        assert!(!rt.document_matches(&factory));
         assert!(!factory.current(&rt));
         assert_eq!(local.current(&rt), online);
         let own = independent(&rt);
@@ -264,19 +263,19 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
             assert_ne!(original, key(&rt));
             assert_eq!(independent(&rt), own);
             assert!(!factory.current(&rt));
-            assert!(!rt.document_matches(&factory));
         }
     }
 }
 
 #[test]
-fn publication_checks_agree_with_detached_frame_checks_for_reorders_and_inheritance() {
+fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
     let mut rt = tables();
     let target = AnalysisScope::Factory(F);
     let original = rt.analysis_task(P, target).unwrap().resolve().unwrap();
+    let direct = rt.solve_snapshot_inputs(P, F).unwrap();
     let check = |rt: &Runtime, expected| {
         assert_eq!(original.current(rt), expected);
-        assert_eq!(AnalysisSnapshot::current(&original, rt), expected);
+        assert_eq!(direct.current(rt), expected);
     };
     rt.dispatch(AppMessage::Factory {
         project: P,
@@ -347,14 +346,15 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
         ]}]
     }]}))
     .unwrap();
-    let rt = with_probe(doc, catalog());
+    let mut rt = with_probe(doc, catalog());
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    touch_header(&mut rt, F.into());
     let check = |change: fn(&mut crate::FactoryFrame)| {
         let mut draft = f.clone();
         change(&mut draft.frame);
-        assert!(!rt.document_matches(&draft), "{:?}", draft.frame);
+        assert!(!draft.current(&rt), "{:?}", draft.frame);
     };
-    assert!(rt.document_matches(&f));
+    assert!(f.current(&rt));
     check(|d| d.id = FactoryId(30));
     check(|d| d.settings.planet = Some("vulcanus".into()));
     assert_eq!(f.selected.settings.quality_limit.as_deref(), Some("normal"));
@@ -365,30 +365,33 @@ fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
     check(|d| d.target_expressions[0].terms[1].coefficient = 1.);
     check(|d| d.target_expressions[0].terms[1].id = crate::TargetTermId(22));
     let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
+    touch_header(&mut rt, U.into());
     u.frame.mechanics.swap(0, 1);
-    assert!(!rt.universe_document_matches(&u));
+    assert!(!u.current(&rt));
     u.frame.mechanics.swap(0, 1);
-    assert!(rt.universe_document_matches(&u), "equal detached rows");
+    assert!(u.current(&rt), "equal detached rows");
     let metatorio_core::LocatedMechanic::Local(row) = &mut u.frame.mechanics[2].mechanic else {
         panic!()
     };
     row.location = metatorio_core::Location::Space;
-    assert!(!rt.universe_document_matches(&u));
+    assert!(!u.current(&rt));
 }
 
 #[test]
 fn comparing_extracted_plans_does_not_clone_unrelated_inspector_values() {
-    let rt = tables();
+    let mut rt = tables();
     let mut f = rt.solve_snapshot_inputs(P, F).unwrap();
     let mut u = rt.universe_snapshot_inputs(P, U).unwrap();
+    touch_header(&mut rt, F.into());
+    touch_header(&mut rt, U.into());
     reset_probes();
     f.frame.external_inputs.reverse();
-    assert!(rt.document_matches(&f));
-    assert!(rt.universe_document_matches(&u));
+    assert!(f.current(&rt));
+    assert!(u.current(&rt));
     f.frame.external_inputs[0].penalty += 1.;
     u.frame.targets[0].amount += 1.;
-    assert!(!rt.document_matches(&f));
-    assert!(!rt.universe_document_matches(&u));
+    assert!(!f.current(&rt));
+    assert!(!u.current(&rt));
     assert_idle();
 }
 

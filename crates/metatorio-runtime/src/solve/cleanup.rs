@@ -2,8 +2,7 @@
 //! receives real rates and a separate list of protected zero-load IDs.
 
 use super::{
-    Runtime, RuntimeError, SolveStatus, check_solve_cancelled, mechanic_usage, solve_document,
-    support,
+    Runtime, RuntimeError, SolveStatus, check_solve_cancelled, mechanic_usage, solve_frame, support,
 };
 use crate::{
     DispatchResult, MechanicId,
@@ -14,7 +13,6 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 
 pub struct PreparedCleanup {
-    pub(super) version: Option<super::InputVersion>,
     snapshot: AnalysisSnapshot,
     action: CleanupAction,
     usage: HashMap<MechanicId, f64>,
@@ -70,8 +68,9 @@ impl AnalysisSnapshot {
             Self::Factory(snapshot) => {
                 let access = snapshot.resolve_accessibility();
                 let game = snapshot.game_state(&access);
-                let result = solve_document(
+                let result = solve_frame(
                     snapshot,
+                    snapshot.frame(),
                     std::borrow::Cow::Borrowed(&game),
                     Some(&snapshot.edit_sessions.factory),
                     None,
@@ -90,10 +89,11 @@ impl AnalysisSnapshot {
                     removing && !doc.budgets.is_empty(),
                     cost,
                     |ids| {
-                        let probe = trial.get_or_insert_with(|| snapshot.clone());
-                        probe.frame.mechanics = doc.mechanics.clone();
-                        probe.frame.mechanics.retain(|e| ids.contains(&e.id));
-                        match solve_document(
+                        let probe = trial.get_or_insert_with(|| doc.clone());
+                        probe.mechanics = doc.mechanics.clone();
+                        probe.mechanics.retain(|e| ids.contains(&e.id));
+                        match solve_frame(
+                            snapshot,
                             probe,
                             std::borrow::Cow::Borrowed(&game),
                             None,
@@ -160,7 +160,6 @@ impl AnalysisSnapshot {
         };
         check_solve_cancelled()?;
         Ok(PreparedCleanup {
-            version: None,
             snapshot: self,
             action,
             usage,
@@ -176,7 +175,7 @@ impl PreparedCleanup {
         runtime: &mut Runtime,
     ) -> Result<(DispatchResult, Option<usize>), RuntimeError> {
         check_solve_cancelled()?;
-        if !self.snapshot.current_at(runtime, self.version) {
+        if !self.snapshot.current(runtime) {
             return Err(RuntimeError::InvalidOperation(
                 "清理期间工厂、项目或游戏数据已变化，已放弃清理",
             ));

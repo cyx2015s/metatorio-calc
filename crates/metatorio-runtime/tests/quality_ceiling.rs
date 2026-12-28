@@ -451,8 +451,8 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
                 .dispatch(AppMessage::History(HistoryAction::Redo))
                 .unwrap();
             assert_peers(&r, &redo, None, true);
-            assert!(!r.document_matches(&a));
-            assert!(!r.universe_document_matches(&b));
+            assert!(!a.current(&r));
+            assert!(!b.current(&r));
             let inherit = AppMessage::Settings {
                 project: P,
                 target: Scope::Factory(DETACHED),
@@ -499,8 +499,8 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
     ] {
         let result = r.dispatch(action).unwrap();
         assert_peers(&r, &result, Some("rare"), false);
-        assert!(r.document_matches(&a));
-        assert!(r.universe_document_matches(&b));
+        assert!(a.current(&r));
+        assert!(b.current(&r));
     }
 }
 
@@ -629,7 +629,7 @@ fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
             let saved = r.state().export_project(P).unwrap();
             assert_eq!(saved.settings, original.settings);
             assert_eq!(saved.universes, original.universes);
-            assert!(r.universe_document_matches(&source));
+            assert!(source.current(&r));
         }
         assert_eq!(r.state().read_snapshot().export_document(), before);
     }

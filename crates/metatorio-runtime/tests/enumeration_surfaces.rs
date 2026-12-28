@@ -559,7 +559,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
     assert_eq!(runtime.state().read_snapshot().export_document(), before);
-    assert!(!runtime.document_matches(&snapshot));
+    assert!(!snapshot.current(&runtime));
     runtime
         .dispatch(AppMessage::Project {
             project,

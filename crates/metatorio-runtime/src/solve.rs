@@ -9,7 +9,7 @@ pub use frame::{FactoryFrame, ProductionFrame, Requirements, UniverseEnvironment
 pub(crate) mod combustion;
 pub(crate) mod conversion;
 use crate::ResolvedSettings;
-use calculation::solve_document;
+use calculation::solve_frame;
 pub use calculation::{FactoryCalculation, UniverseCalculation};
 use conversion::Origins;
 pub use conversion::{ResourceTransfer, add_conversion_flows};
@@ -19,7 +19,7 @@ mod modules;
 pub use modules::{BestModulesTask, PreparedBestModules};
 mod edit;
 mod task;
-pub use task::{FixedSnapshot, SnapshotTask};
+pub use task::{ScopeSnapshot, SnapshotTask, SolveSnapshot, UniverseSnapshot};
 mod files;
 pub mod planning;
 pub use planning::{AutoPlanReport, PlanMethod, PlanSummary};
@@ -762,10 +762,7 @@ impl Runtime {
         project_id: ProjectId,
         factory_id: FactoryId,
     ) -> Result<SolveSnapshot, RuntimeError> {
-        Ok(self
-            .factory_task(project_id, factory_id)?
-            .resolve()?
-            .into_inner())
+        self.factory_task(project_id, factory_id)?.resolve()
     }
 
     /// 求解一个宇宙工厂（项目级设置 + 地点环境 + 全部 located mechanics）。
@@ -774,10 +771,7 @@ impl Runtime {
         project: ProjectId,
         universe: crate::id::UniverseId,
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
-        let snapshot = self
-            .universe_calculation(project, universe)?
-            .resolve()?
-            .into_inner();
+        let snapshot = self.universe_calculation(project, universe)?.resolve()?;
         let accessibility = snapshot.resolve_accessibility();
         self.cache_accessibility_if_current(&snapshot);
         snapshot
@@ -790,13 +784,7 @@ impl Runtime {
         project: ProjectId,
         universe: crate::UniverseId,
     ) -> Result<UniverseSnapshot, RuntimeError> {
-        Ok(self
-            .universe_task(project, universe)?
-            .resolve()?
-            .into_inner())
-    }
-    pub fn universe_document_matches(&self, snapshot: &UniverseSnapshot) -> bool {
-        PlanSource::Universe(snapshot).current(self, None)
+        self.universe_task(project, universe)?.resolve()
     }
 
     /// The same selection as a solve, without building a graph or
@@ -855,81 +843,7 @@ impl Runtime {
         project: ProjectId,
         target: Option<crate::analysis::AnalysisScope>,
     ) -> Result<ProjectSnapshot, RuntimeError> {
-        Ok(self.settings_task(project, target)?.resolve()?.into_inner())
-    }
-
-    /// 锁外算出的结果能否安全写回文档。
-    ///
-    /// 只校验**本次要写的对象**是否还和快照一致，而不是整份文档的全局
-    /// `revision`——否则「A 工厂规划期间人在 B 工厂改了个名字」也会误报冲突，
-    /// 而并行规划正是这次锁改造的目标。
-    ///
-    /// 校验项：
-    /// - 目标工厂文档（机制 / 目标 / 外部输入 / 工厂设置）没被改过；
-    /// - 项目级设置与规划偏好没被改过（它们参与自动规划的枚举与求解）；
-    /// - 上下文仓库实例与可达性失效代次没变（计划基于它们算出来）。
-    pub fn document_matches(&self, snapshot: &SolveSnapshot) -> bool {
-        PlanSource::Factory(snapshot).current(self, None)
-    }
-
-    /// Publish a completed plan under the same lock as the lifetime check.
-    /// The context used to compute it also reconciles implicit quality limits.
-    pub fn publish_plan(
-        &mut self,
-        snapshot: &SolveSnapshot,
-        mechanics: Vec<metatorio_core::Mechanic>,
-    ) -> Result<crate::DispatchResult, RuntimeError> {
-        self.write_plan(snapshot, mechanics, self.document_matches(snapshot))
-    }
-
-    fn write_plan(
-        &mut self,
-        snapshot: &SolveSnapshot,
-        mechanics: Vec<metatorio_core::Mechanic>,
-        current: bool,
-    ) -> Result<crate::DispatchResult, RuntimeError> {
-        if !current {
-            return Err(RuntimeError::InvalidOperation(
-                "该工厂或项目设置在自动规划期间被修改，已放弃本次回写，请重试",
-            ));
-        }
-        self.state.commit_plan(
-            snapshot.project,
-            crate::state::ProductionPlan::Factory(snapshot.frame().id, mechanics),
-            &snapshot.store,
-            None,
-        )
-    }
-
-    pub fn publish_universe_plan(
-        &mut self,
-        snapshot: &UniverseSnapshot,
-        mechanics: Vec<metatorio_core::LocatedMechanic>,
-    ) -> Result<crate::DispatchResult, RuntimeError> {
-        self.write_universe_plan(
-            snapshot,
-            mechanics,
-            self.universe_document_matches(snapshot),
-        )
-    }
-
-    fn write_universe_plan(
-        &mut self,
-        snapshot: &UniverseSnapshot,
-        mechanics: Vec<metatorio_core::LocatedMechanic>,
-        current: bool,
-    ) -> Result<crate::DispatchResult, RuntimeError> {
-        if !current {
-            return Err(RuntimeError::InvalidOperation(
-                "该宇宙工厂或项目设置在规划期间被修改，已放弃回写，请重试",
-            ));
-        }
-        self.state.commit_plan(
-            snapshot.project,
-            crate::state::ProductionPlan::Universe(snapshot.frame().id, mechanics),
-            &snapshot.store,
-            None,
-        )
+        self.settings_task(project, target)?.resolve()
     }
 
     /// 同步求解单个工厂；外层宿主应从专用后台工作线程调用，而非命令主线程。
@@ -944,14 +858,13 @@ impl Runtime {
     ) -> Result<SolveResult, RuntimeError> {
         let input = self
             .factory_calculation(project_id, factory_id)?
-            .resolve()?
-            .into_inner();
+            .resolve()?;
         let accessibility = input.resolve_accessibility();
         self.cache_accessibility_if_current(&input);
         input.solve_with(&accessibility)
     }
     /// 同步规划、一次性提交所选机制与严格供给，再解已提交的模型。
-    /// 异步宿主先取 [Runtime::analysis_task]，锁外完成 [FixedSnapshot::prepare_auto_plan]。
+    /// 异步宿主先取 [Runtime::analysis_task]，锁外完成 [crate::analysis::AnalysisSnapshot::prepare_auto_plan]。
     pub fn auto_plan(
         &mut self,
         project: ProjectId,
@@ -1044,66 +957,6 @@ impl Runtime {
                 CommandEffect::UniverseSolve(result)
             }
         })
-    }
-}
-
-/// A frozen production frame and the World inputs used to interpret it.
-/// The scope and capture are inseparable: editing a detached frame can
-/// never authorize a publication against this capture.
-#[derive(Debug, Clone)]
-pub struct ScopeSnapshot<T> {
-    inputs: ProjectSnapshot,
-    // Publication metadata, not numerical dependencies. Keep only the
-    // keys: resolved field values already live in inputs.selected.
-    name: Arc<str>,
-    local: Vec<crate::SettingKey>,
-    frame: T,
-}
-
-pub type SolveSnapshot = ScopeSnapshot<FactoryFrame>;
-pub type UniverseSnapshot = ScopeSnapshot<UniverseFrame>;
-
-impl<T> ScopeSnapshot<T> {
-    fn capture(
-        inputs: ProjectSnapshot,
-        scope: crate::state::read::ReadScope<'_>,
-        frame: T,
-    ) -> Self {
-        Self {
-            inputs,
-            frame,
-            name: Arc::from(scope.name()),
-            local: scope
-                .local_fields()
-                .filter(|k| k.impact().planning())
-                .collect(),
-        }
-    }
-
-    fn matches_header(&self, live: crate::state::read::ReadScope<'_>) -> bool {
-        live.name() == self.name()
-            && live
-                .local_fields()
-                .filter(|k| k.impact().planning())
-                .eq(self.local.iter().copied())
-    }
-
-    pub fn frame(&self) -> &T {
-        &self.frame
-    }
-    /// For labels and exports only. Numeric jobs don't request this.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-    pub fn into_inputs(self) -> ProjectSnapshot {
-        self.inputs
-    }
-}
-
-impl<T> std::ops::Deref for ScopeSnapshot<T> {
-    type Target = ProjectSnapshot;
-    fn deref(&self) -> &Self::Target {
-        &self.inputs
     }
 }
 
@@ -1709,6 +1562,16 @@ pub fn solve_snapshot_with(
 }
 
 impl ProjectSnapshot {
+    // The version travels with every projection, including synchronous
+    // snapshots, reports, paged quotes and prepared writes.
+    fn version(&self) -> InputVersion {
+        InputVersion {
+            session: self.session,
+            revision: self.revision,
+            accessibility_epoch: self.accessibility_epoch,
+        }
+    }
+
     /// Effective production rules before local surface effects. Sibling rows
     /// have already contributed to the quality floor during World resolution.
     pub fn base_game_state(&self, access: &Accessibility) -> GameState {
@@ -1729,8 +1592,7 @@ impl ProjectSnapshot {
 
 impl SolveSnapshot {
     pub fn game_state(&self, access: &Accessibility) -> GameState {
-        self.inputs
-            .factory_game_state(&self.frame().settings, access)
+        self.factory_game_state(&self.frame().settings, access)
     }
 
     /// Keep the exact inputs used by the LP for a subsequent layout or
@@ -1746,14 +1608,15 @@ impl SolveSnapshot {
     }
 
     fn solve_in(&self, game: std::borrow::Cow<'_, GameState>) -> Result<SolveResult, RuntimeError> {
-        let result = solve_document(
+        let result = solve_frame(
             self,
+            self.frame(),
             game,
             Some(&self.edit_sessions.factory),
             Some(&self.edit_sessions.prepared),
             None,
         )?;
-        Ok(self.inputs.stamp(result))
+        Ok(self.stamp(result))
     }
 }
 
@@ -2873,8 +2736,9 @@ mod tests {
             let mut costs = [0.0; 3];
             for mode in [i % 3, (i + 1) % 3, (i + 2) % 3] {
                 let start = Instant::now();
-                let result = solve_document(
+                let result = solve_frame(
                     &snapshot,
+                    snapshot.frame(),
                     std::borrow::Cow::Owned(snapshot.game_state(&access)),
                     (mode != 0).then_some(&snapshot.edit_sessions.factory),
                     (mode == 2).then_some(&snapshot.edit_sessions.prepared),
@@ -4468,18 +4332,18 @@ mod tests {
         let initial = cached();
         let mut duplicate = snapshot.clone();
         duplicate
-            .frame
+            .trial()
             .targets
             .push(snapshot.frame().targets[0].clone());
-        duplicate.frame.targets[0].amount = 0.0;
+        duplicate.trial().targets[0].amount = 0.0;
         assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
         let merged = cached();
         assert!(!Arc::ptr_eq(&initial, &merged));
-        duplicate.frame.targets[0].amount = 2.0;
-        duplicate.frame.targets[1].amount -= 2.0;
+        duplicate.trial().targets[0].amount = 2.0;
+        duplicate.trial().targets[1].amount -= 2.0;
         assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
         assert!(Arc::ptr_eq(&merged, &cached()));
-        duplicate.frame.mechanics[0].enabled = false;
+        duplicate.trial().mechanics[0].enabled = false;
         assert!(matches!(
             solve_snapshot(&duplicate).unwrap().status,
             SolveStatus::NotSolved { .. }
@@ -4549,7 +4413,7 @@ mod tests {
         let other = add_factory(&mut runtime, "other");
 
         let snapshot = runtime.solve_snapshot_inputs(project, planned).unwrap();
-        assert!(runtime.document_matches(&snapshot), "刚取快照时应匹配");
+        assert!(snapshot.current(&runtime), "刚取快照时应匹配");
 
         // 另一个工厂改名：不影响目标工厂 → 仍然匹配（修复点）。
         runtime
@@ -4562,7 +4426,7 @@ mod tests {
             ))
             .unwrap();
         assert!(
-            runtime.document_matches(&snapshot),
+            snapshot.current(&runtime),
             "别的工厂改动不应误报冲突：{:?}",
             snapshot.revision
         );
@@ -4576,10 +4440,7 @@ mod tests {
                 ),
             })
             .unwrap();
-        assert!(
-            !runtime.document_matches(&snapshot),
-            "规划偏好变化应使快照失效"
-        );
+        assert!(!snapshot.current(&runtime), "规划偏好变化应使快照失效");
 
         // 目标工厂自身变化 → 不匹配。
         let snapshot = runtime.solve_snapshot_inputs(project, planned).unwrap();
@@ -4590,10 +4451,7 @@ mod tests {
                 action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
             })
             .unwrap();
-        assert!(
-            !runtime.document_matches(&snapshot),
-            "目标工厂变化应使快照失效"
-        );
+        assert!(!snapshot.current(&runtime), "目标工厂变化应使快照失效");
     }
 
     #[test]

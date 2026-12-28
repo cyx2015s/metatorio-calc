@@ -228,7 +228,7 @@ impl Runtime {
         project: ProjectId,
         scope: AnalysisScope,
     ) -> Result<AnalysisSnapshot, RuntimeError> {
-        Ok(self.analysis_task(project, scope)?.resolve()?.into_inner())
+        self.analysis_task(project, scope)?.resolve()
     }
 }
 
@@ -254,10 +254,6 @@ impl AnalysisSnapshot {
             Self::Universe(u) => (u.project, AnalysisScope::Universe(u.frame().id)),
         };
         view.inspections_match(project, scope, self.inspection_settings())
-    }
-
-    pub fn current(&self, runtime: &Runtime) -> bool {
-        self.current_at(runtime, None)
     }
 
     pub fn analyze(

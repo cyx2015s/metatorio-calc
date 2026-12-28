@@ -186,7 +186,9 @@ fn disable_first(rt: &mut Runtime, rows: Vec<Mechanic>) -> Vec<MechanicId> {
     // equal requests deliberately collapse to one new configuration.
     let count = rows.len();
     let ids = rt
-        .publish_plan(&rt.solve_snapshot_inputs(P, F).unwrap(), rows)
+        .solve_snapshot_inputs(P, F)
+        .unwrap()
+        .publish(rt, rows)
         .unwrap()
         .created
         .mechanics;

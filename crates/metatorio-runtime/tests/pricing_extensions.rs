@@ -249,8 +249,8 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
     let (plan, _) = frozen.plan(|_| {}).unwrap();
     let (plan_u, _) = frozen_u.plan(|_| {}).unwrap();
     rt.install_games(previous);
-    assert!(rt.publish_plan(&frozen, plan).is_err());
-    assert!(rt.publish_universe_plan(&frozen_u, plan_u).is_err());
+    assert!(frozen.publish(&mut rt, plan).is_err());
+    assert!(frozen_u.publish(&mut rt, plan_u).is_err());
     assert_eq!(rt.state().revision, revision);
     rt.install_games(factorio::bundled());
     verify(&mut rt, "line", 2.);

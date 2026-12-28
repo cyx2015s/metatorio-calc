@@ -125,7 +125,7 @@ fn solve_and_preview_use_their_own_bonus_even_when_a_scope_id_is_reused() {
     check(&original, 2.);
     for id in [U, UniverseId(9)] {
         let mut other = setup_with(|_, raw| raw["projects"][0]["universes"][0]["id"] = json!(id));
-        assert!(!other.universe_document_matches(&original));
+        assert!(!original.current(&other));
         boost(&mut other, AnalysisScope::Universe(id));
         let snapshot = other.universe_snapshot_inputs(P, id).unwrap();
         assert_eq!(snapshot.frame().id, id);
@@ -133,7 +133,7 @@ fn solve_and_preview_use_their_own_bonus_even_when_a_scope_id_is_reused() {
         check(&snapshot, 4.);
         check(&original, 2.);
     }
-    assert!(runtime.universe_document_matches(&original));
+    assert!(original.current(&runtime));
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
     let mut runtime = setup();
     let original = runtime.solve_snapshot_inputs(P, F).unwrap();
     boost(&mut runtime, AnalysisScope::Factory(F));
-    assert!(!runtime.document_matches(&original));
+    assert!(!original.current(&runtime));
     let changed = runtime.solve_snapshot_inputs(P, F).unwrap();
     for (snap, expected) in [(&original, 0.5), (&changed, 0.25)] {
         let (solved, game) = snap
@@ -296,13 +296,13 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         assert_eq!(recipe(&physical), "alternate");
         assert_eq!(priced, physical);
     };
-    assert!(runtime.universe_document_matches(&snap));
+    assert!(snap.current(&runtime));
     check(&snap, &physical);
 
     // A new World edit invalidates publication without reinterpreting the
     // effective settings held by either captured planning provider.
     boost(&mut runtime, AnalysisScope::Universe(U));
-    assert!(!runtime.universe_document_matches(&snap));
+    assert!(!snap.current(&runtime));
     check(&snap, &physical);
     assert_eq!(load(snap.solve_with(&access).unwrap()), 0.5);
     let part = DualVar::Item(IdWithQuality::from("part"));
@@ -326,7 +326,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     assert_eq!(load(runtime.solve_universe(P, U).unwrap()), 0.25);
 
     runtime.undo().unwrap();
-    assert!(!runtime.universe_document_matches(&current));
+    assert!(!current.current(&runtime));
     let committed = runtime.auto_plan_universe(P, U).unwrap();
     assert!((load(committed) - 0.4).abs() < 1e-8);
 }

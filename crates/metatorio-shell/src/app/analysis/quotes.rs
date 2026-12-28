@@ -54,7 +54,7 @@ impl PriceMode {
 
     pub(super) fn open(
         self,
-        snapshot: metatorio_runtime::solve::FixedSnapshot<AnalysisSnapshot>,
+        snapshot: AnalysisSnapshot,
         progress: impl FnMut(usize, usize),
     ) -> Result<RecipeQuotes, String> {
         match self {

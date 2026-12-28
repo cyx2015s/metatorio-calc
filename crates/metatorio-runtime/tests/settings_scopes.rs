@@ -472,15 +472,15 @@ fn only_followers_observe_project_updates_including_history_and_paused_calculati
     let project_change = r.dispatch(project(tech(7))).unwrap();
     assert_eq!(requests(&project_change), [B, U]);
     assert_eq!(stamps(&r), [0, 2, 2]);
-    assert!(r.document_matches(&a_before));
-    assert!(!r.universe_document_matches(&u_before));
+    assert!(a_before.current(&r));
+    assert!(!u_before.current(&r));
     assert_eq!(requests(&r.undo().unwrap()), [B, U]);
     assert_eq!(requests(&r.redo().unwrap()), [B, U]);
     assert_eq!(stamps(&r), [0, 4, 4]);
-    assert!(r.document_matches(&a_before));
-    assert!(!r.universe_document_matches(&u_before));
+    assert!(a_before.current(&r));
+    assert!(!u_before.current(&r));
     r.dispatch_checked(&independent, edit(A, tech(10))).unwrap();
-    assert!(!r.document_matches(&a_before));
+    assert!(!a_before.current(&r));
     let reset = r.dispatch(inherit(A, &fields)).unwrap();
     assert_eq!(requests(&reset), [A]);
     assert_eq!(setting::<fields::InfiniteLevels>(&r, A)[0].level, 7);
@@ -672,10 +672,14 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         assert_eq!(stamps(&r), [0, 0, 0]);
         let before = r.state().read_snapshot();
         let unchanged = match s {
-            Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),
-            Scope::Universe(u) => {
-                r.publish_universe_plan(&r.universe_snapshot_inputs(P, u).unwrap(), vec![])
-            }
+            Scope::Factory(f) => r
+                .solve_snapshot_inputs(P, f)
+                .unwrap()
+                .publish(&mut r, vec![]),
+            Scope::Universe(u) => r
+                .universe_snapshot_inputs(P, u)
+                .unwrap()
+                .publish(&mut r, vec![]),
         }
         .unwrap();
         assert!(!unchanged.changed);
@@ -686,10 +690,14 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         );
         r.dispatch(edit(s, preserve(false))).unwrap();
         let replaced = match s {
-            Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),
-            Scope::Universe(u) => {
-                r.publish_universe_plan(&r.universe_snapshot_inputs(P, u).unwrap(), vec![])
-            }
+            Scope::Factory(f) => r
+                .solve_snapshot_inputs(P, f)
+                .unwrap()
+                .publish(&mut r, vec![]),
+            Scope::Universe(u) => r
+                .universe_snapshot_inputs(P, u)
+                .unwrap()
+                .publish(&mut r, vec![]),
         }
         .unwrap();
         assert!(replaced.changed);
@@ -716,7 +724,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
         .unwrap();
         assert_eq!(*setting::<fields::AlternativeCount>(&r, s), 1);
         assert_eq!(*setting::<fields::AlternativeCount>(&r, B), 3);
-        assert!(r.document_matches(&a));
+        assert!(a.current(&r));
     }
 }
 
@@ -800,20 +808,20 @@ fn display_units_are_independent_of_an_in_flight_plan() {
     let old = stamps(&r);
     r.dispatch(project(set(TimeScale::Minutes))).unwrap();
     assert_eq!(old, stamps(&r));
-    assert!(r.document_matches(&a));
-    assert!(r.universe_document_matches(&u));
+    assert!(a.current(&r));
+    assert!(u.current(&r));
     r.dispatch(edit(U, set(TimeScale::Hours))).unwrap();
     let field = SettingKey::of::<settings::fields::TimeScale>();
     r.dispatch(localize(A, &[field])).unwrap();
     assert_eq!(old, stamps(&r));
-    assert!(r.document_matches(&a));
-    assert!(r.universe_document_matches(&u));
+    assert!(a.current(&r));
+    assert!(u.current(&r));
     r.dispatch(edit(U, tech(2))).unwrap();
-    assert!(!r.universe_document_matches(&u));
+    assert!(!u.current(&r));
     r.dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
-    assert!(!r.universe_document_matches(&u));
-    assert!(r.document_matches(&a));
+    assert!(!u.current(&r));
+    assert!(a.current(&r));
 }
 
 #[path = "settings_scopes/best_modules.rs"]

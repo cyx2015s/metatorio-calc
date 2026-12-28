@@ -2,12 +2,10 @@
 //! Each scenario keeps its own Runtime and solver session.
 use metatorio_blueprint::{FluidPortRegistry, GeneratedBlueprint, LayoutOptions, ProductionDemand};
 use metatorio_core::GameState;
-use metatorio_runtime::{
-    FactoryId, ProjectId, Runtime, RuntimeError, SolveResult, SolveSnapshot, solve::FixedSnapshot,
-};
+use metatorio_runtime::{FactoryId, ProjectId, Runtime, RuntimeError, SolveResult, SolveSnapshot};
 
 pub(super) struct SolvedFactory {
-    pub snapshot: FixedSnapshot<SolveSnapshot>,
+    pub snapshot: SolveSnapshot,
     pub result: SolveResult,
     pub game: GameState,
 }

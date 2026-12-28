@@ -149,7 +149,7 @@ fn delayed_work_keeps_its_world_and_never_seeds_a_replaced_workspace() {
     assert!(!r.state.read_scope(P, target).unwrap().strict_source());
     let job = task.resolve().unwrap();
     assert!(!job.current(&r));
-    let AnalysisSnapshot::Factory(old) = &*job else {
+    let AnalysisSnapshot::Factory(old) = &job else {
         panic!()
     };
     assert!(old.frame.strict_source);
@@ -212,33 +212,43 @@ fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
     rt.install_context("game".into(), catalog());
     let mut factory = rt.solve_snapshot_inputs(P, F).unwrap();
     let mut universe = rt.universe_snapshot_inputs(P, U).unwrap();
-    assert!(rt.document_matches(&factory));
-    assert!(rt.universe_document_matches(&universe));
+    assert!(factory.current(&rt));
+    assert!(universe.current(&rt));
     factory.frame.id = FactoryId(4);
     universe.frame.id = UniverseId(5);
-    let matches = [
-        rt.document_matches(&factory),
-        rt.universe_document_matches(&universe),
-    ];
+    let matches = [factory.current(&rt), universe.current(&rt)];
     assert_eq!(matches, [false, false]);
-    assert!(rt.publish_plan(&factory, vec![]).is_err());
-    assert!(rt.publish_universe_plan(&universe, vec![]).is_err());
+    assert!(factory.publish(&mut rt, vec![]).is_err());
+    assert!(universe.publish(&mut rt, vec![]).is_err());
     assert_eq!(rt.state.revision, 0);
 }
 
+fn touch_header(rt: &mut Runtime, scope: AnalysisScope) {
+    // Force a real display-only change. Restore the title without
+    // invalidating the numerical inputs or changing the source rows.
+    let before = rt.state.read_scope(P, scope).unwrap().name().to_owned();
+    for name in [format!("{before}-temporary"), before] {
+        rt.dispatch(AppMessage::edit(
+            P,
+            scope,
+            crate::ScopeAction::SetName { name },
+        ))
+        .unwrap();
+    }
+}
+
 #[test]
-fn extracted_frames_cannot_use_the_sealed_publication_shortcut() {
+fn a_touched_scope_rechecks_the_complete_planning_frame() {
     let mut r = runtime();
-    let mut ordinary = r
-        .factory_task(P, F)
-        .unwrap()
-        .resolve()
-        .unwrap()
-        .into_inner();
+    let mut ordinary = r.factory_task(P, F).unwrap().resolve().unwrap();
+    touch_header(&mut r, F.into());
+    assert!(ordinary.current(&r));
     ordinary.frame.strict_source = false;
-    assert!(!r.document_matches(&ordinary));
-    assert!(r.publish_plan(&ordinary, vec![]).is_err());
+    assert!(!ordinary.current(&r));
+    assert!(ordinary.publish(&mut r, vec![]).is_err());
     let mut universe = r.universe_snapshot_inputs(P, U).unwrap();
+    touch_header(&mut r, U.into());
+    assert!(universe.current(&r));
     // Forge the inconsistent settings from inside this private test.
     // External callers cannot obtain mutable input access, even detached.
     Arc::get_mut(&mut universe.inputs.0)
@@ -246,9 +256,9 @@ fn extracted_frames_cannot_use_the_sealed_publication_shortcut() {
         .selected
         .settings
         .quality_limit = Some("rare".into());
-    assert!(!r.universe_document_matches(&universe));
-    assert!(r.publish_universe_plan(&universe, vec![]).is_err());
-    assert_eq!(r.state.revision, 0);
+    assert!(!universe.current(&r));
+    assert!(universe.publish(&mut r, vec![]).is_err());
+    assert_eq!(r.state.revision, 4);
 }
 
 #[test]
@@ -347,6 +357,6 @@ fn provider_reinstallation_rejects_stale_work_even_if_the_original_plugin_return
         Some(key)
     );
     assert!(!old.current(&runtime));
-    assert!(!runtime.universe_document_matches(&u.resolve().unwrap()));
+    assert!(!u.resolve().unwrap().current(&runtime));
     assert_eq!(runtime.state().revision, revision);
 }

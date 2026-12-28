@@ -246,23 +246,23 @@ impl FactoryInput<'_> {
     }
 }
 
-pub(super) fn solve_document(
-    snapshot: &SolveSnapshot,
+pub(super) fn solve_frame(
+    snapshot: &ProjectSnapshot,
+    factory: &FactoryFrame,
     game: Cow<'_, GameState>,
     session: Option<&metatorio_solver::EditSession>,
     templates: Option<&FactorySlot>,
     witnesses: Option<&mut Vec<MechanicId>>,
 ) -> Result<SolveResult, RuntimeError> {
     check_solve_cancelled()?;
-    let factory = snapshot.frame();
     if let (Some(session), Some(slot), None) = (session, templates, &witnesses) {
         let table = Input::bind(snapshot, slot, |base| base.draft_values(factory))
             .unwrap_or(Input::Full(Cow::Borrowed(factory)));
-        return table.solve(snapshot, snapshot.frame().id, game, session, slot);
+        return table.solve(snapshot, factory.id, game, session, slot);
     }
     solve_cold(
         snapshot,
-        (snapshot.frame().id, factory),
+        (factory.id, factory),
         game,
         session,
         templates,
@@ -535,11 +535,7 @@ mod tests {
     }
 
     fn job(rt: &Runtime) -> FactoryCalculation {
-        rt.factory_calculation(P, F)
-            .unwrap()
-            .resolve()
-            .unwrap()
-            .into_inner()
+        rt.factory_calculation(P, F).unwrap().resolve().unwrap()
     }
 
     fn cost(result: SolveResult) -> f64 {
@@ -553,8 +549,9 @@ mod tests {
         let updated = rt.solve_factory(P, F).unwrap();
         let original = rt.solve_snapshot_inputs(P, F).unwrap();
         let access = original.resolve_accessibility();
-        let cold = solve_document(
+        let cold = solve_frame(
             &original,
+            original.frame(),
             Cow::Owned(original.game_state(&access)),
             None,
             None,

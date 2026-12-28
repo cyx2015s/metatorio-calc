@@ -317,7 +317,7 @@ impl Running<'_> {
 }
 
 fn evaluate(
-    snapshot: metatorio_runtime::solve::FixedSnapshot<AnalysisSnapshot>,
+    snapshot: AnalysisSnapshot,
     request: AnalysisRequest,
     inspectors: Result<&metatorio_insights::Inspectors, &str>,
     progress: impl FnMut(usize, usize),

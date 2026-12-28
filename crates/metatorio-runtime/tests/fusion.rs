@@ -103,7 +103,7 @@ fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
         &mut rt,
         json!({"scope":"project","action":{"project":p,"action":{"set-reactor-neighbours":{"estimates":{"r":5,"n":1}}}}}),
     );
-    assert!(!rt.document_matches(&snapshot));
+    assert!(!snapshot.current(&rt));
     assert_eq!(
         rt.state().setting::<ReactorNeighbours>(p, None).unwrap()["r"],
         5

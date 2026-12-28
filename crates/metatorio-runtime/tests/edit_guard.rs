@@ -457,8 +457,8 @@ fn replacing_the_world_expires_guards_and_plans_even_at_the_same_revision() {
     assert_eq!(r.sync_document(None).session, fresh.session);
     assert_ne!(r.input_version(), version);
     stale(&mut r, &old, enabled(3, false));
-    assert!(!r.document_matches(&ordinary));
-    assert!(!r.universe_document_matches(&universe));
+    assert!(!ordinary.current(&r));
+    assert!(!universe.current(&r));
     assert!(
         r.dispatch_checked(&fresh, enabled(3, false))
             .unwrap()
@@ -492,8 +492,8 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
             ScopeAction::SetStrictSource { strict },
         ))
         .unwrap();
-        assert!(!r.document_matches(&ordinary));
-        assert!(r.universe_document_matches(&universe));
+        assert!(!ordinary.current(&r));
+        assert!(universe.current(&r));
     }
     assert_restored(&r);
     let newer = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
@@ -504,12 +504,16 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
             ScopeAction::SetStrictSource { strict },
         ))
         .unwrap();
-        assert!(!r.universe_document_matches(&universe));
-        assert!(r.document_matches(&newer));
+        assert!(!universe.current(&r));
+        assert!(newer.current(&r));
     }
     assert_restored(&r);
-    assert!(!r.document_matches(&ordinary));
-    assert!(r.universe_document_matches(&r.universe_snapshot_inputs(P, UniverseId(6)).unwrap()));
+    assert!(!ordinary.current(&r));
+    assert!(
+        r.universe_snapshot_inputs(P, UniverseId(6))
+            .unwrap()
+            .current(&r)
+    );
 }
 
 #[test]
@@ -536,8 +540,8 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
             }),
         })
         .unwrap();
-        assert!(!r.document_matches(&f));
-        assert!(!r.universe_document_matches(&u));
+        assert!(!f.current(&r));
+        assert!(!u.current(&r));
         for scope in [
             AnalysisScope::Factory(FactoryId(2)),
             AnalysisScope::Universe(UniverseId(6)),
@@ -597,21 +601,19 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
         .to_mechanic()
         .unwrap();
     let original = vec![old.clone(), old.clone()];
-    r.publish_plan(
-        &r.solve_snapshot_inputs(P, scope).unwrap(),
-        original.clone(),
-    )
-    .unwrap();
+    r.solve_snapshot_inputs(P, scope)
+        .unwrap()
+        .publish(&mut r, original.clone())
+        .unwrap();
     let changed =
         serde_json::from_value(json!({"type":"boiler","output_temperature":500})).unwrap();
     let guard = r.edit_guard(P).unwrap();
     let before = r.state().read_snapshot();
     let survivor = before.scope(P, FACTORY).unwrap().row_entity(0).unwrap();
     let patch = r
-        .publish_plan(
-            &r.solve_snapshot_inputs(P, scope).unwrap(),
-            vec![changed, old],
-        )
+        .solve_snapshot_inputs(P, scope)
+        .unwrap()
+        .publish(&mut r, vec![changed, old])
         .unwrap();
     let after = r.state().read_snapshot();
     let entries = after.scope(P, FACTORY).unwrap();
