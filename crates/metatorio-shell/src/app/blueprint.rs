@@ -858,8 +858,8 @@ impl BlueprintGenerateOptions {
         options.include_port_labels = opts.include_port_labels.unwrap_or(false);
         options.include_sandbox_io = opts.include_sandbox_io.unwrap_or(false);
 
-        let demand = metatorio_blueprint::ProductionDemand::extract(
-            &snapshot.factory_doc, &solve_res.status, &snapshot.store, &fluid_ports, &game,
+        let demand = metatorio_blueprint::ProductionDemand::from_result(
+            &snapshot.factory_doc, &solve_res, &snapshot.store, &fluid_ports, &game,
         ).map_err(|e| format!("无法还原蓝图生产需求。{e}"))?;
         let generated = build(&demand, &options).map_err(|e| format!("蓝图生成失败。{e}"))?;
         catalog.check_logistics(&generated, &options)?;

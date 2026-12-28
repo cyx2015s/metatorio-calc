@@ -154,6 +154,97 @@ fn detached_commands_select_different_cuts_of_one_solved_non_recipe_plant() {
 }
 
 #[test]
+fn detached_command_keeps_the_solved_transfer_chain_outside_the_installed_pipe() {
+    let games = App::new()
+        .add(crate::extensions::bundled_games)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let mut doc: AppDocument = serde_json::from_str(&mixed()).unwrap();
+    let f = &mut doc.projects[0].factories[0];
+    f.strict_sink = true;
+    f.mechanics = vec![MechanicEntry {
+        id: MechanicId(3),
+        enabled: true,
+        mechanic: Mechanic::Generator(metatorio_core::mechanic::GeneratorMechanic {
+            generator: IdWithQuality::new("steam-engine", "normal"),
+            fluid: "steam".into(),
+            temperature: Some(165),
+        }),
+    }]
+    .into();
+    let steam = |t| DualVar::Fluid {
+        name: "steam".into(),
+        temperature: [t, t],
+    };
+    f.external_inputs = vec![ExternalInput {
+        id: ExternalInputId(5),
+        flow: steam(500),
+        penalty: 1.,
+    }];
+    f.targets = vec![
+        FlowTarget {
+            id: TargetId(6),
+            flow: DualVar::Electricity,
+            amount: 900_000.,
+        },
+        FlowTarget {
+            id: TargetId(7),
+            flow: steam(350),
+            amount: 4.,
+        },
+        FlowTarget {
+            id: TargetId(9),
+            flow: DualVar::FluidHeat {
+                filter: "steam".into(),
+            },
+            amount: 2_130_000.,
+        },
+    ];
+    let document = serde_json::to_string(&doc).unwrap();
+    let dump = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json"),
+    )
+    .unwrap();
+    let session = games
+        .open(
+            ID,
+            Source {
+                document: &document,
+                data: Some(&dump),
+            },
+            "{}",
+        )
+        .unwrap();
+    let report = session
+        .run(Some(Layout::ID), Some("factorio.fluid-power"), "{}")
+        .unwrap();
+    let result = &report.result["result"];
+    let edges = result["boundary"]["transfers"].as_array().unwrap();
+    assert_eq!(edges.len(), 2);
+    // 4/s leave at 350°C. Only the other 30/s reach the engine inlet.
+    for (a, b, amount, q) in [(500, 350, 34., 1_020_000.), (350, 165, 30., 1_110_000.)] {
+        let edge = edges
+            .iter()
+            .find(|e| e["from"] == json!(steam(a)) && e["to"] == json!(steam(b)))
+            .unwrap();
+        assert!((edge["amount"].as_f64().unwrap() - amount).abs() < 1e-8);
+        assert!((edge["released_heat_watts"].as_f64().unwrap() - q).abs() < 1e-6);
+    }
+    let circuits = result["circuits"].as_array().unwrap();
+    assert_eq!(circuits.len(), 1);
+    assert_eq!(circuits[0]["flow"], json!(steam(165)));
+    assert!((circuits[0]["rate"].as_f64().unwrap() + 30.).abs() < 1e-8);
+    assert_eq!(result["verification_passed"], false);
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.to_string().contains("降温"))
+    );
+}
+
+#[test]
 fn catalog_attachment_follows_service_and_universe_is_not_an_implicit_local_factory() {
     let mut games = App::new()
         .add(crate::extensions::bundled_games)

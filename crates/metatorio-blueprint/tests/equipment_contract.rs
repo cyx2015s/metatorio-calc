@@ -213,7 +213,7 @@ fn build(
         targets: vec![
             FlowTarget {
                 id: TargetId(5),
-                flow: DualVar::heat_at(1000.),
+                flow: DualVar::Heat,
                 amount: mw * 1e6,
             },
             FlowTarget {
@@ -269,7 +269,7 @@ fn build(
         .solve_with_environment(&snapshot.resolve_accessibility())
         .unwrap();
     let demand =
-        ProductionDemand::extract(&snapshot.factory_doc, &result.status, store, &DATA.1, &game)
+        ProductionDemand::from_result(&snapshot.factory_doc, &result, store, &DATA.1, &game)
             .unwrap();
     build_with_planner(
         &demand,
@@ -284,6 +284,12 @@ fn original_heat_source_preserves_spent_fuel_and_unplaced_load() {
     let out = build(&catalog, REACTOR, CELL, Some(0), Some(3), 80., 1).unwrap();
     assert_eq!(out.boundary.onsite, [HEATER]);
     assert_eq!(out.boundary.offsite, [MechanicId(4)]);
+    let Some([transfer]) = out.boundary.transfers.as_deref() else {
+        panic!()
+    };
+    assert_eq!(transfer.from, DualVar::heat_at(1000.));
+    assert_eq!(transfer.to, DualVar::Heat);
+    assert!((transfer.amount - 80e6).abs() < 1e-6);
     assert_eq!(out.plan.offsite[0].ports[0].flow, DualVar::Electricity);
     assert!(out.plan.branches.is_empty());
     assert_eq!(out.production.entities, 2);

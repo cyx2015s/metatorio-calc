@@ -26,9 +26,12 @@
 - `rows()` 保留原始机制、稳定 ID、原求解量及燃料分配后剩余量。`activities()` 只列还有物理义务的活动。来源恰好全部分配的燃料转换行仍然可追溯。
 - `ports()` 返回每秒总量，负为输入，正为输出。每项携带完整 `DualVar`。同一种催化剂的投入和返还分别保留，物品品质、流体温区、污染物名称均参与识别。
 - `boundary(ids)` 按本次选中的稳定行号切分。区内分别报告毛投入 `input` 和毛产出 `output`，区外报告带符号净值 `offsite`，另列原目标 `goal` 与原求解净值 `solved`。省略值表示没有该项记录。原解可包含温度转换等虚拟列，不能据此直接创造设备连接。
+- `boundary.transfers` 原样列出全厂求解用到的资源转换。两种不同布局会看到相同的转换。温区放宽只表示兼容，降温则另列每段释放的显热。选取实体时不会把转换量再次当作物料消耗。
 - 目标的重复直接项按求解顺序累加。同一流可以被不同目标表达式引用多次，物流只承担一笔净值。表达式中同一个流出现两次、还原值不满足等式或无法解释外供差额时，拒绝把猜测当作可行布置。
 
 物品燃料优先按原解的 `fuel_draws` 匹配，保留来源行、消费者、实际燃料、用量及功率。可分配的流体能源还要用具体燃料重展开，核对耗量、产物与温区。转换行只扣除已经分配的份额。假设 5 单位/s 的蒸汽有 4 单位/s 供机器使用，另 1 单位/s 满足独立供热目标，就只能将前 4 单位挂到机器入口。虚拟降温产生的热量没有对应物理装置时，会明确提示核对。多种供给无法可靠归属时，可能需要先指定实际燃料重新求解。
+
+例如每秒 34 单位 500 °C 蒸汽降到 350 °C，交付其中 4 单位，余下 30 单位再降到 165 °C。两段分别释放 1.02 和 1.11 MW。即使中间温级没有净交付，前后两段仍可在资源转换表中查到。蒸汽机实际接管只需后段的 30 单位/s。布置蒸汽机不会自动配备降温和回收显热的设备。
 
 ## 同一需求可以有不同实现
 
@@ -86,12 +89,14 @@ cargo run -p metatorio-headless --features blueprint -- game factorio factory.me
 ```rust
 use metatorio_blueprint::{ProductionDemand, build_with_planners, standard_planners};
 
-let demand = ProductionDemand::extract(factory, status, store, ports, game)
+let demand = ProductionDemand::from_result(factory, result, store, ports, game)
     .map_err(|e| e.to_string())?;
 let result = build_with_planners(
     &demand, options, &standard_planners(), Some("factorio.solar-array"),
 )?;
 ```
+
+`from_result` 接受当前普通工厂的完整 `SolveResult`，逐温级核对转换量和求解净值。仅有 `SolveStatus` 的底层调用方仍可用 `extract`。该路径只能根据流量估计显热差额，会省略 `transfers`。完整结果的空数组则表示没有用到资源转换。
 
 自定义策略实现 `Planner`，以稳定 ID 和名称注册。返回 `Ok(None)` 表示不适用，返回 `Err` 表示布置失败。可以向上述调用传入自己的 `Arc<dyn Planner>` 列表。已选定的单个规划器可直接交给 `build_with_planner`，沿用同一验收。使用共享宿主时，在应用装配阶段调用 [blueprint_plugins::register](../crates/metatorio-shell/src/app/blueprint_plugins.rs)，宿主负责筛选已启用的实现。
 

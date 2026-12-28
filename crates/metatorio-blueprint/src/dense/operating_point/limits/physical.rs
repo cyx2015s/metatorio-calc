@@ -441,6 +441,136 @@ fn a_virtual_temperature_drop_is_not_a_pipe_or_a_heat_engine() {
 }
 
 #[test]
+fn a_grade_with_zero_net_flow_keeps_both_transfers_and_neither_is_a_pipe() {
+    let (store, ports) = &*DATA;
+    let mut f = site(steam("steam-engine", 165), DualVar::Electricity, 900_000.);
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(6),
+        flow: fluid("steam", 500),
+        penalty: 1.,
+    });
+    f.targets.extend([
+        FlowTarget {
+            id: TargetId(7),
+            flow: fluid("steam", 350),
+            amount: 0.,
+        },
+        FlowTarget {
+            id: TargetId(8),
+            flow: DualVar::FluidHeat {
+                filter: String::new(),
+            },
+            amount: 2_010_000.,
+        },
+    ]);
+    let (game, solved) = solve(&f);
+    let demand = ProductionDemand::from_result(&f, &solved, store, ports, &game).unwrap();
+    let cut = demand.boundary([MechanicId(5)]).unwrap();
+    let edges = cut.transfers.as_ref().unwrap();
+    assert_eq!(edges.len(), 3);
+    for (a, b, q) in [(500, 350, 900_000.), (350, 165, 1_110_000.)] {
+        let transfer = edges
+            .iter()
+            .find(|e| e.from == fluid("steam", a) && e.to == fluid("steam", b))
+            .unwrap();
+        assert!(
+            (transfer.amount - 30.).abs() < 1e-8 && (transfer.released_heat_watts - q).abs() < 1e-6
+        );
+    }
+    let mid = cut
+        .flows
+        .iter()
+        .find(|b| b.flow == fluid("steam", 350))
+        .unwrap();
+    assert_eq!((mid.input, mid.output, mid.offsite), (0., 0., 0.));
+    assert!(mid.solved.is_some_and(|v| v.abs() < 1e-8));
+    let original = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    assert!(original.transfers().is_none());
+    assert_eq!(original.boundary([MechanicId(5)]).unwrap().flows, cut.flows);
+    assert_eq!(demand.boundary([]).unwrap().transfers, cut.transfers);
+
+    // Do not let the aggregate heat difference mask an incorrect quantity
+    // at an intermediate grade or an edge borrowed from another location.
+    let invalid = |result: &SolveResult| {
+        ProductionDemand::from_result(&f, result, store, ports, &game).is_err()
+    };
+    let i = edges
+        .iter()
+        .position(|e| e.released_heat_watts > 0.)
+        .unwrap();
+    let mut bad = solved.clone();
+    bad.factory = FactoryId(42);
+    assert!(invalid(&bad));
+    let mut bad = solved.clone();
+    bad.report.transfers[i].amount += 1.;
+    assert!(invalid(&bad));
+    let j = edges
+        .iter()
+        .rposition(|e| e.released_heat_watts > 0.)
+        .unwrap();
+    assert_ne!(i, j);
+    let mut bad = solved.clone();
+    bad.report.transfers[i].released_heat_watts += 5.;
+    bad.report.transfers[j].released_heat_watts -= 5.;
+    assert!(
+        invalid(&bad),
+        "two wrong heat rates must not cancel across grades"
+    );
+    let mut bad = solved.clone();
+    bad.report.transfers[i].released_heat_watts += 5.;
+    assert!(invalid(&bad));
+    let mut bad = solved.clone();
+    bad.report.transfers[i].location = Some(metatorio_core::Location::space());
+    assert!(invalid(&bad));
+    let mut bad = solved;
+    bad.report.transfers.clear();
+    assert!(invalid(&bad));
+}
+
+#[test]
+fn a_narrow_inlet_widening_is_not_a_cooler() {
+    let (store, ports) = &*DATA;
+    let mut f = site(steam("steam-engine", 165), DualVar::Electricity, 900_000.);
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(6),
+        flow: fluid("steam", 165),
+        penalty: 1.,
+    });
+    f.targets.push(FlowTarget {
+        id: TargetId(7),
+        flow: DualVar::Fluid {
+            name: "steam".into(),
+            temperature: [100, 200],
+        },
+        amount: 2.,
+    });
+    let (game, solved) = solve(&f);
+    let demand = ProductionDemand::from_result(&f, &solved, store, ports, &game).unwrap();
+    let Some([t]) = demand.transfers() else {
+        panic!("{:?}", demand.transfers())
+    };
+    assert!((t.amount - 2.).abs() < 1e-8);
+    assert_eq!(t.released_heat_watts, 0.);
+    assert!(demand.unplaced_heat.is_none());
+    let bp = build_with_planners(
+        &demand,
+        &LayoutOptions::default(),
+        &standard_planners(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(bp.boundary.transfers.as_deref(), demand.transfers());
+    assert_eq!(bp.plan.circuits[0].flow, fluid("steam", 165));
+    assert!((bp.plan.circuits[0].rate + 30.).abs() < 1e-9);
+    assert!(
+        !bp.verification
+            .unverified
+            .iter()
+            .any(|s| s.contains("降温"))
+    );
+}
+
+#[test]
 fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet() {
     // A small Mod machine. One 120 kW unit draws exactly four steam/s.
     // The fifth steam/s is not an inlet to that machine.
@@ -495,6 +625,11 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
     let (game, solved) = solve_using(&f, &store);
     let d = ProductionDemand::extract(&f, &solved.status, &store, &ports, &game).unwrap();
     let site = d.boundary([f.mechanics[0].id]).unwrap();
+    let full = ProductionDemand::from_result(&f, &solved, &store, &ports, &game).unwrap();
+    let full_site = full.boundary([f.mechanics[0].id]).unwrap();
+    assert_eq!(full_site.flows, site.flows);
+    assert_eq!(full_site.fuel_assignments, site.fuel_assignments);
+    assert!(full.unplaced_heat.is_none());
     let [load] = site.fuel_assignments.as_slice() else {
         panic!()
     };

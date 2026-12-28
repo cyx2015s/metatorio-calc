@@ -5,6 +5,7 @@
   import { mechanicKindLabels } from "$lib/mechanics/presentation";
   import { runtime } from "$lib/runtime/store.svelte";
   import type { BlueprintExportResult, BlueprintPortFlow, BlueprintResourceRef, DualVar, TimeScale } from "$lib/runtime/types";
+  import ResourceTransfers from "./ResourceTransfers.svelte";
   import BlueprintMap from "./BlueprintMap.svelte";
   import { assignedCapacity, cardinal, percent, receiverCenter, type Connection, type MapFocus } from "./blueprint-map";
   import Icon from "./Icon.svelte";
@@ -290,6 +291,7 @@
               <details open={group.length <= 4}>
                 <summary>#{entry.mechanic} · {mechanicKindLabels[entry.kind] ?? entry.kind}
                   · {entry.kind === "spoil" ? "待腐库存" : "求解用量"} {compactNumber(entry.amount)}</summary>
+                {#if entry.contract}<p>设备契约 · {entry.contract}</p>{/if}
                 {#each entry.devices as d}
                   <p>{entity(d.entity.id)} · {runtime.localizedName("quality", d.entity.quality || "normal")}
                     · 需求 {compactNumber(d.equivalents)} 台{#if d.placements.length} · 布置 {d.placements.length} 台{/if}</p>
@@ -324,6 +326,10 @@
       <section>
         <h3>求解边界</h3>
         <p>区内投入与产出含内部循环。场外净产出为正，净需求为负。求解净值还计入温度等抽象转换。</p>
+        {#if cut.transfers?.length}
+          <p>下列转换属于全厂求解，仍需核对区内设备和外接条件。</p>
+          <ResourceTransfers transfers={cut.transfers} {timeScale} />
+        {/if}
         {#if cut.allocated.length}<p>{cut.allocated.length} 项燃料转换已计入消耗设备。</p>{/if}
         {#each cut.fuel_assignments as fuel}
           <p>{fuel.source == null ? "外供能量折算" : "#" + fuel.source} → #{fuel.consumer} · {name(fuel.fuel)}

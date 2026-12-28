@@ -11,7 +11,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, MechanicId,
     document::FactoryDocument,
-    solve::{FlowBalance, MechanicSolution, SolveStatus},
+    solve::{FlowBalance, MechanicSolution, ResourceTransfer, SolveResult, SolveStatus},
 };
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
@@ -121,6 +121,7 @@ pub struct ProductionDemand<'a> {
     pub(crate) registry: &'a FluidPortRegistry,
     pub(crate) game: &'a GameState,
     pub(crate) balances: &'a [FlowBalance],
+    transfers: Option<&'a [ResourceTransfer]>,
     pub(crate) goals: Vec<(&'a DualVar, f64)>,
     rows: Vec<ProductionRow<'a>>,
     pub(crate) inferred_fuels: Vec<(String, f64)>,
@@ -144,6 +145,11 @@ pub struct ProductionBoundary {
     /// their consumers. They must not need another machine or material port.
     pub allocated: Vec<MechanicId>,
     pub fuel_assignments: Vec<FuelAssignment>,
+    /// Activated LP edges of the whole solved plant, separate from
+    /// physical ports and per-machine fuel assignments. None means the
+    /// caller supplied only a status, not an empty set of transfers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfers: Option<Vec<ResourceTransfer>>,
     pub flows: Vec<BoundaryFlow>,
 }
 
@@ -162,9 +168,46 @@ pub struct BoundaryFlow {
 }
 
 impl<'a> ProductionDemand<'a> {
+    /// Preferred for actual solves. Keep the exact transfer witness for
+    /// every candidate site, including steps with zero net intermediate flow.
+    pub fn from_result(
+        factory: &'a FactoryDocument,
+        result: &'a SolveResult,
+        store: &'a PrototypeStore,
+        registry: &'a FluidPortRegistry,
+        game: &'a GameState,
+    ) -> Result<Self, ExtractError> {
+        if result.factory != factory.id {
+            return Err(ExtractError::TargetBalance(
+                "求解结果来自另一座工厂。".into(),
+            ));
+        }
+        Self::read(
+            factory,
+            &result.status,
+            Some(&result.report.transfers),
+            store,
+            registry,
+            game,
+        )
+    }
+
+    /// Accept a sparse custom witness. Aggregate released heat can be
+    /// inferred, but exact transfer edges are unavailable on this path.
     pub fn extract(
         factory: &'a FactoryDocument,
         status: &'a SolveStatus,
+        store: &'a PrototypeStore,
+        registry: &'a FluidPortRegistry,
+        game: &'a GameState,
+    ) -> Result<Self, ExtractError> {
+        Self::read(factory, status, None, store, registry, game)
+    }
+
+    fn read(
+        factory: &'a FactoryDocument,
+        status: &'a SolveStatus,
+        transfers: Option<&'a [ResourceTransfer]>,
         store: &'a PrototypeStore,
         registry: &'a FluidPortRegistry,
         game: &'a GameState,
@@ -199,6 +242,7 @@ impl<'a> ProductionDemand<'a> {
             registry,
             game,
             balances: flows,
+            transfers,
             goals,
             rows: active.rows,
             inferred_fuels: active.inferred_fuels,
@@ -227,6 +271,10 @@ impl<'a> ProductionDemand<'a> {
 
     pub fn fuel_assignments(&self) -> &[FuelAssignment] {
         &self.fuel_assignments
+    }
+
+    pub fn transfers(&self) -> Option<&[ResourceTransfer]> {
+        self.transfers
     }
 
     pub fn balances(&self) -> &[FlowBalance] {
@@ -265,6 +313,7 @@ impl<'a> ProductionDemand<'a> {
             offsite: Vec::new(),
             allocated: Vec::new(),
             fuel_assignments: self.fuel_assignments.clone(),
+            transfers: self.transfers.map(<[_]>::to_vec),
             flows: Vec::new(),
         };
         #[derive(Default)]
@@ -337,10 +386,67 @@ impl<'a> ProductionDemand<'a> {
 }
 
 impl ProductionDemand<'_> {
+    // Two wrong thermal steps can have the correct total. Recheck the
+    // enthalpy released on each exact temperature drop against the actual
+    // fluid, without generating candidate edges or optimizing a new route.
+    fn cooling_watts(&self, edge: &ResourceTransfer) -> Result<Option<f64>, ExtractError> {
+        use metatorio_data::{FluidComponent, store::PrototypeGroup};
+        let invalid = || ExtractError::TargetBalance(format!("普通工厂的资源转换无效 {edge:?}"));
+        let watts = edge.released_heat_watts;
+        if edge.location.is_some()
+            || edge.from == edge.to
+            || edge.from.internal()
+            || edge.to.internal()
+            || !edge.amount.is_finite()
+            || edge.amount <= 0.
+            || !watts.is_finite()
+            || watts < 0.
+        {
+            return Err(invalid());
+        }
+        match (&edge.from, &edge.to) {
+            (
+                DualVar::Fluid {
+                    name,
+                    temperature: a,
+                },
+                DualVar::Fluid {
+                    name: other,
+                    temperature: b,
+                },
+            ) => {
+                if name != other || a[0] > a[1] || b[0] > b[1] {
+                    return Err(invalid());
+                }
+                if b[0] <= a[0] && a[1] <= b[1] && watts == 0. {
+                    return Ok(None);
+                }
+                if a[0] != a[1] || b[0] != b[1] || a[0] <= b[0] {
+                    return Err(invalid());
+                }
+                let heat = self
+                    .store
+                    .get(PrototypeGroup::Fluid, name)
+                    .and_then(|p| p.component::<FluidComponent>())
+                    .ok_or_else(invalid)?
+                    .heat_capacity()
+                    .amount;
+                let expected = heat * (f64::from(a[0]) - f64::from(b[0])) * edge.amount;
+                if !expected.is_finite() || (expected - watts).abs() > 1e-8 * expected.max(1.) {
+                    return Err(invalid());
+                }
+                Ok(Some(watts))
+            }
+            (DualVar::Fluid { .. }, _) | (_, DualVar::Fluid { .. }) => Err(invalid()),
+            _ if watts != 0. => Err(invalid()),
+            _ => Ok(None),
+        }
+    }
+
     /// The public API also accepts sparse, hand-assembled witnesses. A stale
     /// solve must not invent a missing purchase or cover changed equipment.
-    /// Virtual heat/fuel/temperature conversions can move energy or liquid
-    /// among keys; compare only unconverted physical balances one-for-one.
+    /// Compare temperature and heat grades individually only when the
+    /// exact transfers are known. Never count them as machine ports.
     fn reconcile(&self) -> Result<Option<f64>, ExtractError> {
         use ExtractError::TargetBalance as invalid;
         let f = self.factory;
@@ -383,6 +489,33 @@ impl ProductionDemand<'_> {
             rates.entry(&goal.flow).or_default().direct = true;
         }
 
+        // Reconstruct the LP side of thermal transfers. Not every transfer
+        // describes a temperature drop: a narrow range can simply discharge
+        // to a broad inlet. Burner classes are handled by the separate
+        // allocation witness; matching fuel units to machines is not unique.
+        let thermal = |f: &DualVar| {
+            matches!(
+                f,
+                DualVar::Fluid { .. }
+                    | DualVar::HeatSupply
+                    | DualVar::HeatAt { .. }
+                    | DualVar::Heat
+            )
+        };
+        let mut released = None::<CompensatedSum>;
+        for edge in self.transfers.unwrap_or_default() {
+            if let Some(watts) = self.cooling_watts(edge)? {
+                released.get_or_insert_default().add(watts);
+            }
+            if thermal(&edge.from) || thermal(&edge.to) {
+                for (flow, value) in [(&edge.from, -edge.amount), (&edge.to, edge.amount)] {
+                    let b = rates.entry(flow).or_default();
+                    b.net.add(value);
+                    b.gross += value.abs();
+                }
+            }
+        }
+
         let mut sources = None;
         let mut cooling = CompensatedSum::default();
         let mut heat_scale = 0.;
@@ -404,6 +537,14 @@ impl ProductionDemand<'_> {
                     continue;
                 }
                 DualVar::Item(_) | DualVar::Electricity => {}
+                _ if self.transfers.is_some() && thermal(flow) => {
+                    if (physical - b.solved.unwrap_or_default()).abs() > 1e-8 * b.gross.max(1.) {
+                        return Err(invalid(format!(
+                            "物理展开与资源转换合计 {physical} 未能还原求解记录 {flow:?}，请重新求解。"
+                        )));
+                    }
+                    continue;
+                }
                 _ => continue,
             }
             if let Some(solved) = b.solved {
@@ -444,6 +585,26 @@ impl ProductionDemand<'_> {
         let heat = cooling.value();
         if !heat.is_finite() || !heat_scale.is_finite() {
             return Err(invalid("流体热量汇总溢出".into()));
+        }
+        if self.transfers.is_some() {
+            let watts = released.map(|s| s.value());
+            let exact = watts.unwrap_or_default();
+            // Rebinding explicitly supplied steam can remove a large pair
+            // of opposite heating/cooling terms from the physical point.
+            for fuel in &self.fuel_assignments {
+                if matches!(fuel.fuel, DualVar::Fluid { .. }) {
+                    heat_scale += fuel.watts;
+                }
+            }
+            if !exact.is_finite()
+                || !heat_scale.is_finite()
+                || (heat - exact).abs() > 1e-8 * heat_scale.max(1.)
+            {
+                return Err(invalid(format!(
+                    "流体降温释放 {exact} W，与求解热量差额 {heat} W 不符。"
+                )));
+            }
+            return Ok(watts);
         }
         Ok((heat.abs() > 1e-10 * heat_scale.max(1.)).then_some(heat))
     }
