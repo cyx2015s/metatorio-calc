@@ -6,9 +6,7 @@ mod planner;
 #[cfg(feature = "highs")]
 use planner::PlanMode;
 
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
-#[cfg(feature = "highs")]
-use metatorio_core::{LocatedMechanic, Mechanic};
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, FactoryAction, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime,

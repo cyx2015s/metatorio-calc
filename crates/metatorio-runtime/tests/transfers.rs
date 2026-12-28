@@ -2,7 +2,9 @@
 //! It has no recipe, plant, machine or search dependency.
 use metatorio_core::{DualVar, Flow};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::solve::{ExpandedVarId, add_conversion_flows};
+#[cfg(feature = "highs")]
+use metatorio_runtime::solve::ExpandedVarId;
+use metatorio_runtime::solve::add_conversion_flows;
 use metatorio_solver::AIndexMap;
 use serde_json::json;
 

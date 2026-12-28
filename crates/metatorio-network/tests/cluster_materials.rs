@@ -292,7 +292,22 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
         })
         .collect();
     paths.sort_by_key(|&(name, _)| name);
-    assert_eq!(paths, [("cold", 3.), ("ext:water", 1.), ("hot", 6.)]);
+    // The receipt is the source of truth. microlp may return 1 + 2 ulps
+    // here. The graph must transport that exact purchase without rounding
+    // it to the residual of two larger, already rounded flow totals.
+    let [purchase] = result.report.supplies.as_slice() else {
+        panic!("expected one water purchase: {:?}", result.report.supplies);
+    };
+    assert!(
+        purchase.amount.to_bits().abs_diff(1_f64.to_bits()) <= 2,
+        "{purchase:?}"
+    );
+    assert_eq!(6. + purchase.amount, 7.);
+    assert_eq!(
+        paths,
+        [("cold", 3.), ("ext:water", purchase.amount), ("hot", 6.)]
+    );
+    assert_eq!(paths.iter().map(|p| p.1).sum::<f64>(), 10.);
     let direct = partition(
         NetworkInput {
             snapshot: &s,
