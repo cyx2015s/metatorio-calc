@@ -27,7 +27,7 @@ pub(super) struct Template<D, F: IndexKey, V: IndexKey, O> {
     store: std::sync::Weak<PrototypeStore>,
     game: GameState,
     table: D,
-    merged: Option<MergeOrder>,
+    merged: Option<inputs::MergeOrder>,
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
     lp: PreparedTargets<F, V>,
@@ -70,26 +70,6 @@ impl<D: Clone, F: IndexKey, V: IndexKey, O> Input<'_, D, F, V, O> {
     }
 }
 
-// Repeated direct demands are legal. Reproduce first-seen order and the
-// exact additions used by inputs::targets. Expression RHSs remain separate.
-type MergeOrder = (usize, Vec<usize>);
-
-fn merge_order<F: IndexKey>(targets: &[FlowTarget<F>], direct: usize) -> Option<MergeOrder> {
-    if direct == targets.len() {
-        return None;
-    }
-    let mut slots = HashMap::with_capacity(direct);
-    let indices = targets
-        .iter()
-        .map(|row| {
-            let index = slots.len();
-            *slots.entry(&row.flow).or_insert(index)
-        })
-        .collect();
-    debug_assert_eq!(slots.len(), direct);
-    Some((direct, indices))
-}
-
 fn restore<F>(
     targets: &mut [FlowTarget<F>],
     expressions: &mut [TargetExpression<F>],
@@ -111,7 +91,7 @@ impl<D, F: IndexKey, V: IndexKey, O> Template<D, F, V, O> {
         inputs: &ProjectSnapshot,
         game: GameState,
         table: D,
-        merged: Option<MergeOrder>,
+        merged: Option<inputs::MergeOrder>,
         lp: PreparedTargets<F, V>,
         origins: Origins<V, O>,
     ) {
@@ -145,15 +125,10 @@ impl<D, F: IndexKey, V: IndexKey, O> Template<D, F, V, O> {
     }
 
     fn rhs<'a>(&self, values: &'a [f64]) -> Cow<'a, [f64]> {
-        let Some((unique, indices)) = &self.merged else {
-            return Cow::Borrowed(values);
-        };
-        let mut result = vec![0.; *unique];
-        for (&slot, &amount) in indices.iter().zip(values) {
-            result[slot] += amount;
+        match &self.merged {
+            None => Cow::Borrowed(values),
+            Some(order) => Cow::Owned(order.rhs(values)),
         }
-        result.extend_from_slice(&values[indices.len()..]);
-        Cow::Owned(result)
     }
 }
 
@@ -316,8 +291,7 @@ fn solve_cold(
         result
     };
     crate::validate::indicators(prototype, factory.budgets.iter().map(|b| &b.metric), false)?;
-    let target = inputs::targets(&factory.targets);
-    let direct = target.len();
+    let (target, merged) = inputs::merged_targets(&factory.targets);
     let mut origins = Origins::default();
     let (problem, routing) = build_factory_problem(
         prototype,
@@ -362,7 +336,7 @@ fn solve_cold(
             snapshot,
             game.into_owned(),
             factory.clone(),
-            merge_order(&factory.targets, direct),
+            merged,
             lp,
             origins,
         );
@@ -478,7 +452,7 @@ impl UniverseInput<'_> {
                 inputs,
                 current.into_game(),
                 doc.clone(),
-                merge_order(&doc.targets, model.direct),
+                inputs::MergeOrder::for_template(&doc.targets, model.direct),
                 model.lp,
                 model.origins,
             );
@@ -601,9 +575,11 @@ mod tests {
         };
         assert_eq!(values, &[1., 6., 0., 6.]);
         assert_eq!(&*base.rhs(values), &[7., 6.]);
-        // Duplicate addition must follow the original row order.
-        assert_eq!(base.rhs(&[1e16, 1., 1., 6.])[0], 1e16);
-        assert_eq!(base.rhs(&[1., 1., 1e16, 6.])[0], 1e16 + 2.);
+        // Row positions are frozen. Reorder the amounts at those positions:
+        // both tiny contributions must survive on either side of a large one.
+        for amounts in [[1e16, 1., 1., 6.], [1., 1., 1e16, 6.]] {
+            assert_eq!(&*base.rhs(&amounts), &[1e16 + 2., 6.]);
+        }
         compare(&mut rt, 56.);
         edit(
             &mut rt,

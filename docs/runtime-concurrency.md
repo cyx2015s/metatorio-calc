@@ -83,7 +83,7 @@
 测量时把三种复用分开。
 
 1. `run_numeric` 命中相同输入的结果时，直接返回缓存，跳过工厂投影与 LP 求解。
-2. 普通和宇宙工厂只改目标量或表达式常数时，[FactoryCalculation 与 UniverseCalculation](../crates/metatorio-runtime/src/solve/calculation.rs) 各自可以复用最近一次成功准备的 LP。原型库实例、后端、运输成本、游戏状态及表结构须相容，且没有预算。[直接从 World 取值](../crates/metatorio-runtime/src/state/world/rows/numerical.rs)时先检查机制行的共享身份、供给、目标键和表达式结构，再提取右端值。重复的直接目标按原顺序求和。若需要完整诊断，则还原逐条需求再求解。
+2. 普通和宇宙工厂只改目标量或表达式常数时，[FactoryCalculation 与 UniverseCalculation](../crates/metatorio-runtime/src/solve/calculation.rs) 各自可以复用最近一次成功准备的 LP。原型库实例、后端、运输成本、游戏状态及表结构须相容，且没有预算。[直接从 World 取值](../crates/metatorio-runtime/src/state/world/rows/numerical.rs)时先检查机制行的共享身份、供给、目标键和表达式结构，再提取右端值。[合并直接目标](../crates/metatorio-runtime/src/solve/inputs.rs)时，资源按首次出现的顺序排列，同一资源的各项需求按数值确定的顺序求和。移动行不改变合计值，合计为零时仍保留该目标。若需要完整诊断，则还原逐条需求再求解。
 3. [HiGHS 交互会话](../crates/metatorio-solver/src/lp/edits.rs)可在矩阵兼容时复用后端模型。普通和宇宙工厂各保留一个模型槽。热启动失败或解未通过复核时走独立冷求解。命中 LP 模板不保证命中后端模型。
 
 自动规划另有定价与列生成流程。普通和宇宙工厂都能把部分硬预算作为独立约束加入主问题，包括机器数、外供量、外供成本和只依赖机器、配方、外供的线性指标。宇宙工厂按地点计算系数。软预算、总成本预算、依赖实际流量的指标或不适合增量计算的数值情形走完整模型。具体判定见 [column_gen/limits.rs](../crates/metatorio-runtime/src/column_gen/limits.rs)。基准应确认实际分支，仅选择 HiGHS 不能证明使用了列生成。

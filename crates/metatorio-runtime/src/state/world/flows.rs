@@ -268,22 +268,16 @@ where
         Ok(self.solve())
     }
 
-    fn reorder<K: Key, R: PartialEq>(
-        &mut self,
-        parent: Entity,
-        index: usize,
-        position: usize,
-        inputs: impl Fn(&World) -> R,
-    ) -> Applied {
+    fn reorder<K: Key>(&mut self, parent: Entity, index: usize, position: usize) -> Applied {
         let before = self.edit.state.world();
         let w = &mut self.edit.world.w;
         if !move_child::<K>(w, parent, index, position) {
             return Ok(Outcome::none());
         }
         let rebound = mark_retargeted::<K>(before, w, parent, self.edit.rev);
-        // Only direct targets can contribute several times to one key.
-        // Preserve their floating point summation order.
-        if rebound || inputs(before) != inputs(w) {
+        // Grouped demands are independent of their display order. An
+        // ambiguous legacy row ID can still rebind to a different input.
+        if rebound {
             invalidation(w, self.owner).solve = self.edit.rev;
         }
         self.edit.touch(self.owner);
@@ -352,14 +346,8 @@ where
     }
 
     fn reorder_target(&mut self, target: TargetId, position: usize) -> Applied {
-        let (index, id) = self.target(target, MISSING)?;
-        let owner = self.owner;
-        self.reorder::<TargetId, _>(owner, index, position, |w| {
-            let flow = &part::<FlowTarget<I::Flow>>(w, id).flow;
-            crate::solve::inputs::targets(
-                leaves::<FlowTarget<I::Flow>>(w, owner).filter(|r| &r.flow == flow),
-            )
-        })
+        let (index, _) = self.target(target, MISSING)?;
+        self.reorder::<TargetId>(self.owner, index, position)
     }
 
     fn expression(
@@ -453,7 +441,7 @@ where
 
     fn reorder_expression(&mut self, expression: TargetExpressionId, position: usize) -> Applied {
         let (index, _) = self.expression(expression, MISSING)?;
-        self.reorder::<TargetExpressionId, _>(self.owner, index, position, |_| ())
+        self.reorder::<TargetExpressionId>(self.owner, index, position)
     }
 
     fn check_term_flow(
@@ -544,7 +532,7 @@ where
     ) -> Applied {
         let parent = self.expression_id(expression)?;
         let (index, _) = self.term(parent, term, MISSING)?;
-        self.reorder::<TargetTermId, _>(parent, index, position, |_| ())
+        self.reorder::<TargetTermId>(parent, index, position)
     }
 
     fn inputs(&self) -> impl Iterator<Item = (Entity, &I)> {
@@ -658,6 +646,6 @@ where
 
     fn reorder_input(&mut self, input: ExternalInputId, position: usize) -> Applied {
         let (index, _) = self.input(input)?;
-        self.reorder::<ExternalInputId, _>(self.owner, index, position, |_| ())
+        self.reorder::<ExternalInputId>(self.owner, index, position)
     }
 }

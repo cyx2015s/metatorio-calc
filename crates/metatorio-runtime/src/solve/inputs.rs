@@ -82,16 +82,124 @@ pub(crate) fn universe_by_id(
     enabled_by_id(rows.iter().map(|r| (r.id, r.enabled, &r.mechanic)))
 }
 
-/// Keep the document order of additions. Floating point addition of
-/// several requests for one resource is not associative.
-pub(crate) fn targets<'a, F: IndexKey>(
-    rows: impl IntoIterator<Item = &'a FlowTarget<F>>,
-) -> Flow<F> {
+/// Direct orders are additive. Preserve the first occurrence of each LP row
+/// (including a zero total), but never let a visual move change its amount.
+pub(crate) fn targets<F: IndexKey>(rows: &[FlowTarget<F>]) -> Flow<F> {
+    merged_targets(rows).0
+}
+
+pub(super) fn merged_targets<F: IndexKey>(rows: &[FlowTarget<F>]) -> (Flow<F>, Option<MergeOrder>) {
     let mut target = Flow::default();
-    for item in rows {
-        *target.entry(item.flow.clone()).or_default() += item.amount;
+    let order = MergeOrder::group(rows, |row| {
+        target
+            .get_index_of(&row.flow)
+            .unwrap_or_else(|| target.insert_full(row.flow.clone(), row.amount).0)
+    });
+    if let Some(order) = &order {
+        order.merge(
+            |i| rows[i].amount,
+            |slot, total| *target.get_index_mut(slot).unwrap().1 = total,
+        );
     }
-    target
+    (target, order)
+}
+
+/// The prepared matrix owns the per-key slots. Amounts may change, so only
+/// group row indices here. No extra allocation if every key occurs once.
+#[derive(Debug)]
+pub(super) struct MergeOrder {
+    first: Vec<usize>,
+    extra: Vec<(usize, usize)>, // (LP row, original order index)
+}
+
+impl MergeOrder {
+    fn group<'a, F>(
+        rows: &'a [FlowTarget<F>],
+        mut slot: impl FnMut(&'a FlowTarget<F>) -> usize,
+    ) -> Option<Self> {
+        let mut groups = None;
+        for (i, row) in rows.iter().enumerate() {
+            let key = slot(row);
+            if i == key {
+                continue;
+            }
+            // Before the first repeat, each input created its own LP row.
+            let order = groups.get_or_insert_with(|| Self {
+                first: (0..i).collect(),
+                extra: Vec::new(),
+            });
+            if key == order.first.len() {
+                order.first.push(i);
+            } else {
+                order.extra.push((key, i));
+            }
+        }
+        let mut order = groups?;
+        order.extra.sort_unstable_by_key(|&(slot, _)| slot);
+        Some(order)
+    }
+
+    /// A prepared universe is returned after its input map has been consumed.
+    pub(super) fn for_template<F: IndexKey>(rows: &[FlowTarget<F>], direct: usize) -> Option<Self> {
+        if rows.len() == direct {
+            return None;
+        }
+        let mut slots = HashMap::with_capacity(direct);
+        let order = Self::group(rows, |row| {
+            let next = slots.len();
+            *slots.entry(&row.flow).or_insert(next)
+        });
+        debug_assert_eq!(direct, slots.len());
+        order
+    }
+
+    fn merge(&self, amount: impl Fn(usize) -> f64, mut store: impl FnMut(usize, f64)) {
+        let mut terms = Vec::new();
+        for group in self.extra.chunk_by(|a, b| a.0 == b.0) {
+            let (slot, second) = group[0];
+            let first = amount(self.first[slot]);
+            let total = if group.len() == 1 {
+                first + amount(second)
+            } else {
+                terms.clear();
+                terms.push(first);
+                terms.extend(group.iter().map(|&(_, i)| amount(i)));
+                demand_sum(&mut terms)
+            };
+            store(slot, total);
+        }
+    }
+
+    pub(super) fn rhs(&self, values: &[f64]) -> Vec<f64> {
+        let mut result = Vec::with_capacity(values.len() - self.extra.len());
+        result.extend(self.first.iter().map(|&i| values[i]));
+        self.merge(|i| values[i], |slot, total| result[slot] = total);
+        // Expression constants are independent equations, never merged.
+        result.extend_from_slice(&values[self.first.len() + self.extra.len()..]);
+        result
+    }
+}
+
+fn demand_sum(terms: &mut [f64]) -> f64 {
+    // Keep an invalid draft invalid even when opposing signs would cancel.
+    if terms.iter().any(|x| !x.is_finite()) {
+        return f64::NAN;
+    }
+    terms.sort_unstable_by(f64::total_cmp);
+    let mut sum = metatorio_solver::CompensatedSum::default();
+    let mut remaining = &*terms;
+    while !remaining.is_empty() {
+        // Take the largest magnitude of the opposite sign when possible.
+        // Grouping all negative terms first can overflow before cancellation.
+        let (next, rest) = if sum.value() < 0. {
+            remaining.split_last().unwrap()
+        } else {
+            remaining.split_first().unwrap()
+        };
+        sum.add(*next);
+        remaining = rest;
+    }
+    sum.value()
 }
 
 /// Inputs shared by direct solve, analysis and column generation. Build each
@@ -130,5 +238,92 @@ impl<F: IndexKey> Targets<F> {
             conversions,
             expressions,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
+
+    fn order(flow: &'static str, amount: f64) -> FlowTarget<&'static str> {
+        FlowTarget {
+            flow,
+            amount,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tiny_residuals_survive_every_order_even_when_one_sign_alone_would_overflow() {
+        fn permutations(rows: &mut [f64], at: usize, expected: f64) {
+            if at == rows.len() {
+                let orders: Vec<_> = rows.iter().map(|&amount| order("ore", amount)).collect();
+                assert_eq!(
+                    targets(&orders)["ore"].to_bits(),
+                    expected.to_bits(),
+                    "{rows:?}"
+                );
+                return;
+            }
+            for i in at..rows.len() {
+                rows.swap(at, i);
+                permutations(rows, at + 1, expected);
+                rows.swap(at, i);
+            }
+        }
+        permutations(&mut [1e16, -1e16, 1., 2.], 0, 3.);
+        permutations(&mut [1e200, 1e-200, -1e200, 123., -123.], 0, 1e-200);
+        let m = f64::MAX;
+        permutations(&mut [-m, -m, m, m, -1e-200], 0, -1e-200);
+    }
+
+    #[test]
+    fn cold_and_prepared_rows_keep_first_seen_keys_zero_totals_and_equation_offsets() {
+        let mut rows = [
+            order("z", 1.),
+            order("z", -1.),
+            order("a", 1e16),
+            order("b", 0.),
+            order("a", 1e-50),
+            order("a", -1e16),
+            order("b", 4.),
+        ];
+        assert!(merged_targets(&rows[1..4]).1.is_none());
+        let (cold, direct) = merged_targets(&rows);
+        assert_eq!(cold.keys().copied().collect::<Vec<_>>(), ["z", "a", "b"]);
+        assert_eq!(cold.values().copied().collect::<Vec<_>>(), [0., 1e-50, 4.]);
+        let located = MergeOrder::for_template(&rows, cold.len()).unwrap();
+        // Repricing changes the sort order within a group, never the bound slot.
+        rows[2].amount = -2.;
+        rows[4].amount = 1.;
+        rows[5].amount = 4.;
+        let mut values = rows.map(|r| r.amount).to_vec();
+        values.extend([-4., 0.25]);
+        for prepared in [direct.unwrap(), located] {
+            assert_eq!(prepared.rhs(&values), [0., 3., 4., -4., 0.25]);
+        }
+    }
+
+    #[test]
+    fn invalid_or_overflowing_demand_cannot_be_hidden_by_a_merge() {
+        for amounts in [
+            vec![f64::MAX, f64::MAX],
+            vec![f64::MAX, f64::MAX, -1.],
+            vec![f64::INFINITY, f64::NEG_INFINITY, 1.],
+            vec![1., f64::NAN, -1.],
+        ] {
+            let rows: Vec<_> = amounts.iter().map(|&x| order("x", x)).collect();
+            let (cold, prepared) = merged_targets(&rows);
+            assert!(!prepared.unwrap().rhs(&amounts)[0].is_finite());
+            let model = BalanceModel::<_, &str>::new_simple(cold, Default::default());
+            assert!(matches!(
+                model.solve(),
+                ProductionSolution::NotSolved {
+                    reason: FailureReason::InvalidModel,
+                    ..
+                }
+            ));
+        }
     }
 }

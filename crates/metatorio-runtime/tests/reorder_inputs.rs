@@ -1,5 +1,5 @@
-//! A visual move can affect the sum of direct targets only. Exercise
-//! dispatch, cache versions and fresh LP solves as independent observations.
+//! A visual move must not change a physical demand. Exercise dispatch,
+//! cache versions and fresh LP solves as independent observations.
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 
@@ -12,6 +12,8 @@ enum Case {
     TermOrder,
     Coefficient,
     Sum(f64),
+    Amount,
+    Tiny,
     Prices,
 }
 
@@ -45,12 +47,18 @@ fn scope(case: Case, located: bool) -> Value {
                 {"id":id+7,"flow":spare,"coefficient":1}
             ]}]);
         }
-        Case::Sum(a) => {
-            // Existing documents sum demands in list order. Moving the
-            // cancellation to the end changes 3 to 2 for a=1e16.
+        Case::Sum(_) | Case::Amount | Case::Tiny => {
+            // Moving -a to the end formerly changed 3 to 2 for a=1e16,
+            // or dropped the entire demand when b was a small residual.
+            let a = if let Case::Sum(x) = case { x } else { 1e16 };
+            let (b, c) = if matches!(case, Case::Tiny) {
+                (1. / 32768., 0.)
+            } else {
+                (1., 2.)
+            };
             scope["targets"] = json!([
                 {"id":id+5,"flow":key,"amount":a}, {"id":id+6,"flow":key,"amount":-a},
-                {"id":id+7,"flow":key,"amount":1}, {"id":id+8,"flow":key,"amount":2}
+                {"id":id+7,"flow":key,"amount":b}, {"id":id+8,"flow":key,"amount":c}
             ]);
         }
         Case::Prices => {
@@ -111,7 +119,17 @@ fn edits(case: Case) -> [AppMessage; 2] {
                 },
             )),
         ),
-        Case::Sum(_) => (
+        Case::Amount => (
+            FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
+                target: TargetId(7),
+                amount: 4.,
+            })),
+            UniverseAction::Table(TableAction::Target(TargetAction::SetAmount {
+                target: TargetId(17),
+                amount: 4.,
+            })),
+        ),
+        Case::Sum(_) | Case::Tiny => (
             FactoryAction::Table(TableAction::Target(TargetAction::Reorder {
                 target: TargetId(6),
                 position: 3,
@@ -166,7 +184,13 @@ fn commands(result: &DispatchResult) -> [bool; 2] {
 
 #[test]
 fn unchanged_effective_values_only_move_in_the_document() {
-    for case in [Case::TermOrder, Case::Sum(10.0), Case::Prices] {
+    for case in [
+        Case::TermOrder,
+        Case::Sum(10.0),
+        Case::Sum(1e16),
+        Case::Tiny,
+        Case::Prices,
+    ] {
         let mut r = runtime(case);
         let [factory, universe] = edits(case);
         for action in [
@@ -238,7 +262,7 @@ fn a_coefficient_draft_follows_its_term_across_a_visual_move() {
 
 #[test]
 fn changed_inputs_invalidate_only_the_affected_scope_even_after_an_unseen_undo() {
-    for case in [Case::Coefficient, Case::Sum(1e16)] {
+    for case in [Case::Coefficient, Case::Amount] {
         let mut r = runtime(case);
         let [factory, universe] = edits(case);
         let before = r.state().read_snapshot();
@@ -280,7 +304,9 @@ fn actual_replays_see_the_new_equation_or_demand() {
     for (case, old, new) in [
         (Case::TermOrder, 2.0, 2.0),
         (Case::Coefficient, 2.0, 6.0),
-        (Case::Sum(1e16), 3.0, 2.0),
+        (Case::Sum(1e16), 3.0, 3.0),
+        (Case::Tiny, 1. / 32768., 1. / 32768.),
+        (Case::Amount, 3.0, 6.0),
     ] {
         let mut r = runtime(case);
         let [factory, universe] = edits(case);
@@ -290,4 +316,41 @@ fn actual_replays_see_the_new_equation_or_demand() {
         r.dispatch(universe).unwrap();
         assert_eq!(costs(&mut r), [new, new]);
     }
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn moving_a_cancellation_cannot_make_an_unsupplied_flow_feasible() {
+    use metatorio_runtime::solve::FailureReason;
+    let mut r = runtime(Case::Tiny);
+    r.dispatch(AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Table(TableAction::ExternalInput(ExternalInputAction::Remove {
+            input: ExternalInputId(4),
+        })),
+    })
+    .unwrap();
+    r.dispatch(AppMessage::Universe {
+        project: P,
+        universe: U,
+        action: UniverseAction::Table(TableAction::ExternalInput(ExternalInputAction::Remove {
+            input: ExternalInputId(14),
+        })),
+    })
+    .unwrap();
+
+    let check = |r: &mut Runtime| {
+        assert!(matches!(r.solve_factory(P, F).unwrap().status,
+            SolveStatus::NotSolved { reason: FailureReason::Infeasible, no_provider, .. }
+                if no_provider.len() == 1));
+        assert!(matches!(r.solve_universe(P, U).unwrap().status,
+            UniverseSolveStatus::NotSolved { reason: FailureReason::Infeasible, no_provider, .. }
+                if no_provider.len() == 1));
+    };
+    check(&mut r);
+    for action in edits(Case::Tiny) {
+        assert_eq!(commands(&r.dispatch(action).unwrap()), [false; 2]);
+    }
+    check(&mut r);
 }
