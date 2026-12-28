@@ -85,7 +85,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let store = PrototypeStore::load(&data)?;
     let mut ports = FluidPortRegistry::from_raw_dump(&data);
     let p_context = context.to_owned();
-    runtime.install_context(p_context.clone(), store);
+    runtime.install_context(p_context.clone(), store)?;
     if follows_default {
         // An unbound project follows the active context, even when the
         // caller supplies the raw dump directly. Leave its stored IDs alone.

@@ -81,7 +81,8 @@ fn runtime(case: Case) -> Runtime {
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     r
 }
 

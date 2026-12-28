@@ -379,10 +379,12 @@ mod tests {
         let dump: serde_json::Value =
             serde_json::from_str(crate::app::DEMO_DUMP).expect("内置示例 dump 应可解析");
         let mut runtime = Runtime::new();
-        runtime.install_context(
-            "demo".to_string(),
-            PrototypeStore::load(&dump).expect("内置示例 dump 应可加载"),
-        );
+        runtime
+            .install_context(
+                "demo".to_string(),
+                PrototypeStore::load(&dump).expect("内置示例 dump 应可加载"),
+            )
+            .unwrap();
         runtime.set_active_context(Some("demo".to_string()));
         runtime
             .dispatch(AppMessage::Application(ApplicationAction::NewProject {
@@ -644,10 +646,12 @@ mod tests {
         }))
         .unwrap();
         let mut runtime = Runtime::with_document_and_inspectors(doc, registry).unwrap();
-        runtime.install_context(
-            "demo".into(),
-            PrototypeStore::load(&serde_json::json!({})).unwrap(),
-        );
+        runtime
+            .install_context(
+                "demo".into(),
+                PrototypeStore::load(&serde_json::json!({})).unwrap(),
+            )
+            .unwrap();
         let runtime = Arc::new(StdMutex::new(runtime));
         let jobs = SolveJobs::<u64>::default();
         let key = (ProjectId(1), FactoryId(2));

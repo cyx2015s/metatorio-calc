@@ -37,6 +37,7 @@ impl Runtime {
     pub(crate) fn document_branch(&self) -> Self {
         Self {
             games: self.games.clone(),
+            catalog_passes: self.catalog_passes.clone(),
             state: self.state.document_branch(),
             contexts: self.contexts.clone(),
             active_context: self.active_context.clone(),

@@ -181,7 +181,7 @@ fn batch_rejects_invalid_final_key_with_or_without_a_catalog() {
     let mut runtime = Runtime::from_document(serde_json::from_value(document()).unwrap()).unwrap();
     for mounted in [false, true] {
         if mounted {
-            runtime.install_context("game".into(), game());
+            runtime.install_context("game".into(), game()).unwrap();
         }
         let before = runtime.state().read_snapshot();
         for bad in [
@@ -242,7 +242,7 @@ fn offline_repeated_signed_targets_solve_at_their_actual_grade_after_mount() {
         assert!(runtime.dispatch(message).unwrap().changed);
     }
     let before = runtime.state().read_snapshot();
-    runtime.install_context("game".into(), game());
+    runtime.install_context("game".into(), game()).unwrap();
     assert_eq!(
         runtime.effective_quality_limit(P, None).unwrap().as_deref(),
         Some("rare")

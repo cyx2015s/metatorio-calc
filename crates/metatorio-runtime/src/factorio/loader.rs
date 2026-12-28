@@ -13,6 +13,16 @@ pub struct ProjectLoader {
 }
 
 impl ProjectLoader {
+    /// A standalone runtime has no additional host passes or fields.
+    pub fn for_games(games: &Games) -> Result<Self, String> {
+        let mut loader = None;
+        games.prepare::<Project>(|slots| {
+            loader = Some(Self::assemble(games, slots)?);
+            Ok(())
+        })?;
+        loader.ok_or_else(|| "当前宿主没有安装 Factorio 工程读取器".into())
+    }
+
     /// Assemble an embedded workspace once. Only slots understood by the
     /// native reader are forwarded. In particular a provider cannot claim
     /// the host's tools or inject another inspector through an import hook.
@@ -30,7 +40,17 @@ impl ProjectLoader {
             }
             Ok(())
         })?;
-        let mut loader = Self::assemble(games, host)?;
+        // Standalone inspectors can operate with no reader. Never bind an
+        // unrelated game's algorithms to an unprepared Factorio runtime.
+        let empty = Games::default();
+        let mut loader = Self::assemble(
+            if games.contains_document::<Project>() {
+                games
+            } else {
+                &empty
+            },
+            host,
+        )?;
         add_fields(&mut loader.settings)?;
         Ok(loader)
     }
@@ -46,6 +66,10 @@ impl ProjectLoader {
             passes,
             settings,
         })
+    }
+
+    pub fn games(&self) -> &Games {
+        &self.games
     }
 
     pub fn catalog_passes(&self) -> &CatalogPasses {
@@ -69,13 +93,6 @@ impl ProjectLoader {
         }
         let id = metatorio_data::profile::context_id(raw);
         let store = metatorio_data::dump::parse_with(raw, |b| self.passes.attach(b))?.store;
-        Project::from_import(
-            self.games.clone(),
-            file,
-            id,
-            store,
-            selection,
-            &self.settings,
-        )
+        Project::from_import(self, file, id, store, selection)
     }
 }

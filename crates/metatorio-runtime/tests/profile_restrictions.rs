@@ -50,7 +50,7 @@ fn load(mut selection: Value, doc: AppDocument) -> Runtime {
     let store = prepare(&raw, &rules.to_string()).unwrap().store;
     assert!(!store.has_recipe_replacements());
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("force".into(), store);
+    rt.install_context("force".into(), store).unwrap();
     rt
 }
 

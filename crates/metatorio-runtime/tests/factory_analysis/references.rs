@@ -109,7 +109,8 @@ fn a_known_unused_quality_is_zero_but_a_typo_never_is() {
     .unwrap();
     doc.projects[0].context_id = Some("production".into());
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("production".into(), PrototypeStore::load(&raw).unwrap());
+    rt.install_context("production".into(), PrototypeStore::load(&raw).unwrap())
+        .unwrap();
     let s = snapshot(&rt);
     for (metric, name) in [
         (

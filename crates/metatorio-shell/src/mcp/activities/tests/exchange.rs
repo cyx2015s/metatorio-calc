@@ -23,7 +23,7 @@ fn with_factory(mcp: MetatorioMcp) -> MetatorioMcp {
     {
         let (id, store) = app::load_context_dump(&dir.join("dump.json"), None).unwrap();
         let mut runtime = mcp.host.state().runtime.lock().unwrap();
-        runtime.install_context(id.clone(), store);
+        runtime.install_context(id.clone(), store).unwrap();
         runtime.set_active_context(Some(id));
         runtime
             .load_document_file(dir.join("factory.metatorio"))

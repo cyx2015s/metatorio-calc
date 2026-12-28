@@ -47,7 +47,8 @@ fn scenario(idle: usize, extra: usize) -> Runtime {
         });
     }
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("bench".into(), PrototypeStore::load(&dump).unwrap());
+    rt.install_context("bench".into(), PrototypeStore::load(&dump).unwrap())
+        .unwrap();
     rt
 }
 

@@ -53,7 +53,7 @@ fn open(input: FactoryDocument) -> Runtime {
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("fixture".into(), store);
+    rt.install_context("fixture".into(), store).unwrap();
     rt
 }
 

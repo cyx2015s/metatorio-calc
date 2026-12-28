@@ -43,7 +43,9 @@ fn prepare(override_for_soplex: bool) {
         .map(|p| p.context_id().unwrap_or("fixture").to_owned())
         .collect();
     for context in &contexts {
-        runtime.install_context(context.clone(), store.clone());
+        runtime
+            .install_context(context.clone(), store.clone())
+            .unwrap();
     }
     runtime.set_active_context(contexts.first().cloned());
     if override_for_soplex {

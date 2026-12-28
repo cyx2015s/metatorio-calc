@@ -33,7 +33,9 @@ fn disable_only_the_known_fixed_recipe_conflicts() {
         let owner = before.project_rows().next().unwrap();
         let p = owner.id();
         let (f, original) = owner.factories().next().unwrap();
-        runtime.install_context(owner.context_id().unwrap().to_owned(), store.clone());
+        runtime
+            .install_context(owner.context_id().unwrap().to_owned(), store.clone())
+            .unwrap();
         assert!(
             runtime
                 .solve_factory(p, f)

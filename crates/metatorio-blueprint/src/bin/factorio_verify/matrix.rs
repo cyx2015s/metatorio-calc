@@ -490,7 +490,7 @@ mod tests {
             assert_eq!(cfg.planet, location);
             let mut rt =
                 super::super::Runtime::from_document(super::super::build_doc(cfg)).unwrap();
-            rt.install_context("demo".into(), store.clone());
+            rt.install_context("demo".into(), store.clone()).unwrap();
             let solved = super::super::solve_case(&mut rt, cfg).unwrap();
             let bp = solved
                 .build(&ports, &spec.logistics(&catalog).unwrap())
@@ -555,7 +555,7 @@ mod tests {
             let cfg = &specs[0];
             let mut rt =
                 super::super::Runtime::from_document(super::super::build_doc(cfg)).unwrap();
-            rt.install_context("demo".into(), store.clone());
+            rt.install_context("demo".into(), store.clone()).unwrap();
             let solved = super::super::solve_case(&mut rt, cfg).unwrap();
             let options = spec.logistics(&catalog).unwrap();
             let bp = solved.build(&ports, &options).unwrap();

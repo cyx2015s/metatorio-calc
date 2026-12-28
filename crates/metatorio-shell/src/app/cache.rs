@@ -284,7 +284,7 @@ impl Registration {
                 return Err("该上下文已在导入期间被移除".into());
             }
             // Newly registered contexts are always addressed by their raw content ID.
-            registry.install_store(runtime, &self.id, store, self.id.clone());
+            registry.install_store(runtime, &self.id, store, self.id.clone())?;
             if activate {
                 runtime.set_active_context(Some(self.id.clone()));
             }

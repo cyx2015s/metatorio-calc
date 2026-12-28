@@ -49,8 +49,7 @@ impl Loaded {
         if meta.profile != self.profile {
             return Err(format!("上下文 {} 的规则与清单不匹配", self.id));
         }
-        registry.install_store(runtime, &self.id, self.store, self.content);
-        Ok(())
+        registry.install_store(runtime, &self.id, self.store, self.content)
     }
 }
 

@@ -213,7 +213,8 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
     let name = doc.projects[0].factories[0].name.clone();
 
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("real".to_string(), store.clone());
+    rt.install_context("real".to_string(), store.clone())
+        .unwrap();
 
     let t0 = Instant::now();
     let res = rt

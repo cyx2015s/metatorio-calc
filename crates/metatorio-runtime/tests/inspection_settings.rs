@@ -79,7 +79,8 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     r.set_active_context(Some("game".into()));
     let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
@@ -418,7 +419,8 @@ fn equal_typed_values_can_have_distinct_inspection_payloads() {
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     r.set_active_context(Some("game".into()));
     let before = r.analysis_snapshot(P, F).unwrap();
     r.dispatch(message(Some(U), Action::Localize)).unwrap();
@@ -457,7 +459,8 @@ fn reports_observe_only_their_effective_inspection_fields() {
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     r.set_active_context(Some("game".into()));
     let f = r.analysis_snapshot(P, F).unwrap();
     let u = r.analysis_snapshot(P, U).unwrap();
@@ -620,7 +623,8 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     r.set_active_context(Some("game".into()));
     r.dispatch(set(None, 19)).unwrap();
 

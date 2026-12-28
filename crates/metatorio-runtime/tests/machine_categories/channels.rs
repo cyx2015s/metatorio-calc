@@ -67,7 +67,8 @@ fn configured(
     rt.install_context(
         "game".into(),
         profile::prepare(&raw, &rules.to_string()).unwrap().store,
-    );
+    )
+    .unwrap();
     rt
 }
 

@@ -40,7 +40,9 @@ fn located(size: usize) -> Arc<dyn Host> {
         entries.push(row);
     }
     let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("demo".into(), PrototypeStore::load(&data).unwrap());
+    runtime
+        .install_context("demo".into(), PrototypeStore::load(&data).unwrap())
+        .unwrap();
     let state = AppState::default();
     *state.runtime.lock().unwrap() = runtime;
     Arc::new(MemoryHost(state))

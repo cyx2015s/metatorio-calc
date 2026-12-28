@@ -1616,7 +1616,8 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
         r.install_context(
             "game".into(),
             metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap(),
-        );
+        )
+        .unwrap();
         r.set_active_context(Some("game".into()));
     }
     let path = file.dir.path().join("legacy.fpp");

@@ -187,21 +187,11 @@ impl AppState {
     /// Mount an existing workspace in this host. Its provider set is authoritative:
     /// catalogs, task snapshots and loader exports must agree about the installation.
     pub fn with_workspace(mut self, mut runtime: Runtime) -> Result<Self, String> {
+        let providers = self.inspections.as_ref().map_err(Clone::clone)?;
         let host = self.runtime.get_mut()?;
-        runtime.install_games(host.games().clone());
-        if let Ok(providers) = &self.inspections {
-            // An inactive context can become active without being reloaded.
-            for id in runtime.context_ids() {
-                let store = runtime.context_store_by_id(id).expect("installed context");
-                providers
-                    .catalog_passes()
-                    .check(store)
-                    .map_err(|e| format!("上下文 {id}：{e}"))?;
-            }
-            runtime
-                .attach_inspectors(providers.settings())
-                .map_err(|e| e.to_string())?;
-        }
+        runtime
+            .install_loader(providers.project_loader())
+            .map_err(|e| e.to_string())?;
         *host = runtime;
         Ok(self)
     }
@@ -220,7 +210,9 @@ impl AppState {
         let (id, store) = load_context_dump_with(dump, expected, &self.catalog_passes()?)
             .map_err(|e| format!("{} · {e}", dump.display()))?;
         let runtime = self.runtime.get_mut()?;
-        runtime.install_context(id.clone(), store);
+        runtime
+            .install_context(id.clone(), store)
+            .map_err(|e| e.to_string())?;
         runtime.set_active_context(Some(id));
         if let Some(path) = project {
             runtime
@@ -278,7 +270,10 @@ impl AppState {
         inspections: Result<metatorio_insights::Inspectors, String>,
     ) -> Self {
         Self::from_plugins(
-            crate::extensions::Extensions::bundled().map(|e| e.games),
+            inspections
+                .as_ref()
+                .map(|p| p.project_loader().games().clone())
+                .map_err(Clone::clone),
             loaders,
             inspections,
         )
@@ -297,13 +292,17 @@ impl AppState {
         {
             return state;
         }
-        let mut runtime = Runtime::with_games(state.games().unwrap_or_default());
-        if let Ok(p) = &inspections {
-            runtime
-                .attach_inspectors(p.settings())
-                .expect("fresh workspace has no installed settings");
+        if let Ok(group) = &inspections {
+            let loader = group.project_loader();
+            if state
+                .games()
+                .is_ok_and(|games| !games.same_instance(loader.games()))
+            {
+                state.inspections = Err("游戏与原型加载器来自不同安装".into());
+                return state;
+            }
+            state.runtime = workspace::Workspace::new(Runtime::with_loader(loader));
         }
-        state.runtime = workspace::Workspace::new(runtime);
         state.inspections = inspections.map(Arc::new);
         state
     }
@@ -3889,7 +3888,8 @@ mod tests {
                 .runtime
                 .lock()
                 .unwrap()
-                .install_context("game".into(), store);
+                .install_context("game".into(), store)
+                .unwrap();
         };
         install("rare");
         assert!(read(offline).await.is_err());
@@ -3966,13 +3966,15 @@ mod tests {
         }]}))
         .unwrap();
         let mut runtime = Runtime::with_document_and_inspectors(doc, registry).unwrap();
-        runtime.install_context(
-            "game".into(),
-            PrototypeStore::load(&serde_json::json!({
-                "module":{"boost":{"category":"speed","tier":1}}
-            }))
-            .unwrap(),
-        );
+        runtime
+            .install_context(
+                "game".into(),
+                PrototypeStore::load(&serde_json::json!({
+                    "module":{"boost":{"category":"speed","tier":1}}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
         let version = runtime.input_version();
         let old = runtime.edit_guard(project).unwrap();
         runtime
@@ -4167,7 +4169,8 @@ mod tests {
             .runtime
             .lock()
             .unwrap()
-            .install_context("slots".into(), store);
+            .install_context("slots".into(), store)
+            .unwrap();
         let detail = |kind: &str, name: &str| {
             prototype_detail(&state, "slots".into(), kind.into(), name.into())
                 .unwrap()
@@ -4266,10 +4269,12 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        runtime.install_context(
-            "other".into(),
-            PrototypeStore::load(&serde_json::json!({})).unwrap(),
-        );
+        runtime
+            .install_context(
+                "other".into(),
+                PrototypeStore::load(&serde_json::json!({})).unwrap(),
+            )
+            .unwrap();
         runtime.set_active_context(Some("other".into()));
         assert!(runtime.context_generation(project).is_none());
         *state.runtime.lock().unwrap() = runtime;
@@ -4324,7 +4329,8 @@ mod tests {
             r.install_context(
                 "pinned".into(),
                 PrototypeStore::load(&serde_json::json!({})).unwrap(),
-            );
+            )
+            .unwrap();
         };
         install(&mut runtime);
         let written = SolveOrigin::capture(&runtime, project);
@@ -4411,7 +4417,7 @@ mod tests {
             "item": { "ore": {} }
         }))
         .unwrap();
-        runtime.install_context("test".into(), store);
+        runtime.install_context("test".into(), store).unwrap();
         *file.state.runtime.lock().unwrap() = runtime;
         let request = AnalysisRequest {
             project,
@@ -4725,7 +4731,9 @@ mod tests {
         .unwrap();
         let mut dump: serde_json::Value = serde_json::from_str(DEMO_DUMP).unwrap();
         dump["planet"] = json!({"home":{}});
-        runtime.install_context("demo".into(), PrototypeStore::load(&dump).unwrap());
+        runtime
+            .install_context("demo".into(), PrototypeStore::load(&dump).unwrap())
+            .unwrap();
         *host.state().runtime.lock().unwrap() = runtime;
 
         let capture = || {
@@ -4816,7 +4824,9 @@ mod tests {
         let store = || PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap();
         let (project, snapshot) = {
             let mut runtime = host.state.runtime.lock().unwrap();
-            runtime.install_context("snapshot-test".into(), store());
+            runtime
+                .install_context("snapshot-test".into(), store())
+                .unwrap();
             runtime.set_active_context(Some("snapshot-test".into()));
             runtime
                 .dispatch(AppMessage::Application(
@@ -4867,7 +4877,9 @@ mod tests {
         let snapshot = current();
         with_snapshot_accessibility(&host, &snapshot, |_| {
             let mut runtime = host.state.runtime.lock().unwrap();
-            runtime.install_context("snapshot-test".into(), store());
+            runtime
+                .install_context("snapshot-test".into(), store())
+                .unwrap();
             assert_eq!(runtime.state().revision(), snapshot.revision);
             Ok::<_, &str>(())
         })
@@ -5147,7 +5159,7 @@ mod tests {
                         "{name}"
                     );
                 }
-                runtime.install_context("test".into(), store);
+                runtime.install_context("test".into(), store).unwrap();
                 runtime.set_active_context(Some("test".into()));
                 let project = runtime
                     .dispatch(AppMessage::Application(ApplicationAction::NewProject {
@@ -5319,10 +5331,12 @@ mod tests {
     fn mechanic_flow_reports_recipe_rates_at_coefficient_one() {
         let dump: serde_json::Value = serde_json::from_str(DEMO_DUMP).expect("内置示例 dump");
         let mut runtime = Runtime::new();
-        runtime.install_context(
-            "demo".to_string(),
-            PrototypeStore::load(&dump).expect("加载内置示例 dump"),
-        );
+        runtime
+            .install_context(
+                "demo".to_string(),
+                PrototypeStore::load(&dump).expect("加载内置示例 dump"),
+            )
+            .unwrap();
         runtime.set_active_context(Some("demo".to_string()));
         runtime
             .dispatch(AppMessage::Application(ApplicationAction::NewProject {
@@ -6249,10 +6263,12 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        runtime.install_context(
-            "game".into(),
-            PrototypeStore::load(&serde_json::json!({})).unwrap(),
-        );
+        runtime
+            .install_context(
+                "game".into(),
+                PrototypeStore::load(&serde_json::json!({})).unwrap(),
+            )
+            .unwrap();
         let host = Arc::new(DiagnosticHost {
             state: AppState::default().with_workspace(runtime).unwrap(),
             events: Mutex::default(),
@@ -6294,10 +6310,12 @@ mod tests {
         let concrete = Arc::new(DiagnosticHost::default());
         let (project, factory) = {
             let mut runtime = concrete.state.runtime.lock().unwrap();
-            runtime.install_context(
-                "test".into(),
-                PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap(),
-            );
+            runtime
+                .install_context(
+                    "test".into(),
+                    PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap(),
+                )
+                .unwrap();
             runtime.set_active_context(Some("test".into()));
             runtime
                 .dispatch(AppMessage::Application(ApplicationAction::NewProject {
@@ -6595,7 +6613,7 @@ mod tests {
         let store = PrototypeStore::load(&dump).expect("dump 加载失败");
 
         let mut runtime = Runtime::new();
-        runtime.install_context("real".to_string(), store);
+        runtime.install_context("real".to_string(), store).unwrap();
         runtime.set_active_context(Some("real".to_string()));
 
         // 1. 新建项目。
@@ -6831,7 +6849,8 @@ mod fusion_tests {
             .runtime
             .lock()
             .unwrap()
-            .install_context("fusion".into(), store);
+            .install_context("fusion".into(), store)
+            .unwrap();
         let reactor =
             prototype_detail(&state, "fusion".into(), "fusion-reactor".into(), "r".into())
                 .unwrap()

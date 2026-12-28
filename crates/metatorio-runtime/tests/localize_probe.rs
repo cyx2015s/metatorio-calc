@@ -37,7 +37,8 @@ fn quality_read_cost(state: &RuntimeState) -> (f64, f64) {
             "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}}
         }))
         .unwrap(),
-    );
+    )
+    .unwrap();
     r.set_active_context(Some("probe".into()));
     let target = Some(AnalysisScope::Factory(FactoryId(2)));
     let column = || r.effective_quality_limit(P, target).unwrap();

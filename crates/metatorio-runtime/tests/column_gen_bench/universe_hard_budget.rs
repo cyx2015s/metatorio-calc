@@ -82,7 +82,9 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         let (store, doc) = fixture();
         let runtime = || {
             let mut runtime = Runtime::from_document(doc.clone()).unwrap();
-            runtime.install_context("bench".into(), store.clone());
+            runtime
+                .install_context("bench".into(), store.clone())
+                .unwrap();
             runtime
         };
 
@@ -248,7 +250,7 @@ fn located_side(weight: f64, cap: Option<f64>, needs_ore: bool) -> (PrototypeSto
 
 fn installed(store: &PrototypeStore, doc: &AppDocument) -> Runtime {
     let mut rt = Runtime::from_document(doc.clone()).unwrap();
-    rt.install_context("bench".into(), store.clone());
+    rt.install_context("bench".into(), store.clone()).unwrap();
     rt
 }
 

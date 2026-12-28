@@ -38,7 +38,8 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
         rt.install_context(
             "effective".into(),
             prepare(&raw, &rules.to_string()).unwrap().store,
-        );
+        )
+        .unwrap();
         let before = rt.project_productivity(project).unwrap();
         let historical = before.recipes.iter().find(|r| r.recipe == old).unwrap();
         assert_eq!(

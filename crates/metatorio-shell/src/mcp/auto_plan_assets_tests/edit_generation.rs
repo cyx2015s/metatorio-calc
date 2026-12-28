@@ -130,7 +130,8 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
     let prior = {
         let mut rt = state.runtime.lock().unwrap();
         let fresh = rt.edit_guard(project).unwrap();
-        rt.install_context("asset".into(), store(BASE).clone());
+        rt.install_context("asset".into(), store(BASE).clone())
+            .unwrap();
         fresh
     };
     let error = crate::app::preview_local_edit(&mcp.host, message(f, machine), prior)
@@ -146,7 +147,7 @@ async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project()
     {
         let mut runtime = state.runtime.lock().unwrap();
         let store = PrototypeStore::load(&json!({"quality":{"normal":{"level":0}}})).unwrap();
-        runtime.install_context("fixture".into(), store);
+        runtime.install_context("fixture".into(), store).unwrap();
         runtime.set_active_context(Some("fixture".into()));
     }
     let mcp = MetatorioMcp::for_tests(Arc::new(TestHost { state }));
@@ -380,7 +381,8 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         .runtime
         .lock()
         .unwrap()
-        .install_context("asset".into(), PrototypeStore::load(&json!({})).unwrap());
+        .install_context("asset".into(), PrototypeStore::load(&json!({})).unwrap())
+        .unwrap();
     let (entry, preview) = universe_row_preview(state, row.task, index).await.unwrap();
     assert_eq!(entry.id.0, 7);
     assert_eq!(json!(preview), json!(full.mechanics[2]));
@@ -430,7 +432,8 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
         let mut r = metatorio_runtime::Runtime::from_document(serde_json::from_value(json!({
             "projects":[{"id":1,"context_id":"game","factories":[{"id":2}],"universes":[{"id":2}]}]
         })).unwrap()).unwrap();
-        r.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap());
+        r.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
+            .unwrap();
         let host = Arc::new(Swap {
             state: AppState::default().with_workspace(r).unwrap(),
             replaced: AtomicBool::new(false),

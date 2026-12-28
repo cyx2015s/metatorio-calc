@@ -83,7 +83,7 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
             let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let manual = rt.solve_universe(ProjectId(1), UniverseId(2)).unwrap();
                 assert_eq!(
                     matches!(manual.status, UniverseSolveStatus::Solved { .. }),
@@ -208,7 +208,7 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
                 }
                 let mut rt = Runtime::from_document(doc).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let plan = rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
                 let UniverseSolveStatus::Solved {
                     cost, mechanics, ..
@@ -262,7 +262,7 @@ fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
                 }
                 let mut rt = Runtime::from_document(doc).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let before = rt.state().read_snapshot();
                 let result = rt.auto_plan_universe(ProjectId(1), UniverseId(2));
                 if blocked {

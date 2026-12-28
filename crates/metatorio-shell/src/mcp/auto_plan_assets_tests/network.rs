@@ -11,7 +11,15 @@ use metatorio_runtime::{
 };
 
 fn setup() -> MetatorioMcp {
-    let state = AppState::with_extensions(Extensions::bundled().unwrap());
+    // This test hot-swaps algorithms, not the host's inspection fields.
+    let state = AppState::with_extensions(
+        Extensions::assemble(
+            App::new()
+                .add(crate::activities::loaders::install)
+                .add(metatorio_runtime::factorio::install),
+        )
+        .unwrap(),
+    );
     let recipe = |id: &str, ingredients: Value| {
         json!({
             "category":"crafting","energy_required":1,"enabled":true,
@@ -46,7 +54,9 @@ fn setup() -> MetatorioMcp {
     }]})).unwrap();
     {
         let mut runtime = state.runtime.lock().unwrap();
-        runtime.install_context("test".into(), PrototypeStore::load(&dump).unwrap());
+        runtime
+            .install_context("test".into(), PrototypeStore::load(&dump).unwrap())
+            .unwrap();
         runtime
             .replace_workspace(RuntimeState::new(doc).unwrap())
             .unwrap();
@@ -159,7 +169,8 @@ fn install(
         .runtime
         .lock()
         .unwrap()
-        .install_games(games);
+        .install_games(games)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -187,7 +198,8 @@ async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_alg
         .runtime
         .lock()
         .unwrap()
-        .install_games(disabled);
+        .install_games(disabled)
+        .unwrap();
     let err = read(Some("mill")).await.unwrap_err();
     assert!(err.message.contains("已禁用"), "{err:?}");
     install(&mcp, by_machine);
@@ -232,7 +244,8 @@ async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
             .runtime
             .try_lock()
             .unwrap()
-            .install_games(metatorio_runtime::factorio::bundled());
+            .install_games(metatorio_runtime::factorio::bundled())
+            .unwrap();
         by_machine(input)
     });
     assert!(run().await.unwrap_err().message.contains("已变化"));

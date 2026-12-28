@@ -25,7 +25,7 @@ fn configured(selection: &str) -> MetatorioMcp {
                       "b":{"enabled":true,"results":[{"type":"item","name":"plate","amount":2}]}}
         }))
         .unwrap();
-        rt.install_context("workshop".into(), store);
+        rt.install_context("workshop".into(), store).unwrap();
         rt.set_active_context(Some("workshop".into()));
     }
     MetatorioMcp::for_tests(Arc::new(TestHost { state }))

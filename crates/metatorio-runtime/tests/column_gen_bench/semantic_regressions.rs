@@ -103,7 +103,7 @@ fn check_writeback(doc: AppDocument, store: PrototypeStore, expected: f64) {
         let run = |mode: PlanMode| {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let local = rt
                 .auto_plan(ProjectId(1), FactoryId(2))
                 .map(|s| match s.status {
@@ -296,7 +296,7 @@ fn signed_expression_and_zero_member_match_in_both_scopes() {
                     for mode in [PlanMode::Physical, PlanMode::Optimized] {
                         let mut rt = Runtime::from_document(doc.clone()).unwrap();
                         mode.install(&mut rt);
-                        rt.install_context("bench".into(), store.clone());
+                        rt.install_context("bench".into(), store.clone()).unwrap();
                         let before = rt.state().checkpoint();
                         for error in [
                             rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
@@ -491,7 +491,7 @@ fn millions_of_loadouts_use_the_best_mixed_machine_in_both_scopes() {
     column_generation_session(|| {
         let (doc, store) = six_modules(30);
         let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("bench".into(), store);
+        rt.install_context("bench".into(), store).unwrap();
         let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
         assert!(matches!(local.status, SolveStatus::Solved {cost,..} if (cost-1./60.).abs()<1e-8));
@@ -534,7 +534,7 @@ fn large_module_catalogue_is_complete_in_both_scopes_and_queries() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
             assert!(
@@ -612,7 +612,7 @@ fn infeasibility_does_not_claim_a_spurious_slot_limit() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let revision = rt.state().revision();
             for err in [
                 rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err(),
@@ -694,7 +694,7 @@ fn check_transport(
         let run = |mode: PlanMode| {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             rt.auto_plan_universe(ProjectId(1), UniverseId(3))
                 .map(|s| match s.status {
                     UniverseSolveStatus::Solved { cost, .. } => cost,
@@ -799,7 +799,7 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
             let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2));
                 let factory = bench_factory(&rt);
                 let original = &doc.projects[0].factories[0].mechanics[0];

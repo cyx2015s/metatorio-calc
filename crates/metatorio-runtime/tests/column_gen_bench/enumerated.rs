@@ -131,7 +131,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         let factory = |mode: PlanMode| {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let SolveStatus::Solved { cost, .. } = result.status else {
                 panic!("{:?}", result.status)
@@ -150,7 +150,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
         assert_eq!(physical - compressed, (S + 1) * (S + 2) / 2 - 1 - (S + 1));
 
         let mut rt = Runtime::from_document(d).unwrap();
-        rt.install_context("bench".into(), store);
+        rt.install_context("bench".into(), store).unwrap();
         frontier(&rt, AnalysisScope::Factory(FactoryId(2)), 1., S);
         frontier(&rt, AnalysisScope::Universe(UniverseId(3)), 1., S);
         let result = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
@@ -197,7 +197,8 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
         .into();
         with_cap_and_universe(&mut d, 1.01);
         let mut rt = Runtime::from_document(d).unwrap();
-        rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap());
+        rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap())
+            .unwrap();
         let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         let SolveStatus::Solved { cost, .. } = result.status else {
             panic!("{:?}", result.status)
@@ -268,7 +269,7 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
         let store = PrototypeStore::load(&data).unwrap();
         for apply in [false, true] {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             if apply {
                 let scope = AnalysisScope::Factory(FactoryId(2));
                 let snap = rt
@@ -366,7 +367,7 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
         {
             let mut rt = Runtime::from_document(d.clone()).unwrap();
             PlanMode::Physical.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let before = rt.state().read_snapshot().export_document();
             let err = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap_err();
             assert!(err.to_string().contains("物理候选列表"), "{err}");
@@ -379,7 +380,7 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
                 doc.projects[0].universes[0].budgets.clear();
             }
             let mut rt = Runtime::from_document(doc).unwrap();
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert!(matches!(result.status,SolveStatus::Solved{cost,..} if (cost-1.).abs()<1e-8));
             let row = bench_factory(&rt).rows().find(|r| r.enabled).unwrap();
@@ -443,7 +444,8 @@ fn a_cold_mine_cannot_exhaust_the_thermal_recipe_quote_index() {
         f.external_inputs.clear();
         f.mechanics = vec![saved(71, true, "stamp", 0)].into();
         let mut rt = Runtime::from_document(d).unwrap();
-        rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap());
+        rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap())
+            .unwrap();
         // Confirm that the huge mining family really is available.
         let project = ProjectId(1);
         let factory = FactoryId(2);
@@ -489,7 +491,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
         f.external_inputs.clear();
         f.mechanics = vec![saved(71, true, "stamp", 0), saved(73, false, "stamp", 2)].into();
         let mut rt = Runtime::from_document(d).unwrap();
-        rt.install_context("bench".into(), store);
+        rt.install_context("bench".into(), store).unwrap();
         let book = rt
             .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
             .unwrap()
@@ -691,7 +693,7 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                 });
             }
             let mut rt = Runtime::from_document(d).unwrap();
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             for scope in [
                 AnalysisScope::Factory(FactoryId(2)),
                 AnalysisScope::Universe(UniverseId(3)),

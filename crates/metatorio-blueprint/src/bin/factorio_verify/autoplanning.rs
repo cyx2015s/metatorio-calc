@@ -365,7 +365,7 @@ mod tests {
             assert!(f.external_inputs.iter().any(|i| i.flow == flow));
         }
         let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("demo".into(), store);
+        rt.install_context("demo".into(), store).unwrap();
         let solved = solve_case(&mut rt, &cfg).unwrap();
         let report = Report::new(&cfg, solved.snapshot.frame(), &solved.result);
         assert!(report.candidates_used > 0 && report.candidates_total >= report.candidates_used);
@@ -399,7 +399,7 @@ mod tests {
             .find(|s| s.slug == "many65")
             .unwrap();
         let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
-        rt.install_context("demo".into(), store.clone());
+        rt.install_context("demo".into(), store.clone()).unwrap();
         let solved = solve_case(&mut rt, &cfg).unwrap();
         let options = spec
             .logistics(&crate::LogisticsCatalog::from_store(&store, &ports, None))
@@ -433,7 +433,7 @@ mod tests {
             .find(|s| s.slug == "ap15_outpost")
             .unwrap();
         let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
-        rt.install_context("demo".into(), store.clone());
+        rt.install_context("demo".into(), store.clone()).unwrap();
         let solved = solve_case(&mut rt, &cfg).unwrap();
         let options = spec
             .logistics(&crate::LogisticsCatalog::from_store(&store, &ports, None))
@@ -459,7 +459,7 @@ mod tests {
         for id in ["fv04_", "fv05_", "fv07_", "fv10_", "fv12_", "fv13_"] {
             let cfg = scenarios.iter().find(|s| s.slug.starts_with(id)).unwrap();
             let mut rt = Runtime::from_document(build_doc(cfg)).unwrap();
-            rt.install_context("demo".into(), store.clone());
+            rt.install_context("demo".into(), store.clone()).unwrap();
             let solved = solve_case(&mut rt, cfg).unwrap();
             let mut bp = metatorio_blueprint::dense::build_with_budget(
                 solved.snapshot.frame(),
@@ -607,7 +607,7 @@ mod tests {
         let options = spec.logistics(&catalog).unwrap();
         assert_eq!(options.belt_stack_size, 4);
         let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
-        rt.install_context("demo".into(), store.clone());
+        rt.install_context("demo".into(), store.clone()).unwrap();
         let solved = solve_case(&mut rt, &cfg).unwrap();
         let bp = solved.build(&ports, &options).unwrap();
         assert!(bp.verification.passed);

@@ -215,7 +215,8 @@ fn six_sciences_keep_the_solved_recipe_mix_and_minimal_boundary() {
     let project_id = doc.projects[0].id;
     let factory_id = doc.projects[0].factories[0].id;
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("real".to_string(), store.clone());
+    rt.install_context("real".to_string(), store.clone())
+        .unwrap();
     let solve_res = rt.auto_plan(project_id, factory_id).unwrap();
     let snapshot = rt.solve_snapshot_inputs(project_id, factory_id).unwrap();
     let factory = snapshot.frame();

@@ -63,7 +63,9 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
         .unwrap(),
     )
     .unwrap();
-    runtime.install_context("other".into(), PrototypeStore::load(&json!({})).unwrap());
+    runtime
+        .install_context("other".into(), PrototypeStore::load(&json!({})).unwrap())
+        .unwrap();
     runtime.set_active_context(Some("other".into()));
     *state.runtime.lock().unwrap() = runtime;
     let host: Arc<dyn Host> = Arc::new(MemoryHost(state));

@@ -204,7 +204,9 @@ fn install(data: &Value, project: ProjectDocument) -> Runtime {
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("energy".into(), PrototypeStore::load(data).unwrap());
+    runtime
+        .install_context("energy".into(), PrototypeStore::load(data).unwrap())
+        .unwrap();
     runtime
 }
 

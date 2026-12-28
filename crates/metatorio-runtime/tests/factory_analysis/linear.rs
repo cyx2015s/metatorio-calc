@@ -164,7 +164,8 @@ fn frontier_apply_reload_undo_redo_and_store_replacement() {
     assert_eq!(rt.state().read_snapshot().export_document(), restored);
     close(cost(&mut rt), f.points[0].cost);
     let old = snapshot(&rt);
-    rt.install_context("ctx".into(), PrototypeStore::load(&json!({})).unwrap());
+    rt.install_context("ctx".into(), PrototypeStore::load(&json!({})).unwrap())
+        .unwrap();
     assert!(!old.current(&rt));
     assert!(rt.solve_factory(PROJECT, FACTORY).is_err());
     assert!(

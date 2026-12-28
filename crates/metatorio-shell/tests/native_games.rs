@@ -28,6 +28,29 @@ fn input(document: &str) -> Source<'_> {
 }
 
 #[test]
+fn a_mixed_extension_bundle_cannot_mount_an_unrelated_project_loader() {
+    use metatorio_runtime::Runtime;
+    use metatorio_shell::{app::AppState, extensions::Extensions};
+
+    // Both installations expose the same labels and providers, but a
+    // prepared loader may have captured private, per-host configuration.
+    let mut mixed = Extensions::bundled().unwrap();
+    let other = Extensions::bundled().unwrap();
+    assert!(!other.games().same_instance(mixed.games()));
+    mixed.inspections = other.inspections;
+    let state = AppState::with_extensions(mixed);
+    assert!(!state.has_workspace());
+    // Independent document requests still prepare their own imports.
+    state
+        .games()
+        .unwrap()
+        .open("factorio", input(ORDERS), "{}")
+        .unwrap();
+    let error = state.with_workspace(Runtime::new()).err().unwrap();
+    assert!(error.contains("不同安装"), "{error}");
+}
+
+#[test]
 fn plain_lp_is_a_game_operation_without_optional_services() {
     let games = App::new()
         .add(factorio::install_game)

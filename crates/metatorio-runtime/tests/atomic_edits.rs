@@ -44,7 +44,8 @@ fn with_preference(quality: &str) -> Runtime {
                  "preferred":machine("advanced",1,1),"fast":machine("advanced",5,2)}
         }))
         .unwrap(),
-    );
+    )
+    .unwrap();
     r
 }
 

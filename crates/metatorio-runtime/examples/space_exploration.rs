@@ -132,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     let mut runtime = Runtime::from_document(document.clone())?;
-    runtime.install_context(id, store);
+    runtime.install_context(id, store)?;
     fs::create_dir_all(&output)?;
     let six = FactoryId(2);
     let strict = runtime.analysis_snapshot(ProjectId(1), AnalysisScope::Factory(six))?;
@@ -672,7 +672,7 @@ fn verify_universe(
         reopened.load_document_file(&path)?;
         assert_eq!(reopened.document_for_save(pid)?, saved);
         let game = saved.projects[0].context_id.clone().ok_or("缺少上下文")?;
-        reopened.install_context(game, runtime.context_store(pid)?.clone());
+        reopened.install_context(game, runtime.context_store(pid)?.clone())?;
         let restored = reopened.solve_universe(pid, uid)?;
         let metatorio_runtime::UniverseSolveStatus::Solved { cost: actual, .. } = restored.status
         else {

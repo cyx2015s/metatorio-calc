@@ -32,14 +32,17 @@ impl ContextRegistry {
         id: &str,
         store: PrototypeStore,
         content: String,
-    ) {
+    ) -> Result<(), String> {
         // A concurrent install may have won. Never attest to the losing store's bytes.
         if runtime.context_store_by_id(id).is_none() {
-            runtime.install_context(id.to_owned(), store);
+            runtime
+                .install_context(id.to_owned(), store)
+                .map_err(|e| e.to_string())?;
             self.instance(id).source = runtime
                 .context_arc_by_id(id)
                 .map(|installed| (Arc::downgrade(&installed), content));
         }
+        Ok(())
     }
 
     pub(super) fn store_content(&self, id: &str, store: &Arc<PrototypeStore>) -> Option<&str> {

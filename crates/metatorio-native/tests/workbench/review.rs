@@ -43,7 +43,8 @@ impl Workbench {
     fn with_extra(extra: u64) -> Self {
         let mut r = Runtime::from_document(Self::fixture(extra)).unwrap();
         let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-        r.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
+        r.install_context("game".into(), app::load_store_from_dump(&asset).unwrap())
+            .unwrap();
         r.set_active_context(Some("game".into()));
         let ctx = Context::default();
         metatorio_native::configure(&ctx);

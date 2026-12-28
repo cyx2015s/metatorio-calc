@@ -56,7 +56,9 @@ fn fixture_with(kinds: usize, slots: usize) -> (MetatorioMcp, AnalysisRequest) {
         .collect();
     {
         let mut runtime = state.runtime.lock().unwrap();
-        runtime.install_context("quoted".into(), press(kinds, slots));
+        runtime
+            .install_context("quoted".into(), press(kinds, slots))
+            .unwrap();
         runtime.set_active_context(Some("quoted".into()));
         runtime
             .replace_workspace(RuntimeState::new(doc).unwrap())
@@ -267,7 +269,8 @@ async fn continuation_refuses_eviction_another_scope_and_a_context_reload() {
         .runtime
         .lock()
         .unwrap()
-        .install_context("quoted".into(), catalog());
+        .install_context("quoted".into(), catalog())
+        .unwrap();
     assert!(
         mcp.analyze_factory(args(4, 2, 2))
             .await

@@ -158,7 +158,8 @@ fn render_project_delivery_and_extension() {
                 r.install_context(
                     "game".into(),
                     metatorio_shell::app::load_store_from_dump(&path).unwrap(),
-                );
+                )
+                .unwrap();
                 r.set_active_context(Some("game".into()));
                 r
             },

@@ -106,7 +106,7 @@ fn planning_is_optional_and_cannot_revive_a_prepared_result() {
     let mut off = original.clone();
     off.set_preference("factorio", "plan", Preference::Disabled)
         .unwrap();
-    rt.install_games(off);
+    rt.install_games(off).unwrap();
     let error = rt.auto_plan(P, F).unwrap_err();
     assert!(error.to_string().contains("factorio/plan"));
     assert!(
@@ -123,7 +123,7 @@ fn planning_is_optional_and_cannot_revive_a_prepared_result() {
             .is_empty()
     );
     assert!(rt.solve_factory(P, F).is_ok());
-    rt.install_games(original);
+    rt.install_games(original).unwrap();
     assert!(prepared.publish(&mut rt).is_err());
     assert_eq!(rt.state().revision(), version);
 }
@@ -290,7 +290,7 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
         ),
     })
     .unwrap();
-    rt.install_games(factorio::bundled());
+    rt.install_games(factorio::bundled()).unwrap();
     let (rows, cost, stats) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
     assert_eq!(cost, 7.);
     assert!(stats.added_columns > 0 && counter.cost.load(Ordering::SeqCst) > 0);
@@ -380,7 +380,8 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
             "item":{"plate":{"stack_size":20}}
         }))
         .unwrap(),
-    );
+    )
+    .unwrap();
     let version = rt.state().revision();
     for error in [
         rt.auto_plan(P, F).unwrap_err(),

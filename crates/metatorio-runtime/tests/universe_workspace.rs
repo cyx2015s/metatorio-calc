@@ -41,17 +41,19 @@ fn installed(store: PrototypeStore, mut universe: UniverseDocument) -> Runtime {
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("test".into(), store);
+    runtime.install_context("test".into(), store).unwrap();
     runtime
 }
 
 #[test]
 fn universe_external_inputs_override_only_the_same_location_and_survive_history_and_import() {
     let mut runtime = Runtime::new();
-    runtime.install_context(
-        "test".into(),
-        PrototypeStore::load(&json!({"planet":{"nauvis":{},"fulgora":{}}})).unwrap(),
-    );
+    runtime
+        .install_context(
+            "test".into(),
+            PrototypeStore::load(&json!({"planet":{"nauvis":{},"fulgora":{}}})).unwrap(),
+        )
+        .unwrap();
     runtime.set_active_context(Some("test".into()));
     dispatch(
         &mut runtime,
@@ -206,7 +208,7 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
 #[test]
 fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     let mut runtime = Runtime::new();
-    runtime.install_context("test".into(),PrototypeStore::load(&json!({"item":{"iron":{"stack_size":100,"weight":1000},"copper":{"stack_size":100,"weight":2000}},"planet":{"nauvis":{}}})).unwrap());
+    runtime.install_context("test".into(),PrototypeStore::load(&json!({"item":{"iron":{"stack_size":100,"weight":1000},"copper":{"stack_size":100,"weight":2000}},"planet":{"nauvis":{}}})).unwrap()).unwrap();
     runtime.set_active_context(Some("test".into()));
     dispatch(
         &mut runtime,

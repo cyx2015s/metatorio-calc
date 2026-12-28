@@ -612,7 +612,8 @@ mod tests {
             .runtime
             .lock()
             .unwrap()
-            .install_context("test".into(), store);
+            .install_context("test".into(), store)
+            .unwrap();
         for (name, fluid, destroy) in [
             ("water", Some("water"), false),
             ("land", None, false),
@@ -672,7 +673,8 @@ mod tests {
             .runtime
             .lock()
             .unwrap()
-            .install_context("test".into(), store());
+            .install_context("test".into(), store())
+            .unwrap();
         let detail =
             crate::app::prototype_detail(&state, "test".into(), "recipe".into(), "ore".into())
                 .unwrap()

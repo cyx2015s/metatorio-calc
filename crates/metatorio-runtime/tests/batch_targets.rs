@@ -23,7 +23,7 @@ fn setup() -> Runtime {
         "planet":{"nauvis":{}}
     }))
     .unwrap();
-    r.install_context("game".into(), store);
+    r.install_context("game".into(), store).unwrap();
     r
 }
 

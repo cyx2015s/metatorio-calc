@@ -551,7 +551,9 @@ async fn fulgora_strict_quality_comparison() {
             }];
         }
         let mut runtime = Runtime::from_document(document).unwrap();
-        runtime.install_context("asset".into(), context.clone());
+        runtime
+            .install_context("asset".into(), context.clone())
+            .unwrap();
         let begun = Instant::now();
         eprintln!("[FULGORA-STRICT] quality={quality} amount=240");
         let result = runtime.auto_plan(project_id, factory_id);

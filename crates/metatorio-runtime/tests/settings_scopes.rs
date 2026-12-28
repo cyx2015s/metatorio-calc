@@ -49,7 +49,8 @@ fn setup() -> Runtime {
             "external_inputs":[{"id":42,"penalty":2.0,"flow":{"location":space,"flow":ore}}]
         }]}]})).unwrap();
     let mut r = Runtime::from_document(document).unwrap();
-    r.install_context("game".into(), PrototypeStore::load(&raw).unwrap());
+    r.install_context("game".into(), PrototypeStore::load(&raw).unwrap())
+        .unwrap();
     r
 }
 
@@ -745,7 +746,8 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
     r.install_context(
         "game".into(),
         PrototypeStore::load(&json!({"item":{"other":{}}})).unwrap(),
-    );
+    )
+    .unwrap();
     previous.resolve_accessibility();
     assert!(!r.cache_accessibility_if_current(&previous));
     assert!(!effective(&r, U).resolve_accessibility().is_accessible(&ore));

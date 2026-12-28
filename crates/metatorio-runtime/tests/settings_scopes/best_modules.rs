@@ -141,7 +141,8 @@ fn rejects_replaced_world_and_catalog_and_rebinding_to_the_same_game() {
 
         let work = task(&r, target);
         r.set_active_context(Some("game".into()));
-        r.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap());
+        r.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
+            .unwrap();
         reject(&mut r, work.resolve().unwrap());
 
         // Same installation and same generation, different binding.

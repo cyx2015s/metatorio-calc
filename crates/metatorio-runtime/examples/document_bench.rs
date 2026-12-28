@@ -392,7 +392,7 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
     assert!(store.quality_order().len() > 1, "use a multi-quality dump");
     let mut sig = json!({"rows":rows,"edits":edits,"qualities":store.quality_order()});
     let mut runtime = Runtime::new();
-    runtime.install_context("bench".into(), store);
+    runtime.install_context("bench".into(), store)?;
     runtime.set_active_context(Some("bench".into()));
     let mut ns = json!({});
     let row = MechanicId(99 + rows as u64);
@@ -457,7 +457,7 @@ fn inspection_pages(rows: usize, pages: usize) -> Result<Value, RuntimeError> {
     registry.register::<Notes>()?;
     let mut r = Runtime::with_document_and_inspectors(fixture(rows), registry)?;
     let store = metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
-    r.install_context("test".into(), store);
+    r.install_context("test".into(), store)?;
     r.set_active_context(Some("test".into()));
     let mut ns = json!({});
     let mut sig = json!({"rows":rows,"pages":pages});
@@ -638,7 +638,7 @@ fn batch_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
         "assembling-machine":{"assembling-machine-3":{"crafting_categories":["other"]}}
     }))
     .unwrap();
-    rt.install_context("bench".into(), store);
+    rt.install_context("bench".into(), store)?;
     rt.set_active_context(Some("bench".into()));
     let review = rt.machine_review_snapshot(P, target)?.inspect()?;
     let mechanics: Vec<_> = review.issues.iter().map(|i| i.mechanic).collect();

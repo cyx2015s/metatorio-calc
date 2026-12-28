@@ -78,7 +78,7 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let project = ProjectId(1);
                 let factory = FactoryId(2);
                 let snapshot = rt.solve_snapshot_inputs(project, factory).unwrap();
@@ -180,7 +180,7 @@ fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
         ..Default::default()
     });
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("bench".into(), store);
+    rt.install_context("bench".into(), store).unwrap();
     rt
 }
 
@@ -334,7 +334,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                 }
                 let mut rt = Runtime::from_document(input).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let snap = rt.solve_snapshot_inputs(p, f).unwrap();
                 assert_eq!(
                     snap.resolve_accessibility().is_item_accessible("ordinary"),

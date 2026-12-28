@@ -336,7 +336,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Running {}: {}", stage.slug, stage.name);
         let doc = build_doc(stage);
         let mut rt = Runtime::from_document(doc)?;
-        rt.install_context("demo".to_string(), store.clone());
+        rt.install_context("demo".to_string(), store.clone())
+            .unwrap();
         let solved = SolvedFactory::run(&mut rt, ProjectId(1), FactoryId(2), true)?;
         let options = LayoutOptions {
             belt_tier: stage.belt_tier,

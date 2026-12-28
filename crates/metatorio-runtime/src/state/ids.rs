@@ -415,7 +415,8 @@ mod tests {
         host.install_context(
             "game".into(),
             metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap(),
-        );
+        )
+        .unwrap();
         let invalid = host.new_project_task("game").unwrap().build(
             "name".into(),
             "factory".into(),

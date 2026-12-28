@@ -27,8 +27,9 @@ fn solved_layout_uses_the_selected_table_access_and_surface() {
         ]}))
         .unwrap();
         let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("survey".into(), store.clone());
-        rt.install_context("other".into(), PrototypeStore::default());
+        rt.install_context("survey".into(), store.clone()).unwrap();
+        rt.install_context("other".into(), PrototypeStore::default())
+            .unwrap();
         rt.set_active_context(Some("other".into()));
         let solved = SolvedFactory::run(&mut rt, ProjectId(8), FactoryId(12), false).unwrap();
         let metatorio_runtime::SolveStatus::Solved { cost, .. } = &solved.result.status else {
@@ -751,7 +752,7 @@ fn check_unbound_burner(cfg: ScenarioConfig<'_>, inlets: usize) {
     let mut doc = build_doc(&cfg);
     doc.projects[0].factories[0].strict_source = false;
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("demo".into(), store.clone());
+    rt.install_context("demo".into(), store.clone()).unwrap();
     let solved = solve_case(&mut rt, &cfg).unwrap();
     let metatorio_runtime::solve::SolveStatus::Solved { flows, .. } = &solved.result.status else {
         panic!("{:?}", solved.result.status);
@@ -807,7 +808,7 @@ fn generate_using(
         scale,
     );
     let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
-    rt.install_context("demo".into(), store.clone());
+    rt.install_context("demo".into(), store.clone()).unwrap();
     let solved = solve_case(&mut rt, &cfg).unwrap();
     let mut options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
     settings(&mut options);
@@ -2386,7 +2387,7 @@ fn demand_using(
     configure(&mut options);
     let cfg = cases.iter().find(|c| c.slug == slug).unwrap();
     let mut rt = Runtime::from_document(build_doc(cfg)).unwrap();
-    rt.install_context("demo".into(), store.clone());
+    rt.install_context("demo".into(), store.clone()).unwrap();
     let solved = solve_case(&mut rt, cfg).unwrap();
     let bp = metatorio_blueprint::dense::build_with_budget(
         solved.snapshot.frame(),

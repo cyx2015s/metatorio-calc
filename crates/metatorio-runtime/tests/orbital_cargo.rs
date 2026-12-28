@@ -29,7 +29,7 @@ fn with_universe(configure: impl FnOnce(&mut metatorio_runtime::UniverseDocument
     let mut doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true,"quality_limit":"rare"},"planning":{"preserve_existing_mechanics":false},"universes":[{"id":3,"strict_source":true,"targets":[{"id":4,"flow":{"location":{"kind":"planet","name":"b"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"amount":100}],"external_inputs":[{"id":5,"flow":{"location":{"kind":"planet","name":"a"},"flow":{"Item":{"id":"ore","quality":"rare"}}},"penalty":0},{"id":6,"flow":{"location":{"kind":"planet","name":"a"},"flow":"RocketWeightCapacity"},"penalty":0}]}]}]})).unwrap();
     configure(&mut doc.projects[0].universes[0]);
     let mut r = Runtime::from_document(doc).unwrap();
-    r.install_context("cargo".into(), store());
+    r.install_context("cargo".into(), store()).unwrap();
     r.set_active_context(Some("cargo".into()));
     r
 }
@@ -421,7 +421,7 @@ fn spoil_penalty_reaches_joint_planning_and_written_mechanic_cost() {
         "item":{"ore":{"stack_size":50,"weight":2000,"spoil_ticks":3600,"spoil_result":"waste"},"waste":{"stack_size":50}},
         "planet":{"a":{},"b":{}},
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2,"spoil_ticks_multiplier":2}}
-    })).unwrap());
+    })).unwrap()).unwrap();
     let result = r.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
     let UniverseSolveStatus::Solved {
         cost, mechanics, ..

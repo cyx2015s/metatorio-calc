@@ -143,7 +143,7 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("ctx".into(), store);
+    rt.install_context("ctx".into(), store).unwrap();
     rt
 }
 

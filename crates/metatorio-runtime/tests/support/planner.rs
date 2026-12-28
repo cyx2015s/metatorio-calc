@@ -19,7 +19,7 @@ impl PlanMode {
         games
             .set_preference("factorio", "plan", preference)
             .unwrap();
-        runtime.install_games(games);
+        runtime.install_games(games).unwrap();
         assert_eq!(
             runtime.games().select::<Planning>(None).unwrap().id(),
             expected

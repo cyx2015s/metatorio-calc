@@ -93,7 +93,8 @@ fn document(n_caps: usize) -> AppDocument {
 
 fn installed(store: &PrototypeStore, doc: AppDocument) -> Runtime {
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("space-age".into(), store.clone());
+    rt.install_context("space-age".into(), store.clone())
+        .unwrap();
     rt
 }
 

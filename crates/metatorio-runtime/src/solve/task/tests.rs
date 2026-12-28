@@ -28,7 +28,7 @@ fn runtime() -> Runtime {
     }))
     .unwrap();
     let mut r = Runtime::from_document(doc).unwrap();
-    r.install_context("game".into(), catalog());
+    r.install_context("game".into(), catalog()).unwrap();
     r
 }
 
@@ -50,7 +50,7 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
         crate::ScopeAction::SetStrictSource { strict: false },
     ))
     .unwrap();
-    r.install_context("game".into(), catalog());
+    r.install_context("game".into(), catalog()).unwrap();
 
     let first = first.resolve().unwrap();
     let second = second.resolve().unwrap();
@@ -210,7 +210,7 @@ fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
     }]}))
     .unwrap();
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("game".into(), catalog());
+    rt.install_context("game".into(), catalog()).unwrap();
     let mut factory = rt.solve_snapshot_inputs(P, F).unwrap();
     let mut universe = rt.universe_snapshot_inputs(P, U).unwrap();
     assert!(factory.current(&rt));
@@ -275,7 +275,7 @@ fn a_delayed_worker_prices_the_captured_ordinary_and_located_rows() {
     }]}))
     .unwrap();
     let mut r = Runtime::from_document(doc).unwrap();
-    r.install_context("game".into(), catalog());
+    r.install_context("game".into(), catalog()).unwrap();
     r.set_active_context(Some("game".into()));
     let f = r.factory_task(P, F).unwrap();
     let u = r.universe_task(P, U).unwrap();
@@ -306,8 +306,8 @@ fn current_sync_and_removal_read_live_bindings_in_project_order() {
         .unwrap(),
     )
     .unwrap();
-    r.install_context("pinned".into(), catalog());
-    r.install_context("active".into(), catalog());
+    r.install_context("pinned".into(), catalog()).unwrap();
+    r.install_context("active".into(), catalog()).unwrap();
     r.set_active_context(Some("active".into()));
     let guard = |r: &Runtime, id| (id, r.edit_guard(id).unwrap().context_generation);
     let active = guard(&r, other);
@@ -342,17 +342,17 @@ fn provider_reinstallation_rejects_stale_work_even_if_the_original_plugin_return
     let f = runtime.factory_task(P, F).unwrap();
     let u = runtime.universe_task(P, U).unwrap();
     let key = f.numerical_key().unwrap();
-    runtime.install_games(original.clone());
+    runtime.install_games(original.clone()).unwrap();
     assert_eq!(
         runtime.factory_task(P, F).unwrap().numerical_key(),
         Some(key)
     );
     let other = crate::factorio::bundled();
-    runtime.install_games(other);
+    runtime.install_games(other).unwrap();
     let old = f.resolve().unwrap();
     assert!(old.games.same_instance(&original));
     assert!(!old.current(&runtime));
-    runtime.install_games(original);
+    runtime.install_games(original).unwrap();
     assert_ne!(
         runtime.factory_task(P, F).unwrap().numerical_key(),
         Some(key)

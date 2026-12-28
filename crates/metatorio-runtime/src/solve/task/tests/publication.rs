@@ -80,7 +80,7 @@ fn with_probe(doc: crate::AppDocument, game: PrototypeStore) -> Runtime {
     let mut inspections = InspectionRegistry::default();
     inspections.register::<Probe>().unwrap();
     let mut rt = Runtime::with_document_and_inspectors(doc, inspections).unwrap();
-    rt.install_context("game".into(), game);
+    rt.install_context("game".into(), game).unwrap();
     rt
 }
 
@@ -250,7 +250,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
         assert_eq!(receipt.commands.contains(&peer), online);
         if !online {
             assert!(rt.factory_calculation(P, F).is_err());
-            rt.install_context("game".into(), catalog());
+            rt.install_context("game".into(), catalog()).unwrap();
         }
         // When online we invalidate exactly the dependent scopes. When
         // offline a new installation invalidates both old workers instead.
@@ -507,7 +507,7 @@ fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
 
     for target in TARGETS {
         let mut rt = tables();
-        rt.install_context("game".into(), press_catalog());
+        rt.install_context("game".into(), press_catalog()).unwrap();
         rt.dispatch(AppMessage::Settings {
             target: None,
             project: P,
@@ -534,7 +534,7 @@ fn both_price_books_hold_the_worker_origin_across_sibling_edits() {
             assert_eq!(page.recipes.len(), 1, "{target:?}");
             assert_eq!(page.recipes[0].recipe.id, "press");
         }
-        rt.install_context("game".into(), press_catalog());
+        rt.install_context("game".into(), press_catalog()).unwrap();
         for book in &books {
             assert!(!book.current(&rt));
             assert!(!book.page_check(&rt)());

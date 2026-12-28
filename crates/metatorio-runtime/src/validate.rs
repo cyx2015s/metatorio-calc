@@ -1581,7 +1581,9 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            runtime.install_context("game".into(), PrototypeStore::load(&data).unwrap());
+            runtime
+                .install_context("game".into(), PrototypeStore::load(&data).unwrap())
+                .unwrap();
             for (id, allowed) in [(3, extract), (4, dispose)] {
                 let before = runtime.state().read_snapshot();
                 let result = runtime.dispatch(AppMessage::edit(

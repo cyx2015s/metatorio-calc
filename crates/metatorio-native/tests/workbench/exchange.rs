@@ -11,7 +11,7 @@ fn an_installed_activity_can_supply_a_live_factory_without_publishing_machine_ro
     let extensions = Extensions::with_lua([root.join("adapter.json")]).unwrap();
     let mut runtime = Runtime::new();
     let (id, store) = app::load_context_dump(&root.join("dump.json"), None).unwrap();
-    runtime.install_context(id.clone(), store);
+    runtime.install_context(id.clone(), store).unwrap();
     runtime.set_active_context(Some(id));
     runtime
         .load_document_file(root.join("factory.metatorio"))

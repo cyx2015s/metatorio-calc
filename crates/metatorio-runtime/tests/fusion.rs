@@ -57,7 +57,8 @@ fn send(rt: &mut Runtime, v: Value) {
 }
 fn setup() -> (Runtime, ProjectId, FactoryId) {
     let mut rt = Runtime::new();
-    rt.install_context("test".into(), PrototypeStore::load(&dump()).unwrap());
+    rt.install_context("test".into(), PrototypeStore::load(&dump()).unwrap())
+        .unwrap();
     rt.set_active_context(Some("test".into()));
     send(
         &mut rt,

@@ -254,7 +254,8 @@ fn marginal_fuel_routes_cannot_cross_planets() {
     }
     doc.projects[0].universes.push(u);
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("py".into(), PrototypeStore::load(&raw).unwrap());
+    rt.install_context("py".into(), PrototypeStore::load(&raw).unwrap())
+        .unwrap();
     let report = offers(&rt, AnalysisScope::Universe(id));
     near(report.cost, 36.);
     for (site, emission) in [("nauvis", 0.1), ("remote", 0.2)] {

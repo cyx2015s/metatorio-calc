@@ -50,7 +50,7 @@ fn setup() -> Runtime {
             "energy_usage":"0W","energy_source":{"type":"void"}}}
     }))
     .unwrap();
-    runtime.install_context("data".into(), store);
+    runtime.install_context("data".into(), store).unwrap();
     runtime.set_active_context(Some("data".into()));
     runtime
 }

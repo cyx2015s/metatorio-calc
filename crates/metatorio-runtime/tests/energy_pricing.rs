@@ -102,7 +102,8 @@ fn inputs(mut budget: Budget, drain: &str, surplus: bool) -> (serde_json::Value,
 
 fn install(data: serde_json::Value, doc: AppDocument) -> Runtime {
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap());
+    rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap())
+        .unwrap();
     rt
 }
 
@@ -156,7 +157,7 @@ fn metered(rt: &mut Runtime) {
     games
         .set_preference("factorio", "pricing", Preference::Provider("meter".into()))
         .unwrap();
-    rt.install_games(games);
+    rt.install_games(games).unwrap();
 }
 
 fn near(actual: f64, expected: f64) {

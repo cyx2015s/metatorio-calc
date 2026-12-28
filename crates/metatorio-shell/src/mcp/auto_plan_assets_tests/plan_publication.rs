@@ -44,7 +44,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
                 {"id":5,"flow":"Electricity","penalty":0}]}]}]})).unwrap();
     let mut runtime = Runtime::from_document(doc).unwrap();
     let store = PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap();
-    runtime.install_context("game".into(), store);
+    runtime.install_context("game".into(), store).unwrap();
     let guard = runtime.edit_guard(P).unwrap();
     *host.state.runtime.lock().unwrap() = runtime;
 

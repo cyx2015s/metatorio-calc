@@ -49,7 +49,7 @@ fn setup() -> Runtime {
     let mut doc = base_document();
     let milestones = std::mem::take(&mut doc.projects[0].settings.milestones);
     let mut r = Runtime::from_document(doc).unwrap();
-    r.install_context("game".into(), game());
+    r.install_context("game".into(), game()).unwrap();
     for Milestone { node, unlocked } in milestones {
         r.dispatch(AppMessage::Settings {
             project: P,
@@ -167,7 +167,7 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
             _=>unreachable!()
         }
         let mut r = Runtime::from_document(doc.clone()).unwrap();
-        r.install_context("game".into(), game());
+        r.install_context("game".into(), game()).unwrap();
 
         // Every path contains one explicit rare reference. It must raise
         // the production ceiling in both the owning project and its child
@@ -220,7 +220,7 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
     let old = make(&r);
     let revision = r.state().revision();
     drop(aborted);
-    r.install_context("game".into(), game());
+    r.install_context("game".into(), game()).unwrap();
     let before = r.state().checkpoint();
     assert_eq!(before.revision(), revision);
     assert!(
@@ -286,7 +286,7 @@ fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
                 AnalysisScope::Factory(FactoryId(44))
             };
             let mut r = Runtime::from_document(doc.clone()).unwrap();
-            r.install_context("game".into(), game());
+            r.install_context("game".into(), game()).unwrap();
             let effective = |r: &Runtime| {
                 r.state()
                     .resolved_inputs(P, None, r.context_store(P).unwrap())
@@ -419,7 +419,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
             let mut r = implicit_runtime(universe, false);
             let original = r.state().read_snapshot();
             if online {
-                r.install_context("game".into(), game());
+                r.install_context("game".into(), game()).unwrap();
             }
             let remove = AppMessage::Project {
                 project: P,
@@ -435,7 +435,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
             };
             let receipt = r.dispatch(remove.clone()).unwrap();
             if !online {
-                r.install_context("game".into(), game());
+                r.install_context("game".into(), game()).unwrap();
             }
             assert_peers(&r, &receipt, None, online);
             let a = r.solve_snapshot_inputs(P, F).unwrap();
@@ -485,7 +485,7 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
             .unwrap(),
     );
     let mut r = Runtime::from_document(doc).unwrap();
-    r.install_context("game".into(), game());
+    r.install_context("game".into(), game()).unwrap();
     r.set_active_context(Some("game".into()));
     let a = r.solve_snapshot_inputs(P, F).unwrap();
     let b = r.universe_snapshot_inputs(P, U).unwrap();
@@ -520,7 +520,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
                 AppMessage::edit(P, FactoryId(5), ScopeAction::Mechanic { mechanic, action })
             };
             let base = r.dispatch(edit).unwrap().revision;
-            r.install_context("game".into(), game());
+            r.install_context("game".into(), game()).unwrap();
             let guard = r.edit_guard(P).unwrap();
             let undo = r
                 .dispatch(AppMessage::History(HistoryAction::Undo))
@@ -574,7 +574,7 @@ fn localize_freezes_only_the_visible_shared_ceiling() {
             // shared only with a loaded catalog and an inherited limit.
             let mut r = implicit_runtime(true, local);
             if online {
-                r.install_context("game".into(), game());
+                r.install_context("game".into(), game()).unwrap();
             }
             let key = fields::QualityLimit::KEY;
             let receipt = r
@@ -601,7 +601,7 @@ fn localize_freezes_only_the_visible_shared_ceiling() {
 fn display_edits_do_not_persist_an_implicit_floor_in_another_scope() {
     for local in [false, true] {
         let mut r = implicit_runtime(true, local);
-        r.install_context("game".into(), game());
+        r.install_context("game".into(), game()).unwrap();
         let before = r.state().read_snapshot().export_document();
         let original = &before.projects[0];
         let source = r.universe_snapshot_inputs(P, UniverseId(5)).unwrap();
@@ -640,7 +640,7 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
         let mut r = implicit_runtime(true, local);
         let before = r.state().checkpoint();
         assert_eq!(r.effective_quality_limit(P, None).unwrap(), None);
-        r.install_context("game".into(), game());
+        r.install_context("game".into(), game()).unwrap();
         for scope in [
             None,
             Some(Scope::Factory(DETACHED)),
@@ -689,7 +689,7 @@ fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
     let f = Some(Scope::Factory(F));
     let u = Some(Scope::Universe(UniverseId(2)));
     let offline = r.quality_limit_task(P, f);
-    r.install_context("game".into(), game());
+    r.install_context("game".into(), game()).unwrap();
     assert_eq!(offline().unwrap(), None);
     for (p, scope, expected) in [
         (P, f, "rare"),       // shared floor from a disabled sibling
@@ -725,7 +725,8 @@ fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
             "quality":{"normal":{"level":0,"next":"epic"},"epic":{"level":1}}
         }))
         .unwrap(),
-    );
+    )
+    .unwrap();
     assert_eq!(saved().unwrap().as_deref(), Some("normal"));
     assert_eq!(live().unwrap().as_deref(), Some("rare"));
     assert_eq!(
@@ -785,10 +786,12 @@ fn comparing_quality_orders_uses_the_entire_chain() {
         }}))
         .unwrap()
     };
-    r.install_context("game".into(), order("rare", "epic"));
+    r.install_context("game".into(), order("rare", "epic"))
+        .unwrap();
     r.dispatch(toggle(true)).unwrap();
     assert_eq!(limit(&r).as_deref(), Some("epic"));
-    r.install_context("game".into(), order("epic", "rare"));
+    r.install_context("game".into(), order("epic", "rare"))
+        .unwrap();
     r.dispatch(toggle(false)).unwrap();
     assert_eq!(limit(&r).as_deref(), Some("rare"));
     assert_eq!(stored_limit(&r), None);
@@ -814,7 +817,7 @@ fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
     for mode in ["offline", "undo", "settings"] {
         let mut r = quality_pair(false);
         r.dispatch(machine("normal")).unwrap();
-        r.install_context("game".into(), game());
+        r.install_context("game".into(), game()).unwrap();
         r.dispatch(toggle(true)).unwrap();
         if mode == "undo" {
             r.undo().unwrap(); // first toggle
@@ -827,7 +830,7 @@ fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
                 major()
             })
             .unwrap();
-            r.install_context("game".into(), game());
+            r.install_context("game".into(), game()).unwrap();
         }
         assert_eq!(stored_limit(&r), None);
         let before = r.state().read_snapshot();
@@ -867,7 +870,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
         assert_eq!(stored_limit(r), None);
     }
     let mut r = quality_pair(false);
-    r.install_context("game".into(), game());
+    r.install_context("game".into(), game()).unwrap();
     ore_grade(&r, "rare");
     let before = r.sync_task(None);
     let deletion = r
@@ -908,7 +911,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
     assert_eq!(field(restored), json!([[1, 2, 1]]));
     assert_eq!(field(r.sync_document(None)), serde_json::Value::Null);
     let mut local = quality_pair(true);
-    local.install_context("game".into(), game());
+    local.install_context("game".into(), game()).unwrap();
     ore_grade(&local, "normal");
     let sync = local.sync_document(None);
     assert_eq!(json!(sync.implicit_universe_quality), json!([[1, 5, 1]]));

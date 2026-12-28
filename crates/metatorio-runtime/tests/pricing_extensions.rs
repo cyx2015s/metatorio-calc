@@ -163,8 +163,8 @@ fn fixture_slots(games: Games, cap: bool, pinned: bool, slots: u16) -> Runtime {
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("press".into(), store);
-    rt.install_games(games);
+    rt.install_context("press".into(), store).unwrap();
+    rt.install_games(games).unwrap();
     rt
 }
 
@@ -364,7 +364,7 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
     let frozen_u = rt.universe_snapshot_inputs(P, U).unwrap();
     let previous = rt.games().clone();
     let revision = rt.state().revision();
-    rt.install_games(factorio::bundled());
+    rt.install_games(factorio::bundled()).unwrap();
     let rows = factory_candidates(&frozen).unwrap();
     assert!(
         rows.iter()
@@ -374,17 +374,17 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
     // back to precisely the same installation must not revive its results.
     let (plan, _) = frozen.plan(|_| {}).unwrap();
     let (plan_u, _) = frozen_u.plan(|_| {}).unwrap();
-    rt.install_games(previous);
+    rt.install_games(previous).unwrap();
     assert!(frozen.publish(&mut rt, plan).is_err());
     assert!(frozen_u.publish(&mut rt, plan_u).is_err());
     assert_eq!(rt.state().revision(), revision);
-    rt.install_games(factorio::bundled());
+    rt.install_games(factorio::bundled()).unwrap();
     verify(&mut rt, "line", 2.);
     let mut games = rt.games().clone();
     games
         .set_preference("factorio", "candidates", Preference::Disabled)
         .unwrap();
-    rt.install_games(games);
+    rt.install_games(games).unwrap();
     let version = rt.state().revision();
     assert!(rt.auto_plan(P, F).is_err());
     assert!(rt.auto_plan_universe(P, U).is_err());
@@ -433,7 +433,7 @@ fn absence_allows_complete_planning_but_invalid_pricer_output_is_never_success()
     games
         .set_preference("factorio", "pricing", Preference::Disabled)
         .unwrap();
-    rt.install_games(games);
+    rt.install_games(games).unwrap();
     for report in [
         rt.auto_plan(P, F).unwrap().report,
         rt.auto_plan_universe(P, U).unwrap().report,

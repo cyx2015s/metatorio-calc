@@ -239,7 +239,7 @@ fn fuel_runtime() -> Runtime {
         "reactor":{"core":{"energy_source":burner}}
     })).unwrap();
     let mut rt = Runtime::new();
-    rt.install_context("old".into(), store);
+    rt.install_context("old".into(), store).unwrap();
     rt.set_active_context(Some("old".into()));
     rt
 }
@@ -286,7 +286,7 @@ fn unresolved_legacy_quality_is_atomic_and_can_be_retried_with_the_matching_chai
             "legendary"
         );
     }
-    rt.install_context("matched".into(), store);
+    rt.install_context("matched".into(), store).unwrap();
     rt.set_active_context(Some("matched".into()));
     read(&mut rt, &old).unwrap();
     let mut projects = rt.state().project_rows();
@@ -311,7 +311,7 @@ fn implicit_legacy_quality_order_requires_a_real_chain_from_normal() {
         let doc = migrate_old_project(&old, None, &names, Some(&store)).unwrap();
         assert_eq!(doc["projects"][0]["settings"]["major_quality"], "rare");
         let mut rt = Runtime::new();
-        rt.install_context("incomplete".into(), store);
+        rt.install_context("incomplete".into(), store).unwrap();
         rt.set_active_context(Some("incomplete".into()));
         let before = rt.state().checkpoint();
         let err = read(&mut rt, &old).unwrap_err().to_string();

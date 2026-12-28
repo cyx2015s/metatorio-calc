@@ -27,7 +27,7 @@ fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
     .unwrap();
     {
         let mut r = state.runtime.lock().unwrap();
-        r.install_context("asset".into(), prototype());
+        r.install_context("asset".into(), prototype()).unwrap();
         r.set_active_context(Some("asset".into()));
         r.replace_workspace(RuntimeState::new(doc.clone()).unwrap())
             .unwrap();
@@ -179,7 +179,8 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
                 .runtime
                 .try_lock()
                 .unwrap()
-                .install_context("asset".into(), prototype());
+                .install_context("asset".into(), prototype())
+                .unwrap();
         }
         resume.send(()).unwrap();
         let error = job.await.unwrap().unwrap_err();
@@ -218,7 +219,8 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
     let original = {
         let dump = read(ctx.join("data-raw-dump.json"));
         let mut rt = state.runtime.lock().unwrap();
-        rt.install_context(id.clone(), PrototypeStore::load(&dump).unwrap());
+        rt.install_context(id.clone(), PrototypeStore::load(&dump).unwrap())
+            .unwrap();
         rt.load_document_file(out.join("script-inputs.metatorio"))
             .unwrap();
         rt.state().read_snapshot()

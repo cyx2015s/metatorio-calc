@@ -89,7 +89,8 @@ async fn both_scope_pages_warm_a_cold_catalog_before_issuing_the_edit_guard() {
         r.install_context(
             "other".into(),
             metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-        );
+        )
+        .unwrap();
         r.set_active_context(Some("other".into()));
     }
     for target in [json!({"factory":2}), json!({"universe":3})] {
@@ -137,7 +138,8 @@ async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_to
         r.install_context(
             "missing".into(),
             metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-        );
+        )
+        .unwrap();
         r.remove_context("missing");
         r.edit_guard(metatorio_runtime::ProjectId(1)).unwrap()
     };

@@ -73,7 +73,7 @@ fn select(fuel: Option<Fuel>, located: bool) -> AppMessage {
 #[test]
 fn invalid_burner_choices_cannot_change_document_history_or_revision() {
     let mut r = fixture(true, true);
-    r.install_context("game".into(), context());
+    r.install_context("game".into(), context()).unwrap();
     for located in [false, true] {
         r.dispatch(select(None, located)).unwrap();
         for (bad, reason) in [
@@ -136,7 +136,7 @@ fn offline_burner_drafts_load_but_active_bad_inputs_cannot_solve_for_free() {
     // An offline editor can maintain an old project without its mod pack.
     r.dispatch(select(None, false)).unwrap();
     r.dispatch(select(Some(item("iron-plate")), false)).unwrap();
-    r.install_context("game".into(), context());
+    r.install_context("game".into(), context()).unwrap();
     for (id, result) in [
         (4, r.solve_factory(P, F).unwrap_err()),
         (5, r.solve_universe(P, U).unwrap_err()),
@@ -166,7 +166,7 @@ fn offline_burner_drafts_load_but_active_bad_inputs_cannot_solve_for_free() {
 fn disabled_rows_and_unfinished_cards_do_not_turn_into_global_fuel_errors() {
     for (enabled, complete) in [(false, true), (true, false)] {
         let mut r = fixture(enabled, complete);
-        r.install_context("game".into(), context());
+        r.install_context("game".into(), context()).unwrap();
         assert!(matches!(
             r.solve_factory(P, F).unwrap().status,
             SolveStatus::NotSolved { .. }
@@ -189,7 +189,7 @@ fn preserving_an_invalid_burner_must_fail_before_writing_any_plan() {
             action: SettingAction::replace::<settings::fields::PreserveExistingMechanics>(preserve),
         };
         r.dispatch(preserve(true)).unwrap();
-        r.install_context("game".into(), context());
+        r.install_context("game".into(), context()).unwrap();
         let before = r.state().checkpoint();
         let error = if located {
             r.auto_plan_universe(P, U).unwrap_err()

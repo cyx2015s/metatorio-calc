@@ -34,7 +34,7 @@ fn open(doc: AppDocument) -> Runtime {
   "planet":{"nauvis":{}},"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
   "recipe":{"smelt":{"category":"crafting","energy_required":1,"ingredients":[{"type":"item","name":"ore","amount":1}],"results":[{"type":"item","name":"plate","amount":1}]}},
   "assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":2,"energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]}}
- })).unwrap());
+ })).unwrap()).unwrap();
     r.set_active_context(Some("audit".into()));
     r
 }

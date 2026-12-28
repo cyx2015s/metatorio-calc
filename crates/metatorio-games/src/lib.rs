@@ -569,7 +569,12 @@ fn validate(id: &str, label: &str, description: &str) -> Result<(), String> {
 /// Cheap immutable snapshots. Policy changes detach only the small registry,
 /// not provider objects. No per-entity or per-column dynamic lookup is needed.
 #[derive(Clone, Default)]
-pub struct Games(Arc<Vec<Game>>);
+pub struct Games {
+    entries: Arc<Vec<Game>>,
+    /// Shared across changes of preference only. A new set of services
+    /// may use the same IDs with completely different host imports.
+    installation: Arc<()>,
+}
 
 impl fmt::Debug for Games {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -585,7 +590,7 @@ impl Games {
     /// Bind to this immutable installation. No environment variables or
     /// host-global defaults are read by the registry.
     pub fn bind_adapters(&self, slots: &mut Slots<'_>) -> Result<(), String> {
-        for game in self.0.iter() {
+        for game in self.entries.iter() {
             if let Some(bind) = &game.bind {
                 game.with_imports(|imports| bind(self, imports, slots))?;
             }
@@ -602,8 +607,11 @@ impl Games {
         if games.is_empty() && services.is_empty() && providers.is_empty() {
             return Ok(self.clone());
         }
-        let mut next = self.clone();
-        let entries = Arc::make_mut(&mut next.0);
+        let mut next = Self {
+            entries: self.entries.clone(),
+            installation: Arc::new(()),
+        };
+        let entries = Arc::make_mut(&mut next.entries);
         for game in games {
             validate(&game.id, &game.label, &game.description)?;
             if entries.iter().any(|g| g.id == game.id) {
@@ -628,7 +636,7 @@ impl Games {
             let info = &provider.info;
             validate(&info.id, &info.label, &info.description)?;
             let (g, s) = next.locate(game, id)?;
-            let owner = &mut Arc::make_mut(&mut next.0)[g].services[s];
+            let owner = &mut Arc::make_mut(&mut next.entries)[g].services[s];
             owner.contract.check(marker)?;
             if owner.providers.iter().any(|p| p.info.id == info.id) {
                 return Err(format!("重复注册实现 {game}/{id}/{}", info.id));
@@ -643,15 +651,15 @@ impl Games {
             }
             owner.providers.push(provider);
         }
-        for game in Arc::make_mut(&mut next.0) {
+        for game in Arc::make_mut(&mut next.entries) {
             game.check_services()?;
         }
         Ok(next)
     }
 
     fn position(&self, game: &str, capability: &str) -> Option<(usize, usize)> {
-        let g = self.0.iter().position(|g| g.id == game)?;
-        let s = self.0[g]
+        let g = self.entries.iter().position(|g| g.id == game)?;
+        let s = self.entries[g]
             .services
             .iter()
             .position(|s| s.contract.id == capability)?;
@@ -660,7 +668,7 @@ impl Games {
 
     fn locate(&self, game: &str, capability: &str) -> Result<(usize, usize), String> {
         self.position(game, capability).ok_or_else(|| {
-            if self.0.iter().any(|g| g.id == game) {
+            if self.entries.iter().any(|g| g.id == game) {
                 format!("未注册能力 {game}/{capability}")
             } else {
                 format!("未注册游戏 {game:?}")
@@ -670,7 +678,7 @@ impl Games {
 
     fn service(&self, game: &str, capability: &str) -> Result<(&Game, &Service), String> {
         let (g, s) = self.locate(game, capability)?;
-        Ok((&self.0[g], &self.0[g].services[s]))
+        Ok((&self.entries[g], &self.entries[g].services[s]))
     }
 
     /// Resolve an external address without invoking any plugin code.
@@ -718,11 +726,11 @@ impl Games {
         let Some((g, s)) = self.position(C::GAME, C::ID) else {
             return Ok(None);
         };
-        let service = &self.0[g].services[s];
+        let service = &self.entries[g].services[s];
         service.contract.check(TypeId::of::<C>())?;
         service
             .default_id()
-            .map(|id| service.bind(&self.0[g], Some(id)).map(Binding::typed))
+            .map(|id| service.bind(&self.entries[g], Some(id)).map(Binding::typed))
             .transpose()
     }
 
@@ -735,12 +743,12 @@ impl Games {
         preference: Preference,
     ) -> Result<(), String> {
         let (g, s) = self.locate(game, capability)?;
-        let service = &self.0[g].services[s];
+        let service = &self.entries[g].services[s];
         if let Preference::Provider(id) = &preference {
             service.named(id)?;
         }
         if service.preference != preference {
-            let entry = &mut Arc::make_mut(&mut self.0)[g];
+            let entry = &mut Arc::make_mut(&mut self.entries)[g];
             entry.services[s].preference = preference;
             // The validated graph and marker types have not changed.
             entry
@@ -753,12 +761,12 @@ impl Games {
     /// In-process identity of the installation and choices, not a persisted
     /// revision. Matching wire IDs alone cannot establish this.
     pub fn same_instance(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.entries, &other.entries)
     }
 
     /// Separate discovery from invocation, in per-slot installation order.
     pub fn descriptors(&self) -> Vec<GameDescriptor> {
-        self.0
+        self.entries
             .iter()
             .map(|g| GameDescriptor {
                 id: g.id.clone(),

@@ -62,7 +62,7 @@ fn with_planning(
         "mining-drill":{"drill":{"resource_categories":["basic-solid"],"mining_speed":1,"module_slots":1,
             "allowed_module_categories":["other"],"energy_source":{"type":"void"}}}
     })).unwrap();
-    rt.install_context("game".into(), store);
+    rt.install_context("game".into(), store).unwrap();
     rt
 }
 

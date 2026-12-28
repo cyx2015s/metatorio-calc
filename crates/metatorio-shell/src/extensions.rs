@@ -112,7 +112,8 @@ impl Extensions {
     pub(crate) fn inspection_group(
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Inspectors, String> {
-        Self::inspection_group_for(&Games::default(), paths)
+        let games = finish(App::new().add(bundled_games), Games::assemble)?;
+        Self::inspection_group_for(&games, paths)
     }
 
     fn inspection_group_for(

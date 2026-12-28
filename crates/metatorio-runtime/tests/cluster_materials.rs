@@ -40,7 +40,8 @@ fn runtime(recipes: Value, mut factory: Value) -> Runtime {
     }]}))
     .unwrap();
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("test".into(), PrototypeStore::load(&dump).unwrap());
+    rt.install_context("test".into(), PrototypeStore::load(&dump).unwrap())
+        .unwrap();
     rt
 }
 
@@ -602,7 +603,8 @@ fn a_provider_cannot_round_a_positive_share_down_to_zero() {
         )
         .preferred(),
     );
-    rt.install_games(app.try_finish(Games::assemble).unwrap());
+    rt.install_games(app.try_finish(Games::assemble).unwrap())
+        .unwrap();
     let err = snapshot(&rt).analyze_clusters(None).unwrap_err();
     assert!(err.contains("数量无效"), "{err}");
 }

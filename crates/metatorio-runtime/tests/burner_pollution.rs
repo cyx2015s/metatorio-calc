@@ -166,7 +166,7 @@ fn runtime(store: PrototypeStore, factories: Vec<FactoryDocument>) -> Runtime {
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("py".into(), store);
+    rt.install_context("py".into(), store).unwrap();
     rt
 }
 
@@ -538,7 +538,8 @@ fn planetary_burns_and_supply_caps_do_not_borrow_a_multiplier_across_sites() {
     });
     doc.projects[0].universes.push(universe);
     rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("py".into(), PrototypeStore::load(&data).unwrap());
+    rt.install_context("py".into(), PrototypeStore::load(&data).unwrap())
+        .unwrap();
     let result = rt.auto_plan_universe(P, id).unwrap();
     let UniverseSolveStatus::Solved {
         cost,

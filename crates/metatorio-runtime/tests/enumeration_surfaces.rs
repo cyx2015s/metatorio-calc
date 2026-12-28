@@ -393,7 +393,8 @@ fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
             "targets":[{"id":7,"flow":LocatedDualVar::new(here.clone(),gear),"amount":1.}]}]
     }]})).unwrap())
     .unwrap();
-    rt.install_context("tiles".into(), PrototypeStore::load(&dump).unwrap());
+    rt.install_context("tiles".into(), PrototypeStore::load(&dump).unwrap())
+        .unwrap();
     let p = ProjectId(1);
     let f = FactoryId(2);
     let u = UniverseId(3);
@@ -484,7 +485,9 @@ fn vanilla_planets_keep_their_ground_resources_out_of_orbit_candidates() {
 #[test]
 fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exceptions() {
     let mut runtime = Runtime::new();
-    runtime.install_context("test".into(), PrototypeStore::load(&fixture()).unwrap());
+    runtime
+        .install_context("test".into(), PrototypeStore::load(&fixture()).unwrap())
+        .unwrap();
     runtime.set_active_context(Some("test".into()));
     let created = runtime
         .dispatch(AppMessage::Application(ApplicationAction::NewProject {
@@ -676,7 +679,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
     }]}))
     .unwrap();
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("tiles".into(), store);
+    rt.install_context("tiles".into(), store).unwrap();
     let row = rt
         .state()
         .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
@@ -982,7 +985,7 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("tiles".into(), store);
+    rt.install_context("tiles".into(), store).unwrap();
     let machine = Accessible::Entity("fast".into());
     let fluid = Accessible::Fluid("brine".into());
     let original = rt.project_accessibility(project).unwrap();
@@ -1076,7 +1079,7 @@ fn fourth_machine_restores_feasibility_without_an_electricity_source() {
     }]}))
     .unwrap();
     let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("test".into(), store);
+    runtime.install_context("test".into(), store).unwrap();
     let project = ProjectId(1);
     let factory = FactoryId(2);
     let error = runtime.auto_plan(project, factory).unwrap_err().to_string();
@@ -1221,7 +1224,7 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
     }]}))
     .unwrap();
     let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("test".into(), store);
+    runtime.install_context("test".into(), store).unwrap();
     let project = ProjectId(1);
     let factory = FactoryId(2);
     let prefer = |quality: &str| AppMessage::Settings {

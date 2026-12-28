@@ -123,7 +123,8 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("py".into(), PrototypeStore::load(&data).unwrap());
+    rt.install_context("py".into(), PrototypeStore::load(&data).unwrap())
+        .unwrap();
     rt
 }
 

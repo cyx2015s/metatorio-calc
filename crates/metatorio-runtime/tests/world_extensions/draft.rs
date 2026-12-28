@@ -24,7 +24,8 @@ fn host() -> Runtime {
         registry,
     )
     .unwrap();
-    rt.install_context("test".into(), PrototypeStore::load(&json!({})).unwrap());
+    rt.install_context("test".into(), PrototypeStore::load(&json!({})).unwrap())
+        .unwrap();
     rt.set_active_context(Some("test".into()));
     rt
 }
@@ -295,8 +296,20 @@ fn a_draft_belongs_to_one_host_installation_and_workspace() {
     let pending = draft(&rt);
     let inputs = rt.input_version();
     let source = rt.context_arc(P).unwrap();
-    rt.install_games(metatorio_runtime::factorio::bundled());
-    rt.install_games(original);
+    // A bare game installation can't drop this host's registered column.
+    let other = metatorio_runtime::factorio::bundled();
+    assert!(rt.install_games(other.clone()).is_err());
+    assert_eq!(inputs, rt.input_version());
+    let prepared = |games| {
+        metatorio_games::finish(ecs_app::App::new(), |slots| {
+            metatorio_runtime::factorio::ProjectLoader::for_workspace(&games, slots, |fields| {
+                fields.register::<MaxLines>().map_err(|e| e.to_string())
+            })
+        })
+        .unwrap()
+    };
+    rt.install_loader(&prepared(other)).unwrap();
+    rt.install_loader(&prepared(original)).unwrap();
     assert_eq!(inputs.revision, rt.state().revision());
     assert!(std::sync::Arc::ptr_eq(&source, &rt.context_arc(P).unwrap()));
     let before = rt.state().checkpoint();
@@ -321,7 +334,8 @@ fn a_draft_belongs_to_one_host_installation_and_workspace() {
 fn a_named_draft_ignores_other_installs_and_active_selection() {
     let mut rt = host();
     let pending = draft(&rt);
-    rt.install_context("other".into(), PrototypeStore::load(&json!({})).unwrap());
+    rt.install_context("other".into(), PrototypeStore::load(&json!({})).unwrap())
+        .unwrap();
     rt.set_active_context(Some("other".into()));
     let p = pending.publish(&mut rt).unwrap().created.projects[0];
     assert_eq!(rt.state().project_context(p).unwrap(), Some("test"));

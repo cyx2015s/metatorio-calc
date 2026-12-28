@@ -46,7 +46,9 @@ async fn ammonia_quantum_dot_existing_and_auto_plan() {
                 factory.settings.planet = None;
             }
             let mut runtime = Runtime::from_document(document).unwrap();
-            runtime.install_context("asset".into(), context.clone());
+            runtime
+                .install_context("asset".into(), context.clone())
+                .unwrap();
             let begun = Instant::now();
             eprintln!("[AMMONIA] strict={strict} auto={auto}");
             let result = if auto {
@@ -132,7 +134,7 @@ async fn project_file_auto_plan_benchmark() {
         .unwrap();
     let input = serde_json::to_value(&project).unwrap();
     let mut runtime = Runtime::from_document(document).unwrap();
-    runtime.install_context("asset".into(), context);
+    runtime.install_context("asset".into(), context).unwrap();
     let load_ms = begun.elapsed().as_millis();
     eprintln!(
         "[PROJECT-BENCH] load_ms={load_ms} targets={}",
@@ -192,7 +194,7 @@ async fn lengden_legendary_lds_auto_plan() {
         missing_machines.len()
     );
     let mut runtime = Runtime::from_document(document).unwrap();
-    runtime.install_context("asset".into(), context);
+    runtime.install_context("asset".into(), context).unwrap();
     let begun = Instant::now();
     let result = runtime.auto_plan(project_id, factory_id);
     let record = match &result {

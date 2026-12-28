@@ -27,7 +27,7 @@ fn game(row: Value) -> Runtime {
         "boiler":{"heater":{"fluid_box":{"filter":"water"},"energy_source":{"type":"void"},
             "energy_consumption":"1MW","mode":"heat-fluid-inside"}}
     })).unwrap();
-    rt.install_context("game".into(), store);
+    rt.install_context("game".into(), store).unwrap();
     rt
 }
 
@@ -127,7 +127,7 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
         // No selected input, launch silo or computed flows are required.
         let blank = serde_json::to_value(kind.default_mechanic().unwrap()).unwrap();
         let mut rt = Runtime::from_document(document(blank, false)).unwrap();
-        rt.install_context("game".into(), store.clone());
+        rt.install_context("game".into(), store.clone()).unwrap();
         for target in [Factory(F), Universe(U)] {
             let before = rt.state().read_snapshot();
             let scope = before.scope(P, target).unwrap();
@@ -329,7 +329,8 @@ fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missin
                 // A manually compatible host is not automatically eligible, even when preferred.
                 doc.projects[0].planning.machine_preferences = vec![manual.into()];
                 let mut rt = Runtime::from_document(doc).unwrap();
-                rt.install_context("game".into(), PrototypeStore::load(&raw).unwrap());
+                rt.install_context("game".into(), PrototypeStore::load(&raw).unwrap())
+                    .unwrap();
                 let before = rt.state().read_snapshot();
                 let original = before.scope(P, target).unwrap().row(0).local().unwrap();
                 rt.dispatch(edit(target, action.clone())).unwrap();
@@ -413,7 +414,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
     ))
     .unwrap();
     let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
-    rt.install_context("game".into(), store);
+    rt.install_context("game".into(), store).unwrap();
 
     for target in [Factory(F), Universe(U)] {
         let before = rt.state().read_snapshot();

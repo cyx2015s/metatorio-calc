@@ -30,7 +30,19 @@ impl Annotation for Installed {}
 #[derive(Clone, Default)]
 pub struct CatalogPasses(Arc<[NamedPass]>);
 
+impl std::fmt::Debug for CatalogPasses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(id, _)| id))
+            .finish()
+    }
+}
+
 impl CatalogPasses {
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
         let passes = slots
             .take_ordered_with_ids::<dyn CatalogPass>()
@@ -50,8 +62,17 @@ impl CatalogPasses {
         Ok(())
     }
 
-    /// Verify the pass group once at the embedding boundary. A detached
-    /// analysis run can arrive without ever passing through that boundary.
+    pub(crate) fn check_context(
+        &self,
+        id: &str,
+        catalog: &PrototypeCatalog,
+    ) -> Result<(), crate::RuntimeError> {
+        self.check(catalog)
+            .map_err(|e| crate::RuntimeError::InvalidValue(format!("上下文 {id}：{e}")))
+    }
+
+    /// Validate an already loaded catalog at the installation boundary.
+    /// Detached analysis runs can also check a store without mounting it.
     pub fn check(&self, catalog: &PrototypeCatalog) -> Result<(), String> {
         if catalog
             .resource::<Installed>()

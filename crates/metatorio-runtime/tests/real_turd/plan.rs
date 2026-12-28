@@ -150,7 +150,7 @@ pub(super) fn check(store: PrototypeStore, case: &str) {
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context(case.into(), store);
+    runtime.install_context(case.into(), store).unwrap();
     let initial = runtime.state().clone();
     let mut run = |mode: PlanMode| {
         runtime.replace_workspace(initial.clone()).unwrap();

@@ -17,7 +17,7 @@ fn stage(
         "item":{"part":{}}
     }))
     .unwrap();
-    runtime.install_context("game".into(), store);
+    runtime.install_context("game".into(), store).unwrap();
     let start = Instant::now();
     let prepared = runtime
         .new_project_task("game")

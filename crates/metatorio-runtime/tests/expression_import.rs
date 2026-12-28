@@ -116,7 +116,8 @@ fn migration_reports_are_bounded_and_never_skip_later_rows() {
 #[test]
 fn both_tables_replay_old_cost_with_a_single_effective_coefficient() {
     let mut rt = Runtime::from_document(old(3)).unwrap();
-    rt.install_context("main".into(), PrototypeStore::load(&json!({})).unwrap());
+    rt.install_context("main".into(), PrototypeStore::load(&json!({})).unwrap())
+        .unwrap();
     let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
         panic!()
     };

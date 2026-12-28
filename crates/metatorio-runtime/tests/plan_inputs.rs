@@ -36,7 +36,9 @@ fn check_invalid(row: Mechanic, field: &str) {
     assert!(Runtime::from_document(invalid).is_err());
 
     let mut runtime = Runtime::from_document(document()).unwrap();
-    runtime.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap());
+    runtime
+        .install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
+        .unwrap();
     let factory = runtime.solve_snapshot_inputs(P, F).unwrap();
     let universe = runtime.universe_snapshot_inputs(P, U).unwrap();
     let before = runtime.state().read_snapshot();

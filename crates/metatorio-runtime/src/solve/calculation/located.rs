@@ -70,7 +70,7 @@ fn runtime() -> Runtime {
         }],
     })
     .unwrap();
-    rt.install_context("main".into(), catalog());
+    rt.install_context("main".into(), catalog()).unwrap();
     rt
 }
 
@@ -212,7 +212,7 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     token.scope(|| assert!(saved.solve_with(&access).unwrap_err().contains("取消")));
     // Historical names or identical documents cannot substitute a new
     // catalog under the same string ID. A pinned worker finishes on its own.
-    rt.install_context("main".into(), catalog());
+    rt.install_context("main".into(), catalog()).unwrap();
     assert!(matches!(job(&rt).table, Input::Full(_)));
     edit(
         &mut rt,

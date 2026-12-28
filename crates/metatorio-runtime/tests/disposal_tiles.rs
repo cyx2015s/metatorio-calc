@@ -111,7 +111,7 @@ fn runtime(disabled: &[&str]) -> Runtime {
         }
     }
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("tile-test".into(), store);
+    rt.install_context("tile-test".into(), store).unwrap();
     rt
 }
 
@@ -267,7 +267,7 @@ fn third_party_selection_can_distinguish_equal_sinks() {
     games
         .set_preference("factorio", "plan", Preference::Provider("operator".into()))
         .unwrap();
-    rt.install_games(games);
+    rt.install_games(games).unwrap();
 
     rt.auto_plan(P, F).unwrap();
     rt.auto_plan_universe(P, U).unwrap();

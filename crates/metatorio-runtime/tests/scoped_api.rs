@@ -64,7 +64,7 @@ fn setup_with(edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value))
         .into_document()
         .unwrap();
     let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("game".into(), store);
+    runtime.install_context("game".into(), store).unwrap();
     runtime
 }
 

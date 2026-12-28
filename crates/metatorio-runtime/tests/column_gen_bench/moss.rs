@@ -78,7 +78,7 @@ fn project(store: &PrototypeStore, recipe: &str, second_module: bool) -> AppDocu
 fn check(store: PrototypeStore, recipe: &str, second_module: bool) {
     let doc = project(&store, recipe, second_module);
     let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("bench".into(), store);
+    runtime.install_context("bench".into(), store).unwrap();
     let initial = runtime.state().clone();
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         runtime.replace_workspace(initial.clone()).unwrap();
@@ -172,7 +172,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let revision = rt.state().revision();
             let error = rt
                 .auto_plan(ProjectId(1), FactoryId(2))
@@ -205,7 +205,7 @@ fn a_power_cap_can_need_the_omitted_machine_and_a_preference_restores_it() {
             prefs.machine_preferences.push(FARMS[0].into());
             let mut rt = Runtime::from_document(pinned).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert!(
                 matches!(reply.status, SolveStatus::Solved { cost, .. } if (cost - 36.).abs() < 1e-8)
@@ -268,7 +268,7 @@ fn shortlist_notes_cover_both_scopes_and_quotes_only_when_truncated() {
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                 let located = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
                 let notes = &local.report.planning_notices;
@@ -359,7 +359,9 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
                 });
             }
             let mut runtime = Runtime::from_document(d).unwrap();
-            runtime.install_context("bench".into(), store.clone());
+            runtime
+                .install_context("bench".into(), store.clone())
+                .unwrap();
             let start = Instant::now();
             let solution = runtime.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             eprintln!("kmauts-1 disabled={disabled} elapsed={:?}", start.elapsed());
@@ -499,7 +501,7 @@ fn kmauts_enumerated_budget_and_frontier() {
         let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
         with_cap_and_universe(&mut doc, 110.);
         let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("bench".into(), store);
+        rt.install_context("bench".into(), store).unwrap();
         let now = Instant::now();
         let local = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         let SolveStatus::Solved { cost, .. } = local.status else {
@@ -542,7 +544,7 @@ fn kmauts_candidate_prices_can_page_seventy_million_fills() {
         let mut doc = kmauts_demand(&store, 200. * 0.068 / 150.);
         with_cap_and_universe(&mut doc, 110.);
         let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("bench".into(), store);
+        rt.install_context("bench".into(), store).unwrap();
         for scope in [
             AnalysisScope::Factory(FactoryId(2)),
             AnalysisScope::Universe(UniverseId(3)),

@@ -51,7 +51,7 @@ fn vanilla_gears_can_prefer_partial_modules_or_an_empty_beaconed_machine() {
             for mode in [PlanMode::Physical, PlanMode::Optimized] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                 let SolveStatus::Solved { cost, .. } = result.status else {
                     panic!("gear plan failed: {:?}", result.status);

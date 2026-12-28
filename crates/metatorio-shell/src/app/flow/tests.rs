@@ -84,7 +84,9 @@ fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<dyn Host> {
         entries.push(row);
     }
     let mut runtime = Runtime::from_document(document).unwrap();
-    runtime.install_context("demo".into(), PrototypeStore::load(&dump).unwrap());
+    runtime
+        .install_context("demo".into(), PrototypeStore::load(&dump).unwrap())
+        .unwrap();
     runtime.set_active_context(Some("demo".into()));
     let state = AppState::default();
     *state.runtime.lock().unwrap() = runtime;
@@ -218,7 +220,7 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
         .unwrap(),
     )
     .unwrap();
-    runtime.install_context("demo".into(), store);
+    runtime.install_context("demo".into(), store).unwrap();
     let version = runtime.input_version();
     let snapshot = runtime.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
     let state = AppState::default();
@@ -458,10 +460,15 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
     assert!(universe_sources(&host, sources.clone()).await.is_ok());
 
     let latest = request(host.state(), PROJECT, FACTORY);
-    host.state().runtime.lock().unwrap().install_context(
-        "demo".into(),
-        PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap(),
-    );
+    host.state()
+        .runtime
+        .lock()
+        .unwrap()
+        .install_context(
+            "demo".into(),
+            PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap(),
+        )
+        .unwrap();
     assert!(read(latest).await.is_err());
     assert!(universe_sources(&host, sources.clone()).await.is_err());
     // Restore a different workspace with exactly the same numerical IDs

@@ -167,7 +167,7 @@ fn configured(rating: u64) -> Extensions {
 
 fn preloaded(store: PrototypeStore) -> Runtime {
     let mut rt = Runtime::new();
-    rt.install_context("cached".into(), store);
+    rt.install_context("cached".into(), store).unwrap();
     rt
 }
 
@@ -230,7 +230,7 @@ fn embedding_checks_every_context_against_the_actual_installation() {
     let (_, active) =
         app::load_context_dump_with(&file, None, next.inspections.catalog_passes()).unwrap();
     let mut rt = preloaded(old);
-    rt.install_context("new".into(), active);
+    rt.install_context("new".into(), active).unwrap();
     rt.set_active_context(Some("new".into()));
     let err = AppState::with_extensions(next)
         .with_workspace(rt)

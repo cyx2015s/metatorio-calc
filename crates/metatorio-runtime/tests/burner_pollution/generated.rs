@@ -56,7 +56,8 @@ fn metered_and_deferred_recipes_must_both_speed_up_to_meet_the_target() {
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("py".into(), PrototypeStore::load(&data).unwrap());
+    rt.install_context("py".into(), PrototypeStore::load(&data).unwrap())
+        .unwrap();
 
     // At one of each product/s, the only possible split is 0.5 of each
     // machine: 0.35 carbon + 0.1 electric pollution. Area 9 + 0.015*100.
@@ -159,7 +160,7 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("py".into(), fixture());
+    rt.install_context("py".into(), fixture()).unwrap();
 
     let factory = rt.solve_snapshot_inputs(P, f.id).unwrap();
     let ordinary = solve_autoplan_column_gen(&factory, |_, _| {});

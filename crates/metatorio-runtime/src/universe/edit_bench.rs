@@ -58,7 +58,8 @@ fn seed(product: &str, sites: &[Location]) -> AppDocument {
 
 fn mount(store: &PrototypeStore, document: AppDocument) -> Runtime {
     let mut rt = Runtime::from_document(document).unwrap();
-    rt.install_context("edit-bench".into(), store.clone());
+    rt.install_context("edit-bench".into(), store.clone())
+        .unwrap();
     rt
 }
 

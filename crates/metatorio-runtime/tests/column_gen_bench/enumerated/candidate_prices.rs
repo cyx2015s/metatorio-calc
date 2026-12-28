@@ -85,7 +85,8 @@ fn a_tight_budget_prices_all_aliases_but_never_duplicates_the_primal() {
             penalty: Some(0.2),
         }];
         let mut rt = Runtime::from_document(d).unwrap();
-        rt.install_context("bench".into(), PrototypeStore::load(&press(130)).unwrap());
+        rt.install_context("bench".into(), PrototypeStore::load(&press(130)).unwrap())
+            .unwrap();
         let snap = rt
             .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
             .unwrap();
@@ -216,7 +217,8 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
             })
             .collect();
         let mut rt = Runtime::from_document(d).unwrap();
-        rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap());
+        rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap())
+            .unwrap();
         for scope in [
             AnalysisScope::Factory(FactoryId(2)),
             AnalysisScope::Universe(UniverseId(3)),

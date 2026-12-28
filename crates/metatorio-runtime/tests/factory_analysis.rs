@@ -193,7 +193,7 @@ fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runti
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("ctx".into(), store);
+    runtime.install_context("ctx".into(), store).unwrap();
     runtime
 }
 fn start(

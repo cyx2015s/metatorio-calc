@@ -105,7 +105,8 @@ fn failed_replay_distinguishes_unrepresentable_inlets_from_invalid_limits() {
             [(15.5, 15.9, true), (15.9, 15.5, false), (17., 18., false)]
         {
             let (d, _, _) = source(kind, lo, hi);
-            rt.install_context("energy".into(), PrototypeStore::load(&d).unwrap());
+            rt.install_context("energy".into(), PrototypeStore::load(&d).unwrap())
+                .unwrap();
             let SolveStatus::NotSolved { description: f, .. } =
                 rt.solve_factory(P, F).unwrap().status
             else {

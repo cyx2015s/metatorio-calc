@@ -435,10 +435,12 @@ fn every_insertion_path_rejects_nonfinite_values_without_publishing() {
 #[test]
 fn adding_an_individual_term_checks_the_flow_when_a_catalog_is_installed() {
     let mut runtime = Runtime::from_document(base()).unwrap();
-    runtime.install_context(
-        "game".into(),
-        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    runtime
+        .install_context(
+            "game".into(),
+            metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+        )
+        .unwrap();
     let id = runtime
         .dispatch(expression(TargetExpressionAction::Add {
             id: None,

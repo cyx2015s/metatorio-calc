@@ -616,7 +616,8 @@ fn mounted(mut doc: AppDocument) -> Runtime {
     rt.install_context(
         "demo".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     rt
 }
 

@@ -39,7 +39,7 @@ fn model() -> Runtime {
         "recipe":{"cheap":recipe("clean",1),"lean":recipe("clean",3),"smoke":recipe("hot",2)}
     }))
     .unwrap();
-    rt.install_context("ctx".into(), store);
+    rt.install_context("ctx".into(), store).unwrap();
     for action in [
         SettingAction::replace::<settings::fields::Solver>(LpSolver::Highs),
         SettingAction::replace::<settings::fields::OrbitalTransportCosts>(OrbitalTransportCosts {

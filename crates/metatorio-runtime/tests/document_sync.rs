@@ -63,7 +63,8 @@ fn background_file_and_ipc_readers_publish_exactly_their_captured_world() {
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     let patch = r.sync_task(Some(initial));
     let changed = serde_json::to_value(r.sync_document(Some(initial))).unwrap();
     assert_eq!(changed["update"]["kind"], "factory-row");
@@ -110,7 +111,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
             .collect::<std::collections::HashMap<_, _>>()
     };
     assert!(stamps(&runtime).is_empty());
-    runtime.install_context("a".into(), store());
+    runtime.install_context("a".into(), store()).unwrap();
     runtime.set_active_context(Some("a".into()));
     let first = stamps(&runtime);
     assert_eq!(first.len(), 2);
@@ -121,14 +122,14 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     let universe = runtime
         .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
         .unwrap();
-    runtime.install_context("b".into(), store());
+    runtime.install_context("b".into(), store()).unwrap();
     assert_eq!(stamps(&runtime)[&ProjectId(4)], first[&ProjectId(4)]);
     runtime.set_active_context(Some("b".into()));
     runtime.set_active_context(Some("a".into()));
     let switched = stamps(&runtime);
     assert_eq!(switched[&ProjectId(1)], pinned);
     assert_ne!(switched[&ProjectId(4)], first[&ProjectId(4)]);
-    runtime.install_context("a".into(), store());
+    runtime.install_context("a".into(), store()).unwrap();
     let replaced = stamps(&runtime);
     assert_ne!(replaced[&ProjectId(1)], pinned);
     assert_ne!(replaced[&ProjectId(4)], switched[&ProjectId(4)]);
@@ -659,13 +660,15 @@ fn raising_the_shared_quality_ceiling_cannot_be_reported_as_a_table_only_edit() 
         .unwrap(),
     )
     .unwrap();
-    runtime.install_context(
-        "game".into(),
-        metatorio_data::store::PrototypeStore::load(&json!({
-            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}}, "item":{"ore":{}}
-        }))
-        .unwrap(),
-    );
+    runtime
+        .install_context(
+            "game".into(),
+            metatorio_data::store::PrototypeStore::load(&json!({
+                "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}}, "item":{"ore":{}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     let before = runtime.state().read_snapshot();
     runtime
         .dispatch(AppMessage::Factory {

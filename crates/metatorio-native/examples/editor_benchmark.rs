@@ -32,7 +32,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut document = scenario::document(n);
         document.projects[0].context_id = Some("test".into());
         let mut runtime = Runtime::from_document(document)?;
-        runtime.install_context("test".into(), store.clone());
+        runtime
+            .install_context("test".into(), store.clone())
+            .unwrap();
         let ctx = Context::default();
         let mut editor = Editor::default();
         let start = Instant::now();

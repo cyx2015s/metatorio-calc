@@ -340,7 +340,9 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("probe".into(), store.clone());
+    runtime
+        .install_context("probe".into(), store.clone())
+        .unwrap();
     let options = LayoutOptions::default();
     let factories = runtime
         .state()

@@ -43,13 +43,15 @@ fn annotated(preserve: bool) -> RuntimeState {
 fn mount(state: RuntimeState) -> Runtime {
     let mut runtime = Runtime::new();
     runtime.replace_workspace(state).unwrap();
-    runtime.install_context(
-        "game".into(),
-        PrototypeStore::load(&json!({
-            "planet":{"nauvis":{}},"item":{"ore":{"stack_size":50,"weight":2000}}
-        }))
-        .unwrap(),
-    );
+    runtime
+        .install_context(
+            "game".into(),
+            PrototypeStore::load(&json!({
+                "planet":{"nauvis":{}},"item":{"ore":{"stack_size":50,"weight":2000}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     runtime.set_active_context(Some("game".into()));
     runtime
 }

@@ -488,7 +488,7 @@ mod tests {
                         ["normal", "uncommon", "rare", "epic", "legendary"]
                     );
                     let mut rt = Runtime::new();
-                    rt.install_context("asset".into(), store);
+                    rt.install_context("asset".into(), store).unwrap();
                     rt.set_active_context(Some("asset".into()));
                     rt.import_project_file(parsed).unwrap();
                     eprintln!(

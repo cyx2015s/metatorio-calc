@@ -40,7 +40,9 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
     };
     let mut runtime = Runtime::new();
     let context = "py".to_owned();
-    runtime.install_context(context.clone(), build(&[]));
+    runtime
+        .install_context(context.clone(), build(&[]))
+        .unwrap();
     runtime.set_active_context(Some(context.clone()));
     runtime
         .dispatch(AppMessage::Application(ApplicationAction::NewProject {
@@ -88,7 +90,9 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
     let observed = runtime.project_settings_snapshot(project).unwrap();
 
     let plan = ("@scope", "research");
-    runtime.install_context(context.clone(), build(&[plan]));
+    runtime
+        .install_context(context.clone(), build(&[plan]))
+        .unwrap();
     assert!(unlocked(&runtime, SHARED));
     assert!(!unlocked(&runtime, EXCLUSIVE));
     observed.resolve_accessibility();
@@ -111,7 +115,9 @@ fn a_project_can_research_an_independent_route_but_cannot_reopen_a_retired_grant
     assert!(!unlocked(&runtime, UNFLAGGED));
 
     // A positive grant does not require the two unrelated technologies.
-    runtime.install_context(context, build(&[plan, ("fawogae-upgrade", "acidosis")]));
+    runtime
+        .install_context(context, build(&[plan, ("fawogae-upgrade", "acidosis")]))
+        .unwrap();
     for name in [SHARED, UNFLAGGED, EXCLUSIVE] {
         assert!(unlocked(&runtime, name), "{name}");
     }

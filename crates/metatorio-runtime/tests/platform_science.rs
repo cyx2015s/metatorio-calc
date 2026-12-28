@@ -17,7 +17,7 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
         "asteroid-chunk": {"chunk-entity": {"minable": {"mining_time": 1, "result": "chunk-item"}}}
     })).unwrap();
     let mut runtime = Runtime::new();
-    runtime.install_context("test".into(), store);
+    runtime.install_context("test".into(), store).unwrap();
     runtime.set_active_context(Some("test".into()));
     let created = runtime
         .dispatch(AppMessage::Application(ApplicationAction::NewProject {

@@ -390,7 +390,7 @@ fn runtime_solver_balances_heating_against_net_reactor_output() {
             ..Default::default()
         })
         .unwrap();
-        runtime.install_context("test".into(), fixture());
+        runtime.install_context("test".into(), fixture()).unwrap();
         runtime.set_active_context(Some("test".into()));
         let result = runtime.solve_factory(ProjectId(1), FactoryId(1)).unwrap();
         let SolveStatus::Solved { cost, .. } = result.status else {

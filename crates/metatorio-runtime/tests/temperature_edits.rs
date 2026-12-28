@@ -260,8 +260,8 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
         }}}))
         .unwrap()
     };
-    rt.install_context("game".into(), exchanger());
-    rt.install_context("other".into(), electric());
+    rt.install_context("game".into(), exchanger()).unwrap();
+    rt.install_context("other".into(), electric()).unwrap();
     rt.set_active_context(Some("other".into()));
     for id in [3, 5] {
         reject(&mut rt, edit(id, TemperatureEdit::Output(Some(500))));
@@ -273,7 +273,7 @@ fn prototype_gates_follow_the_project_after_refresh_and_preserve_history() {
         );
     }
     let first = rt.state().read_snapshot();
-    rt.install_context("game".into(), electric());
+    rt.install_context("game".into(), electric()).unwrap();
     for id in [3, 5] {
         reject(&mut rt, edit(id, TemperatureEdit::Heat(Some(5001.))));
         assert!(
@@ -313,7 +313,8 @@ fn boiler_controls_obey_the_current_device_in_both_scopes() {
             "energy_source":{"type":"heat","min_working_temperature":4999.75}
         }}}))
         .unwrap(),
-    );
+    )
+    .unwrap();
     for id in [3, 5] {
         reject(&mut rt, edit(id, TemperatureEdit::Output(Some(500))));
         for invalid in [100., 4999.75] {
@@ -357,7 +358,8 @@ fn fluid_fuel_requires_a_matching_thermal_source_on_each_machine() {
             (json!({"type":"electric"}), false),
         ] {
             let data = json!({(group):{"device":{"energy_source":source}}});
-            rt.install_context("game".into(), PrototypeStore::load(&data).unwrap());
+            rt.install_context("game".into(), PrototypeStore::load(&data).unwrap())
+                .unwrap();
             for id in [3, 5] {
                 let set = edit(id, TemperatureEdit::Fuel(Some(115)));
                 if allowed {
@@ -397,7 +399,8 @@ fn thermal_reactor_document() -> AppDocument {
 
 fn thermal_reactor(document: AppDocument) -> Runtime {
     let mut rt = Runtime::from_document(document).unwrap();
-    rt.install_context("game".into(), reactor_store(false));
+    rt.install_context("game".into(), reactor_store(false))
+        .unwrap();
     rt
 }
 
@@ -421,7 +424,8 @@ fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
         assert!((flow[&input] + rate).abs() < 1e-9);
         assert!((flow[&DualVar::heat_at(1000.)] - 1_000_000.).abs() < 1e-6);
     }
-    rt.install_context("game".into(), reactor_store(true));
+    rt.install_context("game".into(), reactor_store(true))
+        .unwrap();
     reject(&mut rt, edit(3, TemperatureEdit::Fuel(Some(315))));
 }
 

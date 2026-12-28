@@ -32,7 +32,7 @@ fn runtime() -> Runtime {
     }]}))
     .unwrap();
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("catalog".into(), catalog());
+    rt.install_context("catalog".into(), catalog()).unwrap();
     rt
 }
 
@@ -194,7 +194,7 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
         assert_eq!(actual.created.mechanics, expected.created.mechanics);
 
         let guard = rt.edit_guard(P).unwrap();
-        rt.install_context("catalog".into(), catalog());
+        rt.install_context("catalog".into(), catalog()).unwrap();
         assert_eq!(
             rt.dispatch_checked(&guard, request).unwrap_err().code,
             "stale-edit"

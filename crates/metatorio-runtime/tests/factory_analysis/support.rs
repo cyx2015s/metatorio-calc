@@ -96,7 +96,7 @@ fn setup(
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("ctx".into(), data);
+    runtime.install_context("ctx".into(), data).unwrap();
     runtime
 }
 

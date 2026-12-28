@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     runtime.install_context(
         "test".into(),
         metatorio_shell::app::load_store_from_dump(&dump).unwrap(),
-    );
+    )?;
     // Initial file and host versions must come from one real IPC response.
     let mut data = {
         let start = runtime.sync_document(None);

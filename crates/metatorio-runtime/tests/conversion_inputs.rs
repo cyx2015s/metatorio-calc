@@ -75,7 +75,7 @@ fn runtime() -> Runtime {
             "external_inputs":[{"id":6,"flow":{"location":here,"flow":ore},"penalty":2}],
             "targets":[{"id":7,"flow":{"location":here,"flow":part},"amount":1}]}]
     }]})).unwrap()).unwrap();
-    rt.install_context("game".into(), store);
+    rt.install_context("game".into(), store).unwrap();
     rt
 }
 
@@ -249,7 +249,7 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
         .unwrap(),
     )
     .unwrap();
-    rt.install_context("game".into(), store.clone());
+    rt.install_context("game".into(), store.clone()).unwrap();
     let before = rt.state().read_snapshot();
     assert!(
         rt.solve_factory(P, F)

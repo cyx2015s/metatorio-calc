@@ -32,7 +32,9 @@ fn runtime(with_zero: bool) -> Runtime {
     }]}))
     .unwrap();
     let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("game".into(), PrototypeStore::load(&json!({})).unwrap());
+    runtime
+        .install_context("game".into(), PrototypeStore::load(&json!({})).unwrap())
+        .unwrap();
     runtime
 }
 

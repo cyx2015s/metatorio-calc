@@ -51,7 +51,7 @@ fn local(extensions: Extensions) -> Arc<dyn Host> {
             "results":[{"type":"item","name":"plate","amount":1}]}}
     }))
     .unwrap();
-    runtime.install_context("press".into(), store);
+    runtime.install_context("press".into(), store).unwrap();
     runtime.set_active_context(Some("press".into()));
     // Mounting a workspace must replace its previous defaults, too.
     Arc::new(Local(

@@ -53,6 +53,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::metrics::MeasuredGrades;
 use crate::auto_plan::Enumeration;
 use crate::document::{AppDocument, InfiniteTechLevel, ProjectSettings};
+use crate::factorio::{CatalogPasses, ProjectLoader};
 use crate::id::{FactoryId, MechanicId, ProjectId};
 use crate::message::{
     AppMessage, ApplicationAction, PlanningAction, ProjectAction, RuntimeCommand,
@@ -289,6 +290,7 @@ pub struct InstalledContext {
 #[derive(Debug)]
 pub struct Runtime {
     games: metatorio_games::Games,
+    catalog_passes: CatalogPasses,
     state: RuntimeState,
     session: edit::Session,
     /// 上下文 id → 原型仓库。用 `Arc` 持有，使「取快照去锁外求解」是
@@ -309,17 +311,37 @@ pub struct Runtime {
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self::with_games(crate::factorio::bundled())
+        Self::with_games(crate::factorio::bundled()).expect("invalid built-in Factorio imports")
     }
 }
 
 impl Runtime {
     /// Create a runtime with an explicit, immutable host installation.
     /// The document does not get to choose or install executable code.
-    pub fn with_games(games: metatorio_games::Games) -> Self {
+    pub fn with_games(games: metatorio_games::Games) -> Result<Self, RuntimeError> {
+        let loader = ProjectLoader::for_games(&games).map_err(RuntimeError::InvalidValue)?;
+        Ok(Self::with_loader(&loader))
+    }
+
+    /// Reuse the exact prepared installation, including private host imports.
+    /// Repeating prepare would give configurable passes a different identity.
+    pub fn with_loader(loader: &ProjectLoader) -> Self {
+        Self::empty(
+            loader.games().clone(),
+            loader.catalog_passes().clone(),
+            RuntimeState::with_inspectors(loader.settings().clone()),
+        )
+    }
+
+    fn empty(
+        games: metatorio_games::Games,
+        catalog_passes: CatalogPasses,
+        state: RuntimeState,
+    ) -> Self {
         Self {
             games,
-            state: RuntimeState::default(),
+            catalog_passes,
+            state,
             session: Default::default(),
             contexts: HashMap::new(),
             active_context: None,
@@ -335,12 +357,53 @@ impl Runtime {
         &self.games
     }
 
+    /// Clone this handle before decoding a dump off-lock. Installation
+    /// verifies its receipt against the then-current requirements.
+    pub fn catalog_passes(&self) -> &CatalogPasses {
+        &self.catalog_passes
+    }
+
     /// Reinstallation invalidates in-flight computations even for A → B → A.
-    /// It cannot change the file revision, history or catalog identity.
-    pub fn install_games(&mut self, games: metatorio_games::Games) {
+    /// Reuse [Self::install_loader] for catalogs loaded by a separate host
+    /// or with host-specific import hooks. Binding newly recognized settings
+    /// can normalize their saved representation as in [Self::attach_inspectors].
+    pub fn install_games(&mut self, games: metatorio_games::Games) -> Result<(), RuntimeError> {
         if self.games.same_instance(&games) {
-            return;
+            return Ok(());
         }
+        if self.games.same_imports::<crate::factorio::Project>(&games) {
+            self.activate(games);
+            return Ok(());
+        }
+        let loader = ProjectLoader::for_games(&games).map_err(RuntimeError::InvalidValue)?;
+        self.install_loader(&loader)
+    }
+
+    /// Validate inactive catalogs too: a change of active context or a
+    /// history step can expose them without a further load. Binding settings
+    /// checks the whole undo/redo stack and is the last fallible operation.
+    pub fn install_loader(&mut self, loader: &ProjectLoader) -> Result<(), RuntimeError> {
+        if self.games.same_instance(loader.games())
+            && self.catalog_passes.same_instance(loader.catalog_passes())
+            && self
+                .state
+                .inspection_registry()
+                .equivalent(loader.settings())
+        {
+            return Ok(());
+        }
+        for (id, installed) in &self.contexts {
+            loader
+                .catalog_passes()
+                .check_context(id, &installed.store)?;
+        }
+        self.state.attach_inspectors(loader.settings())?;
+        self.catalog_passes = loader.catalog_passes().clone();
+        self.activate(loader.games().clone());
+        Ok(())
+    }
+
+    fn activate(&mut self, games: metatorio_games::Games) {
         self.games = games;
         self.invalidate_accessibility();
         let generation = self.input_version().accessibility_epoch;
@@ -478,11 +541,13 @@ impl Runtime {
     }
 
     /// 按稳定上下文 ID 注册已加载的原型仓库。
-    pub fn install_context(&mut self, context_id: String, prototype: PrototypeStore) {
-        self.install_shared(context_id, Arc::new(prototype));
-    }
-
-    fn install_shared(&mut self, context_id: String, store: Arc<PrototypeStore>) {
+    pub fn install_context(
+        &mut self,
+        context_id: String,
+        prototype: PrototypeStore,
+    ) -> Result<(), RuntimeError> {
+        self.catalog_passes.check_context(&context_id, &prototype)?;
+        let store = Arc::new(prototype);
         // 换了 store，之前的依赖图与可达性结果作废。
         self.invalidate_accessibility();
         let generation = self.input_version().accessibility_epoch;
@@ -495,6 +560,7 @@ impl Runtime {
                 generation,
             },
         );
+        Ok(())
     }
 
     /// 从内存移除指定上下文的仓库（不影响磁盘缓存）。
@@ -2676,10 +2742,12 @@ mod tests {
             "/../../assets/data-raw-dump.json"
         ))
         .unwrap();
-        runtime.install_context(
-            "edit-bench".into(),
-            PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap(),
-        );
+        runtime
+            .install_context(
+                "edit-bench".into(),
+                PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap(),
+            )
+            .unwrap();
         runtime.auto_plan(project, factory).unwrap();
         let target = factory_rows(&runtime, project, factory)
             .target_id(0)
@@ -2889,10 +2957,12 @@ mod tests {
                 }
             }
         });
-        runtime.install_context(
-            "test-context".to_string(),
-            PrototypeStore::load(&dump).unwrap(),
-        );
+        runtime
+            .install_context(
+                "test-context".to_string(),
+                PrototypeStore::load(&dump).unwrap(),
+            )
+            .unwrap();
         runtime.set_active_context(Some("test-context".to_string()));
         runtime
     }
@@ -2957,10 +3027,12 @@ mod tests {
                 }
             }
         });
-        runtime.install_context(
-            "test-context".to_string(),
-            PrototypeStore::load(&dump).unwrap(),
-        );
+        runtime
+            .install_context(
+                "test-context".to_string(),
+                PrototypeStore::load(&dump).unwrap(),
+            )
+            .unwrap();
         runtime.set_active_context(Some("test-context".to_string()));
         runtime
     }
@@ -2997,10 +3069,12 @@ mod tests {
             },
             "assembling-machine": {}
         });
-        runtime.install_context(
-            "test-context".to_string(),
-            PrototypeStore::load(&dump).unwrap(),
-        );
+        runtime
+            .install_context(
+                "test-context".to_string(),
+                PrototypeStore::load(&dump).unwrap(),
+            )
+            .unwrap();
         runtime.set_active_context(Some("test-context".to_string()));
         runtime
     }
@@ -3291,10 +3365,12 @@ mod tests {
                 }
             }
         });
-        runtime.install_context(
-            "test-context".to_string(),
-            PrototypeStore::load(&dump).unwrap(),
-        );
+        runtime
+            .install_context(
+                "test-context".to_string(),
+                PrototypeStore::load(&dump).unwrap(),
+            )
+            .unwrap();
         runtime.set_active_context(Some("test-context".to_string()));
         let project = new_project(&mut runtime);
 
@@ -3376,10 +3452,12 @@ mod tests {
                 }
             }
         });
-        runtime.install_context(
-            "test-context".to_string(),
-            PrototypeStore::load(&dump).unwrap(),
-        );
+        runtime
+            .install_context(
+                "test-context".to_string(),
+                PrototypeStore::load(&dump).unwrap(),
+            )
+            .unwrap();
         runtime.set_active_context(Some("test-context".to_string()));
         let project = new_project(&mut runtime);
         dispatch_project(
@@ -3486,10 +3564,12 @@ mod tests {
             "recipe": {},
             "technology": {}
         });
-        runtime.install_context(
-            "test-context".to_string(),
-            PrototypeStore::load(&dump).unwrap(),
-        );
+        runtime
+            .install_context(
+                "test-context".to_string(),
+                PrototypeStore::load(&dump).unwrap(),
+            )
+            .unwrap();
         runtime.set_active_context(Some("test-context".to_string()));
         let project = new_project(&mut runtime);
         dispatch_project(
@@ -3681,10 +3761,12 @@ mod tests {
             "recipe": {},
             "technology": {}
         });
-        runtime.install_context(
-            "test-context".to_string(),
-            PrototypeStore::load(&dump).unwrap(),
-        );
+        runtime
+            .install_context(
+                "test-context".to_string(),
+                PrototypeStore::load(&dump).unwrap(),
+            )
+            .unwrap();
         runtime.set_active_context(Some("test-context".to_string()));
         let project = new_project(&mut runtime);
         dispatch_setting(
@@ -4534,7 +4616,9 @@ mod tests {
         let mut runtime = load_runtime();
         // A second, distinct context becomes active.
         let other = json!({ "item": {} });
-        runtime.install_context("other".to_string(), PrototypeStore::load(&other).unwrap());
+        runtime
+            .install_context("other".to_string(), PrototypeStore::load(&other).unwrap())
+            .unwrap();
         runtime.set_active_context(Some("other".to_string()));
 
         runtime
@@ -5019,7 +5103,7 @@ mod tests {
         let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
         let store = PrototypeStore::load(&dump).expect("dump 加载失败");
         let mut runtime = Runtime::new();
-        runtime.install_context("py".to_string(), store);
+        runtime.install_context("py".to_string(), store).unwrap();
         runtime.set_active_context(Some("py".to_string()));
         let project = new_project(&mut runtime);
         runtime
@@ -5126,7 +5210,9 @@ mod tests {
         use metatorio_data::{RecipeComponent, TechnologyComponent};
 
         let mut runtime = Runtime::new();
-        runtime.install_context("py".to_string(), store.clone());
+        runtime
+            .install_context("py".to_string(), store.clone())
+            .unwrap();
         runtime.set_active_context(Some("py".to_string()));
         let project = new_project(&mut runtime);
         // 默认设置:空里程碑(未设置默认里程碑) → forced 空集。
@@ -5315,7 +5401,9 @@ mod tests {
         use metatorio_data::{BoilerComponent, RecipeComponent, TechnologyComponent};
 
         let mut runtime = Runtime::new();
-        runtime.install_context("py".to_string(), store.clone());
+        runtime
+            .install_context("py".to_string(), store.clone())
+            .unwrap();
         runtime.set_active_context(Some("py".to_string()));
         let project = new_project(&mut runtime);
         let access = runtime.project_accessibility(project).unwrap();
@@ -5600,7 +5688,7 @@ mod tests {
         let store = PrototypeStore::load(&dump).expect("dump 加载失败");
 
         let mut runtime = Runtime::from_document(doc).unwrap();
-        runtime.install_context(context_id, store);
+        runtime.install_context(context_id, store).unwrap();
         Some((runtime, project, factory))
     }
 
@@ -5679,7 +5767,7 @@ mod tests {
         let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
         let store = PrototypeStore::load(&dump).expect("dump 加载失败");
         let mut runtime = Runtime::from_document(doc).unwrap();
-        runtime.install_context(context_id, store);
+        runtime.install_context(context_id, store).unwrap();
         let source = runtime
             .state
             .read_scope(project, crate::analysis::AnalysisScope::Factory(factory))

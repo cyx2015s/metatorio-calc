@@ -179,7 +179,7 @@ fn enter_on_the_conflict_frame_cannot_submit_a_stale_temperature() {
         let mut runtime = Runtime::from_document(doc).unwrap();
         let store = || metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap();
         if change == "reinstalled" {
-            runtime.install_context("test".into(), store());
+            runtime.install_context("test".into(), store()).unwrap();
             runtime.set_active_context(Some("test".into()));
         }
         let mut ui = Frame::new(&runtime);
@@ -196,14 +196,14 @@ fn enter_on_the_conflict_frame_cannot_submit_a_stale_temperature() {
                 .replace_workspace(RuntimeState::new(scenario::document(7)).unwrap())
                 .unwrap(),
             "reinstalled" | "unrelated" | "pinned-late" => {
-                runtime.install_context("test".into(), store());
+                runtime.install_context("test".into(), store()).unwrap();
             }
             "pinned-cycle" | "other-removed" => {
-                runtime.install_context("test".into(), store());
+                runtime.install_context("test".into(), store()).unwrap();
                 runtime.remove_context("test");
             }
             "other-default" | "activated" | "default-cycle" => {
-                runtime.install_context("other".into(), store());
+                runtime.install_context("other".into(), store()).unwrap();
                 runtime.set_active_context(Some("other".into()));
                 if change == "default-cycle" {
                     runtime.set_active_context(None);
@@ -365,7 +365,8 @@ fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
 fn loaded() -> Runtime {
     let mut r = Runtime::from_document(scenario::demo()).unwrap();
     let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-    r.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
+    r.install_context("game".into(), app::load_store_from_dump(&asset).unwrap())
+        .unwrap();
     r.set_active_context(Some("game".into()));
     r
 }
@@ -381,7 +382,9 @@ fn repaired_siblings_are_editable_without_retargeting_same_ids_in_another_scope(
     project.universes[0].mechanics[1].id = iron;
     let mut runtime = Runtime::from_document(document).unwrap();
     let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-    runtime.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
+    runtime
+        .install_context("game".into(), app::load_store_from_dump(&asset).unwrap())
+        .unwrap();
     runtime.set_active_context(Some("game".into()));
 
     let scope = Scope::new(ProjectId(1), FactoryId(2));

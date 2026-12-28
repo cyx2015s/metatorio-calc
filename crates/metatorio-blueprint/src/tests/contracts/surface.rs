@@ -19,7 +19,9 @@ fn runtime(store: &PrototypeStore, factories: Vec<FactoryDocument>) -> Runtime {
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("catalog".into(), store.clone());
+    runtime
+        .install_context("catalog".into(), store.clone())
+        .unwrap();
     runtime
 }
 

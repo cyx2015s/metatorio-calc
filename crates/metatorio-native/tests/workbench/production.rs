@@ -32,7 +32,7 @@ fn paired(mechanic: Value) -> Runtime {
     }]}))
     .unwrap();
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("demo".into(), game());
+    rt.install_context("demo".into(), game()).unwrap();
     rt
 }
 
@@ -180,7 +180,7 @@ fn manual_machine_picker_uses_the_opening_row_and_catalog_generation() {
         assert!(visible(&mut f, "换用 stamper · rare"));
         if stale {
             // No visible change to any name or to the document revision.
-            rt.install_context("demo".into(), game());
+            rt.install_context("demo".into(), game()).unwrap();
         } else {
             rt.dispatch(there.toggle(M, false)).unwrap();
         }
@@ -215,7 +215,8 @@ fn a_missing_grade_requires_an_explicit_choice_even_if_only_normal_exists() {
             "recipe":{"plate":{}},"assembling-machine":{"press":{"crafting_speed":1}}
         }))
         .unwrap(),
-    );
+    )
+    .unwrap();
     let mut f = Frame::new(&rt);
     f.click("更换机器");
     f.click("应用机器");
@@ -248,7 +249,8 @@ fn an_installed_module_can_be_removed_without_its_machine_or_catalogue() {
             if offline {
                 rt.remove_context("demo");
             } else {
-                rt.install_context("demo".into(), PrototypeStore::load(&json!({})).unwrap());
+                rt.install_context("demo".into(), PrototypeStore::load(&json!({})).unwrap())
+                    .unwrap();
             }
             let mut f = Frame::new(&rt);
             f.editor.select(scope);

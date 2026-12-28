@@ -489,7 +489,8 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     rt.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     rt.set_active_context(Some("game".into()));
     let first = rt
         .state()

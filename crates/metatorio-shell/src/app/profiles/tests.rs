@@ -434,13 +434,18 @@ async fn blueprint_rejects_a_different_profile_installed_under_the_same_id() {
     assert!(catalog::blueprint_ports(state, &first, &store).is_ok());
 
     // The file and its digest are unchanged, only the runtime projection differs.
-    let newer = profile::prepare(RAW, &rules(&base).replace("#1", "#2")).unwrap();
+    // Load the correct passes, but deliberately give the new projection
+    // the old cache key. The source proof must still reject the old bytes.
+    let passes = state.catalog_passes().unwrap();
+    let newer = profile::prepare_with(RAW, &rules(&base).replace("#1", "#2"), |b| passes.attach(b))
+        .unwrap();
     assert_ne!(store.profile_id(), newer.store.profile_id());
     state
         .runtime
         .lock()
         .unwrap()
-        .install_context(first.clone(), newer.store);
+        .install_context(first.clone(), newer.store)
+        .unwrap();
     let replacement = context_store_arc(state, &first).await.unwrap();
     assert!(catalog::blueprint_ports(state, &first, &store).is_err());
     assert!(
@@ -502,10 +507,15 @@ end
         let view = preview_profile(state, base, &input, vec![]).unwrap();
         assert_eq!(view.into_rules().unwrap(), expected);
         // Even matching values do not authorize an unverified replacement.
-        state.runtime.lock().unwrap().install_context(
-            base.to_owned(),
-            PrototypeStore::load(&serde_json::from_slice(RAW).unwrap()).unwrap(),
-        );
+        state
+            .runtime
+            .lock()
+            .unwrap()
+            .install_context(
+                base.to_owned(),
+                PrototypeStore::load(&serde_json::from_slice(RAW).unwrap()).unwrap(),
+            )
+            .unwrap();
         let error = preview_profile(state, base, &input, vec![]).unwrap_err();
         assert!(error.contains("来源"), "{error}");
     }

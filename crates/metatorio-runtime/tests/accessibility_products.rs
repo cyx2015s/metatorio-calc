@@ -17,7 +17,9 @@ fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_
         "technology": {"advanced": {"unit": {"count": 1, "time": 1, "ingredients": [["pack", 1]]}}}
     });
     let mut runtime = Runtime::new();
-    runtime.install_context("test".into(), PrototypeStore::load(&dump).unwrap());
+    runtime
+        .install_context("test".into(), PrototypeStore::load(&dump).unwrap())
+        .unwrap();
     runtime.set_active_context(Some("test".into()));
     runtime
         .dispatch(AppMessage::Application(ApplicationAction::NewProject {

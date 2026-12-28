@@ -160,7 +160,7 @@ fn build_runtime(store: PrototypeStore, factory: FactoryDocument, remote: bool) 
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("test".into(), store);
+    rt.install_context("test".into(), store).unwrap();
     rt
 }
 fn solve(rt: &mut Runtime) -> SolveStatus {

@@ -178,14 +178,16 @@ fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
 
     let mut rt_full = Runtime::from_document(doc.clone()).unwrap();
     PlanMode::Physical.install(&mut rt_full);
-    rt_full.install_context(ctx_id.clone(), store.clone());
+    rt_full
+        .install_context(ctx_id.clone(), store.clone())
+        .unwrap();
     let t0 = Instant::now();
     let full_res = rt_full.auto_plan(project_id, factory_id);
     let full_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let mut rt_cg = Runtime::from_document(doc.clone()).unwrap();
     PlanMode::Optimized.install(&mut rt_cg);
-    rt_cg.install_context(ctx_id, store.clone());
+    rt_cg.install_context(ctx_id, store.clone()).unwrap();
     let t1 = Instant::now();
     let cg_res = rt_cg.auto_plan(project_id, factory_id);
     let cg_ms = t1.elapsed().as_secs_f64() * 1000.0;
@@ -424,7 +426,8 @@ fn measure_universe(
     let universe = &project.universes[0];
     let mut rt = Runtime::from_document(doc.clone()).unwrap();
     mode.install(&mut rt);
-    rt.install_context(project.context_id.clone().unwrap(), store.clone());
+    rt.install_context(project.context_id.clone().unwrap(), store.clone())
+        .unwrap();
     let start = Instant::now();
     let result = rt
         .auto_plan_universe(project.id, universe.id)
@@ -531,7 +534,8 @@ fn pricing_timings() {
                 rt.install_context(
                     project.context_id.clone().unwrap_or_else(|| "bench".into()),
                     store.clone(),
-                );
+                )
+                .unwrap();
                 let start = Instant::now();
                 let result = rt.auto_plan(project.id, project.factories[0].id).unwrap();
                 let SolveStatus::Solved { cost, .. } = result.status else {
@@ -587,7 +591,8 @@ fn stress_universe_file() {
         rt.install_context(
             context,
             PrototypeStore::load(&serde_json::from_slice(&dump).unwrap()).unwrap(),
-        );
+        )
+        .unwrap();
         let target = metatorio_runtime::analysis::AnalysisScope::Universe(uid);
         let effective = *rt
             .state()

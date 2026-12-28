@@ -15,6 +15,7 @@ pub struct NewProjectTask {
     context_id: String,
     installed: InstalledContext,
     games: metatorio_games::Games,
+    passes: super::CatalogPasses,
 }
 
 pub struct PreparedProject {
@@ -33,6 +34,7 @@ impl Runtime {
             context_id: id.to_owned(),
             installed: installed.clone(),
             games: self.games().clone(),
+            passes: self.catalog_passes().clone(),
         })
     }
 }
@@ -57,11 +59,12 @@ impl NewProjectTask {
             context_id,
             installed,
             games,
+            passes,
         } = self;
         let generation = installed.generation;
         // Reuse the installed graph, never silently install the default
         // providers in a worker belonging to a different host.
-        let mut draft = Runtime::with_games(games);
+        let mut draft = Runtime::empty(games, passes, Default::default());
         draft.contexts.insert(context_id.clone(), installed);
         draft.set_active_context(Some(context_id));
         let (project, factory) = draft.state.create_project(

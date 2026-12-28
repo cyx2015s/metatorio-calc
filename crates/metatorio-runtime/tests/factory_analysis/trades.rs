@@ -24,7 +24,8 @@ fn empty() -> Runtime {
             "asteroid-chunk":{"dust":{"minable":{"result":"gear","count":1}}}
         }))
         .unwrap(),
-    );
+    )
+    .unwrap();
     rt
 }
 

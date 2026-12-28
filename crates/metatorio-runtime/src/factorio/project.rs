@@ -4,10 +4,7 @@
 
 use crate::RuntimeError;
 use crate::state::{ChildOf, DisplayAnnotation, Entity, RowAnnotation, read::ReadSnapshot};
-use crate::{
-    Diagnostic, ProjectId, ProjectImport, Runtime, analysis::AnalysisScope,
-    settings::InspectionRegistry,
-};
+use crate::{Diagnostic, ProjectId, ProjectImport, Runtime, analysis::AnalysisScope};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Document, Empty, Games, Source, Writable};
 use serde::{Deserialize, Serialize};
@@ -161,19 +158,17 @@ impl Project {
     /// Bind only a fresh workspace. File and memory importers share all
     /// migration, ambiguity checks and saved context identity checks.
     pub(super) fn from_import(
-        games: Games,
+        loader: &super::ProjectLoader,
         file: ProjectImport,
         context_id: String,
         store: PrototypeStore,
         selection: Selection,
-        inspectors: &InspectionRegistry,
     ) -> Result<Self, String> {
         let Selection { project, scope } = selection;
-        let mut runtime = Runtime::with_games(games);
+        let mut runtime = Runtime::with_loader(loader);
         runtime
-            .attach_inspectors(inspectors)
+            .install_context(context_id.clone(), store)
             .map_err(|e| e.to_string())?;
-        runtime.install_context(context_id.clone(), store);
         runtime.set_active_context(Some(context_id.clone()));
         let (flag, expected) = match scope {
             Some(AnalysisScope::Universe(id)) => ("universe", Some(id.0)),

@@ -184,7 +184,7 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("press".into(), store);
+    runtime.install_context("press".into(), store).unwrap();
     runtime
 }
 

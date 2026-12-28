@@ -289,7 +289,8 @@ fn old_conflicting_prices_are_migrated_once_preserving_the_pre_migration_objecti
     r.install_context(
         "game".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     let messages = r.state().import_notices(P);
     for name in ["factory", "universe"] {
         assert!(

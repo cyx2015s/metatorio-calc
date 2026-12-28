@@ -755,7 +755,9 @@ pub(crate) mod tests {
             ..Default::default()
         })
         .unwrap();
-        runtime.install_context("test".into(), store.clone());
+        runtime
+            .install_context("test".into(), store.clone())
+            .unwrap();
         runtime
     }
 
@@ -1138,7 +1140,9 @@ pub(crate) mod tests {
             projects: vec![project],
         };
         let mut runtime = Runtime::from_document(document).unwrap();
-        runtime.install_context("vanilla".to_string(), store);
+        runtime
+            .install_context("vanilla".to_string(), store)
+            .unwrap();
         runtime.set_active_context(Some("vanilla".to_string()));
         let result = runtime
             .auto_plan(ProjectId(1), FactoryId(2))
@@ -1218,7 +1222,9 @@ pub(crate) mod tests {
             projects: vec![project],
         };
         let mut runtime = Runtime::from_document(document).unwrap();
-        runtime.install_context("vanilla".to_string(), store);
+        runtime
+            .install_context("vanilla".to_string(), store)
+            .unwrap();
         runtime.set_active_context(Some("vanilla".to_string()));
         let result = runtime
             .auto_plan_universe(ProjectId(1), UniverseId(2))
@@ -1295,7 +1301,9 @@ pub(crate) mod tests {
             projects: vec![project],
         };
         let mut runtime = Runtime::from_document(document).unwrap();
-        runtime.install_context("vanilla".to_string(), store);
+        runtime
+            .install_context("vanilla".to_string(), store)
+            .unwrap();
         runtime.set_active_context(Some("vanilla".to_string()));
         let result = runtime
             .auto_plan_universe(ProjectId(1), UniverseId(2))

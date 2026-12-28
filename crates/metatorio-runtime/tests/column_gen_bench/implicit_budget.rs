@@ -72,7 +72,7 @@ fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
             let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let (p, u) = (ProjectId(1), UniverseId(2));
                 let plan = rt.auto_plan_universe(p, u).unwrap();
                 let UniverseSolveStatus::Solved {

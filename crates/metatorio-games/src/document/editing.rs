@@ -162,7 +162,7 @@ impl Games {
         r: &'a EditRequest,
     ) -> Result<impl FnOnce(Source<'_>) -> Result<EditReply, String> + 'a, String> {
         let index = self.game_index(&r.game)?;
-        let cmd = self.0[index].editor(&r.capability, r.provider.as_deref())?;
+        let cmd = self.entries[index].editor(&r.capability, r.provider.as_deref())?;
         Ok(move |source: Source<'_>| {
             let doc = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
             let next = doc.apply(&cmd, &r.input)?;
@@ -186,7 +186,7 @@ impl Session {
         provider: Option<&str>,
         input: &str,
     ) -> Result<Option<Self>, String> {
-        let game = &self.games.0[self.game];
+        let game = &self.games.entries[self.game];
         self.apply(&game.editor(capability, provider)?, input)
     }
 
@@ -201,7 +201,7 @@ impl Session {
     }
     /// Save through the native writer without pricing, export or solving.
     pub fn save(&self) -> Result<SavedDocument, String> {
-        let game = &self.games.0[self.game];
+        let game = &self.games.entries[self.game];
         let save = game
             .document_reader()?
             .save

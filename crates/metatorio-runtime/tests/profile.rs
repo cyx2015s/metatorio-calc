@@ -73,7 +73,7 @@ fn runtime(recipe: &str, machine: &str, enabled: bool, preserve: bool) -> Runtim
             "mechanics":[{"id":U_ROW,"enabled":enabled,"mechanic":{"type":"local","location":Location::Space,"mechanic":row}}]}]
     }]})).unwrap())
     .unwrap();
-    rt.install_context("effective".into(), store());
+    rt.install_context("effective".into(), store()).unwrap();
     rt
 }
 

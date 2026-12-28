@@ -140,7 +140,8 @@ fn guarded_names_follow_only_the_addressed_scope_and_reject_aba() {
         r.install_context(
             "A".into(),
             metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-        );
+        )
+        .unwrap();
         stale(&mut r, &fresh, rename);
     }
 }
@@ -294,10 +295,10 @@ fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
     };
     stale(&mut r, &future, close.clone());
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
-    r.install_context("A".into(), store());
+    r.install_context("A".into(), store()).unwrap();
     stale(&mut r, &first, close.clone());
     let pinned = r.edit_guard(P).unwrap();
-    r.install_context("B".into(), store());
+    r.install_context("B".into(), store()).unwrap();
     r.set_active_context(Some("B".into()));
     r.check_edit(&pinned, &close).unwrap();
     let other = r.edit_guard(ProjectId(8)).unwrap();
@@ -312,7 +313,7 @@ fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
         ),
     );
     r.check_edit(&pinned, &close).unwrap();
-    r.install_context("A".into(), store());
+    r.install_context("A".into(), store()).unwrap();
     stale(&mut r, &pinned, close.clone());
     let opened = r.edit_guard(P).unwrap();
     r.dispatch_checked(&opened, close.clone()).unwrap();
@@ -449,7 +450,8 @@ fn replacing_the_world_expires_guards_and_plans_even_at_the_same_revision() {
     r.install_context(
         "A".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     let old = r.edit_guard(P).unwrap();
     let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
@@ -477,7 +479,8 @@ fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
     r.install_context(
         "A".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
     let original = r.state().read_snapshot();
@@ -528,7 +531,8 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
     r.install_context(
         "A".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
     let original = *r
@@ -565,10 +569,12 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
 fn a_blueprint_uses_the_captured_store_for_its_dump_and_its_graph() {
     let mut runtime = fixture();
     for key in ["A", "B"] {
-        runtime.install_context(
-            key.to_owned(),
-            metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-        );
+        runtime
+            .install_context(
+                key.to_owned(),
+                metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+            )
+            .unwrap();
     }
     runtime.set_active_context(Some("A".into()));
     let following = |rt: &Runtime| {
@@ -599,7 +605,8 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
     r.install_context(
         "A".into(),
         metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
-    );
+    )
+    .unwrap();
     let scope = FactoryId(2);
     let old = local(r.state().read_scope(P, FACTORY).unwrap(), 0)
         .to_mechanic()
@@ -672,7 +679,7 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
         (read(P), read(other))
     };
     let original = synchronized(&runtime);
-    runtime.install_context("B".into(), store());
+    runtime.install_context("B".into(), store()).unwrap();
     assert_eq!(synchronized(&runtime), original);
     runtime.set_active_context(Some("B".into()));
     let active = synchronized(&runtime);
@@ -687,7 +694,7 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
         &original.1,
         project(other, ProjectAction::SetName { name: "old".into() }),
     );
-    runtime.install_context("A".into(), store());
+    runtime.install_context("A".into(), store()).unwrap();
     let loaded = synchronized(&runtime);
     assert_ne!(loaded.0, original.0);
     assert_eq!(loaded.1, detached.1);
@@ -697,7 +704,7 @@ fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound
     assert_ne!(after.0, loaded.0);
     assert_eq!(after.1, detached.1);
     stale(&mut runtime, &original.0, enabled(3, false));
-    runtime.install_context("B".into(), store());
+    runtime.install_context("B".into(), store()).unwrap();
     runtime.remove_context("B");
     assert_eq!(synchronized(&runtime), after);
     runtime

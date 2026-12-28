@@ -33,7 +33,9 @@ fn fixture(supply_plate: bool) -> MetatorioMcp {
         doc.projects[0].factories[0].external_inputs.pop().unwrap();
     }
     let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("game".into(), PrototypeStore::load(&dump).unwrap());
+    runtime
+        .install_context("game".into(), PrototypeStore::load(&dump).unwrap())
+        .unwrap();
     let state = AppState::default();
     *state.runtime.lock().unwrap() = runtime;
     MetatorioMcp::for_tests(Arc::new(TestHost { state }))

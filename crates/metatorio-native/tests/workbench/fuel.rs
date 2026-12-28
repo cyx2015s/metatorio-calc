@@ -10,7 +10,9 @@ fn item(id: &str, quality: &str) -> Fuel {
 }
 
 fn install(runtime: &mut Runtime, dump: serde_json::Value) {
-    runtime.install_context("test".into(), PrototypeStore::load(&dump).unwrap());
+    runtime
+        .install_context("test".into(), PrototypeStore::load(&dump).unwrap())
+        .unwrap();
     runtime.set_active_context(Some("test".into()));
 }
 

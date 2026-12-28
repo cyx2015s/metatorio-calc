@@ -72,7 +72,7 @@ fn install_data(rt: &mut Runtime) {
             "tower":{"module_slots":2,"quality_affects_module_slots":true,
             "allowed_module_categories":["boost"],"allowed_effects":["speed"]}}
     })).unwrap();
-    rt.install_context("game".into(), store);
+    rt.install_context("game".into(), store).unwrap();
 }
 
 fn try_offline(rt: &Runtime, edit: AppMessage) {
@@ -612,7 +612,8 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
     row.machine = normal("assembling-machine-2");
     row.recipe = normal("iron-gear-wheel");
     let mut rt = Runtime::from_document(document).unwrap();
-    rt.install_context("game".into(), PrototypeStore::load(&selected).unwrap());
+    rt.install_context("game".into(), PrototypeStore::load(&selected).unwrap())
+        .unwrap();
     let mut modules = ModuleConfig {
         modules: vec![normal("productivity-module"); 2],
         beacons: vec![BeaconConfig {

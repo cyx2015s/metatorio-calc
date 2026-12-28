@@ -65,7 +65,8 @@ fn install(data: &Value, project: ProjectDocument) -> Runtime {
         ..Default::default()
     })
     .unwrap();
-    rt.install_context("power".into(), PrototypeStore::load(data).unwrap());
+    rt.install_context("power".into(), PrototypeStore::load(data).unwrap())
+        .unwrap();
     rt
 }
 

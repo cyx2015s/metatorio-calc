@@ -71,7 +71,7 @@ fn editing_while_solving_and_filtering() {
     let store = load_store_from_dump(&path).unwrap();
     for n in [32, 10_000] {
         let mut r = Runtime::from_document(scenario::document(n)).unwrap();
-        r.install_context("game".into(), store.clone());
+        r.install_context("game".into(), store.clone()).unwrap();
         r.set_active_context(Some("game".into()));
         let ctx = Context::default();
         metatorio_native::configure(&ctx);
@@ -119,7 +119,7 @@ fn render_saved_factory() {
     let p = runtime.state().project_rows().next().expect("project");
     let id = p.context_id().expect("pinned context").to_owned();
     let store = load_store_from_dump(Path::new(&dump)).unwrap();
-    runtime.install_context(id.clone(), store);
+    runtime.install_context(id.clone(), store).unwrap();
     runtime.set_active_context(Some(id));
     let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
     let scope = session.first_scope().expect("non-empty project");

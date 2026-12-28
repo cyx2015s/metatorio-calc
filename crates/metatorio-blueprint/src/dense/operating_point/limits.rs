@@ -127,7 +127,9 @@ fn solve_using(
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("ctx".into(), store.clone());
+    runtime
+        .install_context("ctx".into(), store.clone())
+        .unwrap();
     let snapshot = runtime.solve_snapshot_inputs(ProjectId(1), f.id).unwrap();
     let (result, game) = snapshot
         .solve_with_environment(&snapshot.resolve_accessibility())

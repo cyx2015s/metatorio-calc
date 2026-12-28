@@ -60,7 +60,7 @@ fn runtime(row: Value, enabled: bool) -> Runtime {
             "hard":{"category":"hard-solid","minable":{"mining_time":1,"result":"part"}}
         }
     })).unwrap();
-    rt.install_context("game".into(), store);
+    rt.install_context("game".into(), store).unwrap();
     rt
 }
 

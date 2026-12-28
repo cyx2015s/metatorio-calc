@@ -41,7 +41,7 @@ fn quality_runtime(project: serde_json::Value) -> Runtime {
         }
     }))
     .unwrap();
-    runtime.install_context("game".into(), store);
+    runtime.install_context("game".into(), store).unwrap();
     runtime.set_active_context(Some("game".into()));
     runtime
 }
@@ -343,7 +343,8 @@ fn settings_and_rows_cannot_replace_each_others_drafts_or_follow_stale_guards() 
             r.install_context(
                 "new".into(),
                 metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap(),
-            );
+            )
+            .unwrap();
             r.set_active_context(Some("new".into()));
         } else {
             r.dispatch(AppMessage::Settings {

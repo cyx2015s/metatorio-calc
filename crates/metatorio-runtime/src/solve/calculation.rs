@@ -495,7 +495,7 @@ mod tests {
             "external_inputs":[{"id":9,"flow":"Electricity","penalty":5.0},{"id":10,"flow":ore,"penalty":7.0}]
         }]}]})).unwrap();
         let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("main".into(), catalog());
+        rt.install_context("main".into(), catalog()).unwrap();
         rt
     }
 
@@ -606,7 +606,7 @@ mod tests {
         );
         assert!(matches!(job(&rt).table, Input::Full(_)));
         compare(&mut rt, 77.);
-        rt.install_context("main".into(), catalog());
+        rt.install_context("main".into(), catalog()).unwrap();
         assert!(matches!(job(&rt).table, Input::Full(_)));
         let pinned = saved.solve_with(&saved.resolve_accessibility()).unwrap();
         assert_eq!(pinned.revision, saved.revision);

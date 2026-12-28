@@ -16,7 +16,9 @@ fn load_demo_runtime() -> Runtime {
 fn load_runtime(dump: serde_json::Value) -> Runtime {
     let prototype = metatorio_data::store::PrototypeStore::load(&dump).unwrap();
     let mut runtime = Runtime::new();
-    runtime.install_context("demo-context".to_string(), prototype);
+    runtime
+        .install_context("demo-context".to_string(), prototype)
+        .unwrap();
     runtime.set_active_context(Some("demo-context".to_string()));
     runtime
 }

@@ -261,7 +261,9 @@ fn build(
         ..Default::default()
     })
     .unwrap();
-    runtime.install_context("ctx".into(), store.clone());
+    runtime
+        .install_context("ctx".into(), store.clone())
+        .unwrap();
     let snapshot = runtime
         .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
         .unwrap();

@@ -123,7 +123,8 @@ async fn replacement_rejects_old_store_handles_and_the_cache_retains_at_most_one
             .runtime
             .lock()
             .unwrap()
-            .install_context(id.into(), store);
+            .install_context(id.into(), store)
+            .unwrap();
     };
     install("id", "one");
     let store = context_store_arc(&state, "id").await.unwrap();
@@ -222,7 +223,8 @@ async fn blueprint_source_for_a_legacy_alias_is_bound_to_the_installed_store() {
         .runtime
         .lock()
         .unwrap()
-        .install_context(alias.into(), replacement);
+        .install_context(alias.into(), replacement)
+        .unwrap();
     assert!(blueprint_ports(&state, alias, &store).is_err());
     let current = context_store_arc(&state, alias).await.unwrap();
     let ports = blueprint_ports(&state, alias, &current).unwrap();

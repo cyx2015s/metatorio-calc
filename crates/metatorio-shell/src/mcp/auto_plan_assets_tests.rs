@@ -68,7 +68,9 @@ fn handler(asset: &str) -> MetatorioMcp {
     let state = AppState::default();
     {
         let mut runtime = state.runtime.lock().unwrap();
-        runtime.install_context("asset".into(), store(asset).clone());
+        runtime
+            .install_context("asset".into(), store(asset).clone())
+            .unwrap();
         runtime.set_active_context(Some("asset".into()));
     }
     MetatorioMcp::for_tests(Arc::new(TestHost { state }))
@@ -114,7 +116,8 @@ fn desktop_and_mcp_infer_only_in_range_integer_temperatures() {
             .runtime
             .lock()
             .unwrap()
-            .install_context(index.context_id.clone(), store.clone());
+            .install_context(index.context_id.clone(), store.clone())
+            .unwrap();
         let detail = prototype_detail(
             &state,
             index.context_id.clone(),

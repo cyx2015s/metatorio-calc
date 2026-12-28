@@ -80,7 +80,8 @@ fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
             "targets":[{"id":5,"flow":LocatedDualVar::new(here,water),"amount":1200}]}]
     }]})).unwrap();
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("se".into(), PrototypeStore::load(d).unwrap());
+    rt.install_context("se".into(), PrototypeStore::load(d).unwrap())
+        .unwrap();
     rt
 }
 

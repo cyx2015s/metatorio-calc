@@ -35,7 +35,7 @@ fn setup(
         "recipe":if local_production {json!({"plate":{"enabled":true,"energy_required":1,"ingredients":[],"results":[{"type":"item","name":"plate","amount":1}]}})} else {json!({})}
     })).unwrap();
     let mut runtime = Runtime::new();
-    runtime.install_context("test".into(), store);
+    runtime.install_context("test".into(), store).unwrap();
     runtime.set_active_context(Some("test".into()));
     let p = send(
         &mut runtime,

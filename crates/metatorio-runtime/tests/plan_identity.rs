@@ -46,7 +46,7 @@ fn freight() -> Runtime {
     }]}))
     .unwrap();
     let mut runtime = Runtime::from_document(doc).unwrap();
-    runtime.install_context("cargo".into(), store);
+    runtime.install_context("cargo".into(), store).unwrap();
     runtime.set_active_context(Some("cargo".into()));
     runtime
 }

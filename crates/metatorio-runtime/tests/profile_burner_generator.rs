@@ -55,7 +55,7 @@ fn runtime_with_rows(factory_row: &serde_json::Value, universe_row: &serde_json:
     });
     let store = prepare(&raw, &rules.to_string()).unwrap().store;
     let mut rt = Runtime::from_document(document(factory_row, universe_row)).unwrap();
-    rt.install_context("force".into(), store);
+    rt.install_context("force".into(), store).unwrap();
     rt
 }
 

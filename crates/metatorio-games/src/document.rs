@@ -248,9 +248,21 @@ impl Games {
     }
 
     fn document_game<D: Document>(&self) -> Option<&Game> {
-        self.0.iter().find(|game| {
+        self.entries.iter().find(|game| {
             game.id == D::GAME && game.reader.is_some_and(|r| r.document == TypeId::of::<D>())
         })
+    }
+
+    /// Can an existing typed workspace retain its prepared fields and
+    /// catalog passes? All providers of an enabled service are prepared.
+    /// A different default is harmless. A newly blocked dependency can
+    /// remove an import even if the choice was for another capability.
+    pub fn same_imports<D: Document>(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.installation, &other.installation)
+            && self
+                .document_game::<D>()
+                .zip(other.document_game::<D>())
+                .is_some_and(|(a, b)| a.prepare_order == b.prepare_order)
     }
 
     /// Embedded workspaces build their own catalog outside [Games::open].
@@ -279,7 +291,8 @@ impl Games {
         r: &'a Request,
     ) -> Result<impl FnOnce(Source<'_>) -> Result<Reply, String> + 'a, String> {
         let index = self.game_index(&r.game)?;
-        let command = self.0[index].command(r.capability.as_deref(), r.provider.as_deref())?;
+        let command =
+            self.entries[index].command(r.capability.as_deref(), r.provider.as_deref())?;
         Ok(move |source: Source<'_>| {
             let session = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
             session.dispatch(command, r.input.as_deref().unwrap_or("{}"))
@@ -287,7 +300,7 @@ impl Games {
     }
 
     fn game_index(&self, game: &str) -> Result<usize, String> {
-        self.0
+        self.entries
             .iter()
             .position(|g| g.id == game)
             .ok_or_else(|| format!("未注册游戏 {game:?}"))
@@ -300,18 +313,18 @@ impl Games {
     /// Label for a required companion file, if any. A host can prompt for
     /// it before opening the document, without requesting any JSON schemas.
     pub fn companion(&self, game: &str) -> Result<Option<&'static str>, String> {
-        Ok(self.0[self.game_index(game)?].document_reader()?.data)
+        Ok(self.entries[self.game_index(game)?].document_reader()?.data)
     }
 
     fn load(&self, index: usize, source: Source<'_>, selection: &str) -> Result<Session, String> {
-        let game = &self.0[index].id;
-        let reader = self.0[index].document_reader()?;
+        let game = &self.entries[index].id;
+        let reader = self.entries[index].document_reader()?;
         match (reader.data, source.data) {
             (Some(label), None) => return Err(format!("游戏 {game} 需要 {label}")),
             (None, Some(_)) => return Err(format!("游戏 {game} 不接受附加数据")),
             _ => {}
         }
-        let document = self.0[index]
+        let document = self.entries[index]
             .with_imports(|imports| (reader.open)(self, imports, source, selection))?;
         Ok(Session {
             games: self.clone(),
@@ -372,13 +385,13 @@ impl Session {
         input: &str,
     ) -> Result<Reply, String> {
         self.dispatch(
-            self.games.0[self.game].command(capability, provider)?,
+            self.games.entries[self.game].command(capability, provider)?,
             input,
         )
     }
 
     fn dispatch(&self, command: Option<Command<'_>>, input: &str) -> Result<Reply, String> {
-        let game = &self.games.0[self.game];
+        let game = &self.games.entries[self.game];
         let (capability, provider, result) = if let Some(Command { handler, selected }) = command {
             let result = (handler.invoke)(&self.document, selected, input)?;
             (

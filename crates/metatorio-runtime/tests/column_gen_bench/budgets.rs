@@ -99,7 +99,7 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
                 let run = |mode: PlanMode| {
                     let mut rt = Runtime::from_document(doc.clone()).unwrap();
                     mode.install(&mut rt);
-                    rt.install_context("bench".into(), store.clone());
+                    rt.install_context("bench".into(), store.clone()).unwrap();
                     let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                     let SolveStatus::Solved { cost, .. } = solution.status else {
                         panic!()
@@ -144,7 +144,7 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     doc.projects[0].settings.solver = ProjectSettings::default().solver;
     let runtime = |doc: &AppDocument| {
         let mut rt = Runtime::from_document(doc.clone()).unwrap();
-        rt.install_context("bench".into(), store.clone());
+        rt.install_context("bench".into(), store.clone()).unwrap();
         rt
     };
     let mut rt = runtime(&doc);
@@ -245,7 +245,7 @@ fn two_sided_soft_requirement_prices_delayed_work_in_physical_units() {
                 for mode in [PlanMode::Physical, PlanMode::Optimized] {
                     let mut rt = Runtime::from_document(doc.clone()).unwrap();
                     mode.install(&mut rt);
-                    rt.install_context("bench".into(), store.clone());
+                    rt.install_context("bench".into(), store.clone()).unwrap();
                     let plan = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
                     let stats = plan.report.plan.as_ref().unwrap();
                     assert_eq!(
@@ -277,7 +277,7 @@ fn impossible_budget_leaves_no_partial_plan_or_history() {
     column_generation_session(|| {
         let (store, doc) = side_project(1., Some(0.75));
         let mut rt = Runtime::from_document(doc).unwrap();
-        rt.install_context("bench".into(), store);
+        rt.install_context("bench".into(), store).unwrap();
         let before = rt.state().read_snapshot().export_document();
         let revision = rt.state().revision();
         assert!(rt.auto_plan(ProjectId(1), FactoryId(2)).is_err());
@@ -291,7 +291,9 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
     column_generation_session(|| {
         let (store, doc) = side_project(1., Some(1.5));
         let mut initial = Runtime::from_document(doc).unwrap();
-        initial.install_context("bench".into(), store.clone());
+        initial
+            .install_context("bench".into(), store.clone())
+            .unwrap();
         initial.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
         let mut before = initial.state().read_snapshot().export_document();
         let project = &mut before.projects[0];
@@ -307,7 +309,7 @@ fn replacement_reenables_the_only_budget_feasible_configuration_in_one_edit() {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             let mut rt = Runtime::from_document(before.clone()).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let revision = rt.state().revision();
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             assert!(
@@ -353,7 +355,9 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
                 ..Default::default()
             });
         let mut runtime = Runtime::from_document(doc).unwrap();
-        runtime.install_context("bench".into(), store.clone());
+        runtime
+            .install_context("bench".into(), store.clone())
+            .unwrap();
         let snapshot = runtime.universe_snapshot_inputs(ProjectId(1), id).unwrap();
         metatorio_runtime::column_gen::solve_universe_autoplan_column_gen(&snapshot, |_, _| {})
     };
@@ -406,7 +410,7 @@ fn processing_units_with_a_binding_linear_budget() {
             }];
             let mut rt = Runtime::from_document(doc).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let start = Instant::now();
             let solution = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let SolveStatus::Solved { cost, .. } = solution.status else {
@@ -468,7 +472,7 @@ fn epic_circuit_reference_matches_full_enumeration() {
         let solve = |mode: PlanMode| {
             let mut rt = Runtime::from_document(epic_circuit()).unwrap();
             mode.install(&mut rt);
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
             let SolveStatus::Solved { cost, .. } = reply.status else {
                 panic!()
@@ -524,7 +528,7 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
                 });
             }
             let mut rt = Runtime::from_document(doc).unwrap();
-            rt.install_context("bench".into(), store.clone());
+            rt.install_context("bench".into(), store.clone()).unwrap();
             let reply = rt
                 .auto_plan(ProjectId(1), FactoryId(2))
                 .unwrap_or_else(|e| panic!("amount={amount} shared={shared}: {e:?}"));
@@ -608,7 +612,7 @@ fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget
             for mode in [PlanMode::Optimized, PlanMode::Physical] {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
-                rt.install_context("bench".into(), store.clone());
+                rt.install_context("bench".into(), store.clone()).unwrap();
                 let local = rt.auto_plan(ProjectId(1), FactoryId(2));
                 let located = rt.auto_plan_universe(ProjectId(1), UniverseId(5));
                 if cap == Some(2.) && penalty.is_none() {
