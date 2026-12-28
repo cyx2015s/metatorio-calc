@@ -309,7 +309,6 @@ pub(crate) struct Extracted {
     pub plan: FactoryPlan,
     /// Products with a proven internal outlet for stochastic excursions.
     pub standby: BTreeMap<String, usize>,
-    pub raw: Vec<BranchSpec>,
     pub curves: Vec<Option<capacity::Curve>>,
     pub exposures: std::sync::Arc<[Option<capacity::Exposure>]>,
 }
@@ -325,6 +324,57 @@ pub(crate) fn unsplit_plan(
 ) -> Result<Extracted, ExtractError> {
     let demand = ProductionDemand::extract(factory, status, store, proto_meta, game)?;
     material_plan(&demand, options)
+}
+
+/// Reference count for the dense router before any spare capacity.
+/// Use the same tolerance when reporting added machines.
+pub(crate) fn material_minimum(duty: f64) -> usize {
+    (duty - 1e-9).ceil().max(1.) as usize
+}
+
+/// One homogeneous physical loadout for an unchanged receiver. Multiple
+/// heterogeneous towers need a different realization certificate.
+pub(crate) fn recipe_beacon<'a>(
+    rm: &'a metatorio_core::RecipeMechanic,
+    store: &PrototypeStore,
+) -> Result<Option<(&'a metatorio_core::BeaconConfig, BranchBeaconSpec)>, ExtractError> {
+    let mut towers = rm.module_config.placed_beacons(store, &rm.machine.id);
+    let Some(bc) = towers.next() else {
+        return Ok(None);
+    };
+    let unsupported = || ExtractError::UnsupportedBeacon(rm.recipe.id.clone());
+    if towers.next().is_some() {
+        return Err(unsupported());
+    }
+    let recipe = store
+        .get(metatorio_data::store::PrototypeGroup::Recipe, &rm.recipe.id)
+        .and_then(|r| r.component::<metatorio_data::RecipeComponent>());
+    let geometry = BeaconRow::for_recipe(store, &rm.machine.id, &bc.beacon, recipe)
+        .for_config(bc.count, bc.share)
+        .ok_or_else(unsupported)?;
+    let slots = effective_beacon_module_slots(store, &bc.beacon);
+    let mut modules_per_beacon = Vec::new();
+    for (module, count) in &bc.modules {
+        let per_tower = count / bc.count;
+        if count % bc.count != 0 || per_tower > slots - modules_per_beacon.len() {
+            return Err(unsupported());
+        }
+        modules_per_beacon.extend(std::iter::repeat_n(
+            (module.id.clone(), module.quality.clone()),
+            per_tower,
+        ));
+    }
+    Ok(Some((
+        bc,
+        BranchBeaconSpec {
+            beacon: bc.beacon.id.clone(),
+            quality: bc.beacon.quality.clone(),
+            count_per_machine: bc.count,
+            share: bc.share,
+            geometry: Some(geometry),
+            modules_per_beacon,
+        },
+    )))
 }
 
 /// Preserve unsplit rows until the physical search chooses its own
@@ -343,7 +393,7 @@ pub(crate) fn material_plan(
         return Err(ExtractError::InvalidBeltSpeed);
     }
     let ctx = demand.context();
-    let mut raw_branches: Vec<BranchSpec> = Vec::new();
+    let mut units: Vec<BranchSpec> = Vec::new();
     let mut curves = BTreeMap::new();
     let mut exposures = BTreeMap::new();
     // Only borrow a loadout that is already used by a solved column.
@@ -363,6 +413,12 @@ pub(crate) fn material_plan(
             offsite.push(crate::BlueprintActivity::from_row(row, demand)?);
             continue;
         };
+        if sol.amount >= usize::MAX as f64 {
+            return Err(ExtractError::Mechanic(format!(
+                "机制 #{} 的机器数超出可表示范围",
+                sol.mechanic.0
+            )));
+        }
         onsite.push(sol.mechanic);
         let mut item_inputs = Vec::new();
         let mut item_outputs = Vec::new();
@@ -405,7 +461,7 @@ pub(crate) fn material_plan(
         } else {
             raw_fp
         };
-        let machine_count = (sol.amount - 1e-9).ceil().max(1.0) as usize;
+        let machine_count = material_minimum(sol.amount);
         let machine_modules: Vec<(String, String)> = rm
             .module_config
             .placed_modules(store, &rm.machine.id)
@@ -413,42 +469,7 @@ pub(crate) fn material_plan(
             .map(|m| (m.id.clone(), m.quality.clone()))
             .collect();
 
-        let mut towers = rm.module_config.placed_beacons(store, &rm.machine.id);
-        let local = towers.next();
-        let beacon = if let Some(bc) = local {
-            let unsupported = || ExtractError::UnsupportedBeacon(rm.recipe.id.clone());
-            if towers.next().is_some() {
-                return Err(unsupported());
-            }
-            let recipe = store
-                .get(metatorio_data::store::PrototypeGroup::Recipe, &rm.recipe.id)
-                .and_then(|r| r.component::<metatorio_data::RecipeComponent>());
-            let geometry = BeaconRow::for_recipe(store, &rm.machine.id, &bc.beacon, recipe)
-                .for_config(bc.count, bc.share)
-                .ok_or_else(unsupported)?;
-            let slots = effective_beacon_module_slots(store, &bc.beacon);
-            let mut modules_per_beacon = Vec::new();
-            for (module, count) in &bc.modules {
-                let per_tower = count / bc.count;
-                if count % bc.count != 0 || per_tower > slots - modules_per_beacon.len() {
-                    return Err(unsupported());
-                }
-                modules_per_beacon.extend(std::iter::repeat_n(
-                    (module.id.clone(), module.quality.clone()),
-                    per_tower,
-                ));
-            }
-            Some(BranchBeaconSpec {
-                beacon: bc.beacon.id.clone(),
-                quality: bc.beacon.quality.clone(),
-                count_per_machine: bc.count,
-                share: bc.share,
-                geometry: Some(geometry),
-                modules_per_beacon,
-            })
-        } else {
-            None
-        };
+        let (local, beacon) = recipe_beacon(rm, store)?.unzip();
 
         if !options.search.fixed_beacons
             && let Some(field) = local.or(nearby.as_ref())
@@ -461,14 +482,14 @@ pub(crate) fn material_plan(
             // no smaller powered footprint to trade a machine for.
             // Keep the sparse cover's full placement budget.
             if beacon.is_some() && (field.count > 1 || machine_count > 1) {
-                curves.insert(raw_branches.len(), profile.curve());
+                curves.insert(units.len(), profile.curve());
             }
-            exposures.insert(raw_branches.len(), profile);
+            exposures.insert(units.len(), profile);
         }
         item_inputs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        raw_branches.push(BranchSpec {
+        units.push(BranchSpec {
             activity: Some(sol.mechanic),
-            index: raw_branches.len(),
+            index: units.len(),
             recipe: rm.recipe.id.clone(),
             recipe_quality: rm.recipe.quality.clone(),
             machine: rm.machine.id.clone(),
@@ -489,35 +510,25 @@ pub(crate) fn material_plan(
         });
     }
 
-    if raw_branches.is_empty() {
+    if units.is_empty() {
         return Err(ExtractError::NoPlaceableBranches);
-    }
-
-    raw_branches.sort_by(|a, b| a.recipe.cmp(&b.recipe).then(a.machine.cmp(&b.machine)));
-    let mut raw_sup: BTreeMap<String, f64> = BTreeMap::new();
-    let mut raw_dem: BTreeMap<String, f64> = BTreeMap::new();
-    for b in &raw_branches {
-        for (k, r) in &b.item_outputs {
-            *raw_sup.entry(k.clone()).or_default() += *r;
-        }
-        for (k, r) in &b.item_inputs {
-            *raw_dem.entry(k.clone()).or_default() += *r;
-        }
-    }
-    let ext_names: Vec<String> = raw_dem
-        .iter()
-        .filter(|(k, d)| **d > raw_sup.get(*k).copied().unwrap_or(0.0) + 1e-6)
-        .map(|(k, _)| k.clone())
-        .collect();
-    let mut units = raw_branches.clone();
-    renewal::reserve(&mut units, &raw_dem, proto_meta);
-    let variable = recycling::variable_products(&units, proto_meta);
-    if !factory.strict_sink {
-        recycling::reserve(&mut units, &variable, &ext_names, belt_speed);
     }
 
     let cut = demand.boundary(onsite)?;
     let routing = handoff::Routing::project(demand, &cut)?;
+    let mut raw_dem: BTreeMap<String, f64> = BTreeMap::new();
+    for b in &units {
+        for (k, r) in &b.item_inputs {
+            *raw_dem.entry(k.clone()).or_default() += *r;
+        }
+    }
+    renewal::reserve(&mut units, &raw_dem, proto_meta);
+    let variable = recycling::variable_products(&units, proto_meta);
+    if !factory.strict_sink {
+        let ext_names = routing.items.incoming.keys().cloned().collect::<Vec<_>>();
+        recycling::reserve(&mut units, &variable, &ext_names, belt_speed);
+    }
+
     let target_outputs = routing.targets;
     let external_items_map = routing.items.incoming;
     let terrain_demand_items_map = routing.items.outgoing;
@@ -533,21 +544,16 @@ pub(crate) fn material_plan(
         }
     }
     let best_order = recycling::upstream_first(&units, (0..units.len()).collect());
-    // Carry the solved-row identity through both sorts. Two identical
-    // recipes may have different modules, quality or productivity.
-    let exposures = best_order
-        .iter()
-        .map(|&i| exposures.remove(&units[i].index))
-        .collect();
-    let curves = best_order
-        .iter()
-        .map(|&i| curves.remove(&units[i].index))
-        .collect();
+    // Stable solve order breaks ties. Move each branch exactly once,
+    // keeping its own curve and exposure even for repeated recipe names.
+    let exposures = best_order.iter().map(|&i| exposures.remove(&i)).collect();
+    let curves = best_order.iter().map(|&i| curves.remove(&i)).collect();
+    let mut units: Vec<_> = units.into_iter().map(Some).collect();
     let branches: Vec<BranchSpec> = best_order
         .into_iter()
         .enumerate()
         .map(|(new_idx, orig_idx)| {
-            let mut b = units[orig_idx].clone();
+            let mut b = units[orig_idx].take().expect("order is a permutation");
             b.index = new_idx;
             b
         })
@@ -610,7 +616,6 @@ pub(crate) fn material_plan(
     Ok(Extracted {
         plan,
         standby,
-        raw: raw_branches,
         curves,
         exposures,
     })

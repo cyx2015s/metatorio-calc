@@ -83,17 +83,19 @@ impl Energy {
         &mut self,
         ctx: &Context<'_>,
         source: &ProductionRow<'_>,
-        r: &RecipeMechanic,
         b: &BranchSpec,
         hits: usize,
         duty: f64,
-        quantity: f64,
+        claimed: f64,
     ) -> Result<(), String> {
         let err = || {
             format!(
                 "无法按实际信标覆盖复核机制 #{} 的产量与排放",
                 source.sol.mechanic.0
             )
+        };
+        let metatorio_core::Mechanic::Recipe(r) = source.mechanic else {
+            return Err(err());
         };
         let [inputs, outputs] = source.flows.as_slice() else {
             return Err(err());
@@ -122,9 +124,10 @@ impl Energy {
         }
         let (a, z) = recipe_port_flows(&tuned, ctx).ok_or_else(err)?;
         let ratio = material_ratios([inputs, outputs], [&a, &z]).ok_or_else(err)?;
-        if !(quantity > 0. && duty > 0.) || (ratio * duty - quantity).abs() > 1e-8 * quantity {
+        if !(ratio > 0. && duty > 0.) || (ratio - claimed).abs() > 1e-8 * ratio {
             return Err(err());
         }
+        let quantity = duty * claimed;
         // The fixed terms on both sides have their own installed-count
         // accounting above. Here compare working power and pollution only.
         for (variant, ports, scale) in [(r, [inputs, outputs], -quantity), (&tuned, [&a, &z], duty)]

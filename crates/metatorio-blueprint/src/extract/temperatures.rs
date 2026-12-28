@@ -47,7 +47,7 @@ impl Temperatures {
                     choices.push(*temperature);
                     if balances
                         .iter()
-                        .any(|b| b.flow == source.flow && b.amount < -1e-6)
+                        .any(|b| b.flow == source.flow && b.amount < 0.)
                     {
                         self.require(name, *temperature)?;
                         used = true;

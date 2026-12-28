@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use metatorio_core::DualVar;
 use metatorio_runtime::{document::FactoryDocument, solve::FlowBalance};
 
-use super::{ExtractError, item_key};
+use super::ExtractError;
 
 /// Ordinary targets add. Expression terms constrain the SAME balance however
 /// many equations mention it. A negative balance is a required input, already
@@ -82,35 +82,4 @@ pub(crate) fn resolve<'a>(
         resolved.push((flow, amount));
     }
     Ok(resolved)
-}
-
-/// The single-pipe material router is one projection of the typed goals.
-/// It cannot implement cooling edges or disjoint networks for one fluid.
-pub(crate) fn exports(
-    resolved: &[(&DualVar, f64)],
-    temperatures: &mut super::temperatures::Temperatures,
-) -> Result<Vec<(String, f64)>, ExtractError> {
-    let mut outputs = Vec::<(String, f64)>::new();
-    for &(flow, amount) in resolved {
-        if amount.abs() > 1e-9
-            && let DualVar::Fluid { name, temperature } = flow
-        {
-            temperatures.require(name, *temperature)?;
-        }
-        if amount <= 1e-9 {
-            continue;
-        }
-        let key = match flow {
-            DualVar::Item(id) => item_key(id),
-            DualVar::Fluid { name, .. } => format!("fluid:{name}"),
-            // Metrics such as electricity and pollution have no transport port.
-            _ => continue,
-        };
-        if let Some((_, total)) = outputs.iter_mut().find(|(k, _)| k == &key) {
-            *total += amount;
-        } else {
-            outputs.push((key, amount));
-        }
-    }
-    Ok(outputs)
 }

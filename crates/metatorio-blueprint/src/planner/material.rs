@@ -11,7 +11,8 @@ use metatorio_solver::CompensatedSum;
 use super::effects::Energy;
 use crate::{
     Blueprint, FactoryPlan, LayoutEffects, LayoutReport, ProductionDemand, ProductionRow,
-    RecipeAllocation, extract::item_key,
+    RecipeAllocation,
+    extract::{BranchBeaconSpec, item_key, recipe_beacon},
 };
 
 pub(crate) struct Allocation {
@@ -46,7 +47,7 @@ impl Gross {
 #[derive(Default)]
 struct Load {
     receivers: HashSet<usize>,
-    coverage: BTreeMap<usize, (CompensatedSum, CompensatedSum)>,
+    coverage: BTreeMap<usize, (CompensatedSum, f64)>,
     duty: CompensatedSum,
     equivalent: CompensatedSum,
 }
@@ -55,6 +56,7 @@ struct Slice<'a> {
     row: &'a ProductionRow<'a>,
     recipe: &'a metatorio_core::RecipeMechanic,
     drain: f64,
+    field: Option<BranchBeaconSpec>,
     groups: usize,
     assigned: CompensatedSum,
     duty: CompensatedSum,
@@ -78,13 +80,16 @@ pub(crate) fn audit(
                     row,
                     recipe: r,
                     drain: energy.reference(&ctx, r, row.remaining())?,
+                    field: recipe_beacon(r, demand.store)
+                        .map_err(|e| e.to_string())?
+                        .map(|(_, field)| field),
                     groups: 0,
                     assigned: CompensatedSum::default(),
                     duty: CompensatedSum::default(),
                 },
             );
             base = base
-                .checked_add((row.remaining() - 1e-9).ceil().max(1.) as usize)
+                .checked_add(crate::extract::material_minimum(row.remaining()))
                 .ok_or("所需设备数量溢出")?;
         }
     }
@@ -104,9 +109,14 @@ pub(crate) fn audit(
         {
             return Err(format!("{} 的实际覆盖与机器负荷不符", b.recipe));
         }
-        let (duty, units) = load.coverage.entry(receiver.coverage).or_default();
+        let (duty, ratio) = load
+            .coverage
+            .entry(receiver.coverage)
+            .or_insert((CompensatedSum::default(), receiver.relative_capacity));
+        if !same(*ratio, receiver.relative_capacity) {
+            return Err(format!("{} 的同配置、同覆盖机器具有不同产能倍率", b.recipe));
+        }
         duty.add(receiver.utilization);
-        units.add(receiver.utilization * receiver.relative_capacity);
         load.duty.add(receiver.utilization);
         load.equivalent
             .add(receiver.utilization * receiver.relative_capacity);
@@ -152,10 +162,25 @@ pub(crate) fn audit(
             task.assigned.add(duty);
             if let Some(load) = loads.get(&index) {
                 task.duty.add(actual);
-                for (&hits, (busy, original)) in &load.coverage {
-                    energy.retune(&ctx, row, recipe, b, hits, busy.value(), original.value())?;
+                for (&hits, (busy, ratio)) in &load.coverage {
+                    energy.retune(&ctx, row, b, hits, busy.value(), *ratio)?;
                 }
             } else {
+                // Physical pitch and sharing may change without changing
+                // the effects. A different count or loadout needs a witness.
+                let unchanged = match (&task.field, &b.beacon) {
+                    (None, None) => true,
+                    (Some(src), Some(dst)) => {
+                        src.beacon == dst.beacon
+                            && src.quality == dst.quality
+                            && src.count_per_machine == dst.count_per_machine
+                            && src.modules_per_beacon == dst.modules_per_beacon
+                    }
+                    _ => false,
+                };
+                if !unchanged {
+                    return Err(format!("机制 #{} 的信标配置变化但缺少接收负载记录", id.0));
+                }
                 task.duty.add(duty);
             }
             let share = duty / row.remaining();

@@ -84,7 +84,7 @@ impl Assembly {
     fn new(name: &str, demand: &Demand) -> Self {
         let plan = FactoryPlan {
             profile_id: demand.profile_id,
-            unverified_production: vec![],
+            unverified_production: demand.notes.clone(),
             name: name.to_owned(),
             branches: vec![],
             transfer_inventories: Default::default(),
@@ -108,7 +108,7 @@ impl Assembly {
             overflow_fluids: vec![],
             terrain_demand_items: vec![],
             terrain_demand_fluids: vec![],
-            offsite: vec![],
+            offsite: demand.offsite.clone(),
             installations: vec![],
             circuits: vec![],
             cold_start_loops: vec![],
@@ -388,29 +388,37 @@ pub(crate) fn search<'a>(
         status,
         metatorio_core::Context::new(store, game),
     );
-    let assembly = demand::project(source);
-    let cross = chain::accepts(source);
+    // All packers implement the same physical cut. In particular they
+    // cannot relabel an external purchase as an internal production target.
+    // Bound both the structured and the free-placement search before
+    // constructing dependency graphs. The site may have other activities.
+    if source
+        .activities()
+        .filter(|r| matches!(r.mechanic, metatorio_core::Mechanic::Recipe(_)))
+        .nth(MAX_BANKS)
+        .is_some()
+    {
+        return Err(format!("超过 {MAX_BANKS} 个机组的紧凑布局预算"));
+    }
+    let data = crate::extract::material_plan(source, options).map_err(|e| e.to_string())?;
+    let banks = &data.plan.branches;
+    if banks.iter().any(|b| {
+        crate::extract::material_minimum(b.exact_machines) > 1024
+            || !(1..=64).contains(&b.footprint.0)
+            || !(1..=64).contains(&b.footprint.1)
+    }) {
+        return Err("超出紧凑布局搜索预算".into());
+    }
+    let assembly = demand::project(&data.plan, store, ports);
+    let cross = banks
+        .iter()
+        .any(|b| b.beacon.is_some() || banks.len() > 1 && b.item_outputs.len() > 1);
     let demand = match &assembly {
         Ok(d) => Some(d),
         Err(e) if !cross && placement_trials == 0 => return Err(e.clone()),
         _ => None,
     };
     let speed = options.effective_belt_spec().items_per_sec;
-    if !speed.is_finite() || speed <= 0. {
-        return Err("无效的传送带速度".into());
-    }
-    // Bound search work on modded factories. Reaching a search limit is
-    // never evidence that the original production problem is infeasible.
-    if demand.is_some_and(|demand| {
-        demand.nodes.len() > MAX_BANKS
-            || demand.nodes.iter().any(|n| {
-                n.machine_count > 1024
-                    || !(1..=64).contains(&n.footprint.0)
-                    || !(1..=64).contains(&n.footprint.1)
-            })
-    }) {
-        return Err("超出紧凑布局搜索预算".into());
-    }
     // The small packers and floor search use single-word bit sets.
     // Larger acyclic jobs can still use the capacity-sliced scheduler.
     let cross = cross || demand.is_some_and(|d| d.nodes.len() > MAX_STEPS);
@@ -727,7 +735,7 @@ pub(crate) fn search<'a>(
                 placement_trials: if allow_guides { placement_trials } else { 0 },
                 structured,
             };
-            chain::search(source, &parts, search, &mut consider);
+            chain::search(&data, store, &parts, search, &mut consider);
         }
         // Keep the regular search path intact. A feasible repeated layout
         // must not pre-empt a smaller single-machine route.
@@ -971,6 +979,8 @@ mod tests {
         let outputs = vec![("automation-science-pack".into(), 2.5)];
         let demand = Demand {
             profile_id: None,
+            offsite: vec![],
+            notes: vec![],
             inferred_fuels: vec![],
             surplus: vec![],
             fluids: vec![],

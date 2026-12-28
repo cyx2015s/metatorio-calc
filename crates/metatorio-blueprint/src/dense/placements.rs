@@ -460,6 +460,8 @@ mod tests {
     fn demand(counts: &[usize]) -> Demand {
         Demand {
             profile_id: None,
+            offsite: vec![],
+            notes: vec![],
             inferred_fuels: vec![],
             surplus: vec![],
             nodes: counts

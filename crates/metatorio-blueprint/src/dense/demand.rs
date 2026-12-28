@@ -1,26 +1,26 @@
 //! Physical demand before choosing lanes, machine groups or any coordinates.
 //! Ports keep the full solved rate of the recipe, including its quality.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
-use metatorio_core::GameState;
-use metatorio_core::{DualVar, Flow, Mechanic};
-#[cfg(test)]
-use metatorio_data::store::PrototypeStore;
-use metatorio_data::{RecipeComponent, store::PrototypeGroup, types::Product};
+use metatorio_core::{DualVar, GameState, Mechanic};
+use metatorio_data::{
+    CraftingMachineComponent, RecipeComponent,
+    store::{PrototypeGroup, PrototypeStore},
+    types::{EnergySource, Product},
+};
 #[cfg(test)]
 use metatorio_runtime::{document::FactoryDocument, solve::SolveStatus};
 
-use crate::{
-    FluidPortRegistry, ProductionDemand, catalog,
-    extract::{BranchSpec, item_key, targets, temperatures::Temperatures},
-};
+use crate::{FactoryPlan, FluidPortRegistry, catalog, extract::BranchSpec};
 
 type Ports = Vec<(String, f64)>;
 
 #[derive(Debug, Clone)]
 pub(super) struct Demand {
+    pub offsite: Vec<crate::BlueprintActivity>,
+    pub notes: Vec<String>,
     pub profile_id: Option<metatorio_data::profile::ProfileId>,
     /// Producers precede consumers. No assumption about physical adjacency.
     pub nodes: Vec<Node>,
@@ -93,112 +93,22 @@ impl Node {
     }
 }
 
-fn ports(
-    flow: &Flow,
-    factor: f64,
-    temperatures: &mut Temperatures,
-) -> Result<(Ports, Ports), String> {
-    let mut items = Vec::new();
-    let mut fluids = Vec::new();
-    for (var, &rate) in flow {
-        if rate == 0.0 {
-            continue;
+/// Extraction already ordered producers before their consumers wherever
+/// possible. A feedback edge between different recipes needs the loop router.
+/// A catalyst returning to its own receiver has no separate predecessor.
+fn check_order(nodes: &[Node]) -> Result<(), String> {
+    let mut required = BTreeSet::new();
+    for node in nodes {
+        if node.outputs.iter().any(|(k, _)| required.contains(k)) {
+            return Err("配方依赖含物料循环".into());
         }
-        match var {
-            DualVar::Electricity | DualVar::Pollution { .. } | DualVar::ItemFuel { .. } => continue,
-            DualVar::Item(id) => {
-                let amount = rate * factor;
-                if !amount.is_finite() || amount <= 0.0 {
-                    return Err(format!("物料 {} 速率无效", id.id));
-                }
-                items.push((item_key(id), amount));
-            }
-            DualVar::Fluid { name, temperature } if factor < 0. => {
-                let amount = rate * factor;
-                if !amount.is_finite() || amount <= 0. {
-                    return Err(format!("流体 {name} 的输入速率无效"));
-                }
-                temperatures
-                    .require(name, *temperature)
-                    .map_err(|e| e.to_string())?;
-                fluids.push((name.clone(), amount));
-            }
-            _ => return Err(format!("暂不支持非物品接口 {var:?}")),
-        }
-    }
-    items.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    Ok((items, fluids))
-}
-
-#[derive(Default)]
-struct Balance {
-    produced: f64,
-    consumed: f64,
-    producers_left: usize,
-    consumers: Vec<usize>,
-}
-
-impl Balance {
-    fn net(&self) -> f64 {
-        let net = self.produced - self.consumed;
-        if net.abs() <= 1e-9 * self.produced.max(self.consumed) {
-            0.0
-        } else {
-            net
-        }
-    }
-}
-
-/// Treat each material as one dependency, even if several producers supply it.
-/// This avoids building a quadratic list of every possible physical connection.
-fn arrange(nodes: Vec<Node>) -> Result<(Vec<Node>, BTreeMap<String, Balance>), String> {
-    let mut balances = BTreeMap::<String, Balance>::new();
-    for (index, node) in nodes.iter().enumerate() {
-        for (key, amount) in &node.inputs {
-            let b = balances.entry(key.clone()).or_default();
-            b.consumed += amount;
-            // A producer must keep its own catalyst, but its next batch
-            // does not introduce a separate predecessor in the DAG.
-            if !node.outputs.iter().any(|(output, _)| output == key) {
-                b.consumers.push(index);
+        for (k, _) in &node.inputs {
+            if !node.outputs.iter().any(|(out, _)| k == out) {
+                required.insert(k);
             }
         }
-        for (key, amount) in &node.outputs {
-            let b = balances.entry(key.clone()).or_default();
-            b.produced += amount;
-            b.producers_left += 1;
-        }
     }
-
-    let mut pending = vec![0; nodes.len()];
-    for b in balances.values().filter(|b| b.producers_left > 0) {
-        for &index in &b.consumers {
-            pending[index] += 1;
-        }
-    }
-    let mut ready: VecDeque<_> = (0..nodes.len()).filter(|&i| pending[i] == 0).collect();
-    let mut sorted = Vec::with_capacity(nodes.len());
-    let mut nodes: Vec<_> = nodes.into_iter().map(Some).collect();
-    while let Some(i) = ready.pop_front() {
-        let node = nodes[i].take().unwrap();
-        for (key, _) in &node.outputs {
-            let b = balances.get_mut(key).unwrap();
-            b.producers_left -= 1;
-            if b.producers_left == 0 {
-                for &consumer in &b.consumers {
-                    pending[consumer] -= 1;
-                    if pending[consumer] == 0 {
-                        ready.push_back(consumer);
-                    }
-                }
-            }
-        }
-        sorted.push(node);
-    }
-    if sorted.len() != pending.len() {
-        return Err("配方依赖含物料循环".into());
-    }
-    Ok((sorted, balances))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -209,80 +119,69 @@ pub(super) fn extract(
     meta: &FluidPortRegistry,
     game: &GameState,
 ) -> Result<Demand, String> {
-    let demand =
-        ProductionDemand::extract(factory, status, store, meta, game).map_err(|e| e.to_string())?;
-    project(&demand)
+    let data =
+        crate::extract::unsplit_plan(factory, status, store, meta, game, &Default::default())
+            .map_err(|e| e.to_string())?;
+    project(&data.plan, store, meta)
 }
 
-/// Compact item layouts only handle a subset of the physical problem.
-/// Other strategies still see the complete, unchanged obligations.
-pub(super) fn project(active: &ProductionDemand<'_>) -> Result<Demand, String> {
-    crate::extract::handoff::check_names(active).map_err(|e| e.to_string())?;
-    let factory = active.factory;
-    let store = active.store;
-    let meta = active.registry;
-    let flows = active.balances;
-    let mut nodes = Vec::new();
-    let mut fluids = BTreeMap::<String, f64>::new();
-    let mut temperatures = Temperatures::default();
-    for row in active.activities() {
-        let sol = row.sol;
-        if sol.amount >= usize::MAX as f64 {
-            return Err("无效的设备数量".into());
-        }
-        let Mechanic::Recipe(rm) = row.mechanic else {
-            return Err("存在非配方生产机制".into());
-        };
-        let machine = &rm.machine.id;
-        let recipe = &rm.recipe.id;
+/// Adapt the *same* material boundary to the acyclic item packers. Their
+/// open output belts cannot implement the pipe or dedicated handoffs of
+/// the general router. Never turn factory-wide goals back into site goals.
+pub(super) fn project(
+    plan: &FactoryPlan,
+    store: &PrototypeStore,
+    meta: &FluidPortRegistry,
+) -> Result<Demand, String> {
+    if !plan.terrain_demand_items.is_empty()
+        || !plan.terrain_demand_fluids.is_empty()
+        || !plan.overflow_fluids.is_empty()
+        || plan
+            .target_outputs
+            .iter()
+            .any(|(k, _)| k.starts_with("fluid:"))
+        || plan.overflow_items.iter().any(|(_, r)| *r == 0.)
+    {
+        return Err("配方组需要专用交付口或溢流口".into());
+    }
+    let mut nodes = Vec::with_capacity(plan.branches.len());
+    for b in &plan.branches {
+        let machine = &b.machine;
+        let recipe = &b.recipe;
         let Some(entity) = store.entity(machine) else {
             return Err(format!("找不到设备 {machine}"));
         };
-        let direct = catalog::is_direct_drop_machine(store, machine);
-        let catalysts = meta.recipe_catalysts(recipe).to_vec();
         if !matches!(entity.type_.as_str(), "assembling-machine" | "furnace")
-            || (catalog::is_electric_entity(store, machine) != Some(true)
-                && row.flows.len() <= 2
-                && !matches!(rm.fuel, Some(metatorio_core::Fuel::Item { .. }))
-                && !meta.fluid_powered(machine))
-            || rm
-                .module_config
-                .placed_beacons(store, machine)
-                .next()
-                .is_some()
+            || b.beacon.is_some()
+            || !b.furnace_modes.is_empty()
+            || !(entity
+                .component::<CraftingMachineComponent>()
+                .is_some_and(|m| {
+                    matches!(
+                        m.energy_source,
+                        EnergySource::Electric(_) | EnergySource::Burner(_)
+                    )
+                })
+                || meta.fluid_powered(machine))
         {
             return Err(format!("暂不支持设备配置 {machine}"));
+        }
+        if catalog::entity_footprint_from_store(store, machine).is_none() {
+            return Err(format!("找不到设备尺寸 {machine}"));
         }
         let proto = store
             .get(PrototypeGroup::Recipe, recipe)
             .and_then(|p| p.component::<RecipeComponent>())
             .ok_or_else(|| format!("找不到配方 {recipe}"))?;
-        if !proto.results.iter().all(|p| matches!(p, Product::Item(_))) {
+        if !b.fluid_outputs.is_empty()
+            || !proto.results.iter().all(|p| matches!(p, Product::Item(_)))
+        {
             return Err(format!("配方 {recipe} 含流体产物"));
         }
-        let [ingredients, products, additional @ ..] = row.flows.as_slice() else {
-            return Err(format!("缺少配方 {recipe} 的物理端口"));
-        };
-        let mut ingredients = std::borrow::Cow::Borrowed(ingredients);
-        let mut products = std::borrow::Cow::Borrowed(products);
-        // The allocator appends separate material flows. In particular
-        // nutrients are both a recipe ingredient and biochamber fuel.
-        for (key, &rate) in additional.iter().flatten() {
-            let port = if rate < 0. {
-                &mut ingredients
-            } else {
-                &mut products
-            };
-            *port.to_mut().entry(key.clone()).or_default() += rate;
-        }
-        let (inputs, fluid_inputs) = ports(&ingredients, -sol.amount, &mut temperatures)?;
-        let (outputs, _) = ports(&products, sol.amount, &mut temperatures)?;
-        if (inputs.is_empty() && fluid_inputs.is_empty()) || outputs.is_empty() {
+        if (b.item_inputs.is_empty() && b.fluid_inputs.is_empty()) || b.item_outputs.is_empty() {
             return Err(format!("配方 {recipe} 缺少物料端口"));
         }
-        let (w, h) = catalog::entity_footprint_from_store(store, machine)
-            .ok_or_else(|| format!("找不到设备尺寸 {machine}"))?;
-        for (index, (name, rate)) in fluid_inputs.iter().enumerate() {
+        for (index, (name, _)) in b.fluid_inputs.iter().enumerate() {
             if meta
                 .input_port_for_recipe(machine, recipe, name, index)
                 .is_none()
@@ -291,93 +190,52 @@ pub(super) fn project(active: &ProductionDemand<'_>) -> Result<Demand, String> {
                     "设备 {machine} 找不到配方 {recipe} 的 {name} 输入口"
                 ));
             }
-            let total = fluids.entry(name.clone()).or_default();
-            *total += rate;
-            if !total.is_finite() {
-                return Err(format!("流体 {name} 的汇总速率无效"));
-            }
         }
+        let mut outputs = b.item_outputs.clone();
+        outputs.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         nodes.push(Node {
-            activity: Some(sol.mechanic),
+            activity: b.activity,
             recipe: recipe.clone(),
-            recipe_quality: rm.recipe.quality.clone(),
+            recipe_quality: b.recipe_quality.clone(),
             machine: machine.clone(),
-            machine_quality: rm.machine.quality.clone(),
+            machine_quality: b.machine_quality.clone(),
             is_furnace: entity.type_ == "furnace",
-            is_direct_drop: direct,
-            catalyst_items: catalysts,
-            footprint: if direct { (h, w) } else { (w, h) },
-            exact_machines: sol.amount,
-            machine_count: (sol.amount - 1e-9).ceil().max(1.0) as usize,
-            machine_modules: rm
-                .module_config
-                .placed_modules(store, machine)
-                .iter()
-                .map(|m| (m.id.clone(), m.quality.clone()))
-                .collect(),
-            inputs,
-            fluid_inputs,
+            is_direct_drop: b.is_direct_drop,
+            catalyst_items: b.catalyst_items.clone(),
+            footprint: b.footprint,
+            exact_machines: b.exact_machines,
+            machine_count: b.machine_count,
+            machine_modules: b.machine_modules.clone(),
+            inputs: b.item_inputs.clone(),
+            fluid_inputs: b.fluid_inputs.clone(),
             outputs,
         });
     }
-    if nodes.is_empty() {
-        return Err("没有正在运行的配方".into());
-    }
-    let (nodes, balances) = arrange(nodes)?;
-    let feedback = nodes.iter().any(Node::has_return);
-    if !feedback
+    check_order(&nodes)?;
+    if !nodes.iter().any(Node::has_return)
         && nodes.iter().any(|node| node.perishable(meta))
         && !matches!(nodes.as_slice(), [n] if !n.is_direct_drop && n.fluid_inputs.is_empty() && n.outputs.len() == 1)
     {
         return Err("易腐品需要专用物流".into());
     }
-    let mut inputs = Vec::new();
-    let mut outputs = Vec::new();
-    for (key, b) in &balances {
-        let amount = b.net();
-        if !amount.is_finite() {
-            return Err(format!("物料 {key} 的汇总速率无效"));
-        }
-        if amount > 0.0 {
-            outputs.push((key.clone(), amount));
-        } else if amount < 0.0 {
-            inputs.push((key.clone(), -amount));
+    let mut outputs = plan.target_outputs.clone();
+    for (item, rate) in &plan.overflow_items {
+        if let Some((_, total)) = outputs.iter_mut().find(|(k, _)| k == item) {
+            *total += rate;
+        } else {
+            outputs.push((item.clone(), *rate));
         }
     }
-
-    // Keep the same boundary semantics for explicit and expression targets.
-    let mut surplus = Vec::new();
-    if !factory.targets.is_empty() || !factory.target_expressions.is_empty() {
-        let expected =
-            targets::exports(&active.goals, &mut temperatures).map_err(|e| e.to_string())?;
-        if expected.iter().any(|(key, rate)| {
-            balances
-                .get(key)
-                .is_none_or(|b| b.net() + 1e-7 * rate < *rate)
-        }) {
-            return Err("生产净流量不足以满足目标".into());
-        }
-        for (key, amount) in &outputs {
-            let required = expected.iter().find(|(k, _)| k == key).map_or(0., |p| p.1);
-            if amount - required > 1e-7 * amount {
-                surplus.push((key.clone(), amount - required));
-            }
-        }
-        if surplus.is_empty() {
-            outputs = expected;
-        }
-    }
-    let temperatures = temperatures
-        .finish(factory, flows, &fluids)
-        .map_err(|e| e.to_string())?;
     Ok(Demand {
-        profile_id: store.profile_id(),
+        offsite: plan.offsite.clone(),
+        notes: plan.unverified_production.clone(),
+        profile_id: plan.profile_id,
         nodes,
-        surplus,
-        inputs,
-        inferred_fuels: active.inferred_fuels.clone(),
-        fluids: fluids.into_iter().collect(),
-        temperatures,
+        surplus: plan.overflow_items.clone(),
+        inputs: plan.external_items.clone(),
+        inferred_fuels: plan.inferred_fuels.clone(),
+        fluids: plan.external_fluids.clone(),
+        temperatures: plan.fluid_temperatures.clone(),
         outputs,
     })
 }
@@ -503,6 +361,6 @@ pub(in crate::dense) mod tests {
         assert!(extract_doc(&factory).is_err());
         let mut cycle = demand.nodes;
         cycle[0].inputs = cycle[1].outputs.clone();
-        assert!(arrange(cycle).is_err());
+        assert!(check_order(&cycle).is_err());
     }
 }

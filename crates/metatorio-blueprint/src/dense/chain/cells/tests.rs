@@ -101,7 +101,6 @@ pub(super) fn sample(height: i32) -> (Graph, Extracted) {
     nets[0].imports = 2.;
     nets[2].exports = Some(1.);
     let data = Extracted {
-        raw: plan.branches.clone(),
         standby: Default::default(),
         plan,
         curves: vec![],
@@ -613,7 +612,6 @@ fn opposed_feeds_clear_the_leading_tower_on_both_sides() {
         data.plan.external_items = b.item_inputs.clone();
         data.plan.target_outputs = b.item_outputs.clone();
         data.plan.branches = vec![b];
-        data.raw = data.plan.branches.clone();
         let banks = banks::split(&data.plan, &data.plan.branches, &parts, true).unwrap();
         let g = Graph::build(&data, &parts, banks, sorting::Discharge::Full).unwrap();
         let c = &g.cells[0];
@@ -1081,7 +1079,6 @@ fn remelt() -> (Extracted, FluidPortRegistry, LayoutOptions) {
         ("glass".into(), 5.),
     ];
     let data = Extracted {
-        raw: plan.branches.clone(),
         plan,
         curves: vec![],
         standby: Default::default(),
@@ -1299,7 +1296,6 @@ fn corner_pair_keeps_two_inlets_and_one_hand_across_reflections() {
         data.plan.external_items = b.item_inputs.clone();
         data.plan.target_outputs = b.item_outputs.clone();
         data.plan.branches = vec![b.clone()];
-        data.raw = data.plan.branches.clone();
         let make = |data: &Extracted| {
             let bank = banks::flexible(
                 &data.plan,
@@ -1380,7 +1376,6 @@ fn inset_strip_tests_the_phase_and_keeps_both_discharge_mouths() {
     data.plan.external_items = b.item_inputs.clone();
     data.plan.target_outputs = b.item_outputs.clone();
     data.plan.branches = vec![b.clone()];
-    data.raw = data.plan.branches.clone();
     let bank = banks::flexible(
         &data.plan,
         &data.plan.branches,

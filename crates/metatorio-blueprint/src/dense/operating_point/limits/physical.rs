@@ -1026,6 +1026,88 @@ fn purchased_part_of_a_target_is_not_throughput_of_a_local_machine() {
             .all(|s| !s.contains("预算")),
         "{plan:?}"
     );
+
+    // The zero-trial packer used to demand the full 3.4/s as a local
+    // production goal after the physical cut had already assigned 2.4/s.
+    let site = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let mut opts = LayoutOptions::default();
+    opts.search.placement_trials = 0;
+    let built =
+        build_with_planners(&site, &opts, &standard_planners(), Some("factorio.dense")).unwrap();
+    assert!(built.verification.routing_passed());
+    assert_eq!(built.plan.target_outputs, plan.target_outputs);
+    assert_eq!(built.plan.external_items, plan.external_items);
+    let delivery = built
+        .boundary
+        .flows
+        .iter()
+        .find(|b| b.flow == gear)
+        .unwrap();
+    assert!((delivery.output - 2.4).abs() < 1e-8);
+    assert!(
+        built
+            .plan
+            .unverified_production
+            .iter()
+            .any(|s| s.contains("外供"))
+    );
+    assert!(
+        built
+            .plan
+            .unverified_production
+            .iter()
+            .all(|s| !s.contains("预算"))
+    );
+}
+
+#[test]
+fn an_isolated_slow_port_still_has_to_cross_the_physical_boundary() {
+    let (store, ports) = &*DATA;
+    let (mut f, status) = scenario("assembling-machine-2", &[("iron-gear-wheel", 1e-9)]);
+    let game = GameState::default();
+    let plan =
+        production_plan(&f, &status, store, ports, &game, &LayoutOptions::default()).unwrap();
+    // A fast internal circuit may have a roundoff residual. Here neither
+    // flow has an internal counterflow, and both ports are mandatory.
+    assert_eq!(plan.external_items[0].0, "iron-plate");
+    assert!((plan.external_items[0].1 - 3e-9).abs() < 1e-20);
+    assert_eq!(plan.overflow_items[0].0, "iron-gear-wheel");
+    assert!((plan.overflow_items[0].1 - 1.5e-9).abs() < 1e-20);
+    f.strict_sink = true;
+    assert!(production_plan(&f, &status, store, ports, &game, &LayoutOptions::default()).is_err());
+}
+
+#[test]
+fn compact_and_panel_sites_use_opposite_sides_of_the_same_electric_cut() {
+    let (store, ports) = &*DATA;
+    let mut f = gears();
+    f.strict_sink = true;
+    f.external_inputs.pop();
+    f.mechanics.push(sunny().mechanics[0].clone());
+    let (game, solved) = solve(&f);
+    let site = ProductionDemand::extract(&f, &solved.status, store, ports, &game).unwrap();
+    let mut opts = LayoutOptions::default();
+    opts.search.placement_trials = 0;
+    let run = |id| build_with_planners(&site, &opts, &standard_planners(), Some(id)).unwrap();
+    let factory = run("factorio.dense");
+    let panels = run("factorio.solar-array");
+    assert!(factory.verification.routing_passed());
+    assert_eq!(factory.boundary.offsite, panels.boundary.onsite);
+    assert_eq!(factory.boundary.onsite, panels.boundary.offsite);
+    assert_eq!(factory.plan.offsite[0].devices[1].entity, id("accumulator"));
+    let elec = |b: &crate::GeneratedBlueprint| {
+        let p = b
+            .boundary
+            .flows
+            .iter()
+            .find(|f| f.flow == DualVar::Electricity)
+            .unwrap();
+        (p.output - p.input, p.offsite)
+    };
+    let (used, supplied) = elec(&factory);
+    assert!(used < 0. && supplied > 0.);
+    assert_eq!((supplied, used), elec(&panels));
+    assert!(!panels.covers_all_activities() && !factory.covers_all_activities());
 }
 
 #[test]
@@ -1186,6 +1268,34 @@ fn a_late_coverage_claim_cannot_overload_or_reassign_a_receiver() {
     assert!(audit(&layout).is_err());
     layout.beacon_adjustments[0].receivers = vec![load.clone(), load];
     assert!(audit(&layout).is_err());
+
+    // Both receivers see exactly the same tower. A duty-weighted average
+    // of 0.625 and equal throughput on every arm can hide two false ratios.
+    let mut split = plan.clone();
+    split.branches[0].machine_count = 2;
+    let adjustment = &mut layout.beacon_adjustments[0];
+    adjustment.installed = 1.25;
+    for (i, receiver) in adjustment.receivers.iter_mut().enumerate() {
+        receiver.ordinal = i;
+        receiver.utilization *= 0.5;
+    }
+    let check = |plan: &crate::FactoryPlan, layout: &crate::LayoutReport| {
+        crate::planner::material::audit(&site, plan, layout, &built)
+    };
+    assert!(check(&split, &layout).is_ok());
+    let adjustment = &mut layout.beacon_adjustments[0];
+    adjustment.installed = 0.5 + 5. / 6.;
+    for (receiver, ratio) in adjustment.receivers.iter_mut().zip([0.5, 5. / 6.]) {
+        receiver.relative_capacity = ratio;
+        receiver.utilization = original * 0.5 / ratio;
+    }
+    assert!(check(&split, &layout).is_err());
+
+    // Dropping the conversion claim cannot turn a different configuration
+    // into the original one just because the declared port totals agree.
+    split.branches[0].exact_machines = original;
+    split.branches[0].beacon = None;
+    assert!(check(&split, &Default::default()).is_err());
 }
 
 #[test]

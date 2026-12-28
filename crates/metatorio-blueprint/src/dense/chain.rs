@@ -2077,39 +2077,6 @@ fn finish(
     Ok(c)
 }
 
-pub(super) fn accepts(source: &crate::ProductionDemand<'_>) -> bool {
-    use metatorio_data::{RecipeComponent, store::PrototypeGroup, types::Product};
-    let store = source.store;
-    let mut multi = false;
-    let mut count = 0;
-    for row in source.activities() {
-        if let metatorio_core::Mechanic::Recipe(r) = row.mechanic {
-            // Beacon banks have their own structured packer. They remain
-            // available when the free placement budget is zero.
-            if r.module_config
-                .placed_beacons(store, &r.machine.id)
-                .next()
-                .is_some()
-            {
-                return true;
-            }
-            count += 1;
-            if let Some(recipe) = store
-                .get(PrototypeGroup::Recipe, &r.recipe.id)
-                .and_then(|p| p.component::<RecipeComponent>())
-            {
-                multi |= recipe
-                    .results
-                    .iter()
-                    .filter(|p| matches!(p, Product::Item(_)))
-                    .count()
-                    > 1;
-            }
-        }
-    }
-    multi && count > 1
-}
-
 /// Extra work for very long tower strips. A west inlet crosses the
 /// prefix of the whole layout. A north inlet can start at its first
 /// consumer and share the unused part of that row with another net.
@@ -2244,25 +2211,18 @@ pub(super) struct Search<'a> {
 }
 
 pub(super) fn search(
-    demand: &crate::ProductionDemand<'_>,
+    data: &crate::extract::Extracted,
+    store: &metatorio_data::store::PrototypeStore,
     parts: &Parts<'_>,
     search: Search<'_>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
-    // Reuse material accounting (including terrain conversion, stochastic
-    // reserves and relief ports) before choosing the physical routes.
-    let store = demand.store;
-    let data = match crate::extract::material_plan(demand, parts.options) {
-        Ok(d) => d,
-        Err(e) => return consider(Err(e.to_string())),
-    };
-    // An imported target could otherwise travel straight from the source
-    // to the receiver, passing a reachability test without being produced.
-    for (key, _) in &data.plan.target_outputs {
-        if data.plan.external_items.iter().any(|(item, _)| item == key) {
-            return consider(Err(format!("生产净流量不足以满足目标 {key}")));
-        }
-    }
+    let minimum = data
+        .plan
+        .branches
+        .iter()
+        .map(|b| crate::extract::material_minimum(b.exact_machines))
+        .sum();
     if data
         .plan
         .cold_start_loops
@@ -2270,7 +2230,6 @@ pub(super) fn search(
         .any(|c| c.seeds.is_empty() || !c.loop_items.is_empty())
         && data.plan.branches.len() <= super::MAX_STEPS
     {
-        let minimum = data.raw.iter().map(|b| b.machine_count).sum();
         return renewal::search(&data.plan, parts, minimum, &mut |r| {
             let result = r.map(|mut c: Candidate| {
                 crate::extract::renewal::refresh_seeds(&mut c.plan, store);
@@ -2279,28 +2238,6 @@ pub(super) fn search(
             consider(result);
         });
     }
-    // Bit sets limit local cluster searches, not the topological
-    // scheduler. Each active column needs at least one physical bank.
-    if data.plan.branches.len() > super::MAX_BANKS {
-        return consider(Err(format!(
-            "{} 道工序超出 {} 个机组的布局预算",
-            data.plan.branches.len(),
-            super::MAX_BANKS
-        )));
-    }
-    let outlets = data.plan.fluid_outlets();
-    if let Some((name, _)) = data
-        .plan
-        .external_fluids
-        .iter()
-        .find(|(k, _)| outlets.contains_key(k.as_str()))
-    {
-        return consider(Err(format!("生产净流量不足以满足流体目标 {name}")));
-    }
-    if data.raw.iter().any(|b| b.machine_count > 1024) {
-        return consider(Err("超过机器组搜索预算".into()));
-    }
-    let minimum = data.raw.iter().map(|b| b.machine_count).sum();
     // Preserve the fine-grained search on smaller factories. Its pruning
     // decisions use the incumbent, so injecting a loose upper bound early
     // could suppress an existing, tighter solution.
@@ -2309,9 +2246,9 @@ pub(super) fn search(
     let has_drop = data.plan.branches.iter().any(|b| b.is_direct_drop);
     if search.structured && search.placement_trials == 0 && has_drop {
         let before = search.bound.get();
-        strips(&data, parts, minimum, search.bound, consider);
+        strips(data, parts, minimum, search.bound, consider);
         if search.bound.get() == before && before == super::MAX_AREA {
-            cells::search(&data, parts, minimum, &search, consider);
+            cells::search(data, parts, minimum, &search, consider);
         }
         return;
     }
@@ -2328,7 +2265,7 @@ pub(super) fn search(
         && !stock
         && !plain_drop
         && search.structured
-        && cells::search(&data, parts, minimum, &search, consider)
+        && cells::search(data, parts, minimum, &search, consider)
     {
         return;
     }
@@ -2361,10 +2298,10 @@ pub(super) fn search(
                     .nth(1)
                     .is_some()
         });
-    if shared_stock && cells::search(&data, parts, minimum, &search, consider) {
+    if shared_stock && cells::search(data, parts, minimum, &search, consider) {
         return;
     }
-    strips(&data, parts, minimum, bound, consider);
+    strips(data, parts, minimum, bound, consider);
     // Long pipe networks can dominate the width of a set of parallel
     // rows even when every item connection fits on its own belt.
     let wet = !has_drop
@@ -2387,7 +2324,7 @@ pub(super) fn search(
                     || cells::radial::applies(b)
             }))
     {
-        cells::search(&data, parts, minimum, &search, consider);
+        cells::search(data, parts, minimum, &search, consider);
     }
     if let [b] = data.plan.branches.as_slice()
         && b.beacon.is_some()
@@ -2440,9 +2377,13 @@ fn strips(
     // A feasible but oversized retuned row must not preempt the route
     // that packs receivers first and fits the exact towers afterwards.
     let compact_field = data
-        .raw
+        .plan
+        .branches
         .iter()
-        .map(|b| i64::from(b.footprint.0 * b.footprint.1) * b.machine_count as i64)
+        .map(|b| {
+            i64::from(b.footprint.0 * b.footprint.1)
+                * crate::extract::material_minimum(b.exact_machines) as i64
+        })
         .sum::<i64>();
     if (bound.get() == super::MAX_AREA
         || minimum <= super::MAX_FLOOR_MACHINES && bound.get() > compact_field * 7)

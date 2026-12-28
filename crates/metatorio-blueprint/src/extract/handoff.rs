@@ -48,12 +48,26 @@ pub(super) struct Streams {
 #[derive(Default)]
 struct Balance {
     net: CompensatedSum,
+    gross: f64,
     remote: CompensatedSum,
     available: f64,
     /// Only one interval per local pipe. The temperatures on two circuits
     /// situated entirely outside this installation are independent.
     sources: Vec<[i32; 2]>,
     sinks: Vec<[i32; 2]>,
+}
+
+impl Balance {
+    // Ignore cancellation error, never a fixed rate. A 1e-9/s inlet
+    // with no counterflow still needs a real connection.
+    fn net(&self) -> f64 {
+        let net = self.net.value();
+        if net.abs() <= self.gross * (64. * f64::EPSILON) {
+            0.
+        } else {
+            net
+        }
+    }
 }
 
 impl Routing {
@@ -74,6 +88,7 @@ impl Routing {
             let b = balances.entry(key).or_default();
             b.net.add(rate.output);
             b.net.add(-rate.input);
+            b.gross += rate.input + rate.output;
             b.remote.add(rate.offsite);
             if let DualVar::Fluid { name, temperature } = &rate.flow {
                 if rate.output > 0. || rate.input > 0. {
@@ -86,15 +101,20 @@ impl Routing {
                 }
             }
         }
-        for b in balances.values_mut() {
-            b.available = b.net.value().max(0.);
+        for (name, b) in &mut balances {
+            if !b.gross.is_finite() || !b.remote.value().is_finite() {
+                return Err(ExtractError::TargetBalance(format!(
+                    "物料 {name} 的端口流量溢出"
+                )));
+            }
+            b.available = b.net().max(0.);
         }
         for &(flow, goal) in demand.goals() {
             let Some(k) = key(flow) else { continue };
             let b = balances.get_mut(&k).expect("boundary includes all goals");
             if goal <= 0. {
                 if goal < 0.
-                    && b.net.value() < 0.
+                    && b.net() < 0.
                     && let DualVar::Fluid { name, temperature } = flow
                 {
                     temperatures.require(name, *temperature)?;
@@ -109,7 +129,7 @@ impl Routing {
             }
             // A single local pipe used for a net inlet cannot also
             // certify a disjoint temperature claim for that fluid.
-            if (from_site > 0. || b.net.value() < 0. && b.remote.value() <= 0.)
+            if (from_site > 0. || b.net() < 0. && b.remote.value() <= 0.)
                 && let DualVar::Fluid { name, temperature } = flow
             {
                 temperatures.require(name, *temperature)?;
@@ -126,7 +146,7 @@ impl Routing {
         }
         let mut purchased = BTreeMap::new();
         for (key, b) in balances {
-            let net = b.net.value();
+            let net = b.net();
             let remote = b.remote.value();
             let incoming = (-net).max(0.);
             let outgoing = b.available.min((-remote).max(0.));
@@ -142,20 +162,20 @@ impl Routing {
                         temperatures.require(name, range)?;
                     }
                 }
-                if incoming > remote.max(0.) + 1e-8 {
+                if incoming > remote.max(0.) + incoming * 1e-8 {
                     purchased.insert(name.to_owned(), incoming - remote.max(0.));
                 }
                 (&mut routing.fluids, name)
             } else {
                 (&mut routing.items, key.as_str())
             };
-            if incoming > 1e-6 {
+            if incoming > 0. {
                 flows.incoming.insert(name.into(), incoming);
             }
-            if outgoing > 1e-6 {
+            if outgoing > 0. {
                 flows.outgoing.insert(name.into(), outgoing);
             }
-            if spill > 1e-5 {
+            if spill > 1e-8 * net.abs() {
                 if demand.factory.strict_sink {
                     return Err(ExtractError::TargetBalance(format!(
                         "严格消纳下，{key} 仍有 {spill}/s 未找到出口。"
