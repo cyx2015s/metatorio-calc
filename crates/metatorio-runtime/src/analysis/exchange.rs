@@ -213,8 +213,7 @@ fn factory(snapshot: &SolveSnapshot) -> Result<(Problem, Vec<[Column; 2]>), Runt
     }
     let store = &snapshot.store;
     crate::validate::indicators(store, doc.budgets.iter().map(|b| &b.metric), false)?;
-    let access = snapshot.resolve_accessibility();
-    let game = snapshot.game_state(&access);
+    let game = snapshot.game_state();
     // Only item and electricity ports are admitted: neither introduces a new
     // temperature, fuel category or heat grade into the conversion graph.
     let (base, routing) = solve::build_factory_problem(

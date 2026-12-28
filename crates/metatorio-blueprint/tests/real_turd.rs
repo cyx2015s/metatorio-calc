@@ -205,8 +205,8 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
         .unwrap();
     let access = first.resolve_accessibility();
     let store = &first.store;
-    ports.restrict_logistics(store, &access, false);
-    let catalog = LogisticsCatalog::from_store(store, &ports, Some(&access));
+    ports.restrict_logistics(store, access, false);
+    let catalog = LogisticsCatalog::from_store(store, &ports, Some(access));
     let (options, _) = LayoutOptions::from_catalog(
         &catalog,
         Some("transport-belt"),
@@ -232,7 +232,7 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
         eprintln!("checking {} in {}", line.recipe, line.machine);
         let snapshot = runtime.solve_snapshot_inputs(ProjectId(1), id).unwrap();
         let factory = snapshot.frame();
-        let (result, game) = snapshot.solve_with_environment(&access).unwrap();
+        let (result, game) = snapshot.solve_with_environment().unwrap();
         let status = &result.status;
         let SolveStatus::Solved {
             mechanics, flows, ..

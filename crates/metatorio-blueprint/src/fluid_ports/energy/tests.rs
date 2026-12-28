@@ -356,9 +356,7 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
         .zip(factories)
     {
         let snapshot = runtime.solve_snapshot_inputs(project_id, id).unwrap();
-        let (result, game) = snapshot
-            .solve_with_environment(&snapshot.resolve_accessibility())
-            .unwrap();
+        let (result, game) = snapshot.solve_with_environment().unwrap();
         assert!(
             matches!(result.status, SolveStatus::Solved { .. }),
             "{:?}",

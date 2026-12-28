@@ -103,8 +103,7 @@ fn change(rt: &mut Runtime) {
 }
 
 fn cold(s: &UniverseSnapshot) -> UniverseSolveStatus {
-    let access = s.resolve_accessibility();
-    crate::universe::solve_universe_probe(&s.universe_inputs(&access), s.frame())
+    crate::universe::solve_universe_probe(&s.universe_inputs(), s.frame())
         .unwrap()
         .status
 }
@@ -203,13 +202,12 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     assert!(Arc::ptr_eq(&original, base));
     assert_eq!(values, &[4., 1., -1., 4.]);
     assert_eq!(&*base.rhs(values), &[3., 1., 4.]);
-    let access = saved.resolve_accessibility();
-    let answer = saved.solve_with(&access).unwrap();
+    let answer = saved.solve().unwrap();
     compare(&rt, &answer, 44.);
     assert!(Arc::ptr_eq(&slot(&rt), base));
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
-    token.scope(|| assert!(saved.solve_with(&access).unwrap_err().contains("取消")));
+    token.scope(|| assert!(saved.solve().unwrap_err().contains("取消")));
     // Historical names or identical documents cannot substitute a new
     // catalog under the same string ID. A pinned worker finishes on its own.
     rt.install_context("main".into(), catalog()).unwrap();
@@ -224,7 +222,7 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 51.);
     let next = slot(&rt);
     assert!(!Arc::ptr_eq(base, &next));
-    let held = saved.solve_with(&access).unwrap();
+    let held = saved.solve().unwrap();
     assert_eq!(held.status, answer.status);
     assert_eq!(held.revision, answer.revision);
     assert_eq!(
@@ -247,10 +245,9 @@ fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
     let rt = runtime();
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
     let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
-    let access = snapshot.resolve_accessibility();
     let check = |draft: &UniverseSnapshot| {
         assert_eq!(draft.revision, snapshot.revision);
-        let result = draft.solve_with(&access).unwrap();
+        let result = draft.solve().unwrap();
         assert_eq!(result.status, cold(draft));
         result
     };
@@ -325,15 +322,14 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
         flow: heat.clone(),
         amount: 0.,
     });
-    let access = draft.resolve_accessibility();
     assert!(matches!(
-        draft.solve_with(&access).unwrap().status,
+        draft.solve().unwrap().status,
         UniverseSolveStatus::Solved { .. }
     ));
     let cached = slot(&rt);
     draft.trial().targets[3].amount = 2.;
     assert!(cached.table.draft_values(draft.frame()).is_some());
-    let missing = draft.solve_with(&access).unwrap();
+    let missing = draft.solve().unwrap();
     assert_eq!(missing.status, cold(&draft));
     assert!(
         matches!(missing.status,UniverseSolveStatus::NotSolved{no_provider,..} if no_provider.contains(&heat))

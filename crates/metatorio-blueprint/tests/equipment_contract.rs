@@ -267,9 +267,7 @@ fn build(
     let snapshot = runtime
         .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
         .unwrap();
-    let (result, game) = snapshot
-        .solve_with_environment(&snapshot.resolve_accessibility())
-        .unwrap();
+    let (result, game) = snapshot.solve_with_environment().unwrap();
     let demand = ProductionDemand::from_snapshot(&snapshot, &result, &DATA.1, &game).unwrap();
     build_with_planner(
         &demand,

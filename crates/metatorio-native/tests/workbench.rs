@@ -712,11 +712,7 @@ fn captured_solutions(session: &Session) -> (InputVersion, SolveResult, Universe
         .unwrap();
     let local = local.resolve().unwrap();
     let remote = remote.resolve().unwrap();
-    (
-        version,
-        local.solve_with(&local.resolve_accessibility()).unwrap(),
-        remote.solve_with(&remote.resolve_accessibility()).unwrap(),
-    )
+    (version, local.solve().unwrap(), remote.solve().unwrap())
 }
 
 #[test]

@@ -280,7 +280,6 @@ impl AnalysisSnapshot {
             pricing::Rows::Current
         };
         self.analyze_with(candidates, query, progress, &mut enumeration, pricing)
-            .map(|(report, _)| report)
     }
 
     fn analyze_with(
@@ -290,7 +289,7 @@ impl AnalysisSnapshot {
         mut progress: impl FnMut(usize, usize),
         enumeration: &mut crate::auto_plan::Enumeration,
         pricing: pricing::Rows<'_>,
-    ) -> Result<(AnalysisReport, metatorio_core::Accessibility), RuntimeError> {
+    ) -> Result<AnalysisReport, RuntimeError> {
         check_solve_cancelled()?;
         progress(0, 0);
         let quote = matches!(query, AnalysisQuery::RecipeQuotes);
@@ -348,23 +347,18 @@ impl AnalysisSnapshot {
             pricing,
             ..Default::default()
         };
-        let access = match self {
-            Self::Factory(s) => s.resolve_accessibility(),
-            Self::Universe(s) => s.resolve_accessibility(),
-        };
         let result = match self {
             Self::Factory(snapshot) => {
                 let store = &snapshot.store;
                 let project = &snapshot.selected;
                 let mut factory = std::borrow::Cow::Borrowed(snapshot.frame());
-                let game = snapshot.game_state(&access);
+                let game = snapshot.game_state();
                 if candidates || quote {
-                    let options = crate::solve::factory_options(&game, project, &factory, &access);
+                    let options = crate::solve::factory_options(snapshot, &game);
                     let context = metatorio_core::Context::new(store, &game);
                     let all = crate::solve::enumerate_factory_candidates(
                         snapshot,
                         &context,
-                        &access,
                         &options,
                         MeasuredGrades::new(metrics.clone()),
                         enumeration,
@@ -372,9 +366,9 @@ impl AnalysisSnapshot {
                     )?;
                     search.planning_notices = all.coverage.notices();
                     search.planning_notices.extend(if candidates {
-                        snapshot.planning_notices(&access, &[])
+                        snapshot.planning_notices(&[])
                     } else {
-                        snapshot.module_notices(&access)
+                        snapshot.module_notices()
                     });
                     let factory = factory.to_mut();
                     factory.mechanics = all
@@ -429,7 +423,7 @@ impl AnalysisSnapshot {
                 Ok(report)
             }
             Self::Universe(snapshot) => {
-                let inputs = snapshot.universe_inputs(&access);
+                let inputs = snapshot.universe_inputs();
                 let expanded = if candidates || quote {
                     let (document, notices) = crate::solve::universe_candidates(
                         &inputs,
@@ -438,9 +432,9 @@ impl AnalysisSnapshot {
                     )?;
                     search.planning_notices = notices;
                     search.planning_notices.extend(if candidates {
-                        snapshot.planning_notices(&access, &[])
+                        snapshot.planning_notices(&[])
                     } else {
-                        snapshot.module_notices(&access)
+                        snapshot.module_notices()
                     });
                     Some(document)
                 } else {
@@ -499,7 +493,7 @@ impl AnalysisSnapshot {
                 }
             }
         }
-        Ok((report, access))
+        Ok(report)
     }
 }
 

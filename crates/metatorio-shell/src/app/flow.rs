@@ -2,7 +2,7 @@
 //! never its expansion: two rows may require different interpolation ends.
 use super::{AppState, ensure_context_for_project_offlock, with_runtime};
 use crate::host::Host;
-use metatorio_core::{Accessibility, Context, DualVar, Location};
+use metatorio_core::{Context, DualVar, Location};
 use metatorio_runtime::{
     AppMessage, Diagnostic, EditGuard, FactoryEnvironment, FactoryId, MechanicEntry, MechanicId,
     ProjectId, ProjectSnapshot, ScopeAction, UniverseMechanicEntry, solve::SnapshotTask,
@@ -118,8 +118,8 @@ pub async fn mechanic_preview_batch(
                         select_page(scope, rows, |i| scope.factory_entry(i)),
                     ))
                 },
-                |(settings, entries), inputs, accessibility| {
-                    let game = inputs.factory_game_state(&settings, accessibility);
+                |(settings, entries), inputs| {
+                    let game = inputs.factory_game_state(&settings);
                     let context = Context::new(&inputs.store, &game);
                     entries
                         .iter()
@@ -137,8 +137,8 @@ pub async fn mechanic_preview_batch(
                 state,
                 task,
                 move |scope| Ok(select_page(scope, rows, |i| scope.universe_entry(i))),
-                |entries, inputs, accessibility| {
-                    let base = inputs.base_game_state(accessibility);
+                |entries, inputs| {
+                    let base = inputs.base_game_state();
                     let mut page = universe::PreviewRows::new(
                         &inputs.store,
                         &base,
@@ -179,7 +179,7 @@ pub async fn universe_sources(
                 .universe_sites()
                 .ok_or_else(|| "宇宙工厂不存在".into())
         },
-        |sites, inputs, accessibility| sites.sources(&inputs.store, accessibility),
+        |sites, inputs| sites.sources(&inputs.store, inputs.resolve_accessibility()),
     )
     .await
 }
@@ -365,8 +365,8 @@ pub(crate) async fn factory_row_preview(
                 scope.factory_entry(index).ok_or("机制不存在")?,
             ))
         },
-        |(settings, entry), inputs, accessibility| {
-            let game = inputs.factory_game_state(&settings, accessibility);
+        |(settings, entry), inputs| {
+            let game = inputs.factory_game_state(&settings);
             let flows = expand_entry(&Context::new(&inputs.store, &game), &entry)?;
             Ok((entry, flows))
         },
@@ -388,8 +388,8 @@ pub(crate) async fn universe_row_preview(
                 .universe_entry(index)
                 .ok_or_else(|| "机制不存在".into())
         },
-        |entry, inputs, accessibility| {
-            let game = inputs.base_game_state(accessibility);
+        |entry, inputs| {
+            let game = inputs.base_game_state();
             let preview = universe::preview_universe_entry(
                 &inputs.store,
                 &game,
@@ -447,16 +447,16 @@ pub async fn mechanic_columns(
                 }
             })
         },
-        move |selected, inputs, accessibility| match selected {
+        move |selected, inputs| match selected {
             Selected::Local(settings, entry) => {
-                let game = inputs.factory_game_state(&settings, accessibility);
+                let game = inputs.factory_game_state(&settings);
                 let ctx = Context::new(&inputs.store, &game);
                 Ok(variables(&ctx, &entry)?
                     .map(|flow| flow.into_iter().map(|(k, v)| (None, k, v)).collect())
                     .collect())
             }
             Selected::Located(entry) => {
-                let game = inputs.base_game_state(accessibility);
+                let game = inputs.base_game_state();
                 let variants = universe::expand_universe_entry(
                     &inputs.store,
                     &game,
@@ -481,14 +481,13 @@ pub(super) async fn preview<S, T: Send + 'static>(
     state: &AppState,
     task: SnapshotTask<ProjectSnapshot>,
     select: impl FnOnce(ReadScope<'_>) -> Result<S, String> + Send + 'static,
-    expand: impl FnOnce(S, &ProjectSnapshot, &Accessibility) -> T + Send + 'static,
+    expand: impl FnOnce(S, &ProjectSnapshot) -> T + Send + 'static,
 ) -> Result<T, String> {
     let (publish, flows) = tokio::task::spawn_blocking(move || {
         let selected = select(task.scope().ok_or("工厂不存在")?)?;
         let inputs = task.resolve().map_err(|e| e.to_string())?;
         let cold = !inputs.has_cached_accessibility();
-        let accessibility = inputs.resolve_accessibility();
-        let flows = expand(selected, &inputs, &accessibility);
+        let flows = expand(selected, &inputs);
         Ok::<_, String>((cold.then_some(inputs), flows))
     })
     .await
@@ -514,8 +513,7 @@ pub(super) fn mechanic_flow_from_snapshot(
         .iter()
         .find(|row| row.id == mechanic)
         .ok_or("机制不存在")?;
-    let accessibility = snapshot.resolve_accessibility();
-    let game = snapshot.game_state(&accessibility);
+    let game = snapshot.game_state();
     expand_entry(&Context::new(&snapshot.store, &game), entry)
 }
 

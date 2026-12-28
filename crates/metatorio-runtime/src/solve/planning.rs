@@ -172,7 +172,6 @@ impl Planner for Physical {
 /// originating request or be manufactured from serialized rows.
 pub struct Job<'a> {
     source: PlanSource<'a>,
-    access: &'a Accessibility,
     progress: &'a mut dyn FnMut(AutoPlanProgress),
 }
 
@@ -206,7 +205,7 @@ impl<'a> Job<'a> {
     }
 
     pub fn accessibility(&self) -> &Accessibility {
-        self.access
+        self.source.inputs().0.resolve_accessibility()
     }
 
     /// The normal optimized path. Pricing and family generation are
@@ -232,20 +231,19 @@ impl<'a> Job<'a> {
     }
 
     fn evaluate(&mut self, search: Search<'_>) -> Result<Verified<'a>, RuntimeError> {
-        let access = self.access;
         let (rows, report) = match self.source {
             PlanSource::Factory(f) => {
-                let (rows, report) = with_planning_notices(
-                    plan_factory(f, access, &mut *self.progress, search),
-                    |rows| f.planning_notices(access, rows),
-                )?;
+                let (rows, report) =
+                    with_planning_notices(plan_factory(f, &mut *self.progress, search), |rows| {
+                        f.planning_notices(rows)
+                    })?;
                 (ProductionPlan::Factory(f.frame().id, rows), report)
             }
             PlanSource::Universe(u) => {
-                let (rows, report) = with_planning_notices(
-                    plan_universe(u, access, &mut *self.progress, search),
-                    |rows| u.planning_notices(access, rows),
-                )?;
+                let (rows, report) =
+                    with_planning_notices(plan_universe(u, &mut *self.progress, search), |rows| {
+                        u.planning_notices(rows)
+                    })?;
                 (ProductionPlan::Universe(u.frame().id, rows), report)
             }
         };
@@ -372,11 +370,8 @@ fn run_with(
 ) -> Result<(ProductionPlan, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
     source.requested_budgets()?;
-    let (inputs, _) = source.inputs();
-    let access = inputs.resolve_accessibility();
     let verified = planner.plan(Job {
         source,
-        access: &access,
         progress: &mut progress,
     })?;
     check_solve_cancelled()?;

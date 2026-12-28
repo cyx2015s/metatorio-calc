@@ -205,16 +205,9 @@ impl LogisticsCatalog {
     pub fn for_factory(
         snapshot: &metatorio_runtime::SolveSnapshot,
         ports: &mut FluidPortRegistry,
-        access: &Accessibility,
         manual: bool,
     ) -> Self {
-        Self::for_settings(
-            snapshot,
-            &snapshot.frame().environment,
-            ports,
-            access,
-            manual,
-        )
+        Self::for_settings(snapshot, &snapshot.frame().environment, ports, manual)
     }
 
     /// The equipment menu needs the factory environment and effective research,
@@ -223,9 +216,9 @@ impl LogisticsCatalog {
         snapshot: &metatorio_runtime::ProjectSnapshot,
         settings: &metatorio_runtime::FactoryEnvironment,
         ports: &mut FluidPortRegistry,
-        access: &Accessibility,
         manual: bool,
     ) -> Self {
+        let access = snapshot.resolve_accessibility();
         let store = &snapshot.store;
         if manual {
             ports.restrict_logistics(store, access, true);

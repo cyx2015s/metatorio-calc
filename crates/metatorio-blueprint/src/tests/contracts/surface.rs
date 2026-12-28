@@ -69,12 +69,7 @@ fn logistics_and_actual_production_observe_the_selected_surface() {
     for (id, available) in [(2, false), (3, true), (4, true), (5, true)] {
         let scoped = snapshot(&rt, id);
         let mut filtered = ports.clone();
-        let c = LogisticsCatalog::for_factory(
-            &scoped,
-            &mut filtered,
-            &scoped.resolve_accessibility(),
-            false,
-        );
+        let c = LogisticsCatalog::for_factory(&scoped, &mut filtered, false);
         assert_eq!(c.roboports.iter().any(|r| r.name == "roboport"), available);
         assert_eq!(
             filtered.output_container(),
@@ -87,13 +82,7 @@ fn logistics_and_actual_production_observe_the_selected_surface() {
         let site = task.scope().unwrap().factory_environment().unwrap().clone();
         let inputs = task.resolve().unwrap();
         let mut menu_ports = ports.clone();
-        let menu = LogisticsCatalog::for_settings(
-            &inputs,
-            &site,
-            &mut menu_ports,
-            &inputs.resolve_accessibility(),
-            false,
-        );
+        let menu = LogisticsCatalog::for_settings(&inputs, &site, &mut menu_ports, false);
         assert_eq!(menu.roboports, c.roboports);
         assert_eq!(menu.belts, c.belts);
         assert_eq!(menu.tech_bonuses, c.tech_bonuses);
@@ -104,7 +93,7 @@ fn logistics_and_actual_production_observe_the_selected_surface() {
     // production area must not certify a chest or station in vacuum.
     let s = snapshot(&rt, 2);
     let mut manual = ports.clone();
-    let catalog = LogisticsCatalog::for_factory(&s, &mut manual, &s.resolve_accessibility(), true);
+    let catalog = LogisticsCatalog::for_factory(&s, &mut manual, true);
     let (mut options, _) =
         LayoutOptions::from_catalog(&catalog, Some("fast-transport-belt"), 1, None);
     options.search.placement_trials = 0;
@@ -162,6 +151,6 @@ fn a_smaller_legal_container_survives_surface_filtering() {
     };
     f.settings.surface = Some("deck".into());
     let scoped = snapshot(&runtime(&store, vec![f]), 2);
-    LogisticsCatalog::for_factory(&scoped, &mut ports, &scoped.resolve_accessibility(), false);
+    LogisticsCatalog::for_factory(&scoped, &mut ports, false);
     assert_eq!(ports.output_container(), Some("small"));
 }

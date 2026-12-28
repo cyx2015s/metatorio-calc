@@ -35,9 +35,7 @@ fn audit(
 ) -> Result<(), String> {
     let rt = runtime(store, vec![factory]);
     let snap = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let (result, game) = snap
-        .solve_with_environment(&snap.resolve_accessibility())
-        .unwrap();
+    let (result, game) = snap.solve_with_environment().unwrap();
     check(&result, usages);
     let SolveStatus::Solved { mechanics, .. } = &result.status else {
         unreachable!()

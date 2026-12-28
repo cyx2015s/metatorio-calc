@@ -1,7 +1,6 @@
 //! Physical generation and reports shared by live and detached documents.
 use super::{FactoryId, Host, ProjectId, factory_snapshot};
 use metatorio_blueprint::schema::Direction;
-use metatorio_core::Accessibility;
 use metatorio_runtime::{FactoryEnvironment, ProjectSnapshot, SolveSnapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -538,15 +537,16 @@ fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRe
 fn logistics(
     snapshot: &ProjectSnapshot,
     settings: &FactoryEnvironment,
-    access: &Accessibility,
     mut fluid_ports: metatorio_blueprint::FluidPortRegistry,
     manual: bool,
-) -> (metatorio_blueprint::FluidPortRegistry, metatorio_blueprint::LogisticsCatalog) {
+) -> (
+    metatorio_blueprint::FluidPortRegistry,
+    metatorio_blueprint::LogisticsCatalog,
+) {
     let catalog = metatorio_blueprint::LogisticsCatalog::for_settings(
         snapshot,
         settings,
         &mut fluid_ports,
-        access,
         manual,
     );
     (fluid_ports, catalog)
@@ -562,19 +562,15 @@ pub async fn get_blueprint_logistics_catalog(
     let state = host.state();
     let task = super::flow::flow_task(state, project, factory).await?;
     let worker = host.clone();
-    let menu =
-        move |settings: FactoryEnvironment, snapshot: &ProjectSnapshot, access: &Accessibility| {
-            let planners = super::blueprint_plugins::available(&snapshot.games)?;
-            let ports = super::catalog::blueprint_ports(
-                worker.state(), &snapshot.resolved_context_id, &snapshot.store,
-            )?;
-            let (fluid_ports, catalog) = logistics(
-                snapshot,
-                &settings,
-                access,
-                ports,
-                manual.unwrap_or_default(),
-            );
+    let menu = move |settings: FactoryEnvironment, snapshot: &ProjectSnapshot| {
+        let planners = super::blueprint_plugins::available(&snapshot.games)?;
+        let ports = super::catalog::blueprint_ports(
+            worker.state(),
+            &snapshot.resolved_context_id,
+            &snapshot.store,
+        )?;
+        let (fluid_ports, catalog) =
+            logistics(snapshot, &settings, ports, manual.unwrap_or_default());
             let max_stack = catalog.max_achievable_belt_stack_size();
             let (default_opts, _) =
                 metatorio_blueprint::LayoutOptions::from_catalog(&catalog, None, 1, None);
@@ -717,16 +713,11 @@ impl BlueprintGenerateOptions {
     ) -> Result<BlueprintExportResult, String> {
         let opts = self;
         let manual = opts.manual_logistics.unwrap_or_default();
-        let access = snapshot.resolve_accessibility();
-        let (fluid_ports, catalog) = logistics(
-            &snapshot,
-            &snapshot.frame().environment,
-            &access,
-            ports,
-            manual,
-        );
+        let (fluid_ports, catalog) =
+            logistics(&snapshot, &snapshot.frame().environment, ports, manual);
 
-        let (solve_res, game) = snapshot.solve_with_environment(&access)
+        let (solve_res, game) = snapshot
+            .solve_with_environment()
             .map_err(|e| format!("工厂求解失败，无法生成蓝图: {e}"))?;
         if !matches!(solve_res.status, metatorio_runtime::SolveStatus::Solved { .. }) {
             return Err("当前工厂未处于已求解状态，请先完成求解或自动规划。".to_string());

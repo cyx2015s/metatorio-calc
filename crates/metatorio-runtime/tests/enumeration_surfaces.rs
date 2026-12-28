@@ -997,10 +997,8 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
         action: SettingAction::replace::<settings::fields::IgnoreSurfaceConditions>(true),
     };
     rt.dispatch(relax.clone()).unwrap();
-    let expanded = rt
-        .project_settings_snapshot(project)
-        .unwrap()
-        .resolve_accessibility();
+    let settings = rt.project_settings_snapshot(project).unwrap();
+    let expanded = settings.resolve_accessibility();
     assert!(expanded.is_accessible(&fluid));
     assert!(expanded.is_accessible(&machine));
     assert!(

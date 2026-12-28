@@ -10,9 +10,7 @@ use crate::{
     auto_plan::{Enumeration, RecipeIndex, RecipeValues},
     solve::{self, check_solve_cancelled},
 };
-use metatorio_core::{
-    Accessibility, Context, LocalLocatedMechanic, LocatedMechanic, Mechanic, RecipeMechanic,
-};
+use metatorio_core::{Context, LocalLocatedMechanic, LocatedMechanic, Mechanic, RecipeMechanic};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -26,7 +24,6 @@ pub struct QuoteWindow {
 /// exact prototypes, budgets, price basis and edit versions for all reads.
 pub struct RecipeQuotes {
     snapshot: AnalysisSnapshot,
-    access: Accessibility,
     report: AnalysisReport,
     index: RecipeIndex,
 }
@@ -43,7 +40,7 @@ impl AnalysisSnapshot {
         let rows = RecipeIndex::for_candidates(matches!(self, Self::Universe(_)));
         let mut enumeration = Enumeration::for_prices(rows);
         let mut values = RecipeValues::default();
-        let (report, access) = self.analyze_with(
+        let report = self.analyze_with(
             true,
             &AnalysisQuery::RecipeLoss,
             progress,
@@ -52,7 +49,6 @@ impl AnalysisSnapshot {
         )?;
         Ok(RecipeQuotes {
             snapshot: self,
-            access,
             report,
             index: enumeration.into_prices(values)?,
         })
@@ -62,7 +58,7 @@ impl AnalysisSnapshot {
         self,
         mut progress: impl FnMut(usize, usize),
     ) -> Result<RecipeQuotes, RuntimeError> {
-        let (mut report, access) = self.analyze_with(
+        let mut report = self.analyze_with(
             false,
             &AnalysisQuery::RecipeLoss,
             |i, _| progress(i, 2),
@@ -91,29 +87,28 @@ impl AnalysisSnapshot {
         let mut enumeration = Enumeration::Index(Box::new(rows));
         match &self {
             Self::Factory(s) => {
-                let game = s.game_state(&access);
+                let game = s.game_state();
                 let ctx = Context::new(&s.store, &game);
-                let options = solve::factory_options(&game, &s.selected, s.frame(), &access);
+                let options = solve::factory_options(s, &game);
                 let set = solve::enumerate_factory_candidates(
                     s,
                     &ctx,
-                    &access,
                     &options,
                     MeasuredGrades::saved(&s.frame().budgets),
                     &mut enumeration,
                     |_, _| {},
                 )?;
                 report.planning_notices.extend(set.coverage.notices());
-                report.planning_notices.extend(s.module_notices(&access));
+                report.planning_notices.extend(s.module_notices());
             }
             Self::Universe(s) => {
                 let (_, notices) = solve::enumerate_universe_rows(
-                    &s.universe_inputs(&access),
+                    &s.universe_inputs(),
                     MeasuredGrades::saved(&s.frame().budgets),
                     &mut enumeration,
                 )?;
                 report.planning_notices.extend(notices);
-                report.planning_notices.extend(s.module_notices(&access));
+                report.planning_notices.extend(s.module_notices());
             }
         }
         check_solve_cancelled()?;
@@ -122,7 +117,6 @@ impl AnalysisSnapshot {
         };
         Ok(RecipeQuotes {
             snapshot: self,
-            access,
             report,
             index: index.finish()?,
         })
@@ -186,7 +180,7 @@ impl RecipeQuotes {
         // with the very same expansion as a solve, using its physical rank.
         let total = match &self.snapshot {
             AnalysisSnapshot::Factory(s) => {
-                let game = s.game_state(&self.access);
+                let game = s.game_state();
                 let ctx = Context::new(&s.store, &game);
                 self.batches(
                     recipe,
@@ -218,7 +212,7 @@ impl RecipeQuotes {
                 )?
             }
             AnalysisSnapshot::Universe(s) => {
-                let inputs = s.universe_inputs(&self.access);
+                let inputs = s.universe_inputs();
                 self.batches(
                     recipe,
                     offset,

@@ -61,8 +61,7 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
             Some(Universe(UniverseId(3))),
         ] {
             let input = rt.settings_snapshot(project, scope).unwrap();
-            let access = input.resolve_accessibility();
-            let game = input.base_game_state(&access);
+            let game = input.base_game_state();
             assert_eq!(
                 game.recipe_productivity.len(),
                 1,
@@ -70,7 +69,7 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
                 game.recipe_productivity
             );
             assert_eq!(game.recipe_productivity[active], 0.4);
-            let view = productivity_view(&input, &access);
+            let view = productivity_view(&input);
             assert_eq!(view.recipes.len(), 1);
             let entry = &view.recipes[0];
             assert_eq!(
@@ -78,5 +77,40 @@ fn inferred_productivity_tracks_live_variants_but_saved_overrides_remain_removab
                 (active, "auto", 0.4)
             );
         }
+
+        // The force's active recipe is the same, but one local research
+        // scenario disables its productivity tech. No access set travels
+        // beside a stamped snapshot, even on a warm lookup.
+        let local = Factory(FactoryId(2));
+        for action in [
+            SettingAction::AddMilestone {
+                node: metatorio_core::Accessible::Tech("microfilters".into()),
+                unlocked: false,
+            },
+            SettingAction::replace::<metatorio_runtime::settings::fields::AllAccessible>(false),
+        ] {
+            rt.dispatch(AppMessage::Settings {
+                project,
+                target: Some(local),
+                action,
+            })
+            .unwrap();
+        }
+        let home = rt.project_settings_snapshot(project).unwrap();
+        let limited = rt.settings_snapshot(project, Some(local)).unwrap();
+        assert_eq!(limited.revision, home.revision);
+        assert_eq!(limited.context_generation, home.context_generation);
+        assert_eq!(home.base_game_state().recipe_productivity[active], 0.4);
+        assert!(limited.base_game_state().recipe_productivity.is_empty());
+        assert!(productivity_view(&limited).recipes.is_empty());
+        assert!(rt.cache_accessibility_if_current(&limited));
+        assert!(rt.cache_accessibility_if_current(&home));
+        let held = rt.settings_snapshot(project, Some(local)).unwrap();
+        assert!(held.has_cached_accessibility());
+        assert!(productivity_view(&held).recipes.is_empty());
+        assert_eq!(
+            rt.project_productivity(project).unwrap().recipes[0].value,
+            0.4
+        );
     }
 }

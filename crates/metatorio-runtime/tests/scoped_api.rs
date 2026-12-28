@@ -116,10 +116,10 @@ fn solve_and_preview_use_their_own_bonus_even_when_a_scope_id_is_reused() {
     let runtime = setup();
     let original = runtime.universe_snapshot_inputs(P, U).unwrap();
     let check = |snapshot: &UniverseSnapshot, rate: f64| {
-        let access = snapshot.resolve_accessibility();
-        assert_eq!(load(snapshot.solve_with(&access).unwrap()), 1. / rate);
+        let preview = snapshot.preview();
+        assert_eq!(load(snapshot.solve().unwrap()), 1. / rate);
         assert_eq!(output(snapshot, "normal"), rate);
-        assert_eq!(snapshot.preview(), snapshot.preview_with(&access));
+        assert_eq!(preview, snapshot.clone().preview());
     };
     assert_eq!(load(runtime.solve_universe(P, U).unwrap()), 0.5);
     check(&original, 2.);
@@ -137,6 +137,106 @@ fn solve_and_preview_use_their_own_bonus_even_when_a_scope_id_is_reused() {
 }
 
 #[test]
+fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
+    // Both frames have identical revision, project, prototype and epoch. Only
+    // the universe can research the technology that doubles output. A foreign
+    // reachability set used to produce the *other* load with all stamps intact.
+    let tech = metatorio_core::Accessible::Tech("double".into());
+    let mut rt = setup_with(|dump, raw| {
+        dump["technology"]["double"] = json!({"enabled":true, "prerequisites":[],
+            "unit":{"count":1, "time":1, "ingredients":[]},
+            "effects":[{"type":"change-recipe-productivity","recipe":"part","change":1.0}]
+        });
+        let p = &mut raw["projects"][0];
+        p["settings"] = json!({"milestones":[{"node":tech, "unlocked":false}]});
+        p["factories"][0]["overrides"] = json!([]);
+        p["universes"][0]["overrides"] = json!([{"field":"all_accessible","value":true}]);
+    });
+    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
+    let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    assert_eq!(factory.revision, universe.revision);
+    assert_eq!(factory.accessibility_epoch, universe.accessibility_epoch);
+    assert_eq!(factory.context_generation, universe.context_generation);
+    let amount = |result: metatorio_runtime::SolveResult| {
+        let SolveStatus::Solved { mechanics, .. } = result.status else {
+            panic!("factory failed")
+        };
+        mechanics[0].amount
+    };
+
+    let (solution, game) = factory.solve_with_environment().unwrap();
+    assert_eq!(amount(solution), 1.);
+    assert!(!game.recipe_productivity.contains_key("part"));
+    assert_eq!(load(universe.solve().unwrap()), 0.5);
+    assert_eq!(output(&universe, "normal"), 2.);
+    assert!(factory.has_cached_accessibility() && universe.has_cached_accessibility());
+    assert!(!factory.resolve_accessibility().is_accessible(&tech));
+    assert!(universe.resolve_accessibility().is_accessible(&tech));
+    assert!(rt.cache_accessibility_if_current(&factory));
+    assert!(rt.cache_accessibility_if_current(&universe));
+
+    // Retain jobs built against the two prepared matrices, then swap the
+    // scopes' settings. The replacement jobs must recheck production rules.
+    let local_job = rt.factory_calculation(P, F).unwrap().resolve().unwrap();
+    let remote_job = rt.universe_calculation(P, U).unwrap().resolve().unwrap();
+    assert!(local_job.has_cached_accessibility() && remote_job.has_cached_accessibility());
+    for (scope, all) in [
+        (AnalysisScope::Factory(F), true),
+        (AnalysisScope::Universe(U), false),
+    ] {
+        local(
+            &mut rt,
+            scope,
+            SettingAction::replace::<fields::AllAccessible>(all),
+        );
+    }
+    assert_eq!(amount(rt.solve_factory(P, F).unwrap()), 0.5);
+    assert_eq!(load(rt.solve_universe(P, U).unwrap()), 1.);
+    let late_local = local_job.solve().unwrap();
+    let late_remote = remote_job.solve().unwrap();
+    assert_eq!(late_local.revision, factory.revision);
+    assert_eq!(late_remote.revision, universe.revision);
+    assert_eq!(amount(late_local), 1.);
+    assert_eq!(load(late_remote), 0.5);
+    assert!(!rt.cache_accessibility_if_current(&local_job));
+    assert!(!rt.cache_accessibility_if_current(&remote_job));
+    assert_eq!(
+        amount(metatorio_runtime::solve_snapshot(&factory).unwrap()),
+        1.
+    );
+    assert_eq!(load(universe.solve().unwrap()), 0.5);
+}
+
+#[test]
+fn cancelled_cold_jobs_never_build_a_reachability_graph() {
+    let rt = setup();
+    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
+    let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    let local = rt.factory_calculation(P, F).unwrap().resolve().unwrap();
+    let remote = rt.universe_calculation(P, U).unwrap().resolve().unwrap();
+    assert!(!factory.graph.is_initialized());
+    let token = metatorio_tasks::CancellationToken::default();
+    token.cancel();
+    token.scope(|| {
+        assert!(metatorio_runtime::solve_snapshot(&factory).is_err());
+        assert!(factory.solve_with_environment().is_err());
+        assert!(universe.solve().unwrap_err().contains("取消"));
+        assert!(local.solve().is_err());
+        assert!(remote.solve().unwrap_err().contains("取消"));
+    });
+    assert!(!factory.graph.is_initialized());
+    assert!(!factory.has_cached_accessibility() && !universe.has_cached_accessibility());
+    assert!(!local.has_cached_accessibility() && !remote.has_cached_accessibility());
+    let clone = local.clone();
+    assert!(local.solve().is_ok());
+    assert!(clone.has_cached_accessibility());
+    assert!(std::ptr::eq(
+        local.resolve_accessibility().accessible(),
+        clone.resolve_accessibility().accessible()
+    ));
+}
+
+#[test]
 fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
     let mut runtime = setup();
     let original = runtime.solve_snapshot_inputs(P, F).unwrap();
@@ -144,9 +244,7 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
     assert!(!original.current(&runtime));
     let changed = runtime.solve_snapshot_inputs(P, F).unwrap();
     for (snap, expected) in [(&original, 0.5), (&changed, 0.25)] {
-        let (solved, game) = snap
-            .solve_with_environment(&snap.resolve_accessibility())
-            .unwrap();
+        let (solved, game) = snap.solve_with_environment().unwrap();
         let SolveStatus::Solved { mechanics, .. } = &solved.status else {
             panic!("{solved:?}")
         };
@@ -269,7 +367,6 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     let physical = runtime.universe_snapshot_inputs(P, U).unwrap();
     PlanMode::Optimized.install(&mut runtime);
     let snap = runtime.universe_snapshot_inputs(P, U).unwrap();
-    let access = snap.resolve_accessibility();
     assert_eq!(
         snap.selected.settings.solver,
         metatorio_runtime::LpSolver::Highs
@@ -302,7 +399,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     boost(&mut runtime, AnalysisScope::Universe(U));
     assert!(!snap.current(&runtime));
     check(&snap, &physical);
-    assert_eq!(load(snap.solve_with(&access).unwrap()), 0.5);
+    assert_eq!(load(snap.solve().unwrap()), 0.5);
     let part = DualVar::Item(IdWithQuality::from("part"));
     let preview = snap.preview();
     assert_eq!(

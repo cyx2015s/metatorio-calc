@@ -24,7 +24,7 @@ fn reject(f: SolveSnapshot, u: UniverseSnapshot, reason: &str) {
     for error in [
         crate::solve_snapshot(&f).unwrap_err().to_string(),
         f.plan(|_| {}).unwrap_err().to_string(),
-        u.solve_with(&u.resolve_accessibility()).unwrap_err(),
+        u.solve().unwrap_err(),
         u.plan(|_| {}).unwrap_err().to_string(),
     ] {
         assert!(error.contains(reason), "{error}");

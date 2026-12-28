@@ -92,12 +92,11 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         runtime.set_active_context(Some(p_context.clone()));
     }
     let snapshot = runtime.solve_snapshot_inputs(pid, fid)?;
-    let access = snapshot.resolve_accessibility();
-    let catalog = LogisticsCatalog::for_factory(&snapshot, &mut ports, &access, false);
+    let catalog = LogisticsCatalog::for_factory(&snapshot, &mut ports, false);
     let (mut options, warnings) = LayoutOptions::from_catalog(&catalog, None, stack, None);
     options.include_port_labels = true;
     let f = snapshot.frame();
-    let (solved, game) = snapshot.solve_with_environment(&access)?;
+    let (solved, game) = snapshot.solve_with_environment()?;
     let SolveStatus::Solved { mechanics, .. } = &solved.status else {
         return Err(format!("factory did not solve: {:?}", solved.status).into());
     };

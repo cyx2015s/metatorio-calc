@@ -74,7 +74,7 @@ impl SolveSnapshot {
         provider: &<Network as Capability>::Provider,
     ) -> Result<FactoryClusterReport, String> {
         let (solution, game) = self
-            .solve_with_environment(&self.resolve_accessibility())
+            .solve_with_environment()
             .map_err(|e| format!("工厂求解失败: {e}"))?;
         let mechanics = match &solution.status {
             SolveStatus::Solved { mechanics, .. } => mechanics,

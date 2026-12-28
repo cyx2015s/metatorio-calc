@@ -234,7 +234,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                 assert_eq!(live.target_id(0), Some(TargetId(10)));
                 assert_eq!(live.target(0).2, 2.);
                 drop(runtime);
-                let result = snapshot.solve_with(&snapshot.resolve_accessibility())?;
+                let result = snapshot.solve()?;
                 let metatorio_runtime::UniverseSolveStatus::Solved { cost: amount, .. } =
                     result.status
                 else {

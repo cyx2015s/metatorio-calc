@@ -1,6 +1,6 @@
 //! A channel belongs to the actual receiver, not to a project-wide plan.
 use super::*;
-use metatorio_core::{Accessibility, BeaconConfig, ModuleConfig};
+use metatorio_core::{BeaconConfig, ModuleConfig};
 use metatorio_data::profile;
 use metatorio_runtime::analysis::AnalysisScope::{Factory, Universe};
 use metatorio_runtime::beacon_strategy::resolve_auto_beacon_plan;
@@ -104,7 +104,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
         }
         let f = rt.solve_snapshot_inputs(P, F).unwrap();
         let u = rt.universe_snapshot_inputs(P, U).unwrap();
-        let preview = u.preview_with(&Accessibility::default());
+        let preview = u.preview();
         let entry = &preview.mechanics[0];
         assert!(entry.flows.is_empty());
         assert!(entry.error.as_deref().unwrap().contains("AM1"));

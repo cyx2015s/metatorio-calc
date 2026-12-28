@@ -650,7 +650,7 @@ fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
     r.dispatch(edit(U, tech(10))).unwrap();
     for (scope, rate, bonus) in [(A, 8.0, 0.5), (B, 10.0, 0.2), (U, 6.0, 1.0)] {
         let input = effective(&r, scope);
-        let view = productivity_view(&input, &input.resolve_accessibility());
+        let view = productivity_view(&input);
         let recipe = view.recipes.iter().find(|e| e.recipe == "part").unwrap();
         assert!((recipe.value - bonus).abs() < 1e-10);
         let actual = match scope {
@@ -709,18 +709,19 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
             let snap = effective(&r, target);
             let access = snap.resolve_accessibility();
             assert_eq!(access.is_accessible(&ore), target != B);
-            let cold = snap.base_game_state(&access);
+            let cold = snap.base_game_state();
             let mut copy = setup();
             copy.replace_workspace(RuntimeState::new(source.clone()).unwrap())
                 .unwrap();
-            let isolated = effective(&copy, target).resolve_accessibility();
+            let other = effective(&copy, target);
+            let isolated = other.resolve_accessibility();
             assert_eq!(isolated.accessible(), access.accessible());
             assert!(r.cache_accessibility_if_current(&snap));
             let cached = effective(&r, target);
             assert!(cached.has_cached_accessibility());
             let replay = cached.resolve_accessibility();
             assert!(std::ptr::eq(access.accessible(), replay.accessible()));
-            assert_eq!(cold, cached.base_game_state(&replay));
+            assert_eq!(cold, cached.base_game_state());
             assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
         }
     }
@@ -761,9 +762,7 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     let ceiling = |r: &Runtime| {
         [A, B, U].map(|t| {
             let input = effective(r, t);
-            input
-                .base_game_state(&input.resolve_accessibility())
-                .max_quality
+            input.base_game_state().max_quality
         })
     };
     r.dispatch(project(limit("rare"))).unwrap();
@@ -1006,7 +1005,7 @@ fn only_a_resolved_result_from_the_same_snapshot_can_be_published() {
     assert!(!r.cache_accessibility_if_current(&b));
     assert!(!b.has_cached_accessibility());
     let other = b.clone();
-    let worker = std::thread::spawn(move || other.resolve_accessibility());
+    let worker = std::thread::spawn(move || other.resolve_accessibility().clone());
     let access = b.resolve_accessibility();
     assert!(std::ptr::eq(
         access.accessible(),

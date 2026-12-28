@@ -220,7 +220,7 @@ fn six_sciences_keep_the_solved_recipe_mix_and_minimal_boundary() {
     let solve_res = rt.auto_plan(project_id, factory_id).unwrap();
     let snapshot = rt.solve_snapshot_inputs(project_id, factory_id).unwrap();
     let factory = snapshot.frame();
-    let game = snapshot.game_state(&snapshot.resolve_accessibility());
+    let game = snapshot.game_state();
     let options = LayoutOptions::default();
     let render = || {
         ProductionDemand::from_snapshot(&snapshot, &solve_res, &ports, &game)

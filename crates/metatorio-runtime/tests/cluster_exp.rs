@@ -233,7 +233,7 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         .unwrap()
         .resolve()
         .unwrap();
-    let game = snapshot.game_state(&snapshot.resolve_accessibility());
+    let game = snapshot.game_state();
     let g = extract_factory_graph(&snapshot, &res, &game, 45.0).expect("流图抽取失败");
     let internal_count = g
         .nodes

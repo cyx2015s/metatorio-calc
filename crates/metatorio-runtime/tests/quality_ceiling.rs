@@ -179,15 +179,11 @@ fn world_quality_inputs_match_the_original_file_without_changing_it() {
             Some("rare"),
             "{path}"
         );
-        let game = snap.base_game_state(&snap.resolve_accessibility());
+        let game = snap.base_game_state();
         assert_eq!(game.max_quality, 1, "{path}");
         let f = r.solve_snapshot_inputs(P, F).unwrap();
         assert_eq!(f.selected, snap.selected, "{path}");
-        assert_eq!(
-            f.game_state(&f.resolve_accessibility()).max_quality,
-            1,
-            "{path}"
-        );
+        assert_eq!(f.game_state().max_quality, 1, "{path}");
         assert_eq!(r.state().read_snapshot().export_document(), doc);
         assert_eq!(r.state().revision(), 0);
     }
@@ -649,7 +645,7 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
             Some(Scope::Universe(UniverseId(5))),
         ] {
             let snapshot = r.settings_snapshot(P, scope).unwrap();
-            let game = snapshot.base_game_state(&snapshot.resolve_accessibility());
+            let game = snapshot.base_game_state();
             let quality = r.effective_quality_limit(P, scope).unwrap().unwrap();
             assert_eq!(quality, game.qualities[game.max_quality]);
             if scope == Some(Scope::Universe(UniverseId(5))) {
@@ -852,7 +848,7 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
     fn ore_grade(r: &Runtime, expected: &str) {
         let scope = Scope::Factory(F);
         let inputs = r.settings_task(P, Some(scope)).unwrap().resolve().unwrap();
-        let game = inputs.base_game_state(&inputs.resolve_accessibility());
+        let game = inputs.base_game_state();
         let row = r
             .state()
             .read_scope(P, scope)

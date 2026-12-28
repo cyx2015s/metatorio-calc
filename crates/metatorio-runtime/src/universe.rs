@@ -638,7 +638,7 @@ fn solve_model(
     let mut result = universe_result(
         solution,
         &origins,
-        inputs.project_id,
+        inputs.snapshot.project,
         universe.id,
         project.settings.solver,
         receipts,
@@ -901,8 +901,7 @@ pub(crate) mod tests {
                     .unwrap();
                 }
                 let snap = r.universe_snapshot_inputs(project.id, universe.id).unwrap();
-                let access = snap.resolve_accessibility();
-                let inputs = snap.universe_inputs(&access);
+                let inputs = snap.universe_inputs();
                 let warm =
                     solve_universe_inner(&inputs, snap.frame(), Some(&session), None, |_| {})
                         .unwrap();

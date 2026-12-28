@@ -9,56 +9,28 @@ use metatorio_core::{Accessibility, Accessible, GameState};
 use std::cell::OnceCell;
 
 pub(crate) struct UniverseInputs<'a> {
-    store: &'a PrototypeStore,
-    pub(super) project_id: ProjectId,
-    project: &'a crate::ResolvedSettings,
+    pub(super) snapshot: &'a crate::ProjectSnapshot,
     universe: &'a UniverseFrame,
-    accessibility: &'a Accessibility,
     base: OnceCell<GameState>,
-    games: &'a metatorio_games::Games,
 }
 
 impl crate::solve::UniverseSnapshot {
-    pub(crate) fn universe_inputs<'a>(&'a self, access: &'a Accessibility) -> UniverseInputs<'a> {
-        UniverseInputs::selected(
-            &self.games,
-            &self.store,
-            self.project,
-            &self.selected,
-            self.frame(),
-            access,
-        )
+    pub(crate) fn universe_inputs(&self) -> UniverseInputs<'_> {
+        UniverseInputs::new(self, self.frame())
     }
 
-    /// Expand the captured rows with the same effective settings as solve_with.
+    /// Expand exactly the captured rows and effective research used by solve().
     pub fn preview(&self) -> UniversePreview {
-        self.preview_with(&self.resolve_accessibility())
-    }
-
-    /// Use this snapshot's resolved reachability. A host can return a cold
-    /// computation to its guarded cache after the preview worker completes.
-    pub fn preview_with(&self, accessibility: &Accessibility) -> UniversePreview {
-        super::preview_selected(&self.universe_inputs(accessibility))
+        super::preview_selected(&self.universe_inputs())
     }
 }
 
 impl<'a> UniverseInputs<'a> {
-    pub(crate) fn selected(
-        games: &'a metatorio_games::Games,
-        store: &'a PrototypeStore,
-        project_id: ProjectId,
-        project: &'a crate::ResolvedSettings,
-        universe: &'a UniverseFrame,
-        accessibility: &'a Accessibility,
-    ) -> Self {
+    pub(crate) fn new(snapshot: &'a crate::ProjectSnapshot, universe: &'a UniverseFrame) -> Self {
         Self {
-            store,
-            project_id,
-            project,
+            snapshot,
             universe,
-            accessibility,
             base: OnceCell::new(),
-            games,
         }
     }
 
@@ -70,20 +42,26 @@ impl<'a> UniverseInputs<'a> {
         &'a UniverseFrame,
         &'a Accessibility,
     ) {
-        (self.store, self.project, self.universe, self.accessibility)
+        (
+            &self.snapshot.store,
+            &self.snapshot.selected,
+            self.universe,
+            self.snapshot.resolve_accessibility(),
+        )
     }
 
     pub(crate) fn plan_frame(
         &self,
         rows: crate::document::MechanicRows<crate::UniverseMechanicEntry>,
     ) -> UniverseFrame {
-        self.universe
-            .planned(rows, self.project.planning.preserve_existing_mechanics)
+        self.universe.planned(
+            rows,
+            self.snapshot.selected.planning.preserve_existing_mechanics,
+        )
     }
 
     pub(crate) fn base(&self) -> &GameState {
-        self.base
-            .get_or_init(|| self.project.game_state(self.store, self.accessibility))
+        self.base.get_or_init(|| self.snapshot.base_game_state())
     }
 
     /// Transfer the cold solve's production basis to a numeric template.
@@ -91,7 +69,7 @@ impl<'a> UniverseInputs<'a> {
     pub(crate) fn into_game(self) -> GameState {
         self.base
             .into_inner()
-            .unwrap_or_else(|| self.project.game_state(self.store, self.accessibility))
+            .unwrap_or_else(|| self.snapshot.base_game_state())
     }
 
     pub(crate) fn qualities(&self) -> &[String] {
@@ -103,12 +81,12 @@ impl<'a> UniverseInputs<'a> {
         &'s self,
         measured: MeasuredGrades<'s>,
     ) -> Result<CandidateSites<'s>, crate::RuntimeError> {
-        let generator = candidates::selected(self.games)?;
+        let generator = candidates::selected(&self.snapshot.games)?;
         Ok(CandidateSites {
             generator,
             inputs: self,
             measured,
-            options: crate::solve::planning_options(self.base(), self.project, self.accessibility),
+            options: crate::solve::planning_options(self.snapshot, self.base()),
         })
     }
 
@@ -119,7 +97,7 @@ impl<'a> UniverseInputs<'a> {
     ) -> &'g GameState {
         games
             .entry(location)
-            .or_insert_with(|| game_at(self.store, self.base(), location))
+            .or_insert_with(|| game_at(&self.snapshot.store, self.base(), location))
     }
 }
 

@@ -159,10 +159,17 @@ impl FactoryCalculation {
         }
     }
 
-    pub fn solve_with(&self, access: &Accessibility) -> Result<SolveResult, RuntimeError> {
-        check_solve_cancelled()?;
+    /// Neither a cold worker nor a target-only edit accepts a second project's research.
+    ///
+    /// ```compile_fail,E0599
+    /// fn mix(job: &metatorio_runtime::solve::FactoryCalculation, project: &metatorio_runtime::ProjectSnapshot) {
+    ///     let _ = job.solve_with(project.resolve_accessibility());
+    /// }
+    /// ```
+    pub fn solve(&self) -> Result<SolveResult, RuntimeError> {
+        self.inputs.prepare_solve()?;
         let environment = &self.table.frame().environment;
-        let game = self.inputs.factory_game_state(environment, access);
+        let game = self.inputs.factory_game_state(environment);
         let result = self.table.solve(
             &self.inputs,
             self.factory,
@@ -375,15 +382,22 @@ impl UniverseCalculation {
         }
     }
 
-    pub fn solve_with(&self, access: &Accessibility) -> Result<UniverseSolveResult, String> {
-        self.table.solve(&self.inputs, self.universe, access)
+    /// Solve from the captured catalog, research and rows as one unit.
+    ///
+    /// ```compile_fail,E0599
+    /// fn mix(job: &metatorio_runtime::solve::UniverseCalculation, project: &metatorio_runtime::ProjectSnapshot) {
+    ///     let _ = job.solve_with(project.resolve_accessibility());
+    /// }
+    /// ```
+    pub fn solve(&self) -> Result<UniverseSolveResult, String> {
+        self.table.solve(&self.inputs, self.universe)
     }
 }
 
 pub(super) fn solve_universe_document(
     snapshot: &UniverseSnapshot,
-    access: &Accessibility,
 ) -> Result<UniverseSolveResult, String> {
+    check_solve_cancelled().map_err(|e| e.to_string())?;
     let draft = snapshot.frame();
     let table = Input::bind(
         snapshot,
@@ -391,7 +405,7 @@ pub(super) fn solve_universe_document(
         |base| base.draft_values(draft),
     )
     .unwrap_or(Input::Full(Cow::Borrowed(draft)));
-    table.solve(snapshot, draft.id, access)
+    table.solve(snapshot, draft.id)
 }
 
 impl UniverseInput<'_> {
@@ -399,9 +413,8 @@ impl UniverseInput<'_> {
         &self,
         inputs: &ProjectSnapshot,
         universe: UniverseId,
-        access: &Accessibility,
     ) -> Result<UniverseSolveResult, String> {
-        check_solve_cancelled().map_err(|e| e.to_string())?;
+        inputs.prepare_solve().map_err(|e| e.to_string())?;
         let session = &inputs.edit_sessions.universe;
         let stamp = |mut result: UniverseSolveResult| {
             result.revision = inputs.revision;
@@ -413,7 +426,7 @@ impl UniverseInput<'_> {
         let doc = match self {
             Self::Full(doc) => &**doc,
             Self::Targets { base, values } => {
-                let game = inputs.selected.game_state(&inputs.store, access);
+                let game = inputs.base_game_state();
                 if let Some(solution) = base
                     .resolve(&game, values, session)
                     .map_err(|e| e.to_string())?
@@ -437,14 +450,7 @@ impl UniverseInput<'_> {
                 &restored
             }
         };
-        let current = UniverseInputs::selected(
-            &inputs.games,
-            &inputs.store,
-            inputs.project,
-            &inputs.selected,
-            doc,
-            access,
-        );
+        let current = UniverseInputs::new(inputs, doc);
         let (result, prepared) = universe::solve_for_calculation(&current, session)?;
         if let Some(model) = prepared {
             Template::install(
@@ -522,11 +528,10 @@ mod tests {
     fn compare_cold(rt: &mut Runtime) -> SolveStatus {
         let updated = rt.solve_factory(P, F).unwrap();
         let original = rt.solve_snapshot_inputs(P, F).unwrap();
-        let access = original.resolve_accessibility();
         let cold = solve_frame(
             &original,
             original.frame(),
-            Cow::Owned(original.game_state(&access)),
+            Cow::Owned(original.game_state()),
             None,
             None,
             None,
@@ -608,7 +613,7 @@ mod tests {
         compare(&mut rt, 77.);
         rt.install_context("main".into(), catalog()).unwrap();
         assert!(matches!(job(&rt).table, Input::Full(_)));
-        let pinned = saved.solve_with(&saved.resolve_accessibility()).unwrap();
+        let pinned = saved.solve().unwrap();
         assert_eq!(pinned.revision, saved.revision);
         assert!((cost(pinned) - 56.).abs() < 1e-7);
     }

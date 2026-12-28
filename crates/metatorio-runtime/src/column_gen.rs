@@ -556,11 +556,9 @@ pub fn solve_autoplan_column_gen(
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<Mechanic, DualVar> {
     let pricing = required(PlanSource::Factory(snapshot))?;
-    let access = snapshot.resolve_accessibility();
-    let plan = crate::solve::FactoryPlan::new(snapshot, &access)
-        .map_err(|e| (e.to_string(), Vec::new()))?;
+    let plan = crate::solve::FactoryPlan::new(snapshot).map_err(|e| (e.to_string(), Vec::new()))?;
     columns_only(solve_factory_columns(&plan, pricing, on_solving), |rows| {
-        snapshot.planning_notices(&access, rows)
+        snapshot.planning_notices(rows)
     })
 }
 
@@ -598,7 +596,7 @@ pub(crate) fn solve_factory_columns(
         store,
         ctx,
         &plan.options,
-        plan.accessibility,
+        snapshot.resolve_accessibility(),
         source,
         &mut pricing::EffectCache::default(),
         price_emissions,
@@ -1220,11 +1218,10 @@ pub fn solve_universe_autoplan_column_gen(
 ) -> ColumnPlan<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
     let pricing = required(PlanSource::Universe(snapshot))?;
     crate::solve::check_universe_plan(snapshot).map_err(|e| (e.to_string(), Vec::new()))?;
-    let access = snapshot.resolve_accessibility();
-    let inputs = snapshot.universe_inputs(&access);
+    let inputs = snapshot.universe_inputs();
     columns_only(
         plan_universe_selected(&inputs, pricing, on_solving),
-        |rows| snapshot.planning_notices(&access, rows),
+        |rows| snapshot.planning_notices(rows),
     )
 }
 
@@ -2001,8 +1998,7 @@ mod tests {
         let snapshot = runtime
             .universe_snapshot_inputs(project.id, universe.id)
             .unwrap();
-        let access = snapshot.resolve_accessibility();
-        let inputs = snapshot.universe_inputs(&access);
+        let inputs = snapshot.universe_inputs();
         let check = |alternative: Option<MechanicId>| {
             verify_universe_support(
                 &inputs,

@@ -728,7 +728,7 @@ impl Runtime {
         project_id: ProjectId,
     ) -> Result<Accessibility, RuntimeError> {
         let snapshot = self.project_settings_snapshot(project_id)?;
-        let result = snapshot.resolve_accessibility();
+        let result = snapshot.resolve_accessibility().clone();
         self.cache_accessibility_if_current(&snapshot);
         Ok(result)
     }
@@ -741,9 +741,9 @@ impl Runtime {
         project_id: ProjectId,
     ) -> Result<ProductivityView, RuntimeError> {
         let snapshot = self.project_settings_snapshot(project_id)?;
-        let accessibility = snapshot.resolve_accessibility();
+        let view = productivity_view(&snapshot);
         self.cache_accessibility_if_current(&snapshot);
-        Ok(productivity_view(&snapshot, &accessibility))
+        Ok(view)
     }
 
     /// 里程碑节点按依赖关系**拓扑排序**（依赖在前），供 UI 按序展示。
@@ -774,11 +774,9 @@ impl Runtime {
         universe: crate::id::UniverseId,
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
         let snapshot = self.universe_calculation(project, universe)?.resolve()?;
-        let accessibility = snapshot.resolve_accessibility();
+        let solved = snapshot.solve().map_err(RuntimeError::InvalidValue)?;
         self.cache_accessibility_if_current(&snapshot);
-        snapshot
-            .solve_with(&accessibility)
-            .map_err(RuntimeError::InvalidValue)
+        Ok(solved)
     }
 
     pub fn universe_snapshot_inputs(
@@ -883,9 +881,9 @@ impl Runtime {
         let input = self
             .factory_calculation(project_id, factory_id)?
             .resolve()?;
-        let accessibility = input.resolve_accessibility();
+        let solved = input.solve()?;
         self.cache_accessibility_if_current(&input);
-        input.solve_with(&accessibility)
+        Ok(solved)
     }
     /// 同步规划、一次性提交所选机制与严格供给，再解已提交的模型。
     /// 异步宿主先取 [Runtime::analysis_task]，锁外完成 [crate::analysis::AnalysisSnapshot::prepare_auto_plan]。
@@ -985,11 +983,17 @@ impl Runtime {
 }
 
 impl UniverseSnapshot {
-    pub fn solve_with(
-        &self,
-        accessibility: &Accessibility,
-    ) -> Result<crate::universe::UniverseSolveResult, String> {
-        calculation::solve_universe_document(self, accessibility)
+    /// Use the research captured for this universe, including local overrides.
+    ///
+    /// ### Do not substitute another scope's technology
+    ///
+    /// ```compile_fail,E0599
+    /// fn mix(u: &metatorio_runtime::solve::UniverseSnapshot, f: &metatorio_runtime::SolveSnapshot) {
+    ///     let _ = u.solve_with(f.resolve_accessibility());
+    /// }
+    /// ```
+    pub fn solve(&self) -> Result<crate::universe::UniverseSolveResult, String> {
+        calculation::solve_universe_document(self)
     }
 }
 
@@ -1115,7 +1119,8 @@ pub(crate) fn enumerate_universe_rows(
 
 impl ProjectSnapshot {
     // Explain the same exclusions for full search and quotes of additional rows.
-    pub(crate) fn module_notices(&self, access: &Accessibility) -> Vec<String> {
+    pub(crate) fn module_notices(&self) -> Vec<String> {
+        let access = self.resolve_accessibility();
         let mut notes = Vec::new();
         for (index, module) in self.selected.planning.enumerate_modules.iter().enumerate() {
             if access.module_locked(&module.id) {
@@ -1162,9 +1167,9 @@ fn with_planning_notices<T>(
 impl UniverseSnapshot {
     pub(crate) fn planning_notices(
         &self,
-        access: &Accessibility,
         selected: &[metatorio_core::LocatedMechanic],
     ) -> Vec<String> {
+        let access = self.resolve_accessibility();
         let mut notes = crate::auto_plan::fluids::planning_notices(
             &self.store,
             access,
@@ -1190,7 +1195,7 @@ impl UniverseSnapshot {
                 _ => None,
             }),
         ));
-        notes.extend(self.module_notices(access));
+        notes.extend(self.module_notices());
         notes
     }
 }
@@ -1253,7 +1258,6 @@ pub(crate) fn check_universe_plan(snapshot: &UniverseSnapshot) -> Result<(), Run
 
 fn plan_universe(
     snapshot: &UniverseSnapshot,
-    accessibility: &Accessibility,
     mut progress: impl FnMut(AutoPlanProgress),
     search: planning::Search<'_>,
 ) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
@@ -1266,7 +1270,7 @@ fn plan_universe(
     let mut planning_notices = planning_backend(snapshot, &search)?;
     check_universe_plan(snapshot)?;
     let universe_doc = snapshot.frame();
-    let inputs = snapshot.universe_inputs(accessibility);
+    let inputs = snapshot.universe_inputs();
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
         && let Some(pricing) =
@@ -1489,19 +1493,28 @@ impl ProjectSnapshot {
         self.accessibility.get().is_some()
     }
 
-    /// 解析本次计算要用的可达性：有缓存直接用，否则现算（纯函数，可锁外跑）。
-    pub fn resolve_accessibility(&self) -> Accessibility {
+    /// The only reachability basis for this capture and all its clones.
+    /// Heavy initialization happens on demand, never in the cache publisher.
+    pub fn resolve_accessibility(&self) -> &Accessibility {
         self.accessibility
             .get_or_init(|| self.graph.compute(&self.accessibility_options))
-            .clone()
+    }
+
+    /// A cancelled worker must not start a cold graph build. If cancellation
+    /// arrived during the build, stop before expanding any production rows.
+    fn prepare_solve(&self) -> Result<(), RuntimeError> {
+        check_solve_cancelled()?;
+        if !self.has_cached_accessibility() {
+            self.resolve_accessibility();
+            check_solve_cancelled()?;
+        }
+        Ok(())
     }
 }
 
 /// 纯函数：面向前端的产能视图（自动推算 + 用户覆盖，按来源区分）。
-pub fn productivity_view(
-    snapshot: &ProjectSnapshot,
-    accessibility: &Accessibility,
-) -> ProductivityView {
+pub fn productivity_view(snapshot: &ProjectSnapshot) -> ProductivityView {
+    let accessibility = snapshot.resolve_accessibility();
     let store = &snapshot.store;
     let settings = &snapshot.selected.settings;
     let levels: Vec<(String, u32)> = settings
@@ -1592,19 +1605,15 @@ pub(crate) fn check_solve_cancelled() -> Result<(), RuntimeError> {
 }
 
 /// 纯函数求解：只依赖快照，不碰 `Runtime`、不持锁。可达性按需现算。
+///
+/// ```compile_fail,E0425
+/// fn mix(a: &metatorio_runtime::SolveSnapshot, b: &metatorio_runtime::ProjectSnapshot) {
+///     let _ = metatorio_runtime::solve_snapshot_with(a, b.resolve_accessibility());
+/// }
+/// ```
 pub fn solve_snapshot(snapshot: &SolveSnapshot) -> Result<SolveResult, RuntimeError> {
-    check_solve_cancelled()?;
-    let accessibility = snapshot.resolve_accessibility();
-    solve_snapshot_with(snapshot, &accessibility)
-}
-
-/// [`solve_snapshot`] 的显式可达性版本：调用方已算好可达性（并打算回填缓存）时用。
-pub fn solve_snapshot_with(
-    snapshot: &SolveSnapshot,
-    accessibility: &Accessibility,
-) -> Result<SolveResult, RuntimeError> {
-    check_solve_cancelled()?;
-    snapshot.solve_in(std::borrow::Cow::Owned(snapshot.game_state(accessibility)))
+    snapshot.prepare_solve()?;
+    snapshot.solve_in(std::borrow::Cow::Owned(snapshot.game_state()))
 }
 
 impl ProjectSnapshot {
@@ -1620,35 +1629,42 @@ impl ProjectSnapshot {
 
     /// Effective production rules before local surface effects. Sibling rows
     /// have already contributed to the quality floor during World resolution.
-    pub fn base_game_state(&self, access: &Accessibility) -> GameState {
-        self.selected.game_state(&self.store, access)
+    pub fn base_game_state(&self) -> GameState {
+        let access = self.resolve_accessibility();
+        let mut game = production_game(&self.store, &self.selected.settings, access);
+        crate::auto_plan::launch::preferences(
+            &self.store,
+            &mut game,
+            access,
+            self.selected.planning.ignore_surface_conditions,
+        );
+        game
     }
 
     /// Use the already selected project layer, including the quality floor
     /// contributed by sibling factories. A draft row cannot replace it.
-    pub fn factory_game_state(
-        &self,
-        environment: &FactoryEnvironment,
-        access: &Accessibility,
-    ) -> GameState {
-        let game = self.base_game_state(access);
+    pub fn factory_game_state(&self, environment: &FactoryEnvironment) -> GameState {
+        let game = self.base_game_state();
         with_factory_environment(&self.store, environment, game)
     }
 }
 
 impl SolveSnapshot {
-    pub fn game_state(&self, access: &Accessibility) -> GameState {
-        self.factory_game_state(&self.frame().environment, access)
+    pub fn game_state(&self) -> GameState {
+        self.factory_game_state(&self.frame().environment)
     }
 
     /// Keep the exact inputs used by the LP for a subsequent layout or
     /// material flow analysis. Only a newly cached template needs its own copy.
-    pub fn solve_with_environment(
-        &self,
-        access: &Accessibility,
-    ) -> Result<(SolveResult, GameState), RuntimeError> {
-        check_solve_cancelled()?;
-        let game = self.game_state(access);
+    ///
+    /// ```compile_fail,E0061
+    /// fn mix(a: &metatorio_runtime::SolveSnapshot, b: &metatorio_runtime::ProjectSnapshot) {
+    ///     let _ = a.solve_with_environment(b.resolve_accessibility());
+    /// }
+    /// ```
+    pub fn solve_with_environment(&self) -> Result<(SolveResult, GameState), RuntimeError> {
+        self.prepare_solve()?;
+        let game = self.game_state();
         let result = self.solve_in(std::borrow::Cow::Borrowed(&game))?;
         Ok((result, game))
     }
@@ -1718,12 +1734,11 @@ impl SolveSnapshot {
 }
 
 pub(crate) fn factory_options(
+    snapshot: &SolveSnapshot,
     game: &GameState,
-    effective: &ResolvedSettings,
-    factory_doc: &FactoryFrame,
-    accessibility: &Accessibility,
 ) -> crate::auto_plan::EnumerateOptions {
-    let mut options = planning_options(game, effective, accessibility);
+    let factory_doc = snapshot.frame();
+    let mut options = planning_options(snapshot, game);
     options.planet = factory_doc.environment.planet.clone();
     options.surface = factory_doc.environment.surface.clone();
     options
@@ -1732,10 +1747,10 @@ pub(crate) fn factory_options(
 /// Shared by standalone factories and every location within a universe.
 /// Only the site and its external heat sources vary across locations.
 pub(crate) fn planning_options(
+    inputs: &ProjectSnapshot,
     game: &GameState,
-    effective: &ResolvedSettings,
-    accessibility: &Accessibility,
 ) -> crate::auto_plan::EnumerateOptions {
+    let effective = &inputs.selected;
     crate::auto_plan::EnumerateOptions {
         heat_temperatures: Vec::new(),
         ignore_surface_conditions: effective.planning.ignore_surface_conditions,
@@ -1747,14 +1762,13 @@ pub(crate) fn planning_options(
         major_quality: game.quality_level(&effective.settings.major_quality),
         planet: None,
         surface: None,
-        accessibility: Some(accessibility.clone()),
+        accessibility: Some(inputs.resolve_accessibility().clone()),
     }
 }
 
 pub(crate) fn enumerate_factory_candidates(
     snapshot: &SolveSnapshot,
     context: &metatorio_core::Context<'_>,
-    accessibility: &Accessibility,
     options: &crate::auto_plan::EnumerateOptions,
     measured: MeasuredGrades<'_>,
     enumeration: &mut Enumeration,
@@ -1773,7 +1787,7 @@ pub(crate) fn enumerate_factory_candidates(
         store,
         context,
         options,
-        Some(accessibility),
+        Some(snapshot.resolve_accessibility()),
         enumeration,
         crate::auto_plan::candidates::Source::factory(snapshot, measured)?,
         None,
@@ -1810,14 +1824,12 @@ pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<Mechanic>, Run
 pub fn factory_candidates_with_coverage(
     snapshot: &SolveSnapshot,
 ) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
-    let access = snapshot.resolve_accessibility();
-    let game = snapshot.game_state(&access);
-    let options = factory_options(&game, &snapshot.selected, snapshot.frame(), &access);
+    let game = snapshot.game_state();
+    let options = factory_options(snapshot, &game);
     let context = metatorio_core::Context::new(&snapshot.store, &game);
     enumerate_factory_candidates(
         snapshot,
         &context,
-        &access,
         &options,
         MeasuredGrades::saved(&snapshot.frame().budgets),
         &mut Enumeration::exhaustive(),
@@ -1826,11 +1838,8 @@ pub fn factory_candidates_with_coverage(
 }
 
 impl SolveSnapshot {
-    pub(crate) fn planning_notices(
-        &self,
-        access: &Accessibility,
-        selected: &[Mechanic],
-    ) -> Vec<String> {
+    pub(crate) fn planning_notices(&self, selected: &[Mechanic]) -> Vec<String> {
+        let access = self.resolve_accessibility();
         let mut notes = crate::auto_plan::fluids::planning_notices(
             &self.store,
             access,
@@ -1846,7 +1855,7 @@ impl SolveSnapshot {
             Some(self.frame()),
             selected.iter().map(|m| (None, m)),
         ));
-        notes.extend(self.module_notices(access));
+        notes.extend(self.module_notices());
         notes
     }
 }
@@ -1856,7 +1865,6 @@ impl SolveSnapshot {
 /// callback that would see only the initial and final sets of rows.
 pub(crate) struct FactoryPlan<'a> {
     pub(crate) snapshot: &'a SolveSnapshot,
-    pub(crate) accessibility: &'a Accessibility,
     pub(crate) options: crate::auto_plan::EnumerateOptions,
     game: GameState,
     targets: inputs::Targets<DualVar>,
@@ -1864,10 +1872,7 @@ pub(crate) struct FactoryPlan<'a> {
 }
 
 impl<'a> FactoryPlan<'a> {
-    pub(crate) fn new(
-        snapshot: &'a SolveSnapshot,
-        accessibility: &'a Accessibility,
-    ) -> Result<Self, RuntimeError> {
+    pub(crate) fn new(snapshot: &'a SolveSnapshot) -> Result<Self, RuntimeError> {
         let store = &snapshot.store;
         let effective = &snapshot.selected;
         let factory_doc = snapshot.frame();
@@ -1880,8 +1885,8 @@ impl<'a> FactoryPlan<'a> {
                 crate::validate::configured_machine(store, entry.id, &entry.mechanic)?;
             }
         }
-        let game = snapshot.game_state(accessibility);
-        let options = factory_options(&game, effective, factory_doc, accessibility);
+        let game = snapshot.game_state();
+        let options = factory_options(snapshot, &game);
         let targets = inputs::Targets::compile(
             inputs::targets(&factory_doc.targets),
             &factory_doc.target_expressions,
@@ -1891,7 +1896,6 @@ impl<'a> FactoryPlan<'a> {
         all_sources.extend(implicit);
         Ok(Self {
             snapshot,
-            accessibility,
             options,
             game,
             targets,
@@ -1938,7 +1942,6 @@ impl<'a> FactoryPlan<'a> {
 
 fn plan_factory(
     snapshot: &SolveSnapshot,
-    accessibility: &Accessibility,
     mut progress: impl FnMut(AutoPlanProgress),
     search: planning::Search<'_>,
 ) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
@@ -1961,7 +1964,7 @@ fn plan_factory(
     let effective = &snapshot.selected;
     let factory_doc = snapshot.frame();
     let mut planning_notices = planning_backend(snapshot, &search)?;
-    let plan = FactoryPlan::new(snapshot, accessibility)?;
+    let plan = FactoryPlan::new(snapshot)?;
     let context = plan.context();
     phase("environment-ready", 0);
     #[cfg(feature = "highs")]
@@ -2025,7 +2028,6 @@ fn plan_factory(
     } = enumerate_factory_candidates(
         snapshot,
         &context,
-        plan.accessibility,
         &plan.options,
         MeasuredGrades::saved(&factory_doc.budgets),
         &mut enumeration,
@@ -2581,17 +2583,6 @@ impl ResolvedSettings {
     pub(crate) fn accessibility_options(&self) -> AccessibilityOptions {
         project_accessibility_options(&self.settings, &self.planning)
     }
-
-    pub(crate) fn game_state(&self, store: &PrototypeStore, access: &Accessibility) -> GameState {
-        let mut game = production_game(store, &self.settings, access);
-        crate::auto_plan::launch::preferences(
-            store,
-            &mut game,
-            access,
-            self.planning.ignore_surface_conditions,
-        );
-        game
-    }
 }
 
 fn production_game(
@@ -2794,14 +2785,14 @@ mod tests {
                 })
                 .unwrap();
             let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
-            let access = snapshot.resolve_accessibility();
+            snapshot.resolve_accessibility();
             let mut costs = [0.0; 3];
             for mode in [i % 3, (i + 1) % 3, (i + 2) % 3] {
                 let start = Instant::now();
                 let result = solve_frame(
                     &snapshot,
                     snapshot.frame(),
-                    std::borrow::Cow::Owned(snapshot.game_state(&access)),
+                    std::borrow::Cow::Owned(snapshot.game_state()),
                     (mode != 0).then_some(&snapshot.edit_sessions.factory),
                     (mode == 2).then_some(&snapshot.edit_sessions.prepared),
                     None,

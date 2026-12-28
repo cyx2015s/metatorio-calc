@@ -66,8 +66,7 @@ impl AnalysisSnapshot {
         let mut hints = Vec::new();
         let (usage, witnesses) = match &self {
             Self::Factory(snapshot) => {
-                let access = snapshot.resolve_accessibility();
-                let game = snapshot.game_state(&access);
+                let game = snapshot.game_state();
                 let result = solve_frame(
                     snapshot,
                     snapshot.frame(),
@@ -112,9 +111,8 @@ impl AnalysisSnapshot {
                 (usage, witnesses)
             }
             Self::Universe(snapshot) => {
-                let access = snapshot.resolve_accessibility();
                 let doc = snapshot.frame();
-                let inputs = snapshot.universe_inputs(&access);
+                let inputs = snapshot.universe_inputs();
                 let result = solve_universe_inner(
                     &inputs,
                     doc,

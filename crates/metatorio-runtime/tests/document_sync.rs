@@ -136,7 +136,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     assert_eq!(replaced[&ProjectId(5)], switched[&ProjectId(5)]);
     // Finishing an old job after a reinstall must never give it the new stamp.
     let ordinary = solve_snapshot(&factory).unwrap();
-    let located = universe.solve_with(&Default::default()).unwrap();
+    let located = universe.solve().unwrap();
     for report in [ordinary.report, located.report] {
         assert_eq!(report.context_generation, Some(pinned));
         assert_eq!(

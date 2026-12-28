@@ -25,7 +25,7 @@ impl SolvedFactory {
         // A plan can change the production rows and the effective quality
         // ceiling. Read that exact factory, using the final solve's access cache.
         let snapshot = rt.factory_task(result.project, result.factory)?.resolve()?;
-        let game = snapshot.game_state(&snapshot.resolve_accessibility());
+        let game = snapshot.game_state();
         Ok(Self {
             snapshot,
             result,

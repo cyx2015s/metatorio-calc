@@ -51,9 +51,7 @@ fn snapshot(rt: &Runtime) -> SolveSnapshot {
 }
 
 fn graph(input: &SolveSnapshot) -> FactoryGraph {
-    let (result, game) = input
-        .solve_with_environment(&input.resolve_accessibility())
-        .unwrap();
+    let (result, game) = input.solve_with_environment().unwrap();
     assert!(
         matches!(result.status, SolveStatus::Solved { .. }),
         "{result:?}"
@@ -172,9 +170,7 @@ fn the_heater_cannot_be_bypassed_by_pooling_cold_and_hot_water() {
         json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
     );
     let s = snapshot(&rt);
-    let (result, game) = s
-        .solve_with_environment(&s.resolve_accessibility())
-        .unwrap();
+    let (result, game) = s.solve_with_environment().unwrap();
     assert_eq!(result.report.transfers.len(), 1, "{result:?}");
     let g = extract_factory_graph(&s, &result, &game, 45.).unwrap();
     let mut paths: Vec<_> = g
@@ -211,9 +207,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
         }),
     );
     let s = snapshot(&rt);
-    let (mut result, game) = s
-        .solve_with_environment(&s.resolve_accessibility())
-        .unwrap();
+    let (mut result, game) = s.solve_with_environment().unwrap();
     assert_eq!(result.report.transfers.len(), 3, "{result:?}");
     for _ in 0..2 {
         let g = extract_factory_graph(&s, &result, &game, 45.).unwrap();
@@ -258,9 +252,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
         }),
     );
     let s = snapshot(&rt);
-    let (result, game) = s
-        .solve_with_environment(&s.resolve_accessibility())
-        .unwrap();
+    let (result, game) = s.solve_with_environment().unwrap();
     let mut rates = result
         .report
         .transfers
@@ -333,9 +325,7 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
         }),
     );
     let s = snapshot(&rt);
-    let (mut result, game) = s
-        .solve_with_environment(&s.resolve_accessibility())
-        .unwrap();
+    let (mut result, game) = s.solve_with_environment().unwrap();
     let SolveStatus::Solved {
         mechanics,
         flows,
@@ -376,9 +366,7 @@ fn a_negative_order_supplies_only_its_share_and_cannot_replace_a_missing_purchas
         }),
     );
     let s = snapshot(&rt);
-    let (mut result, game) = s
-        .solve_with_environment(&s.resolve_accessibility())
-        .unwrap();
+    let (mut result, game) = s.solve_with_environment().unwrap();
     assert_eq!(result.report.supplies.len(), 1);
     let purchase = &result.report.supplies[0];
     assert_eq!((purchase.amount, purchase.cost), (1., 2.));
@@ -405,9 +393,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
         ]}]}),
     ] {
         let s = snapshot(&runtime(press(), factory));
-        let (result, game) = s
-            .solve_with_environment(&s.resolve_accessibility())
-            .unwrap();
+        let (result, game) = s.solve_with_environment().unwrap();
         assert!(result.report.supplies.is_empty());
         let g = extract_factory_graph(&s, &result, &game, 45.).unwrap();
         assert_eq!(
@@ -419,9 +405,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
         {"id":11,"flow":wire(),"coefficient":1}, {"id":12,"flow":ore,"coefficient":-0.}
     ]}]});
     let s = snapshot(&runtime(press(), closed.clone()));
-    let (infeasible, _) = s
-        .solve_with_environment(&s.resolve_accessibility())
-        .unwrap();
+    let (infeasible, _) = s.solve_with_environment().unwrap();
     assert!(matches!(
         infeasible.status,
         SolveStatus::NotSolved {
@@ -443,9 +427,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
             "external_inputs":[{"id":11,"flow":ore,"penalty":0}]
         }),
     ));
-    let (mut result, game) = s
-        .solve_with_environment(&s.resolve_accessibility())
-        .unwrap();
+    let (mut result, game) = s.solve_with_environment().unwrap();
     assert_eq!(result.report.supplies[0].amount, 3.);
     result.report.supplies.clear();
     assert!(extract_factory_graph(&s, &result, &game, 45.).is_err());
@@ -478,9 +460,7 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
             "external_inputs":[{"id":11,"flow":wire(),"penalty":2}]
         }),
     ));
-    let (mut result, game) = s
-        .solve_with_environment(&s.resolve_accessibility())
-        .unwrap();
+    let (mut result, game) = s.solve_with_environment().unwrap();
     let item = DualVar::Item(IdWithQuality::from("wire"));
     let data = BalanceModel::<_, u64>::new_simple(
         [(item.clone(), 3.)].into_iter().collect(),

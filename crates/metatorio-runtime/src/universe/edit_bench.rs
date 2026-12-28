@@ -114,14 +114,11 @@ fn smelter(disabled: u64) -> AppDocument {
     doc
 }
 
-fn model(
-    snapshot: &crate::solve::UniverseSnapshot,
-    access: &metatorio_core::Accessibility,
-) -> BalanceModel<LocatedDualVar, UniverseVarId> {
+fn model(snapshot: &crate::solve::UniverseSnapshot) -> BalanceModel<LocatedDualVar, UniverseVarId> {
     let doc = snapshot.frame();
     assert!(doc.budgets.is_empty());
     build_universe_problem(
-        &snapshot.universe_inputs(access),
+        &snapshot.universe_inputs(),
         doc,
         std::iter::empty(),
         &crate::auto_plan::Enumeration::Physical,
@@ -190,7 +187,7 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
     let rhs_session = EditSession::default();
     let template = {
         let snapshot = plain.universe_snapshot_inputs(P, U).unwrap();
-        let problem = model(&snapshot, &snapshot.resolve_accessibility());
+        let problem = model(&snapshot);
         assert_eq!(problem.target.len(), 1);
         assert_eq!(problem.target[0].coefficients.get(&target), Some(&1.0));
         let mut prepared = None;
@@ -225,8 +222,8 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
         assert!(pin.same_storage(&rows(&shared)));
         assert!(!pin.same_storage(&cold.mechanics));
         let snapshot = plain.universe_snapshot_inputs(P, U).unwrap();
-        let access = snapshot.resolve_accessibility();
-        let (problem, expansion) = timed(|| model(&snapshot, &access));
+        snapshot.resolve_accessibility();
+        let (problem, expansion) = timed(|| model(&snapshot));
         assert_eq!(problem.target[0].constant, amount);
         let start = Instant::now();
         let mut built = None;
@@ -303,7 +300,7 @@ fn universe_rhs_timings() {
     let control = |n| {
         let rt = mount(&store, smelter(n));
         let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
-        let problem = model(&snapshot, &snapshot.resolve_accessibility());
+        let problem = model(&snapshot);
         assert_eq!(
             problem
                 .sources

@@ -73,8 +73,7 @@ fn prepare(override_for_soplex: bool) {
     for project in frame.project_rows() {
         for (id, universe) in project.universes() {
             let snapshot = runtime.universe_snapshot_inputs(project.id(), id).unwrap();
-            let accessibility = snapshot.resolve_accessibility();
-            let preview = snapshot.preview_with(&accessibility);
+            let preview = snapshot.preview();
             let errors: Vec<_> = preview
                 .mechanics
                 .iter()

@@ -59,8 +59,11 @@ impl BestModulesTask {
     /// modules once. Neither operation requires the mutable Runtime.
     pub fn resolve(self) -> Result<PreparedBestModules, RuntimeError> {
         let inputs = self.inputs.resolve()?;
-        let accessibility = inputs.resolve_accessibility();
-        let modules = crate::auto_plan::best_modules(&inputs.store, &accessibility, &self.quality);
+        let modules = crate::auto_plan::best_modules(
+            &inputs.store,
+            inputs.resolve_accessibility(),
+            &self.quality,
+        );
         Ok(PreparedBestModules {
             inputs,
             target: self.target,

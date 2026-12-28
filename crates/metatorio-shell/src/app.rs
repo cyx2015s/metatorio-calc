@@ -2445,14 +2445,14 @@ pub use project_io::{
     import_project_copy, open_project_file, project_path_text, project_save_path,
 };
 
-/// 在锁外解析项目输入并计算可达性；仅当计算成功且版本与失效代次仍最新时回填缓存。
+/// Let the solve check cancellation before touching its cold graph.
+/// Publish only a successful job's own reachability under the original guard.
 fn with_snapshot_accessibility<R, E>(
     host: &dyn Host,
     snapshot: &metatorio_runtime::ProjectSnapshot,
-    compute: impl FnOnce(&metatorio_core::Accessibility) -> Result<R, E>,
+    compute: impl FnOnce() -> Result<R, E>,
 ) -> Result<R, E> {
-    let accessibility = snapshot.resolve_accessibility();
-    let result = compute(&accessibility)?;
+    let result = compute()?;
     cache_snapshot_accessibility(host, snapshot);
     Ok(result)
 }
@@ -2468,9 +2468,7 @@ async fn read_project_accessibility<R: Send + 'static>(
     host: &Arc<dyn Host>,
     project: ProjectId,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
-    compute: impl FnOnce(&metatorio_runtime::ProjectSnapshot, &metatorio_core::Accessibility) -> R
-    + Send
-    + 'static,
+    compute: impl FnOnce(&metatorio_runtime::ProjectSnapshot) -> R + Send + 'static,
 ) -> Result<R, String> {
     ensure_context_for_project_offlock(host.state(), project).await?;
     let task = with_runtime(host.state(), |runtime| {
@@ -2480,8 +2478,7 @@ async fn read_project_accessibility<R: Send + 'static>(
     })?;
     let (snapshot, result) = tokio::task::spawn_blocking(move || {
         let snapshot = task.resolve().map_err(|e| e.to_string())?;
-        let accessibility = snapshot.resolve_accessibility();
-        let result = compute(&snapshot, &accessibility);
+        let result = compute(&snapshot);
         Ok::<_, String>((snapshot, result))
     })
     .await
@@ -2531,10 +2528,8 @@ async fn solve_factory_tracked(
                 })
             },
             move |snapshot| {
-                with_snapshot_accessibility(compute_host.as_ref(), snapshot, |accessibility| {
-                    snapshot
-                        .solve_with(accessibility)
-                        .map_err(|error| error.to_string())
+                with_snapshot_accessibility(compute_host.as_ref(), snapshot, || {
+                    snapshot.solve().map_err(|error| error.to_string())
                 })
             },
         )
@@ -2587,9 +2582,7 @@ pub(crate) async fn solve_universe_tracked(
                 })
             },
             move |snapshot| {
-                with_snapshot_accessibility(cache.as_ref(), snapshot, |accessibility| {
-                    snapshot.solve_with(accessibility)
-                })
+                with_snapshot_accessibility(cache.as_ref(), snapshot, || snapshot.solve())
             },
         )
         .await?;
@@ -3620,8 +3613,13 @@ pub async fn accessibility(
     project: ProjectId,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<Vec<Accessible>, String> {
-    read_project_accessibility(host, project, target, |_, accessibility| {
-        accessibility.accessible().iter().cloned().collect()
+    read_project_accessibility(host, project, target, |snapshot| {
+        snapshot
+            .resolve_accessibility()
+            .accessible()
+            .iter()
+            .cloned()
+            .collect()
     })
     .await
 }
@@ -4846,15 +4844,23 @@ mod tests {
             })
             .unwrap()
         };
-        let failure: Result<(), &str> =
-            with_snapshot_accessibility(&host, &snapshot, |_| Err("failure"));
+        let failure: Result<(), &str> = with_snapshot_accessibility(&host, &snapshot, || {
+            assert!(
+                !snapshot.has_cached_accessibility(),
+                "compute owns the first graph query"
+            );
+            snapshot.resolve_accessibility();
+            Err("failure")
+        });
+        assert!(snapshot.has_cached_accessibility());
         assert_eq!(failure, Err("failure"));
         assert!(
             !current().has_cached_accessibility(),
             "failed computations must leave the cache cold"
         );
 
-        with_snapshot_accessibility(&host, &snapshot, |_| {
+        with_snapshot_accessibility(&host, &snapshot, || {
+            snapshot.resolve_accessibility();
             host.state
                 .runtime
                 .try_lock()
@@ -4875,7 +4881,8 @@ mod tests {
         );
 
         let snapshot = current();
-        with_snapshot_accessibility(&host, &snapshot, |_| {
+        with_snapshot_accessibility(&host, &snapshot, || {
+            snapshot.resolve_accessibility();
             let mut runtime = host.state.runtime.lock().unwrap();
             runtime
                 .install_context("snapshot-test".into(), store())
@@ -4891,7 +4898,10 @@ mod tests {
 
         let snapshot = current();
         assert_eq!(
-            with_snapshot_accessibility(&host, &snapshot, |_| Ok::<_, &str>(42)),
+            with_snapshot_accessibility(&host, &snapshot, || {
+                snapshot.resolve_accessibility();
+                Ok::<_, &str>(42)
+            }),
             Ok(42)
         );
         assert!(current().has_cached_accessibility());
