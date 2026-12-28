@@ -60,11 +60,10 @@ mod workspace;
 pub struct AppState {
     /// Immutable installation, shared with adapters and any live editor.
     /// Opening a detached game never needs the editor's write lock.
-    games: Result<metatorio_games::Games, String>,
+    documents: metatorio_games::host::DocumentHost,
     loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     inspections: Result<Arc<metatorio_insights::Inspectors>, String>,
     compilers: Result<crate::profiles::Compilers, String>,
-    analyses: Mutex<analysis::AnalysisJobs>,
     pub(crate) runtime: workspace::Workspace,
     // Workspace tools wait for the complete scan and activation.
     restoring: tokio::sync::RwLock<()>,
@@ -170,7 +169,15 @@ impl AppState {
 
     /// Clone the host's immutable provider handle without touching any document.
     pub fn games(&self) -> Result<metatorio_games::Games, String> {
-        self.games.clone()
+        self.documents.games()
+    }
+
+    pub fn documents(&self) -> &metatorio_games::host::DocumentHost {
+        &self.documents
+    }
+
+    fn tasks(&self) -> &metatorio_tasks::Tasks {
+        self.documents.tasks()
     }
 
     pub fn has_workspace(&self) -> bool {
@@ -285,12 +292,12 @@ impl AppState {
         let mut state = Self::independent(games, Some(loaders));
         // A broken startup preference must not lock the desktop user out
         // of manual editing. An intentionally omitted game is different.
-        if let Ok(games) = &state.games
+        if let Ok(games) = state.games()
             && !games.contains_document::<metatorio_runtime::factorio::Project>()
         {
             return state;
         }
-        let mut runtime = Runtime::with_games(state.games.clone().unwrap_or_default());
+        let mut runtime = Runtime::with_games(state.games().unwrap_or_default());
         if let Ok(p) = &inspections {
             runtime
                 .attach_inspectors(p.settings())
@@ -308,11 +315,10 @@ impl AppState {
         loaders: Option<Result<crate::activities::loaders::Loaders, String>>,
     ) -> Self {
         Self {
-            games,
+            documents: metatorio_games::host::DocumentHost::from_installation(games),
             loaders,
             inspections: Err(workspace::NOT_MOUNTED.into()),
             compilers: Ok(Default::default()),
-            analyses: Mutex::default(),
             runtime: workspace::Workspace::default(),
             restoring: Default::default(),
             solve_jobs: solve_jobs::SolveJobs::default(),

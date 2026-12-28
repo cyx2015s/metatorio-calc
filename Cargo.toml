@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "vendor/ecs",
     "vendor/ecs-app",
+    "crates/metatorio-tasks",
     "crates/metatorio-solver",
     "crates/metatorio-production",
     "crates/metatorio-games",
@@ -41,6 +42,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-tasks = { path = "crates/metatorio-tasks" }
 metatorio-games = { path = "crates/metatorio-games" }
 metatorio-ecs = { path = "vendor/ecs" }
 ecs-app = { path = "vendor/ecs-app" }

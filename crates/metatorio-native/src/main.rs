@@ -1,7 +1,7 @@
 use clap::Parser;
 use metatorio_native::{
     configure,
-    games::{GamesPanel, Prompt},
+    desktop::{self, CloseGuard},
     process::ProcessPanel,
     profiles::ProfilePanel,
     scenario,
@@ -41,7 +41,6 @@ struct Options {
 }
 
 enum Workspace {
-    Games(Box<GamesPanel>),
     Projects(Box<Session>),
     Processes(Box<ProcessPanel>),
     Profiles(Box<ProfilePanel>),
@@ -49,17 +48,12 @@ enum Workspace {
 
 struct Desktop {
     workspace: Workspace,
-    closing: bool,
-    confirmed: bool,
+    close: CloseGuard,
 }
 
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let (unsaved, pending) = match &mut self.workspace {
-            Workspace::Games(panel) => {
-                egui::CentralPanel::default().show(ctx, |ui| panel.show(ui));
-                (panel.unsaved(), panel.pending())
-            }
             Workspace::Profiles(panel) => {
                 egui::CentralPanel::default().show(ctx, |ui| panel.show(ui, choose_profile_path));
                 (panel.unsaved(), panel.pending())
@@ -95,45 +89,7 @@ impl eframe::App for Desktop {
                 (session.unsaved(), session.pending() > 0)
             }
         };
-        if ctx.input(|i| i.viewport().close_requested()) && !self.confirmed && (unsaved || pending)
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing = true;
-        }
-        if self.closing {
-            egui::Modal::new(egui::Id::new("exit")).show(ctx, |ui| {
-                ui.heading("退出原生编辑器");
-                if pending {
-                    ui.label("正在处理后台任务，请等待写入完成。");
-                } else if ui
-                    .button(if unsaved {
-                        "退出并放弃未保存的更改"
-                    } else {
-                        "退出"
-                    })
-                    .clicked()
-                {
-                    self.confirmed = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                if ui.button("返回编辑").clicked() {
-                    self.closing = false;
-                }
-            });
-        }
-    }
-}
-
-// All game dialogs and file I/O run on blocking workers. No path is passed
-// to the game reader or its providers.
-fn game_path(prompt: Prompt) -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new();
-    match prompt {
-        Prompt::Open => dialog.set_title("打开游戏文档副本").pick_file(),
-        Prompt::Companion(label) => dialog.set_title(format!("选择 {label}")).pick_file(),
-        Prompt::Save => dialog
-            .set_title("另存游戏文档 · 请选择新的文件名")
-            .save_file(),
+        self.close.check(ctx, unsaved, pending);
     }
 }
 
@@ -212,10 +168,16 @@ fn load_project(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    const TITLE: &str = "Metatorio · 原生实验编辑器";
     let options = Options::parse();
-    let games = options.games;
+    if options.games {
+        return desktop::run_games(
+            TITLE,
+            metatorio_shell::extensions::Extensions::configured_games()?,
+        );
+    }
     let profile = options.dump.clone().zip(options.capture.clone());
-    let projects = if games || options.processes || profile.is_some() {
+    let projects = if options.processes || profile.is_some() {
         None
     } else {
         let Some(state) = load_project(
@@ -238,39 +200,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         Some(state)
     };
-    let workers = (games || projects.is_some())
-        .then(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-        })
-        .transpose()?;
-    let games_panel = if games {
-        Some(GamesPanel::new(
-            metatorio_shell::extensions::Extensions::configured_games()?,
-            workers.as_ref().unwrap().handle().clone(),
-            game_path,
-        )?)
-    } else {
-        None
-    };
+    let workers = projects.is_some().then(desktop::workers).transpose()?;
     let project_host = projects.zip(workers.as_ref().map(|w| w.handle().clone()));
-    let config = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1240., 790.])
-            .with_min_inner_size([1024., 650.]),
-        ..Default::default()
-    };
     eframe::run_native(
-        "Metatorio · 原生实验编辑器",
-        config,
+        TITLE,
+        desktop::options(),
         Box::new(move |cc| {
             configure(&cc.egui_ctx);
-            let workspace = if let Some(games) = games_panel {
-                Workspace::Games(Box::new(games))
-            } else if let Some((dump, capture)) = profile {
+            let workspace = if let Some((dump, capture)) = profile {
                 Workspace::Profiles(Box::new(ProfilePanel::open(dump, capture)))
             } else if let Some((state, handle)) = project_host {
                 let mut session = Session::from_state(state, &cc.egui_ctx, handle)?;
@@ -283,8 +220,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             Ok(Box::new(Desktop {
                 workspace,
-                closing: false,
-                confirmed: false,
+                close: CloseGuard::default(),
             }))
         }),
     )?;

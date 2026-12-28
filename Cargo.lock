@@ -3550,10 +3550,12 @@ dependencies = [
  "clap",
  "ecs-app",
  "metatorio-json",
+ "metatorio-tasks",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "specta",
+ "tokio",
 ]
 
 [[package]]
@@ -3624,6 +3626,8 @@ dependencies = [
  "egui",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-foundry",
+ "metatorio-games",
  "metatorio-runtime",
  "metatorio-shell",
  "metatorio-solver",
@@ -3687,6 +3691,7 @@ dependencies = [
  "metatorio-lua",
  "metatorio-runtime",
  "metatorio-solver",
+ "metatorio-tasks",
  "minisign-verify 0.2.5",
  "png 0.18.1",
  "reqwest",
@@ -3712,11 +3717,19 @@ dependencies = [
  "highs-sys",
  "indexmap 2.14.2",
  "log",
+ "metatorio-tasks",
  "rayon",
  "schemars 1.2.3",
  "serde",
  "soplex-rs",
  "specta",
+]
+
+[[package]]
+name = "metatorio-tasks"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

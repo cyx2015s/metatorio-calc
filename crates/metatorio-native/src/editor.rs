@@ -17,7 +17,7 @@ mod settings;
 use fields::Draft;
 use preview::{Preview, Request};
 
-pub(crate) const ACCENT: Color32 = Color32::from_rgb(0, 99, 100);
+pub(crate) use crate::ACCENT;
 const WARN: Color32 = Color32::from_rgb(162, 61, 32);
 
 pub enum Intent {

@@ -15,6 +15,7 @@ microlp = ["dep:good_lp", "good_lp/microlp"]
 soplex = ["dep:soplex-rs"]
 
 [dependencies]
+metatorio-tasks.workspace = true
 specta = { workspace = true, optional = true }
 ahash = { version = "0.8", features = ["serde"] }
 good_lp = { version = "1.15", default-features = false, optional = true }

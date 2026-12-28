@@ -1,11 +1,8 @@
 //! Exercise the public host calls with a lightweight third-party reader.
 //! No LP, game data, file system or shared test state.
 use super::*;
-use crate::app::cancel_analysis;
+use crate::{Capability, Document, Editor, Empty, Game, Games, Provider, Service, Writable};
 use ecs_app::App;
-use metatorio_games::{
-    Capability, Document, Editor, Empty, Game, Games, Provider, Service, Writable,
-};
 use std::sync::{Mutex, mpsc};
 use tokio::sync::oneshot;
 
@@ -35,7 +32,7 @@ impl Document for Note {
 
     fn open(
         _: &Games,
-        _: &mut metatorio_games::Slots<'_>,
+        _: &mut crate::Slots<'_>,
         source: Source<'_>,
         _: Empty,
     ) -> Result<Self, String> {
@@ -56,14 +53,14 @@ impl Document for Note {
     }
 }
 
-fn host() -> AppState {
+fn host() -> DocumentHost {
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Note>("Notes", "Test reader"));
     app.provide::<Service>(Service::editor::<Rename>("Edit", "Change text"));
     app.provide::<Provider>(
         Provider::new::<Rename>("rename", "Rename", "Edit note text", Arc::new(())).preferred(),
     );
-    AppState::games_only(app.try_finish(Games::assemble).unwrap())
+    DocumentHost::new(app.try_finish(Games::assemble).unwrap())
 }
 
 fn attachment() -> Option<Companion> {
@@ -73,7 +70,7 @@ fn attachment() -> Option<Companion> {
     })
 }
 
-async fn open(state: &AppState, text: &str) -> Result<String, String> {
+async fn open(state: &DocumentHost, text: &str) -> Result<String, String> {
     // Exercise re-use of the same task key across successes and failures.
     open_game_document(
         state,
@@ -88,7 +85,7 @@ async fn open(state: &AppState, text: &str) -> Result<String, String> {
     .ok_or_else(|| "unexpected picker cancellation".into())
 }
 
-async fn read(state: &AppState, ticket: &str) -> Result<serde_json::Value, String> {
+async fn read(state: &DocumentHost, ticket: &str) -> Result<serde_json::Value, String> {
     let reply =
         query_game_document(state, "read".into(), ticket.into(), None, None, "{}".into()).await?;
     let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
@@ -156,7 +153,7 @@ async fn late_open_never_revives_a_closed_ticket_or_replaces_the_last_good_reade
             started.await.unwrap();
             assert_eq!(read(&state, &old).await.unwrap(), "A");
             match action {
-                Cancel => cancel_analysis(&state, "slow").unwrap(),
+                Cancel => state.tasks().cancel("slow").unwrap(),
                 RejectNewer => {
                     // A failed third request still supersedes the slow second request.
                     assert!(open(&state, "").await.unwrap_err().contains("empty note"));
@@ -216,7 +213,7 @@ impl Capability for Rename {
     const ID: &'static str = "rename";
     type Provider = ();
 }
-impl metatorio_games::Editable for Note {
+impl crate::Editable for Note {
     type Draft<'a> = String;
     fn propose(
         &self,
@@ -239,7 +236,7 @@ impl Editor for Rename {
     fn edit(
         d: &Note,
         text: &mut String,
-        _: metatorio_games::Selected<'_, Self>,
+        _: crate::Selected<'_, Self>,
         new: String,
     ) -> Result<(), String> {
         let wait = d.before_reply.lock().unwrap().take();
@@ -259,7 +256,7 @@ fn rename(value: &str) -> GameDocumentEdit {
     }
 }
 async fn change(
-    state: &AppState,
+    state: &DocumentHost,
     id: &str,
     edit: GameDocumentEdit,
 ) -> Result<GameDocumentTicket, String> {
@@ -329,7 +326,7 @@ async fn stale_or_cancelled_writers_cannot_replace_a_newer_version_or_its_redo()
         let race = async {
             started.await.unwrap();
             let current = if cancel {
-                cancel_analysis(&state, "slow").unwrap();
+                state.tasks().cancel("slow").unwrap();
                 live.clone()
             } else {
                 let b = change(&state, &live, rename("B")).await.unwrap();
@@ -405,4 +402,26 @@ async fn history_eviction_releases_payloads_and_does_not_forget_changes() {
             .is_err()
     );
     assert_eq!(read(&state, &live).await.unwrap(), "0");
+}
+
+#[tokio::test]
+async fn stale_picker_does_not_cancel_an_unrelated_user_of_the_same_id() {
+    let state = host();
+    let ticket = open(&state, "first").await.unwrap();
+    let refused = open_game_document(
+        &state,
+        "old".into(),
+        Note::GAME.into(),
+        "ignored".into(),
+        "{}".into(),
+        |_| Ok(None),
+    )
+    .await
+    .unwrap();
+    assert!(refused.is_none());
+    let other = state.tasks().begin("old").unwrap();
+    assert_eq!(read(&state, &ticket).await.unwrap(), "first");
+    let replacement = open(&state, "new").await.unwrap();
+    assert_eq!(read(&state, &replacement).await.unwrap(), "new");
+    assert!(other.check().is_ok());
 }

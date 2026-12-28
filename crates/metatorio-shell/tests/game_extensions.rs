@@ -216,8 +216,8 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
         "workspace-unavailable"
     );
     assert_eq!(state.games().unwrap().descriptors()[0].id, "foundry");
-    let handle = app::open_game_document(
-        state,
+    let handle = metatorio_shell::games::host::open_game_document(
+        state.documents(),
         "read".into(),
         "foundry".into(),
         include_str!("../../metatorio-foundry/fixtures/brass-oriented.json").into(),
@@ -227,8 +227,8 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
     .await
     .unwrap()
     .unwrap();
-    let reply = app::query_game_document(
-        state,
+    let reply = metatorio_shell::games::host::query_game_document(
+        state.documents(),
         "solve".into(),
         handle.session.clone(),
         None,
@@ -241,7 +241,7 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
     assert_eq!(reply["game"], "foundry");
     let cost = reply["result"]["answer"]["cost"].as_f64().unwrap();
     assert!((cost - 625.).abs() < 1e-6, "{reply}");
-    app::close_game_document(state, &handle.session).unwrap();
+    metatorio_shell::games::host::close_game_document(state.documents(), &handle.session).unwrap();
 }
 
 #[tokio::test]

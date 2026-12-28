@@ -7,24 +7,49 @@ description = "Experimental native editor for Metatorio projects"
 
 [[bin]]
 name = "metatorio-native"
-required-features = ["desktop"]
+required-features = ["desktop", "workspace"]
+
+[[example]]
+name = "workshop"
+required-features = ["desktop", "workshop"]
+
+[[example]]
+name = "document_replay"
+required-features = ["workspace"]
+
+[[example]]
+name = "editor_benchmark"
+required-features = ["workspace"]
+
+[[test]]
+name = "workbench"
+required-features = ["workspace"]
+
+[[test]]
+name = "offscreen"
+required-features = ["workspace"]
 
 [features]
 default = ["highs"]
-highs = ["metatorio-shell/highs"]
-microlp = ["metatorio-shell/microlp"]
+# The standalone panel uses whichever solver (if any) its games install.
+workspace = ["dep:metatorio-core", "dep:metatorio-data", "dep:metatorio-runtime", "dep:metatorio-solver", "dep:metatorio-shell", "dep:clap"]
+workshop = ["dep:metatorio-foundry"]
+highs = ["workspace", "metatorio-shell/highs"]
+microlp = ["workspace", "metatorio-shell/microlp"]
 desktop = ["dep:eframe", "dep:rfd"]
 
 [dependencies]
+metatorio-games = { workspace = true, features = ["host"] }
+metatorio-foundry = { path = "../metatorio-foundry", optional = true, default-features = false, features = ["microlp"] }
 egui = "0.31.1"
 eframe = { version = "0.31.1", optional = true, default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 rfd = { version = "0.16", optional = true }
-clap = { version = "4", features = ["derive"] }
-metatorio-core = { path = "../metatorio-core" }
-metatorio-data = { path = "../metatorio-data" }
-metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
-metatorio-solver = { path = "../metatorio-solver", default-features = false }
-metatorio-shell = { path = "../metatorio-shell", default-features = false }
+clap = { optional = true, version = "4", features = ["derive"] }
+metatorio-core = { optional = true, path = "../metatorio-core" }
+metatorio-data = { optional = true, path = "../metatorio-data" }
+metatorio-runtime = { optional = true, path = "../metatorio-runtime", default-features = false }
+metatorio-solver = { optional = true, path = "../metatorio-solver", default-features = false }
+metatorio-shell = { optional = true, path = "../metatorio-shell", default-features = false }
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 tempfile = "3"

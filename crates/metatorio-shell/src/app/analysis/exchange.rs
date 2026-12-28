@@ -1,7 +1,7 @@
 //! Read-only boundary between an installed loader and a Factorio solve.
 //! Both sides own their resource identities. A name alone never connects them.
 use super::{
-    AppState, Running, ensure_context_for_project_offlock,
+    AppState, ensure_context_for_project_offlock,
     offline::{self, Receipt},
     with_runtime,
 };
@@ -169,7 +169,7 @@ pub async fn analyze(
     expected: Option<EditGuard>,
 ) -> Result<Output, String> {
     let loaders = state.activity_request(&input.loader)?;
-    let running = Running::begin(state, &run_id)?;
+    let running = state.tasks().begin(&run_id)?;
     ensure_context_for_project_offlock(state, project).await?;
     let task = with_runtime(state, |runtime| {
         if let Some(guard) = expected {
@@ -184,7 +184,7 @@ pub async fn analyze(
             .factory_task(project, factory)
             .map_err(|e| e.to_string())
     })?;
-    let token = running.token.clone();
+    let token = running.token().clone();
     let (snapshot, result) = tokio::task::spawn_blocking(move || {
         let snapshot = task.resolve().map_err(|e| e.to_string())?;
         let output = token.scope(|| run(&snapshot, &loaders, input));
@@ -192,7 +192,7 @@ pub async fn analyze(
     })
     .await
     .map_err(|e| format!("联合试算线程异常，{e}"))??;
-    if running.token.is_cancelled() {
+    if running.token().is_cancelled() {
         return Err("联合试算已取消".into());
     }
     if !with_runtime(state, |runtime| Ok(snapshot.current(runtime)))? {

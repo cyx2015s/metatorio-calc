@@ -1,12 +1,21 @@
 //! Native project editor with a headless egui frame driver for regression tests.
 
+#[cfg(feature = "desktop")]
+pub mod desktop;
+#[cfg(feature = "workspace")]
 pub mod editor;
 pub mod games;
+#[cfg(feature = "workspace")]
 pub mod process;
+#[cfg(feature = "workspace")]
 pub mod profiles;
+#[cfg(feature = "workspace")]
 pub mod project;
+#[cfg(feature = "workspace")]
 pub mod scenario;
+#[cfg(feature = "workspace")]
 pub mod session;
+#[cfg(feature = "workspace")]
 mod solution;
 
 /// A standalone workbench can publish a new file, never overwrite an input.
@@ -22,6 +31,8 @@ fn write_new(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     temp.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(())
 }
+
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0, 99, 100);
 
 /// The benchmark and the real desktop use the same fonts and spacing.
 pub fn configure(ctx: &egui::Context) {
@@ -51,7 +62,7 @@ pub fn configure(ctx: &egui::Context) {
         style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 237, 240);
         style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(40, 56, 65);
         style.visuals.selection.bg_fill = Color32::from_rgb(176, 226, 220);
-        style.visuals.selection.stroke.color = editor::ACCENT;
-        style.visuals.hyperlink_color = editor::ACCENT;
+        style.visuals.selection.stroke.color = ACCENT;
+        style.visuals.hyperlink_color = ACCENT;
     });
 }

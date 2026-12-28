@@ -35,6 +35,8 @@
 #[cfg(feature = "cli")]
 pub mod cli;
 mod document;
+#[cfg(feature = "host")]
+pub mod host;
 mod preferences;
 pub use document::{
     Document, DocumentDescriptor, EditReply, EditRequest, Editable, Editor, Empty, Operation,

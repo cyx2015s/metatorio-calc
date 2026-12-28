@@ -259,10 +259,10 @@ async fn open_game_document(
     game: String,
     document: String,
     selection: String,
-) -> Result<Option<metatorio_shell::app::GameDocumentTicket>, String> {
+) -> Result<Option<metatorio_shell::games::host::GameDocumentTicket>, String> {
     let app = host.app.clone();
-    metatorio_shell::app::open_game_document(
-        host.state(),
+    metatorio_shell::games::host::open_game_document(
+        host.state().documents(),
         run_id,
         game,
         document,
@@ -283,7 +283,10 @@ async fn open_game_document(
                 .to_string_lossy()
                 .into_owned();
             let bytes = std::fs::read(path).map_err(|e| format!("读取 {name} 失败：{e}"))?;
-            Ok(Some(metatorio_shell::app::Companion { name, bytes }))
+            Ok(Some(metatorio_shell::games::host::Companion {
+                name,
+                bytes,
+            }))
         },
     )
     .await
@@ -295,9 +298,15 @@ async fn edit_game_document(
     host: HostState<'_>,
     run_id: String,
     session: String,
-    edit: metatorio_shell::app::GameDocumentEdit,
-) -> Result<metatorio_shell::app::GameDocumentTicket, String> {
-    metatorio_shell::app::edit_game_document(host.state(), run_id, session, edit).await
+    edit: metatorio_shell::games::host::GameDocumentEdit,
+) -> Result<metatorio_shell::games::host::GameDocumentTicket, String> {
+    metatorio_shell::games::host::edit_game_document(
+        host.state().documents(),
+        run_id,
+        session,
+        edit,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -307,13 +316,14 @@ async fn save_game_document(
     run_id: String,
     session: String,
 ) -> Result<metatorio_shell::games::SavedDocument, String> {
-    metatorio_shell::app::save_game_document(host.state(), run_id, session).await
+    metatorio_shell::games::host::save_game_document(host.state().documents(), run_id, session)
+        .await
 }
 
 #[tauri::command]
 #[specta::specta]
 async fn close_game_document(host: HostState<'_>, session: String) -> Result<(), String> {
-    metatorio_shell::app::close_game_document(host.state(), &session)
+    metatorio_shell::games::host::close_game_document(host.state().documents(), &session)
 }
 
 #[tauri::command]
@@ -326,8 +336,8 @@ async fn query_game_document(
     provider: Option<String>,
     input: String,
 ) -> Result<String, String> {
-    metatorio_shell::app::query_game_document(
-        host.state(),
+    metatorio_shell::games::host::query_game_document(
+        host.state().documents(),
         run_id,
         session,
         capability,

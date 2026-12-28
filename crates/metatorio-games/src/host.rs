@@ -1,16 +1,57 @@
-//! A desktop game document lives for the lifetime of its analysis dialog.
-//! Its native source and provider registry are read once. The main editor,
-//! history, selected factory and game data stay independent of this session.
-use super::{AppState, Running, run_read_task};
-use metatorio_games::{SavedDocument, Session, Source};
+//! A host for one editable game document, its history and cancellable tasks.
+//! No project workspace, platform picker, optimizer or presentation layer is
+//! required. Each independent panel can own its own host.
+use crate::{Games, SavedDocument, Session, Source};
+use metatorio_tasks::{CancellationToken, Tasks};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, MutexGuard, Weak},
 };
+
+pub struct DocumentHost {
+    games: Result<Games, String>,
+    tasks: Tasks,
+    slot: Mutex<Documents>,
+}
+
+#[derive(Default)]
+struct Documents {
+    game: Option<OpenGame>,
+    // Failed and abandoned opens leave only a cancelled flag. Signal this
+    // exact call, never a later user of a recycled task ID.
+    opening: Option<CancellationToken>,
+}
+
+impl DocumentHost {
+    pub fn new(games: Games) -> Self {
+        Self::from_installation(Ok(games))
+    }
+
+    /// An installation failure is surfaced on access without disabling
+    /// the host's other tools or silently selecting an empty registry.
+    pub fn from_installation(games: Result<Games, String>) -> Self {
+        Self {
+            games,
+            tasks: Tasks::default(),
+            slot: Mutex::default(),
+        }
+    }
+    pub fn games(&self) -> Result<Games, String> {
+        self.games.clone()
+    }
+
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
+    }
+
+    fn documents(&self) -> Result<MutexGuard<'_, Documents>, String> {
+        self.slot.lock().map_err(|_| "游戏文档锁已损坏".into())
+    }
+}
 
 /// The last successfully published document. A pending import has a separate
 /// cancellation key and never owns the previous reader or its ticket.
-pub(super) struct OpenGame {
+struct OpenGame {
     ticket: String,
     data_name: Option<String>,
     versions: VecDeque<Arc<Session>>,
@@ -73,7 +114,7 @@ pub struct GameDocumentTicket {
 /// The host supplies the picker, including cancellation (None). Never hold
 /// an analysis or editor lock while prompting, reading or running plugins.
 pub async fn open_game_document(
-    state: &AppState,
+    state: &DocumentHost,
     run_id: String,
     game: String,
     document: String,
@@ -82,20 +123,18 @@ pub async fn open_game_document(
 ) -> Result<Option<GameDocumentTicket>, String> {
     let games = state.games()?;
     let data = games.companion(&game)?;
-    let running = Running::begin(state, &run_id)?;
+    let running = state.tasks.begin(&run_id)?;
     let base = {
-        let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
-        if running.token.is_cancelled() {
+        let mut jobs = state.documents()?;
+        if running.token().is_cancelled() {
             return Err(STALE.into());
         }
-        if let Some(old) = jobs.opening_game.replace(run_id.clone())
-            && let Some(token) = jobs.active.get(&old)
-        {
-            token.cancel();
+        if let Some(previous) = jobs.opening.replace(running.token().clone()) {
+            previous.cancel();
         }
         jobs.game.as_ref().map(|g| g.ticket.clone())
     };
-    let token = running.token.clone();
+    let token = running.token().clone();
     let opened = running
         .compute(move || {
             let file = match data {
@@ -119,11 +158,8 @@ pub async fn open_game_document(
     let Some((session, data_name)) = opened else {
         return Ok(None);
     };
-    let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
-    if running.token.is_cancelled()
-        || jobs.opening_game.as_deref() != Some(run_id.as_str())
-        || jobs.game.as_ref().map(|g| &g.ticket) != base.as_ref()
-    {
+    let mut jobs = state.documents()?;
+    if running.token().is_cancelled() || jobs.game.as_ref().map(|g| &g.ticket) != base.as_ref() {
         return Err(STALE.into());
     }
     let live = OpenGame {
@@ -134,7 +170,7 @@ pub async fn open_game_document(
         cursor: 0,
     };
     let receipt = live.receipt();
-    jobs.opening_game = None;
+    jobs.opening = None;
     let previous = jobs.game.replace(live);
     // A plugin may perform its own cleanup when its final reader is released.
     drop(jobs);
@@ -142,8 +178,8 @@ pub async fn open_game_document(
     Ok(Some(receipt))
 }
 
-fn current(state: &AppState, id: &str) -> Result<Arc<Session>, String> {
-    let jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
+fn current(state: &DocumentHost, id: &str) -> Result<Arc<Session>, String> {
+    let jobs = state.documents()?;
     match &jobs.game {
         Some(game) if game.ticket == id => Ok(game.document().clone()),
         _ => Err(STALE.into()),
@@ -151,8 +187,8 @@ fn current(state: &AppState, id: &str) -> Result<Arc<Session>, String> {
 }
 
 /// A late close is idempotent and can never release a newer document.
-pub fn close_game_document(state: &AppState, session: &str) -> Result<(), String> {
-    let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
+pub fn close_game_document(state: &DocumentHost, session: &str) -> Result<(), String> {
+    let mut jobs = state.documents()?;
     if matches!(&jobs.game, Some(OpenGame {ticket, ..}) if ticket == session) {
         let removed = jobs.game.take();
         drop(jobs);
@@ -164,7 +200,7 @@ pub fn close_game_document(state: &AppState, session: &str) -> Result<(), String
 /// Return text all the way through WebView. A JS JSON round-trip would
 /// round large identifiers and long numeric tokens in third-party results.
 pub async fn query_game_document(
-    state: &AppState,
+    state: &DocumentHost,
     run_id: String,
     session: String,
     capability: Option<String>,
@@ -179,13 +215,17 @@ pub async fn query_game_document(
 }
 
 async fn read_current<T: Send + 'static>(
-    state: &AppState,
+    state: &DocumentHost,
     run_id: &str,
     session: &str,
     read: impl FnOnce(&Session) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let reader = current(state, session)?;
-    let reply = run_read_task(state, run_id, move || read(&reader)).await?;
+    let reply = state
+        .tasks
+        .begin(run_id)?
+        .compute(move || read(&reader))
+        .await?;
     // Even if undo restored the same Arc, this reply belongs to an
     // expired publication. Tickets are never recycled.
     current(state, session)?;
@@ -195,7 +235,7 @@ async fn read_current<T: Send + 'static>(
 /// Returns the complete native file to the caller. No path or authority
 /// to overwrite an imported file is given to the game or a webview.
 pub async fn save_game_document(
-    state: &AppState,
+    state: &DocumentHost,
     run_id: String,
     session: String,
 ) -> Result<SavedDocument, String> {
@@ -224,13 +264,13 @@ enum Change {
 /// No plugin code runs under the publication lock, including destruction
 /// of snapshots retired when a new branch replaces a redo tail.
 pub async fn edit_game_document(
-    state: &AppState,
+    state: &DocumentHost,
     run_id: String,
     session: String,
     edit: GameDocumentEdit,
 ) -> Result<GameDocumentTicket, String> {
     let reader = current(state, &session)?;
-    let running = Running::begin(state, &run_id)?;
+    let running = state.tasks.begin(&run_id)?;
     let change = match edit {
         GameDocumentEdit::Undo {} => Change::Undo,
         GameDocumentEdit::Redo {} => Change::Redo,
@@ -245,8 +285,8 @@ pub async fn edit_game_document(
             Change::Edit(result.map(Arc::new))
         }
     };
-    let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
-    if running.token.is_cancelled() {
+    let mut jobs = state.documents()?;
+    if running.token().is_cancelled() {
         return Err("文档修改已取消".into());
     }
     let live = jobs

@@ -10,11 +10,6 @@ use highs_sys::{
     kHighsCallbackIpmInterrupt, kHighsCallbackSimplexInterrupt,
 };
 use std::ffi::{c_char, c_int, c_void};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
 // No allocation, unwinding, TLS access or locks on solver threads.
 unsafe extern "C" fn interrupt(
     _: c_int,
@@ -26,10 +21,10 @@ unsafe extern "C" fn interrupt(
     if input.is_null() || flag.is_null() {
         return;
     }
-    // SAFETY: run_with_token retains the shared atomic throughout this run.
+    // SAFETY: run_with_token borrows the Sync token throughout this run.
     // HiGHS supplies writable input for the duration of this callback.
     unsafe {
-        if (*flag.cast::<AtomicBool>()).load(Ordering::Relaxed) {
+        if (*flag.cast::<CancellationToken>()).is_cancelled() {
             (*input).user_interrupt = 1;
         }
     }
@@ -39,7 +34,7 @@ fn run_with_token(
     mut model: Model,
     token: &CancellationToken,
 ) -> Result<SolvedModel, ResolutionError> {
-    let flag = Arc::as_ptr(&token.0).cast_mut().cast::<c_void>();
+    let flag = std::ptr::from_ref(token).cast_mut().cast::<c_void>();
     // SAFETY: the model is owned by this call and does not escape with a
     // borrowed flag. All HiGHS worker callbacks are synchronous with run().
     // Every error path drops the native instance before returning.

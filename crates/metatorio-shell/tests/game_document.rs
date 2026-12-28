@@ -1,11 +1,12 @@
 //! A detached native game is loaded once and shares no editor identity.
 //! Test the same commands as the desktop, with a host-supplied file picker.
 use metatorio_shell::{
-    app::{
-        AppState, Companion, GameDocumentEdit, cancel_analysis, close_game_document,
-        edit_game_document, open_game_document, query_game_document, save_game_document,
-    },
+    app::{AppState, cancel_analysis},
     extensions::Extensions,
+    games::host::{
+        Companion, GameDocumentEdit, close_game_document, edit_game_document, open_game_document,
+        query_game_document, save_game_document,
+    },
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -35,7 +36,7 @@ async fn query(
     input: &str,
 ) -> Result<Value, String> {
     let text = query_game_document(
-        state,
+        state.documents(),
         job.into(),
         session.into(),
         action.map(str::to_owned),
@@ -48,7 +49,7 @@ async fn query(
 
 async fn open_foundry(state: &AppState, id: &str) -> String {
     let ticket = open_game_document(
-        state,
+        state.documents(),
         id.into(),
         "foundry".into(),
         FOUNDRY.into(),
@@ -66,7 +67,7 @@ async fn open_foundry(state: &AppState, id: &str) -> String {
 async fn reads_reuse_a_frozen_selection_and_obey_provider_and_cancel_guards() {
     let state = host();
     let ticket = open_game_document(
-        &state,
+        state.documents(),
         "orders".into(),
         "factorio".into(),
         ORDERS.into(),
@@ -111,7 +112,7 @@ async fn reads_reuse_a_frozen_selection_and_obey_provider_and_cancel_guards() {
     .await
     .unwrap();
     assert_eq!(item["result"]["result"]["stack_size"], 100.);
-    close_game_document(&state, &ticket.session).unwrap();
+    close_game_document(state.documents(), &ticket.session).unwrap();
     assert!(
         query(&state, &ticket.session, "compute", None, None, "{}")
             .await
@@ -124,7 +125,7 @@ async fn canceled_or_failed_loads_never_reserve_their_key_or_publish_a_partial_d
     let state = host();
     let load = || {
         open_game_document(
-            &state,
+            state.documents(),
             "same".into(),
             "factorio".into(),
             ORDERS.into(),
@@ -135,7 +136,7 @@ async fn canceled_or_failed_loads_never_reserve_their_key_or_publish_a_partial_d
     assert!(load().await.unwrap().is_none());
     assert!(
         open_game_document(
-            &state,
+            state.documents(),
             "same".into(),
             "factorio".into(),
             ORDERS.into(),
@@ -196,7 +197,7 @@ async fn delayed_picker_cannot_overwrite_a_newer_native_session() {
     let old = state.clone();
     let pending = tokio::spawn(async move {
         open_game_document(
-            &old,
+            old.documents(),
             "slow".into(),
             "factorio".into(),
             ORDERS.into(),
@@ -241,7 +242,7 @@ async fn reusing_an_open_task_id_does_not_revive_closed_read_or_close_tickets() 
     let c = open_foundry(&state, "a").await;
     for closed in [a, b] {
         assert_ne!(closed, c);
-        close_game_document(&state, &closed).unwrap();
+        close_game_document(state.documents(), &closed).unwrap();
         assert!(
             query(
                 &state,
@@ -305,7 +306,7 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
     ] {
         let load = |document: String, selection: String| {
             open_game_document(
-                &state,
+                state.documents(),
                 "open".into(),
                 game.into(),
                 document,
@@ -322,7 +323,8 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
                     .clone()
             }
         };
-        let edit = |id: String, change| edit_game_document(&state, "write".into(), id, change);
+        let edit =
+            |id: String, change| edit_game_document(state.documents(), "write".into(), id, change);
         let t = load(source.into(), selection.into())
             .await
             .unwrap()
@@ -334,7 +336,7 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
         assert!(next.modified && next.can_undo && !next.can_redo);
         assert_eq!(form(next.session.clone()).await, after);
         assert!(
-            save_game_document(&state, "save".into(), t.session)
+            save_game_document(state.documents(), "save".into(), t.session)
                 .await
                 .is_err()
         );
@@ -361,7 +363,7 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
             .await
             .unwrap();
         assert_ne!(next.session, redone.session);
-        let copy = save_game_document(&state, "save".into(), redone.session)
+        let copy = save_game_document(state.documents(), "save".into(), redone.session)
             .await
             .unwrap();
         assert!(copy.warnings.is_empty());
@@ -381,7 +383,7 @@ async fn two_native_formats_can_edit_undo_redo_and_reopen_without_a_workspace() 
                     < 1e-6
             );
         }
-        close_game_document(&state, &opened.session).unwrap();
+        close_game_document(state.documents(), &opened.session).unwrap();
     }
 }
 
@@ -418,7 +420,7 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
         let state = AppState::games_only(games);
         let load = |document, selection| {
             open_game_document(
-                &state,
+                state.documents(),
                 "open".into(),
                 "factorio".into(),
                 document,
@@ -436,7 +438,7 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
         assert!(!opened.modified && !opened.can_undo);
         assert!(
             edit_game_document(
-                &state,
+                state.documents(),
                 "write".into(),
                 opened.session.clone(),
                 parameters("{}")
@@ -444,7 +446,7 @@ async fn native_import_warns_before_the_first_query_without_any_registered_edito
             .await
             .is_err()
         );
-        let copy = save_game_document(&state, "save".into(), opened.session)
+        let copy = save_game_document(state.documents(), "save".into(), opened.session)
             .await
             .unwrap();
         assert_eq!(opened.warnings, copy.warnings);

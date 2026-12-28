@@ -1,9 +1,9 @@
 //! Standalone game documents, independent of the project workspace and
-//! activity catalogs. The shell owns the reader, history and edit authority.
+//! activity catalogs. The document host owns the reader, history and edit authority.
 use egui::{Button, ComboBox, ScrollArea, TextEdit, Ui};
-use metatorio_shell::{
-    app::{AppState, GameDocumentEdit, GameDocumentTicket},
-    games::{CapabilityDescriptor, GameDescriptor, Games, SavedDocument},
+use metatorio_games::{
+    CapabilityDescriptor, GameDescriptor, Games, SavedDocument,
+    host::{DocumentHost, GameDocumentEdit, GameDocumentTicket},
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::runtime::Handle;
@@ -18,7 +18,7 @@ use tasks::{Command, Picker, Reply, Task};
 mod tests;
 
 pub struct GamesPanel {
-    host: Arc<AppState>,
+    host: Arc<DocumentHost>,
     workers: Handle,
     pick: Picker,
     task: Option<Task>,
@@ -54,7 +54,7 @@ impl GamesPanel {
             .map(|g| Arguments::new(&g.document.as_ref().unwrap().selection_schema))
             .collect();
         Ok(Self {
-            host: Arc::new(AppState::games_only(games)),
+            host: Arc::new(DocumentHost::new(games)),
             workers,
             pick: Arc::new(pick),
             task: None,

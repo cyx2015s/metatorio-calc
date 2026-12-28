@@ -100,7 +100,11 @@ pub(crate) async fn read_quotes(
     let initial = matches!(read, Read::First(_));
     let desktop = !matches!(read, Read::Tool { .. });
     let resume = matches!(read, Read::Next | Read::Tool { resume: true, .. });
-    let (running, cached) = Running::acquire(state, &run_id, !initial)?;
+    let (running, cached) = if initial {
+        (state.tasks().begin(&run_id)?, None)
+    } else {
+        state.tasks().resume::<Book>(&run_id)?
+    };
     let owner = match read {
         Read::Next => None,
         Read::First(request) | Read::Tool { request, .. } => {
@@ -128,7 +132,7 @@ pub(crate) async fn read_quotes(
         Source::Start((project, scope, mode), Box::new(snapshot))
     };
     let worker = host.clone();
-    let token = running.token.clone();
+    let token = running.token().clone();
     let id = run_id.clone();
     let (book, mut report, created) = tokio::task::spawn_blocking(move || {
         token.scope(|| {
@@ -201,15 +205,9 @@ pub(crate) async fn read_quotes(
     if !current() {
         return Err("报价所用的工厂或游戏数据已变化，请重新分析".into());
     }
-    let mut jobs = state.analyses.lock().map_err(|_| "分析任务锁已损坏")?;
-    if running.token.is_cancelled() {
-        return Err("分析已取消".into());
-    }
+    running.check()?;
     if !complete && created {
-        if jobs.quotes.len() >= 4 {
-            jobs.quotes.pop_front();
-        }
-        jobs.quotes.push_back((run_id.clone(), book));
+        running.retain(book, 4)?;
     }
     Ok(report)
 }

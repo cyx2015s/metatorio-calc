@@ -1,7 +1,7 @@
 //! One panel owns one isolated host. Only one command is outstanding, so
 //! every change (even a late commit during cancellation) gets its receipt.
-use super::{AppState, Arc, Arguments, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
-use metatorio_shell::app::{self, Companion, GameDocumentEdit};
+use super::{Arc, Arguments, DocumentHost, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
+use metatorio_games::host::{self, Companion, GameDocumentEdit};
 use tokio::sync::oneshot;
 
 pub enum Prompt {
@@ -58,7 +58,7 @@ fn name(path: &std::path::Path) -> String {
 impl Command {
     async fn execute(
         self,
-        host: Arc<AppState>,
+        host: Arc<DocumentHost>,
         pick: Picker,
         session: String,
     ) -> Result<Reply, String> {
@@ -79,7 +79,7 @@ impl Command {
                     return Ok(Reply::Cancelled);
                 };
                 let opened =
-                    app::open_game_document(&host, id, game, text, selection, move |label| {
+                    host::open_game_document(&host, id, game, text, selection, move |label| {
                         let Some(path) = pick(Prompt::Companion(label.into())) else {
                             return Ok(None);
                         };
@@ -99,7 +99,7 @@ impl Command {
                 fields,
             } => {
                 let answer =
-                    app::query_game_document(&host, id, session, capability, provider, input)
+                    host::query_game_document(&host, id, session, capability, provider, input)
                         .await?;
                 if !fields {
                     return Ok(Reply::Query(answer, None));
@@ -114,10 +114,10 @@ impl Command {
                 })
                 .await
             }
-            Self::Edit(edit) => app::edit_game_document(&host, id, session, edit)
+            Self::Edit(edit) => host::edit_game_document(&host, id, session, edit)
                 .await
                 .map(Reply::Edited),
-            Self::Prepare => app::save_game_document(&host, id, session)
+            Self::Prepare => host::save_game_document(&host, id, session)
                 .await
                 .map(|saved| Reply::Prepared(Arc::new(saved))),
             Self::Write(saved) => {
@@ -134,7 +134,7 @@ impl Command {
             }
             Self::Close => {
                 blocking(move || {
-                    app::close_game_document(&host, &session)?;
+                    host::close_game_document(&host, &session)?;
                     Ok(Reply::Closed)
                 })
                 .await
@@ -212,8 +212,8 @@ impl GamesPanel {
                     }
                     if task.stopping {
                         // A request may arrive before the worker registers RUN.
-                        // Wait for the shell's decision before accepting new work.
-                        if let Err(error) = app::cancel_analysis(&self.host, RUN) {
+                        // Wait for the host's decision before accepting new work.
+                        if let Err(error) = self.host.tasks().cancel(RUN) {
                             self.error = Some(error);
                         }
                         ui.label("已请求取消，等待回执…");
