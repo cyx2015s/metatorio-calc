@@ -521,6 +521,8 @@ fn a_replayed_component_uses_the_authored_snapshot_even_after_two_independent_cl
     }
 }
 
+#[path = "world_extensions/draft.rs"]
+mod draft;
 #[cfg(feature = "highs")]
 #[path = "world_extensions/plans.rs"]
 mod plans;

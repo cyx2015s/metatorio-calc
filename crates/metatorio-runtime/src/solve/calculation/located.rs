@@ -62,7 +62,7 @@ fn runtime() -> Runtime {
     };
     let mut rt = Runtime::from_document(AppDocument {
         schema_version: crate::DOCUMENT_SCHEMA_VERSION,
-        projects: vec![ProjectDocument {
+        projects: vec![crate::ProjectDocument {
             id: P,
             context_id: Some("main".into()),
             universes: vec![u],

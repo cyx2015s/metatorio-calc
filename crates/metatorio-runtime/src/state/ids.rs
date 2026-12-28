@@ -215,42 +215,6 @@ impl RuntimeState {
         edit.record("导入项目");
         Ok(())
     }
-
-    /// Publish a validated draft. Every temporary ID is replaced, even
-    /// when a particular number happens to be free in this session.
-    pub(crate) fn publish_project(
-        &mut self,
-        mut project: ProjectDocument,
-    ) -> Result<super::DispatchResult, RuntimeError> {
-        let bindings = project.validate_persisted()?;
-        self.inspection_registry().bind_project(&mut project)?;
-        let mut edit = self.transaction();
-        project.id = edit.allocate_id();
-        let mut outcome = super::Outcome::meta(project.id);
-        let ids = &mut outcome.created;
-        ids.project(project.id);
-        for f in &mut project.factories {
-            for id in scope_ids!(&mut f) {
-                *id = edit.allocate_id();
-            }
-            ids.factory(f.id);
-            ids.mechanics.extend(f.mechanics.iter().map(|m| m.id));
-            ids.targets.extend(f.targets.iter().map(|t| t.id));
-            ids.target_expressions
-                .extend(f.target_expressions.iter().map(|e| e.id));
-            ids.target_terms.extend(
-                f.target_expressions
-                    .iter()
-                    .flat_map(|e| &e.terms)
-                    .map(|t| t.id),
-            );
-            ids.external_inputs
-                .extend(f.external_inputs.iter().map(|i| i.id));
-        }
-        bindings.rebase(&mut project);
-        edit.add_project(project);
-        edit.commit(outcome, "新建规划项目")
-    }
 }
 impl Edit<'_> {
     pub(super) fn allocate_id<T: From<u64>>(&mut self) -> T {
@@ -383,7 +347,32 @@ mod tests {
         };
         let mut state = RuntimeState::default();
         let before = state.clone();
-        assert!(state.publish_project(project.clone()).is_err());
+        let invalid = crate::solve::PreparedProject::build(
+            "game".into(),
+            std::sync::Arc::new(
+                metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap(),
+            ),
+            "name".into(),
+            "factory".into(),
+            crate::FactoryTemplate::Empty,
+            |project, f| {
+                vec![crate::AppMessage::Settings {
+                    project,
+                    target: f.into(),
+                    action: crate::SettingAction::Set(Box::new(crate::ProjectAction::replace::<
+                        Other,
+                    >(true))),
+                }]
+            },
+        );
+        assert!(invalid.is_err());
+        assert!(
+            RuntimeState::new(AppDocument {
+                projects: vec![project.clone()],
+                ..Default::default()
+            })
+            .is_err()
+        );
         assert_eq!(state, before);
         let legacy = AppDocument {
             projects: vec![project],

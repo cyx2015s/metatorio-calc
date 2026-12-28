@@ -261,12 +261,7 @@ impl Edit<'_> {
             AnalysisScope::Universe(_) => error,
         })?;
         quality::remove_row(&mut self.world.w, owner, id);
-        match key.1 {
-            AnalysisScope::Factory(_) => erase::<MechanicEntry>(&mut self.world.w, owner, i),
-            AnalysisScope::Universe(_) => {
-                erase::<UniverseMechanicEntry>(&mut self.world.w, owner, i)
-            }
-        }
+        erase::<MechanicId>(&mut self.world.w, owner, i);
         self.rows_changed(key.1, owner, true);
         Ok(())
     }

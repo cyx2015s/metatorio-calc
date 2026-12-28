@@ -4,9 +4,13 @@ use super::*;
 mod numerical;
 use crate::solve::{FactoryFrame, ProductionFrame, UniverseFrame};
 mod persisted;
+mod transfer;
+use crate::document::{
+    FactoryDocument, LocatedExternalInput, UniverseDocument, UniverseMechanicEntry,
+};
 use crate::document::{FrozenRows, MechanicRows};
-use crate::document::{LocatedExternalInput, UniverseMechanicEntry};
 use metatorio_core::{DualVar, LocatedDualVar};
+pub(crate) use transfer::ProjectDraft;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Enabled(pub bool);
@@ -133,20 +137,132 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> 
             terms: materialize(w, id),
         }
     }
-    fn children(w: &World, id: Entity, items: &mut Vec<Entity>) {
-        collect::<TargetTerm<F>>(w, id, items);
-    }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub(in crate::state) struct Constraints {
     pub(in crate::state) strict_source: bool,
     pub(in crate::state) strict_sink: bool,
     pub(in crate::state) budgets: Vec<crate::analysis::Budget>,
 }
 
-/// Both scopes have the same four tables, with distinct flow and row
-/// types. Import and publication comparisons use the same field bindings.
+fn setup_project(
+    w: &mut World,
+    id: Entity,
+    rev: u64,
+    settings: &crate::ProjectSettings,
+    planning: &crate::document::PlanningPreferences,
+    inspection: &InspectionSettings,
+) {
+    invalidate(w, id, rev);
+    builtin_settings()
+        .install_project(w, id, settings, planning)
+        .expect("project role");
+    inspectors(w, id).write(w, id, None, inspection);
+}
+
+// Installation and new edits share the same initial components. No complete
+// file DTO or computed frame is needed to create a table.
+fn finish_scope<M: Clone + Send + Sync + 'static>(
+    w: &mut World,
+    id: Entity,
+    parent: Entity,
+    rev: u64,
+    overrides: &crate::LocalSettings,
+    inspection: &InspectionSettings,
+) {
+    invalidate(w, id, rev);
+    builtin_settings()
+        .write_scope(w, id, parent, overrides)
+        .expect("validated scoped settings");
+    inspectors(w, parent).write(w, id, Some(parent), inspection);
+    w.insert(id, FrozenRows::<M>::default());
+    quality::rebuild(w, id, true, true);
+}
+
+impl Edit<'_> {
+    pub(in crate::state) fn new_project_entity(
+        &mut self,
+        key: ProjectId,
+        name: String,
+        context: Option<String>,
+    ) -> Entity {
+        let DocumentWorld {
+            w, root, issued, ..
+        } = &mut self.world;
+        let project = spawn_key(w, *root, key, self.rev);
+        w.insert(project, Title(name));
+        w.insert(project, CatalogId(context));
+        setup_project(
+            w,
+            project,
+            self.rev,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
+        link::<ProjectId>(w, *root, project, None);
+        Arc::make_mut(issued).insert(key);
+        w.insert(*root, Changed(self.rev));
+        project
+    }
+
+    fn new_scope<K: Key>(&mut self, parent: Entity, key: K, title: String) -> Entity {
+        let w = &mut self.world.w;
+        let id = spawn_key(w, parent, key, self.rev);
+        w.insert(id, Title(title));
+        w.insert(id, Constraints::default());
+        link::<K>(w, parent, id, None);
+        self.touch(parent);
+        id
+    }
+
+    pub(in crate::state) fn new_factory(
+        &mut self,
+        parent: Entity,
+        key: FactoryId,
+        name: String,
+        template: FactoryTemplate,
+    ) -> Vec<MechanicId> {
+        let id = self.new_scope(parent, key, non_empty(name, "Unnamed factory"));
+        let rev = self.rev;
+        let w = &mut self.world.w;
+        w.insert(
+            id,
+            crate::FactorySettings {
+                planet: Some("nauvis".into()),
+                ..Default::default()
+            },
+        );
+        let mut created = Vec::new();
+        if matches!(template, FactoryTemplate::DefaultMechanics) {
+            let mut order = Vec::new();
+            for kind in MechanicKind::ALL {
+                let key = self.ids.allocate();
+                let entry = MechanicEntry::new(key, kind).expect("registered template");
+                order.push(spawn(w, id, &entry, rev));
+                created.push(key);
+            }
+            set_order::<MechanicId>(w, id, order);
+        }
+        finish_scope::<MechanicEntry>(w, id, parent, rev, &Default::default(), &Default::default());
+        created
+    }
+
+    pub(in crate::state) fn new_universe(&mut self, parent: Entity, key: UniverseId, name: String) {
+        let id = self.new_scope(parent, key, non_empty(name, "Unnamed universe"));
+        finish_scope::<UniverseMechanicEntry>(
+            &mut self.world.w,
+            id,
+            parent,
+            self.rev,
+            &Default::default(),
+            &Default::default(),
+        );
+    }
+}
+
+/// Borrowed table contents at the file boundary.
 struct Contents<'a, M, P, F> {
     name: &'a str,
     strict_source: bool,
@@ -175,17 +291,11 @@ impl<
                 budgets: self.budgets.to_vec(),
             },
         );
-        invalidate(w, id, rev);
-        builtin_settings()
-            .write_scope(w, id, parent, self.overrides)
-            .expect("validated scoped settings");
-        inspectors(w, parent).write(w, id, Some(parent), self.inspectors);
         install(w, id, self.mechanics, rev);
         install(w, id, self.external_inputs, rev);
         install(w, id, self.targets, rev);
         install(w, id, self.target_expressions, rev);
-        w.insert(id, FrozenRows::<M>::default());
-        quality::rebuild(w, id, true, true);
+        finish_scope::<M>(w, id, parent, rev, self.overrides, self.inspectors);
     }
 
     /// Reissue file IDs in legacy allocation order after duplicating a
@@ -209,13 +319,6 @@ impl<
         rekey_table::<MechanicId>(w, id, ids, rev, |_, _, _, _| {});
         w.insert(id, FrozenRows::<M>::default());
     }
-
-    fn collect(w: &World, id: Entity, out: &mut Vec<Entity>) {
-        collect::<M>(w, id, out);
-        collect::<P>(w, id, out);
-        collect::<FlowTarget<F>>(w, id, out);
-        collect::<TargetExpression<F>>(w, id, out);
-    }
 }
 
 fn rekey_table<K: Key + From<u64>>(
@@ -236,13 +339,13 @@ fn rekey_table<K: Key + From<u64>>(
 }
 
 impl Edit<'_> {
-    fn duplicate_scope<T: Node>(
+    fn duplicate_scope<T: Key>(
         &mut self,
         p: ProjectId,
         s: AnalysisScope,
-    ) -> Result<(T::Id, Entity), RuntimeError>
+    ) -> Result<(T, Entity), RuntimeError>
     where
-        T::Id: From<u64>,
+        T: From<u64>,
     {
         let source = self.world.owner(p, Some(s))?;
         let w = &mut self.world.w;
@@ -251,11 +354,11 @@ impl Edit<'_> {
         let copies = w.duplicate_group(&group).expect("live scope tree");
         let id = copies.get(source).unwrap();
         let project = part::<ChildOf>(w, id).0;
-        let key: T::Id = self.ids.allocate();
+        let key: T = self.ids.allocate();
         w.insert(id, key);
         w.get_mut::<Title>(id).unwrap().0.push_str(" copy");
         invalidate(w, id, self.rev);
-        link::<T::Id>(w, project, id, None);
+        link::<T>(w, project, id, None);
         self.touch(project);
         Ok((key, id))
     }
@@ -265,7 +368,7 @@ impl Edit<'_> {
         p: ProjectId,
         f: FactoryId,
     ) -> Result<FactoryId, RuntimeError> {
-        let (key, id) = self.duplicate_scope::<FactoryDocument>(p, AnalysisScope::Factory(f))?;
+        let (key, id) = self.duplicate_scope::<FactoryId>(p, AnalysisScope::Factory(f))?;
         Contents::<MechanicEntry, ExternalInput, DualVar>::rekey(
             &mut self.world.w,
             id,
@@ -280,7 +383,7 @@ impl Edit<'_> {
         p: ProjectId,
         u: UniverseId,
     ) -> Result<UniverseId, RuntimeError> {
-        let (key, id) = self.duplicate_scope::<UniverseDocument>(p, AnalysisScope::Universe(u))?;
+        let (key, id) = self.duplicate_scope::<UniverseId>(p, AnalysisScope::Universe(u))?;
         Contents::<UniverseMechanicEntry, LocatedExternalInput, LocatedDualVar>::rekey(
             &mut self.world.w,
             id,
@@ -537,9 +640,6 @@ impl Node for FactoryDocument {
     fn read(w: &World, id: Entity) -> Self {
         TableRead::full(w, id).factory()
     }
-    fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
-        Contents::<MechanicEntry, ExternalInput, DualVar>::collect(w, id, out);
-    }
 }
 
 impl Node for UniverseDocument {
@@ -553,11 +653,6 @@ impl Node for UniverseDocument {
     fn read(w: &World, id: Entity) -> Self {
         TableRead::full(w, id).universe()
     }
-    fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
-        Contents::<UniverseMechanicEntry, LocatedExternalInput, LocatedDualVar>::collect(
-            w, id, out,
-        );
-    }
 }
 
 #[derive(Clone)]
@@ -570,12 +665,14 @@ impl Node for ProjectDocument {
     fn put(&self, w: &mut World, id: Entity, _: Entity, rev: u64) {
         w.insert(id, Title(self.name.clone()));
         w.insert(id, CatalogId(self.context_id.clone()));
-        invalidate(w, id, rev);
-        let fields = builtin_settings();
-        fields
-            .install_project(w, id, &self.settings, &self.planning)
-            .expect("project role");
-        inspectors(w, id).write(w, id, None, &self.inspection_settings);
+        setup_project(
+            w,
+            id,
+            rev,
+            &self.settings,
+            &self.planning,
+            &self.inspection_settings,
+        );
         install(w, id, &self.factories, rev);
         install(w, id, &self.universes, rev);
         annotations::load(w, id, &self.row_annotations);
@@ -594,9 +691,5 @@ impl Node for ProjectDocument {
             factories: materialize(w, id),
             universes: materialize(w, id),
         }
-    }
-    fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
-        collect::<FactoryDocument>(w, id, out);
-        collect::<UniverseDocument>(w, id, out);
     }
 }

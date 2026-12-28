@@ -258,13 +258,13 @@ where
             Some((self.base)(flow(row))),
             None,
         );
-        self.erase::<T>(parent, index)
+        self.erase::<T::Key>(parent, index)
     }
 
-    fn erase<T: Node>(&mut self, parent: Entity, index: usize) -> Applied {
+    fn erase<T: Key>(&mut self, parent: Entity, index: usize) -> Applied {
         let w = &mut self.edit.world.w;
         erase::<T>(w, parent, index);
-        mark_retargeted::<T::Id>(self.edit.state.world(), w, parent, self.edit.rev);
+        mark_retargeted::<T>(self.edit.state.world(), w, parent, self.edit.rev);
         Ok(self.solve())
     }
 
@@ -435,7 +435,7 @@ where
                 None,
             );
         }
-        self.erase::<TargetExpression<I::Flow>>(self.owner, index)
+        self.erase::<TargetExpressionId>(self.owner, index)
     }
 
     fn set_constant(&mut self, expression: TargetExpressionId, constant: f64) -> Applied {

@@ -3,7 +3,7 @@
 //! to one session and never enter a project file or a worker snapshot.
 use super::*;
 use crate::settings::{InspectionRegistry, InspectionSettings};
-use crate::{UniverseDocument, UniverseId, settings::builtin_settings};
+use crate::{UniverseId, settings::builtin_settings};
 use metatorio_ecs::{Entity, EntityLinks, EntityMap, World};
 use std::collections::BTreeMap;
 
@@ -20,6 +20,7 @@ use tree::*;
 mod quality;
 mod rows;
 pub use rows::Enabled;
+pub(crate) use rows::ProjectDraft;
 mod guard;
 pub use guard::SolveGenerations;
 
@@ -214,7 +215,7 @@ impl DocumentWorld {
 
     fn ordered_nodes(&self) -> Vec<Entity> {
         let mut out = Vec::new();
-        collect::<ProjectDocument>(&self.w, self.root, &mut out);
+        collect::<ProjectId>(&self.w, self.root, &mut out);
         out.push(self.root);
         out
     }

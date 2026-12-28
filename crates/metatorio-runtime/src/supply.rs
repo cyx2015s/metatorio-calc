@@ -136,9 +136,10 @@ fn price_keys<'a, F: SupplyFlow + 'a>(
 /// Final boundary for callers that assembled snapshots directly, bypassing
 /// import and dispatch. A duplicate must never become "last write wins" in
 /// the LP, even when the two values happen to agree.
-pub(crate) fn explicit_prices<T: Entry>(
-    rows: &[T],
+pub(crate) fn explicit_prices<'a, T: Entry + 'a>(
+    rows: impl IntoIterator<Item = &'a T, IntoIter: ExactSizeIterator>,
 ) -> Result<metatorio_solver::Sparse<T::Flow>, RuntimeError> {
+    let rows = rows.into_iter();
     let mut prices = metatorio_solver::Sparse::default();
     prices.reserve(rows.len());
     for row in rows {

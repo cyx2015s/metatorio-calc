@@ -4,8 +4,44 @@
 use super::*;
 use std::hash::Hash;
 
-pub(in crate::state) trait Key: Copy + Eq + Hash + Send + Sync + 'static {}
-impl<K: Copy + Eq + Hash + Send + Sync + 'static> Key for K {}
+/// The ordered tables form a tree of identities. Deletion and duplication
+/// must follow exactly the same children, independently of file codecs or
+/// whether a row has a local or located payload.
+pub(in crate::state) trait Key: Copy + Eq + Hash + Send + Sync + 'static {
+    fn children(_: &World, _: Entity, _: &mut Vec<Entity>) {}
+}
+
+impl Key for ProjectId {
+    fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
+        collect::<FactoryId>(w, id, out);
+        collect::<UniverseId>(w, id, out);
+    }
+}
+fn scope_children(w: &World, id: Entity, out: &mut Vec<Entity>) {
+    collect::<MechanicId>(w, id, out);
+    collect::<ExternalInputId>(w, id, out);
+    collect::<TargetId>(w, id, out);
+    collect::<TargetExpressionId>(w, id, out);
+}
+impl Key for FactoryId {
+    fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
+        scope_children(w, id, out)
+    }
+}
+impl Key for UniverseId {
+    fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
+        scope_children(w, id, out)
+    }
+}
+impl Key for TargetExpressionId {
+    fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
+        collect::<TargetTermId>(w, id, out);
+    }
+}
+impl Key for TargetId {}
+impl Key for MechanicId {}
+impl Key for ExternalInputId {}
+impl Key for TargetTermId {}
 
 #[derive(Clone)]
 pub(super) struct Links<K> {
@@ -25,7 +61,11 @@ impl<K: Key> EntityLinks for Links<K> {
     }
 }
 
-pub(super) fn lookup<K: Key>(world: &World, parent: Entity, key: K) -> Option<(usize, Entity)> {
+pub(super) fn lookup<K: Eq + Hash + Send + Sync + 'static>(
+    world: &World,
+    parent: Entity,
+    key: K,
+) -> Option<(usize, Entity)> {
     let links = world.get::<Links<K>>(parent)?;
     let i = *links.by_id.get(&key)?;
     Some((i, links.order[i]))
@@ -98,7 +138,6 @@ pub(in crate::state) trait Node: Sized {
     fn key(&self) -> Self::Id;
     fn put(&self, w: &mut World, id: Entity, parent: Entity, rev: u64);
     fn read(w: &World, id: Entity) -> Self;
-    fn children(_: &World, _: Entity, _: &mut Vec<Entity>) {}
 }
 
 pub(super) fn materialize<T: Node>(w: &World, owner: Entity) -> Vec<T> {
@@ -107,22 +146,26 @@ pub(super) fn materialize<T: Node>(w: &World, owner: Entity) -> Vec<T> {
 
 /// Children precede parents. Used for recursive deletion and when
 /// transferring non-persistent edit versions to a newly allocated world.
-pub(super) fn collect<T: Node>(w: &World, owner: Entity, out: &mut Vec<Entity>) {
-    for id in nodes::<T::Id>(w, owner) {
+pub(super) fn collect<T: Key>(w: &World, owner: Entity, out: &mut Vec<Entity>) {
+    for id in nodes::<T>(w, owner) {
         T::children(w, id, out);
         out.push(id);
     }
 }
 
-/// Build a fresh subtree at the file boundary or to append new values.
-pub(super) fn spawn<T: Node>(w: &mut World, parent: Entity, value: &T, rev: u64) -> Entity {
+pub(super) fn spawn_key<K: Key>(w: &mut World, parent: Entity, key: K, rev: u64) -> Entity {
     let id = w.spawn();
-    w.insert(id, value.key());
+    w.insert(id, key);
     w.insert_linked(id, ChildOf(parent));
-    value.put(w, id, parent, rev);
     if rev != 0 {
         w.insert(id, Changed(rev));
     }
+    id
+}
+
+pub(super) fn spawn<T: Node>(w: &mut World, parent: Entity, value: &T, rev: u64) -> Entity {
+    let id = spawn_key(w, parent, value.key(), rev);
+    value.put(w, id, parent, rev);
     id
 }
 
@@ -217,7 +260,7 @@ pub(super) fn move_child<K: Key>(w: &mut World, parent: Entity, at: usize, pos: 
     true
 }
 
-pub(super) fn destroy<T: Node>(w: &mut World, id: Entity) {
+pub(super) fn destroy<T: Key>(w: &mut World, id: Entity) {
     let mut ids = Vec::new();
     T::children(w, id, &mut ids);
     for e in ids {
@@ -226,8 +269,8 @@ pub(super) fn destroy<T: Node>(w: &mut World, id: Entity) {
     assert!(w.despawn(id));
 }
 
-pub(super) fn erase<T: Node>(w: &mut World, parent: Entity, index: usize) {
-    let mut next = order::<T::Id>(w, parent).to_vec();
+pub(super) fn erase<T: Key>(w: &mut World, parent: Entity, index: usize) {
+    let mut next = order::<T>(w, parent).to_vec();
     destroy::<T>(w, next.remove(index));
-    set_order::<T::Id>(w, parent, next);
+    set_order::<T>(w, parent, next);
 }

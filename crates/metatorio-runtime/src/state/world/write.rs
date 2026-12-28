@@ -77,7 +77,7 @@ impl Edit<'_> {
     pub(in crate::state) fn remove_project(&mut self, p: ProjectId) -> Result<(), RuntimeError> {
         let DocumentWorld { root, w, .. } = &mut self.world;
         let (i, _) = lookup(w, *root, p).ok_or(RuntimeError::ProjectNotFound(p))?;
-        erase::<ProjectDocument>(w, *root, i);
+        erase::<ProjectId>(w, *root, i);
         w.insert(*root, Changed(self.rev));
         self.closed = Some(p);
         Ok(())
@@ -97,17 +97,6 @@ impl Edit<'_> {
         Ok(changed)
     }
 
-    pub(in crate::state) fn add_scope<T: Node>(
-        &mut self,
-        p: ProjectId,
-        scope: &T,
-    ) -> Result<(), RuntimeError> {
-        let owner = self.world.owner(p, None)?;
-        append(&mut self.world.w, owner, scope, self.rev, None);
-        self.touch(owner);
-        Ok(())
-    }
-
     pub(in crate::state) fn remove_scope(
         &mut self,
         p: ProjectId,
@@ -117,8 +106,8 @@ impl Edit<'_> {
         let owner = self.world.owner(p, None)?;
         let (i, _) = scope_index(&self.world.w, owner, s).unwrap();
         match s {
-            AnalysisScope::Factory(_) => erase::<FactoryDocument>(&mut self.world.w, owner, i),
-            AnalysisScope::Universe(_) => erase::<UniverseDocument>(&mut self.world.w, owner, i),
+            AnalysisScope::Factory(_) => erase::<FactoryId>(&mut self.world.w, owner, i),
+            AnalysisScope::Universe(_) => erase::<UniverseId>(&mut self.world.w, owner, i),
         }
         self.touch(owner);
         Ok(())

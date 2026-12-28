@@ -265,27 +265,37 @@ impl World {
     /// Returns None on a repeated, stale or foreign handle. A component
     /// clone or mapper which unwinds leaves the original world unchanged.
     pub fn duplicate_group(&mut self, entities: &[Entity]) -> Option<EntityMap> {
-        self.copy_group_from(&self.clone(), entities)
+        self.copy_group_from(&self.clone(), entities, &[])
     }
 
     /// Copy entities between snapshots or independent worlds, allocating fresh
     /// handles in the receiver. This is atomic, including on mapper failure.
     /// All components participate, including types unknown to the receiver.
     ///
-    /// Linked references within the group follow the new entities. Others keep
-    /// their exact handle and may therefore be foreign in the receiver. The
-    /// caller is responsible for rebinding external parents when needed.
+    /// Linked references within the group follow the new entities.
+    /// Each `bindings` pair maps an existing source parent (or other endpoint)
+    /// to an existing destination entity. Neither endpoint is copied or
+    /// written. The returned map includes these pairs. Unlisted references
+    /// keep their exact handle, which may be foreign in the destination.
     /// A component type must use the same link convention in both worlds.
     /// An existing receiver mapper takes precedence for that type.
     ///
     /// Returns None for a stale, foreign or repeated source entity, or if a
     /// component is plain in one world but registered with links in the other.
-    pub fn copy_group_from(&mut self, source: &Self, entities: &[Entity]) -> Option<EntityMap> {
-        if entities.is_empty() {
-            return Some(EntityMap::default());
+    pub fn copy_group_from(
+        &mut self,
+        source: &Self,
+        entities: &[Entity],
+        bindings: &[(Entity, Entity)],
+    ) -> Option<EntityMap> {
+        let mut pairs = Vec::with_capacity(entities.len() + bindings.len());
+        for &(from, to) in bindings {
+            if !source.contains(from) || !self.contains(to) {
+                return None;
+            }
+            pairs.push((from, to));
         }
         let mut draft = self.clone();
-        let mut pairs = Vec::with_capacity(entities.len());
         for &from in entities {
             if !source.contains(from) {
                 return None;
@@ -306,6 +316,10 @@ impl World {
             vec![None; source.columns.len()]
         };
         for (from, to) in links.iter() {
+            // A newly allocated handle is never live in the previous world.
+            if !bindings.is_empty() && self.contains(to) {
+                continue;
+            }
             for id in source.members.columns(from) {
                 let column = &source.columns[id];
                 let dest = if same {
@@ -322,7 +336,9 @@ impl World {
                 draft.members.insert(to, dest);
             }
         }
-        *self = draft;
+        if !entities.is_empty() {
+            *self = draft;
+        }
         Some(links)
     }
 

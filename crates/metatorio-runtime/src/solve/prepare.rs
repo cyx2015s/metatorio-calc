@@ -1,6 +1,6 @@
 //! Stage a new planning project off the host lock. No provisional ID,
 //! history entry or partial configuration is visible to other clients.
-use super::{Arc, DispatchResult, ProjectDocument, PrototypeStore, Runtime, RuntimeError};
+use super::{Arc, DispatchResult, PrototypeStore, Runtime, RuntimeError};
 use crate::{
     AppMessage, FactoryId, FactoryTemplate, ProjectAction, ProjectId, RuntimeCommand, ScopeAction,
     analysis::AnalysisScope,
@@ -8,7 +8,7 @@ use crate::{
 
 pub struct PreparedProject {
     source: Arc<PrototypeStore>,
-    project: ProjectDocument,
+    draft: crate::state::ProjectDraft,
 }
 
 impl PreparedProject {
@@ -76,16 +76,23 @@ impl PreparedProject {
                 }
             }
         }
-        let project = draft.state.export_project(project)?;
-        if !matches!(project.factories.as_slice(),[f] if f.id==factory)
-            || !project.universes.is_empty()
-        {
-            return Err(RuntimeError::InvalidOperation(
-                "草稿需要保留最初创建的单个工厂",
-            ));
-        }
-        crate::supply::explicit_prices(&project.factories[0].external_inputs)?;
-        Ok(Self { source, project })
+        let draft = crate::state::ProjectDraft::capture(draft.state, project, factory)?;
+        Ok(Self { source, draft })
+    }
+
+    /// Attach session-only components while the project is still private.
+    /// Refer to other staged entities through SessionComponent::remap.
+    /// The new IDs are assigned only at publication; file keys from this
+    /// callback are temporary. A failed callback consumes the private draft.
+    pub fn with_components(
+        mut self,
+        apply: impl FnOnce(
+            crate::state::read::ReadScope<'_>,
+            &mut crate::state::ComponentEdit<'_>,
+        ) -> Result<(), RuntimeError>,
+    ) -> Result<Self, RuntimeError> {
+        self.draft.attach(apply)?;
+        Ok(self)
     }
 
     /// Install only after checking the exact prototype store that resolved
@@ -93,9 +100,8 @@ impl PreparedProject {
     /// edit is fine. A same-name game replacement invalidates this draft.
     pub fn publish(self, runtime: &mut Runtime) -> Result<DispatchResult, RuntimeError> {
         if !self
-            .project
-            .context_id
-            .as_deref()
+            .draft
+            .context_id()
             .and_then(|id| runtime.context_arc_by_id(id))
             .is_some_and(|live| Arc::ptr_eq(&live, &self.source))
         {
@@ -103,6 +109,6 @@ impl PreparedProject {
                 "配置期间游戏数据已更换，请重试",
             ));
         }
-        runtime.state.publish_project(self.project)
+        self.draft.publish(&mut runtime.state)
     }
 }

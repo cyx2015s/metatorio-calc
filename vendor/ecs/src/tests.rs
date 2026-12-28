@@ -463,7 +463,7 @@ fn group_transfer_rebinds_foreign_columns_cycles_and_later_copies() {
         dst.insert(root, 9u8);
         dst.insert_linked(root, Link(root));
         let before = dst.clone();
-        let map = dst.copy_group_from(&src, &[c, b, empty, a]).unwrap();
+        let map = dst.copy_group_from(&src, &[c, b, empty, a], &[]).unwrap();
         let (x, y, z) = (map.resolve(a), map.resolve(b), map.resolve(c));
         assert!(dst.contains(map.resolve(empty)));
         assert_eq!(dst.get::<String>(x).map(String::as_str), Some("carried"));
@@ -483,7 +483,7 @@ fn group_transfer_rebinds_foreign_columns_cycles_and_later_copies() {
             Some(&Link(again.resolve(x)))
         );
         let mut blank = World::default();
-        let imported = blank.copy_group_from(&src, &[a, b]).unwrap();
+        let imported = blank.copy_group_from(&src, &[a, b], &[]).unwrap();
         let (x, y) = (imported.resolve(a), imported.resolve(b));
         let copies = blank.duplicate_group(&[x, y]).unwrap();
         assert_eq!(
@@ -512,7 +512,7 @@ fn transfer_aborts_on_invalid_sources_or_conflicting_link_registration() {
             }
         }
         for other in [a, stale, old, b] {
-            assert!(dst.copy_group_from(&src, &[a, other]).is_none());
+            assert!(dst.copy_group_from(&src, &[a, other], &[]).is_none());
             assert_eq!(dst.get::<Link>(old), Some(&Link(old)));
             assert!(dst.try_reader::<String>().is_none());
         }
@@ -528,7 +528,7 @@ fn a_failing_copy_mapper_cannot_expose_half_a_group() {
     w.insert(a, 11u32);
     w.insert_mapped(b, 12u32, |_, _| panic!("cancel duplication"));
     let mut dst = World::default();
-    assert!(catch_unwind(AssertUnwindSafe(|| dst.copy_group_from(&w, &[a, b]))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| dst.copy_group_from(&w, &[a, b], &[]))).is_err());
     assert_eq!(dst.spawn().index(), 0);
     assert!(dst.try_reader::<u32>().is_none());
     assert!(catch_unwind(AssertUnwindSafe(|| w.duplicate_group(&[a, b]))).is_err());
@@ -785,4 +785,37 @@ fn replay_keeps_local_membership_but_detects_writes_to_either_kind_of_pinned_col
         assert_eq!(clean.get::<Link>(a), Some(&Link(b)));
         assert_eq!(clean.get::<Position>(a), Some(&Position(3)));
     }
+}
+
+#[test]
+fn explicit_bindings_redirect_external_edges_without_copying_a_parent() {
+    let mut source = World::default();
+    let parent = source.spawn();
+    let leaf = source.spawn();
+    source.insert(parent, 100u32);
+    source.insert_linked(leaf, Link(parent));
+    let mut live = World::default();
+    let root = live.spawn();
+    live.insert(root, 200u32);
+    let dead = live.spawn();
+    assert!(live.despawn(dead));
+    for invalid in [
+        vec![(leaf, root)],
+        vec![(parent, dead)],
+        vec![(root, root)],
+        vec![(parent, root), (parent, root)],
+    ] {
+        assert!(live.copy_group_from(&source, &[leaf], &invalid).is_none());
+        assert!(live.try_reader::<Link>().is_none());
+    }
+    let map = live
+        .copy_group_from(&source, &[leaf], &[(parent, root)])
+        .unwrap();
+    let copied = map.resolve(leaf);
+    assert_ne!(copied, dead);
+    assert_eq!(map.resolve(parent), root);
+    assert_eq!(live.get::<Link>(copied), Some(&Link(root)));
+    assert_eq!(live.iter::<u32>().count(), 1);
+    assert_eq!(live.get::<u32>(root), Some(&200));
+    assert_eq!(source.get::<Link>(leaf), Some(&Link(parent)));
 }

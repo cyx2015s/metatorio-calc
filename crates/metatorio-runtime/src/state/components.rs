@@ -38,6 +38,23 @@ pub struct ComponentEdit<'a> {
 }
 
 impl ComponentEdit<'_> {
+    /// A private project will either be published as a group or discarded.
+    /// Its workspace root never moves to the receiving application.
+    pub(super) fn stage(
+        w: &mut World,
+        root: Entity,
+        apply: impl FnOnce(&mut ComponentEdit<'_>) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        let mut batch = ComponentEdit {
+            world: w,
+            touched: HashMap::new(),
+        };
+        apply(&mut batch)?;
+        if batch.touched.keys().any(|(_, e)| *e == root) {
+            return Err(RuntimeError::InvalidOperation("草稿只能标记项目及其子实体"));
+        }
+        Ok(())
+    }
     pub fn world(&self) -> &World {
         self.world
     }

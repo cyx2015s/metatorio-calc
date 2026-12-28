@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::metrics::MeasuredGrades;
 use crate::auto_plan::Enumeration;
-use crate::document::{AppDocument, InfiniteTechLevel, ProjectDocument, ProjectSettings};
+use crate::document::{AppDocument, InfiniteTechLevel, ProjectSettings};
 use crate::id::{FactoryId, MechanicId, ProjectId};
 use crate::message::{
     AppMessage, ApplicationAction, PlanningAction, ProjectAction, RuntimeCommand,

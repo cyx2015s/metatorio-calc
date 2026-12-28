@@ -20,6 +20,7 @@ use transaction::Edit;
 mod world;
 pub use consistency::mechanic_quality_level;
 use world::DocumentWorld;
+pub(crate) use world::ProjectDraft;
 mod cleanup;
 mod components;
 pub use components::{ComponentEdit, Entity, EntityMap, SessionComponent};
@@ -43,9 +44,11 @@ pub use world::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+use crate::document::FactoryDocument;
 use crate::document::{
-    AppDocument, AutoBeaconPlan, ExternalInput, FactoryDocument, FlowTarget, MechanicEntry,
-    MechanicKind, ProjectDocument, TargetExpression, TargetTerm,
+    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, MechanicEntry, MechanicKind,
+    ProjectDocument, TargetExpression, TargetTerm,
 };
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
@@ -493,14 +496,12 @@ impl Edit<'_> {
     ) -> (ProjectId, FactoryId) {
         let id = self.allocate_id();
         let factory_id = self.allocate_id();
-        let factory = self.new_factory(factory_id, factory_name, template);
-        self.add_project(ProjectDocument {
+        let project = self.new_project_entity(
             id,
-            name: non_empty(name, "Unnamed project"),
-            context_id: active.map(str::to_owned),
-            factories: vec![factory],
-            ..ProjectDocument::default()
-        });
+            non_empty(name, "Unnamed project"),
+            active.map(str::to_owned),
+        );
+        self.new_factory(project, factory_id, factory_name, template);
         (id, factory_id)
     }
 
@@ -615,10 +616,8 @@ impl Edit<'_> {
             }
             ProjectAction::AddFactory { name, template } => {
                 let factory_id = self.allocate_id();
-                let factory = self.new_factory(factory_id, name, template);
-                let template_mechanics: Vec<MechanicId> =
-                    factory.mechanics.iter().map(|entry| entry.id).collect();
-                self.add_scope(project_id, &factory)?;
+                let owner = self.world.owner(project_id, None)?;
+                let template_mechanics = self.new_factory(owner, factory_id, name, template);
                 let mut outcome = Outcome::solve(project_id, AnalysisScope::Factory(factory_id));
                 outcome.created.factory(factory_id);
                 outcome.created.mechanics.extend(template_mechanics);
@@ -644,12 +643,8 @@ impl Edit<'_> {
             }
             ProjectAction::AddUniverse { name } => {
                 let universe_id = self.allocate_id();
-                let universe = crate::document::UniverseDocument {
-                    id: universe_id,
-                    name: non_empty(name, "Unnamed universe"),
-                    ..crate::document::UniverseDocument::default()
-                };
-                self.add_scope(project_id, &universe)?;
+                let owner = self.world.owner(project_id, None)?;
+                self.new_universe(owner, universe_id, name);
                 let mut outcome = Outcome::meta(project_id);
                 outcome.created.universe(universe_id);
                 Ok(outcome)
@@ -883,31 +878,6 @@ impl Edit<'_> {
                 Ok(Outcome::solve_if(changed, project_id, scope))
             }
         }
-    }
-
-    fn new_factory(
-        &mut self,
-        id: FactoryId,
-        name: String,
-        template: FactoryTemplate,
-    ) -> FactoryDocument {
-        let mut factory = FactoryDocument {
-            id,
-            name: non_empty(name, "Unnamed factory"),
-            ..FactoryDocument::default()
-        };
-        // 人体工学：新工厂默认星球为 nauvis（起始行星），避免"无星球"导致
-        // 求解时环境/隐式资源全部缺失。克隆工厂保留其原有星球，不在此重置。
-        factory.settings.planet = Some("nauvis".to_string());
-        if matches!(template, FactoryTemplate::DefaultMechanics) {
-            for kind in MechanicKind::ALL {
-                let mechanic_id = self.allocate_id();
-                factory
-                    .mechanics
-                    .push(MechanicEntry::new(mechanic_id, kind).unwrap());
-            }
-        }
-        factory
     }
 }
 
