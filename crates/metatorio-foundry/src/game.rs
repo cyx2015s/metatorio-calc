@@ -4,7 +4,7 @@
 use super::{Activity, Compiled, Exclusion, LOADER_ID, Project, Report, Resource};
 use ecs_app::App;
 use metatorio_activity_io::NativeExport;
-use metatorio_games::{Capability, Game, Provider, Service};
+use metatorio_games::{Capability, Game, Provider, Selected, Service};
 use metatorio_solver::activities::{Plan, PlanValues};
 use std::sync::Arc;
 
@@ -74,12 +74,19 @@ impl Solve {
     }
 }
 
-/// An opened order pins only the candidate provider needed by the optional
-/// pricing command. Neither the native file nor the LP preview stores policy.
+/// A validated order. The session owns the provider choices, so editing
+/// the order cannot accidentally discard or change the selected algorithms.
 pub struct Document {
     project: Project,
-    #[cfg(feature = "highs")]
-    candidates: Option<Arc<<candidates::Candidates as Capability>::Provider>>,
+}
+
+impl TryFrom<Project> for Document {
+    type Error = String;
+
+    fn try_from(project: Project) -> Result<Self, Self::Error> {
+        project.validate_order()?;
+        Ok(Self { project })
+    }
 }
 
 impl Document {
@@ -106,20 +113,14 @@ impl metatorio_games::Document for Document {
     type Solve = Solve;
 
     fn open(
-        _games: &metatorio_games::Games,
+        _: &metatorio_games::Games,
+        _: &mut metatorio_games::Slots<'_>,
         source: metatorio_games::Source<'_>,
         _: Self::Selection,
     ) -> Result<Self, String> {
         let project = super::parse_project(source.document)
             .map_err(|e| format!("{} — {}", e.code, e.message))?;
-        project.validate_order()?;
-        Ok(Self {
-            project,
-            #[cfg(feature = "highs")]
-            candidates: _games
-                .optional::<candidates::Candidates>()?
-                .map(|p| p.shared()),
-        })
+        project.try_into()
     }
 
     fn solve(&self, input: Solve) -> Result<impl serde::Serialize, String> {
@@ -142,7 +143,7 @@ impl metatorio_games::Operation for Export {
     type Input = Solve;
     fn invoke<'a>(
         document: &'a Document,
-        exporter: &'a Self::Provider,
+        exporter: Selected<'a, Self>,
         input: Solve,
     ) -> Result<impl serde::Serialize + 'a, String> {
         let project = document.project();
@@ -154,7 +155,7 @@ impl metatorio_games::Operation for Export {
             .map_err(|e| e.to_string())?;
         Ok(Estimate {
             model,
-            answer: compiled.export_with(&plan, exporter),
+            answer: compiled.export_with(&plan, exporter.provider),
         })
     }
 }

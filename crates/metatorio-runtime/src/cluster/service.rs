@@ -205,7 +205,7 @@ impl metatorio_games::Operation for Network {
     type Input = metatorio_games::Empty;
     fn invoke<'a>(
         document: &'a Self::Document,
-        provider: &'a Self::Provider,
+        selected: metatorio_games::Selected<'a, Self>,
         _: Self::Input,
     ) -> Result<impl Serialize + 'a, String> {
         let crate::analysis::AnalysisScope::Factory(id) = document.scope() else {
@@ -215,6 +215,6 @@ impl metatorio_games::Operation for Network {
             .runtime()
             .solve_snapshot_inputs(document.id(), id)
             .map_err(|e| e.to_string())?;
-        Ok(document.answer(snapshot.analyze_network(provider)?))
+        Ok(document.answer(snapshot.analyze_network(selected.provider)?))
     }
 }

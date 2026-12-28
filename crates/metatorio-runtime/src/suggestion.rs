@@ -32,10 +32,10 @@ impl metatorio_games::Operation for Recommendations {
     type Input = DualVar;
     fn invoke<'a>(
         document: &'a Self::Document,
-        recommend: &'a Self::Provider,
+        recommend: metatorio_games::Selected<'a, Self>,
         flow: DualVar,
     ) -> Result<impl Serialize + 'a, String> {
-        Ok(document.answer(recommend(document.store(), flow)?))
+        Ok(document.answer((recommend.provider)(document.store(), flow)?))
     }
 }
 

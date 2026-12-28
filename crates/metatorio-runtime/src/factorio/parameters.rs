@@ -181,9 +181,12 @@ impl Editor for Parameters {
     type Document = Project;
     type Change = BTreeMap<String, Value>;
 
-    fn schema(document: &Project, provider: &Self::Provider) -> Result<Value, String> {
+    fn schema(
+        document: &Project,
+        selected: metatorio_games::Selected<'_, Self>,
+    ) -> Result<Value, String> {
         let mut properties = Map::new();
-        for (key, title, field) in fields(document, provider)? {
+        for (key, title, field) in fields(document, selected.provider)? {
             properties.insert(key, field.property(title));
         }
         Ok(json!({"type":"object", "properties":properties, "additionalProperties":false}))
@@ -191,14 +194,14 @@ impl Editor for Parameters {
 
     fn edit(
         document: &Project,
-        provider: &Self::Provider,
+        selected: metatorio_games::Selected<'_, Self>,
         mut change: Self::Change,
     ) -> Result<Option<Project>, String> {
         if change.is_empty() {
             return Ok(None);
         }
         document.edit_scope(|draft| {
-            for (key, _, field) in fields(document, provider)? {
+            for (key, _, field) in fields(document, selected.provider)? {
                 let Some(value) = change.remove(&key) else {
                     continue;
                 };

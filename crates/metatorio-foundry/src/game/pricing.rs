@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{Activity, Exclusion, Item, LOADER_ID, Machine, Mixer, Project, Resource};
 use ecs_app::App;
-use metatorio_games::{Capability, Games, Provider};
+use metatorio_games::{Capability, Games, Provider, Selected};
 use metatorio_solver::{
     CompensatedSum, Error, LpSolver,
     activities::{Plan, PlanValues, Row},
@@ -47,18 +47,13 @@ impl metatorio_games::Operation for Pricer {
     type Input = OnDemand;
     fn invoke<'a>(
         document: &'a Document,
-        provider: &'a Self::Provider,
+        selected: Selected<'a, Self>,
         input: OnDemand,
     ) -> Result<impl serde::Serialize + 'a, String> {
         let project = document.project();
         let model = project.authorized(input.allow_approximate)?;
-        let candidates = document
-            .candidates
-            .as_deref()
-            .ok_or("missing mixer candidate provider")?;
         let run = project
-            .optimize(candidates, provider, GenerationLimits::default())
-            .and_then(Run::allocation)
+            .plan_selected(selected, GenerationLimits::default())
             .map_err(|e| e.to_string())?;
         Ok(super::Estimate {
             model,
@@ -291,7 +286,15 @@ impl Project {
         limits: GenerationLimits,
     ) -> Result<Allocation<'_>, Error> {
         let selected = games.select::<Pricer>(provider).map_err(Error::Str)?;
-        let candidates = games.select::<Candidates>(None).map_err(Error::Str)?;
+        self.plan_selected(selected, limits)
+    }
+
+    fn plan_selected(
+        &self,
+        selected: Selected<'_, Pricer>,
+        limits: GenerationLimits,
+    ) -> Result<Allocation<'_>, Error> {
+        let candidates = selected.required::<Candidates>().map_err(Error::Str)?;
         self.optimize(candidates.provider, selected.provider, limits)?
             .allocation()
     }

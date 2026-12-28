@@ -5,7 +5,7 @@ use metatorio_foundry::game::candidates::{Candidates, Selection};
 use metatorio_games::Source;
 use serde_json::json;
 
-fn variant_order() -> Project {
+pub(super) fn variant_order() -> Project {
     let mut p: Project = serde_json::from_str(ORDER).unwrap();
     let mut spare = p.machines[0].clone();
     spare.id = "legacy".into();
@@ -240,13 +240,29 @@ mod on_demand {
                 .run(Some(Candidates::ID), Some("all"), "{}")
                 .is_err()
         );
-        assert!(disabled.run(None, None, input).is_ok());
+        // Edit only after the host disabled candidates. At 750 SU the
+        // order needs 750 slow mixers; the previous 625-unit mix no longer fits.
+        let tighten = |session: &metatorio_games::Session| {
+            session
+                .edited(game::Parameters::ID, None, r#"{"capacity/mill":"750"}"#)
+                .unwrap()
+                .unwrap()
+        };
+        let disabled_edit = tighten(&disabled);
+        assert!(disabled_edit.run(Some(Pricer::ID), None, input).is_err());
+        for (session, cost) in [(&disabled, 625.), (&disabled_edit, 750.)] {
+            let reply = session.run(None, None, input).unwrap();
+            assert!((reply.result["answer"]["cost"].as_f64().unwrap() - cost).abs() < 1e-6);
+        }
         assert_eq!(seen.load(Ordering::Relaxed), 0);
         for (session, count) in [(original, 203), (reduced, 3)] {
-            let reply = session.run(Some(Pricer::ID), None, input).unwrap();
-            assert_eq!(reply.provider.as_deref(), Some("meter"));
-            assert_eq!(seen.swap(0, Ordering::Relaxed), count);
-            assert!((reply.result["answer"]["cost"].as_f64().unwrap() - 625.).abs() < 1e-6);
+            let edited = tighten(&session);
+            for (order, cost) in [(&edited, 750.), (&session, 625.)] {
+                let reply = order.run(Some(Pricer::ID), None, input).unwrap();
+                assert_eq!(reply.provider.as_deref(), Some("meter"));
+                assert_eq!(seen.swap(0, Ordering::Relaxed), count);
+                assert!((reply.result["answer"]["cost"].as_f64().unwrap() - cost).abs() < 1e-6);
+            }
         }
         // A frozen archive includes all 203 compatible machines, regardless
         // of either host's candidate preference.

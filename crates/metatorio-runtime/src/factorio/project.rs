@@ -298,11 +298,16 @@ impl Document for Project {
     type Selection = Selection;
     type Solve = Empty;
 
-    fn open(games: &Games, source: Source<'_>, selection: Selection) -> Result<Self, String> {
+    fn open(
+        games: &Games,
+        imports: &mut metatorio_games::Slots<'_>,
+        source: Source<'_>,
+        selection: Selection,
+    ) -> Result<Self, String> {
         let raw = source.data.ok_or("需要原型数据")?;
         let file = ProjectImport::parse(source.document).map_err(|e| e.to_string())?;
         let id = metatorio_data::profile::context_id(raw);
-        let passes = super::CatalogPasses::for_games(games)?;
+        let passes = super::CatalogPasses::assemble(imports)?;
         let store = metatorio_data::dump::parse_with(raw, |b| passes.attach(b))?.store;
         Self::from_import(games.clone(), file, id, store, selection, None)
     }

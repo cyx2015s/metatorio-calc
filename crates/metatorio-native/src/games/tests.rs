@@ -69,7 +69,12 @@ impl Document for Note {
     const DATA: Option<&'static str> = Some("binary table");
     type Selection = u64;
     type Solve = Empty;
-    fn open(_: &Games, source: Source<'_>, selection: u64) -> Result<Self, String> {
+    fn open(
+        _: &Games,
+        _: &mut metatorio_games::Slots<'_>,
+        source: Source<'_>,
+        selection: u64,
+    ) -> Result<Self, String> {
         assert_eq!(source.data, Some(&[0xff, 0x00][..]));
         Ok(Note(source.document.to_owned(), selection))
     }

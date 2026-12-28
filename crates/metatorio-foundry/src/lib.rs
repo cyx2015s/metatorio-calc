@@ -36,13 +36,17 @@ pub use game::install;
 
 /// Bind the loader and editor to one installation. A missing or disabled
 /// export service leaves the editor, preview, freeze and solve available.
-fn bind(games: &Games, slots: &mut Slots<'_>) -> Result<(), String> {
+fn bind(
+    games: &Games,
+    _: &mut metatorio_games::Slots<'_>,
+    slots: &mut Slots<'_>,
+) -> Result<(), String> {
     let exporter = games.select::<game::Export>(None).map(|s| s.shared());
     #[cfg(feature = "highs")]
     let pricing = games
         .select::<game::pricing::Pricer>(None)
         .and_then(|pricer| {
-            let candidates = games.select::<game::candidates::Candidates>(None)?;
+            let candidates = pricer.required::<game::candidates::Candidates>()?;
             Ok((candidates.shared(), pricer.shared()))
         });
     slots.provide::<Loaders>(Node::new(

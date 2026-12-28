@@ -123,13 +123,36 @@ fn independent_reader_with_the_same_game_id_does_not_mount_the_editor() {
     use metatorio_games::{Document, Empty, Game, Source};
 
     struct Viewer(usize);
+    impl ecs_app::Slot for Viewer {
+        type Item = usize;
+    }
+    impl metatorio_games::Capability for Viewer {
+        const GAME: &'static str = factorio::ID;
+        const ID: &'static str = "header";
+        type Provider = ();
+    }
     impl Document for Viewer {
         const GAME: &'static str = factorio::ID;
         type Selection = Empty;
         type Solve = Empty;
 
-        fn open(_: &Games, source: Source<'_>, _: Empty) -> Result<Self, String> {
-            Ok(Self(source.document.len()))
+        fn open(
+            _: &Games,
+            imports: &mut metatorio_games::Slots<'_>,
+            source: Source<'_>,
+            _: Empty,
+        ) -> Result<Self, String> {
+            let [header]: [usize; 1] = imports
+                .take::<Viewer>()
+                .try_into()
+                .map_err(|_| "missing header")?;
+            Ok(Self(
+                source
+                    .document
+                    .len()
+                    .checked_sub(header)
+                    .ok_or("short header")?,
+            ))
         }
         fn solve(&self, _: Empty) -> Result<impl serde::Serialize, String> {
             Ok(self.0)
@@ -138,6 +161,15 @@ fn independent_reader_with_the_same_game_id_does_not_mount_the_editor() {
 
     let mut app = App::new().add(loaders::install);
     app.provide::<Game>(Game::document::<Viewer>("Viewer", "Read-only byte count"));
+    app.provide::<metatorio_games::Service>(metatorio_games::Service::new::<Viewer>(
+        "Header",
+        "Skip signature",
+    ));
+    app.provide::<Provider>(
+        Provider::new::<Viewer>("text", "Text", "Text header", Arc::new(()))
+            .preferred()
+            .prepare(|slots| slots.provide::<Viewer>(1)),
+    );
     let state = AppState::with_extensions(Extensions::assemble(app).unwrap());
     assert!(!state.has_workspace());
     let games = state.games().unwrap();
@@ -148,7 +180,7 @@ fn independent_reader_with_the_same_game_id_does_not_mount_the_editor() {
         data: None,
     };
     let document = games.open(factorio::ID, source, "{}").unwrap();
-    assert_eq!(document.run(None, None, "{}").unwrap().result, 6);
+    assert_eq!(document.run(None, None, "{}").unwrap().result, 5);
 }
 
 #[tokio::test]
@@ -334,7 +366,7 @@ fn embedded_hosts_bind_only_adapters_of_installed_games() {
     assert_eq!(readers(&just_factorio), ["catalog"]);
     let mut app = App::new().add(loaders::install);
     app.provide::<Game>(
-        Game::new("loom", "Loom", "Weaving").with_adapters(|games, slots| {
+        Game::new("loom", "Loom", "Weaving").with_adapters(|games, _, slots| {
             assert_eq!(games.descriptors()[0].id, "loom");
             slots.provide::<Adapter>(Adapter::new(
                 "loom",

@@ -7,7 +7,7 @@ use metatorio_activity_io::{
     Failure,
     editor::{Change, Field, FieldKind, Fields},
 };
-use metatorio_games::{Capability, Editor, Provider};
+use metatorio_games::{Capability, Editor, Provider, Selected};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -52,9 +52,9 @@ impl Editor for Parameters {
     type Document = Document;
     type Change = BTreeMap<String, String>;
 
-    fn schema(document: &Document, provider: &Self::Provider) -> Result<Value, String> {
+    fn schema(document: &Document, selected: Selected<'_, Self>) -> Result<Value, String> {
         let mut draft = document.project.clone();
-        let fields = resolve(&mut draft, provider, BTreeMap::new())?;
+        let fields = resolve(&mut draft, selected.provider, BTreeMap::new())?;
         if draft != document.project {
             return Err("读取参数时不能修改工程".into());
         }
@@ -83,23 +83,18 @@ impl Editor for Parameters {
 
     fn edit(
         document: &Document,
-        provider: &Self::Provider,
+        selected: Selected<'_, Self>,
         change: Self::Change,
     ) -> Result<Option<Document>, String> {
         if change.is_empty() {
             return Ok(None);
         }
         let mut project = document.project.clone();
-        resolve(&mut project, provider, change)?;
+        resolve(&mut project, selected.provider, change)?;
         // Geometry is part of the native order even when it changes no LP terms.
         if project == document.project {
             return Ok(None);
         }
-        project.validate_order()?;
-        Ok(Some(Document {
-            project,
-            #[cfg(feature = "highs")]
-            candidates: document.candidates.clone(),
-        }))
+        Document::try_from(project).map(Some)
     }
 }

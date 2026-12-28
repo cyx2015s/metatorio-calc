@@ -5,7 +5,7 @@
 use super::Document;
 use crate::{Exclusion, LOADER_ID, Mixer, Project};
 use ecs_app::App;
-use metatorio_games::{Capability, Operation, Provider};
+use metatorio_games::{Capability, Operation, Provider, Selected};
 use metatorio_solver::control::check_cancelled;
 use serde::Serialize;
 use std::{collections::BTreeSet, sync::Arc};
@@ -147,9 +147,9 @@ impl Operation for Candidates {
 
     fn invoke<'a>(
         document: &'a Document,
-        provider: &'a Self::Provider,
+        selected: Selected<'a, Self>,
         _: Self::Input,
     ) -> Result<impl Serialize + 'a, String> {
-        document.project().candidates(provider)
+        document.project().candidates(selected.provider)
     }
 }

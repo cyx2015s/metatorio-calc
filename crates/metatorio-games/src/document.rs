@@ -2,7 +2,7 @@
 //! borrow the game and provider. An explicit edit proposes a new document,
 //! leaving publication and undo with the host.
 
-use super::{Capability, Game, Games, Provider, Service};
+use super::{Binding, Capability, Game, Games, Selected, Service, Slots};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -36,7 +36,15 @@ pub trait Document: Sized + Send + Sync + 'static {
     type Selection: DeserializeOwned + JsonSchema;
     type Solve: DeserializeOwned + JsonSchema;
 
-    fn open(games: &Games, source: Source<'_>, selection: Self::Selection) -> Result<Self, String>;
+    /// The SDK has populated a private set of slots from this game's
+    /// enabled services. Consume supported imports once. Unclaimed imports
+    /// reject the entire document before a session can be published.
+    fn open(
+        games: &Games,
+        imports: &mut Slots<'_>,
+        source: Source<'_>,
+        selection: Self::Selection,
+    ) -> Result<Self, String>;
     fn solve(&self, request: Self::Solve) -> Result<impl Serialize, String>;
     /// Import repairs and approximation notices must be available without
     /// a solver, installed editor, or a call to the native writer.
@@ -48,13 +56,13 @@ pub trait Document: Sized + Send + Sync + 'static {
 /// Opt in to a read-only transport for a typed service. An implementation
 /// borrows both the document and the chosen provider. No global lookup,
 /// serialized copy of the document or second provider preference is needed.
-pub trait Operation: Capability {
+pub trait Operation: Capability + Sized {
     type Document: Document;
     type Input: DeserializeOwned + JsonSchema;
 
     fn invoke<'a>(
         document: &'a Self::Document,
-        provider: &'a Self::Provider,
+        selected: Selected<'a, Self>,
         input: Self::Input,
     ) -> Result<impl Serialize + 'a, String>;
 }
@@ -103,7 +111,7 @@ pub(super) struct Reader {
     document: TypeId,
     data: Option<&'static str>,
     descriptor: fn(bool) -> DocumentDescriptor,
-    open: fn(&Games, Source<'_>, &str) -> Result<Native, String>,
+    open: fn(&Games, &mut Slots<'_>, Source<'_>, &str) -> Result<Native, String>,
     solve: fn(&Native, &str) -> Result<Value, String>,
     save: Option<editing::Save>,
 }
@@ -118,7 +126,7 @@ impl Reader {
 pub(super) struct Handler {
     document: TypeId,
     pub schema: fn() -> Value,
-    invoke: fn(&Native, &Provider, &str) -> Result<Value, String>,
+    invoke: fn(&Native, Binding<'_>, &str) -> Result<Value, String>,
     edit: Option<editing::Apply>,
 }
 
@@ -154,8 +162,13 @@ impl Game {
                 selection_schema: schema::<D::Selection>(),
                 solve_schema: schema::<D::Solve>(),
             },
-            open: |games, source, selection| {
-                Ok(Native::new(D::open(games, source, arguments(selection)?)?))
+            open: |games, imports, source, selection| {
+                Ok(Native::new(D::open(
+                    games,
+                    imports,
+                    source,
+                    arguments(selection)?,
+                )?))
             },
             solve: |document, input| output(typed::<D>(document)?.solve(arguments(input)?)?),
             save: None,
@@ -175,8 +188,7 @@ impl Service {
             edit: None,
             invoke: |document, provider, input| {
                 let d = typed::<C::Document>(document)?;
-                let selected = provider.selected::<C>();
-                output(C::invoke(d, selected.provider, arguments(input)?)?)
+                output(C::invoke(d, provider.typed::<C>(), arguments(input)?)?)
             },
         });
         service
@@ -232,9 +244,28 @@ impl Games {
     /// An embedded editor may rely on a concrete document contract. An
     /// independent reader using the same wire ID does not satisfy it.
     pub fn contains_document<D: Document>(&self) -> bool {
-        self.0.iter().any(|game| {
+        self.document_game::<D>().is_some()
+    }
+
+    fn document_game<D: Document>(&self) -> Option<&Game> {
+        self.0.iter().find(|game| {
             game.id == D::GAME && game.reader.is_some_and(|r| r.document == TypeId::of::<D>())
         })
+    }
+
+    /// Embedded workspaces build their own catalog outside [Games::open].
+    /// Install native imports only for a matching document contract. An
+    /// unrelated game using this public ID has its own import slots.
+    /// Private slots keep even a matching reader's import code from
+    /// consuming or registering an unrelated host service.
+    pub fn prepare<D: Document>(
+        &self,
+        consume: impl FnOnce(&mut Slots<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if let Some(owner) = self.document_game::<D>() {
+            owner.with_imports(consume)?;
+        }
+        Ok(())
     }
 
     /// A single detached invocation. Resolve the requested service before
@@ -280,7 +311,8 @@ impl Games {
             (None, Some(_)) => return Err(format!("游戏 {game} 不接受附加数据")),
             _ => {}
         }
-        let document = (reader.open)(self, source, selection)?;
+        let document = self.0[index]
+            .with_imports(|imports| (reader.open)(self, imports, source, selection))?;
         Ok(Session {
             games: self.clone(),
             game: index,
@@ -291,7 +323,7 @@ impl Games {
 
 struct Command<'a> {
     handler: Handler,
-    selected: &'a Provider,
+    selected: Binding<'a>,
 }
 
 impl Game {
@@ -309,17 +341,13 @@ impl Game {
         self.named(name, provider).map(Some)
     }
     fn named(&self, name: &str, provider: Option<&str>) -> Result<Command<'_>, String> {
-        let service = self
-            .services
-            .iter()
-            .find(|s| s.contract.id == name)
-            .ok_or_else(|| format!("未注册能力 {}/{}", self.id, name))?;
+        let service = self.service(name)?;
         let handler = service
             .operation
             .ok_or_else(|| format!("能力 {}/{} 不能单独调用", self.id, name))?;
         Ok(Command {
             handler,
-            selected: service.resolve(provider)?,
+            selected: service.bind(self, provider)?,
         })
     }
 }
@@ -354,8 +382,8 @@ impl Session {
         let (capability, provider, result) = if let Some(Command { handler, selected }) = command {
             let result = (handler.invoke)(&self.document, selected, input)?;
             (
-                Some(selected.contract.id.to_owned()),
-                Some(selected.info.id.clone()),
+                Some(selected.service.contract.id.to_owned()),
+                Some(selected.provider.info.id.clone()),
                 result,
             )
         } else {

@@ -14,7 +14,12 @@ impl Document for Textile {
     type Selection = Empty;
     type Solve = Empty;
 
-    fn open(_: &Games, source: Source<'_>, _: Empty) -> Result<Self, String> {
+    fn open(
+        _: &Games,
+        _: &mut metatorio_games::Slots<'_>,
+        source: Source<'_>,
+        _: Empty,
+    ) -> Result<Self, String> {
         assert_eq!(source.data.unwrap(), [255, 0, 3]);
         Ok(Self(source.document.to_owned()))
     }
@@ -41,10 +46,10 @@ impl Operation for Sample {
     type Input = Args;
     fn invoke<'a>(
         doc: &'a Textile,
-        p: &'a Self::Provider,
+        p: metatorio_games::Selected<'a, Self>,
         args: Args,
     ) -> Result<impl Serialize + 'a, String> {
-        p(doc, args.index)
+        (p.provider)(doc, args.index)
     }
 }
 
@@ -159,7 +164,12 @@ fn companion_lookup_and_native_id_round_trip_do_not_require_a_provider() {
         type Selection = u64;
         type Solve = [u64; 2];
 
-        fn open(_: &Games, _: Source<'_>, id: u64) -> Result<Self, String> {
+        fn open(
+            _: &Games,
+            _: &mut metatorio_games::Slots<'_>,
+            _: Source<'_>,
+            id: u64,
+        ) -> Result<Self, String> {
             Ok(Self(id))
         }
         fn solve(&self, [a, b]: Self::Solve) -> Result<impl Serialize, String> {
@@ -193,4 +203,47 @@ fn companion_lookup_and_native_id_round_trip_do_not_require_a_provider() {
     let ids: [u64; 3] = serde_json::from_value(output["result"].clone()).unwrap();
     assert_eq!(ids, [u64::MAX, 1 << 63, (1 << 63) + 1]);
     assert!(d.run(None, None, "[0,18446744073709551616]").is_err());
+}
+
+#[test]
+fn native_readers_cannot_silently_skip_enabled_imports() {
+    let mut app = app();
+    app.provide::<Game>(Game::document::<Textile>("Loom", "Weave fabric"));
+    app.provide::<Provider>(
+        Provider::new::<Sample>("dyed", "Dyed", "Read dyes", Arc::new(|_, _| Ok("dyed")))
+            .prepare(|_| Err("unknown dye batch".into())),
+    );
+    let mut g = app.try_finish(Games::assemble).unwrap();
+    let loaded = g.open("loom", source(), "{}");
+    let err = loaded
+        .err()
+        .expect("active non-default imports must run too");
+    assert!(
+        err.contains("loom/sample/dyed") && err.contains("unknown dye batch"),
+        "{err}"
+    );
+    g.set_preference("loom", "sample", Preference::Disabled)
+        .unwrap();
+    let base = g.open("loom", source(), "{}").unwrap();
+    assert_eq!(base.run(None, None, "{}").unwrap().result, "red,green,blue");
+}
+
+#[test]
+fn unconsumed_import_slots_report_the_game_and_slot() {
+    struct HostWidget;
+    impl ecs_app::Slot for HostWidget {
+        type Item = ();
+    }
+    let mut app = app();
+    app.provide::<Game>(Game::document::<Textile>("Loom", "Weave fabric"));
+    app.provide::<Provider>(
+        Provider::new::<Sample>("dyed", "Dyed", "Read dyes", Arc::new(|_, _| Ok("dyed")))
+            .prepare(|slots| slots.provide::<HostWidget>(())),
+    );
+    let g = app.try_finish(Games::assemble).unwrap();
+    let err = g
+        .open("loom", source(), "{}")
+        .err()
+        .expect("no reader consumes HostWidget");
+    assert!(err.contains("HostWidget") && err.contains("loom"), "{err}");
 }

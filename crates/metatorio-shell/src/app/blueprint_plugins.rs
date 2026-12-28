@@ -44,7 +44,7 @@ impl Operation for Layout {
 
     fn invoke<'a>(
         document: &'a Project,
-        planner: &'a Self::Provider,
+        planner: metatorio_games::Selected<'a, Self>,
         input: Self::Input,
     ) -> Result<impl serde::Serialize + 'a, String> {
         if input.planner.is_some() {
@@ -63,7 +63,7 @@ impl Operation for Layout {
             .solve_snapshot_inputs(document.id(), factory)
             .map_err(|e| e.to_string())?;
         let result = input.generate(snapshot, ports.clone(), |demand, options| {
-            metatorio_blueprint::build_with_planner(demand, options, planner)
+            metatorio_blueprint::build_with_planner(demand, options, planner.provider)
         })?;
         Ok(document.answer(result))
     }

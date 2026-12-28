@@ -35,6 +35,8 @@ METATORIO_PROVIDERS=foundry/candidates=frontier cargo run --locked -p metatorio-
 - [定价契约](src/game/pricing.rs) 仅查看保留下来的设备。`scan` 按声明顺序装满批次，`best` 每轮提交一项。游戏检查提交列和最终停止条件。候选与定价都能接触当前求解的原生数据，不能自行改写系数。原生按需路径无需为每台机器展开稀疏列。`frontier` 按网络、速度、成本和应力排序，需要与设备数成正比的额外索引。
 - 原生调用可在打开工程前使用 `games.set_preference("foundry", "candidates", Preference::Provider("frontier".into()))`。会话内用 `session.read::<game::Document>().unwrap().project()` 借用原订单。更换偏好会作用于新会话和重新绑定的加载器。候选缺少默认实现或已禁用时，按需规划明确失败，基础 LP、导出和冻结仍可用。通用活动编辑器保留完整预览，按需求解时也要对照完整目录复核结果。候选偏好不写入存档。
 
+[第三方选择器回归](tests/games/editor.rs)展示一个独立编辑器如何只列出当前候选中的指定机型。它注册时声明 `.requires::<Candidates>()`，读表单与提交时都用 `selected.required::<Candidates>()?` 获取本次会话的实现。定价同样遵守这一选择。自定义编辑器可复制 `document.project()` 对应的订单，改好后交给 `game::Document::try_from(project)` 验证版本、设备、热模式和数值。禁用候选服务只会使依赖它的功能不可用，普通手选仍允许指定任何物理上可用的型号。
+
 ## 用作者自己的 Lua 脚本审阅负荷
 
 普通构建不需要 Lua。给独立宿主加上 `workshop-lua` 后，可在进程启动时指定可信的本地[审阅清单](examples/workshop/headroom.json)。在工作区根目录的 Bash 中运行以下命令。

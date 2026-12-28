@@ -11,7 +11,7 @@ use metatorio_foundry::{
         candidates::{Candidates, Selection},
     },
 };
-use metatorio_games::{Capability, Provider, Service};
+use metatorio_games::{Capability, Provider, Selected, Service};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -28,10 +28,10 @@ impl metatorio_games::Operation for Recommend {
 
     fn invoke<'a>(
         document: &'a Document,
-        choose: &'a Self::Provider,
+        selected: Selected<'a, Self>,
         _: Self::Input,
     ) -> Result<impl Serialize + 'a, String> {
-        choose(document.project()).ok_or_else(|| "no compatible mixer".to_string())
+        (selected.provider)(document.project()).ok_or_else(|| "no compatible mixer".to_string())
     }
 }
 

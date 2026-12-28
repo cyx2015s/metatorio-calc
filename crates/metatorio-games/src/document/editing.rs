@@ -12,17 +12,17 @@ pub trait Writable: Document {
 /// The ordinary read command returns the current change schema. Reading a
 /// form never applies a change. Dynamic editors may refine it per document.
 /// The provider must validate its own invariants even for direct API clients.
-pub trait Editor: Capability {
+pub trait Editor: Capability + Sized {
     type Document: Writable;
     type Change: DeserializeOwned + JsonSchema;
-    fn schema(_: &Self::Document, _: &Self::Provider) -> Result<Value, String> {
+    fn schema(_: &Self::Document, _: Selected<'_, Self>) -> Result<Value, String> {
         Ok(schema::<Self::Change>())
     }
     /// Return None only for a semantic no-op. Two distinct native documents
     /// can compile to exactly the same optimization model.
     fn edit(
         document: &Self::Document,
-        provider: &Self::Provider,
+        provider: Selected<'_, Self>,
         change: Self::Change,
     ) -> Result<Option<Self::Document>, String>;
 }
@@ -37,7 +37,7 @@ pub struct SavedDocument {
 }
 
 pub(super) type Save = fn(&Native) -> Result<SavedDocument, String>;
-pub(super) type Apply = fn(&Native, &Provider, &str) -> Result<Option<Native>, String>;
+pub(super) type Apply = fn(&Native, Binding<'_>, &str) -> Result<Option<Native>, String>;
 
 impl Game {
     pub fn writable<D: Writable>(label: impl Into<String>, description: impl Into<String>) -> Self
@@ -73,15 +73,12 @@ impl Service {
             schema: schema::<Empty>,
             invoke: |document, provider, input| {
                 arguments::<Empty>(input)?;
-                C::schema(
-                    typed::<C::Document>(document)?,
-                    provider.selected::<C>().provider,
-                )
+                C::schema(typed::<C::Document>(document)?, provider.typed::<C>())
             },
             edit: Some(|document, provider, input| {
                 let edited = C::edit(
                     typed::<C::Document>(document)?,
-                    provider.selected::<C>().provider,
+                    provider.typed::<C>(),
                     arguments(input)?,
                 )?;
                 Ok(edited.map(Native::new))
@@ -115,7 +112,7 @@ pub struct EditReply {
 
 struct EditorCall<'a> {
     apply: Apply,
-    selected: &'a Provider,
+    selected: Binding<'a>,
 }
 
 impl Game {
@@ -157,7 +154,7 @@ impl Games {
             Ok(EditReply {
                 game: r.game.clone(),
                 capability: r.capability.clone(),
-                provider: cmd.selected.info.id.clone(),
+                provider: cmd.selected.provider.info.id.clone(),
                 changed: next.is_some(),
                 saved: next.as_ref().unwrap_or(&doc).save()?,
             })

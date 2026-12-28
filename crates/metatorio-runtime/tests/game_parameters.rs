@@ -302,7 +302,7 @@ mod shifts {
         type Change = Change;
         fn edit(
             source: &Project,
-            rate: &Self::Provider,
+            rate: metatorio_games::Selected<'_, Self>,
             change: Change,
         ) -> Result<Option<Project>, String> {
             source.edit_scope(|draft| {
@@ -323,7 +323,7 @@ mod shifts {
                     return Err("unexpected pending name".into());
                 }
                 let target = draft.read().target_id(0).ok_or("no order")?;
-                let amount = rate(change.batches);
+                let amount = (rate.provider)(change.batches);
                 let action = match scope {
                     AnalysisScope::Factory(factory) => AppMessage::Factory {
                         project,

@@ -213,10 +213,10 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
         type Input = metatorio_games::Empty;
         fn invoke<'a>(
             doc: &'a Self::Document,
-            check: &'a bool,
+            check: metatorio_games::Selected<'a, Self>,
             _: Self::Input,
         ) -> Result<impl serde::Serialize + 'a, String> {
-            Ok(*check && doc.store().resource::<Receipt>().is_some())
+            Ok(*check.provider && doc.store().resource::<Receipt>().is_some())
         }
     }
     let workspace_receipt = |games: &Games| {
@@ -453,5 +453,49 @@ fn absent_candidates_do_not_waive_the_demand_or_forbid_zero_demand() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_native_import_cannot_accidentally_register_a_workspace_tool() {
+    use metatorio_games::{Capability, Provider, Service};
+    use metatorio_insights::{Findings, Inspector, PointViewV1};
+    use metatorio_shell::{activities::loaders, extensions::Extensions};
+    use std::{path::Path, sync::Arc};
+
+    struct Misplaced;
+    impl Capability for Misplaced {
+        const GAME: &'static str = factorio::ID;
+        const ID: &'static str = "mistake";
+        type Provider = ();
+    }
+    impl Inspector for Misplaced {
+        fn inspect(&self, _: &PointViewV1<'_>) -> Result<Option<Findings>, String> {
+            Ok(None)
+        }
+    }
+    let app = || {
+        let mut app = App::new().add(factorio::install_game);
+        app.provide::<Service>(Service::new::<Misplaced>("Check", "Diagnostic"));
+        app.provide::<Provider>(
+            Provider::new::<Misplaced>("unexpected", "Unexpected", "Wrong slot", Arc::new(()))
+                .preferred()
+                .prepare(|imports| {
+                    imports.provide::<dyn Inspector>(ecs_app::order::Node::new(
+                        "unexpected",
+                        Box::new(Misplaced),
+                    ))
+                }),
+        );
+        app
+    };
+    let games = app().try_finish(Games::assemble).unwrap();
+    let error = games.open(factorio::ID, input(ORDERS), "{}").err().unwrap();
+    assert!(error.contains("Inspector"), "{error}");
+    for assembly in [
+        Extensions::with_games(games, std::iter::empty::<&Path>()),
+        Extensions::assemble(app().add(loaders::install)),
+    ] {
+        assert_eq!(assembly.err().as_deref(), Some(error.as_str()));
     }
 }

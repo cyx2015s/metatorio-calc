@@ -372,7 +372,7 @@ impl metatorio_games::Operation for Planning {
 
     fn invoke<'a>(
         document: &'a Self::Document,
-        planner: &'a Self::Provider,
+        planner: metatorio_games::Selected<'a, Self>,
         _: Self::Input,
     ) -> Result<impl serde::Serialize + 'a, String> {
         use crate::analysis::AnalysisSnapshot;
@@ -397,7 +397,8 @@ impl metatorio_games::Operation for Planning {
             AnalysisSnapshot::Factory(s) => PlanSource::Factory(s),
             AnalysisSnapshot::Universe(s) => PlanSource::Universe(s),
         };
-        let (rows, report) = run_with(source, planner, |_| {}).map_err(|e| e.to_string())?;
+        let (rows, report) =
+            run_with(source, planner.provider, |_| {}).map_err(|e| e.to_string())?;
         let mechanics = match rows {
             ProductionPlan::Factory(_, items) => Rows::Factory(items),
             ProductionPlan::Universe(_, items) => Rows::Universe(items),

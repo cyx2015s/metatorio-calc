@@ -294,6 +294,27 @@ fn discovery_and_dispatch_agree_on_required_default_providers() {
     assert_blocked(&host);
 }
 
+struct Studio;
+impl metatorio_games::Document for Studio {
+    const GAME: &'static str = "studio";
+    type Solve = metatorio_games::Empty;
+    type Selection = metatorio_games::Empty;
+    fn open(
+        _: &Games,
+        _: &mut metatorio_games::Slots<'_>,
+        _: metatorio_games::Source<'_>,
+        _: Self::Selection,
+    ) -> Result<Self, String> {
+        unreachable!("embedded workspace handles its own import")
+    }
+    fn solve(&self, _: Self::Solve) -> Result<impl serde::Serialize, String> {
+        Ok(())
+    }
+}
+fn embedded(app: &mut App) {
+    app.provide::<Game>(Game::document::<Studio>("Studio", "Making pottery"));
+}
+
 #[test]
 fn preparation_obeys_dependencies_without_reordering_discovery() {
     struct Clays;
@@ -306,16 +327,18 @@ fn preparation_obeys_dependencies_without_reordering_discovery() {
     }
 
     let prepare = |games: &Games| {
-        App::new()
-            .try_finish(|slots| {
-                games.prepare("studio", slots)?;
-                Ok::<_, String>(slots.take::<Printed>())
+        let mut printed = Vec::new();
+        games
+            .prepare::<Studio>(|slots| {
+                printed = slots.take::<Printed>();
+                Ok(())
             })
-            .unwrap()
+            .unwrap();
+        printed
     };
     // The consumer is installed first. Taking an empty slot seals it,
     // so the producer must run first even after a late extension.
-    let mut app = App::new().add(game);
+    let mut app = App::new().add(embedded);
     app.provide::<Service>(
         Service::new::<Printing>("Print", "Print the clay list")
             .requires::<Catalogue>()
@@ -358,12 +381,12 @@ fn preparation_obeys_dependencies_without_reordering_discovery() {
 
 #[test]
 fn an_import_setup_error_identifies_the_non_default_provider() {
-    let mut app = App::new().add(base);
+    let mut app = App::new().add(embedded);
+    app.provide::<Service>(service());
+    app.provide::<Provider>(provider("basic").preferred());
     app.provide::<Provider>(provider("extra").prepare(|_| Err("invalid registration".into())));
     let games = app.try_finish(Games::assemble).unwrap();
-    let error = App::new()
-        .try_finish(|slots| games.prepare("studio", slots))
-        .unwrap_err();
+    let error = games.prepare::<Studio>(|_| Ok(())).unwrap_err();
     assert!(error.contains("studio/catalogue/extra"), "{error}");
     assert!(error.contains("invalid registration"), "{error}");
 }
@@ -386,4 +409,94 @@ fn broken_capability_graph_is_rejected_even_if_no_providers_are_ready() {
             .unwrap_err()
             .contains("类型不匹配")
     );
+}
+
+#[test]
+fn required_borrows_only_declared_direct_dependencies_of_this_installation() {
+    struct SendPoster;
+    impl Capability for SendPoster {
+        const GAME: &'static str = "studio";
+        const ID: &'static str = "send";
+        type Provider = ();
+    }
+    struct OtherCatalogue;
+    impl Capability for OtherCatalogue {
+        const GAME: &'static str = "gallery";
+        const ID: &'static str = Catalogue::ID;
+        type Provider = <Catalogue as Capability>::Provider;
+    }
+    let mut app = App::new().add(base).add(printer);
+    app.provide::<Service>(
+        Service::new::<SendPoster>("Send", "Share poster").requires::<Printing>(),
+    );
+    app.provide::<Provider>(
+        Provider::new::<SendPoster>("mail", "Mail", "Post", Arc::new(())).preferred(),
+    );
+    app.provide::<Provider>(provider("second"));
+    let mut g = app.try_finish(Games::assemble).unwrap();
+    let saved = g.clone();
+    let poster = saved.optional::<SendPoster>().unwrap().unwrap();
+    let chosen = poster.required::<Printing>().unwrap();
+    assert!(
+        poster
+            .required::<Catalogue>()
+            .unwrap_err()
+            .contains("未声明")
+    );
+    assert!(chosen.required::<Impostor>().unwrap_err().contains("类型"));
+    assert!(
+        chosen
+            .required::<OtherCatalogue>()
+            .unwrap_err()
+            .contains("未声明")
+    );
+    g.set_preference("studio", "catalogue", Preference::Provider("second".into()))
+        .unwrap();
+    assert_eq!(chosen.required::<Catalogue>().unwrap().id(), "basic");
+    for selected in g.alternatives::<Printing>().unwrap() {
+        assert_eq!(selected.required::<Catalogue>().unwrap().id(), "second");
+    }
+    g.set_preference("studio", "catalogue", Preference::Disabled)
+        .unwrap();
+    assert!(g.select::<SendPoster>(Some("mail")).is_err());
+    assert_eq!(chosen.required::<Catalogue>().unwrap().id(), "basic");
+}
+
+#[test]
+fn each_adapter_gets_its_own_import_slots_even_when_the_host_uses_the_same_type() {
+    struct Width;
+    impl ecs_app::Slot for Width {
+        type Item = u8;
+    }
+    struct Yarn;
+    impl Capability for Yarn {
+        const GAME: &'static str = "loom";
+        const ID: &'static str = "yarn";
+        type Provider = ();
+    }
+    let mut app = App::new();
+    for (id, w) in [("studio", 5), ("loom", 9)] {
+        app.provide::<Game>(
+            Game::new(id, id, id).with_adapters(move |_, imports, host| {
+                assert_eq!(imports.take::<Width>(), [w]);
+                host.provide::<Width>(w)
+            }),
+        );
+    }
+    app.provide::<Service>(service().prepare(|s| s.provide::<Width>(5)));
+    app.provide::<Provider>(provider("basic").preferred());
+    app.provide::<Service>(Service::new::<Yarn>("Skein", "Yarn width"));
+    app.provide::<Provider>(
+        Provider::new::<Yarn>("wool", "Wool", "Thickness", Arc::new(()))
+            .prepare(|s| s.provide::<Width>(9)),
+    );
+    let host = app.try_finish(Games::assemble).unwrap();
+    let mut app = App::new();
+    app.provide::<Width>(1);
+    let widths = metatorio_games::finish(app, |s| {
+        host.bind_adapters(s)?;
+        Ok(s.take::<Width>())
+    })
+    .unwrap();
+    assert_eq!(widths, [1, 5, 9]);
 }

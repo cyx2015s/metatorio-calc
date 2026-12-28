@@ -6,9 +6,9 @@ mod inspection;
 use crate::profiles::Compilers;
 
 use crate::activities::loaders::{self, Adapter, Loader, Loaders};
-use ecs_app::{App, Slots, order::Node};
-use metatorio_games::Games;
+use ecs_app::{App, order::Node};
 pub use metatorio_games::select_providers;
+use metatorio_games::{Games, finish};
 use metatorio_insights::{Inspector, Inspectors};
 use std::path::{Path, PathBuf};
 
@@ -29,21 +29,6 @@ fn configured_paths(key: &str) -> Vec<PathBuf> {
         .filter(|paths| !paths.is_empty())
         .map(|paths| std::env::split_paths(&paths).collect())
         .unwrap_or_default()
-}
-
-fn finish<T>(
-    app: App,
-    assemble: impl FnOnce(&mut Slots<'_>) -> Result<T, String>,
-) -> Result<T, String> {
-    app.try_finish(|slots| {
-        let result = assemble(slots)?;
-        let mut unused: Vec<_> = slots.unclaimed_names().collect();
-        if !unused.is_empty() {
-            unused.sort_unstable();
-            return Err(format!("以下扩展没有对应的宿主入口：{}", unused.join("、")));
-        }
-        Ok(result)
-    })
 }
 
 fn bundled_inspectors() -> Result<App, String> {
@@ -156,7 +141,7 @@ impl Extensions {
 
     fn finish_inspections(app: App, games: &Games) -> Result<Inspectors, String> {
         finish(app, |slots| {
-            games.prepare(metatorio_runtime::factorio::ID, slots)?;
+            metatorio_runtime::factorio::CatalogPasses::contribute(games, slots)?;
             Inspectors::assemble(slots)
         })
     }
@@ -254,7 +239,7 @@ impl Extensions {
         finish(app, |slots| {
             let games = Games::assemble(slots)?;
             games.bind_adapters(slots)?;
-            games.prepare(metatorio_runtime::factorio::ID, slots)?;
+            metatorio_runtime::factorio::CatalogPasses::contribute(&games, slots)?;
             Ok(Self {
                 games,
                 loaders: Loaders::assemble(slots)?,

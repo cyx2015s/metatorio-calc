@@ -42,7 +42,8 @@ pub use document::{
 };
 pub use preferences::{PROVIDERS, select_providers};
 
-use ecs_app::{Slot, Slots};
+pub use ecs_app::Slots;
+use ecs_app::{App, Slot};
 use serde::Serialize;
 use std::any::{Any, TypeId};
 use std::fmt;
@@ -131,7 +132,26 @@ impl Contract {
     }
 }
 
-type Bind = dyn Fn(&Games, &mut Slots<'_>) -> Result<(), String> + Send + Sync;
+/// Complete a host or a game import. A plugin for an unsupported slot is
+/// a configuration error, including when the CLI has no UI consumers.
+/// Preserve any earlier installation error and report unused slots in a
+/// stable order instead of panicking at the end of CECS assembly.
+pub fn finish<T>(
+    app: App,
+    assemble: impl FnOnce(&mut Slots<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    app.try_finish(|slots| {
+        let result = assemble(slots)?;
+        let mut unused: Vec<_> = slots.unclaimed_names().collect();
+        if !unused.is_empty() {
+            unused.sort_unstable();
+            return Err(format!("以下扩展没有对应的宿主入口：{}", unused.join("、")));
+        }
+        Ok(result)
+    })
+}
+
+type Bind = dyn Fn(&Games, &mut Slots<'_>, &mut Slots<'_>) -> Result<(), String> + Send + Sync;
 type Prepare = dyn Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync;
 
 /// A game can be present even when none of its optional services are installed.
@@ -168,10 +188,16 @@ impl Game {
     }
 
     /// Contribute host adapters (e.g. a native document reader and editor)
-    /// after provider selection. Plain SDK clients can skip this step.
+    /// after provider selection. Consume native imports from the second
+    /// argument, register host adapters in the third. The two sets of slots
+    /// are isolated even if two games reuse the same Rust slot type.
+    /// Plain document clients skip this step.
     pub fn with_adapters(
         mut self,
-        bind: impl Fn(&Games, &mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static,
+        bind: impl Fn(&Games, &mut Slots<'_>, &mut Slots<'_>) -> Result<(), String>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         self.bind = Some(Arc::new(bind));
         self
@@ -180,7 +206,8 @@ impl Game {
 
 impl Game {
     // Freeze availability in dependency order. Keep discovery in registration
-    // order. No dependency traversal or code invocation occurs on dispatch.
+    // order. Dispatch only resolves dependencies explicitly borrowed by
+    // the command, never re-evaluates the graph.
     fn check_services(&mut self) -> Result<(), String> {
         use ecs_app::order::{Node, order};
         let mut nodes = Vec::with_capacity(self.services.len());
@@ -280,6 +307,7 @@ impl Service {
     /// Every implementation of this service calls the default implementation
     /// of C in the same game. Optional acceleration (e.g. pricing) does not
     /// belong here. A host may still install the two services separately.
+    /// Borrow it from the pinned installation with [Selected::required].
     #[must_use]
     pub fn requires<C: Capability>(mut self) -> Self {
         self.requires.push(Contract::of::<C>());
@@ -397,36 +425,119 @@ impl Provider {
         self.prepare = Some(Arc::new(install));
         self
     }
+}
 
-    fn selected<C: Capability>(&self) -> Selected<'_, C> {
+// This is created only from the registry. Both typed lookups and erased
+// transport calls follow the very same service and implementation.
+#[derive(Clone, Copy)]
+struct Binding<'a> {
+    game: &'a Game,
+    service: &'a Service,
+    provider: &'a Provider,
+}
+
+impl<'a> Binding<'a> {
+    fn typed<C: Capability>(self) -> Selected<'a, C> {
         let shared = self
+            .provider
             .implementation
             .downcast_ref::<Arc<C::Provider>>()
             .expect("Provider::new seals the implementation to its capability marker");
         Selected {
             provider: shared.as_ref(),
-            id: &self.info.id,
             shared,
+            binding: self,
         }
+    }
+}
+
+impl Game {
+    fn prepare(&self, slots: &mut Slots<'_>) -> Result<(), String> {
+        let game = &self.id;
+        for &i in &self.prepare_order {
+            let service = &self.services[i];
+            let capability = service.contract.id;
+            if let Some(install) = &service.prepare {
+                install(slots).map_err(|e| format!("{game}/{capability} — {e}"))?;
+            }
+            for provider in &service.providers {
+                if let Some(install) = &provider.prepare {
+                    install(slots)
+                        .map_err(|e| format!("{game}/{capability}/{} — {e}", provider.info.id))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn with_imports<T>(
+        &self,
+        consume: impl FnOnce(&mut Slots<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        finish(App::new(), |slots| {
+            self.prepare(slots)?;
+            consume(slots)
+        })
+        .map_err(|e| format!("游戏 {} — {e}", self.id))
+    }
+
+    fn service(&self, id: &str) -> Result<&Service, String> {
+        self.services
+            .iter()
+            .find(|s| s.contract.id == id)
+            .ok_or_else(|| format!("未注册能力 {}/{}", self.id, id))
+    }
+}
+
+impl Service {
+    fn bind<'a>(&'a self, game: &'a Game, provider: Option<&str>) -> Result<Binding<'a>, String> {
+        Ok(Binding {
+            game,
+            service: self,
+            provider: self.resolve(provider)?,
+        })
     }
 }
 
 /// Resolve once per job. A hot loop can borrow the provider directly.
 pub struct Selected<'a, C: Capability> {
     pub provider: &'a C::Provider,
-    id: &'a str,
     shared: &'a Arc<C::Provider>,
+    binding: Binding<'a>,
 }
 
 impl<C: Capability> fmt::Debug for Selected<'_, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}/{}", C::GAME, C::ID, self.id)
+        write!(f, "{}/{}/{}", C::GAME, C::ID, self.id())
     }
 }
 
 impl<'a, C: Capability> Selected<'a, C> {
     pub fn id(&self) -> &'a str {
-        self.id
+        &self.binding.provider.info.id
+    }
+
+    /// Obtain a direct dependency declared by [Service::requires] with
+    /// this exact command's choices, including across edits and host
+    /// reconfiguration. An ID alias or transitive dependency is not enough.
+    /// Resolve outside pricing or other hot loops.
+    pub fn required<D: Capability>(&self) -> Result<Selected<'a, D>, String> {
+        let Binding { game, service, .. } = self.binding;
+        let requirement = service
+            .requires
+            .iter()
+            .find(|r| r.game == D::GAME && r.id == D::ID)
+            .ok_or_else(|| {
+                format!(
+                    "能力 {}/{} 未声明依赖 {}/{}",
+                    C::GAME,
+                    C::ID,
+                    D::GAME,
+                    D::ID
+                )
+            })?;
+        requirement.check(TypeId::of::<D>())?;
+        Ok(game.service(D::ID)?.bind(game, None)?.typed())
     }
 
     /// Move the selected implementation into a worker without retaining
@@ -474,29 +585,7 @@ impl Games {
     pub fn bind_adapters(&self, slots: &mut Slots<'_>) -> Result<(), String> {
         for game in self.0.iter() {
             if let Some(bind) = &game.bind {
-                bind(self, slots).map_err(|error| format!("{} — {error}", game.id))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Bind the enabled services of one game to the game's native import
-    /// slots in dependency order. Embedded hosts can omit the game entirely.
-    pub fn prepare(&self, game: &str, slots: &mut Slots<'_>) -> Result<(), String> {
-        if let Some(owner) = self.0.iter().find(|g| g.id == game) {
-            for &i in &owner.prepare_order {
-                let service = &owner.services[i];
-                let capability = service.contract.id;
-                if let Some(install) = &service.prepare {
-                    install(slots).map_err(|e| format!("{game}/{capability} — {e}"))?;
-                }
-                for provider in &service.providers {
-                    if let Some(install) = &provider.prepare {
-                        install(slots).map_err(|e| {
-                            format!("{game}/{capability}/{} — {e}", provider.info.id)
-                        })?;
-                    }
-                }
+                game.with_imports(|imports| bind(self, imports, slots))?;
             }
         }
         Ok(())
@@ -577,9 +666,9 @@ impl Games {
         })
     }
 
-    fn service(&self, game: &str, capability: &str) -> Result<&Service, String> {
+    fn service(&self, game: &str, capability: &str) -> Result<(&Game, &Service), String> {
         let (g, s) = self.locate(game, capability)?;
-        Ok(&self.0[g].services[s])
+        Ok((&self.0[g], &self.0[g].services[s]))
     }
 
     /// Resolve an external address without invoking any plugin code.
@@ -589,23 +678,35 @@ impl Games {
         capability: &str,
         provider: Option<&str>,
     ) -> Result<&str, String> {
-        Ok(&self.service(game, capability)?.resolve(provider)?.info.id)
+        let (_, service) = self.service(game, capability)?;
+        Ok(&service.resolve(provider)?.info.id)
     }
 
     pub fn select<C: Capability>(&self, provider: Option<&str>) -> Result<Selected<'_, C>, String> {
-        let service = self.service(C::GAME, C::ID)?;
+        let (game, service) = self.service(C::GAME, C::ID)?;
         service.contract.check(TypeId::of::<C>())?;
-        Ok(service.resolve(provider)?.selected())
+        Ok(service.bind(game, provider)?.typed())
     }
 
     /// Ordered alternatives for services whose contract supports trying
     /// more than one provider (e.g. physical layouts). A disabled service
     /// never exposes executable objects, even to an explicit request.
     pub fn alternatives<C: Capability>(&self) -> Result<Vec<Selected<'_, C>>, String> {
-        let service = self.service(C::GAME, C::ID)?;
+        let (game, service) = self.service(C::GAME, C::ID)?;
         service.contract.check(TypeId::of::<C>())?;
         service.check_enabled()?;
-        Ok(service.providers.iter().map(Provider::selected).collect())
+        Ok(service
+            .providers
+            .iter()
+            .map(|provider| {
+                Binding {
+                    game,
+                    service,
+                    provider,
+                }
+                .typed()
+            })
+            .collect())
     }
 
     /// Probe a genuinely optional default, e.g. an acceleration path.
@@ -619,7 +720,7 @@ impl Games {
         service.contract.check(TypeId::of::<C>())?;
         service
             .default_id()
-            .map(|id| service.named(id).map(Provider::selected))
+            .map(|id| service.bind(&self.0[g], Some(id)).map(Binding::typed))
             .transpose()
     }
 

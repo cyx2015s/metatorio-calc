@@ -67,6 +67,25 @@ fn native_schema_and_activity_form_expose_the_same_controls() {
 }
 
 #[test]
+fn an_external_editor_cannot_publish_an_invalid_typed_order() {
+    let project: Project = serde_json::from_str(ORDER).unwrap();
+    let checked = game::Document::try_from(project.clone()).unwrap();
+    assert_eq!(checked.project(), &project);
+
+    for invalid in ["version", "rate", "unused cost", "heat"] {
+        let mut draft = project.clone();
+        match invalid {
+            "version" => draft.version += 1,
+            "rate" => draft.target_per_second = f64::NAN,
+            "unused cost" => draft.machines.last_mut().unwrap().cost = f64::INFINITY,
+            "heat" => draft.selected_machine = Some("cold".into()),
+            _ => unreachable!(),
+        }
+        assert!(game::Document::try_from(draft).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn defaults_and_edits_are_roundtrippable_numeric_strings() {
     let games = games();
     let changes = r#"{"target":"1.0000000000000002","capacity/aux":"9007199254740994"}"#;
@@ -185,6 +204,102 @@ fn atomic_batches_preserve_no_ops_and_the_empty_automatic_choice() {
     assert_eq!(order(&reopened).selected_machine, None);
     assert_eq!(order(&reopened).networks[0].capacity, 0.);
     assert_eq!(document.save().unwrap().document, original);
+}
+
+#[test]
+fn a_community_picker_binds_the_same_candidates_for_read_and_edit() {
+    use metatorio_foundry::game::candidates::Candidates;
+    use metatorio_games::{Editor, Selected, Service};
+
+    // This extra picker intentionally shows only representatives with a
+    // particular prefix. The ordinary manual picker remains unrestricted.
+    struct Picker;
+    impl Capability for Picker {
+        const GAME: &'static str = LOADER_ID;
+        const ID: &'static str = "shortlist";
+        type Provider = str;
+    }
+
+    fn choices<'a>(
+        order: &'a game::Document,
+        selected: Selected<'_, Picker>,
+    ) -> Result<Vec<&'a str>, String> {
+        let prefix = selected.provider;
+        let mut rows = order
+            .project()
+            .candidates(selected.required::<Candidates>()?.provider)?
+            .retained;
+        rows.retain(|id| id.starts_with(prefix));
+        Ok(rows)
+    }
+
+    impl Editor for Picker {
+        type Document = game::Document;
+        type Change = String;
+
+        fn schema(order: &Self::Document, selected: Selected<'_, Self>) -> Result<Value, String> {
+            let available = choices(order, selected)?;
+            Ok(json!({"type": "string", "enum": available}))
+        }
+
+        fn edit(
+            order: &Self::Document,
+            selected: Selected<'_, Self>,
+            id: String,
+        ) -> Result<Option<Self::Document>, String> {
+            if !choices(order, selected)?.contains(&id.as_str()) {
+                return Err("not on the shortlist".into());
+            }
+            if order.project().selected_machine.as_ref() == Some(&id) {
+                return Ok(None);
+            }
+            let mut project = order.project().clone();
+            project.selected_machine = Some(id);
+            game::Document::try_from(project).map(Some)
+        }
+    }
+
+    let mut app = App::new();
+    app.provide::<Service>(
+        Service::editor::<Picker>("Pick", "Pick a representative").requires::<Candidates>(),
+    );
+    app.provide::<Provider>(
+        Provider::new::<Picker>("local", "Local", "IDs starting with l", Arc::from("l"))
+            .preferred(),
+    );
+    let mut host = app
+        .add(game::install)
+        .add(community::install)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let raw = serde_json::to_string(&super::candidates::variant_order()).unwrap();
+    let all = open(&host, &raw);
+    host.set_preference(
+        LOADER_ID,
+        Candidates::ID,
+        Preference::Provider("frontier".into()),
+    )
+    .unwrap();
+    let reduced = open(&host, &raw);
+    host.set_preference(LOADER_ID, Candidates::ID, Preference::Disabled)
+        .unwrap();
+    let offline = open(&host, &raw);
+    let options = |s: &Session| s.run(Some(Picker::ID), None, "{}").unwrap().result["enum"].clone();
+    assert_eq!(options(&all), json!(["legacy", "lighter"]));
+    assert_eq!(options(&reduced), json!(["lighter"]));
+    let pin = |s: &Session| s.edited(Picker::ID, None, r#""legacy""#);
+    let picked = pin(&all).unwrap().unwrap();
+    assert_eq!(order(&picked).selected_machine.as_deref(), Some("legacy"));
+    assert!(pin(&picked).unwrap().is_none());
+    assert!(pin(&reduced).is_err());
+    assert!(offline.run(Some(Picker::ID), Some("local"), "{}").is_err());
+    assert!(pin(&offline).is_err());
+    assert!(
+        offline
+            .edited(game::Parameters::ID, None, r#"{"machine":"legacy"}"#)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

@@ -31,15 +31,15 @@ impl Annotation for Installed {}
 pub struct CatalogPasses(Arc<[NamedPass]>);
 
 impl CatalogPasses {
-    /// Open a detached document outside any desktop or analysis host.
-    pub fn for_games(games: &metatorio_games::Games) -> Result<Self, String> {
-        ecs_app::App::new().try_finish(|slots| {
-            games.prepare(super::ID, slots)?;
-            let group = Self::assemble(slots)?;
-            if let Some(extra) = slots.unclaimed_names().next() {
-                return Err(format!("未识别的 Factorio 原型扩展 {extra}"));
+    /// A workspace may also install its own passes. Forward the declarations
+    /// without sorting yet so ordering constraints work across plugins. Only
+    /// the native catalog slot belongs to a Factorio document import.
+    pub fn contribute(games: &metatorio_games::Games, host: &mut Slots<'_>) -> Result<(), String> {
+        games.prepare::<super::Project>(|imports| {
+            for node in imports.take::<dyn CatalogPass>() {
+                host.provide::<dyn CatalogPass>(node)?;
             }
-            Ok(group)
+            Ok(())
         })
     }
 

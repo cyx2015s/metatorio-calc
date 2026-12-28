@@ -168,15 +168,5 @@ pub fn run_with(build: impl FnOnce() -> Result<App, String>) -> ExitCode {
 }
 
 fn assemble(app: App) -> Result<Games, String> {
-    app.try_finish(|slots| {
-        let games = Games::assemble(slots)?;
-        // A standalone host has no consumers for host-specific UI slots. Report
-        // the full list as a configuration error before try_finish checks it.
-        let mut unused: Vec<_> = slots.unclaimed_names().collect();
-        if !unused.is_empty() {
-            unused.sort_unstable();
-            return Err(format!("以下扩展没有对应的宿主入口：{}", unused.join("、")));
-        }
-        games.with_provider_env()
-    })
+    crate::finish(app, Games::assemble)?.with_provider_env()
 }

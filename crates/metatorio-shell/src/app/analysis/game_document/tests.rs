@@ -33,7 +33,12 @@ impl Document for Note {
     type Selection = Empty;
     type Solve = Empty;
 
-    fn open(_: &Games, source: Source<'_>, _: Empty) -> Result<Self, String> {
+    fn open(
+        _: &Games,
+        _: &mut metatorio_games::Slots<'_>,
+        source: Source<'_>,
+        _: Empty,
+    ) -> Result<Self, String> {
         if source.document.is_empty() {
             return Err("empty note".into());
         }
@@ -214,7 +219,11 @@ impl Capability for Rename {
 impl Editor for Rename {
     type Document = Note;
     type Change = String;
-    fn edit(d: &Note, _: &(), new: String) -> Result<Option<Note>, String> {
+    fn edit(
+        d: &Note,
+        _: metatorio_games::Selected<'_, Self>,
+        new: String,
+    ) -> Result<Option<Note>, String> {
         let wait = d.before_reply.lock().unwrap().take();
         if let Some(wait) = wait {
             wait();

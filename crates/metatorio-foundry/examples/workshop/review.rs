@@ -5,7 +5,7 @@ use metatorio_foundry::{
     LOADER_ID, Report,
     game::{Document, Estimate, Solve},
 };
-use metatorio_games::{Capability, Operation, Provider, Service};
+use metatorio_games::{Capability, Operation, Provider, Selected, Service};
 use metatorio_lua::inspection::{Findings, Rows, Script};
 use serde::Serialize;
 use std::{path::PathBuf, sync::Arc};
@@ -24,7 +24,7 @@ impl Operation for Review {
 
     fn invoke<'a>(
         document: &'a Document,
-        review: &'a Self::Provider,
+        selected: Selected<'a, Self>,
         input: Solve,
     ) -> Result<impl Serialize + 'a, String> {
         #[derive(Serialize)]
@@ -33,7 +33,7 @@ impl Operation for Review {
             review: Option<Findings>,
         }
         let solution = document.evaluate(input)?;
-        let review = review(&solution.answer)?;
+        let review = (selected.provider)(&solution.answer)?;
         Ok(Reviewed { solution, review })
     }
 }

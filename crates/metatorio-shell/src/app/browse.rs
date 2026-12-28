@@ -30,10 +30,10 @@ impl metatorio_games::Operation for Browser {
     type Input = Lookup;
     fn invoke<'a>(
         document: &'a Self::Document,
-        inspect: &'a Self::Provider,
+        inspect: metatorio_games::Selected<'a, Self>,
         input: Lookup,
     ) -> Result<impl serde::Serialize + 'a, String> {
-        let details = inspect(Prototype {
+        let details = (inspect.provider)(Prototype {
             store: document.store(),
             locale: &HashMap::new(),
             kind: &input.kind,
