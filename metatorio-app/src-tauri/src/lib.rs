@@ -814,22 +814,71 @@ pub fn run(options: Options) {
 }
 
 pub fn run_with_project_files(options: Options, files: Vec<PathBuf>) {
-    launch_host(options, files, None)
+    launch_host(options, files, None).expect("error while running tauri application")
+}
+
+/// Start the regular project editor and MCP with one caller-owned installation.
+/// Choose providers before assembling adapters. No plugin discovery runs here.
+/// A custom desktop instance opens its files itself, since a running bundled
+/// window may have different providers even when both use the same app ID.
+pub fn run_with_extensions(
+    options: Options,
+    files: Vec<PathBuf>,
+    extensions: metatorio_shell::extensions::Extensions,
+) -> Result<(), String> {
+    let state = prepare_workspace(extensions)?;
+    launch_host(options, files, Some(state)).map_err(|e| e.to_string())
+}
+
+fn prepare_workspace(
+    extensions: metatorio_shell::extensions::Extensions,
+) -> Result<AppState, String> {
+    let state = AppState::with_extensions(extensions);
+    if !state.has_workspace() {
+        return Err("完整编辑器要求 Factorio 工程读取器和分析插件来自同一份安装。独立游戏请使用 run_games。".into());
+    }
+    Ok(state)
 }
 
 /// A third-party composition root can provide just its registered games.
 /// Do not start a Factorio editor or forward native documents to another
 /// single-instance process that expects a list of Factorio projects.
 pub fn run_games(options: Options, games: metatorio_shell::games::Games) {
-    launch_host(options, Vec::new(), Some(games))
+    launch_host(options, Vec::new(), Some(AppState::games_only(games)))
+        .expect("error while running tauri application")
+}
+
+// Defer bundled discovery until Tauri setup, after single-instance forwarding.
+// An explicit installation is authoritative even for a headless tool subset.
+fn prepare_host(
+    options: Options,
+    installed: Option<AppState>,
+) -> Result<(AppState, Option<mcp::ServerConfig>), String> {
+    let config = mcp::ServerConfig {
+        bind: options.mcp_bind,
+        port: options.mcp_port,
+        token: options.mcp_token,
+        allow_hosts: options.mcp_allow_hosts,
+        tools: options.mcp_tools,
+    };
+    let state = match installed {
+        Some(state) => state,
+        None if options.headless => config.headless_state()?,
+        None => AppState::default(),
+    };
+    Ok((
+        state.with_solve_timeout(options.solve_timeout_ms),
+        (cfg!(not(mobile)) && options.mcp).then_some(config),
+    ))
 }
 
 fn launch_host(
     options: Options,
     files: Vec<PathBuf>,
-    games: Option<metatorio_shell::games::Games>,
-) {
-    let project_window = !options.headless && games.is_none();
+    installed: Option<AppState>,
+) -> tauri::Result<()> {
+    let project_window =
+        !options.headless && installed.as_ref().is_none_or(AppState::has_workspace);
     // The headless mode still starts MCP, but creates no windows.
     let mut context = tauri::generate_context!();
     if options.headless {
@@ -845,15 +894,6 @@ fn launch_host(
             println!("切向量化 headless：不创建窗口，且已关闭 MCP（没有任何接口）");
         }
     }
-    let mcp_enabled = options.mcp;
-    let mcp_config = metatorio_shell::mcp::ServerConfig {
-        bind: options.mcp_bind.clone(),
-        port: options.mcp_port,
-        token: options.mcp_token.clone(),
-        allow_hosts: options.mcp_allow_hosts.clone(),
-        tools: options.mcp_tools.clone(),
-    };
-    let builder_options = options.clone();
     let requests = project_files::OpenRequests::default();
     let cwd = std::env::current_dir().unwrap_or_default();
     requests.push(files.into_iter().map(|path| {
@@ -869,7 +909,7 @@ fn launch_host(
         .manage(requests)
         .manage(metatorio_shell::network_png::NetworkPngExports::default());
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-    if project_window {
+    if project_window && installed.is_none() {
         // 首要注册单实例插件：再次启动 GUI 时只把文件路径转交给已有窗口。
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             match launch::requested_paths(args, std::path::Path::new(&cwd)) {
@@ -900,25 +940,17 @@ fn launch_host(
         })
         .setup(move |app| {
             setup_ipc.mount_events(app);
-            let state = Arc::new(if let Some(games) = games {
-                AppState::games_only(games)
-            } else if builder_options.headless {
-                mcp_config
-                    .headless_state()
-                    .map_err(std::io::Error::other)?
-                    .with_solve_timeout(builder_options.solve_timeout_ms)
-            } else {
-                AppState::with_options(&builder_options)
-            });
-            let host: Arc<TauriHost> =
-                Arc::new(TauriHost::new(app.handle().clone(), state.clone()));
+            let (state, server) =
+                prepare_host(options, installed).map_err(std::io::Error::other)?;
+            let host = Arc::new(TauriHost::new(app.handle().clone(), Arc::new(state)));
             app.manage(host.clone());
-            let shell_host: Arc<dyn Host> = host.clone();
-            let server = (cfg!(not(mobile)) && mcp_enabled).then(|| mcp_config.clone());
+            let shell_host: Arc<dyn Host> = host;
             metatorio_shell::app::start_host(&shell_host, server);
             Ok(())
         })
         .invoke_handler(ipc.invoke_handler())
         .run(context)
-        .expect("error while running tauri application");
 }
+
+#[cfg(test)]
+mod mount_tests;
