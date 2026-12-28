@@ -98,6 +98,20 @@ fn rename_sibling(rt: &mut Runtime) {
 const TARGETS: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
 
 #[test]
+fn quality_limit_skips_the_inspection_projection() {
+    let rt = tables();
+    let store = rt.context_store(P).unwrap();
+    for target in [None, Some(TARGETS[0]), Some(TARGETS[1])] {
+        let full = rt.settings_snapshot(P, target).unwrap();
+        let expected = Runtime::resolved_quality_limit(&full.selected, store);
+        reset_probes();
+        let actual = rt.effective_quality_limit(P, target).unwrap();
+        assert_eq!(actual.as_deref(), expected);
+        assert_idle();
+    }
+}
+
+#[test]
 fn a_sibling_edit_does_not_rebuild_the_settings_under_the_host_lock() {
     let rt = Mutex::new(tables());
     for target in TARGETS {

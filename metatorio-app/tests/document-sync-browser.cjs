@@ -158,6 +158,12 @@ function installServer({fixture, games}) {
       history = {can_undo:true, can_redo:false, undo_label:'add ' + flow};
       revision++;
     },
+    addSupply(flow) {
+      factory.external_inputs.push({id:1000 + revision, flow, penalty:0});
+      patch = {kind:'factory-table', base:revision, project:project.id, factory:factory.id,
+        table:{external_inputs:factory.external_inputs}};
+      revision++;
+    },
     swapSibling() {
       [project.universes, fixture.saved] = [fixture.saved ?? [], project.universes];
       patch = undefined;
@@ -576,6 +582,15 @@ async function regressions(browser, url) {
     added:['Electricity','Heat'], revision:2, history:'add Heat',
   });
   assert.deepEqual(restarted, {replies:['current','full'], changed:true, session:true, sameRevision:true, reset:true});
+  // Unlike demands, an explicit source still refreshes the natural-source list.
+  assert.deepEqual(await page.evaluate(async () => {
+    const r = window.__syncProbe.runtime, s = window.__server;
+    const before = window.__layoutCalls.length;
+    s.addSupply('Electricity');
+    await r.refresh();
+    return [s.stats.at(-1).kind, r.selectedFactory.external_inputs.at(-1).flow,
+      window.__layoutCalls.slice(before).some(c => c.command === 'implicit_sources')];
+  }), ['factory-table', 'Electricity', true]);
   await close();
   console.log(mode, 'document sync, races, history, identity, filtering and drag passed');
 }
@@ -841,6 +856,42 @@ async function scalarEdits(browser, url) {
   });
   assert.deepEqual(result, {first:[3,0,true,true,true,true,73,false], last:5,
     replies:['scalar','scalar','full']});
+  const reads = await page.evaluate(async () => {
+    const { runtime:r } = window.__syncProbe, s = window.__server;
+    const { id, settings:{milestones:list} } = r.projectDefaults;
+    // Observe the client's access and natural-source keys, independently of IPC encoding.
+    const stringify = JSON.stringify;
+    let keys = 0;
+    JSON.stringify = (value, ...args) => {
+      if (Array.isArray(value) && value[0] === id &&
+          value.some(part => part === list || part?.milestones === list)) keys++;
+      return stringify(value, ...args);
+    };
+    try {
+      s.force(null);
+      const start = s.stats.length;
+      await r.setExternalInputPenalty(71, 7, {project:1, factory:7, kind:'universe'});
+      s.edit(0, !s.rows[0].enabled);
+      await r.refresh();
+      s.addTarget(s.revision, 'Heat');
+      await r.refresh();
+      const partial = keys;
+      // A full receipt can really change the project policy. It must still
+      // compare settings and invalidate the derived productivity view.
+      const calls = window.__layoutCalls.length;
+      window.__layoutDocument.projects[0].settings.ignore_productivity = true;
+      s.force('full');
+      s.edit(1, !s.rows[1].enabled);
+      await r.refresh();
+      return {partial, compared:keys > partial,
+        refreshed:window.__layoutCalls.slice(calls).some(c => c.command === 'productivity'),
+        replies:s.stats.slice(start).map(m => m.kind)};
+    } finally {
+      JSON.stringify = stringify;
+    }
+  });
+  assert.deepEqual(reads, {partial:0, compared:true, refreshed:true,
+    replies:['scalar','factory-row','factory-table','full']});
   await close();
 }
 

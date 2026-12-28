@@ -41,6 +41,25 @@ impl ReadSnapshot {
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         self.0.resolve(project, target, Some(store))
     }
+
+    /// Read only the ceiling inputs. Keep large research, preferences and
+    /// inspection data out of this display query.
+    pub(crate) fn quality_inputs<'a>(
+        &'a self,
+        project: ProjectId,
+        scope: Option<AnalysisScope>,
+        order: &'a [String],
+    ) -> Result<(bool, Option<&'a str>), RuntimeError> {
+        use crate::settings::{Setting, fields};
+        let owner = self.0.owner(project, scope)?;
+        if *Setting::<fields::AllAccessible>::resolve(self.world(), owner)? {
+            return Ok((true, None));
+        }
+        let saved = Setting::<fields::QualityLimit>::resolve(self.world(), owner)?;
+        let raised = self.0.raised_limit(project, scope, owner, order)?;
+        Ok((false, raised.or(saved.as_deref())))
+    }
+
     /// Build the file/IPC boundary value without borrowing the live runtime.
     pub fn export_document(&self) -> AppDocument {
         self.0.export()

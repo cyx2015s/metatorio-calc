@@ -672,6 +672,72 @@ fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file(
     }
 }
 
+#[test]
+fn ceiling_read_pins_the_world_and_catalog_and_disambiguates_reused_ids() {
+    let mut doc = implicit_document(true, false);
+    let other = ProjectId(8);
+    doc.projects.push(
+        serde_json::from_value(json!({
+            "id":8,"context_id":"game",
+            "settings":{"all_accessible":false,"quality_limit":"absent"},
+            "factories":[{"id":2}],
+            "universes":[{"id":2,"overrides":[{"field":"all_accessible","value":true}]}]
+        }))
+        .unwrap(),
+    );
+    let mut r = Runtime::from_document(doc).unwrap();
+    let f = Some(Scope::Factory(F));
+    let u = Some(Scope::Universe(UniverseId(2)));
+    let offline = r.quality_limit_task(P, f);
+    r.install_context("game".into(), game());
+    assert_eq!(offline().unwrap(), None);
+    for (p, scope, expected) in [
+        (P, f, "rare"),       // shared floor from a disabled sibling
+        (other, f, "normal"), // unknown saved limit
+        (other, u, "rare"),   // same number, local all-accessible
+    ] {
+        let full = r.settings_snapshot(p, scope).unwrap();
+        let store = r.context_store(p).unwrap();
+        assert_eq!(
+            Runtime::resolved_quality_limit(&full.selected, store),
+            Some(expected)
+        );
+        assert_eq!(
+            r.effective_quality_limit(p, scope).unwrap().as_deref(),
+            Some(expected)
+        );
+    }
+    assert!(matches!(
+        r.effective_quality_limit(P, u),
+        Err(RuntimeError::UniverseNotFound { .. })
+    ));
+    let saved = r.quality_limit_task(other, f);
+    r.dispatch(AppMessage::Settings {
+        project: other,
+        target: f,
+        action: SettingAction::replace::<fields::AllAccessible>(true),
+    })
+    .unwrap();
+    let live = r.quality_limit_task(other, f);
+    r.install_context(
+        "game".into(),
+        PrototypeStore::load(&json!({
+            "quality":{"normal":{"level":0,"next":"epic"},"epic":{"level":1}}
+        }))
+        .unwrap(),
+    );
+    assert_eq!(saved().unwrap().as_deref(), Some("normal"));
+    assert_eq!(live().unwrap().as_deref(), Some("rare"));
+    assert_eq!(
+        r.effective_quality_limit(other, f).unwrap().as_deref(),
+        Some("epic")
+    );
+    assert_eq!(
+        r.effective_quality_limit(P, f).unwrap().as_deref(),
+        Some("normal")
+    );
+}
+
 // An unrelated local edit must also reconcile a disabled row in a sibling
 // universe. Give the two rows the same file ID to exercise scope ownership.
 fn quality_pair(local: bool) -> Runtime {

@@ -2303,21 +2303,6 @@ pub(crate) fn product_flow(product: &metatorio_data::types::Product) -> FlowAmou
     }
 }
 
-/// 在阻塞线程池里以 `&mut Runtime` 执行一段逻辑（用于把重计算移出主线程）。
-pub(crate) async fn run_blocking<T: Send + 'static>(
-    host: &Arc<dyn Host>,
-    f: impl FnOnce(&mut Runtime) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let host = host.clone();
-    tokio::task::spawn_blocking(move || {
-        let state = host.state();
-        let mut runtime = state.runtime.lock()?;
-        f(&mut runtime)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
 pub(crate) fn emit<T: Serialize>(host: &Arc<dyn Host>, event: &str, payload: T) {
     let payload = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
     host.emit(event, payload);
@@ -3602,17 +3587,27 @@ pub async fn effective_quality_limit(
     expected: metatorio_runtime::EditGuard,
     target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<Option<String>, String> {
-    run_blocking(host, move |r| {
-        let project = expected.project;
+    let project = expected.project;
+    let check = |r: &Runtime| -> Result<(), String> {
         if expected.session.is_empty()
             || r.edit_guard(project).map_err(|e| e.to_string())? != expected
         {
             return Err("项目或游戏数据已更改，请刷新设置".into());
         }
-        r.effective_quality_limit(project, target)
-            .map_err(|e| e.to_string())
+        Ok(())
+    };
+    let task = with_runtime(host.state(), |r| {
+        check(r)?;
+        Ok(r.quality_limit_task(project, target))
+    })?;
+    let result = tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|e| e.to_string())?;
+    // A waiting worker must not publish an earlier catalog under a new guard.
+    with_runtime(host.state(), |r| {
+        check(r)?;
+        result.map_err(|e| e.to_string())
     })
-    .await
 }
 
 pub async fn accessibility(
@@ -3841,6 +3836,85 @@ mod tests {
         let runtime = host.state().runtime.lock().unwrap();
         assert_eq!(runtime.state().project_rows().len(), 1);
         assert!(runtime.state().read_project(project).is_some());
+    }
+
+    #[test]
+    fn quality_limit_checks_the_displayed_workspace_and_catalog_at_capture_and_delivery() {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(check_quality_limit());
+    }
+
+    async fn check_quality_limit() {
+        let project = ProjectId(1);
+        let scope = Some(AnalysisScope::Factory(FactoryId(2)));
+        let doc = || {
+            serde_json::from_value(serde_json::json!({"projects":[{
+                "id":1,"context_id":"game","settings":{"all_accessible":true},"factories":[{"id":2}]
+            }]}))
+            .unwrap()
+        };
+        let state = AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap());
+        *state.runtime.lock().unwrap() = Runtime::from_document(doc()).unwrap();
+        let host: Arc<dyn Host> = Arc::new(FileHost {
+            state,
+            dir: PathBuf::new(),
+        });
+        let read = |guard| effective_quality_limit(&host, guard, scope);
+        let guard = || {
+            host.state()
+                .runtime
+                .lock()
+                .unwrap()
+                .edit_guard(project)
+                .unwrap()
+        };
+        let offline = guard();
+        assert_eq!(read(offline.clone()).await.unwrap(), None);
+        let install = |name: &str| {
+            let store = PrototypeStore::load(&serde_json::json!({"quality":{
+                "normal":{"level":0,"next":name},(name):{"level":1}
+            }}))
+            .unwrap();
+            host.state()
+                .runtime
+                .lock()
+                .unwrap()
+                .install_context("game".into(), store);
+        };
+        install("rare");
+        assert!(read(offline).await.is_err());
+        let rare = guard();
+        assert_eq!(read(rare.clone()).await.unwrap().as_deref(), Some("rare"));
+        let (release, gate) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || gate.recv());
+        let mut pending = Box::pin(read(rare.clone()));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(host.state().runtime.try_lock().is_ok());
+        install("epic");
+        release.send(()).unwrap();
+        worker.await.unwrap().unwrap();
+        assert!(pending.await.is_err());
+        assert_eq!(rare.revision, guard().revision);
+        assert!(read(rare).await.is_err());
+        let epic = guard();
+        assert_eq!(read(epic.clone()).await.unwrap().as_deref(), Some("epic"));
+        *host.state().runtime.lock().unwrap() = Runtime::from_document(doc()).unwrap();
+        install("rare");
+        install("epic");
+        let fresh = guard();
+        assert_eq!(fresh.revision, epic.revision);
+        assert_eq!(fresh.context_generation, epic.context_generation);
+        assert_ne!(fresh.session, epic.session);
+        assert!(read(epic).await.is_err());
+        assert_eq!(read(fresh).await.unwrap().as_deref(), Some("epic"));
     }
 
     #[test]

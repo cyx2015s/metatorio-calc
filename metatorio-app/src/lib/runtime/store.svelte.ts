@@ -576,11 +576,18 @@ class RuntimeStore {
     }
     if (shared === this.document && beforeFactory === afterFactory && beforeUniverse === afterUniverse) return;
     const previousContext = this.catalogContextId;
-    // A confirmed scalar cannot alter flow identities or settings. Avoid
-    // serializing and sorting both complete supply lists for a price edit.
-    const beforeImplicit = reply.update.kind === 'scalar' ? undefined
-      : factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId);
-    const beforeReads = this.settingsReadKeys();
+    // Rows and demands cannot alter the planet or override a natural
+    // source. Only an explicit supply list for this factory can do so.
+    const {update} = reply;
+    const supplies = update.kind === 'factory-table' && 'external_inputs' in update.table
+      && update.project === this.selectedProjectId && update.factory === this.selectedFactoryId;
+    const beforeImplicit = update.kind === 'full' || supplies
+      ? factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId)
+      : undefined;
+    // mergeDocument only accepts setting or owner changes in a full frame.
+    // Partial replies keep the same fields, even when a row lifts an implicit
+    // quality floor. Those floors and catalog generations were refreshed above.
+    const beforeReads = update.kind === 'full' ? this.settingsReadKeys() : undefined;
     const previousProject = this.selectedProjectId;
     const previousFactory = this.selectedFactoryId;
     this.document = shared;
@@ -600,18 +607,20 @@ class RuntimeStore {
     if (projectChanged || beforeUniverse.get(selectedKey) !== afterUniverse.get(selectedKey)) {
       this.clearUniverseSolve();
     }
-    const afterReads = this.settingsReadKeys();
-    if (beforeReads.domain !== afterReads.domain || beforeReads.editor !== afterReads.editor) {
-      this.accessibilityGeneration++;
-      this.accessibility = null;
-    }
-    if (beforeReads.editor !== afterReads.editor) {
-      this.orderedMilestones = null;
-      this.refreshOrderedMilestones().catch(() => {});
-    }
-    if (beforeReads.productivity !== afterReads.productivity) {
-      this.productivityInfo = null;
-      this.refreshProductivity().catch(() => {});
+    if (beforeReads) {
+      const afterReads = this.settingsReadKeys();
+      if (beforeReads.domain !== afterReads.domain || beforeReads.editor !== afterReads.editor) {
+        this.accessibilityGeneration++;
+        this.accessibility = null;
+      }
+      if (beforeReads.editor !== afterReads.editor) {
+        this.orderedMilestones = null;
+        this.refreshOrderedMilestones().catch(() => {});
+      }
+      if (beforeReads.productivity !== afterReads.productivity) {
+        this.productivityInfo = null;
+        this.refreshProductivity().catch(() => {});
+      }
     }
     if (projectChanged || previousFactory !== this.selectedFactoryId) {
       this.restoreSolveForSelection();

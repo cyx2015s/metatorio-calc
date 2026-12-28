@@ -598,8 +598,18 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
             Definition::new(KEY, "Display", SettingImpact::Display, || Counter(1));
     }
 
+    struct Other;
+    impl SettingField for Other {
+        type Value = Counter;
+        const DEFINITION: Definition<Counter> =
+            Definition::new("example.other@1", "Other", SettingImpact::Display, || {
+                Counter(2)
+            });
+    }
+
     let mut registry = InspectionRegistry::default();
     registry.register::<Counter>().unwrap();
+    registry.register::<Other>().unwrap();
     let mut initial = doc();
     initial.schema_version = 4;
     let absent = " [ 9007199254740993 ] ";
@@ -616,6 +626,12 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
 
     ENCODED.store(0, Relaxed);
     CLONED.store(0, Relaxed);
+    // The panel's ceiling read must not materialize either inspector or the
+    // unavailable plugin's raw data. Defaults and local values stay separate.
+    for target in [None, Some(F), Some(U)] {
+        let _ = r.effective_quality_limit(P, target).unwrap();
+        assert_eq!(r.state().setting::<Other>(P, target).unwrap(), &Counter(2));
+    }
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
     assert!(f.current(&r) && u.current(&r));

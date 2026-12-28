@@ -175,20 +175,34 @@ impl DocumentWorld {
         scope: Option<AnalysisScope>,
         store: Option<&PrototypeStore>,
     ) -> Result<(Entity, crate::ResolvedSettings), RuntimeError> {
-        use crate::settings::{Setting, fields::QualityLimit};
         let owner = self.owner(project, scope)?;
         let mut effective = builtin_settings().resolve(&self.w, owner)?;
-        if let Some(store) = store {
-            let owns = scope.is_some()
-                && matches!(
-                    self.w.get::<Setting<QualityLimit>>(owner),
-                    Some(Setting::Own(_))
-                );
-            effective = self
-                .increases(project, store.quality_order())?
-                .apply(store, scope, owns, effective);
+        if let Some(store) = store
+            && let Some(limit) = self.raised_limit(project, scope, owner, store.quality_order())?
+        {
+            effective.settings.quality_limit = Some(limit.to_owned());
         }
         Ok((owner, effective))
+    }
+
+    // An explicit local null also owns its floor. Inheriting scopes share
+    // the project's floor, including references in sibling factories.
+    fn raised_limit<'a>(
+        &self,
+        project: ProjectId,
+        scope: Option<AnalysisScope>,
+        owner: Entity,
+        order: &'a [String],
+    ) -> Result<Option<&'a str>, RuntimeError> {
+        use crate::settings::{Setting, fields::QualityLimit};
+        let local = scope.filter(|_| {
+            matches!(
+                self.w.get::<Setting<QualityLimit>>(owner),
+                Some(Setting::Own(_))
+            )
+        });
+        let level = self.increases(project, order)?.floor(local);
+        Ok((level > 0).then(|| order[level].as_str()))
     }
 
     fn project(&self, id: ProjectId) -> Option<Entity> {

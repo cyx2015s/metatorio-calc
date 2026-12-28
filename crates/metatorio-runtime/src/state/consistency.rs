@@ -228,6 +228,16 @@ impl Increases {
     pub(super) fn is_empty(&self) -> bool {
         self.shared == 0 && self.local.is_empty()
     }
+
+    pub(super) fn floor(&self, local: Option<AnalysisScope>) -> usize {
+        let Some(scope) = local else {
+            return self.shared;
+        };
+        self.local
+            .iter()
+            .find_map(|&(s, level)| (s == scope).then_some(level))
+            .unwrap_or(0)
+    }
 }
 
 // Sparse, transient dependencies for exact history replay. The generation
@@ -249,28 +259,5 @@ impl RuntimeState {
         store: &PrototypeStore,
     ) -> Result<crate::ResolvedSettings, RuntimeError> {
         self.world.resolve(project, scope, Some(store))
-    }
-}
-
-impl Increases {
-    pub(super) fn apply(
-        &self,
-        store: &PrototypeStore,
-        scope: Option<AnalysisScope>,
-        own: bool,
-        mut result: crate::ResolvedSettings,
-    ) -> crate::ResolvedSettings {
-        let above = if own {
-            self.local
-                .iter()
-                .find_map(|&(s, l)| (Some(s) == scope).then_some(l))
-                .unwrap_or(0)
-        } else {
-            self.shared
-        };
-        if above > 0 {
-            result.settings.quality_limit = Some(store.quality_order()[above].clone());
-        }
-        result
     }
 }

@@ -744,12 +744,29 @@ impl Runtime {
         project: ProjectId,
         target: Option<crate::analysis::AnalysisScope>,
     ) -> Result<Option<String>, RuntimeError> {
-        self.state.project_context(project)?;
-        let Ok(store) = self.context_store(project) else {
-            return Ok(None);
-        };
-        let resolved = self.state.resolved_inputs(project, target, store)?;
-        Ok(Self::resolved_quality_limit(&resolved, store).map(str::to_owned))
+        self.quality_limit_task(project, target)()
+    }
+
+    /// Pin the document and its bound catalog together. Run the sparse
+    /// quality scan after releasing the host lock, just like `sync_task`.
+    pub fn quality_limit_task(
+        &self,
+        project: ProjectId,
+        target: Option<crate::analysis::AnalysisScope>,
+    ) -> impl FnOnce() -> Result<Option<String>, RuntimeError> + Send + use<> {
+        let source = self.state.project_context(project).map(|binding| {
+            self.installed(binding)
+                .ok()
+                .map(|(_, context, _)| (self.state.read_snapshot(), context.store.clone()))
+        });
+        move || {
+            let Some((snapshot, store)) = source? else {
+                return Ok(None);
+            };
+            let order = store.quality_order();
+            let (all, limit) = snapshot.quality_inputs(project, target, order)?;
+            Ok(order.get(max_quality_index(order, all, limit)).cloned())
+        }
     }
 
     /// Use an already resolved view without a second scan of the project's rows.
@@ -759,7 +776,12 @@ impl Runtime {
         store: &'a PrototypeStore,
     ) -> Option<&'a str> {
         let order = store.quality_order();
-        let index = max_quality_index(order, &resolved.settings);
+        let settings = &resolved.settings;
+        let index = max_quality_index(
+            order,
+            settings.all_accessible,
+            settings.quality_limit.as_deref(),
+        );
         order.get(index).map(String::as_str)
     }
 
@@ -2436,13 +2458,11 @@ fn factory_result(
 /// 以保持既有调用方（Tauri / auto_plan）的导入路径不变。
 pub use metatorio_core::instance_cost;
 
-fn max_quality_index(order: &[String], settings: &crate::ProjectSettings) -> usize {
-    if settings.all_accessible {
+fn max_quality_index(order: &[String], all_accessible: bool, limit: Option<&str>) -> usize {
+    if all_accessible {
         order.len().saturating_sub(1)
     } else {
-        settings
-            .quality_limit
-            .as_deref()
+        limit
             .and_then(|quality| order.iter().position(|q| q == quality))
             .unwrap_or(0)
     }
@@ -2488,7 +2508,11 @@ fn production_game(
 ) -> GameState {
     let mut game = catalog_game(prototype);
     game.reactor_neighbours = settings.reactor_neighbours.clone();
-    game.max_quality = max_quality_index(&game.qualities, settings);
+    game.max_quality = max_quality_index(
+        &game.qualities,
+        settings.all_accessible,
+        settings.quality_limit.as_deref(),
+    );
     let productivity = productivity_for_game(prototype, settings, accessibility);
     game.mining_productivity = productivity.mining_productivity;
     game.recipe_productivity = productivity.recipe_productivity;

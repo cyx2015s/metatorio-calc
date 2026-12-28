@@ -25,6 +25,38 @@ fn pair(state: &mut RuntimeState, messages: [AppMessage; 2]) -> f64 {
     start.elapsed().as_secs_f64() * 1e6 / 16.
 }
 
+// Time the panel's one-field query against the original complete projection.
+// Installation and file replay are outside the timed sections.
+fn quality_read_cost(state: &RuntimeState) -> (f64, f64) {
+    use metatorio_data::store::PrototypeStore;
+    use metatorio_runtime::{Runtime, analysis::AnalysisScope};
+    let mut r = Runtime::from_document(state.read_snapshot().export_document()).unwrap();
+    r.install_context(
+        "probe".into(),
+        PrototypeStore::load(&serde_json::json!({
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}}
+        }))
+        .unwrap(),
+    );
+    r.set_active_context(Some("probe".into()));
+    let target = Some(AnalysisScope::Factory(FactoryId(2)));
+    let column = || r.effective_quality_limit(P, target).unwrap();
+    let full = || {
+        let store = r.context_store(P).unwrap();
+        let settings = r.state().resolved_inputs(P, target, store).unwrap();
+        Runtime::resolved_quality_limit(&settings, store).map(str::to_owned)
+    };
+    assert_eq!(column(), full());
+    let measure = |read: &dyn Fn() -> Option<String>| {
+        let start = Instant::now();
+        for _ in 0..32 {
+            std::hint::black_box(read());
+        }
+        start.elapsed().as_secs_f64() * 1e6 / 32.
+    };
+    (measure(&column), measure(&full))
+}
+
 #[test]
 #[ignore = "manual release measurement"]
 fn settings_publication_cost() {
@@ -75,8 +107,9 @@ fn settings_publication_cost() {
             let display = pair(&mut state, roundtrip(fields::TimeScale::KEY));
             let map = pair(&mut state, roundtrip(fields::ReactorNeighbours::KEY));
             let tail = pair(&mut state, update);
+            let (quality, full) = quality_read_cost(&state);
             eprintln!(
-                "settings scopes={scopes:2} keys={count:5} us/edit display={display:.1} local-map={map:.1} project-tail={tail:.1}"
+                "settings scopes={scopes:2} keys={count:5} us/edit display={display:.1} local-map={map:.1} project-tail={tail:.1} us/read quality={quality:.2} full={full:.2}"
             );
         }
     }
