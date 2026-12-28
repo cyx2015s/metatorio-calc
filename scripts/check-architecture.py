@@ -24,9 +24,11 @@ HOST = GUI | SHELL | MCP
 HTTP = {"axum", "reqwest", "hyper", "ureq"}
 LIBRARY = HOST | HTTP | packages("bundle")
 FACTORIO = packages("data data-codegen core runtime icons extensions insights browser blueprint network recommend")
-MATH = packages("solver production") | {
-    "good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs", "soplex-sys",
-}
+# A facade with no selected solver must not pull in a default backend.
+# In particular the portable profile works without either native toolchain.
+BACKENDS = {"good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs", "soplex-sys"}
+OTHER_BACKENDS = BACKENDS - {"microlp", "good_lp"}
+MATH = packages("solver production") | BACKENDS
 ADAPTERS = packages("activity-io lua foundry")
 STANDALONE = SHELL | MCP | FACTORIO | packages("bundle")
 PROVIDERS = packages("blueprint browser insights network recommend")
@@ -43,6 +45,8 @@ CHECKS = [
     ("data", "*", LIBRARY | MATH | ADAPTERS | packages("forms games")),
     ("icons", "*", LIBRARY | MATH | ADAPTERS | packages("forms games core runtime")),
     ("solver", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games production")),
+    ("solver", "", BACKENDS),
+    ("solver", "microlp", OTHER_BACKENDS),
     ("production", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games")),
     ("core", "*", LIBRARY | MATH | ADAPTERS | packages("games")),
     ("games", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms")),
@@ -55,18 +59,21 @@ CHECKS = [
     # to define its inputs, or to supply a convenient configuration default.
     *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)))
       for name in ("insights", "network", "recommend", "browser", "blueprint")),
-    ("browser", None, LIBRARY | {"metatorio-browser/details"}),
+    ("browser", None, LIBRARY | BACKENDS | {"metatorio-browser/details"}),
     ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS | packages("blueprint")),
     ("extensions", "*", LIBRARY | DEFAULTS | packages("blueprint")),
     ("bundle", "*", HOST | HTTP),
-    ("game-mcp", "*", GUI | SHELL | MATH | FACTORIO | ADAPTERS | packages("bundle")),
+    ("game-mcp", "*", GUI | HTTP | SHELL | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("bundle")),
     ("shell", None, GUI | DEFAULTS | SCRIPTS),
-    ("shell", "", GUI | DEFAULTS | SCRIPTS),
-    ("shell", "specta", GUI | DEFAULTS | SCRIPTS),
+    *(("shell", mode, GUI | DEFAULTS | SCRIPTS | BACKENDS | packages("blueprint"))
+      for mode in ("", "specta")),
+    ("shell", "microlp", GUI | DEFAULTS | SCRIPTS | OTHER_BACKENDS | packages("blueprint")),
     ("native", "", STANDALONE | MATH | ADAPTERS),
-    ("native", "desktop,workshop", STANDALONE),
-    ("native", "desktop,workshop-highs", STANDALONE),
+    ("native", "desktop,workshop", STANDALONE | OTHER_BACKENDS | SCRIPTS),
+    ("native", "desktop,workshop-highs", STANDALONE | SCRIPTS),
     ("headless", "*", GUI),
+    ("headless", None, GUI | packages("blueprint")),
+    ("headless", "microlp", GUI | OTHER_BACKENDS | packages("blueprint")),
 ]
 
 
