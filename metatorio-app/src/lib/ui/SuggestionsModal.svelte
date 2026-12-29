@@ -18,7 +18,7 @@
   import { suggest } from "$lib/runtime/client";
   import { factorioService } from "$lib/runtime/games.svelte";
   import ReferenceProvider from "./ReferenceProvider.svelte";
-  import { existingSelections, mechanicKindLabels, presetDetails, suggestionSelection } from "$lib/mechanics/presentation";
+  import { existingSelections, mechanicKindLabels, suggestionView } from "$lib/mechanics/presentation";
   import { processLabel } from "$lib/mechanics/processes";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
@@ -45,15 +45,14 @@
   let loading = $state(false);
   let error = $state<string>();
   const rows = $derived(items.map(candidate => {
-    const selection = suggestionSelection(candidate, runtime.processes);
+    const {selection, details, unavailable} = suggestionView(candidate, runtime.processes, (kind, id) => runtime.localizedName(kind, id));
     const label = selection
       ? [selection.mode, runtime.localizedName(selection.catalog, selection.name)].filter(Boolean).join(" · ")
       : candidate.name;
     const choice = candidate.preset.fields.find(f => f.select?.role === "process")?.select;
     const process = choice?.role === "process" ? choice.value : undefined;
     const named = candidate.name !== selection?.name && (!process || candidate.name !== processLabel(process));
-    const details = presetDetails(candidate, selection?.field, (kind, id) => runtime.localizedName(kind, id));
-    return { candidate, selection, label, named, details, unavailable: !!process && !selection };
+    return { candidate, selection, label, named, details, unavailable };
   }));
   const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), suggestions?.location));
   const searchable = $derived(rows.length > 10);
@@ -182,7 +181,7 @@
                       {:else if details}
                         <div class="muted catalog-note">{details}</div>
                       {:else if !selection}
-                        <div class="muted catalog-note">初始设置 · {JSON.stringify(candidate.preset.fields)}</div>
+                        <div class="muted catalog-note">空白草稿</div>
                       {/if}
                       {#if selection && named}
                         <div class="muted catalog-note">选择 · {label}（{selection.name}）</div>
@@ -195,7 +194,7 @@
                       {/if}
                     </div>
                     {#if !added && selection && existing.has(selection.key)}
-                      <span class="chip muted" title="当前工厂中已有同类型机制使用这一选择">已存在</span>
+                      <span class="chip muted" title="当前位置已有同类机制采用了建议中明确指定的设置">已存在</span>
                     {/if}
                     <button
                       class="btn"

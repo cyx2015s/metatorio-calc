@@ -21,6 +21,8 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
       title:'压制', machine, tile:null, process:{provider,revision:1,id:'stamp'},
     }));
     factory.mechanics.push({id:4,enabled:true,mechanic:{type:'process',machine,process:process('{"serial":9007199254740992}')}});
+    const satellite = q('satellite','legendary');
+    factory.mechanics.push({id:5,enabled:true,mechanic:{type:'item-launch',item:satellite,launch:'weight'}});
     const preset = (kind, ...fields) => ({kind,fields});
     const gen = (quality, role, note, t = 165) => ({
       name:'steam-engine', preset:preset('generator', {select:{role:'machine',value:q('steam-engine', quality)}}, {select:{role:'fluid',value:'steam'}}, {'set-temperature':{input:t}}), role, note,
@@ -40,6 +42,9 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         name:process.provider+'/stamp@1', role:'producer', preset:preset('process',{select:{role:'process',value:process}}),
       })),
       ...[0, 2].map(count => ({name:'nuclear-reactor', role:'producer', preset:preset('reactor',{'set-neighbours':count})})),
+      ...['weight', 'slots', {silo:'industrial-silo'}].map(launch => ({
+        name:'satellite', role:'consumer', preset:preset('item-launch',{select:{role:'item',value:satellite}}, {'set-launch':launch}),
+      })),
     ];
     let revision = 0;
     const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -54,6 +59,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         const id = 100 + revision;
         const mechanic = add.kind === 'generator' ? {...engine(add.fields[0].select.value.quality),fluid:add.fields[1].select.value,input:add.fields[2]['set-temperature'].input}
           : add.kind === 'process' ? {type:'process',machine,process:add.fields[0].select.value}
+          : add.kind === 'item-launch' ? {type:add.kind,item:add.fields[0].select.value,launch:add.fields[1]['set-launch']}
           : {type:'reactor', machine:q(''), neighbours:add.fields[0]['set-neighbours'], fuel:null};
         factory.mechanics.push({id, enabled:true, mechanic});
         return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:{can_undo:true,can_redo:false}};
@@ -81,7 +87,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   const existing = text => row(text).getByText('已存在',{exact:true}).count();
   const search = modal.getByLabel('搜索建议');
   await search.waitFor();
-  assert.equal(await rows.count(),17);
+  assert.equal(await rows.count(),20);
   for (const provider of ['press','press/press']) {
     assert.equal(await row('压制 · '+provider+' @1 · 组装机 2 型').count(),1);
   }
@@ -120,10 +126,20 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   assert.doesNotMatch(await rows.textContent(),/9007199254740993/);
   await add('循环抽取 · 盐湖').click();
   await row('循环抽取 · 盐湖').getByText('✓ 已添加',{exact:true}).waitFor();
+  await search.fill('satellite');
+  assert.equal(await rows.count(),3);
+  assert.equal(await existing('按重量'),1);
+  assert.equal(await existing('按堆叠槽位'),0);
+  assert.equal(await existing('指定发射井 industrial-silo'),0);
+  await search.fill('industrial-silo');
+  assert.equal(await rows.count(),1);
+  await add('指定发射井 industrial-silo').click();
+  await row('指定发射井 industrial-silo').getByText('✓ 已添加',{exact:true}).waitFor();
   const expected = [
     {revision:0,add:{kind:'generator',fields:[{select:{role:'machine',value:{id:'steam-engine',quality:'rare'}}},{select:{role:'fluid',value:'steam'}},{'set-temperature':{input:165}}]}},
     {revision:1,add:{kind:'reactor',fields:[{'set-neighbours':0}]}},
     {revision:2,add:{kind:'process',fields:[{select:{role:'process',value:{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}}}]}},
+    {revision:3,add:{kind:'item-launch',fields:[{select:{role:'item',value:{id:'satellite',quality:'legendary'}}},{'set-launch':{silo:'industrial-silo'}}]}},
   ].map(({revision, add}) => ({revision, message:{scope:'edit',action:{
     project:1, target:{factory:2}, action:{'add-mechanic':{mechanic:add}},
   }}}));

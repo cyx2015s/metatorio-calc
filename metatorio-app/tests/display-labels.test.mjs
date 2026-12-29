@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existingSelections, mechanicPrimary, mechanicUnit, suggestionSelection } from '../src/lib/mechanics/presentation.ts';
+import { existingSelections, mechanicPrimary, mechanicUnit, suggestionView } from '../src/lib/mechanics/presentation.ts';
 import { indexProcesses, processKey, processLabel } from '../src/lib/mechanics/processes.ts';
 import { lookupName, flowName, mechanicPrototype } from '../src/lib/display-labels.ts';
 
@@ -11,6 +11,7 @@ const names = new Map(Object.entries({
   'space-location/nauvis': '新地星', 'planet/nauvis': '星球专用名',
 }));
 const localize = (kind, name) => lookupName(names, kind, name);
+const suggestionSelection = (candidate, processes) => suggestionView(candidate, processes, localize).selection;
 
 test('suggestions identify the selected slot and quality, independently of the display name', () => {
   const hasSelection = (mechanic, choice) => existingSelections([{mechanic}], [choice]).has(choice.key);
@@ -69,6 +70,81 @@ test('suggestions index a slot once per row, respecting role, position and machi
   assert.ok(!inSpace.has(machine.key));
   assert.deepEqual([...existingSelections(entries,choices,planet)], [machine.key]);
   assert.equal(reads, 1);
+});
+
+test('same item, distinct silo policies and temperature-sensitive fuel show the actual choices', () => {
+  const view = (kind, ...fields) => suggestionView({name:'offer', preset:{kind, fields}}, undefined, localize);
+  const item = {id:'satellite', quality:'rare'};
+  const launch = mode => view('item-launch', {select:{role:'item', value:item}}, {'set-launch':mode});
+  const fixed = launch({silo:'industrial-silo'}), weight = launch('weight'), slots = launch('slots');
+  assert.match(fixed.details, /指定发射井 industrial-silo/);
+  assert.match(weight.details, /按重量/);
+  assert.match(slots.details, /按堆叠槽位/);
+  const row = {type:'item-launch', item, launch:{silo:'industrial-silo'}};
+  assert.deepEqual([...existingSelections([{mechanic:row}], [weight.selection, slots.selection, fixed.selection])],
+    [fixed.selection.key]);
+
+  const machine = {id:'heater',quality:'normal'};
+  const boiler = fuel => view('boiler', {select:{role:'machine', value:machine}}, {'set-fuel':fuel});
+  const explicit = boiler({kind:'fluid',fluid:'steam',temperature:225});
+  const unpinned = boiler({kind:'fluid',fluid:'steam',temperature:null});
+  const solid = boiler({kind:'item',item:{id:'coal',quality:'rare'}});
+  const automatic = boiler(null);
+  assert.match(explicit.details, /蒸汽.*225 ℃/);
+  assert.match(unpinned.details, /蒸汽.*自动/);
+  assert.match(solid.details, /coal.*稀有/);
+  assert.match(automatic.details, /自动供燃料/);
+  const choices = [explicit, unpinned, solid, automatic].map(v => v.selection);
+  const stored = {type:'boiler',machine,fuel:{temperature:225, fluid:'steam',kind:'fluid'}};
+  assert.deepEqual([...existingSelections([{mechanic:stored}], choices)], [explicit.selection.key]);
+  assert.equal(existingSelections([{mechanic:{type:'boiler',machine}}], choices).size, 0);
+});
+
+test('loadout comparisons preserve ordered machine slots and per-group tower settings', () => {
+  const a = {id:'module',quality:'rare'}, b = {id:'module',quality:'normal'};
+  const tower = (share, amount) => ({beacon:{id:'beacon',quality:'rare'}, count:3, share, modules:[[a, amount]]});
+  const config = {modules:[a, a, b], beacons:[tower(1.5, 4),tower(2, 1)]};
+  const recipe = {id:'iron-plate', quality:'rare'};
+  const view = suggestionView({preset:{kind:'recipe',fields:[
+    {select:{role:'recipe',value:recipe}}, {module:{'replace-config':{config}}},
+  ]}}, undefined, localize);
+  assert.match(view.details, /机器插件.*稀有.*×2.*normal/);
+  assert.match(view.details, /第 1 组.*×3.*共享 1.5.*×4.*第 2 组.*共享 2.*×1/);
+  const has = modules => existingSelections([{mechanic:{type:'recipe', recipe, modules}}],
+    [view.selection]).has(view.selection.key);
+  assert.ok(has(structuredClone(config)));
+  for (const change of [
+    c => c.modules.reverse(),
+    c => c.beacons.reverse(),
+    c => c.beacons[0].share++,
+    c => c.beacons[1].count++,
+    c => c.beacons[1].modules[0][1]++,
+    c => c.beacons[0].beacon.quality = 'normal',
+  ]) {
+    const other = structuredClone(config);
+    change(other);
+    assert.ok(!has(other));
+  }
+});
+
+test('ordered changes stay visible without guessing the outcome of a World transaction', () => {
+  const recipe = {id:'iron-plate', quality:'rare'};
+  const fields = [
+    {select:{role:'recipe',value:recipe}},
+    {'set-fuel':{kind:'fluid',fluid:'steam',temperature:null}},
+    {'set-temperature':{fuel:165}},
+    {module:{'set-module-slot':{slot:2,module:{id:'module',quality:'rare'}}}},
+    {module:{'set-module-slot':{slot:1,module:null}}},
+    {'set-fuel':null},
+  ];
+  const view = suggestionView({preset:{kind:'recipe', fields}}, undefined, localize);
+  assert.match(view.details, /蒸汽.*燃料温度 165 ℃.*第 3 槽装入.*稀有.*移除机器第 2 槽.*自动供燃料/);
+  assert.equal(view.selection.complete, false);
+  const boiler = suggestionView({preset:{kind:'boiler',fields:[
+    {select:{role:'machine',value:recipe}}, {inherit:'fluid'},
+  ]}}, undefined, localize);
+  assert.match(boiler.details, /流体 继承设备默认/);
+  assert.equal(boiler.selection.complete, false);
 });
 
 test('namespace lookup respects exact names, equivalent aliases and absent translations', () => {

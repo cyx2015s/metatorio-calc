@@ -1,8 +1,8 @@
-import type { CatalogKind, IdWithQuality, Location, Mechanic, MechanicEntry, Suggestion } from "../runtime/types";
+import type { IdWithQuality, Location, Mechanic, MechanicEntry, Suggestion } from "../runtime/types";
 import { locationKey } from "./located.ts";
 import { processCaption, processKey, type ProcessIndex } from "./processes.ts";
 
-import { selectors, selected, type PrototypeField } from "./editor.ts";
+import { selectors, selected } from "./editor.ts";
 export { isCargoKind, machineKind, mechanicKindLabels, mechanicUnit } from "./editor.ts";
 
 /** One primary identity for editor selection, icons, quality and group headings. */
@@ -18,94 +18,172 @@ export function mechanicPrimary(mechanic: Mechanic, processes?: ProcessIndex) {
   };
 }
 
-type Slot = Exclude<keyof Mechanic, "type" | "modules">;
+type Slot = Exclude<keyof Mechanic, "type">;
 type Value = Mechanic[Slot];
+type ModuleEdit = NonNullable<Suggestion['preset']['fields'][number]['module']>;
+type Localize = (kind: string, id: string) => string;
+
+const pair = ({id, quality}: IdWithQuality) => [id, quality];
 
 function identity(value: Value) {
   if (value && typeof value === "object") {
     if ("provider" in value) return processKey(value);
-    if ("quality" in value) return [value.id, value.quality];
+    if ("quality" in value) return pair(value);
+    if ("kind" in value) return value.kind === "item"
+      ? [value.kind, pair(value.item)] : [value.kind, value.fluid, value.temperature];
+    if ("modules" in value) return [value.modules.map(pair), value.beacons.map(b =>
+      [pair(b.beacon), b.count, b.share, b.modules.map(([item, count]) => [pair(item), count])])];
   }
   return value;
 }
 
-/** Bind the suggested prototype to the same role as the row editor.
- * Other requested settings distinguish e.g. two grades of hot steam on
- * the same turbine. A module edit needs the World, so never claim a
- * match based only on the visible part of such a preset. */
-export function suggestionSelection({ preset: { kind, fields } }: Suggestion, processes?: ProcessIndex) {
-  const wanted = new Map<Slot, Value>();
-  let primary: {catalog: CatalogKind; field: PrototypeField; value: string | IdWithQuality;
-    label: string; mode?: string} | undefined;
-  for (const {role, catalog, label} of selectors(kind)) {
-    for (const {select} of fields) {
-      if (select?.role !== role) continue;
-      wanted.set(role, select.value);
-      if (select.role === "process") {
-        const mode = processes?.get(processKey(select.value));
-        if (!mode) return;
-        primary = {catalog, field: role, value: mode.machine, label: "设备", mode: mode.caption};
-      } else {
-        primary ??= {catalog, field: role, value: select.value, label: role === "machine" ? "设备" : label};
-      }
+function describeModules(op: ModuleEdit, graded: (kind: string, value: IdWithQuality) => string) {
+  const module = (value: IdWithQuality) => graded("module", value);
+  const tower = (value: IdWithQuality) => graded("beacon", value);
+  if (op === "clear-modules") return "清空机器插件和插件塔";
+  if (op["replace-config"]) {
+    const config = op["replace-config"].config;
+    // Only combine adjacent equal slots. Their order and every tower's
+    // individual loadout matter, even for identical tower prototypes.
+    const slots: string[] = [];
+    for (let i = 0; i < config.modules.length;) {
+      const first = config.modules[i];
+      let j = i + 1;
+      while (j < config.modules.length && config.modules[j].id === first.id && config.modules[j].quality === first.quality) j++;
+      slots.push(module(first) + (j > i + 1 ? " ×" + (j - i) : ""));
+      i = j;
     }
+    const towers = config.beacons.map((b, i) => {
+      const stacks = b.modules.map(([m, n]) => module(m) + " ×" + n);
+      return `第 ${i+1} 组 ${tower(b.beacon)} ×${b.count}，共享 ${b.share}，塔内 ${stacks.join("、") || "空"}`;
+    });
+    return `整套替换 · 机器插件 ${slots.join("、") || "空"} · 插件塔 ${towers.join(" / ") || "无"}`;
   }
-  if (!primary) return;
-  for (const field of fields) {
-    for (const slot of ["neighbours", "launch", "fuel"] as const) {
-      const v = field[`set-${slot}`];
-      if (v !== undefined) wanted.set(slot, v);
-    }
-    const t = field["set-temperature"];
-    if (t) for (const slot of ["input", "output", "heat"] as const) {
-      if (t[slot] !== undefined) wanted.set(slot, t[slot]);
-    }
-  }
-  const {value, ...selection} = primary;
-  const complete = wanted.size === fields.length;
-  if (selection.field === "process") wanted.set("machine", value);
-  const slots = [...wanted.keys()];
-  const shape = JSON.stringify([kind, slots]);
-  return {
-    ...selection, kind, slots, shape, complete,
-    key: JSON.stringify([shape, [...wanted.values()].map(identity)]),
-    name: typeof value === "string" ? value : value.id,
-    quality: typeof value === "string" ? undefined : value.quality,
-  };
+  const slot = op["set-module-slot"];
+  if (slot) return slot.module ? `机器第 ${slot.slot+1} 槽装入 ${module(slot.module)}（补齐空槽）` : `移除机器第 ${slot.slot+1} 槽`;
+  const add = op["add-beacon"];
+  if (add) return "添加插件塔 " + tower(add.beacon);
+  const remove = op["remove-beacon"];
+  if (remove) return `移除第 ${remove.beacon+1} 组插件塔`;
+  const group = (i: number) => `第 ${i+1} 组插件塔`;
+  const set = op["set-beacon"];
+  if (set) return group(set.beacon) + " 换为 " + tower(set.value);
+  const count = op["set-beacon-count"];
+  if (count) return group(count.beacon) + ` 改为 ${count.count} 座`;
+  const share = op["set-beacon-share"];
+  if (share) return group(share.beacon) + " 共享 " + share.share;
+  const insert = op["add-beacon-module"];
+  if (insert) return group(insert.beacon) + " 添加 " + module(insert.module);
+  const drop = op["remove-beacon-module"];
+  if (drop) return group(drop.beacon) + ` 删除第 ${drop.module+1} 种插件`;
+  const change = op["set-beacon-module"];
+  if (change) return group(change.beacon) + ` 第 ${change.module+1} 种插件换为 ${module(change.value)}`;
+  const amount = op["set-beacon-module-count"];
+  if (amount) return group(amount.beacon) + ` 第 ${amount.module+1} 种插件改为 ${amount.count} 个`;
+  return "插件操作 " + JSON.stringify(op);
 }
 
-/** The user sees the same settings that will be sent to the transaction.
- * A provider note can describe limits or alternative uses of the machine. */
-export function presetDetails({preset}: Suggestion, primary: PrototypeField | undefined,
-  localize: (kind: string, name: string) => string) {
+/** Keep display and comparison on the same typed fields. A suggestion is
+ * an ordered edit sequence, not a bag of defaults. Never replay a partial
+ * configuration in the UI or claim a match for such a sequence. */
+export function suggestionView({preset: {kind, fields}}: Suggestion, processes: ProcessIndex | undefined, localize: Localize) {
+  const form = selectors(kind);
+  const primary = form.find(s => fields.some(f => f.select?.role === s.role));
+  const repeated = primary && fields.filter(f => f.select?.role === primary.role).length > 1;
+  const wanted = new Map<Slot, Value>();
+  let complete = true;
+  const remember = (slot: Slot, value: Value) => {
+    if (wanted.has(slot)) complete = false;
+    wanted.set(slot, value);
+  };
   const details: string[] = [];
-  const grades = {input: "入口温度", output: "出口温度", heat: "供热温度", fuel: "燃料温度"};
-  for (const field of preset.fields) {
-    const neighbours = field["set-neighbours"];
-    if (neighbours !== undefined) details.push(`相邻数 ${neighbours ?? "继承"}`);
-    const t = field["set-temperature"];
-    if (t) for (const slot of ["input", "output", "heat", "fuel"] as const) {
-      const value = t[slot];
-      if (value !== undefined) details.push(`${grades[slot]} ${value == null ? "自动" : value + " ℃"}`);
-    }
+  const name = (catalog: string, id: string) => {
+    const title = localize(catalog, id);
+    return title === id ? id : `${title}（${id}）`;
+  };
+  const graded = (catalog: string, v: IdWithQuality) =>
+    `${name(catalog, v.id)}（${localize("quality", v.quality)}）`;
+  const grade = (value: number | null) => value === null ? "自动" : value + " ℃";
+  let selected: {value: string | IdWithQuality; mode?: string} | undefined;
+  let unavailable = false;
+  for (const field of fields) {
     const choice = field.select;
-    if (choice && choice.role !== primary && choice.role !== "process") {
-      const selector = selectors(preset.kind).find(s => s.role === choice.role);
-      if (!selector) continue;
-      const {catalog, label} = selector;
-      const v = choice.value;
-      const name = localize(catalog, typeof v === "string" ? v : v.id);
-      const quality = typeof v === "string" ? "" : `（${localize("quality", v.quality)}）`;
-      details.push(`${label} ${name}${quality}`);
+    if (choice) {
+      const selector = form.find(s => s.role === choice.role);
+      if (!selector) {
+        complete = false;
+        details.push(JSON.stringify(field));
+        continue;
+      }
+      remember(choice.role, choice.value);
+      if (choice.role === "process") {
+        const mode = processes?.get(processKey(choice.value));
+        if (!mode) unavailable = true;
+        else {
+          remember("machine", mode.machine);
+          selected = {value: mode.machine, mode: mode.caption};
+        }
+        if (repeated) details.push(JSON.stringify(choice.value));
+      } else {
+        if (selector === primary && !selected) {
+          selected = {value: choice.value};
+          if (!repeated) continue;
+        }
+        const v = choice.value;
+        details.push(selector.label + " " + (typeof v === "string" ? name(selector.catalog, v) : graded(selector.catalog, v)));
+      }
+    } else if (field["set-launch"] !== undefined) {
+      const launch = field["set-launch"];
+      remember("launch", launch);
+      details.push(typeof launch === "object" ? "指定发射井 " + name("entity", launch.silo)
+        : launch === "weight" ? "自动选井 · 按重量" : "自动选井 · 按堆叠槽位");
+    } else if (field["set-fuel"] !== undefined) {
+      const fuel = field["set-fuel"];
+      remember("fuel", fuel);
+      details.push(!fuel ? "自动供燃料" : fuel.kind === "item" ? "燃料 " + graded("item", fuel.item)
+        : `燃料 ${name("fluid", fuel.fluid)}（燃料温度 ${grade(fuel.temperature)}）`);
+    } else if (field["set-neighbours"] !== undefined) {
+      const n = field["set-neighbours"];
+      remember("neighbours", n);
+      details.push("相邻数 " + (n ?? "继承"));
+    } else if (field["set-temperature"]) {
+      const t = field["set-temperature"];
+      const labels = {input: "入口温度", output: "出口温度", heat: "供热温度", fuel: "燃料温度"};
+      for (const slot of ["input", "output", "heat", "fuel"] as const) {
+        const value = t[slot];
+        if (value === undefined) continue;
+        if (slot === "fuel") complete = false; // edits part of an existing fuel
+        else remember(slot, value);
+        details.push(labels[slot] + " " + grade(value));
+      }
+    } else if (field.module) {
+      const op = field.module;
+      if (typeof op === "object" && op["replace-config"]) remember("modules", op["replace-config"].config);
+      else complete = false;
+      details.push(describeModules(op, graded));
+    } else {
+      complete = false;
+      const inherited = form.find(s => s.role === field.inherit);
+      details.push(inherited ? inherited.label + " 继承设备默认" : JSON.stringify(field));
     }
   }
-  return details.join(" · ");
+  const slots = [...wanted.keys()].sort();
+  const shape = JSON.stringify([kind, slots]);
+  const selection = primary && selected && !unavailable ? {
+    kind, slots, shape, complete, field: primary.role, catalog: primary.catalog,
+    label: primary.role === "machine" || primary.role === "process" ? "设备" : primary.label,
+    mode: selected.mode,
+    key: JSON.stringify([shape, slots.map(s => identity(wanted.get(s)))]),
+    name: typeof selected.value === "string" ? selected.value : selected.value.id,
+    quality: typeof selected.value === "string" ? undefined : selected.value.quality,
+  } : undefined;
+  return { selection, details: details.join(" · "), unavailable };
 }
 
 /** One probe per row and requested set of slots, independent of the
  * number of names or of offers for both ports of the same machine. */
 export function existingSelections(entries: readonly MechanicEntry[],
-  choices: ReadonlyArray<ReturnType<typeof suggestionSelection>>, location?: Location) {
+  choices: ReadonlyArray<ReturnType<typeof suggestionView>["selection"]>, location?: Location) {
   const shapes = new Map<string, Map<string, Slot[]>>();
   const wanted = new Set<string>();
   for (const choice of choices) {
