@@ -242,6 +242,11 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
         assert_eq!(edge.logistics_weight, 1. / 4800.);
         result.report.transfers.reverse();
     }
+    // A valid material route cannot authenticate two fictitious heat
+    // yields, even when every rate and the total heat are unchanged.
+    result.report.transfers[0].released_heat_watts += 1.;
+    result.report.transfers[1].released_heat_watts -= 1.;
+    assert!(extract_factory_graph(&s, &result, &game, 45.).is_err());
     // Clearing a receipt must not re-enable an implicit name-only join.
     result.report.transfers.clear();
     assert!(extract_factory_graph(&s, &result, &game, 45.).is_err());

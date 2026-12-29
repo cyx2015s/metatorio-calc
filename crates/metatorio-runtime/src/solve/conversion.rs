@@ -24,6 +24,120 @@ pub struct ResourceTransfer {
     pub released_heat_watts: f64,
 }
 
+/// A real transfer always has a column at both ends, even when the
+/// intermediate grade nets to zero. Use those observed grades to check
+/// adjacency without enumerating the quadratic graph of interval pairs.
+pub(crate) fn check_factory_transfers(
+    prototype: &PrototypeStore,
+    flows: &[super::FlowBalance],
+    transfers: &[ResourceTransfer],
+    observed: impl Fn(&DualVar) -> bool,
+) -> Result<(), String> {
+    let mut grades = HashMap::<&str, Vec<Temperature>>::new();
+    for edge in transfers {
+        if let DualVar::Fluid { name, .. } = &edge.from {
+            grades.entry(name).or_default();
+        }
+    }
+    if !grades.is_empty() {
+        for row in flows {
+            if let DualVar::Fluid {
+                name,
+                temperature: [a, b],
+            } = &row.flow
+                && a == b
+                && let Some(points) = grades.get_mut(name.as_str())
+            {
+                points.push(*a);
+            }
+        }
+        for points in grades.values_mut() {
+            points.sort_unstable();
+        }
+    }
+    for edge in transfers {
+        if !observed(&edge.from)
+            || !observed(&edge.to)
+            || !edge.valid_at_factory(prototype, &grades)
+        {
+            return Err(format!("普通工厂的资源转换无效 {edge:?}"));
+        }
+    }
+    Ok(())
+}
+
+impl ResourceTransfer {
+    /// Check one activated column without rebuilding the site's entire
+    /// graph. A mixture of endpoints must carry two independent receipts.
+    fn valid_at_factory(
+        &self,
+        prototype: &PrototypeStore,
+        grades: &HashMap<&str, Vec<Temperature>>,
+    ) -> bool {
+        use DualVar::*;
+        let watts = self.released_heat_watts;
+        if self.location.is_some()
+            || self.from == self.to
+            || !self.amount.is_finite()
+            || self.amount <= 0.
+            || !watts.is_finite()
+            || watts < 0.
+        {
+            return false;
+        }
+        match (&self.from, &self.to) {
+            (
+                Fluid {
+                    name,
+                    temperature: a,
+                },
+                Fluid {
+                    name: other,
+                    temperature: b,
+                },
+            ) => {
+                if name != other || a[0] > a[1] || b[0] > b[1] {
+                    return false;
+                }
+                if watts == 0. && b[0] <= a[0] && a[1] <= b[1] {
+                    return true;
+                }
+                if a[0] != a[1] {
+                    return false;
+                }
+                let Some(fluid) = prototype
+                    .get(PrototypeGroup::Fluid, name)
+                    .and_then(|r| r.component::<FluidComponent>())
+                else {
+                    return false;
+                };
+                let capacity = fluid.heat_capacity().amount;
+                let fixed = &grades[name.as_str()];
+                // Origins::diagnostics multiplies this same native yield by
+                // the same unscaled activity. No feasibility tolerance or
+                // division by a tiny rate belongs in this identity.
+                let matches = |delta: f64| capacity * delta * self.amount == watts;
+                if b[0] == b[1] {
+                    let index = fixed.partition_point(|&t| t <= b[0]);
+                    fixed.get(index) == Some(&a[0]) && matches(a[0].degrees() - b[0].degrees())
+                } else {
+                    let mut found = false;
+                    cooling_steps(fixed, *b, Some(fluid), capacity, |point, delta| {
+                        found |= point == a[0] && matches(delta);
+                    });
+                    found
+                }
+            }
+            _ if watts != 0. => false,
+            (HeatSupply, Heat | HeatAt { .. }) | (HeatAt { .. }, Heat) => true,
+            (HeatAt { temperature: a }, HeatAt { temperature: b }) => a.0 > b.0,
+            (FluidHeat { filter: a }, FluidHeat { filter: b })
+            | (FluidFuel { filter: a }, FluidFuel { filter: b }) => !a.is_empty() && b.is_empty(),
+            _ => self.from.supplies_burner(&self.to),
+        }
+    }
+}
+
 /// Metadata for decoding a fixed solve or a later change of target amounts.
 /// Analysis, quoting and delayed pricing build no such display tables.
 #[derive(Debug)]
@@ -313,6 +427,45 @@ struct FluidPorts {
     ranges: Vec<([Temperature; 2], bool)>,
 }
 
+/// A point S can enter [l,h] at any T in [l,min(S,h)]. Material and heat
+/// are affine in T, so the two extreme yields span every feasible mixture.
+/// LP construction and receipt validation use the very same sparse edges.
+fn cooling_steps(
+    fixed: &[Temperature],
+    broad: [Temperature; 2],
+    physical: Option<&FluidComponent>,
+    capacity: f64,
+    mut step: impl FnMut(Temperature, f64),
+) {
+    let [lo, hi] = broad.map(Temperature::degrees);
+    let [lo, hi] = physical.map_or([lo, hi], |f| f.input_bounds(Some(lo), Some(hi)));
+    if lo > hi {
+        return;
+    }
+    // With zero capacity either endpoint suffices. Ordinary containment
+    // already handles a point inside the range.
+    if capacity == 0. {
+        let first = fixed.partition_point(|t| *t < broad[0]);
+        if let Some(&point) = fixed.get(first)
+            && point > broad[1]
+        {
+            step(point, 0.);
+        }
+        return;
+    }
+    // Only connect the first grade >= each endpoint. Hotter grades can
+    // reach it via the adjacent chain: c*(S-M) + c*(M-T) = c*(S-T).
+    // For S == T there is a direct containment edge.
+    for t in std::iter::once(lo).chain((hi > lo).then_some(hi)) {
+        let index = fixed.partition_point(|point| point.degrees() < t);
+        if let Some(&point) = fixed.get(index)
+            && point.degrees() > t
+        {
+            step(point, point.degrees() - t);
+        }
+    }
+}
+
 impl FluidPorts {
     fn push(&mut self, interval: [Temperature; 2], receives: bool) {
         if interval[0] == interval[1] {
@@ -361,36 +514,10 @@ impl FluidPorts {
             for &point in &self.fixed[first..end] {
                 step(point.point(), broad, 0.);
             }
-            if !receives || first == self.fixed.len() {
-                continue;
-            }
-            // A point S can enter [l,h] at any T in [l,min(S,h)].
-            // Both material and heat are affine in T, so the two extreme
-            // heat yields span every feasible mixture in a continuous LP.
-            // Clamp the bounds of a wildcard order to the physical fluid.
-            let [lo, hi] = broad.map(Temperature::degrees);
-            let [lo, hi] = physical.map_or([lo, hi], |f| f.input_bounds(Some(lo), Some(hi)));
-            if lo > hi {
-                continue;
-            }
-            // Only connect the first fixed grade >= each endpoint. Hotter
-            // grades can reach it via the adjacent chain below, releasing
-            // c*(S-M) + c*(M-T) = c*(S-T). If S==T we already have the
-            // direct containment edge. With zero heat capacity either
-            // endpoint suffices and no edge is needed inside the range.
-            if capacity == 0. {
-                if first == end {
-                    step(self.fixed[first].point(), broad, 0.);
-                }
-                continue;
-            }
-            for t in std::iter::once(lo).chain((hi > lo).then_some(hi)) {
-                let index = self.fixed.partition_point(|point| point.degrees() < t);
-                if let Some(&point) = self.fixed.get(index)
-                    && point.degrees() > t
-                {
-                    step(point.point(), broad, point.degrees() - t);
-                }
+            if receives && first != self.fixed.len() {
+                cooling_steps(&self.fixed, broad, physical, capacity, |point, delta| {
+                    step(point.point(), broad, delta);
+                });
             }
         }
         for pair in self.fixed.windows(2).rev() {

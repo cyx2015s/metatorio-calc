@@ -21,7 +21,7 @@ use serde::Serialize;
 
 use crate::{
     ExtractError, FluidPortRegistry,
-    extract::{check_profile_recipes, physical_rows},
+    extract::{check_profile_recipes, expanded_rows, physical_rows},
 };
 
 /// Physical fuel proposed for a receiver. A source ID names an active
@@ -238,13 +238,20 @@ impl<'a> ProductionDemand<'a> {
         else {
             return Err(ExtractError::NotSolved(format!("{status:?}")));
         };
+        let settlement = result
+            .map(|solved| FactoryBoundary::from_result(factory, solved, store))
+            .transpose()
+            .map_err(ExtractError::TargetBalance)?;
+        let transfers = result.map(|r| r.report.transfers.as_slice());
         let ctx = Context::new(store, game);
-        let mut active = physical_rows(factory, mechanics, flows, &ctx, registry)?;
+        let rows = expanded_rows(factory, mechanics, &ctx, registry)?;
+        let unplaced_heat = Self::cooling_watts(&rows, flows, transfers)?;
+        let mut active = physical_rows(rows, factory, flows, &ctx, registry)?;
         for row in &mut active.rows {
             row.finish(&ctx)?;
         }
-        let settlement = if let Some(result) = result {
-            FactoryBoundary::from_result(factory, result, store)
+        let settlement = if let Some(complete) = settlement {
+            complete
         } else {
             // A hand-written witness may omit the physical balance of an
             // expression member. Never substitute a port for a missing trade.
@@ -257,9 +264,9 @@ impl<'a> ProductionDemand<'a> {
                 }
             }
             FactoryBoundary::from_status(factory, flows, |flow| net.get(flow).map(|s| s.value()))
-        }
-        .map_err(ExtractError::TargetBalance)?;
-        let mut demand = Self {
+                .map_err(ExtractError::TargetBalance)?
+        };
+        let demand = Self {
             label: "Unnamed factory",
             factory,
             status,
@@ -267,14 +274,14 @@ impl<'a> ProductionDemand<'a> {
             registry,
             game,
             balances: flows,
-            transfers: result.map(|r| r.report.transfers.as_slice()),
+            transfers,
             settlement,
             rows: active.rows,
             inferred_fuels: active.inferred_fuels,
             fuel_assignments: active.fuel_assignments,
-            unplaced_heat: None,
+            unplaced_heat,
         };
-        demand.unplaced_heat = demand.reconcile()?;
+        demand.reconcile()?;
         Ok(demand)
     }
 
@@ -421,83 +428,110 @@ impl<'a> ProductionDemand<'a> {
     }
 }
 
+#[derive(Default)]
+struct PortBalance {
+    net: CompensatedSum,
+    gross: f64,
+    solved: Option<f64>,
+}
+
+impl PortBalance {
+    fn add(&mut self, rate: f64) {
+        self.net.add(rate);
+        self.gross += rate.abs();
+    }
+
+    // Scale roundoff by actual throughput. A floor in absolute units
+    // would silently discard small but completely missing shipments.
+    fn agrees(&self, actual: f64, expected: f64) -> bool {
+        (actual - expected).abs() <= 1e-8 * self.gross.max(expected.abs())
+    }
+}
+
 impl ProductionDemand<'_> {
-    // Two wrong thermal steps can have the correct total. Recheck the
-    // enthalpy released on each exact temperature drop against the actual
-    // fluid, without generating candidate edges or optimizing a new route.
-    fn cooling_watts(&self, edge: &ResourceTransfer) -> Result<Option<f64>, ExtractError> {
-        use metatorio_data::{FluidComponent, store::PrototypeGroup};
-        let invalid = || ExtractError::TargetBalance(format!("普通工厂的资源转换无效 {edge:?}"));
-        let watts = edge.released_heat_watts;
-        if edge.location.is_some()
-            || edge.from == edge.to
-            || edge.from.internal()
-            || edge.to.internal()
-            || !edge.amount.is_finite()
-            || edge.amount <= 0.
-            || !watts.is_finite()
-            || watts < 0.
-        {
-            return Err(invalid());
-        }
-        match (&edge.from, &edge.to) {
-            (
-                DualVar::Fluid {
-                    name,
-                    temperature: a,
-                },
-                DualVar::Fluid {
-                    name: other,
-                    temperature: b,
-                },
-            ) => {
-                if name != other || a[0] > a[1] || b[0] > b[1] {
-                    return Err(invalid());
-                }
-                if b[0] <= a[0] && a[1] <= b[1] && watts == 0. {
-                    return Ok(None);
-                }
-                if a[0] != a[1] || b[0] != b[1] || a[0] <= b[0] {
-                    return Err(invalid());
-                }
-                let heat = self
-                    .store
-                    .get(PrototypeGroup::Fluid, name)
-                    .and_then(|p| p.component::<FluidComponent>())
-                    .ok_or_else(invalid)?
-                    .heat_capacity()
-                    .amount;
-                let expected = heat * (f64::from(a[0]) - f64::from(b[0])) * edge.amount;
-                if !expected.is_finite() || (expected - watts).abs() > 1e-8 * expected.max(1.) {
-                    return Err(invalid());
-                }
-                Ok(Some(watts))
+    // Rebinding a wildcard energy inlet to a named fluid removes *both*
+    // heat ports. Check them before that substitution, while each signed
+    // machine contribution and each named-to-wildcard edge is observable.
+    fn cooling_watts(
+        rows: &[ProductionRow<'_>],
+        balances: &[FlowBalance],
+        transfers: Option<&[ResourceTransfer]>,
+    ) -> Result<Option<f64>, ExtractError> {
+        use ExtractError::TargetBalance as invalid;
+        let mut heat = AIndexMap::<&str, PortBalance>::default();
+        for balance in balances {
+            if let DualVar::FluidHeat { filter } = &balance.flow {
+                heat.entry(filter).or_default().solved = Some(balance.amount);
             }
-            (DualVar::Fluid { .. }, _) | (_, DualVar::Fluid { .. }) => Err(invalid()),
-            _ if watts != 0. => Err(invalid()),
-            _ => Ok(None),
         }
+        let mut add = |filter, rate| heat.entry(filter).or_default().add(rate);
+        for (flow, rate) in rows.iter().flat_map(ProductionRow::ports) {
+            if let DualVar::FluidHeat { filter } = flow {
+                add(filter, rate);
+            }
+        }
+        let mut cooling = CompensatedSum::default();
+        for edge in transfers.unwrap_or_default() {
+            // FactoryBoundary has verified direction and the native yield
+            // of each column. Never coalesce two endpoint columns first.
+            match (&edge.from, &edge.to) {
+                (DualVar::Fluid { name, .. }, _) if edge.released_heat_watts > 0. => {
+                    add(name, edge.released_heat_watts);
+                    cooling.add(edge.released_heat_watts);
+                }
+                (DualVar::FluidHeat { filter: a }, DualVar::FluidHeat { filter: b }) => {
+                    add(a, -edge.amount);
+                    add(b, edge.amount);
+                }
+                _ => {}
+            }
+        }
+        #[cfg(test)]
+        let mut scale = 0.;
+        for (filter, port) in heat {
+            let q = port.net.value();
+            if !q.is_finite() || !port.gross.is_finite() {
+                return Err(invalid(format!("流体 {filter:?} 的热量汇总溢出")));
+            }
+            #[cfg(test)]
+            if transfers.is_none() {
+                // Hand-written geometry fixtures have no transfer ledger.
+                if let Some(solved) = port.solved {
+                    cooling.add(solved);
+                    cooling.add(-q);
+                    scale += port.gross + solved.abs();
+                }
+                continue;
+            }
+            let solved = port.solved.unwrap_or_default();
+            if !port.agrees(q, solved) {
+                return Err(invalid(format!(
+                    "流体 {filter:?} 的换热与降温合计 {q} W，与求解记录 {solved} W 不符。"
+                )));
+            }
+        }
+        let watts = cooling.value();
+        if !watts.is_finite() {
+            return Err(invalid("流体降温热量汇总溢出".into()));
+        }
+        #[cfg(test)]
+        if transfers.is_none() {
+            return Ok((watts.abs() > 1e-10 * scale.max(1.)).then_some(watts));
+        }
+        Ok((watts > 0.).then_some(watts))
     }
 
     /// A stale solve must not invent a missing purchase or cover changed equipment.
     /// Compare temperature and heat grades individually only when the
     /// exact transfers are known. Never count them as machine ports.
-    fn reconcile(&self) -> Result<Option<f64>, ExtractError> {
+    fn reconcile(&self) -> Result<(), ExtractError> {
         use ExtractError::TargetBalance as invalid;
-        #[derive(Default)]
-        struct Totals {
-            net: CompensatedSum,
-            gross: f64,
-            solved: Option<f64>,
-        }
-        let mut rates = AIndexMap::<&DualVar, Totals>::default();
+        let mut rates = AIndexMap::<&DualVar, PortBalance>::default();
         for (flow, port) in self.settlement.ports() {
             rates.entry(flow).or_default().solved = port.solved;
         }
         for (flow, rate) in self.activities().flat_map(ProductionRow::ports) {
-            let b = rates.entry(flow).or_default();
-            b.net.add(rate);
-            b.gross += rate.abs();
+            rates.entry(flow).or_default().add(rate);
         }
         // A separately purchased abstract watt has no LP item column.
         // Undo exactly that physical substitution for this comparison.
@@ -518,61 +552,35 @@ impl ProductionDemand<'_> {
                     | DualVar::Heat
             )
         };
-        let mut released = None::<CompensatedSum>;
         for edge in self.transfers.unwrap_or_default() {
-            if let Some(watts) = self.cooling_watts(edge)? {
-                released.get_or_insert_default().add(watts);
-            }
             if thermal(&edge.from) || thermal(&edge.to) {
                 for (flow, value) in [(&edge.from, -edge.amount), (&edge.to, edge.amount)] {
-                    let b = rates.entry(flow).or_default();
-                    b.net.add(value);
-                    b.gross += value.abs();
+                    rates.entry(flow).or_default().add(value);
                 }
             }
         }
 
         #[cfg(test)]
         let mut sources = None;
-        let mut cooling = CompensatedSum::default();
-        let mut heat_scale = 0.;
         for (flow, b) in rates {
             let physical = b.net.value();
             if !physical.is_finite() || !b.gross.is_finite() {
                 return Err(invalid(format!("物理总流量溢出 {flow:?}")));
             }
             match flow {
-                // Named heat merging into wildcard heat preserves this
-                // sum. A positive residual is heat extracted by cooling
-                // conversions, which are not physical pipe connections.
-                DualVar::FluidHeat { .. } => {
-                    if let Some(solved) = b.solved {
-                        cooling.add(solved);
-                        cooling.add(-physical);
-                        heat_scale += b.gross + solved.abs();
-                    }
-                    continue;
-                }
                 DualVar::Item(_) | DualVar::Electricity => {}
-                _ if self.transfers.is_some() && thermal(flow) => {
-                    if (physical - b.solved.unwrap_or_default()).abs() > 1e-8 * b.gross.max(1.) {
-                        return Err(invalid(format!(
-                            "物理展开与资源转换合计 {physical} 未能还原求解记录 {flow:?}，请重新求解。"
-                        )));
-                    }
-                    continue;
-                }
+                _ if self.transfers.is_some() && thermal(flow) => {}
                 _ => continue,
             }
             // Full results already settled the signed order against the
             // actual purchases and disposals. Here only verify that the
             // proposed physical ports reproduce the solver's machine net.
-            if let Some(solved) = b.solved.or(self.transfers.map(|_| 0.)) {
-                if (physical - solved).abs() > 1e-8 * b.gross.max(solved.abs()) {
-                    return Err(invalid(format!(
-                        "物理展开 {flow:?} 的净流量 {physical} 与求解记录 {solved} 不符，请重新求解。"
-                    )));
-                }
+            if let Some(solved) = b.solved.or(self.transfers.map(|_| 0.))
+                && !b.agrees(physical, solved)
+            {
+                return Err(invalid(format!(
+                    "物理展开与资源转换合计 {flow:?} 的净流量 {physical} 与求解记录 {solved} 不符，请重新求解。"
+                )));
             }
             #[cfg(test)]
             if self.transfers.is_none() {
@@ -607,30 +615,6 @@ impl ProductionDemand<'_> {
                 }
             }
         }
-        let heat = cooling.value();
-        if !heat.is_finite() || !heat_scale.is_finite() {
-            return Err(invalid("流体热量汇总溢出".into()));
-        }
-        if self.transfers.is_some() {
-            let watts = released.map(|s| s.value());
-            let exact = watts.unwrap_or_default();
-            // Rebinding explicitly supplied steam can remove a large pair
-            // of opposite heating/cooling terms from the physical point.
-            for fuel in &self.fuel_assignments {
-                if matches!(fuel.fuel, DualVar::Fluid { .. }) {
-                    heat_scale += fuel.watts;
-                }
-            }
-            if !exact.is_finite()
-                || !heat_scale.is_finite()
-                || (heat - exact).abs() > 1e-8 * heat_scale.max(1.)
-            {
-                return Err(invalid(format!(
-                    "流体降温释放 {exact} W，与求解热量差额 {heat} W 不符。"
-                )));
-            }
-            return Ok(watts);
-        }
-        Ok((heat.abs() > 1e-10 * heat_scale.max(1.)).then_some(heat))
+        Ok(())
     }
 }

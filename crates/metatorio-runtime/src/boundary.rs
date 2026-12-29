@@ -5,7 +5,9 @@
 use crate::{
     FactoryFrame, FlowBalance, SolveResult, SolveStatus,
     flow::FlowKey,
-    solve::{SolveDiagnostics, factory_source_prices, inputs::Targets, unconstrained_flow},
+    solve::{
+        SolveDiagnostics, conversion, factory_source_prices, inputs::Targets, unconstrained_flow,
+    },
 };
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
@@ -52,7 +54,11 @@ impl FactoryBoundary {
         let SolveStatus::Solved { flows, .. } = &result.status else {
             return Err("工厂未求解成功。".into());
         };
-        Self::read(factory, flows, Some((&result.report, store)), |_| None)
+        let settled = Self::read(factory, flows, Some((&result.report, store)), |_| None)?;
+        conversion::check_factory_transfers(store, flows, &result.report.transfers, |key| {
+            settled.get(key).is_some_and(|port| port.solved.is_some())
+        })?;
+        Ok(settled)
     }
 
     /// An explicitly sparse witness cannot certify any purchases or

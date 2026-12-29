@@ -1039,15 +1039,14 @@ pub(crate) fn check_module_requests<'a>(
     Ok(())
 }
 
-/// Reconstruct gross recipe ports and allocate actual item fuel before
-/// choosing an engine. Net LP flows alone erase catalyst circulation.
-pub(crate) fn physical_rows<'a>(
+/// Reconstruct gross recipe ports before assigning physical fuel. At
+/// this point even the abstract heat ports still match the LP exactly.
+pub(crate) fn expanded_rows<'a>(
     factory: &'a FactoryFrame,
     mechanics: &'a [metatorio_runtime::solve::MechanicSolution],
-    balances: &[metatorio_runtime::solve::FlowBalance],
     ctx: &Context<'_>,
     ports: &FluidPortRegistry,
-) -> Result<PhysicalRows<'a>, ExtractError> {
+) -> Result<Vec<crate::ProductionRow<'a>>, ExtractError> {
     // Resolve identities like the LP and its workload audit. Walk the
     // solution, not the lookup table, to preserve attribution order.
     let entry_by_id = factory
@@ -1150,6 +1149,16 @@ pub(crate) fn physical_rows<'a>(
             supplemental: Default::default(),
         });
     }
+    Ok(active)
+}
+
+pub(crate) fn physical_rows<'a>(
+    mut active: Vec<crate::ProductionRow<'a>>,
+    factory: &FactoryFrame,
+    balances: &[metatorio_runtime::solve::FlowBalance],
+    ctx: &Context<'_>,
+    ports: &FluidPortRegistry,
+) -> Result<PhysicalRows<'a>, ExtractError> {
     let mut fuel_assignments = Vec::new();
     fuel::restore_fluid_inputs(&mut active, ports, ctx, &mut fuel_assignments)?;
     let inferred_fuels = fuel::assign(&mut active, factory, balances, ctx, &mut fuel_assignments)?;

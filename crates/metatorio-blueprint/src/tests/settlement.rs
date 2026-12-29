@@ -9,6 +9,8 @@ use metatorio_runtime::{
 };
 use serde_json::{Value, json};
 
+mod cooling;
+
 fn item(name: &str) -> DualVar {
     DualVar::Item(IdWithQuality::from(name))
 }
@@ -31,11 +33,15 @@ impl Order {
             }},
             "recipe":recipes
         });
-        factory["id"] = json!(2);
         factory["mechanics"] = Value::Array(recipes.as_object().unwrap().keys().map(|key| json!({
             "id":3,"enabled":true,"mechanic":{"type":"recipe","recipe":IdWithQuality::from(key.as_str()),
                 "machine":IdWithQuality::from("press")}
         })).collect());
+        Self::from_dump(factory, dump)
+    }
+
+    fn from_dump(mut factory: Value, dump: Value) -> Self {
+        factory["id"] = json!(2);
         let doc = serde_json::from_value(
             json!({"projects":[{"id":1,"context_id":"test","factories":[factory]}]}),
         )

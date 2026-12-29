@@ -124,18 +124,12 @@ pub fn extract_factory_graph(
         });
     }
 
+    // The shared boundary verifies direction, identity, amount and heat
+    // yield of each conversion before its material is routed.
+    let settled = FactoryBoundary::from_result(factory, solution, &snapshot.store)?;
     for transfer in &solution.report.transfers {
-        if !material(&transfer.from) && !material(&transfer.to) {
+        if !material(&transfer.from) {
             continue;
-        }
-        let compatible = matches!((&transfer.from, &transfer.to),
-            (DualVar::Fluid { name: a, .. }, DualVar::Fluid { name: b, .. }) if a == b);
-        if !compatible
-            || transfer.location.is_some()
-            || !transfer.amount.is_finite()
-            || transfer.amount <= 0.
-        {
-            return Err("普通工厂解含无效的物料转换".into());
         }
         ports.entry(transfer.to.clone()).or_default().incoming += 1;
         let to = ports.get_index_of(&transfer.to).unwrap();
@@ -145,7 +139,6 @@ pub fn extract_factory_graph(
             .transfers
             .push((to, transfer.amount));
     }
-    let settled = FactoryBoundary::from_result(factory, solution, &snapshot.store)?;
     for (key, balance) in settled.ports().filter(|(key, _)| material(key)) {
         let e = balance.exchange.expect("complete solution");
         let order = balance.goal.unwrap_or_default();
