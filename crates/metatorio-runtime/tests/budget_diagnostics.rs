@@ -46,6 +46,7 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
         "surface":{"space-platform":{"surface_properties":{"pressure":0}}},
         "assembling-machine":{"press":{"crafting_speed":1,"crafting_categories":["crafting"],
             "surface_conditions":[{"property":"pressure","min":1}],
+            "fluid_boxes":[{"production_type":"output"}],
             "energy_usage":"0J","energy_source":{"type":"void"}}},
         "recipe":{"stamp":{"category":"crafting","enabled":true,"energy_required":1,
             "ingredients":[{"type":"item","name":"ore","amount":1}],

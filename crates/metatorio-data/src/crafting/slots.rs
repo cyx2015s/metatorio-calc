@@ -15,8 +15,8 @@ impl FluidBoxClaim {
     }
 }
 
-/// A present but empty table is explicit evidence that there are no recipe
-/// boxes. The component keeps an absent field as None for partial dumps.
+/// Machine recipe capacity is declared by its boxes. Omission means zero.
+/// Different pipe connections on one box still share that single storage.
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(transparent)]
 pub struct FluidBoxes {
@@ -25,8 +25,6 @@ pub struct FluidBoxes {
     inputs: usize,
     #[serde(skip)]
     outputs: usize,
-    #[serde(skip)]
-    shared: bool,
 }
 
 impl<'de> Deserialize<'de> for FluidBoxes {
@@ -45,11 +43,8 @@ impl From<Vec<FluidBox>> for FluidBoxes {
             match b.production_type.as_deref() {
                 Some("input") => result.inputs += 1,
                 Some("output") => result.outputs += 1,
-                Some("input-output") => {
-                    result.inputs += 1;
-                    result.outputs += 1;
-                    result.shared = true;
-                }
+                // Factorio 2.1.22 ProductionType reserves input-output for
+                // heat-in-place boilers. It grants no recipe storage.
                 _ => {}
             }
         }
@@ -95,10 +90,6 @@ impl Allocation {
         } else {
             self.high.contains(&i)
         }
-    }
-
-    fn used(&self, i: usize) -> bool {
-        self.automatic != 0 || self.reserved(i)
     }
 
     fn check<'a>(
@@ -189,49 +180,17 @@ impl CraftingMachineComponent {
     /// Recipe boxes only. The energy source has its own inlet. A box filter
     /// cannot exclude a fluid here: assembling machines ignore those filters.
     pub fn supports_fluid_input(&self) -> bool {
-        self.fluid_boxes
-            .as_ref()
-            .is_some_and(|boxes| boxes.inputs > 0)
+        self.fluid_boxes.inputs > 0
     }
 
     pub fn check_recipe_fluids(
         &self,
         recipe: &RecipeComponent,
     ) -> Result<(), RecipeMismatch<'static>> {
-        let Some(boxes) = &self.fluid_boxes else {
-            // Preserve the existing positive-evidence requirement for inlets.
-            // Some legacy extracts omit all boxes on output-only machines.
-            return if recipe.requires_fluid_input() {
-                Err(RecipeMismatch::FluidInput)
-            } else {
-                Ok(())
-            };
-        };
-        if boxes.inputs == 0 && recipe.requires_fluid_input() {
-            return Err(RecipeMismatch::FluidInput);
-        }
-        let input = Allocation::check(boxes.inputs, recipe.fluid_inputs())
+        Allocation::check(self.fluid_boxes.inputs, recipe.fluid_inputs())
             .map_err(RecipeMismatch::InputSlots)?;
-        let output = Allocation::check(boxes.outputs, recipe.fluid_outputs())
+        Allocation::check(self.fluid_boxes.outputs, recipe.fluid_outputs())
             .map_err(RecipeMismatch::OutputSlots)?;
-        // A bidirectional box is still a single storage.
-        if boxes.shared {
-            let (mut i, mut o) = (0, 0);
-            for b in &boxes.boxes {
-                match b.production_type.as_deref() {
-                    Some("input") => i += 1,
-                    Some("output") => o += 1,
-                    Some("input-output") => {
-                        if input.used(i) && output.used(o) {
-                            return Err(RecipeMismatch::SharedSlot);
-                        }
-                        i += 1;
-                        o += 1;
-                    }
-                    _ => {}
-                }
-            }
-        }
         Ok(())
     }
 }

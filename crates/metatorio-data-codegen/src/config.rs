@@ -988,6 +988,9 @@ pub enum FieldAction {
     /// 用于内联声明的类型（schema 中无法命名的 union/tuple 等）——
     /// 在 metatorio-data 手写具名类型（实现 Deserialize）后在此指定。
     Type(&'static str),
+    /// 字段缺失时使用组件的 Default。字段存在时仍按指定类型严格解析。
+    /// 仅用于协议已经定义了缺省值的字段。
+    DefaultType(&'static str),
     /// 完全跳过该字段（不生成、不反序列化）。
     Skip,
 }
@@ -1129,12 +1132,12 @@ macro_rules! ty {
 /// fire_flicker_enabled 与计算无关 → 完全跳过。
 pub const DEFAULT_FIELD_RULES: &[FieldRule] = &[
     ty!("FluidBox", "production_type", "String"),
-    // Retain missing vs explicitly empty lists and index the directions once.
-    ty!(
-        "CraftingMachinePrototype",
-        "fluid_boxes",
-        "crate::crafting::FluidBoxes"
-    ),
+    // An omitted list supplies zero recipe boxes. Index the directions once.
+    FieldRule {
+        struct_name: "CraftingMachinePrototype",
+        field_name: "fluid_boxes",
+        action: FieldAction::DefaultType("crate::crafting::FluidBoxes"),
+    },
     ty!("BoilerPrototype", "mode", "crate::types::BoilerMode"),
     skip!("BoilerPrototype", "fire_flicker_enabled"),
     skip!("EntityPrototype", "map_color"),

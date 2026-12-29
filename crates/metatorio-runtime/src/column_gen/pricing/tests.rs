@@ -338,7 +338,8 @@ fn fixture_with(
             "crafting_categories":[name], "crafting_speed":1.5,"module_slots":3,
             "allowed_effects":["speed","quality","consumption","pollution","productivity"],
             "energy_source":source,"energy_usage":"120kW","quality_affects_energy_usage":true,
-            "heating_energy":"14kW","fluid_boxes":[{"production_type":"input"}],
+            "heating_energy":"14kW",
+            "fluid_boxes":[{"production_type":"input"},{"production_type":"output"}],
             "collision_box":[[-1.5,-1.5],[1.5,1.5]], "launch_to_space_platforms":name=="weight",
             "lift_weight":1200,"rocket_parts_required":5,"to_be_inserted_to_rocket_inventory_size":3
         });

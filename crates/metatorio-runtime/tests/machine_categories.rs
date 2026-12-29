@@ -343,8 +343,7 @@ fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
                 let component = r.component::<CraftingMachineComponent>()?;
                 let boxes = &raw[&r.type_][&r.name]["fluid_boxes"];
                 let mut inputs = 0;
-                // Incomplete extracts only require positive evidence for inlets.
-                let mut outputs = if boxes.is_null() { usize::MAX } else { 0 };
+                let mut outputs = 0;
                 for b in boxes.as_array().into_iter().flatten() {
                     match b["production_type"].as_str() {
                         Some("input") => inputs += 1,
@@ -388,7 +387,8 @@ fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
                 );
                 kept += usize::from(eligible);
                 removed += usize::from(category && fits && fixed_other);
-                blocked += usize::from(category && !fixed_other && in_slots > 0 && !fits);
+                let passed_old_inlet_check = inputs == 0 || in_slots > 0;
+                blocked += usize::from(category && !fixed_other && passed_old_inlet_check && !fits);
             }
         }
         assert!(kept > 0);
@@ -398,7 +398,7 @@ fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
             modules::check_core_miner(&store);
         }
         eprintln!(
-            "{file}: checked {pairs} pairs, retained {kept}, excluded {removed} non-preset recipes and {blocked} incompatible with present fluid slots"
+            "{file}: checked {pairs} pairs, retained {kept}, excluded {removed} non-preset recipes and {blocked} with insufficient fluid slots missed by the old inlet check"
         );
     }
 }

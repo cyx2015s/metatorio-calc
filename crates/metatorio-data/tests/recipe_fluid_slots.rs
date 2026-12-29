@@ -10,7 +10,7 @@ fn machine(boxes: Value) -> CraftingMachineComponent {
 }
 
 #[test]
-fn an_unknown_outlet_is_distinct_from_a_known_missing_one() {
+fn missing_or_empty_boxes_never_supply_recipe_capacity() {
     let only_product: RecipeComponent = serde_json::from_value(json!({
         "results":[{"type":"fluid","name":"oil","amount":1}]
     }))
@@ -20,20 +20,22 @@ fn an_unknown_outlet_is_distinct_from_a_known_missing_one() {
     }))
     .unwrap();
     let absent: CraftingMachineComponent = serde_json::from_value(json!({})).unwrap();
-    assert!(absent.fluid_boxes.is_none());
-    assert!(absent.check_recipe_fluids(&only_product).is_ok());
-    assert_eq!(
-        absent.check_recipe_fluids(&only_input),
-        Err(RecipeMismatch::FluidInput)
-    );
-    for boxes in [
-        json!([]),
-        json!({}),
-        json!([{}]),
-        json!([{"production_type":"input"}]),
+    for host in [
+        absent,
+        machine(json!([])),
+        machine(json!({})),
+        machine(json!([{}])),
+        machine(json!([{"production_type":"input-output"}])),
+        machine(json!([{"production_type":"none"}])),
     ] {
-        let host = machine(boxes);
-        assert_eq!(host.fluid_boxes.as_ref().unwrap().outputs(), 0);
+        assert_eq!(host.fluid_boxes.outputs(), 0);
+        assert_eq!(
+            host.check_recipe_fluids(&only_input),
+            Err(RecipeMismatch::InputSlots(FluidSlotError::Capacity {
+                required: 1,
+                available: 0
+            }))
+        );
         assert_eq!(
             host.check_recipe_fluids(&only_product),
             Err(RecipeMismatch::OutputSlots(FluidSlotError::Capacity {
@@ -79,7 +81,7 @@ fn indexes_survive_both_component_formats_and_are_direction_local() {
         {"production_type":"none"},{"production_type":"output","filter":"water"}
     ]));
     assert_eq!(host.check_recipe_fluids(&recipe), Ok(()));
-    let boxes = host.fluid_boxes.as_ref().unwrap();
+    let boxes = &host.fluid_boxes;
     assert_eq!(boxes.boxes().len(), 6);
     assert_eq!(
         assign_fluid_boxes(boxes.inputs(), recipe.fluid_inputs()).unwrap(),
@@ -174,15 +176,28 @@ fn fixed_claims_reserve_only_present_slots_before_automatic_distribution() {
 }
 
 #[test]
-fn a_shared_storage_cannot_hold_feed_and_waste_simultaneously() {
-    let host = machine(json!([{"production_type":"input-output"}]));
+fn repeated_fluid_names_at_distinct_temperatures_are_separate_storages() {
+    // A Py recipe returns the same material at two different temperatures.
     let recipe: RecipeComponent = serde_json::from_value(json!({
-        "ingredients":[{"type":"fluid","name":"oil","amount":1}],
-        "results":[{"type":"fluid","name":"gas","amount":1}]
+        "results":[{"type":"fluid","name":"water","temperature":20,"amount":1},
+                   {"type":"fluid","name":"water","temperature":10,"amount":1}]
     }))
     .unwrap();
+    let output = json!({"production_type":"output"});
     assert_eq!(
-        host.check_recipe_fluids(&recipe),
-        Err(RecipeMismatch::SharedSlot)
+        machine(json!([output])).check_recipe_fluids(&recipe),
+        Err(RecipeMismatch::OutputSlots(FluidSlotError::Capacity {
+            required: 2,
+            available: 1
+        }))
+    );
+    assert!(
+        machine(json!([output, output, output]))
+            .check_recipe_fluids(&recipe)
+            .is_ok()
+    );
+    assert_eq!(
+        assign_fluid_boxes(3, recipe.fluid_outputs()).unwrap(),
+        [vec![0, 1], vec![2]]
     );
 }

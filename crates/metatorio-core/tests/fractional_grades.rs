@@ -113,6 +113,11 @@ fn negative_default_is_not_a_zero_degree_source_of_free_heat() {
 #[test]
 fn equipment_and_recipe_terms_use_the_same_real_bounds_and_disjoint_inputs_fail_closed() {
     let mut d = data();
+    // Distinct storage is required for the two inlet temperature ranges.
+    d["assembling-machine"]["press"]["fluid_boxes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"production_type":"input"}));
     d["recipe"]["cycle"]["ingredients"] = json!([
         {"type":"fluid","name":"f","amount":1,"minimum_temperature":-1,"maximum_temperature":-0.125},
         {"type":"item","name":"ore","amount":1},

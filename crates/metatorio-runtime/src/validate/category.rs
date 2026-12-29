@@ -112,12 +112,8 @@ pub(crate) fn machine_pair<'s>(
                         let reason = match reason {
                             RecipeMismatch::Category => "制造类别不匹配".to_string(),
                             RecipeMismatch::Fixed(name) => format!("设备固定使用配方 {name}"),
-                            RecipeMismatch::FluidInput => "设备缺少配方流体输入口".to_string(),
                             RecipeMismatch::InputSlots(error) => fluid_slot_error("输入", error),
                             RecipeMismatch::OutputSlots(error) => fluid_slot_error("输出", error),
-                            RecipeMismatch::SharedSlot => {
-                                "配方的流体输入和输出占用了同一槽位".to_string()
-                            }
                             RecipeMismatch::NotCrafter => "设备没有制造能力".to_string(),
                         };
                         RuntimeError::InvalidValue(format!(
@@ -164,7 +160,7 @@ fn fluid_slot_error(direction: &str, error: metatorio_data::crafting::FluidSlotE
             available,
         } => format!("需要 {required} 个，设备仅有 {available} 个"),
     };
-    format!("配方流体{direction}槽位不匹配（{detail}）")
+    format!("配方流体{direction}口不匹配（{detail}）")
 }
 
 pub(super) fn check(

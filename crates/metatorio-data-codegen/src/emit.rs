@@ -466,11 +466,8 @@ fn collect_refs(
 ) {
     for prop in props {
         // 字段级覆盖：Skip 不产生引用；Type 引用手写类型（不在此收集）
-        if let Some(action) = config.field_rule(schema_name, &prop.base.name) {
-            match action {
-                crate::config::FieldAction::Skip => continue,
-                crate::config::FieldAction::Type(_) => continue,
-            }
+        if config.field_rule(schema_name, &prop.base.name).is_some() {
+            continue;
         }
         let mapped = type_map::map(schema, config, &prop.type_);
         collect_refs_from_mapped(&mapped, candidates, refs);
@@ -618,13 +615,15 @@ fn emit_struct(
         // 字段级覆盖规则（优先于类型级映射与忽略集）
         if let Some(action) = config.field_rule(schema_name, &prop.base.name) {
             match action {
-                crate::config::FieldAction::Type(ty) => {
+                crate::config::FieldAction::Type(ty)
+                | crate::config::FieldAction::DefaultType(ty) => {
                     let field_name = rust_field_name(&prop.base.name);
-                    let field_ty = if prop.optional {
-                        format!("Option<{ty}>")
-                    } else {
-                        ty.to_string()
-                    };
+                    let field_ty =
+                        if prop.optional && matches!(action, crate::config::FieldAction::Type(_)) {
+                            format!("Option<{ty}>")
+                        } else {
+                            ty.to_string()
+                        };
                     fields.push_str(&format!("{doc}    pub {field_name}: {field_ty},\n"));
                     stats.fields += 1;
                     continue;

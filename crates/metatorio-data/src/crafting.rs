@@ -17,10 +17,6 @@ impl RecipeComponent {
             .map(String::as_str)
             .chain(names.is_empty().then_some("crafting"))
     }
-
-    pub fn requires_fluid_input(&self) -> bool {
-        self.fluid_inputs().next().is_some()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,10 +24,8 @@ pub enum RecipeMismatch<'a> {
     NotCrafter,
     Category,
     Fixed(&'a str),
-    FluidInput,
     InputSlots(FluidSlotError),
     OutputSlots(FluidSlotError),
-    SharedSlot,
 }
 
 impl<'w> PrototypeRecord<'w> {
@@ -118,9 +112,13 @@ mod tests {
             (json!([{"production_type":"none"}]), false),
             (json!([{"production_type":"output"}]), false),
             (json!([{"production_type":"input"}]), true),
-            (json!([{"production_type":"input-output"}]), true),
+            (json!([{"production_type":"input-output"}]), false),
         ] {
-            let machine: CraftingMachineComponent=serde_json::from_value(json!({"fluid_boxes":boxes,"energy_source":{"type":"fluid","fluid_box":{"production_type":"input"}}})).unwrap();
+            let machine: CraftingMachineComponent = serde_json::from_value(json!({
+                "fluid_boxes":boxes,
+                "energy_source":{"type":"fluid","fluid_box":{"production_type":"input"}}
+            }))
+            .unwrap();
             assert_eq!(machine.check_recipe_fluids(&fluid).is_ok(), expected);
             assert!(machine.check_recipe_fluids(&solid).is_ok());
         }
