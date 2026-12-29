@@ -19,9 +19,30 @@ pub(super) struct Slot {
     ports: OnceLock<metatorio_blueprint::plugin::CachedPorts>,
 }
 
+/// A native view needs only the translation table. Holding this handle
+/// neither keeps old prototypes alive nor builds the desktop catalog.
+#[derive(Clone)]
+pub struct CatalogLabels {
+    pub stamp: CatalogStamp,
+    pub names: Arc<HashMap<String, String>>,
+}
+
+/// May read locale.json on first use. Call from a worker without the
+/// runtime lock and discard a late result if the selected catalog changed.
+pub fn catalog_labels(
+    state: &AppState,
+    id: &str,
+    store: &Arc<PrototypeStore>,
+) -> Result<CatalogLabels, String> {
+    let slot = Slot::for_store(state, id, store)?;
+    let names = slot.labels().clone();
+    let (_, stamp) = slot.identity(state)?;
+    Ok(CatalogLabels { stamp, names })
+}
+
 #[derive(Default)]
 struct Labels {
-    names: HashMap<String, String>,
+    names: Arc<HashMap<String, String>>,
     retry: bool,
 }
 
@@ -135,7 +156,7 @@ impl Slot {
         Ok(slot)
     }
 
-    fn labels(&self) -> &HashMap<String, String> {
+    fn labels(&self) -> &Arc<HashMap<String, String>> {
         let labels = self.labels.get_or_init(|| {
             let Some(path) = &self.path else {
                 return Labels::default();
@@ -148,7 +169,7 @@ impl Slot {
             };
             Labels {
                 retry: names.is_none(),
-                names: names.unwrap_or_default(),
+                names: Arc::new(names.unwrap_or_default()),
             }
         });
         &labels.names
@@ -184,10 +205,8 @@ impl Slot {
 
     // Validate the exact store used by the worker before attesting to its
     // generation. The same context ID may have been reinstalled during IO.
-    fn publish(&self, state: &AppState, index: CatalogIndex) -> Result<PublishedCatalog, String> {
-        // Leave the large index outside this closure. On failure it must
-        // be dropped after releasing the runtime lock too.
-        let (session, stamp) = with_runtime(state, |runtime| {
+    fn identity(&self, state: &AppState) -> Result<(String, CatalogStamp), String> {
+        with_runtime(state, |runtime| {
             let store = self
                 .store
                 .upgrade()
@@ -201,7 +220,13 @@ impl Slot {
                 locale: self.instance.as_deref().copied(),
             };
             Ok((runtime.workspace_id().wire_session(), stamp))
-        })?;
+        })
+    }
+
+    fn publish(&self, state: &AppState, index: CatalogIndex) -> Result<PublishedCatalog, String> {
+        // Leave the large index outside the validation closure. On
+        // failure it must be dropped after releasing the runtime lock.
+        let (session, stamp) = self.identity(state)?;
         Ok(PublishedCatalog {
             session,
             stamp,

@@ -2155,6 +2155,7 @@ pub struct ProjectFileOpen {
 
 mod cache;
 mod catalog;
+pub use catalog::{CatalogLabels, catalog_labels};
 pub(crate) use catalog::{catalog_for_store, catalog_index_for};
 mod profiles;
 pub use profiles::{ProfileSummary, install_profile, preview_profile, profile_rules};
@@ -3329,14 +3330,15 @@ pub async fn sync_document(
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let state = host.state();
-        let (task, project_paths, active_context, catalog_stamps) = with_runtime(state, |runtime| {
-            Ok((
-                runtime.sync_task(base),
-                project_io::project_paths(state, runtime)?,
-                runtime.active_context().map(str::to_owned),
-                catalog::stamps(state, runtime)?,
-            ))
-        })?;
+        let (task, project_paths, active_context, catalog_stamps) =
+            with_runtime(state, |runtime| {
+                Ok((
+                    runtime.sync_task(base),
+                    project_io::project_paths(state, runtime)?,
+                    runtime.active_context().map(str::to_owned),
+                    catalog::stamps(state, runtime)?,
+                ))
+            })?;
         Ok(WorkspaceSync {
             snapshot: task(),
             active_context,
