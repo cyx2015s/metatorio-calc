@@ -286,7 +286,7 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
         let submit = |field| {
             let mechanic = NewMechanic {
                 kind: MechanicKind::Boiler,
-                initial: Some(field),
+                fields: vec![field],
             };
             match scope {
                 AnalysisScope::Factory(factory) => AppMessage::Factory {

@@ -879,7 +879,7 @@ pub(crate) fn validate_heat_temperature(
 }
 
 fn validate_initial(store: &PrototypeStore, new: &crate::NewMechanic) -> Result<(), RuntimeError> {
-    if let Some(field) = &new.initial {
+    for field in &new.fields {
         validate_mechanic(store, field)?;
     }
     Ok(())

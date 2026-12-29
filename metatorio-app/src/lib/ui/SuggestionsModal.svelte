@@ -18,7 +18,7 @@
   import { suggest } from "$lib/runtime/client";
   import { factorioService } from "$lib/runtime/games.svelte";
   import ReferenceProvider from "./ReferenceProvider.svelte";
-  import { existingSelections, mechanicKindLabels, suggestionSelection } from "$lib/mechanics/presentation";
+  import { existingSelections, mechanicKindLabels, presetDetails, suggestionSelection } from "$lib/mechanics/presentation";
   import { processLabel } from "$lib/mechanics/processes";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
@@ -49,18 +49,19 @@
     const label = selection
       ? [selection.mode, runtime.localizedName(selection.catalog, selection.name)].filter(Boolean).join(" · ")
       : candidate.name;
-    const process = candidate.initial["set-process"];
+    const process = candidate.preset.fields.find(f => f["set-process"])?.["set-process"];
     const named = candidate.name !== selection?.name && (!process || candidate.name !== processLabel(process));
-    return { candidate, selection, label, named };
+    const details = presetDetails(candidate, selection?.field, (kind, id) => runtime.localizedName(kind, id));
+    return { candidate, selection, label, named, details, unavailable: !!process && !selection };
   }));
   const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), suggestions?.location));
   const searchable = $derived(rows.length > 10);
   const matches = $derived.by(() => {
     const text = query.trim().toLowerCase();
     if (!text) return rows;
-    return rows.filter(({candidate, selection, label}) =>
+    return rows.filter(({candidate, selection, label, details}) =>
       candidate.name.toLowerCase().includes(text) || label.toLowerCase().includes(text)
-      || selection?.name.toLowerCase().includes(text));
+      || selection?.name.toLowerCase().includes(text) || details.toLowerCase().includes(text));
   });
 
   // The IPC list is immutable for one request. Keep each occurrence distinct,
@@ -108,7 +109,7 @@
     pendingItem = candidate;
     try {
       const commands = runtime.mechanicCommands(request.scope, request.expected);
-      const id = await commands.addMechanic(candidate.kind, candidate.initial, request.location);
+      const id = await commands.addMechanic(candidate.preset, request.location);
       if (suggestions !== request) return;
       const now = runtime.captureEdit(request.scope.project);
       if (id == null || !sameCatalog(request, now) || now.revision !== request.expected.revision + 1) {
@@ -124,9 +125,6 @@
     }
   }
 
-  function suggestionKindLabel(kind: string): string {
-    return kind === "mining" ? "矿点" : mechanicKindLabels[kind] ?? kind;
-  }
 </script>
 
 {#if suggestions}
@@ -165,8 +163,7 @@
               <div class="prefs-title">{section.title}</div>
               <div class="prefs-list">
                 {#each section.items as row (row.candidate)}
-                  {@const { candidate, selection, label, named } = row}
-                  {@const unavailable = !!candidate.initial["set-process"] && !selection}
+                  {@const { candidate, selection, label, named, details, unavailable } = row}
                   {@const added = addedItems.has(candidate)}
                   {@const pending = pendingItem === candidate}
                   <div class="prefs-item">
@@ -177,11 +174,16 @@
                     <div class="prefs-content">
                       <div class="prefs-name" title={candidate.name}>
                         {named ? candidate.name : label}
-                        <span class="muted">（{suggestionKindLabel(candidate.kind)}）</span>
+                        <span class="muted">（{mechanicKindLabels[candidate.preset.kind] ?? candidate.preset.kind}）</span>
                       </div>
-                      {#if !selection}
-                        <div class="muted catalog-note">{unavailable ? "生产方式不可用" : "初始设置"} · {JSON.stringify(candidate.initial)}</div>
-                      {:else if named}
+                      {#if unavailable}
+                        <div class="muted catalog-note">生产方式不可用</div>
+                      {:else if details}
+                        <div class="muted catalog-note">{details}</div>
+                      {:else if !selection}
+                        <div class="muted catalog-note">初始设置 · {JSON.stringify(candidate.preset.fields)}</div>
+                      {/if}
+                      {#if selection && named}
                         <div class="muted catalog-note">选择 · {label}（{selection.name}）</div>
                       {/if}
                       {#if selection?.quality}

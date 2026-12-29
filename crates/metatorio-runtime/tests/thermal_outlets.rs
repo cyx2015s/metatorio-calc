@@ -141,7 +141,7 @@ fn add_bath(rt: &mut Runtime, enabled: bool) {
         factory: F,
         action: FactoryAction::AddMechanic(NewMechanic {
             kind: MechanicKind::Process,
-            initial: Some(MechanicAction::SetProcess(key)),
+            fields: vec![MechanicAction::SetProcess(key)],
         }),
     };
     let id = rt.dispatch(edit).unwrap().created.mechanics[0];

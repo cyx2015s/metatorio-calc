@@ -1,9 +1,9 @@
 import type { PrototypeField } from "../mechanics/editor";
 import { reorderIds } from '../reorder.ts';
-import type { AnalysisScope, LaunchChoice, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
+import type { AnalysisScope, LaunchChoice, NewMechanic_Deserialize as NewMechanic, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
   AppMessage, DispatchResult, FactoryDocument, FactoryId, Location, MechanicAction,
-  MechanicId, MechanicKind, ModuleAction, ProjectId, ScopeAction, UniverseDocument,
+  MechanicId, ModuleAction, ProjectId, ScopeAction, UniverseDocument,
 } from './types';
 
 type MechanicDocument = FactoryDocument | UniverseDocument;
@@ -56,9 +56,8 @@ export class MechanicCommands {
     await this.send({ "mechanic-list": { clone: { mechanic } } });
   }
 
-  async addMechanic(kind: MechanicKind, initial?: MechanicAction, location?: Location): Promise<MechanicId | undefined> {
+  async addMechanic(mechanic: NewMechanic, location?: Location): Promise<MechanicId | undefined> {
     const { project, factory } = this.scope;
-    const mechanic = { kind, ...(initial ? { initial } : {}) };
     const result = await this.dispatch(this.scope.kind === "universe"
       ? { scope: "universe", action: { project, universe: factory, action: {
           "add-mechanic": { location: location ?? this.host.universeAddLocation(), mechanic },

@@ -285,7 +285,7 @@ impl Edit<'_> {
             s,
             location,
             ReadContent::Local(fields),
-            new.initial,
+            new.fields,
             store,
         )
     }
@@ -296,7 +296,7 @@ impl Edit<'_> {
         s: AnalysisScope,
         location: Option<&Location>,
         content: ReadContent<'_>,
-        initial: Option<MechanicAction>,
+        fields: Vec<MechanicAction>,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         debug_assert_eq!(location.is_some(), matches!(s, AnalysisScope::Universe(_)));
@@ -314,8 +314,8 @@ impl Edit<'_> {
         };
         let w = &mut self.world.w;
         let id = row.spawn(w, owner, self.rev);
-        if let Some(field) = initial {
-            consistency::apply_field(w, id, owner, row.id, field, store)?;
+        if !fields.is_empty() {
+            consistency::configure(w, id, owner, row.id, fields, store)?;
         }
         // Freeze and index only the final configuration. This is a structural
         // change, never a single-row patch against a nonexistent prior row.

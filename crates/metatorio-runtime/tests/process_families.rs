@@ -280,7 +280,7 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         factory: F,
         action: FactoryAction::AddMechanic(NewMechanic {
             kind: MechanicKind::Process,
-            initial: Some(MechanicAction::SetProcess(key("quiet"))),
+            fields: vec![MechanicAction::SetProcess(key("quiet"))],
         }),
     };
     let id = rt.dispatch(add).unwrap().created.mechanics[0];

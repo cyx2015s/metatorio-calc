@@ -37,9 +37,17 @@ fn runtime() -> Runtime {
 }
 
 fn create(scope: AnalysisScope, location: Option<Location>, initial: MechanicAction) -> AppMessage {
+    preset(scope, location, vec![initial])
+}
+
+fn preset(
+    scope: AnalysisScope,
+    location: Option<Location>,
+    fields: Vec<MechanicAction>,
+) -> AppMessage {
     let mechanic = NewMechanic {
         kind: MechanicKind::Recipe,
-        initial: Some(initial),
+        fields,
     };
     let msg = match scope {
         AnalysisScope::Factory(factory) => {
@@ -219,5 +227,68 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
             "stale-edit"
         );
         assert_eq!(rt.state().read_scope(P, scope).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order() {
+    use MechanicAction::*;
+    for (scope, site) in [(F, None), (U, Some(Location::Space))] {
+        let mut rt = runtime();
+        let pinned = rt.state().checkpoint();
+        let guard = rt.edit_guard(P).unwrap();
+        let device = IdWithQuality::new("fast", "rare");
+        let machine = SetMachine(device.clone());
+        for fields in [
+            vec![machine.clone(), choose(), SetItem("gear".into())],
+            vec![choose(), machine.clone(), SetMachine("first".into())],
+            vec![choose(), machine.clone(), SetRecipe("stamp".into())],
+        ] {
+            let bad = preset(scope, site.clone(), fields);
+            assert!(rt.dispatch_checked(&guard, bad).is_err());
+            assert_eq!(rt.state().checkpoint(), pinned);
+        }
+        let add = preset(scope, site, vec![choose(), machine.clone()]);
+        let receipt = rt.dispatch_checked(&guard, add).unwrap();
+        let id = receipt.created.mechanics[0];
+        let row = || rt.state().read_scope(P, scope).unwrap().row(0).editor_row();
+        let created = row();
+        assert_eq!(created.mechanic.machine.as_ref(), Some(&device));
+        let replace = |fields| {
+            AppMessage::edit(
+                P,
+                scope,
+                ScopeAction::ReplaceMechanic(MechanicReplacement {
+                    mechanic: id,
+                    kind: MechanicKind::Recipe,
+                    fields,
+                }),
+            )
+        };
+        assert!(
+            !rt.dispatch(replace(vec![machine, choose()]))
+                .unwrap()
+                .changed
+        );
+        assert!(rt.dispatch(replace(vec![choose()])).unwrap().changed);
+        assert_eq!(
+            rt.state()
+                .read_scope(P, scope)
+                .unwrap()
+                .row(0)
+                .local()
+                .unwrap()
+                .machine
+                .unwrap()
+                .id,
+            "first"
+        );
+        rt.undo().unwrap();
+        assert_eq!(
+            rt.state().read_scope(P, scope).unwrap().row(0).editor_row(),
+            created
+        );
+        rt.undo().unwrap();
+        assert!(rt.state().read_scope(P, scope).unwrap().is_empty());
     }
 }

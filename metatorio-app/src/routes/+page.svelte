@@ -700,7 +700,7 @@
     const currentActions = actions;
     if (!currentActions) return;
     const request = ++latestAdd, source = runtime.prototypeKey;
-    const id = await currentActions.commands.addMechanic(kind);
+    const id = await currentActions.commands.addMechanic({ kind });
     // A refresh may also contain another window's additions to the same list.
     if (id == null || request !== latestAdd || currentActions !== actions ||
         source !== runtime.prototypeKey || selector || flowSelector) return;

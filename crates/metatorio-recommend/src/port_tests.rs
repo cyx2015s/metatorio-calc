@@ -1,7 +1,12 @@
 use super::*;
-use metatorio_core::{Flow, ItemFuelMechanic, expand::expand_one, mechanic::MechanicComponents};
+use metatorio_core::{
+    Flow, ItemFuelMechanic, Location, Temperature, expand::expand_one, mechanic::MechanicComponents,
+};
 use metatorio_games::{Games, Preference, Provider};
-use metatorio_runtime::solve::add_conversion_flows;
+use metatorio_runtime::{
+    AppMessage, FactoryAction, FactoryId, ProjectId, TemperatureEdit, UniverseAction, UniverseId,
+    analysis::AnalysisScope, solve::add_conversion_flows,
+};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -17,6 +22,73 @@ fn pick<'a>(choices: &'a [Suggestion], name: &str, role: &str) -> Option<&'a Sug
     let first = found.next();
     assert!(found.next().is_none(), "duplicate {name} {role}");
     first
+}
+
+// Exercise the production commands and the actual World components, not a
+// local reconstruction of the device that the recommendation should create.
+fn replay(
+    store: PrototypeStore,
+    suggestions: &[&Suggestion],
+    verify: impl Fn(&Suggestion, MechanicComponents<'_>, &Flow),
+) {
+    let mut rt = metatorio_runtime::Runtime::from_document(
+        serde_json::from_value(json!({
+            "projects":[{"id":1, "context_id":"catalog",
+                "factories":[{"id":2}], "universes":[{"id":3}]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    rt.install_context("catalog".into(), store).unwrap();
+    let project = ProjectId(1);
+    let factory = FactoryId(2);
+    let universe = UniverseId(3);
+    let site = Location::planet("nauvis");
+    for &suggestion in suggestions {
+        for (scope, location, command) in [
+            (
+                AnalysisScope::Factory(factory),
+                None,
+                AppMessage::Factory {
+                    project,
+                    factory,
+                    action: FactoryAction::AddMechanic(suggestion.preset.clone()),
+                },
+            ),
+            (
+                AnalysisScope::Universe(universe),
+                Some(&site),
+                AppMessage::Universe {
+                    project,
+                    universe,
+                    action: UniverseAction::AddMechanic {
+                        location: site.clone(),
+                        mechanic: suggestion.preset.clone(),
+                    },
+                },
+            ),
+        ] {
+            let id = rt.dispatch(command).unwrap().created.mechanics[0];
+            let rows = rt.state().read_scope(project, scope).unwrap();
+            assert_eq!(rows.len(), 1);
+            let row = rows.row(0);
+            assert_eq!(row.id, id);
+            assert_eq!(row.location, location);
+            assert!(row.enabled);
+            let fields = row.local().unwrap();
+            assert_eq!(fields.kind, suggestion.preset.kind);
+            assert_eq!(fields.machine.unwrap().id, suggestion.name);
+            let store = rt.context_store_by_id("catalog").unwrap();
+            let mut game = catalog_game(store);
+            game.reactor_neighbours.insert("core".into(), 0);
+            let flow = expand_one((), fields, &Context::new(store, &game))
+                .unwrap()
+                .flow;
+            verify(suggestion, fields, &flow);
+            rt.undo().unwrap();
+            assert!(rt.state().read_scope(project, scope).unwrap().is_empty());
+        }
+    }
 }
 
 // Two keys in isolation. A third, fixed grade can enable a second step,
@@ -158,6 +230,7 @@ fn steam_ports_are_directional_and_conditionally_cool() {
 #[test]
 fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
     let store=PrototypeStore::load(&json!({
+        "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
         "fluid":{
             "water":{"default_temperature":15,"heat_capacity":"200J"},
             "steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}
@@ -189,7 +262,7 @@ fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
     let high = suggest_for_flow(&store, steam(500));
     assert!(pick(&low, "separate", "producer").unwrap().note.is_none());
     let inside = pick(&low, "inside", "producer").unwrap();
-    assert_eq!(inside.kind, Kind::Boiler);
+    assert_eq!(inside.preset.kind, Kind::Boiler);
     assert!(inside.note.as_ref().unwrap().contains("165"));
     for name in ["inside", "separate"] {
         assert!(pick(&high, name, "producer").is_none());
@@ -200,17 +273,60 @@ fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
     for name in ["hot", "fusion", "rated"] {
         let hit = pick(&high, name, "consumer").unwrap();
         assert!(hit.note.as_ref().unwrap().contains("500"));
-        assert_eq!(hit.initial, Field::SetMachine(name.into()));
+        assert_eq!(hit.preset.fields[0], Field::SetMachine(name.into()));
+        assert!(
+            hit.preset
+                .fields
+                .contains(&Field::SetTemperature(TemperatureEdit::Input(Some(
+                    500.into()
+                ))))
+        );
     }
     let electricity = suggest_for_flow(&store, DualVar::Electricity);
     for name in ["rated", "hot", "fusion", "burner"] {
         assert!(pick(&electricity, name, "producer").is_some());
     }
+    let consumer = pick(&low, "inside", "consumer").unwrap();
+    let separate = pick(&low, "separate", "producer").unwrap();
+    let fusion = pick(&high, "fusion", "consumer").unwrap();
+    replay(
+        store,
+        &[inside, consumer, separate, fusion],
+        |s, fields, flow| {
+            if s.name == "fusion" {
+                assert!(fields.fluid.is_none());
+                assert_eq!(fields.input, Some(&Some(500.into())));
+                assert_eq!(flow[&steam(500)], -60.);
+                assert_eq!(flow[&DualVar::Electricity], 6_000_000.);
+                return;
+            }
+            if s.name == "separate" {
+                assert_eq!(fields.fluid.unwrap(), "water");
+                assert_eq!(fields.output, Some(&None));
+                assert!(flow[&steam(165)] > 0.);
+                return;
+            }
+            // One continuous heater has two different, equally direct
+            // witnesses for 165 °C. Its final trial must not overwrite both.
+            let (from, to) = if s.role == "producer" {
+                (15., 165.)
+            } else {
+                (165., 499.5)
+            };
+            assert_eq!(fields.fluid.unwrap(), "steam");
+            assert_eq!(fields.input, Some(&Temperature::new(from)));
+            assert_eq!(fields.output, Some(&Temperature::new(to)));
+            let rate = 1e6 / 200. / (to - from);
+            let signed = if s.role == "producer" { rate } else { -rate };
+            assert!((flow[&steam(165)] - signed).abs() < 1e-9);
+        },
+    );
 }
 
 #[test]
 fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
     let store = PrototypeStore::load(&json!({
+        "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
         "fluid":{
             "cold":{"default_temperature":-150,"max_temperature":15},
             "plasma":{"default_temperature":100,"max_temperature":500,"heat_capacity":"25J"}
@@ -239,7 +355,7 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
     // three would require cooling 400 down to 200.
     let two = at(200);
     let hit = pick(&two, "core", "producer").unwrap();
-    assert_eq!(hit.kind, Kind::FusionReactor);
+    assert_eq!(hit.preset.kind, Kind::FusionReactor);
     let note = hit.note.as_ref().unwrap();
     assert!(
         note.contains("相邻数 1") && !note.contains("降温"),
@@ -247,6 +363,7 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
     );
     let partial = pick(&two, "missing", "consumer").unwrap();
     assert!(partial.note.as_ref().unwrap().contains("原型不完整"));
+    assert_eq!(partial.preset.fields, [Field::SetMachine("missing".into())]);
     let five = at(500);
     let estimate = pick(&five, "core", "producer")
         .unwrap()
@@ -258,6 +375,103 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
         "{estimate}"
     );
     assert!(pick(&at(26000), "core", "producer").is_none());
+    let hot = pick(&five, "core", "producer").unwrap();
+    assert_eq!(
+        hot.preset.fields,
+        [
+            Field::SetMachine("core".into()),
+            Field::SetNeighbours(Some(4)),
+        ]
+    );
+    assert!(hit.preset.fields.contains(&Field::SetNeighbours(Some(1))));
+    replay(store, &[hot], |_, fields, flow| {
+        assert_eq!(fields.neighbours, Some(&Some(4)));
+        assert_eq!(
+            flow[&DualVar::Fluid {
+                name: "plasma".into(),
+                temperature: [500.into(); 2]
+            }],
+            60.
+        );
+    });
+}
+
+#[test]
+fn an_open_generator_must_select_a_working_inlet_even_for_an_exhaust_query() {
+    let store = PrototypeStore::load(&json!({
+        "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
+        "fluid":{
+            "steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"},
+            "waste":{"default_temperature":75}
+        },
+        "generator":{"open":{
+            "fluid_box":{}, "fluid_usage_per_tick":1, "maximum_temperature":165,
+            "effectivity":1, "scale_fluid_usage":false, "destroy_non_fuel_fluid":true,
+            "output_fluid_box":{"filter":"waste"}, "spent_fluid":{"name":"waste","amount":0.5},
+            "energy_source":{"type":"electric"}
+        }}
+    }))
+    .unwrap();
+    let waste = DualVar::Fluid {
+        name: "waste".into(),
+        temperature: [75.into(); 2],
+    };
+    let cold = suggest_for_flow(&store, steam(15));
+    let hot = suggest_for_flow(&store, steam(165));
+    let power = suggest_for_flow(&store, DualVar::Electricity);
+    let spent = suggest_for_flow(&store, waste.clone());
+    let sink = pick(&cold, "open", "consumer").unwrap();
+    let direct = pick(&hot, "open", "consumer").unwrap();
+    let generator = pick(&power, "open", "producer").unwrap();
+    let outlet = pick(&spent, "open", "producer").unwrap();
+    assert!(!direct.note.as_ref().unwrap().contains("降温"));
+    assert_eq!(
+        direct.preset.fields,
+        [
+            Field::SetMachine("open".into()),
+            Field::SetFluid("steam".into()),
+            Field::SetTemperature(TemperatureEdit::Input(Some(165.into()))),
+        ]
+    );
+    assert_eq!(generator.preset, outlet.preset);
+    assert!(
+        outlet
+            .preset
+            .fields
+            .contains(&Field::SetTemperature(TemperatureEdit::Input(Some(
+                500.into()
+            ))))
+    );
+    assert_eq!(
+        sink.preset.fields,
+        [
+            Field::SetMachine("open".into()),
+            Field::SetFluid("steam".into())
+        ]
+    );
+    replay(
+        store,
+        &[generator, outlet, direct, sink],
+        |s, fields, flow| {
+            assert_eq!(fields.fluid.unwrap(), "steam");
+            let input = fields.input.unwrap();
+            if input.is_none() {
+                // A cold inlet destroys fluid but has no useful exhaust or power.
+                assert_eq!(s.role, "consumer");
+                assert_eq!(flow[&steam(15)], -60.);
+                assert!(!flow.contains_key(&DualVar::Electricity));
+                assert!(!flow.contains_key(&waste));
+            } else {
+                // 60 units/s × 200 J/(unit °C) × 150 °C rated temperature rise.
+                assert_eq!(
+                    flow[&steam(if s.role == "consumer" { 165 } else { 500 })],
+                    -60.
+                );
+                assert_eq!(flow[&DualVar::Electricity], 1_800_000.);
+                assert_eq!(flow[&waste], 30.);
+            }
+        },
+    );
 }
 
 #[test]
@@ -296,7 +510,10 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
     let stock = games.select::<Recommendations>(None).unwrap();
     let rows = (stock.provider)(&store, flow.clone()).unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].initial, Field::SetItem("coal".into()));
+    assert_eq!(
+        rows[0].preset,
+        NewMechanic::new(Kind::ItemFuel).with(Field::SetItem("coal".into()))
+    );
     let original = games.select::<Recommendations>(Some("catalog")).unwrap();
     assert_eq!((original.provider)(&store, flow).unwrap().len(), 2);
     games
@@ -399,7 +616,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         ("exhaust", "consumer"),
     ] {
         let choice = pick(&suggestions, &format!("screen/{id}@1"), role).unwrap();
-        assert!(matches!(&choice.initial,Field::SetProcess(key) if key.id==id));
+        assert!(matches!(choice.preset.fields.as_slice(), [Field::SetProcess(key)] if key.id==id));
         assert!(choice.note.as_deref().unwrap().contains("返还"));
     }
     assert!(

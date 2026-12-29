@@ -10,8 +10,11 @@ use metatorio_data::{
     BoilerComponent, FluidComponent, FusionGeneratorComponent, FusionReactorComponent,
     GeneratorComponent,
     fusion::{DEFAULT_REACTOR_NEIGHBOURS, fusion_temperature},
+    store::PrototypeRecord,
     types::BoilerMode,
 };
+use metatorio_runtime::TemperatureEdit;
+use std::fmt::Write;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Route {
@@ -34,40 +37,106 @@ fn route(from: [Temperature; 2], to: [Temperature; 2]) -> Option<Route> {
     }
 }
 
-#[derive(Default)]
-struct Ports {
-    producer: Option<(Route, String)>,
-    consumer: Option<(Route, String)>,
+// Probe rows are reused across working points. Keep only the borrowed
+// catalog name and the scalar overrides from the successful expansion.
+// Materialize the command and explanation together, once per winning side.
+#[derive(Clone, Copy, Default)]
+struct Point<'a> {
+    fluid: Option<&'a str>,
+    input: Option<Temperature>,
+    output: Option<Temperature>,
+    neighbours: Option<u8>,
 }
 
-impl Ports {
-    fn record(&mut self, produces: bool, path: Option<Route>, setup: &str) {
+impl Point<'_> {
+    fn device(self, kind: Kind, entity: PrototypeRecord<'_>) -> (NewMechanic, String) {
+        let mut preset =
+            NewMechanic::new(kind).with(Field::SetMachine(entity.name.as_str().into()));
+        let mut note = String::new();
+        if let Some(name) = self.fluid {
+            preset.fields.push(Field::SetFluid(name.into()));
+            if entity
+                .component::<BoilerComponent>()
+                .is_some_and(|b| b.fluid_box.filter.is_none())
+                || entity
+                    .component::<GeneratorComponent>()
+                    .is_some_and(|g| g.fluid_box.filter.is_none())
+            {
+                write!(note, "入口流体为 {name}。").unwrap();
+            }
+        }
+        if let Some(t) = self.input {
+            preset
+                .fields
+                .push(Field::SetTemperature(TemperatureEdit::Input(Some(t))));
+            write!(note, "入口温度为 {t} ℃。").unwrap();
+        }
+        if let Some(t) = self.output {
+            preset
+                .fields
+                .push(Field::SetTemperature(TemperatureEdit::Output(Some(t))));
+            write!(note, "出口温度为 {t} ℃。").unwrap();
+        }
+        if let Some(n) = self.neighbours {
+            preset.fields.push(Field::SetNeighbours(Some(n)));
+            if entity
+                .component::<FusionReactorComponent>()
+                .is_some_and(|r| usize::from(n) > neighbour_limit(r))
+            {
+                write!(
+                    note,
+                    "手工估算相邻数 {n}，超出目录连接数和默认估计，请核对实际布局。"
+                )
+                .unwrap();
+            } else {
+                write!(note, "按相邻数 {n} 计算，请核对实际布局。").unwrap();
+            }
+        }
+        (preset, note)
+    }
+}
+
+#[derive(Default)]
+struct Ports<'a> {
+    producer: Option<(Route, Point<'a>)>,
+    consumer: Option<(Route, Point<'a>)>,
+}
+
+impl<'a> Ports<'a> {
+    fn record(&mut self, produces: bool, path: Option<Route>, point: Point<'a>) {
         let Some(path) = path else { return };
         let best = if produces {
             &mut self.producer
         } else {
             &mut self.consumer
         };
-        if best
-            .as_ref()
-            .is_none_or(|(old, note)| (path, !setup.is_empty()) < (*old, !note.is_empty()))
-        {
-            *best = Some((path, setup.to_owned()));
+        if best.as_ref().is_none_or(|(old, _)| path < *old) {
+            *best = Some((path, point));
         }
     }
 
     // Check actual positive/negative coefficients. A turbine's rated
     // temperature is not its inlet limit. A cold inlet may discard fluid
     // without generating power or producing a spent fluid.
-    fn probe(&mut self, ctx: &Context, wanted: &DualVar, row: MechanicComponents<'_>, setup: &str) {
+    fn probe(&mut self, ctx: &Context<'a>, wanted: &DualVar, row: MechanicComponents<'_>) {
         if let Some(column) = expand_one((), row, ctx) {
+            let point = Point {
+                fluid: row
+                    .fluid
+                    .filter(|name| !name.is_empty())
+                    .and_then(|name| ctx.prototype.get(PrototypeGroup::Fluid, name))
+                    .map(|fluid| fluid.identity().name.as_str()),
+                input: row.input.copied().flatten(),
+                output: row.output.copied().flatten(),
+                neighbours: row.neighbours.copied().flatten(),
+            };
             for (key, amount) in column.flow {
-                self.flow(&key, amount, wanted, setup);
+                self.flow(&key, amount, wanted, point);
             }
         }
     }
 
-    fn flow(&mut self, key: &DualVar, amount: f64, wanted: &DualVar, setup: &str) {
+    fn flow(&mut self, key: &DualVar, amount: f64, wanted: &DualVar, point: Point<'a>) {
         if amount == 0.0 || !amount.is_finite() {
             return;
         }
@@ -93,28 +162,27 @@ impl Ports {
             }
             _ => return,
         };
-        self.record(produces, path, setup);
+        self.record(produces, path, point);
     }
 
     fn append(
         self,
         out: &mut Vec<Suggestion>,
-        kind: Kind,
         name: &str,
-        initial: impl Fn() -> Field,
+        build: impl Fn(Point<'a>) -> (NewMechanic, String),
     ) {
         for (role, found) in [("producer", self.producer), ("consumer", self.consumer)] {
-            let Some((path, mut note)) = found else {
+            let Some((path, point)) = found else {
                 continue;
             };
+            let (preset, mut note) = build(point);
             note.push_str(match path {
                 Route::Direct => "",
                 Route::Cool => "需要降温转换，请核对余热去向。",
                 Route::Missing => "流体原型不完整，仅按名称匹配，无法确认温度和出力。",
             });
             out.push(Suggestion {
-                kind,
-                initial: initial(),
+                preset,
                 name: name.to_string(),
                 role: role.into(),
                 note: (!note.is_empty()).then_some(note),
@@ -130,20 +198,20 @@ pub(super) fn scripted(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<S
     for (key, mode) in metatorio_core::Processes::modes(store) {
         let mut ports = Ports::default();
         for (flow, &rate) in mode.net() {
-            ports.flow(flow, rate, wanted, "");
+            ports.flow(flow, rate, wanted, Point::default());
         }
         let returning = mode.returns().iter().find(|(flow, ..)| flow == wanted);
         if ports.producer.is_none() && ports.consumer.is_none() && returning.is_none() {
             continue;
         }
+        let preset = || NewMechanic::new(Kind::Process).with(Field::SetProcess(key.clone()));
         let mut note = format!("每台 {}（{}）。", mode.machine().id, mode.machine().quality);
         if let Some((_, input, output)) = returning {
             note.push_str(&format!("每秒输入 {}、返还 {}。", -input, output));
             if ports.producer.is_none() && ports.consumer.is_none() {
                 note.push_str("仅内部回流，不能提供净供给或消耗。");
                 out.push(Suggestion {
-                    kind: Kind::Process,
-                    initial: Field::SetProcess(key.clone()),
+                    preset: preset(),
                     name: key.to_string(),
                     role: "return".into(),
                     note: Some(note),
@@ -151,12 +219,7 @@ pub(super) fn scripted(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<S
                 continue;
             }
         }
-        for (_, detail) in ports.producer.iter_mut().chain(&mut ports.consumer) {
-            detail.push_str(&note);
-        }
-        ports.append(out, Kind::Process, &key.to_string(), || {
-            Field::SetProcess(key.clone())
-        });
+        ports.append(out, &key.to_string(), |_| (preset(), note.clone()));
     }
 }
 
@@ -188,14 +251,9 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
                     generator: id.into(),
                     temperature: None,
                 };
-                for t in points(bounds, fluid) {
+                for t in points(bounds, fluid.filter(|(q, _)| Some(*q) == inlet)) {
                     row.temperature = t;
-                    ports.probe(
-                        &ctx,
-                        wanted,
-                        MechanicComponents::fusion_generator(&row),
-                        &setup(None, t),
-                    );
+                    ports.probe(&ctx, wanted, MechanicComponents::fusion_generator(&row));
                 }
             } else {
                 missing(&mut ports, fluid, inlet, outlet);
@@ -209,22 +267,17 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
                 continue;
             }
             if let Some((_, output)) = pair(store, inlet, outlet) {
-                let (n, note) = if Some(q) == outlet && r.neighbour_bonus != 0. {
+                let n = if Some(q) == outlet && r.neighbour_bonus != 0. {
                     neighbours(r, output, range)
                 } else {
-                    (DEFAULT_REACTOR_NEIGHBOURS, String::new())
+                    DEFAULT_REACTOR_NEIGHBOURS
                 };
                 let row = ReactorMechanic {
                     reactor: id.into(),
                     neighbours: Some(n),
                     ..Default::default()
                 };
-                ports.probe(
-                    &ctx,
-                    wanted,
-                    MechanicComponents::fusion_reactor(&row),
-                    &note,
-                );
+                ports.probe(&ctx, wanted, MechanicComponents::fusion_reactor(&row));
             } else {
                 missing(&mut ports, fluid, inlet, outlet);
             }
@@ -241,6 +294,10 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
             if inlets.peek().is_none() {
                 missing(&mut ports, fluid, filter, None);
             }
+            let mut row = GeneratorMechanic {
+                generator: id.into(),
+                ..Default::default()
+            };
             for (name, f) in inlets {
                 if fluid.is_some_and(|(q, _)| {
                     q != name && g.effective_spent_fluid(f).is_none_or(|s| s.name != q)
@@ -249,19 +306,11 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
                 }
                 let bounds =
                     f.input_bounds(g.minimum_input_temperature, g.maximum_input_temperature);
-                let mut row = GeneratorMechanic {
-                    generator: id.into(),
-                    fluid: name.into(),
-                    temperature: None,
-                };
-                for t in points(bounds, fluid) {
+                name.clone_into(&mut row.fluid);
+                // A spent outlet's temperature says nothing about the inlet.
+                for t in points(bounds, fluid.filter(|(q, _)| *q == name)) {
                     row.temperature = t;
-                    ports.probe(
-                        &ctx,
-                        wanted,
-                        MechanicComponents::generator(&row),
-                        &setup(filter.is_none().then_some(name), t),
-                    );
+                    ports.probe(&ctx, wanted, MechanicComponents::generator(&row));
                 }
                 if fluid.is_none() && ports.producer.is_some() {
                     break;
@@ -276,7 +325,6 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
                     generator: id.into(),
                     ..Default::default()
                 }),
-                "",
             );
             Kind::Generator
         } else if let Some(b) = entity.component::<BoilerComponent>()
@@ -287,7 +335,7 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
         } else {
             continue;
         };
-        ports.append(&mut out, kind, id, || Field::SetMachine(id.into()));
+        ports.append(&mut out, id, |point| point.device(kind, entity));
     }
     if let Some((name, range)) = fluid {
         recipes(&ctx, name, range, &mut out);
@@ -315,27 +363,25 @@ fn neighbours(
     reactor: &FusionReactorComponent,
     output: &FluidComponent,
     range: [Temperature; 2],
-) -> (u8, String) {
+) -> u8 {
     let default = DEFAULT_REACTOR_NEIGHBOURS;
-    let limit = reactor
-        .neighbour_connectable
-        .as_ref()
-        .map_or(0, |c| c.connections.len())
-        .max(usize::from(default));
-    let n = std::iter::once(default)
+    let limit = neighbour_limit(reactor);
+    std::iter::once(default)
         .chain(0..=u8::MAX)
         .filter_map(|n| {
             let t = fusion_temperature(reactor, output, n)?;
             Some((n, route([t; 2], range)?))
         })
         .min_by_key(|&(n, path)| (usize::from(n) > limit, path))
-        .map_or(default, |(n, _)| n);
-    let note = if usize::from(n) > limit {
-        format!("仅手工相邻数估算可匹配，需设为 {n}，超出目录连接数和默认估计，请核对实际布局。")
-    } else {
-        format!("按相邻数 {n} 计算，请核对工厂设置。")
-    };
-    (n, note)
+        .map_or(default, |(n, _)| n)
+}
+
+fn neighbour_limit(reactor: &FusionReactorComponent) -> usize {
+    reactor
+        .neighbour_connectable
+        .as_ref()
+        .map_or(0, |c| c.connections.len())
+        .max(usize::from(DEFAULT_REACTOR_NEIGHBOURS))
 }
 
 fn missing(
@@ -345,22 +391,11 @@ fn missing(
     outlet: Option<&str>,
 ) {
     if fluid.is_none_or(|(name, _)| Some(name) == outlet) {
-        ports.record(true, Some(Route::Missing), "");
+        ports.record(true, Some(Route::Missing), Point::default());
     }
     if fluid.is_some_and(|(name, _)| Some(name) == inlet) {
-        ports.record(false, Some(Route::Missing), "");
+        ports.record(false, Some(Route::Missing), Point::default());
     }
-}
-
-fn setup(fluid: Option<&str>, t: Option<Temperature>) -> String {
-    let mut note = String::new();
-    if let Some(name) = fluid {
-        note.push_str(&format!("需选择入口流体 {name}。"));
-    }
-    if let Some(t) = t {
-        note.push_str(&format!("需将入口设为 {t} ℃。"));
-    }
-    note
 }
 
 // At most three trials. Default first (including interval fuel), then an
@@ -376,9 +411,9 @@ fn points(
     std::iter::once(None).chain(requested.into_iter().chain(hi).map(Some))
 }
 
-fn boiler(
-    ports: &mut Ports,
-    ctx: &Context,
+fn boiler<'a>(
+    ports: &mut Ports<'a>,
+    ctx: &Context<'a>,
     wanted: &DualVar,
     id: &str,
     b: &BoilerComponent,
@@ -389,6 +424,10 @@ fn boiler(
     let inside = b.mode() == BoilerMode::HeatFluidInside;
     let fixed_product = !inside && b.output_fluid_box.filter.as_deref() == Some(q);
     let selected = filter.or((!fixed_product).then_some(q));
+    let mut row = BoilerMechanic {
+        boiler: id.into(),
+        ..Default::default()
+    };
     for (name, input) in ctx.prototype.matching_fluids(selected) {
         if name != q && !fixed_product {
             continue;
@@ -400,23 +439,17 @@ fn boiler(
         };
         // Producer: heat the coldest admissible inlet to an outlet in the
         // requested interval. Consumer: test the named inlet at full heat.
-        let mut row = BoilerMechanic {
-            boiler: id.into(),
-            fluid: name.into(),
-            ..Default::default()
-        };
+        name.clone_into(&mut row.fluid);
         let mut probe = |t, to| {
-            let mut note = setup(filter.is_none().then_some(name), t);
-            if let Some(to) = to {
-                note.push_str(&format!("需将出口设为 {to} ℃。"));
-            }
             row.temperature = t;
             row.output_temperature = to;
-            ports.probe(ctx, wanted, MechanicComponents::boiler(&row), &note);
+            ports.probe(ctx, wanted, MechanicComponents::boiler(&row));
         };
         probe(None, None);
         probe(Some(lo), inside.then_some(range[1].min(hi)));
-        probe(Some(range[1].min(hi)), inside.then_some(hi));
+        if name == q {
+            probe(Some(range[1].min(hi)), inside.then_some(hi));
+        }
     }
 }
 
@@ -444,7 +477,7 @@ fn recipes(ctx: &Context, name: &str, range: [Temperature; 2], out: &mut Vec<Sug
                 } else {
                     route(recipe_fluid_outlet(ctx, p), range)
                 };
-                ports.record(true, path, "");
+                ports.record(true, path, Point::default());
             }
         }
         let liquids = recipe
@@ -464,11 +497,14 @@ fn recipes(ctx: &Context, name: &str, range: [Temperature; 2], out: &mut Vec<Sug
                 } else {
                     route(range, inlet)
                 };
-                ports.record(false, path, "");
+                ports.record(false, path, Point::default());
             }
         }
-        ports.append(out, Kind::Recipe, &record.name, || {
-            Field::SetRecipe(record.name.as_str().into())
+        ports.append(out, &record.name, |_| {
+            (
+                NewMechanic::new(Kind::Recipe).with(Field::SetRecipe(record.name.as_str().into())),
+                String::new(),
+            )
         });
     }
 }

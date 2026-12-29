@@ -55,8 +55,8 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
                     return Err("no approved recipe".into());
                 }
                 Ok(vec![Suggestion {
-                    kind: MechanicKind::Recipe,
-                    initial: MechanicAction::SetRecipe("smelt".into()),
+                    preset: metatorio_runtime::NewMechanic::new(MechanicKind::Recipe)
+                        .with(MechanicAction::SetRecipe("smelt".into())),
                     name: "smelt".into(),
                     role: "producer".into(),
                     note: Some("approved".into()),
@@ -80,8 +80,8 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
     let row = &reply.result["result"][0];
     assert_eq!(row["note"], "approved");
     assert_eq!(
-        row["initial"],
-        serde_json::to_value(MechanicAction::SetRecipe("smelt".into())).unwrap()
+        row["preset"],
+        serde_json::json!({"kind":"recipe","fields":[{"set-recipe":{"id":"smelt","quality":"normal"}}]})
     );
     assert!(
         session

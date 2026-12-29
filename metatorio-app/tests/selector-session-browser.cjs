@@ -328,9 +328,9 @@ async function checkProcessEdits(browser, url) {
   await committed(3);
   assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'universe',action:{
     project:1,universe:7,action:{'add-mechanic':{
-      location:{kind:'planet',name:'fulgora'},mechanic:{kind:'process',initial:{
+      location:{kind:'planet',name:'fulgora'},mechanic:{kind:'process',fields:[{
         'set-process':{provider:'external',revision:4,id:'closed'},
-      }},
+      }]},
     }},
   }}});
   await open(101);

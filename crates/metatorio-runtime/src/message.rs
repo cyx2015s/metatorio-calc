@@ -469,16 +469,23 @@ pub enum TableAction<F = DualVar> {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct NewMechanic {
     pub kind: MechanicKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub initial: Option<MechanicAction>,
+    /// Empty for a draft. An explicit device or provider choice owns the
+    /// machine. Otherwise selecting work may use the factory preference.
+    #[serde(default)]
+    pub fields: Vec<MechanicAction>,
 }
 
 impl NewMechanic {
     pub fn new(kind: MechanicKind) -> Self {
         Self {
             kind,
-            initial: None,
+            fields: Vec::new(),
         }
+    }
+
+    pub fn with(mut self, field: MechanicAction) -> Self {
+        self.fields.push(field);
+        self
     }
 }
 
@@ -592,7 +599,7 @@ pub enum TemperatureEdit {
 }
 
 /// 在同一实体上重建本地生产内容。先按 kind 初始化空行，
-/// 若提供机器，先选择该设备（只允许一条），再按顺序应用其余字段。
+/// 与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
 /// 任一字段或最终配置不合法时，整次替换回滚。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

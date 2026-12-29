@@ -3557,14 +3557,14 @@ export type MechanicPreview_Serialize = {
 
 /**
  *  在同一实体上重建本地生产内容。先按 kind 初始化空行，
- *  若提供机器，先选择该设备（只允许一条），再按顺序应用其余字段。
+ *  与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
  *  任一字段或最终配置不合法时，整次替换回滚。
  */
 export type MechanicReplacement = MechanicReplacement_Serialize | MechanicReplacement_Deserialize;
 
 /**
  *  在同一实体上重建本地生产内容。先按 kind 初始化空行，
- *  若提供机器，先选择该设备（只允许一条），再按顺序应用其余字段。
+ *  与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
  *  任一字段或最终配置不合法时，整次替换回滚。
  */
 export type MechanicReplacement_Deserialize = {
@@ -3575,7 +3575,7 @@ export type MechanicReplacement_Deserialize = {
 
 /**
  *  在同一实体上重建本地生产内容。先按 kind 初始化空行，
- *  若提供机器，先选择该设备（只允许一条），再按顺序应用其余字段。
+ *  与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
  *  任一字段或最终配置不合法时，整次替换回滚。
  */
 export type MechanicReplacement_Serialize = {
@@ -3758,13 +3758,21 @@ export type NewMechanic = NewMechanic_Serialize | NewMechanic_Deserialize;
 /**  新增与首次配置共享一次事务。地点由所属工厂的类型决定。 */
 export type NewMechanic_Deserialize = {
 	kind: MechanicKind,
-	initial?: MechanicAction_Deserialize | null,
+	/**
+	 *  Empty for a draft. An explicit device or provider choice owns the
+	 *  machine. Otherwise selecting work may use the factory preference.
+	 */
+	fields?: MechanicAction_Deserialize[],
 };
 
 /**  新增与首次配置共享一次事务。地点由所属工厂的类型决定。 */
 export type NewMechanic_Serialize = {
 	kind: MechanicKind,
-	initial?: MechanicAction_Serialize,
+	/**
+	 *  Empty for a draft. An explicit device or provider choice owns the
+	 *  machine. Otherwise selecting work may use the factory preference.
+	 */
+	fields: MechanicAction_Serialize[],
 };
 
 /**  A fresh target. Explicit ID reservations remain single-row edits. */
@@ -5281,9 +5289,11 @@ export type Suggestion = Suggestion_Serialize | Suggestion_Deserialize;
 
 /**  目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。 */
 export type Suggestion_Deserialize = {
-	kind: MechanicKind,
-	/**  A typed initial selection, passed unchanged to the shared list command. */
-	initial: MechanicAction_Deserialize,
+	/**
+	 *  The exact same command body for either factory. Only the target
+	 *  scope and, for a universe, its site are supplied by the caller.
+	 */
+	preset: NewMechanic_Deserialize,
 	name: string,
 	/**  "producer" = 产出该流；"consumer" = 消耗该流（作为原料）。 */
 	role: string,
@@ -5292,9 +5302,11 @@ export type Suggestion_Deserialize = {
 
 /**  目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。 */
 export type Suggestion_Serialize = {
-	kind: MechanicKind,
-	/**  A typed initial selection, passed unchanged to the shared list command. */
-	initial: MechanicAction_Serialize,
+	/**
+	 *  The exact same command body for either factory. Only the target
+	 *  scope and, for a universe, its site are supplied by the caller.
+	 */
+	preset: NewMechanic_Serialize,
 	name: string,
 	/**  "producer" = 产出该流；"consumer" = 消耗该流（作为原料）。 */
 	role: string,

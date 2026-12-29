@@ -1,7 +1,7 @@
 //! Optional, read-only Factorio recommendations. A provider receives the
 //! selected prototype catalog and a flow, never an editable workspace.
 
-use crate::{MechanicAction as Field, MechanicKind as Kind};
+use crate::NewMechanic;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
@@ -41,9 +41,9 @@ pub fn install_service(app: &mut ecs_app::App) {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct Suggestion {
-    pub kind: Kind,
-    /// A typed initial selection, passed unchanged to the shared list command.
-    pub initial: Field,
+    /// The exact same command body for either factory. Only the target
+    /// scope and, for a universe, its site are supplied by the caller.
+    pub preset: NewMechanic,
     pub name: String,
     /// "producer" = 产出该流；"consumer" = 消耗该流（作为原料）。
     pub role: String,

@@ -3481,8 +3481,8 @@ mod tests {
                     .find(|s| s.name == name && s.role == role)
                     .unwrap();
                 assert_eq!(
-                    choice.initial,
-                    MechanicAction::SetRecipe(IdWithQuality::new(name, quality))
+                    choice.preset.fields,
+                    [MechanicAction::SetRecipe(IdWithQuality::new(name, quality))]
                 );
             }
         }
@@ -4949,7 +4949,7 @@ mod tests {
                     })
                     .unwrap();
                 let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.universes[0];
-                let recipe = serde_json::json!({"kind":"recipe","initial":null});
+                let recipe = serde_json::json!({"kind":"recipe","fields":[]});
                 let (target, add) = if universe_mode {
                     (
                         AnalysisScope::Universe(universe),
@@ -6620,11 +6620,12 @@ mod fusion_tests {
                 .unwrap()
                 .iter()
                 .any(
-                    |s| s.kind == metatorio_runtime::MechanicKind::FusionGenerator
-                        && s.initial
-                            == metatorio_runtime::MechanicAction::SetMachine(
+                    |s| s.preset.kind == metatorio_runtime::MechanicKind::FusionGenerator
+                        && s.preset.fields.contains(
+                            &metatorio_runtime::MechanicAction::SetMachine(
                                 metatorio_core::IdWithQuality::from("g")
                             )
+                        )
                 )
         );
         let reactor = prototype_detail(

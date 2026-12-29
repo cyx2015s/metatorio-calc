@@ -130,7 +130,7 @@ await call("dispatch", {
 
 若任一步返回 `stale-edit`，重新读取并试算。不同作用域内的相同编号可能指向不同的行。参见[试算和提交对照](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
 
-下面的 `dispatch` 示例为宇宙工厂在 Nauvis 新建一个空配方行。普通工厂用 `"scope":"factory"` 和 `"factory":2`，内层动作简化为 `{"add-mechanic":{"kind":"recipe","initial":null}}`。`initial` 也可传一个该机制支持的初始编辑动作。
+下面的 `dispatch` 示例为宇宙工厂在 Nauvis 新建一个空配方行。普通工厂用 `"scope":"factory"` 和 `"factory":2`，内层动作简化为 `{"add-mechanic":{"kind":"recipe","fields":[]}}`。推荐返回的 `preset` 可原样作为新增内容，`fields` 中的设备和温度等设置会一起提交或一起回滚。
 
 ```json
 {
@@ -142,7 +142,7 @@ await call("dispatch", {
       "action": {
         "add-mechanic": {
           "location": { "kind": "planet", "name": "nauvis" },
-          "mechanic": { "kind": "recipe", "initial": null }
+          "mechanic": { "kind": "recipe", "fields": [] }
         }
       }
     }

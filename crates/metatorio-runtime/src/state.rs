@@ -814,7 +814,7 @@ impl Edit<'_> {
                 scope,
                 Some(&location),
                 ReadContent::RocketExport(&item),
-                None,
+                Vec::new(),
                 store,
             ),
             AddOrbitalDrop { location, item } => self.insert_mechanic(
@@ -822,7 +822,7 @@ impl Edit<'_> {
                 scope,
                 Some(&location),
                 ReadContent::OrbitalDrop(&item),
-                None,
+                Vec::new(),
                 store,
             ),
         }

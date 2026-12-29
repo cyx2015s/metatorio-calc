@@ -69,7 +69,7 @@
     close();
     const { commands, id, location } = session;
     const result = id == null
-      ? commands.addMechanic("process", { "set-process": process }, location)
+      ? commands.addMechanic({ kind: "process", fields: [{ "set-process": process }] }, location)
       : commands.setProcess(id, process);
     void result.catch(() => {}); // runtime.lastError
   }

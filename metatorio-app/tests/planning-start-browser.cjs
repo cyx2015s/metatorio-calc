@@ -49,8 +49,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       }
       if (command === 'suggest') {
         return Array.from({length: 14}, (_, i) => ({
-          kind: 'recipe', role: 'producer', name: i ? 'variant-' + i : 'iron-plate',
-          initial: {'set-recipe': {id: i ? 'variant-' + i : 'iron-plate', quality: i === 12 ? 'rare' : 'normal'}},
+          role: 'producer', name: i ? 'variant-' + i : 'iron-plate',
+          preset: {kind:'recipe',fields:[{'set-recipe': {id: i ? 'variant-' + i : 'iron-plate', quality: i === 12 ? 'rare' : 'normal'}}]},
           note: i === 13 ? '仅按物品名匹配。' : undefined,
         }));
       }

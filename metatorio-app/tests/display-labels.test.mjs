@@ -30,7 +30,7 @@ test('suggestions identify the selected slot and quality, independently of the d
     ['item-fuel','set-item','item','item'],
     ['virtual-science','set-item','item','item'],
   ]) {
-    const selected = suggestionSelection({kind, name:'bundle', initial:{[action]:rare}});
+    const selected = suggestionSelection({preset:{kind, fields:[{[action]:rare}]}, name:'bundle'});
     assert.equal(selected.catalog, catalog);
     assert.equal(selected.name, rare.id);
     assert.equal(selected.quality, 'rare');
@@ -40,17 +40,17 @@ test('suggestions identify the selected slot and quality, independently of the d
     assert.ok(!hasSelection({...row, [field]:{...rare,id:'bundle'}}, selected));
   }
   for (const [kind, field] of [['mining','resource'], ['generator','fluid'], ['tile-dispose','tile']]) {
-    const selected = suggestionSelection({kind, name:'alias', initial:{['set-'+field]:'one'}});
+    const selected = suggestionSelection({preset:{kind, fields:[{['set-'+field]:'one'}]}, name:'alias'});
     assert.ok(hasSelection({type:kind, [field]:'one'}, selected));
     assert.ok(!hasSelection({type:kind, [field]:'alias'}, selected));
   }
-  assert.equal(suggestionSelection({kind:'reactor', name:'reactor', initial:{'set-neighbours':0}}), undefined);
+  assert.equal(suggestionSelection({preset:{kind:'reactor', fields:[{'set-neighbours':0}]}, name:'reactor'}), undefined);
 });
 
 test('suggestions index a slot once per row, respecting role, position and machine vs recipe', () => {
   const shared = {id:'same',quality:'rare'};
   const select = (field, value, role = 'producer') => suggestionSelection({
-    kind:'recipe', role, name:'example', initial:{['set-'+field]:value},
+    preset:{kind:'recipe',fields:[{['set-'+field]:value}]}, role, name:'example',
   });
   const recipe = select('recipe',shared);
   const consumer = select('recipe',shared,'consumer');
@@ -129,7 +129,7 @@ test('scripted operating modes on the same device have distinct selections', () 
   assert.equal(mechanicUnit('process'), '台');
   const select = process => {
     const modes = indexProcesses([{process,machine,title:'筛选',tile:null}], localize);
-    const selection = suggestionSelection({kind:'process', initial:{'set-process':process}}, modes);
+    const selection = suggestionSelection({preset:{kind:'process',fields:[{'set-process':process}]}}, modes);
     assert.equal(selection.catalog, 'entity');
     assert.equal(selection.quality, 'rare');
     return selection;
@@ -137,7 +137,7 @@ test('scripted operating modes on the same device have distinct selections', () 
   const fast = select(mode);
   const all = [fast, select({...mode,id:'slow'}), select({...mode,revision:2}), select({...mode,provider:'other'})];
   assert.deepEqual([...existingSelections([{mechanic:row}], all)], [fast.key]);
-  assert.equal(suggestionSelection({kind:'process', initial:{'set-machine':machine}}), undefined);
+  assert.equal(suggestionSelection({preset:{kind:'process',fields:[{'set-machine':machine}]}}), undefined);
 });
 
 test('process identity uses the opaque key and physical machine, even when both human labels collide', () => {
@@ -157,7 +157,28 @@ test('process identity uses the opaque key and physical machine, even when both 
   assert.match(mechanicPrimary(row,new Map()).mode, /不可用.*a\/b\/c@7/);
   assert.match(mechanicPrimary(changed,modes).mode, /不匹配.*a\/b\/c@7/);
   for (const process of keys) assert.equal(modes.get(processKey(process)).process.id,process.id);
-  const choices = keys.map(process => suggestionSelection({kind:'process',initial:{'set-process':process}}, modes));
+  const choices = keys.map(process => suggestionSelection({preset:{kind:'process',fields:[{'set-process':process}]}}, modes));
   assert.deepEqual([...existingSelections([{mechanic:row}], choices)], [choices[0].key]);
   assert.deepEqual([...existingSelections([{mechanic:changed}], choices)], []);
+});
+
+test('a device with different operating settings is not the suggested configuration', () => {
+  const machine = {id:'chamber', quality:'normal'};
+  function has(m, ...extra) {
+    const choice = suggestionSelection({preset:{kind:m.type, fields:[...extra, {'set-machine':machine}]}});
+    return existingSelections([{mechanic:{machine, ...m}}], [choice]).has(choice.key);
+  }
+  const fusion = neighbours => ({type:'fusion-reactor', neighbours});
+  for (const n of [null,0,3,4]) {
+    assert.equal(has(fusion(n), {'set-neighbours':4}), n === 4);
+    assert.equal(has(fusion(n), {'set-neighbours':null}), n === null);
+  }
+  assert.equal(has({type:'fusion-reactor'}, {'set-neighbours':null}), false);
+  const row = {type:'boiler',fluid:'water',input:15,output:165};
+  const values = [{'set-fluid':'water'},{'set-temperature':{output:165}},{'set-temperature':{input:15}}];
+  assert(has(row, ...values));
+  for (const change of [{fluid:'steam'}, {input:null}, {output:500}]) {
+    assert(!has({...row, ...change}, ...values));
+  }
+  assert(!has({...row, modules:{modules:[],beacons:[]}}, {module:{'clear-modules':null}}));
 });

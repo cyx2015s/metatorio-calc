@@ -168,7 +168,7 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
             factory,
             action: FactoryAction::AddMechanic(NewMechanic {
                 kind: MechanicKind::Recipe,
-                initial: Some(MechanicAction::SetRecipe("electronic-circuit".into())),
+                fields: vec![MechanicAction::SetRecipe("electronic-circuit".into())],
             }),
         },
     )

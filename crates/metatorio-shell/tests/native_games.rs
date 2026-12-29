@@ -361,8 +361,10 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
             Arc::new(|store, flow| {
                 let mut rows = suggest_for_flow(store, flow);
                 for row in &mut rows {
-                    if let metatorio_runtime::MechanicAction::SetRecipe(id) = &row.initial
-                        && let Some(recipe) = store.get(PrototypeGroup::Recipe, &id.id)
+                    if let Some(id) = row.preset.fields.iter().find_map(|field| match field {
+                        metatorio_runtime::MechanicAction::SetRecipe(id) => Some(id),
+                        _ => None,
+                    }) && let Some(recipe) = store.get(PrototypeGroup::Recipe, &id.id)
                         && let Some(note) = recipe.component::<Note>()
                     {
                         let text = note.0.clone()?;

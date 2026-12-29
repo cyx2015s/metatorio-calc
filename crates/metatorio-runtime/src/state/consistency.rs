@@ -18,42 +18,19 @@ impl Edit<'_> {
         let crate::MechanicReplacement {
             mechanic,
             kind,
-            mut fields,
+            fields,
         } = replacement;
-        // A scalar machine switch repairs an old inlet. A replacement has
-        // no old inlet: validate every explicit choice against the final
-        // machine and never clear it as a side effect of field ordering.
-        let selects_machine = |field: &MechanicAction| {
-            matches!(
-                field,
-                MechanicAction::SetMachine(_) | MechanicAction::SetProcess(_)
-            )
-        };
-        if let Some(index) = fields.iter().position(selects_machine) {
-            if fields[index + 1..].iter().any(selects_machine) {
-                return Err(RuntimeError::InvalidValue(
-                    "一次替换只能选择一台机器".into(),
-                ));
-            }
-            fields[..=index].rotate_right(1);
-        }
-        let changed = self.edit_production((project, scope, mechanic), |w, id, _, before| {
-            let before = before.ok_or(RuntimeError::InvalidOperation(
-                "不能将轨道货运替换为本地生产",
-            ))?;
-            let defaults = kind.defaults().ok_or(RuntimeError::UnsupportedMechanic)?;
-            mechanism::write_components(w, id, defaults);
-            // The whole row is specified by the caller. A transient machine
-            // choice must not pick a different configuration or trim slots.
-            for action in fields {
-                mechanism::apply(w, id, mechanic, action, store)?;
-            }
-            let after = mechanism::query(w, id).expect("configured production row");
-            if let Some(store) = store {
-                crate::validate::configured_components(store, mechanic, after)?;
-            }
-            Ok(after != before)
-        })?;
+        let changed =
+            self.edit_production((project, scope, mechanic), |w, id, owner, before| {
+                let before = before.ok_or(RuntimeError::InvalidOperation(
+                    "不能将轨道货运替换为本地生产",
+                ))?;
+                let defaults = kind.defaults().ok_or(RuntimeError::UnsupportedMechanic)?;
+                mechanism::write_components(w, id, defaults);
+                configure(w, id, owner, mechanic, fields, store)?;
+                let after = mechanism::query(w, id).expect("configured production row");
+                Ok(after != before)
+            })?;
         Ok(Outcome::solve_if(changed, project, scope))
     }
 
@@ -72,6 +49,51 @@ impl Edit<'_> {
         })?;
         Ok(Outcome::solve_if(changed, project, scope))
     }
+}
+
+/// One configuration transaction for fresh entities and in-place
+/// replacement. Establish the device before inlets, grades or modules so
+/// its selection cannot erase the requested fields. Only infer a machine
+/// from a recipe/resource when the caller has not supplied one.
+pub(super) fn configure(
+    w: &mut metatorio_ecs::World,
+    id: Entity,
+    owner: Entity,
+    mechanic: MechanicId,
+    mut fields: Vec<MechanicAction>,
+    store: Option<&PrototypeStore>,
+) -> Result<(), RuntimeError> {
+    use MechanicAction::*;
+    let mut take = |matches: fn(&MechanicAction) -> bool| {
+        let Some(index) = fields.iter().position(matches) else {
+            return Ok(None);
+        };
+        if fields[index + 1..].iter().any(matches) {
+            return Err(RuntimeError::InvalidValue(
+                "一次配置只能选择一台设备和一项生产任务".into(),
+            ));
+        }
+        Ok(Some(fields.remove(index)))
+    };
+    let device = take(|v| matches!(v, SetMachine(_) | SetProcess(_)))?;
+    let work = take(|v| matches!(v, SetRecipe(_) | SetResource(_)))?;
+    if let Some(device) = device {
+        mechanism::apply(w, id, mechanic, device, store)?;
+        if let Some(work) = work {
+            // Keep the supplied pairing. An incompatible pair must fail.
+            mechanism::apply(w, id, mechanic, work, store)?;
+        }
+    } else if let Some(work) = work {
+        apply_field(w, id, owner, mechanic, work, store)?;
+    }
+    for field in fields {
+        mechanism::apply(w, id, mechanic, field, store)?;
+    }
+    if let Some(store) = store {
+        let row = mechanism::query(w, id).expect("configured production row");
+        crate::validate::configured_components(store, mechanic, row)?;
+    }
+    Ok(())
 }
 
 /// Run before a new row joins the quality index, or inside a scalar edit.
