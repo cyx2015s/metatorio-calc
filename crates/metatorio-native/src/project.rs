@@ -217,10 +217,11 @@ impl<'a> RowText<'a> for Row<'a> {
                 }
                 if let Some(key) = m.process {
                     if let Some(mode) = store.and_then(|s| key.get(s).ok()) {
-                        parts.push(mode.title().to_owned());
+                        parts.push(mode.caption());
                         if let Some(site) = mode.intake() {
                             parts.push(format!("地格 {}", site.tile));
                         }
+                        parts.push(format!("{} @{}", key.provider, key.revision));
                     } else {
                         parts.push(key.to_string());
                     }
@@ -272,12 +273,7 @@ impl<'a> RowText<'a> for Row<'a> {
                     .flatten()
                     .any(|s| contains(s))
                     || m.process.is_some_and(|key| {
-                        contains(&key.provider)
-                            || contains(&key.id)
-                            || store.and_then(|s| key.get(s).ok()).is_some_and(|mode| {
-                                contains(mode.title())
-                                    || mode.intake().is_some_and(|site| contains(&site.tile))
-                            })
+                        matches_process(key, store.and_then(|s| key.get(s).ok()), needle)
                     })
                     || m.references()
                         .quality_ids()
@@ -285,6 +281,35 @@ impl<'a> RowText<'a> for Row<'a> {
             }
         }
     }
+}
+
+/// Both the factory and the open picker search the author's display
+/// vocabulary and stable identifiers. A missing mode still has its key.
+pub(crate) fn matches_process(
+    key: &metatorio_core::ProcessKey,
+    mode: Option<&metatorio_core::process::FrozenProcess>,
+    query: &str,
+) -> bool {
+    query.split_whitespace().all(|word| {
+        let hit = |s: &str| {
+            s.contains(word)
+                || (s.chars().any(char::is_uppercase) && s.to_lowercase().contains(word))
+        };
+        hit(&key.provider)
+            || hit(&key.id)
+            || word
+                .strip_prefix('@')
+                .is_some_and(|n| n.parse::<u32>() == Ok(key.revision))
+            || mode.is_some_and(|m| {
+                hit(m.title())
+                    || hit(&m.machine().id)
+                    || hit(&m.machine().quality)
+                    || m.intake().is_some_and(|site| hit(&site.tile))
+                    || m.facets()
+                        .iter()
+                        .any(|f| hit(&f.label) || hit(&f.text) || hit(&f.key) || hit(&f.value))
+            })
+    })
 }
 
 #[test]

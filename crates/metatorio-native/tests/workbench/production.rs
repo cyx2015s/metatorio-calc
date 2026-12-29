@@ -483,7 +483,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
         let mut f = Frame::new(&rt);
         assert!(!visible(&mut f, "选择机器"));
         f.click("选择生产方式");
-        f.type_in("搜索生产方式、设备、地格或扩展", "LAKE");
+        f.type_in("搜索工艺、参数、设备、地格或来源", "LAKE");
         assert!(visible(&mut f, "匹配 2 项"));
         f.click("地格抽取 · lake · pump · rare");
         assert!(visible(&mut f, "换用 pump · rare"));
@@ -520,6 +520,98 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
             assert_eq!(m.process.unwrap().id, "18446744073709551615");
         }
     }
+}
+
+#[test]
+fn scripted_parameters_only_stage_complete_published_modes() {
+    use ecs_app::App;
+    use metatorio_core::{
+        DualVar, Process, ProcessKey,
+        process::{Declaration, Facet},
+    };
+    use metatorio_games::{Games, Provider};
+    use metatorio_runtime::factorio::{self, processes};
+
+    let key = |id: &str| ProcessKey::new("stir", 7, &id.to_owned()).unwrap();
+    let next = "batch-18446744073709551615";
+    let doc = serde_json::from_value(json!({"projects":[{"id":P,"context_id":"demo",
+        "factories":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
+            "type":"process","machine":IdWithQuality::from("box"),"process":key("first")}}]}]
+    }]}))
+    .unwrap();
+    let mut rt = Runtime::from_document(doc).unwrap();
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Provider>(processes::compiled_provider(
+        "stir",
+        7,
+        "mixer",
+        "script",
+        move |_| {
+            let row = |id: &str, feed: &str, heat: &str, watts: f64| Declaration {
+                id: id.into(),
+                title: "RX".into(),
+                facets: [("feed", feed), ("heat", heat)]
+                    .map(|(key, value)| Facet {
+                        key: key.into(),
+                        label: key.into(),
+                        value: value.into(),
+                        text: value.into(),
+                    })
+                    .into(),
+                process: Process {
+                    machine: "box".into(),
+                    watts,
+                    ports: vec![(DualVar::Item("plate".into()), 1.)],
+                },
+            };
+            Ok(vec![
+                row("first", "A", "X", 5.),
+                row("second", "B", "X", 6.),
+                row(next, "B", "Y", 8.),
+            ])
+        },
+    ));
+    rt.install_games(app.try_finish(Games::assemble).unwrap())
+        .unwrap();
+    let dump = json!({
+        "quality":{"normal":{"level":0}},
+        "item":{"plate":{"stack_size":10}},
+        "container":{"box":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}
+    });
+    let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
+    rt.install_context("demo".into(), store).unwrap();
+
+    let mut f = Frame::new(&rt);
+    f.click("选择生产方式");
+    assert!(visible(&mut f, "匹配 3 项"));
+    f.click("参数 · feed · 全部");
+    f.click("A");
+    f.click("参数 · heat · 全部");
+    f.click("Y");
+    assert!(visible(&mut f, "匹配 0 项"));
+    assert!(!visible(&mut f, "应用选择"));
+    f.click("仅保留最后选项");
+    assert!(visible(&mut f, "匹配 1 项"));
+    assert!(!visible(&mut f, "应用选择"));
+    assert!(f.action.is_none());
+    f.click("RX · feed B · heat Y · box · normal");
+    f.click("应用选择");
+    let scope = Scope::new(P, FactoryId(2));
+    apply(
+        &mut f,
+        &mut rt,
+        scope.edit(M, MechanicAction::SetProcess(key(next))),
+    );
+    assert_eq!(
+        rt.state()
+            .read_scope(P, scope.target)
+            .unwrap()
+            .row(0)
+            .local()
+            .unwrap()
+            .process,
+        Some(&key(next))
+    );
 }
 
 #[test]

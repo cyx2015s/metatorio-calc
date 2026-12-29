@@ -173,7 +173,7 @@ impl Picker {
             })
             .inner?;
         let choices = if field.role == Role::Process {
-            Choices::Modes(Modes::new(row.local()?.process?))
+            Choices::Modes(Modes::new(store, row.local()?.process?))
         } else {
             Choices::Names(Names::new(store, field, row)?)
         };
