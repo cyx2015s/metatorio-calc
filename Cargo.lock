@@ -3441,9 +3441,11 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-forms",
+ "metatorio-games",
  "metatorio-json",
  "metatorio-solver",
  "metatorio-tasks",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "specta",
@@ -3522,6 +3524,7 @@ dependencies = [
  "metatorio-foundry-layout",
  "metatorio-games",
  "metatorio-insights",
+ "metatorio-lua",
  "metatorio-network",
  "metatorio-recommend",
  "metatorio-runtime",
@@ -3736,6 +3739,7 @@ name = "metatorio-headless"
 version = "1.7.5"
 dependencies = [
  "clap",
+ "metatorio-activity-io",
  "metatorio-bundle",
  "metatorio-game-mcp",
  "metatorio-games",

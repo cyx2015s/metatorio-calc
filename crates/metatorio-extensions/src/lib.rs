@@ -15,7 +15,7 @@ use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, P
 use std::path::{Path, PathBuf};
 
 /// Explicit host-owned lists using the platform's path separator.
-pub const LUA_ADAPTERS: &str = "METATORIO_LUA_ADAPTERS";
+pub use metatorio_activity_io::installation::LUA_ADAPTERS;
 pub const LUA_INSPECTORS: &str = "METATORIO_LUA_INSPECTORS";
 pub const LUA_PROFILES: &str = "METATORIO_LUA_PROFILES";
 
@@ -88,9 +88,8 @@ pub struct Distribution {
     pub games: fn(&mut App),
     /// Desktop, shell and detached hosts share one product-owned installer.
     pub configured_games: fn() -> Result<Games, String>,
-    pub catalog: fn(&mut App),
+    pub catalog: metatorio_activity_io::installation::CatalogHost,
     pub inspectors: fn() -> Result<App, String>,
-    pub startup_example: Option<&'static str>,
 }
 
 impl Distribution {
@@ -106,7 +105,7 @@ impl Distribution {
     }
 
     pub fn loaders_for_installation(&self, games: &Games) -> Result<Loaders, String> {
-        self.bundled_loaders(games, configured_paths(LUA_ADAPTERS))
+        self.catalog.bundled(games)
     }
 
     /// A broken optional group cannot replace or disable the built-ins.
@@ -165,11 +164,7 @@ impl Distribution {
     /// and its revision. An optional script cannot replace it or prevent
     /// freezing an existing catalogue. Recovery uses Loaders::portable().
     pub fn for_loader(&self, id: &str) -> Result<Loaders, String> {
-        if id == loaders::DEFAULT_ID {
-            finish(App::new().add(self.catalog), Loaders::assemble)
-        } else {
-            self.configured_loaders()
-        }
+        self.catalog.for_loader(id, self.configured_games)
     }
 
     pub fn with_lua(
@@ -177,7 +172,8 @@ impl Distribution {
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Extensions, String> {
         let games = finish(App::new().add(self.games), Games::assemble)?;
-        let loaders = self.bundled_loaders(&games, paths)?;
+        let games = self.catalog.extend(&games, paths)?;
+        let loaders = self.catalog.bundled(&games)?;
         self.assemble_groups(games, loaders)
     }
 
@@ -188,7 +184,8 @@ impl Distribution {
         games: Games,
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Extensions, String> {
-        let loaders = self.loaders_for(&games, paths)?;
+        let games = self.catalog.extend(&games, paths)?;
+        let loaders = self.catalog.bind(&games)?;
         self.assemble_groups(games, loaders)
     }
 
@@ -205,57 +202,14 @@ impl Distribution {
         &self,
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Loaders, String> {
-        self.bundled_loaders(&finish(App::new().add(self.games), Games::assemble)?, paths)
-    }
-
-    // Opening the packaged example is an explicit application decision.
-    // An embedded host must never execute a plugin's example by accident.
-    fn bundled_loaders(
-        &self,
-        games: &Games,
-        paths: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> Result<Loaders, String> {
-        let loaders = self.loaders_for(games, paths)?;
-        match self.startup_example {
-            Some(id) => loaders.with_startup_example(id),
-            None => Ok(loaders),
-        }
-    }
-
-    pub fn loaders_for(
-        &self,
-        games: &Games,
-        paths: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> Result<Loaders, String> {
-        load_adapters(App::new().add(self.catalog), games, paths)
+        let games = finish(App::new().add(self.games), Games::assemble)?;
+        self.catalog.bundled(&self.catalog.extend(&games, paths)?)
     }
 }
 
-/// Bind activity adapters to an existing installation, without adding any product examples.
+/// Bind activity adapters to an existing installation, without product examples.
 pub fn portable_loaders(games: &Games) -> Result<Loaders, String> {
-    load_adapters(
-        App::new().add(loaders::install),
-        games,
-        std::iter::empty::<PathBuf>(),
-    )
-}
-
-fn load_adapters(
-    mut app: App,
-    games: &Games,
-    paths: impl IntoIterator<Item = impl AsRef<Path>>,
-) -> Result<Loaders, String> {
-    install_paths(
-        &mut app,
-        paths,
-        LUA_ADAPTERS,
-        "Lua 加载器",
-        scripts::ADAPTER,
-    )?;
-    finish(app, |slots| {
-        games.bind_adapters(slots)?;
-        Loaders::assemble(slots)
-    })
+    metatorio_activity_io::installation::bind(loaders::install, games)
 }
 
 /// Report a rejected group on the same surface as a runtime script error.
@@ -292,10 +246,6 @@ mod scripts {
     use super::*;
     pub const PROFILE: Option<Installer> = Some(Compilers::install);
     pub const INSPECTOR: Option<Installer> = Some(inspection::install);
-    pub const ADAPTER: Option<Installer> = Some(|app, path| {
-        app.provide::<metatorio_activity_io::loaders::Adapter>(metatorio_lua::load(path)?);
-        Ok(())
-    });
 }
 
 #[cfg(not(feature = "lua"))]
@@ -303,5 +253,4 @@ mod scripts {
     use super::Installer;
     pub const PROFILE: Option<Installer> = None;
     pub const INSPECTOR: Option<Installer> = None;
-    pub const ADAPTER: Option<Installer> = None;
 }

@@ -1,18 +1,13 @@
 //! Optional Factorio workspace services. Detached games do not use them.
 use super::bundled_games;
-use ecs_app::{App, order::Node};
-use metatorio_activity_io::loaders::{self, Loader, Loaders};
+use ecs_app::App;
 use metatorio_extensions::Distribution;
 
 pub const BUNDLED: Distribution = Distribution {
     games: bundled_games,
     configured_games: super::configured_games,
-    catalog: bundled_catalog,
+    catalog: super::CATALOG,
     inspectors: bundled_inspectors,
-    #[cfg(feature = "foundry")]
-    startup_example: Some(metatorio_foundry::LOADER_ID),
-    #[cfg(not(feature = "foundry"))]
-    startup_example: None,
 };
 
 fn bundled_inspectors() -> Result<App, String> {
@@ -25,21 +20,10 @@ fn bundled_inspectors() -> Result<App, String> {
         .add(metatorio_insights::space_exploration()?))
 }
 
-/// Install the portable reader with Metatorio's built-in washing example.
-/// An embedded host without the example can use `loaders::install` instead.
-pub fn bundled_catalog(app: &mut App) {
-    app.provide::<Loaders>(Node::new(
-        loaders::DEFAULT_ID,
-        Loader::catalog().with_example(
-            "矿石洗选示例",
-            include_str!("../../../example/extensions/ore-washing/washing.json"),
-        ),
-    ));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use metatorio_activity_io::loaders::{self, Loaders};
 
     #[test]
     fn single_catalog_commands_keep_the_bundled_registration() {

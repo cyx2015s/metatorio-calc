@@ -43,6 +43,12 @@ pub trait Document: Sized + Send + Sync + 'static {
     type Selection: DeserializeOwned + JsonSchema;
     type Solve: DeserializeOwned + JsonSchema;
 
+    /// Selection may include the IDs of explicitly installed readers. This
+    /// uses [Game::choices] without opening a file or running a reader.
+    fn selection_schema(_: &Game) -> Value {
+        schemars::schema_for!(Self::Selection).to_value()
+    }
+
     /// The SDK has populated a private set of slots from this game's
     /// enabled services. Consume supported imports once. Unclaimed imports
     /// reject the entire document before a session can be published.
@@ -133,7 +139,8 @@ pub(super) struct Reader {
     document: TypeId,
     data: Option<&'static str>,
     directory: Option<DirectoryImport>,
-    descriptor: fn(bool) -> DocumentDescriptor,
+    selection: fn(&Game) -> Value,
+    arguments: fn() -> Value,
     open: fn(&Games, &mut Slots<'_>, Source<'_>, &str) -> Result<Native, String>,
     solve: fn(&Native, &str, bool) -> Encoded,
     save: Option<editing::Save>,
@@ -149,8 +156,17 @@ impl Reader {
         Ok(())
     }
 
-    pub(super) fn descriptor(&self) -> DocumentDescriptor {
-        (self.descriptor)(self.save.is_some())
+    pub(super) fn descriptor(&self, game: &Game) -> DocumentDescriptor {
+        let mut selection_schema = (self.selection)(game);
+        schema::expose_string_choices(&mut selection_schema);
+        DocumentDescriptor {
+            data_directory: self.directory.map(|d| d.label().to_owned()),
+            example: game.example.map(str::to_owned),
+            writable: self.save.is_some(),
+            data: self.data.map(str::to_owned),
+            selection_schema,
+            solve_schema: (self.arguments)(),
+        }
     }
 }
 
@@ -181,20 +197,23 @@ impl Game {
             .ok_or_else(|| format!("游戏 {} 没有安装原生文档入口", self.id))
     }
 
+    /// An executable can distribute its own starter document with a
+    /// reader. This never opens it on behalf of the user.
+    #[must_use]
+    pub fn with_example(mut self, example: &'static str) -> Self {
+        self.example = Some(example);
+        self
+    }
+
     pub fn document<D: Document>(label: impl Into<String>, description: impl Into<String>) -> Self {
         let mut game = Self::new(D::GAME, label, description);
+        game.example = D::EXAMPLE;
         game.reader = Some(Reader {
             document: TypeId::of::<D>(),
             data: D::DATA,
             directory: D::DIRECTORY,
-            descriptor: |writable| DocumentDescriptor {
-                data_directory: D::DIRECTORY.map(|d| d.label().to_owned()),
-                example: D::EXAMPLE.map(str::to_owned),
-                writable,
-                data: D::DATA.map(str::to_owned),
-                selection_schema: schema::<D::Selection>(),
-                solve_schema: schema::<D::Solve>(),
-            },
+            selection: D::selection_schema,
+            arguments: schema::<D::Solve>,
             open: |games, imports, source, selection| {
                 Ok(Native::new(D::open(
                     games,

@@ -1,7 +1,7 @@
 //! Detached games and optional MCP over stdio share a single installer.
 //! The product also supplies workspace commands and the HTTP service.
 
-#[cfg(feature = "workspace")]
+#[cfg(feature = "catalog")]
 mod activities;
 #[cfg(feature = "workspace")]
 mod analysis;
@@ -14,7 +14,7 @@ mod workspace;
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use metatorio_games::cli;
-#[cfg(feature = "workspace")]
+#[cfg(feature = "catalog")]
 use metatorio_games::cli::files;
 
 #[derive(Debug, clap::Subcommand)]
@@ -25,7 +25,7 @@ enum Command {
     #[cfg(feature = "stdio")]
     GameStdio,
     /// 离线使用已安装的加载器调整、预览或求解独立生产模型。
-    #[cfg(feature = "workspace")]
+    #[cfg(feature = "catalog")]
     Activities(activities::Args),
     /// 离线复算工厂分析请求，并在前沿点上执行已安装的只读检查。
     #[cfg(feature = "workspace")]
@@ -76,7 +76,7 @@ fn main() {
             Command::Games(command) => command.execute(metatorio_bundle::configured_games()),
             #[cfg(feature = "stdio")]
             Command::GameStdio => stdio(),
-            #[cfg(feature = "workspace")]
+            #[cfg(feature = "catalog")]
             Command::Activities(args) => activities::run(args),
             #[cfg(feature = "workspace")]
             Command::Analyze(args) => analysis::run(args),

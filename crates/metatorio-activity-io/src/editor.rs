@@ -39,6 +39,20 @@ impl Slot for Editor {
 }
 
 impl Editor {
+    pub(crate) fn require(id: &str, editor: Option<Self>) -> Result<Self, Failure> {
+        editor.ok_or_else(|| {
+            Failure::new(
+                "read-only-loader",
+                format!("活动加载器 {id:?} 未注册编辑器"),
+            )
+        })
+    }
+
+    #[cfg(feature = "game")]
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Write the edited value as pretty-printed JSON. Use `with_writer` when
     /// the adapter owns a different encoding, including pre-encoded strings.
     pub fn new<T: Serialize>(

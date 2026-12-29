@@ -184,6 +184,7 @@ pub struct Game {
     prepare_order: Vec<usize>,
     bind: Vec<Arc<Bind>>,
     reader: Option<document::Reader>,
+    example: Option<&'static str>,
 }
 
 impl Slot for Game {
@@ -205,7 +206,18 @@ impl Game {
             prepare_order: Vec::new(),
             bind: Vec::new(),
             reader: None,
+            example: None,
         }
+    }
+
+    /// Provider choices for document selectors. This surface gives the
+    /// schema only metadata from its own game, never a callable binding.
+    pub fn choices<C: Capability>(&self) -> impl Iterator<Item = &ProviderDescriptor> {
+        self.services
+            .iter()
+            .filter(|s| s.contract.marker == TypeId::of::<C>() && s.check_enabled().is_ok())
+            .flat_map(Service::active)
+            .map(|p| &p.info)
     }
 
     /// Contribute host adapters (e.g. a native document reader and editor)
@@ -235,6 +247,12 @@ impl Game {
         use ecs_app::order::{Node, order};
         if let Some(reader) = self.reader {
             reader.check(&self.id)?;
+        }
+        if self
+            .example
+            .is_some_and(|s| self.reader.is_none() || s.trim().is_empty())
+        {
+            return Err(format!("游戏 {} 必须提供可读取的非空示例", self.id));
         }
         let mut nodes = Vec::with_capacity(self.services.len());
         for (i, service) in self.services.iter().enumerate() {
@@ -302,6 +320,7 @@ pub struct Service {
     label: String,
     description: String,
     requires: Vec<Requirement>,
+    load_error: Option<String>,
     blocked: Option<String>,
     preference: Preference,
     providers: Vec<Provider>,
@@ -320,6 +339,7 @@ impl Service {
             label: label.into(),
             description: description.into(),
             requires: Vec::new(),
+            load_error: None,
             blocked: None,
             preference: Preference::Default,
             providers: Vec::new(),
@@ -370,7 +390,7 @@ impl Service {
     }
 
     fn default_id(&self) -> Option<&str> {
-        if self.blocked.is_some() {
+        if self.load_error.is_some() || self.blocked.is_some() {
             return None;
         }
         match &self.preference {
@@ -419,7 +439,7 @@ impl Service {
         if self.preference == Preference::Disabled {
             return Err(format!("能力 {game}/{id} 已禁用"));
         }
-        if let Some(reason) = &self.blocked {
+        if let Some(reason) = self.load_error.as_ref().or(self.blocked.as_ref()) {
             return Err(reason.clone());
         }
         if self.providers.is_empty() {
@@ -880,7 +900,13 @@ impl Games {
         };
         let service = &self.entries[g].services[s];
         service.contract.check(TypeId::of::<C>())?;
-        if service.preference == Preference::Disabled || service.providers.is_empty() {
+        if service.preference == Preference::Disabled {
+            return Ok(Vec::new());
+        }
+        if let Some(reason) = &service.load_error {
+            return Err(reason.clone());
+        }
+        if service.providers.is_empty() {
             return Ok(Vec::new());
         }
         self.alternatives::<C>()
@@ -899,6 +925,19 @@ impl Games {
             .default_id()
             .map(|id| service.bind(&self.entries[g], Some(id)).map(Binding::typed))
             .transpose()
+    }
+
+    /// Quarantine a failed optional installation. Never advertise a
+    /// partially installed set as complete. Other services and the base
+    /// document remain usable, and discovery retains the original reason.
+    pub fn reject_group<C: Capability>(&mut self, reason: String) -> Result<(), String> {
+        let (g, s) = self.locate(C::GAME, C::ID)?;
+        self.entries[g].services[s]
+            .contract
+            .check(TypeId::of::<C>())?;
+        let game = &mut Arc::make_mut(&mut self.entries)[g];
+        game.services[s].load_error = Some(reason);
+        game.check_services()
     }
 
     /// Change only this host's preference. Validate before detaching so a
@@ -952,7 +991,7 @@ impl Games {
                 id: g.id.clone(),
                 label: g.label.clone(),
                 description: g.description.clone(),
-                document: g.reader.as_ref().map(document::Reader::descriptor),
+                document: g.reader.as_ref().map(|reader| reader.descriptor(g)),
                 capabilities: g
                     .services
                     .iter()

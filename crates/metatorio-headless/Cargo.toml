@@ -10,13 +10,15 @@ description = "切向量化：纯 MCP 服务（无 GUI，不链接 tauri/webview
 [features]
 default = ["product", "all-lp"]
 product = ["workspace", "metatorio-bundle/product", "factorio-lua", "stdio"]
-workspace = ["dep:metatorio-shell", "metatorio-bundle/workspace"]
+workspace = ["catalog", "dep:metatorio-shell", "metatorio-bundle/workspace"]
 stdio = ["dep:metatorio-game-mcp", "dep:rmcp", "dep:tokio"]
 factorio = ["metatorio-bundle/factorio"]
 factorio-lua = ["factorio", "metatorio-bundle/factorio-lua"]
 blueprint = ["metatorio-shell?/blueprint", "metatorio-bundle/blueprint"]
 foundry = ["metatorio-bundle/foundry"]
 foundry-layout = ["foundry", "metatorio-bundle/foundry-layout"]
+catalog = ["metatorio-bundle/catalog", "dep:metatorio-activity-io"]
+lua-adapters = ["catalog", "metatorio-bundle/lua-adapters"]
 dsp = ["metatorio-bundle/dsp"]
 dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
@@ -27,6 +29,7 @@ soplex = ["metatorio-bundle/soplex", "metatorio-shell?/soplex"]
 
 [dependencies]
 metatorio-bundle.workspace = true
+metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
 metatorio-shell = { path = "../metatorio-shell", default-features = false, optional = true }
 metatorio-games = { workspace = true, features = ["cli"] }
 metatorio-game-mcp = { path = "../metatorio-game-mcp", optional = true }

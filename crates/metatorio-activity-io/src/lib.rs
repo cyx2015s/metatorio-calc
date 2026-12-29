@@ -13,6 +13,10 @@ use serde_json::value::RawValue;
 mod compiled;
 pub use compiled::Compiled;
 pub mod editor;
+#[cfg(feature = "game")]
+pub mod game;
+#[cfg(feature = "game")]
+pub mod installation;
 pub use metatorio_json::{json_record, json_string_enum, parse_number};
 pub mod loaders;
 mod presentation;

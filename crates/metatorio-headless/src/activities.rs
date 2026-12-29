@@ -2,7 +2,7 @@ use crate::files::{read, write_json};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use metatorio_shell::activities::{
+use metatorio_activity_io::{
     Evaluation, Mode, NativeExport,
     editor::Change,
     loaders::{self, Loaders},
@@ -119,18 +119,16 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
         return replay_project(&args, replay);
     }
     if args.list_loaders {
-        let loaders = metatorio_bundle::BUNDLED
-            .configured_loaders()
-            .map_err(extension_error)?;
+        let loaders = metatorio_bundle::configured_loaders().map_err(extension_error)?;
         return write_json(&loaders.descriptors());
     }
     // An editor can be registered separately, even on the reserved
     // catalogue decoder. Resolve forms against the same group as discovery.
     let editing = args.fields || !args.set.is_empty();
     let loaders = if editing {
-        metatorio_bundle::BUNDLED.configured_loaders()
+        metatorio_bundle::configured_loaders()
     } else {
-        metatorio_bundle::BUNDLED.for_loader(&args.loader)
+        metatorio_bundle::CATALOG.for_loader(&args.loader, metatorio_bundle::configured_games)
     }
     .map_err(extension_error)?;
     let input = read_input(&args)?;
@@ -204,7 +202,7 @@ fn recover(
 ) -> Result<(ActivityRecovery, Option<Loaders>), Value> {
     let input = read_input(args)?;
     let installed = if inspect_installation {
-        metatorio_bundle::BUNDLED.configured_loaders().ok()
+        metatorio_bundle::configured_loaders().ok()
     } else {
         None
     };

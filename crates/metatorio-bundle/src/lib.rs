@@ -6,7 +6,11 @@ use metatorio_games::Games;
 #[cfg(feature = "workspace")]
 mod workspace;
 #[cfg(feature = "workspace")]
-pub use workspace::{BUNDLED, bundled_catalog};
+pub use workspace::BUNDLED;
+#[cfg(feature = "catalog")]
+mod catalog;
+#[cfg(feature = "catalog")]
+pub use catalog::{CATALOG, bundled_catalog, configured_loaders};
 
 /// The executable owner explicitly lists trusted manifests. Opening a file
 /// never installs code, and a host without Factorio ignores Factorio settings.
@@ -19,7 +23,10 @@ pub fn configured_games() -> Result<Games, String> {
     let app = App::new().add(bundled_games);
     #[cfg(feature = "factorio")]
     let app = with_local_providers(app)?;
-    metatorio_games::finish(app, Games::assemble)?.with_provider_env()
+    let games = metatorio_games::finish(app, Games::assemble)?;
+    #[cfg(feature = "catalog")]
+    let games = catalog::configured_readers(games)?;
+    games.with_provider_env()
 }
 
 #[cfg(feature = "factorio")]
@@ -64,4 +71,6 @@ pub fn bundled_games(app: &mut App) {
     metatorio_dsp::install(app);
     #[cfg(feature = "dsp-logistics")]
     metatorio_dsp_logistics::install(app);
+    #[cfg(feature = "catalog")]
+    metatorio_activity_io::game::install(app, Some(catalog::WASHING));
 }

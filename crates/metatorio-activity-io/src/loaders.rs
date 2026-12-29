@@ -53,11 +53,11 @@ enum Decoder {
 /// evaluator needs to understand authorization and solver selection.
 #[derive(Clone)]
 pub struct Loader {
-    label: String,
-    description: String,
+    pub(crate) label: String,
+    pub(crate) description: String,
     decoder: Decoder,
-    revision: Option<String>,
-    editor: Option<Editor>,
+    pub(crate) revision: Option<String>,
+    pub(crate) editor: Option<Editor>,
     example: Option<LoaderExample>,
 }
 
@@ -137,7 +137,36 @@ impl Loader {
         Ok(())
     }
 
-    fn run<'r>(
+    fn validate(&self, id: &str) -> Result<(), String> {
+        if !valid_id(id) {
+            return Err(format!("无效的加载器 ID {id:?}"));
+        }
+        let valid = |s: &str| !s.is_empty() && s.trim() == s && !s.contains(char::is_control);
+        if !valid(&self.label) || !valid(&self.description) {
+            return Err(format!("加载器 {id:?} 需要有效的标题和说明"));
+        }
+        if self
+            .example
+            .as_ref()
+            .is_some_and(|e| !valid(&e.label) || e.document.trim().is_empty())
+        {
+            return Err(format!("加载器 {id:?} 的示例标题或文档无效"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn configure(
+        &self,
+        editor: &Editor,
+        input: String,
+        changes: Vec<Change>,
+    ) -> Result<Configuration, Failure> {
+        editor.configure(input, changes, |text| {
+            self.run(text, Evaluation::new(Mode::Preview))?.report()
+        })
+    }
+
+    pub(crate) fn run<'r>(
         &self,
         input: impl AsRef<str>,
         request: Evaluation<'r>,
@@ -183,6 +212,14 @@ impl Adapter {
     pub fn with_editor(mut self, editor: Editor) -> Self {
         self.editors.push(editor);
         self
+    }
+
+    pub(crate) fn resolve(mut self) -> Result<(String, Loader), String> {
+        for editor in self.editors {
+            self.loader.attach_editor(&self.id, editor)?;
+        }
+        self.loader.validate(&self.id)?;
+        Ok((self.id, self.loader))
     }
 }
 
@@ -233,41 +270,18 @@ impl Loaders {
             .any(|(id, loader)| *id == DEFAULT_ID && matches!(loader.decoder, Decoder::Portable));
         let adapters = slots.take::<Adapter>();
         let mut loaders = Vec::with_capacity(native.len() + adapters.len());
-        loaders.extend(
-            native
-                .into_iter()
-                .map(|(id, loader)| (id.to_owned(), loader)),
-        );
-        for Adapter {
-            id,
-            mut loader,
-            editors,
-        } in adapters
-        {
-            for editor in editors {
-                loader.attach_editor(&id, editor)?;
-            }
-            loaders.push((id, loader));
+        for (id, loader) in native {
+            loader.validate(id)?;
+            loaders.push((id.to_owned(), loader));
+        }
+        for adapter in adapters {
+            loaders.push(adapter.resolve()?);
         }
         if loaders.is_empty() {
             return Err("没有注册任何活动加载器".into());
         }
         let mut by_id = HashMap::with_capacity(loaders.len());
         for (id, loader) in &mut loaders {
-            if !valid_id(id) {
-                return Err(format!("无效的加载器 ID {id:?}"));
-            }
-            let valid = |s: &str| !s.is_empty() && s.trim() == s && !s.contains(char::is_control);
-            if !valid(&loader.label) || !valid(&loader.description) {
-                return Err(format!("加载器 {id:?} 需要有效的标题和说明"));
-            }
-            if loader
-                .example
-                .as_ref()
-                .is_some_and(|e| !valid(&e.label) || e.document.trim().is_empty())
-            {
-                return Err(format!("加载器 {id:?} 的示例标题或文档无效"));
-            }
             if by_id.insert(id.as_str(), loader).is_some() {
                 return Err(format!("重复注册活动加载器 {id:?}"));
             }
@@ -351,15 +365,11 @@ impl Loaders {
         changes: Vec<Change>,
     ) -> Result<Configuration, Failure> {
         let provider = self.provider(id)?;
-        let editor = provider.editor.as_ref().ok_or_else(|| {
-            Failure::new(
-                "read-only-loader",
-                format!("活动加载器 {id:?} 未注册编辑器"),
-            )
-        })?;
-        editor.configure(input, changes, |text| {
-            provider.run(text, Evaluation::new(Mode::Preview))?.report()
-        })
+        provider.configure(
+            &Editor::require(id, provider.editor.clone())?,
+            input,
+            changes,
+        )
     }
 
     pub fn evaluate(

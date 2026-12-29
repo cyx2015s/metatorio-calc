@@ -15,8 +15,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MEMBERS = (
     "vendor/ecs-app",
+    "crates/metatorio-tasks",
+    "crates/metatorio-forms",
     "crates/metatorio-solver",
     "crates/metatorio-json",
+    # Cargo resolves even the optional local SDK path without the game feature.
+    "crates/metatorio-games",
     "crates/metatorio-activity-io",
 )
 

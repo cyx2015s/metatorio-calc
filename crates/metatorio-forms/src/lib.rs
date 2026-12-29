@@ -121,11 +121,15 @@ impl Fields {
     pub fn schema(
         declare: impl FnOnce(&mut Self) -> Result<(), Error>,
     ) -> Result<serde_json::Value, Error> {
-        use serde_json::{Map, Value, json};
         check_cancelled()?;
         let mut declared = Self::new(Pass::Read);
         declare(&mut declared)?;
-        let fields = declared.output;
+        Ok(Self::schema_for(declared.output))
+    }
+
+    /// Reuse a validated declaration, e.g. the read pass of a text editor.
+    pub fn schema_for(fields: Vec<Field>) -> serde_json::Value {
+        use serde_json::{Map, Value, json};
         let mut properties = Map::new();
         for field in fields {
             let mut property = json!({
@@ -146,7 +150,7 @@ impl Fields {
             }
             properties.insert(field.id, property);
         }
-        Ok(json!({ "type": "object", "additionalProperties": false, "properties": properties }))
+        json!({ "type": "object", "additionalProperties": false, "properties": properties })
     }
 
     /// Declare a form on a private native draft. Only pending inputs may
