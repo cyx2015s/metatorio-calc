@@ -591,7 +591,7 @@ fn a_blueprint_uses_the_captured_store_for_its_dump_and_its_graph() {
     assert_eq!(pinned.resolved_context_id, "A");
     assert_eq!(runtime.state().project_context(P).unwrap(), Some("A"));
     assert!(std::sync::Arc::ptr_eq(&pinned.store, &first.store));
-    assert!(std::sync::Arc::ptr_eq(&pinned.graph, &first.graph));
+    assert!(pinned.graph().shares_index(first.graph()));
     assert!(!std::sync::Arc::ptr_eq(&first.store, &second.store));
 }
 

@@ -38,7 +38,8 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     let first = r.factory_task(P, F).unwrap();
     let second = r.universe_task(P, U).unwrap();
     let settings = r.settings_task(P, None).unwrap();
-    let graph = first.source.installed.graph.clone();
+    let pinned_catalog = first.source.installed.store.clone();
+    let graph = metatorio_core::build_graph(&pinned_catalog);
     assert!(!graph.is_initialized());
 
     let original = r.state.read_snapshot();
@@ -76,18 +77,18 @@ fn captured_scopes_keep_their_own_settings_and_lazy_graph_across_reinstall() {
     assert_eq!(first.resolved_context_id, "game");
     assert_eq!(second.resolved_context_id, "game");
     assert!(Arc::ptr_eq(&first.store, &store));
-    assert!(Arc::ptr_eq(&first.graph, &graph));
-    assert!(Arc::ptr_eq(&second.graph, &graph));
-    assert!(Arc::ptr_eq(&settings.graph, &graph));
+    assert!(first.graph().shares_index(graph));
+    assert!(second.graph().shares_index(graph));
+    assert!(settings.graph().shares_index(graph));
     assert!(!graph.is_initialized());
     let _ = first.resolve_accessibility();
     assert!(graph.is_initialized());
-    assert!(!r.contexts["game"].graph.is_initialized());
+    assert!(!r.contexts["game"].graph().is_initialized());
     assert!(first.publish(&mut r, vec![]).is_err());
     assert!(second.publish(&mut r, vec![]).is_err());
     let new = r.factory_task(P, F).unwrap().resolve().unwrap();
     assert!(!new.frame.strict_source);
-    assert!(!Arc::ptr_eq(&new.graph, &graph));
+    assert!(!new.graph().shares_index(graph));
 }
 
 #[test]
@@ -117,7 +118,7 @@ fn replacing_an_identical_workspace_changes_only_the_document_lifetime() {
         .unwrap();
     assert_eq!(r.active_context(), Some("game"));
     assert!(Arc::ptr_eq(&original.store, &current.store));
-    assert!(Arc::ptr_eq(&original.graph, &current.graph));
+    assert!(original.graph().shares_index(current.graph()));
     assert_eq!(original.revision, current.revision);
     assert_eq!((first.1, first.2), (second.1, second.2));
     assert_ne!(first.0, second.0);

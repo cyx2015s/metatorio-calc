@@ -212,7 +212,7 @@ fn cancelled_cold_jobs_never_build_a_reachability_graph() {
     let universe = rt.universe_snapshot_inputs(P, U).unwrap();
     let local = rt.factory_calculation(P, F).unwrap().resolve().unwrap();
     let remote = rt.universe_calculation(P, U).unwrap().resolve().unwrap();
-    assert!(!factory.graph.is_initialized());
+    assert!(!factory.graph().is_initialized());
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
     token.scope(|| {
@@ -222,7 +222,7 @@ fn cancelled_cold_jobs_never_build_a_reachability_graph() {
         assert!(local.solve().is_err());
         assert!(remote.solve().unwrap_err().contains("取消"));
     });
-    assert!(!factory.graph.is_initialized());
+    assert!(!factory.graph().is_initialized());
     assert!(!factory.has_cached_accessibility() && !universe.has_cached_accessibility());
     assert!(!local.has_cached_accessibility() && !remote.has_cached_accessibility());
     let clone = local.clone();

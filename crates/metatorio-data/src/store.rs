@@ -20,6 +20,8 @@ use std::{
 };
 
 mod force;
+mod projection;
+pub use projection::Projection;
 mod inlets;
 mod unlocks;
 pub use unlocks::RecipeUnlocks;
@@ -200,6 +202,7 @@ struct Namespace {
 #[derive(Default)]
 pub struct PrototypeCatalog {
     world: World,
+    derived: projection::Projections,
     // Lazily allocated. This owner is not a prototype or a record of
     // any group. Even a completely empty catalog can carry metadata.
     resources: Option<Entity>,

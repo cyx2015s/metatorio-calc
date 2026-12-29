@@ -181,14 +181,24 @@ impl Accessibility {
     }
 }
 
-/// Snapshot of one immutable catalog. Expensive indexes are initialized
-/// off the document lock on first use. All scopes share the graph but never
-/// share mutable propagation counters or scenario-specific seeds.
-#[derive(Debug)]
-pub struct GraphData {
-    store: PrototypeStore,
+/// All handles to one sealed catalog share compilation, including readers
+/// that do not own a runtime. Never retain the owning store in its projection.
+#[derive(Debug, Default)]
+struct GraphIndex {
     index: OnceLock<Index>,
     all: OnceLock<Accessibility>,
+}
+
+impl metatorio_data::store::Projection for GraphIndex {
+    fn build(_: &PrototypeStore) -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GraphData<'a> {
+    store: &'a PrototypeStore,
+    shared: &'a GraphIndex,
 }
 
 #[derive(Debug)]
@@ -215,29 +225,35 @@ impl Index {
     }
 }
 
-/// Pin a catalog. Creating a handle never walks its prototypes.
-pub fn build_graph(store: &PrototypeStore) -> GraphData {
+/// Borrow the prototype index. Neither view is built until first use.
+pub fn build_graph(store: &PrototypeStore) -> GraphData<'_> {
     GraphData {
-        store: store.clone(),
-        index: OnceLock::new(),
-        all: OnceLock::new(),
+        store,
+        shared: store.projection(),
     }
 }
 
-impl GraphData {
+impl GraphData<'_> {
+    pub fn shares_index(self, other: Self) -> bool {
+        std::ptr::eq(self.shared, other.shared)
+    }
+
     fn index(&self) -> &Index {
-        self.index.get_or_init(|| Index::compile(&self.store, &[]))
+        self.shared
+            .index
+            .get_or_init(|| Index::compile(self.store, &[]))
     }
 
     /// Has an unrestricted catalog view or a first propagation been requested?
     pub fn is_initialized(&self) -> bool {
-        self.index.get().is_some() || self.all.get().is_some()
+        self.shared.index.get().is_some() || self.shared.all.get().is_some()
     }
 
     pub fn compute(&self, options: &AccessibilityOptions) -> Accessibility {
-        let store = &self.store;
+        let store = self.store;
         if options.all_accessible {
             return self
+                .shared
                 .all
                 .get_or_init(|| Accessibility {
                     accessible: collect_nodes(store)
@@ -293,7 +309,7 @@ impl GraphData {
         let rules = if milestones.iter().all(|node| rules.knows(node)) {
             rules
         } else {
-            extra = Index::compile(&self.store, milestones);
+            extra = Index::compile(self.store, milestones);
             &extra.rules
         };
         ordered(milestones, rules)

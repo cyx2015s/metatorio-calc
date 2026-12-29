@@ -266,9 +266,8 @@ pub struct RecipeProductivityView {
     pub source: String,
 }
 
-/// The catalog and reachability graph of one installation. A project
-/// snapshot only exposes a shared borrow of this pair. Even on a detached
-/// draft one cannot replace the prototypes underneath a cached graph.
+/// The installed immutable catalog. Lookup projections, including
+/// reachability, live as long as this catalog. Drafts cannot substitute it.
 ///
 /// ```compile_fail,E0594
 /// fn mix(mut a: metatorio_runtime::ProjectSnapshot, b: metatorio_runtime::ProjectSnapshot) {
@@ -277,11 +276,14 @@ pub struct RecipeProductivityView {
 /// ```
 #[derive(Debug, Clone)]
 pub struct InstalledContext {
-    // One initializer for workers sharing this installation. Replacing the
-    // store cannot redirect an in-flight build to the new installation.
-    pub graph: Arc<metatorio_core::GraphData>,
     pub store: Arc<PrototypeStore>,
     generation: u64,
+}
+
+impl InstalledContext {
+    pub fn graph(&self) -> metatorio_core::GraphData<'_> {
+        metatorio_core::build_graph(&self.store)
+    }
 }
 
 /// 独立于 GUI 框架的应用运行时。外层宿主可通过互斥锁持有该结构，
@@ -556,14 +558,8 @@ impl Runtime {
         self.invalidate_accessibility();
         let generation = self.input_version().accessibility_epoch;
         self.removed_generations.remove(&context_id);
-        self.contexts.insert(
-            context_id,
-            InstalledContext {
-                graph: Arc::new(metatorio_core::build_graph(&store)),
-                store,
-                generation,
-            },
-        );
+        self.contexts
+            .insert(context_id, InstalledContext { store, generation });
         Ok(())
     }
 
@@ -1504,7 +1500,7 @@ impl ProjectSnapshot {
     /// Heavy initialization happens on demand, never in the cache publisher.
     pub fn resolve_accessibility(&self) -> &Accessibility {
         self.accessibility
-            .get_or_init(|| self.graph.compute(&self.accessibility_options))
+            .get_or_init(|| self.graph().compute(&self.accessibility_options))
     }
 
     /// A cancelled worker must not start a cold graph build. If cancellation
@@ -1589,7 +1585,7 @@ pub fn productivity_view(snapshot: &ProjectSnapshot) -> ProductivityView {
 pub fn ordered_milestones(snapshot: &ProjectSnapshot) -> Vec<crate::document::Milestone> {
     let settings = &snapshot.selected.settings;
     let nodes: Vec<Accessible> = settings.milestones.iter().map(|m| m.node.clone()).collect();
-    let order = snapshot.graph.milestone_order(&nodes);
+    let order = snapshot.graph().milestone_order(&nodes);
     order
         .into_iter()
         .map(|node| {
