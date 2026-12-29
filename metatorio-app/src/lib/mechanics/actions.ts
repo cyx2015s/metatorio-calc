@@ -292,7 +292,6 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
       const item = kind === "item" && fuel?.kind === "item" ? fuel.item : null;
       const fluid = kind === "fluid" && fuel?.kind === "fluid" ? fuel.fluid : undefined;
       const initial = item?.id ?? fluid;
-      const quality = item && runtime.catalogIndex?.qualities.includes(item.quality) ? item.quality : undefined;
       openSelector(kind, "选择燃料", (id, quality) => {
         const current = getEntry(mechanic)?.mechanic;
         if (current?.type !== m.type || current.machine?.id !== device.id || current.machine.quality !== device.quality) {
@@ -301,7 +300,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         if (kind === "item") return commands.setFuel(mechanic, {kind, item: {id, quality}});
         // Re-selecting the same fluid must keep a manual heat setting.
         if (fluid !== id) return commands.setFuel(mechanic, {kind, fluid: id});
-      }, { allowedNames: names, initialName: initial && names.includes(initial) ? initial : undefined, initialQuality: quality });
+      }, { allowedNames: names, initialName: initial && names.includes(initial) ? initial : undefined, initialQuality: item?.id ? item.quality : undefined });
     } catch (error) {
       if (ready()) showNotice(diagnosticFrom(error).message);
     }

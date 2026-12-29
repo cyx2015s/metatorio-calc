@@ -622,7 +622,7 @@ async function checkMechanicEdits(browser, url) {
         const {kind, fields} = message.action.action['add-mechanic'].mechanic;
         const recipe = fields.find(f => f.select?.role === 'recipe').select.value;
         game.rows.push({id:901, enabled:true, mechanic:{type:kind, recipe,
-          machine:{id:'assembling-machine-2',quality:'normal'}, modules:{modules:[],beacons:[]}, fuel:null}});
+          machine:{id:'assembling-machine-2',quality:recipe.quality}, modules:{modules:[],beacons:[]}, fuel:null}});
         game.revision++;
         await new Promise(resolve => game.releaseAdd = resolve);
         return {revision:game.revision, changed:true, history:{}, commands:[], created:{mechanics:[901]}};
@@ -797,6 +797,21 @@ async function checkMechanicEdits(browser, url) {
   const choice = (await writes())[4];
   assert.deepEqual(choice.expected, guard(5));
   assert.deepEqual(choice.edit.action, {'set-fuel': {kind: 'item', item: {id: 'coal', quality: 'rare'}}});
+  // A named fuel retains its old grade even when the inlet still accepts coal
+  // and the current catalog offers only one replacement grade.
+  await page.evaluate(() => {
+    game.runtime.catalogIndex = {...game.runtime.catalogIndex, qualities:['normal']};
+  });
+  await page.getByRole('button', {name:/^煤炭 · /}).click();
+  await modal.getByText('当前品质不可用，请重选', {exact:true}).waitFor();
+  assert.equal(await modal.locator('.q-chip.active').count(), 0);
+  assert.equal(await modal.locator('.foot-actions .primary').isDisabled(), true);
+  await modal.getByLabel('搜索原型').press('Enter');
+  await modal.locator('.q-chip[aria-label="普通"]').click();
+  assert.equal(await modal.locator('.foot-actions .primary').isEnabled(), true);
+  await modal.getByRole('button', {name:'取消', exact:true}).click();
+  assert.equal((await writes()).length, 5);
+  assert.equal(await page.evaluate(() => game.rows[0].mechanic.fuel.item.quality), 'rare');
   await page.getByRole('button', {name: '恢复自动', exact: true}).click();
   await committed(6);
   assert.deepEqual((await writes())[5].edit.action, {'set-fuel': null});
@@ -804,15 +819,19 @@ async function checkMechanicEdits(browser, url) {
 
   // Pick before inserting. The receipt can arrive after another writer's
   // notification, but neither row should require a follow-up field edit.
+  await page.evaluate(() => {
+    game.runtime.catalogIndex = {...game.runtime.catalogIndex, qualities:['rare']};
+  });
   await page.getByTitle('选择机制类型并添加到当前工厂').click();
   await page.locator('.mech-add-menu').getByRole('button', {name:'配方', exact:true}).click();
   await modal.getByLabel('搜索原型').fill('steel-plate');
   assert.equal((await writes()).length, 6);
-  await modal.getByRole('button', {name:'钢材', exact:true}).dblclick();
+  assert.equal(await modal.locator('.q-chip').count(), 0, 'a new recipe defaults to the only legal grade');
+  await modal.getByRole('button', {name:'钢材', exact:true}).click();
   await page.waitForFunction(() => !!window.game.releaseAdd);
   assert.deepEqual((await writes())[6], {expected:guard(7),message:{scope:'edit',action:{
     project:1, target:{factory:2}, action:{'add-mechanic':{mechanic:{kind:'recipe',fields:[
-      {select:{role:'recipe',value:{id:'steel-plate',quality:'normal'}}},
+      {select:{role:'recipe',value:{id:'steel-plate',quality:'rare'}}},
     ]}}},
   }}});
   await page.evaluate(async () => {
@@ -922,6 +941,23 @@ async function checkMechanicEdits(browser, url) {
   await committed(12);
   assert.deepEqual((await writes())[11],{
     edit:{mechanic:2,action:{select:{role:'fluid',value:'steam'}}},expected:guard(deviceRevision+1),
+  });
+
+  // A draft has no saved item. Its placeholder normal must not require a repair.
+  const draftRevision = await page.evaluate(async () => {
+    game.rows[0].mechanic = {type:'plant',item:{id:'',quality:'normal'}};
+    game.revision++;
+    await game.runtime.refresh();
+    game.runtime.catalogIndex = {...game.runtime.catalogIndex, qualities:['rare']};
+    return game.revision;
+  });
+  await card(1).locator('.primary').click();
+  await modal.waitFor();
+  assert.equal(await modal.locator('.q-chip').count(), 0);
+  await modal.getByRole('button', {name:'钢材',exact:true}).click();
+  await committed(13);
+  assert.deepEqual((await writes())[12], {
+    edit:{mechanic:1,action:{select:{role:'item',value:{id:'steel-plate',quality:'rare'}}}},expected:guard(draftRevision),
   });
   assert.deepEqual(errors, []);
 }

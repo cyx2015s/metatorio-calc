@@ -149,14 +149,13 @@
     const catalog = runtime.catalogIndex?.qualities;
     return catalog?.length ? catalog : [...(namesByQuality?.keys() ?? [])];
   });
-  let quality = $state(untrack(() => {
-    if (initialQuality) return initialQuality;
-    if (!namesByQuality || namesByQuality.has("normal")) return "normal";
-    return qualities.find(q => namesByQuality?.has(q)) ?? allowedChoices?.[0]?.quality ?? "normal";
-  }));
+  // 空槽里随占位 ID 携带的品质没有约束力。新选项随目录加载取首个合法品质，
+  // 已有选择（包括失效引用）和用户手选的品质都必须保留，不能静默改写。
+  const presetQuality = $derived(initialName === "" ? undefined : initialQuality);
+  let pickedQuality = $state<string>();
+  const quality = $derived(pickedQuality ?? presetQuality
+    ?? qualities.find(q => !namesByQuality || namesByQuality.has(q)) ?? "normal");
   const choicesAtQuality = $derived(namesByQuality?.get(quality));
-  /** 用户是否主动点过品质 chips（区别于默认 normal）——点过再点条目即自动确认。 */
-  let qualityPicked = $state(false);
   let query = $state("");
   let activeGroup = $state<string | null>(null);
   let loading = $state(false);
@@ -283,11 +282,11 @@
   // 仅剩一种品质时，修复旧引用仍需显式选择。选完后保留确认按钮。
   const hasQuality = $derived(
     qualityApplies && (qualities.length > 1 || (qualities.length === 1 &&
-      (unavailableQuality || qualityPicked || namesByQuality !== null))),
+      (unavailableQuality || pickedQuality != null || namesByQuality !== null))),
   );
   /** 编辑模式（更改目标/外部输入时预置了初始条目/品质）：
    *  预置不算"点过"，自动确认按"两个都没点过"判定。 */
-  let presetMode = $derived(initialName != null || initialQuality != null);
+  const presetMode = $derived(!!initialName || presetQuality != null);
   const quickAdd = $derived(flowMode && !presetMode && initialTab == null);
   const recentKey = $derived(runtime.effectiveContextId + "/" + flowTab);
   const recent = $derived.by(() => {
@@ -378,7 +377,7 @@
       return;
     }
     selected = name;
-    if (quickAdd || !hasQuality || (!presetMode && qualityPicked)) {
+    if (quickAdd || !hasQuality || (!presetMode && pickedQuality != null)) {
       confirm();
     }
   }
@@ -394,8 +393,7 @@
       activeGroup = null;
       closeSelectorHover();
     }
-    quality = name;
-    qualityPicked = true;
+    pickedQuality = name;
     if (autoConfirm && selected && !presetMode) {
       confirm();
     }
