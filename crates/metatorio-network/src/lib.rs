@@ -277,8 +277,8 @@ fn mechanic_display(
             let mode = process.get(ctx.prototype).ok();
             let site = mode.and_then(|def| def.intake());
             let name = match (mode, site) {
-                (Some(def), Some(site)) => format!("{} · {}", def.title(), site.tile),
-                (Some(def), None) => def.title().into(),
+                (Some(def), Some(site)) => format!("{} · {}", def.caption(), site.tile),
+                (Some(def), None) => def.caption(),
                 _ => process.to_string(),
             };
             return (

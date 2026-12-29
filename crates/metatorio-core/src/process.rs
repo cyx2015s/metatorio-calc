@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod offshore;
 mod registry;
-pub use registry::{Family, standard};
+pub use registry::{Declaration, Family, standard};
 
 /// Produce a complete finite manifest. Each choice is the author's own type.
 /// Its versioned key is sufficient to replay it on the same installation.
@@ -42,6 +42,25 @@ pub trait Mechanism: Send + Sync + 'static {
     fn title(&self, _choice: &Self::Choice) -> Option<String> {
         None
     }
+
+    /// Describes this exact choice. The host never constructs the product
+    /// of independent settings or derives an identity from their labels.
+    fn facets(&self, _choice: &Self::Choice) -> Vec<Facet> {
+        Vec::new()
+    }
+}
+
+/// One selectable attribute of an already expanded operating point.
+/// Both key and value are opaque strings scoped to the provider revision.
+/// Labels are display data. Missing attributes do not imply a default.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Facet {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    pub text: String,
 }
 
 /// Checked operating basis. A mod can reuse a real device model with its
@@ -183,6 +202,7 @@ fn quality(store: &PrototypeCatalog, q: &str) -> bool {
 #[non_exhaustive]
 pub struct FrozenProcess {
     pub(crate) title: String,
+    facets: Box<[Facet]>,
     pub(crate) intake: Option<Intake>,
     pub(crate) machine: IdWithQuality,
     pub(crate) net: Flow,
@@ -196,6 +216,19 @@ impl FrozenProcess {
     pub fn title(&self) -> &str {
         &self.title
     }
+    pub fn facets(&self) -> &[Facet] {
+        &self.facets
+    }
+
+    pub fn caption(&self) -> String {
+        use std::fmt::Write;
+        let mut result = self.title.clone();
+        for f in self.facets() {
+            write!(&mut result, " · {} {}", f.label, f.text).unwrap();
+        }
+        result
+    }
+
     pub fn machine(&self) -> &IdWithQuality {
         &self.machine
     }
@@ -293,6 +326,7 @@ impl Physical for Process {
         Ok(Support::Ready(FrozenProcess {
             machine,
             title: String::new(),
+            facets: Box::new([]),
             intake: None,
             net,
             returns: returns.into_boxed_slice(),
@@ -336,8 +370,8 @@ impl Projection for Stock {
     fn build(store: &PrototypeStore) -> Self {
         let mut modes = Processes::default();
         for family in standard() {
-            family
-                .bind(store, &mut modes, || Ok(()))
+            modes = family
+                .bind(store, modes, || Ok(()))
                 .expect("checked standard mechanism manifest");
         }
         Stock(modes)
@@ -351,6 +385,8 @@ pub struct ProcessOption {
     pub machine: IdWithQuality,
     pub title: String,
     pub tile: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub facets: Vec<Facet>,
 }
 
 impl Processes {
@@ -377,35 +413,18 @@ impl Processes {
             process: process.clone(),
             machine: def.machine.clone(),
             title: def.title.clone(),
+            facets: def.facets.to_vec(),
             tile: def.intake.as_ref().map(|p| p.tile.clone()),
         })
     }
 
-    fn bind<M: Mechanism>(
+    fn insert(
         &mut self,
-        store: &PrototypeCatalog,
-        id: &str,
-        revision: u32,
-        family: &M,
-        check_cancelled: impl Fn() -> Result<(), String>,
+        key: ProcessKey,
+        title: String,
+        facets: Vec<Facet>,
+        support: Support,
     ) -> Result<(), String> {
-        for choice in family.generate(store)? {
-            check_cancelled()?;
-            let key = ProcessKey::new(id, revision, &choice)?;
-            let title = family.title(&choice).unwrap_or_else(|| key.id.clone());
-            if title.trim().is_empty() {
-                return Err(format!("生产方式 {key} 缺少名称"));
-            }
-            let mode = family
-                .expand(store, &choice)
-                .and_then(|declaration| declaration.freeze(store))
-                .map_err(|e| format!("生产方式 {key}：{e}"))?;
-            self.insert(key, title, mode)?;
-        }
-        Ok(())
-    }
-
-    fn insert(&mut self, key: ProcessKey, title: String, support: Support) -> Result<(), String> {
         if key.provider.is_empty()
             || key.id.is_empty()
             || key.id.trim() != key.id
@@ -428,6 +447,7 @@ impl Processes {
             }
         };
         mode.title = title;
+        mode.facets = facets.into_boxed_slice();
         if let Some(site) = &mode.intake {
             let slots = &mut self
                 .intakes

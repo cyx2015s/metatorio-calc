@@ -128,6 +128,7 @@ impl Physical for Choice {
         Ok(Support::Ready(FrozenProcess {
             machine: self.machine,
             title: String::new(),
+            facets: Box::new([]),
             net,
             intake: Some(Intake {
                 tile: self.tile,

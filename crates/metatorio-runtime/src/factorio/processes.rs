@@ -10,7 +10,8 @@
 //! require different semantics and are not approximated here.
 
 use ecs_app::{App, Slot};
-pub use metatorio_core::process::{Mechanism, Physical};
+pub use metatorio_core::process::{Declaration, Facet, Mechanism, Physical, Process};
+pub use metatorio_core::{DualVar, IdWithQuality, Temperature};
 use metatorio_core::{
     Processes,
     process::{Family, standard},
@@ -61,6 +62,28 @@ pub fn provider(
     )))
 }
 
+/// Register a batch compiler. It sees the resolved prototype catalog once,
+/// and supplies complete operating points for the same validation and
+/// publication path as a typed Rust family.
+pub fn compiled_provider(
+    id: impl Into<String>,
+    revision: u32,
+    label: impl Into<String>,
+    description: impl Into<String>,
+    compile: impl Fn(&metatorio_data::store::PrototypeCatalog) -> Result<Vec<Declaration>, String>
+    + Send
+    + Sync
+    + 'static,
+) -> Provider {
+    registration(Arc::new(Family::compiled(
+        id,
+        revision,
+        label,
+        description,
+        compile,
+    )))
+}
+
 fn registration(family: Arc<Family>) -> Provider {
     Provider::new::<Families>(
         family.id().to_owned(),
@@ -102,9 +125,9 @@ pub(super) fn freeze(
     };
     let mut processes = Processes::default();
     for producer in registrations {
-        producer.0.bind(
+        processes = producer.0.bind(
             builder.catalog(),
-            &mut processes,
+            processes,
             metatorio_tasks::check_cancelled,
         )?;
     }

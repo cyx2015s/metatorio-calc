@@ -3,6 +3,8 @@
 //! is a native recipe and eligible for delayed module pricing.
 #![cfg(feature = "highs")]
 
+#[path = "process_families/facets.rs"]
+mod facets;
 #[path = "support/planner.rs"]
 mod planner;
 
