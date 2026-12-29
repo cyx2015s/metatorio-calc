@@ -199,9 +199,9 @@ async function checkProcessEdits(browser, url) {
   await page.addInitScript(() => {
     const project = window.__layoutDocument.projects[0];
     const row = project.factories[0].mechanics[14];
-    const placed = {type:'local', location:{kind:'planet',name:'fulgora'}, mechanic:structuredClone(row.mechanic)};
+    const placed = {id:101,enabled:true,location:{kind:'planet',name:'fulgora'}, mechanic:structuredClone(row.mechanic)};
     project.universes = [{id:7,name:'外星',external_inputs:[],targets:[],target_expressions:[],
-      strict_source:true,strict_sink:false,mechanics:[{id:101,enabled:true,mechanic:placed}]}];
+      strict_source:true,strict_sink:false,mechanics:[placed]}];
     const game = window.game = {revision:3, writes:[], row, placed};
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     ipc.invoke = async (command,args) => {
@@ -329,7 +329,9 @@ async function checkMechanicEdits(browser, url) {
         return {...await invoke(command, args), issues: ['当前插件无法生效']};
       }
       if (command === 'editor_facts' && args.kind === 'machine') {
-        return {...await invoke(command, args), machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
+        const facts = await invoke(command, args);
+        return {...facts, controls: {...facts.controls, fuel: 'item'},
+          machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
       }
       if (command === 'mechanic_options' && ['item','working-fluid'].includes(args.field) && game.conversions) {
         const {request, mechanic, field} = args;
@@ -368,12 +370,12 @@ async function checkMechanicEdits(browser, url) {
       game.writes.push({expected, edit});
       if (expected && expected.revision !== game.revision) throw {code: 'stale-edit', message: '文档已更新'};
       const row = game.rows.find(r => r.id === edit.mechanic).mechanic;
-      if (edit.action['set-temperature']) row.temperature = edit.action['set-temperature'].input;
+      if (edit.action['set-temperature']) row.input = edit.action['set-temperature'].input;
       if ('set-neighbours' in edit.action) row.neighbours = edit.action['set-neighbours'];
       if ('set-machine' in edit.action) row.machine = edit.action['set-machine'];
       if ('set-recipe' in edit.action) row.recipe = edit.action['set-recipe'];
       if ('set-fuel' in edit.action) row.fuel = edit.action['set-fuel'];
-      if (row.type === 'plant' && 'set-item' in edit.action) row.seed = edit.action['set-item'];
+      if (row.type === 'plant' && 'set-item' in edit.action) row.item = edit.action['set-item'];
       if ('set-fluid' in edit.action) row.fluid = edit.action['set-fluid'];
       return {revision: ++game.revision, changed: true, history: {}, commands: [], created: []};
     };
@@ -394,7 +396,7 @@ async function checkMechanicEdits(browser, url) {
   await temp.focus();
   await page.evaluate(async () => {
     const game = window.game;
-    game.rows[3].mechanic.temperature = 39;
+    game.rows[3].mechanic.input = 39;
     game.revision++;
     await game.runtime.refresh();
   });
@@ -598,7 +600,7 @@ async function checkMechanicEdits(browser, url) {
   const conversionRevision = await page.evaluate(async () => {
     const game = window.game;
     game.conversions = true;
-    game.rows[0].mechanic = {type:'plant', seed:{id:'iron-plate',quality:'rare'}};
+    game.rows[0].mechanic = {type:'plant', item:{id:'iron-plate',quality:'rare'}};
     game.rows[1].mechanic = {type:'fluid-fuel', fluid:''};
     game.runtime.catalogIndex = {...game.runtime.catalogIndex, qualities:['normal','rare']};
     game.revision++;

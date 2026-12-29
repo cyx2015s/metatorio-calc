@@ -12,8 +12,8 @@ function fixtures() {
   }
   const item = id => ({id, quality:'normal'});
   const resource = {location:null, flow:{Item:item('iron-ore')}};
-  const usage = {id:1,column:{factory:{type:'recipe', recipe:item('iron-plate'), machine:item('assembler'),
-    module_config:{modules:[],beacons:[]},fuel:null}}, amount:2};
+  const usage = {id:1,column:{mechanic:{type:'recipe', recipe:item('iron-plate'), machine:item('assembler'),
+    modules:{modules:[],beacons:[]},fuel:null}}, amount:2};
   const recipe = {id:1, recipe:item('iron-plate'), machine:item('assembler'), location:null, fuel:null,
     modules:{modules:[],beacons:[]}, amount:0, cost:1, inputs:2, outputs:2, budget_cost:0, burden:3,
     reduced_cost:1,loss:1/3,status:'loss',terms:[{resource,price:1,amount:-2}]};

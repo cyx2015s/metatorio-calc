@@ -1,6 +1,6 @@
 import type {
   FactoryDocument, LocatedDualVar, LocatedTarget, LocatedTargetExpression, LocatedTargetTerm,
-  Location, MechanicEntry, UniverseDocument, UniverseMechanicEntry,
+  Location, MechanicEntry, UniverseDocument,
 } from '../runtime/types';
 
 export const locationKey = (location?: Location) => location ? location.kind === 'space' ? 'space' : `planet:${location.name}` : '';
@@ -13,19 +13,6 @@ export function visibleRows(entries: MechanicEntry[], ids: number[] | null, loca
   const place = location ? locationKey(location) : null;
   return entries.filter(row => (!selected || selected.has(row.id)) &&
     (place === null || locationKey(row.location) === place));
-}
-
-function isLocated(entry: MechanicEntry | UniverseMechanicEntry): entry is UniverseMechanicEntry {
-  return "location" in entry.mechanic;
-}
-
-/** 局部机制和运输共用行级地点。普通行及已投影的行直接沿用。 */
-export function mechanicView(entry: MechanicEntry | UniverseMechanicEntry): MechanicEntry {
-  if (!isLocated(entry)) return entry;
-  const {id, enabled, mechanic} = entry;
-  if (mechanic.type === "local") return {id, enabled, location: mechanic.location, mechanic: mechanic.mechanic};
-  const {location, ...cargo} = mechanic;
-  return {id, enabled, location, mechanic: cargo};
 }
 
 // Published rows and arrays are immutable. IPC reconciliation reuses their
@@ -52,20 +39,15 @@ function flowTable<T extends {flow: LocatedDualVar}>() {
   return table(({flow, ...row}: T) => ({...row, location: flow.location, flow: flow.flow}));
 }
 
-const entries = table(mechanicView);
 const inputs = flowTable<UniverseDocument['external_inputs'][number]>();
 const targets = flowTable<LocatedTarget>();
 const terms = flowTable<LocatedTargetTerm>();
 const expressions = table((e: LocatedTargetExpression) => ({...e, terms: terms(e.terms)}));
 
-export function locatedEntries(universe: UniverseDocument): MechanicEntry[] {
-  return entries(universe.mechanics);
-}
-
 export const universeView = projection((universe: UniverseDocument): FactoryDocument => ({
   id: universe.id,
   name: universe.name,
-  mechanics: locatedEntries(universe),
+  mechanics: universe.mechanics,
   settings: {planet: null, surface: null, debug: false},
   external_inputs: inputs(universe.external_inputs ?? []),
   targets: targets(universe.targets),

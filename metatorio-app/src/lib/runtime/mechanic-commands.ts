@@ -1,5 +1,4 @@
 import { reorderIds } from '../reorder.ts';
-import { mechanicView } from '../mechanics/located.ts';
 import type { AnalysisScope, LaunchChoice, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
   AppMessage, DispatchResult, FactoryDocument, FactoryId, Location, MechanicAction,
@@ -90,14 +89,8 @@ export class MechanicCommands {
     return this.send({ mechanic: { mechanic, action } });
   }
 
-  private sourceRow(mechanic: MechanicId) {
-    return this.host.getFactory(this.scope)?.mechanics.find(entry => entry.id === mechanic);
-  }
-
-  /** Only project the selected row, without rebuilding the universe's targets and flows. */
   getEntry(mechanic: MechanicId) {
-    const entry = this.sourceRow(mechanic);
-    return entry && mechanicView(entry);
+    return this.host.getFactory(this.scope)?.mechanics.find(entry => entry.id === mechanic);
   }
 
   /** The preview and eventual commit must have identical destinations and payloads. */
@@ -108,8 +101,8 @@ export class MechanicCommands {
       // Only a delayed review needs to read the source. Ordinary commands
       // can be sent without ever looking up the row or its current type.
       watchSource: () => {
-        const source = this.sourceRow(mechanic);
-        return () => !!source && source === this.sourceRow(mechanic);
+        const source = this.getEntry(mechanic);
+        return () => !!source && source === this.getEntry(mechanic);
       },
       apply: () => this.dispatch(message),
     };

@@ -1,4 +1,4 @@
-//! Index counts and differential checks for the file-shaped MCP payload.
+//! Index counts and differential checks for the component-shaped MCP payload.
 //! The reference serializes every row before trimming.
 use super::*;
 use metatorio_runtime::{
@@ -304,7 +304,8 @@ fn all_scope_windows_match_the_full_reference_including_metadata() {
     let state = example(5);
     let view = state.read_snapshot();
     let project = view.project(ProjectId(1)).unwrap();
-    let saved = view.export_project(ProjectId(1)).unwrap();
+    let editor = view.editor_document();
+    let saved = &editor.projects[0];
     for (scope, document, ordinary) in [
         (
             project.factories().next().unwrap().1,
@@ -345,7 +346,8 @@ fn planning_page_10k() {
         .next()
         .unwrap()
         .1;
-    let doc = view.export_project(ProjectId(1)).unwrap();
+    let editor = view.editor_document();
+    let doc = &editor.projects[0];
     let (mut before, mut after) = (Duration::ZERO, Duration::ZERO);
     for offset in [0, 2500, 5000, 7500, 9950, 10_000] {
         let page = Page { offset, limit: 50 };
@@ -359,5 +361,5 @@ fn planning_page_10k() {
         after += now.elapsed();
         assert_eq!(actual, reference);
     }
-    eprintln!("MCP 10k x 6 pages, full cached table {before:?}, World windows {after:?}");
+    eprintln!("MCP 10k x 6 pages, full editor table {before:?}, World windows {after:?}");
 }

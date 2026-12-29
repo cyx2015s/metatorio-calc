@@ -137,6 +137,51 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
 }
 
 #[tokio::test]
+async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() {
+    let store = PrototypeStore::load(&json!({
+        "item":{"die":{}},
+        "assembling-machine":{"press":{"crafting_speed":1,"energy_source":{"type":"void"}}},
+        "recipe":{"loop":{"energy_required":1,
+            "ingredients":[{"type":"item","name":"die","amount":1}],
+            "results":[{"type":"item","name":"die","amount":1}]}}
+    }))
+    .unwrap();
+    let cycle = json!({"type":"recipe","recipe":IdWithQuality::from("loop"),"machine":IdWithQuality::from("press")});
+    let draft = json!({"type":"fluid-heat"});
+    let here =
+        |mechanic: &Value| json!({"type":"local","location":Location::Space,"mechanic":mechanic});
+    let input = json!({"projects":[{
+        "id":1,"context_id":"demo","settings":{"all_accessible":true},
+        "factories":[{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft}]}],
+        "universes":[{"id":3,"mechanics":[{"id":7,"mechanic":here(&cycle)},{"id":8,"mechanic":here(&draft)}]}]
+    }]});
+    let mut runtime = Runtime::from_document(serde_json::from_value(input).unwrap()).unwrap();
+    runtime.install_context("demo".into(), store).unwrap();
+    let version = runtime.input_version();
+    let state = AppState::default();
+    *state.runtime.lock().unwrap() = runtime;
+    let host: Arc<dyn Host> = Arc::new(MemoryHost(state));
+    for scope in [AnalysisScope::Factory(FACTORY), AnalysisScope::Universe(U)] {
+        let column =
+            |index, id| mechanic_columns(&host, PROJECT, scope, version, index, MechanicId(id));
+        assert_eq!(column(0, 7).await.unwrap(), [MechanicColumn::new()]);
+        assert!(column(1, 8).await.unwrap().is_empty());
+        assert!(column(0, 8).await.is_err());
+        let task = host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .settings_task(PROJECT, Some(scope))
+            .unwrap();
+        let page = serde_json::to_value(task.scope().unwrap().editor_page(1..2)).unwrap();
+        let row = &page["mechanics"][0]["mechanic"];
+        assert_eq!(row.get("input"), Some(&Value::Null));
+        assert!(row.get("temperature").is_none());
+    }
+}
+
+#[tokio::test]
 #[ignore = "compares full expansion with a page of visible rows and a source-only read"]
 async fn universe_preview_10k() {
     use std::time::Instant;

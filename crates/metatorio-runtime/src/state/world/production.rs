@@ -3,6 +3,46 @@ use super::*;
 use crate::document::{FrozenRows, UniverseMechanicEntry};
 use mechanism::Transport;
 use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
+use read::{ReadContent, ReadRow};
+
+impl<'a> ReadRow<'a> {
+    pub(super) fn local_row(id: MechanicId, enabled: bool, fields: MechanicComponents<'a>) -> Self {
+        Self {
+            id,
+            enabled,
+            location: None,
+            content: ReadContent::Local(fields),
+        }
+    }
+
+    /// Install on a fresh, keyed entity. A local row and a shipment
+    /// cannot replace one another during subsequent edits.
+    pub(super) fn put(self, w: &mut World, entity: Entity) {
+        w.insert(entity, Enabled(self.enabled));
+        if let Some(location) = self.location {
+            w.insert(entity, location.clone());
+        }
+        match self.content {
+            ReadContent::Local(fields) => mechanism::write_components(w, entity, fields),
+            ReadContent::RocketExport(item) => {
+                w.insert(entity, Transport::RocketExport);
+                w.insert(entity, mechanism::Item::new(item.clone()));
+            }
+            ReadContent::OrbitalDrop(item) => {
+                w.insert(entity, Transport::OrbitalDrop);
+                w.insert(entity, mechanism::Item::new(item.clone()));
+            }
+        }
+    }
+
+    /// The caller publishes order and quality counts after a successful
+    /// initial edit, or once for a complete template or planning batch.
+    pub(super) fn spawn(self, w: &mut World, parent: Entity, rev: u64) -> Entity {
+        let entity = spawn_key(w, parent, self.id, rev);
+        self.put(w, entity);
+        entity
+    }
+}
 
 fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
     RuntimeError::MechanicNotFound {
@@ -225,25 +265,62 @@ impl Edit<'_> {
         Ok(next)
     }
 
-    pub(in crate::state) fn insert_mechanic<T: Node<Id = MechanicId>>(
+    pub(in crate::state) fn add_local(
         &mut self,
         p: ProjectId,
         s: AnalysisScope,
-        entry: &T,
+        location: Option<&Location>,
+        new: crate::NewMechanic,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Outcome, RuntimeError> {
+        let fields = new
+            .kind
+            .defaults()
+            .ok_or(RuntimeError::UnsupportedMechanic)?;
+        self.insert_mechanic(
+            p,
+            s,
+            location,
+            ReadContent::Local(fields),
+            new.initial,
+            store,
+        )
+    }
+
+    pub(in crate::state) fn insert_mechanic(
+        &mut self,
+        p: ProjectId,
+        s: AnalysisScope,
+        location: Option<&Location>,
+        content: ReadContent<'_>,
         initial: Option<MechanicAction>,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
+        debug_assert_eq!(location.is_some(), matches!(s, AnalysisScope::Universe(_)));
+        if store.is_none()
+            && let ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item) = content
+        {
+            crate::validate::cargo(None, location.expect("cargo site"), item)?;
+        }
         let owner = self.world.owner(p, Some(s))?;
-        let id = append(&mut self.world.w, owner, entry, self.rev, None);
+        let row = ReadRow {
+            id: self.allocate_id(),
+            enabled: true,
+            location,
+            content,
+        };
+        let w = &mut self.world.w;
+        let id = row.spawn(w, owner, self.rev);
         if let Some(field) = initial {
-            consistency::apply_field(&mut self.world.w, id, owner, entry.key(), field, store)?;
+            consistency::apply_field(w, id, owner, row.id, field, store)?;
         }
         // Freeze and index only the final configuration. This is a structural
         // change, never a single-row patch against a nonexistent prior row.
-        quality::add_row(&mut self.world.w, owner, id);
+        link::<MechanicId>(w, owner, id, None);
+        quality::add_row(w, owner, id);
         self.rows_changed(s, owner, true);
         let mut outcome = Outcome::solve(p, s);
-        outcome.created.mechanic(entry.key());
+        outcome.created.mechanic(row.id);
         Ok(outcome)
     }
 

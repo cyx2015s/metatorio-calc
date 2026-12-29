@@ -142,13 +142,20 @@ function uniqueIds(rows: readonly Sibling[]): boolean {
 
 type Owner = FactoryDocument | UniverseDocument;
 
-function validScopes(scopes?: Owner[], previous?: Owner[]): boolean {
+function validSite(entry: Owner['mechanics'][number], located: boolean) {
+  if (!entry || typeof entry !== 'object') return false;
+  const at = entry.location;
+  if (!located) return !('location' in entry);
+  return !!at && (at.kind === 'space' || (at.kind === 'planet' && typeof at.name === 'string'));
+}
+
+function validScopes(located: boolean, scopes?: Owner[], previous?: Owner[]): boolean {
   if (scopes === previous || scopes === undefined) return true;
   if (!uniqueIds(scopes)) return false;
   return scopes.every((scope, i) => {
     const prior = previous?.[i];
     return scope === prior ||
-      (scope.mechanics === prior?.mechanics || uniqueIds(scope.mechanics)) &&
+      (scope.mechanics === prior?.mechanics || (uniqueIds(scope.mechanics) && scope.mechanics.every(row => validSite(row, located)))) &&
       (scope.targets === prior?.targets || uniqueIds(scope.targets)) &&
       (scope.external_inputs === prior?.external_inputs || uniqueIds(scope.external_inputs)) &&
       (scope.target_expressions === prior?.target_expressions || uniqueIds(scope.target_expressions));
@@ -231,8 +238,8 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
     if (!uniqueIds(shared.projects)) return;
     for (const [i, project] of shared.projects.entries()) {
       const prior = previous?.projects[i];
-      if (!validScopes(project.factories, prior?.factories) ||
-          !validScopes(project.universes, prior?.universes)) return;
+      if (!validScopes(false, project.factories, prior?.factories) ||
+          !validScopes(true, project.universes, prior?.universes)) return;
     }
     return shared;
   }
@@ -244,20 +251,33 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
   if (i < 0) return;
   const projects = previous.projects.slice();
   const project = projects[i];
-  if (update.kind === 'scalar' || update.kind === 'factory-table' || update.kind === 'universe-table') {
-    const scope = update.kind === 'scalar' ? update.scope : update;
+  if (update.kind === 'scalar' || update.kind === 'row' || update.kind === 'factory-table' || update.kind === 'universe-table') {
+    const scoped = update.kind === 'scalar' || update.kind === 'row';
+    if (scoped !== ('scope' in update)) return;
+    const scope = scoped ? update.scope : update;
     if (!scope || typeof scope !== 'object' || ('factory' in scope) === ('universe' in scope)) return;
     const key = 'factory' in scope ? 'factories' : 'universes';
-    if (update.kind !== 'scalar' && (update.kind === 'factory-table') !== (key === 'factories')) return;
+    if (!scoped && (update.kind === 'factory-table') !== (key === 'factories')) return;
     const owner = 'factory' in scope ? scope.factory : scope.universe;
     if (owner === undefined || !validIndex(owner)) return;
     const tables = project[key];
     if (!tables) return;
     const j = tables.findIndex(table => table.id === owner);
     if (j < 0) return;
-    const replacement = update.kind === 'scalar'
-      ? writeScalar(tables[j], update)
-      : writeTable(tables[j], update, solve_generations);
+    let replacement: Owner | undefined;
+    if (update.kind === 'row') {
+      const {index, entry} = update;
+      if (!entry || !validIndex(index) || !validSite(entry, key === 'universes')) return;
+      const previousRow = tables[j].mechanics[index];
+      if (!previousRow || entry.id !== previousRow.id) return;
+      const mechanics = tables[j].mechanics.slice();
+      mechanics[index] = reconcileSnapshot(previousRow, entry);
+      replacement = {...tables[j], mechanics};
+    } else {
+      replacement = update.kind === 'scalar'
+        ? writeScalar(tables[j], update)
+        : writeTable(tables[j], update, solve_generations);
+    }
     if (!replacement) return;
     if (replacement === tables[j]) return previous;
     const changed = tables.slice();
@@ -265,28 +285,4 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
     projects[i] = { ...project, [key]: changed };
     return { ...previous, projects };
   }
-  if (update.kind !== 'factory-row' && update.kind !== 'universe-row') return;
-  const index = update.index;
-  if (!update.entry || !validIndex(index)) return;
-  if (update.kind === 'factory-row') {
-    const factories = project.factories.slice();
-    const j = factories.findIndex(f => f.id === update.factory);
-    const before = factories[j]?.mechanics[index];
-    if (!before || before.id !== update.entry.id) return;
-    const mechanics = factories[j].mechanics.slice();
-    mechanics[index] = reconcileSnapshot(before, update.entry);
-    factories[j] = { ...factories[j], mechanics };
-    projects[i] = { ...project, factories };
-  } else {
-    const universes = project.universes?.slice();
-    if (!universes) return;
-    const j = universes.findIndex(u => u.id === update.universe);
-    const before = universes[j]?.mechanics[index];
-    if (!before || before.id !== update.entry.id) return;
-    const mechanics = universes[j].mechanics.slice();
-    mechanics[index] = reconcileSnapshot(before, update.entry);
-    universes[j] = { ...universes[j], mechanics };
-    projects[i] = { ...project, universes };
-  }
-  return { ...previous, projects };
 }

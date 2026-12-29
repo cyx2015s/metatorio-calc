@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { deviceCatalogs } from "$lib/mechanics/editor";
   import { factorioEnabled } from "$lib/runtime/games.svelte";
   import { onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -187,13 +188,12 @@
       for (const flow of runtime.implicitSourcesCache) add("隐式外供", { supply: { location: null, flow } });
     }
     for (const { mechanic: m } of factory.mechanics) {
-      const machine = m.machine ?? m.generator ?? m.solar_panel ?? m.reactor ?? m.boiler;
+      const { machine } = m;
       if (machine) add("工厂设备", { machine });
     }
     for (const { machine } of index?.processes ?? []) add("单种设备", { machine });
-    const kinds = new Set(["machine","mining-machine","generator","boiler","reactor","solar-panel","fusion-generator","fusion-reactor"]);
     for (const entry of index?.entries ?? []) {
-      if (!kinds.has(entry.kind)) continue;
+      if (!deviceCatalogs.has(entry.kind)) continue;
       for (const quality of index?.qualities ?? ["normal"]) {
         add("单种设备", { machine: { id: entry.name, quality } });
       }

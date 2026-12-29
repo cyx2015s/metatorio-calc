@@ -59,8 +59,11 @@ impl ReadSnapshot {
         let raised = self.0.raised_limit(project, scope, owner, order)?;
         Ok((false, raised.or(saved.as_deref())))
     }
+    pub fn editor_document(&self) -> crate::editor::EditorDocument {
+        self.0.editor_document()
+    }
 
-    /// Build the file/IPC boundary value without borrowing the live runtime.
+    /// Build the file boundary value without borrowing the live runtime.
     pub fn export_document(&self) -> AppDocument {
         self.0.export()
     }
@@ -203,6 +206,13 @@ impl<'a> ReadScope<'a> {
     pub fn rows(self) -> impl ExactSizeIterator<Item = ReadRow<'a>> + DoubleEndedIterator + 'a {
         self.rows.iter().copied().map(row_reader(self.w))
     }
+    /// Bind once for a non-contiguous set of table positions. An editor's
+    /// positions can be out of date, unlike the indices in a full scan.
+    pub fn row_reader(self) -> impl Fn(usize) -> Option<ReadRow<'a>> + 'a {
+        let read = row_reader(self.w);
+        move |index| self.rows.get(index).copied().map(&read)
+    }
+
     /// Read in document order, including disabled rows.
     /// Panics for indices outside `0..self.len()`.
     pub fn row(self, index: usize) -> ReadRow<'a> {

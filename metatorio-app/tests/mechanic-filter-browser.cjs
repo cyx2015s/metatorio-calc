@@ -191,7 +191,7 @@ async function checkCardDiagnostics(browser, url) {
   // Another editor repairs the row while the retry still owns the old frame.
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    window.cards.row.mechanic.module_config.modules = [];
+    window.cards.row.mechanic.modules.modules = [];
     window.cards.revision++;
     await runtime.refresh();
   });

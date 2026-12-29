@@ -31,6 +31,9 @@ function freeze(value) {
 
 const kinds = new Set();
 const cells = new Set();
+const owners = new Set();
+const cargo = new Set();
+const collisions = new Set();
 const prefix = 'METATORIO_SYNC ';
 let samples = 0;
 for (const line of result.stdout.split(/\r?\n/)) {
@@ -41,11 +44,41 @@ for (const line of result.stdout.split(/\r?\n/)) {
   assert.deepEqual(actual, expected, `${kind} from ${base} to ${sync.revision}`);
   kinds.add(kind);
   if (kind === 'scalar') cells.add(sync.update.cell.kind);
+  if (kind === 'row') {
+    const { entry, index, project, scope } = sync.update;
+    const keys = Object.keys(scope);
+    assert.equal(keys.length, 1);
+    const [owner] = keys;
+    owners.add(owner);
+    assert.equal(Object.hasOwn(entry, 'location'), owner === 'universe');
+    assert.notEqual(entry.mechanic.type, 'local');
+    if (['rocket-export', 'orbital-drop'].includes(entry.mechanic.type)) {
+      cargo.add(entry.mechanic.type);
+      assert.deepEqual(Object.keys(entry.mechanic).sort(), ['item', 'type']);
+    }
+    const misdirect = patch => mergeDocument(previous, base, {
+      ...sync, update: { ...sync.update, ...patch },
+    });
+    assert.equal(misdirect({ entry: { ...entry, id: entry.id + 1 } }), undefined);
+    // Change just the owner kind. The other table can have the very same
+    // numeric address and row key, so checking only IDs cannot catch this.
+    const other = owner === 'factory' ? 'universe' : 'factory';
+    const tables = previous.projects.find(p => p.id === project)[other === 'factory' ? 'factories' : 'universes'];
+    const opposite = tables?.find(table => table.id === scope[owner]);
+    if (opposite?.mechanics[index]?.id === entry.id) {
+      collisions.add(owner);
+      assert.equal(misdirect({ scope: { [other]: scope[owner] } }), undefined);
+      assert.equal(misdirect({ scope: { ...scope, [other]: scope[owner] } }), undefined);
+    }
+  }
   samples++;
 }
 assert.deepEqual(kinds, new Set([
-  'full', 'current', 'revision-only', 'factory-row', 'universe-row',
+  'full', 'current', 'revision-only', 'row',
   'factory-table', 'universe-table', 'scalar',
 ]));
+assert.deepEqual(owners, new Set(['factory', 'universe']));
+assert.deepEqual(collisions, owners);
+assert.deepEqual(cargo, new Set(['rocket-export', 'orbital-drop']));
 assert.deepEqual(cells, new Set(['amount', 'constant', 'coefficient', 'penalty']));
 console.log(samples, 'World publications match the full document');

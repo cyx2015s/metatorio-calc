@@ -3,7 +3,6 @@
 //! resolve a selected row a second time (older files may reuse an ID).
 use super::*;
 use crate::auto_plan::existing::{self, Bucket, Configuration, Index};
-use crate::document::UniverseMechanicEntry;
 use read::{ReadContent, ReadRow, ReadScope};
 
 #[derive(Default)]
@@ -165,11 +164,7 @@ impl Edit<'_> {
             |m, r| r.local() == Some(m.components()),
         )?;
         self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
-            MechanicEntry {
-                id,
-                mechanic,
-                enabled: true,
-            }
+            ReadRow::local_row(id, true, mechanic.components())
         })
     }
 
@@ -190,11 +185,7 @@ impl Edit<'_> {
             |m, r| r.matches_located(m),
         )?;
         self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
-            UniverseMechanicEntry {
-                id,
-                mechanic,
-                enabled: true,
-            }
+            ReadRow::located(id, true, mechanic)
         })
     }
 
@@ -219,14 +210,14 @@ impl Edit<'_> {
         Ok(select(rows, plan, preserve, matches))
     }
 
-    fn publish_rows<M, E: Node<Id = MechanicId>>(
+    fn publish_rows<M>(
         &mut self,
         project: ProjectId,
         target: AnalysisScope,
         store: &PrototypeStore,
         plan: Vec<M>,
         selection: Selection,
-        make: impl Fn(MechanicId, M) -> E,
+        make: impl for<'a> Fn(MechanicId, &'a M) -> ReadRow<'a>,
     ) -> Result<Applied, RuntimeError> {
         let owner = self.world.owner(project, Some(target))?;
         let mut result = Applied::default();
@@ -239,7 +230,7 @@ impl Edit<'_> {
                     if wanted.next_if_eq(&i).is_some() {
                         let id = self.allocate_id();
                         result.created.push(id);
-                        let e = spawn(&mut self.world.w, owner, &make(id, m), self.rev);
+                        let e = make(id, &m).spawn(&mut self.world.w, owner, self.rev);
                         order.push(e);
                         quality::add_row(&mut self.world.w, owner, e);
                     }
@@ -292,12 +283,12 @@ impl Edit<'_> {
         Ok(result)
     }
 
-    fn replace_selected<M, E: Node<Id = MechanicId>>(
+    fn replace_selected<M>(
         &mut self,
         owner: Entity,
         plan: Vec<M>,
         selected: Vec<Option<usize>>,
-        make: impl Fn(MechanicId, M) -> E,
+        make: impl for<'a> Fn(MechanicId, &'a M) -> ReadRow<'a>,
     ) -> Vec<MechanicId> {
         let mut old: Vec<_> = nodes::<MechanicId>(self.ecs(), owner).map(Some).collect();
         assert_eq!(selected.len(), plan.len());
@@ -309,7 +300,7 @@ impl Edit<'_> {
             } else {
                 let id = self.allocate_id();
                 created.push(id);
-                spawn(&mut self.world.w, owner, &make(id, m), self.rev)
+                make(id, &m).spawn(&mut self.world.w, owner, self.rev)
             };
             order.push(entity);
         }

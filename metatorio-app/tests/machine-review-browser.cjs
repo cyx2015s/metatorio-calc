@@ -16,9 +16,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
     f.mechanics[4].enabled = false;
     p.factories.push({ ...structuredClone(f), id: 3, name: '精炼', mechanics: [] });
     const u = { id: 9, name: '星港', targets: [], target_expressions: [], external_inputs: [],
-      mechanics: ['nauvis', 'fulgora'].map((name, i) => ({ id: 30 + i, enabled: true, mechanic: {
-        type: 'local', location: { kind: 'planet', name }, mechanic: structuredClone(f.mechanics[0].mechanic),
-      } })),
+      mechanics: ['nauvis', 'fulgora'].map((name, i) => ({ id: 30 + i, enabled: true,
+        location: { kind: 'planet', name }, mechanic: structuredClone(f.mechanics[0].mechanic),
+      })),
     };
     p.universes = [u];
     const probe = window.probe = { revision: 10, game: 5, path: 'C:/example/SE.metatorio',
@@ -62,7 +62,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
         const target = args.target;
         const rows = target.universe ? u.mechanics : f.mechanics;
         const issues = rows.filter(m => m.enabled && m.id !== 1357).map(m => ({
-          mechanic: m.id, location: m.mechanic.location ?? null,
+          mechanic: m.id, location: m.location ?? null,
           diagnostic: diagnostic(m.id === 2210 ? '设备固定使用配方 rocket-part' : '制造类别不匹配'),
         }));
         const result = { guard: guard(), target: probe.wrong ? { factory: 3 } : target, issues };

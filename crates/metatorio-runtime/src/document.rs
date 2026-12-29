@@ -34,17 +34,21 @@ pub const LAUNCH_SCHEMA_VERSION: u32 = 7;
 /// all eligible types, including when it overrides a project limit.
 pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
-/// 可序列化的应用文档。选中项、对话框、求解结果与文件路径**故意**不放进这个结构里。
+/// The project structure is shared by two boundaries. Saved files put
+/// tagged records in each table. Live IPC uses the same sparse component
+/// row in both tables. Neither conversion has to build the other first.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct AppDocument {
+pub struct Workspace<F, U> {
     #[serde(default = "unversioned")]
     pub schema_version: u32,
-    pub projects: Vec<ProjectDocument>,
+    pub projects: Vec<ProjectContent<F, U>>,
 }
 
-impl Default for AppDocument {
+pub type AppDocument = Workspace<MechanicEntry, UniverseMechanicEntry>;
+
+impl<F, U> Default for Workspace<F, U> {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
@@ -164,16 +168,16 @@ impl ProjectDocument {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct ProjectDocument {
+pub struct ProjectContent<F, U> {
     pub id: ProjectId,
     pub name: String,
     pub settings: ProjectSettings,
     pub planning: PlanningPreferences,
     /// 该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。
     pub context_id: Option<String>,
-    pub factories: Vec<FactoryDocument>,
+    pub factories: Vec<FactoryContent<F>>,
     /// 宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。
-    pub universes: Vec<UniverseDocument>,
+    pub universes: Vec<UniverseContent<U>>,
     /// Display-only extensions. Addresses are local to this file's project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_annotations: Vec<SavedRowAnnotation>,
@@ -184,7 +188,9 @@ pub struct ProjectDocument {
     pub inspection_settings: crate::settings::InspectionSettings,
 }
 
-impl Default for ProjectDocument {
+pub type ProjectDocument = ProjectContent<MechanicEntry, UniverseMechanicEntry>;
+
+impl<F, U> Default for ProjectContent<F, U> {
     fn default() -> Self {
         Self {
             id: ProjectId::default(),
@@ -358,7 +364,7 @@ pub struct InfiniteTechLevel {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct FactoryDocument {
+pub struct FactoryContent<R> {
     pub id: FactoryId,
     pub name: String,
     pub settings: FactorySettings,
@@ -367,8 +373,8 @@ pub struct FactoryDocument {
     #[serde(deserialize_with = "saved_prices")]
     #[cfg_attr(feature = "specta", specta(type = Vec<ExternalInput>))]
     pub external_inputs: Vec<ExternalInput>,
-    #[cfg_attr(feature = "specta", specta(type = Vec<MechanicEntry>))]
-    pub mechanics: MechanicRows<MechanicEntry>,
+    #[cfg_attr(feature = "specta", specta(type = Vec<R>))]
+    pub mechanics: MechanicRows<R>,
     pub strict_source: bool,
     pub strict_sink: bool,
     /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
@@ -384,7 +390,9 @@ pub struct FactoryDocument {
     pub inspection_settings: crate::settings::InspectionSettings,
 }
 
-impl Default for FactoryDocument {
+pub type FactoryDocument = FactoryContent<MechanicEntry>;
+
+impl<R> Default for FactoryContent<R> {
     fn default() -> Self {
         Self {
             id: FactoryId::default(),
@@ -520,11 +528,11 @@ fn saved_located_prices<'de, D: serde::Deserializer<'de>>(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UniverseDocument {
+pub struct UniverseContent<R> {
     pub id: UniverseId,
     pub name: String,
-    #[cfg_attr(feature = "specta", specta(type = Vec<UniverseMechanicEntry>))]
-    pub mechanics: MechanicRows<UniverseMechanicEntry>,
+    #[cfg_attr(feature = "specta", specta(type = Vec<R>))]
+    pub mechanics: MechanicRows<R>,
     #[serde(deserialize_with = "saved_targets")]
     #[cfg_attr(feature = "specta", specta(type = Vec<LocatedTarget>))]
     pub targets: Vec<LocatedTarget>,
@@ -549,7 +557,9 @@ pub struct UniverseDocument {
     pub inspection_settings: crate::settings::InspectionSettings,
 }
 
-impl Default for UniverseDocument {
+pub type UniverseDocument = UniverseContent<UniverseMechanicEntry>;
+
+impl<R> Default for UniverseContent<R> {
     fn default() -> Self {
         Self {
             id: UniverseId::default(),

@@ -12,9 +12,9 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const planet = name => ({kind:'planet',name});
     const a = planet('nauvis'), b = planet('fulgora');
     const heat = temperature => ({HeatAt:{temperature}});
-    const local = (id,location) => ({id, enabled:true, mechanic:{
-      type:'local', location, mechanic:structuredClone(project.factories[0].mechanics[0].mechanic),
-    }});
+    const local = (id,location) => ({id, enabled:true, location,
+      mechanic:structuredClone(project.factories[0].mechanics[0].mechanic),
+    });
     const u = {id:7,name:'分站供能', strict_source:true,strict_sink:false,
       mechanics:[local(101,a),local(102,b)],
       external_inputs:[{id:201,flow:{location:b,flow:'Electricity'},penalty:1}],
@@ -26,7 +26,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
       if (cmd === 'universe_sources') return [];
       if (cmd === 'solve_universe') return {project:1,universe:7,revision:0,
         status:{status:'solved',cost:42,mechanics:u.mechanics.map(row=>({
-          mechanic:row.id,location:row.mechanic.location,amount:0.5,cost:4,
+          mechanic:row.id,location:row.location,amount:0.5,cost:4,
         })),flows:[
           net(a,'Electricity',1e6),net(b,'Electricity',-1e6),
           net(a,heat(300),2e6),net(a,heat(300.00001),1e6),net(a,'HeatSupply',-3e6),
@@ -40,7 +40,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
       if (cmd === 'mechanic_preview_batch' && 'universe' in args.request.scope) {
         // Deliberately different from the physical net. Previews are estimates.
         return args.rows.map(([index,id]) => ({id, error:null, solar_balance:null,
-          flows:[[u.mechanics[index].mechanic.location,'Electricity',id===101 ? 8e6 : -6e6]]}));
+          flows:[[u.mechanics[index].location,'Electricity',id===101 ? 8e6 : -6e6]]}));
       }
       const result = await original(cmd,args);
       if (cmd === 'catalog_index') for (const name of ['nauvis','fulgora']) {

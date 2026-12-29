@@ -39,22 +39,16 @@ pub(super) fn update(
     base: u64,
 ) -> Option<DocumentUpdate> {
     Some(match row {
-        Row::Mechanic(index) => match scope {
-            AnalysisScope::Factory(factory) => DocumentUpdate::FactoryRow {
+        Row::Mechanic(index) => {
+            rows.row_id(index)?;
+            DocumentUpdate::Row {
                 base,
                 project,
-                factory,
+                scope,
                 index,
-                entry: rows.factory_entry(index)?,
-            },
-            AnalysisScope::Universe(universe) => DocumentUpdate::UniverseRow {
-                base,
-                project,
-                universe,
-                index,
-                entry: rows.universe_entry(index)?,
-            },
-        },
+                entry: rows.row(index).editor_row(),
+            }
+        }
         Row::Table(table) => match scope {
             AnalysisScope::Factory(factory) => DocumentUpdate::FactoryTable {
                 base,

@@ -17,20 +17,20 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
     const ordinary = factory.mechanics[0].mechanic;
     ordinary.recipe = normal('iron-gear-wheel');
     ordinary.machine = normal('assembling-machine-3');
-    ordinary.module_config = { modules: Array.from({length: 4}, () => normal('speed-module-3')), beacons: [] };
+    ordinary.modules = { modules: Array.from({length: 4}, () => normal('speed-module-3')), beacons: [] };
     const local = structuredClone(ordinary);
-    local.module_config.modules = [normal('productivity-module')];
+    local.modules.modules = [normal('productivity-module')];
     const generator = {
-      type:'generator', generator:normal('steam-engine'), fluid:'steam', temperature:165,
+      type:'generator', machine:normal('steam-engine'), fluid:'steam', input:165,
     };
     factory.mechanics[1].mechanic = generator;
     const mining = factory.mechanics[2].mechanic;
     mining.machine = normal('electric-mining-drill');
-    mining.module_config = {modules:[], beacons:[]};
+    mining.modules = {modules:[], beacons:[]};
     p.universes = [{ id: 2, name: '星港', targets: [], external_inputs: [], target_expressions: [],
-      strict_source: true, strict_sink: false, mechanics: [{ id: 1, enabled: true, mechanic: {
-        type: 'local', location: {kind: 'planet', name: 'nauvis'}, mechanic: local,
-      } }] }];
+      strict_source: true, strict_sink: false, mechanics: [{ id: 1, enabled: true,
+        location: {kind: 'planet', name: 'nauvis'}, mechanic: local,
+      }] }];
     const g = window.probe = { revision: 3, trials: [], writes: [], ordinary, local, generator, mining };
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     ipc.invoke = async (command, args = {}) => {
@@ -54,10 +54,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
       }
       if (command === 'mechanic_options' && args.field === 'machine')
         return {kind:'machine', names:['assembling-machine-3','assembling-machine-2']};
-      if (command === 'editor_facts' && args.kind === 'generator')
+      if (command === 'editor_facts' && args.kind === 'generator') {
+        const burner = args.name === 'burner-generator';
         return {...await invoke(command, args),
-          burner_fuel_categories: args.name === 'burner-generator' ? ['chemical'] : [],
-          machine_energy_source: args.name === 'burner-generator' ? 'burner' : 'fluid'};
+          controls: {fluid: !burner, input: !burner, output: false, heat: null, fuel: null},
+          burner_fuel_categories: burner ? ['chemical'] : [],
+          burns_fluid: burner ? null : false, machine_energy_source: burner ? 'burner' : null};
+      }
       if (command === 'solve_universe') return { project: 1, universe: 2, revision: g.revision,
         report:{context_generation:19}, status: { status: 'solved', cost: 0, flows: [], mechanics: [] } };
       const edit = args.message?.action?.action?.mechanic;
@@ -83,12 +86,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
       }
       if (located) local.recipe = edit.action['set-recipe'];
       else if (edit.mechanic === 2) Object.assign(generator, {
-        generator:edit.action['set-machine'], fluid:'', temperature:null,
+        machine:edit.action['set-machine'], fluid:'', input:null,
       });
       else if (edit.mechanic === 3) mining.resource = edit.action['set-resource'];
       else {
         ordinary.machine = edit.action['set-machine'];
-        ordinary.module_config.modules.length = 2;
+        ordinary.modules.modules.length = 2;
       }
       return { revision: ++g.revision, changed: true, commands: [], created: {}, history: {can_undo:true, can_redo:false} };
     };
@@ -129,7 +132,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   await page.getByRole('button', {name:'取消', exact:true}).last().click();
   await apply.waitFor({state:'hidden'});
   assert.deepEqual((await read()).writes, []);
-  assert.equal((await read()).ordinary.module_config.modules.length, 4);
+  assert.equal((await read()).ordinary.modules.modules.length, 4);
 
   // The search box disappeared after Enter. No click or focus() should
   // be needed to keep keyboard navigation inside the newly opened review.
@@ -155,7 +158,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   await page.keyboard.press('Escape');
   await apply.waitFor({state:'hidden'});
   assert.deepEqual((await read()).writes, []);
-  assert.equal((await read()).ordinary.module_config.modules.length, 4);
+  assert.equal((await read()).ordinary.modules.modules.length, 4);
 
   // A failed trial must not fall through to the old direct write path.
   await page.evaluate(() => { window.probe.stale = true; });
@@ -200,7 +203,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   assert.deepEqual(writes, [recipe]);
   assert.equal(ordinary.recipe.id, 'iron-gear-wheel');
   assert.equal(local.recipe.id, 'transport-belt');
-  assert.equal(local.module_config.modules[0].id, 'productivity-module');
+  assert.equal(local.modules.modules[0].id, 'productivity-module');
 
   await page.getByTitle('切换到工厂：车间').click();
   await modules(4).waitFor();
@@ -212,11 +215,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   const machineEdit = {...swap, expected:{...swap.expected, revision:4}};
 
   // No slot loss or unresolved issues. Clearing either field still requires consent.
+  const workingFluid = card(2).getByRole('button', {name:/^更换流体：/});
+  const temperatures = card(2).locator('.settings-button');
+  assert.equal(await workingFluid.count(), 1);
+  assert.equal(await temperatures.count(), 1);
   await select(2, 'burner-generator');
   await apply.waitFor();
   await page.getByText(/工作流体/).first().waitFor();
   await page.getByText(/输入温度/).first().waitFor();
-  assert.equal((await read()).generator.temperature, 165);
+  assert.equal((await read()).generator.input, 165);
   assert.deepEqual((await read()).writes, [recipe, machineEdit]);
   await apply.click();
   await published(6);
@@ -231,8 +238,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   assert.deepEqual(done.trials.slice(5), [machineEdit, generatorEdit, miningEdit]);
   assert.deepEqual(done.writes, [recipe, machineEdit, generatorEdit, miningEdit]);
   await page.getByText('燃料 · chemical').waitFor();
+  assert.equal(await workingFluid.count(), 0);
+  assert.equal(await temperatures.count(), 0);
   assert.equal(done.generator.fluid, '');
-  assert.equal(done.generator.temperature, null);
+  assert.equal(done.generator.input, null);
   assert.equal(done.mining.resource, 'coal');
 
   // Start with the four installed modules again. A rejected trial for a

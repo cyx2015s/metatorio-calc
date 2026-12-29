@@ -100,6 +100,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
 
     register_events(
         Builder::new()
+            .constant("PRODUCTION_FORMS", metatorio_runtime::editor::forms())
             .constant(
                 "SETTINGS_CATALOG",
                 metatorio_runtime::settings::fields::CATALOG,

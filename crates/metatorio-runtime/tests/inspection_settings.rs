@@ -284,14 +284,19 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
     r.undo().unwrap();
     assert!(matches!(
         r.sync_document(Some(current.revision)).update,
-        DocumentUpdate::FactoryRow { .. }
+        DocumentUpdate::Row { project:P, scope:F, entry, .. }
+            if entry.id == MechanicId(4) && entry.enabled && entry.mechanic.input == Some(None)
     ));
     assert_eq!(r.state().setting::<Top>(P, Some(U)).unwrap(), &19);
     r.redo().unwrap();
     let DocumentUpdate::Full { document, .. } = r.sync_document(None).update else {
         panic!("initial sync requires a full document");
     };
-    assert_eq!(r.state().export_project(P).unwrap(), document.projects[0]);
+    assert_eq!(document, r.state().read_snapshot().editor_document());
+    assert_eq!(
+        document.projects[0].inspection_settings.raw(KEY),
+        Some("19")
+    );
 }
 
 #[test]
@@ -384,7 +389,11 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let DocumentUpdate::Full { document, .. } = &sync.update else {
         panic!("initial sync requires a full document");
     };
-    assert_eq!(state.export_project(P).unwrap(), document.projects[0]);
+    assert_eq!(document, &state.read_snapshot().editor_document());
+    assert_eq!(
+        document.projects[0].inspection_settings.raw(KEY),
+        Some("19")
+    );
     let control = sync.inspection_catalog.first().unwrap();
     assert_eq!(control.field, KEY);
     assert_eq!(control.default_json, "5");

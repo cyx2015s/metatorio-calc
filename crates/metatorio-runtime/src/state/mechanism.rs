@@ -6,8 +6,10 @@
 
 use super::ChildOf;
 use crate::{FactoryId, MechanicId, ProjectId, UniverseId, analysis::AnalysisScope};
+#[cfg(test)]
+use metatorio_core::Mechanic;
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
-use metatorio_core::{Fuel, IdWithQuality, Mechanic, ModuleConfig, Temperature};
+use metatorio_core::{Fuel, IdWithQuality, ModuleConfig, Temperature};
 use metatorio_ecs::{Entity, World};
 use std::sync::{Arc, LazyLock};
 
@@ -15,7 +17,9 @@ mod edit;
 pub(super) use edit::{apply, repair};
 
 /// Direction of an orbital cargo row, independent of its item and location.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Transport {
     RocketExport,
     OrbitalDrop,
@@ -114,23 +118,36 @@ macro_rules! columns {
                 $(&& a.same_components::<$column>(b))+
         }
 
-        pub(super) fn write(world: &mut World, entity: Entity, value: &Mechanic) {
-            let data = value.components();
+        /// Replace local roles only. Leave identity, location, enabled state
+        /// and independently registered components on the same entity.
+        pub(super) fn write_components(
+            world: &mut World,
+            entity: Entity,
+            data: MechanicComponents<'_>,
+        ) {
             let previous = world.get::<MechanicKind>(entity).copied();
-            if previous!=Some(data.kind) { world.insert(entity,data.kind); }
-            let switching = previous.is_some_and(|old| old != data.kind);
+            if previous != Some(data.kind) {
+                world.insert(entity, data.kind);
+            }
             $(
                 if let Some(v) = data.$field {
-                    if previous.is_none() || world.get::<$column>(entity).is_none_or(|old| old.value() != v) {
+                    if previous.is_none()
+                        || world.get::<$column>(entity).is_none_or(|old| old.value() != v)
+                    {
                         world.insert(entity, $column::new(v.clone()));
                     }
-                } else if switching {
+                } else if previous.is_some() {
                     world.remove::<$column>(entity);
                 }
             )+
         }
 
     };
+}
+
+#[cfg(test)]
+fn write(world: &mut World, entity: Entity, value: &Mechanic) {
+    write_components(world, entity, value.components());
 }
 
 columns! {

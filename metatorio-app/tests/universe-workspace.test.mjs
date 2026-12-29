@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {locatedEntries,mechanicView,universeView} from '../src/lib/mechanics/located.ts';
+import {universeView} from '../src/lib/mechanics/located.ts';
 import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
 import {isCargoKind,mechanicPrimary,mechanicUnit} from '../src/lib/mechanics/presentation.ts';
 
 const planet=name=>({kind:'planet',name}), space={kind:'space'};
 const item={Item:{id:'iron',quality:'normal'}};
-const local=(id,location)=>({id,enabled:true,mechanic:{type:'local',location,mechanic:{type:'recipe',recipe:{id:'iron',quality:'normal'},machine:{id:'furnace',quality:'normal'}}}});
-const universe={id:7,name:'宇宙',strict_source:true,strict_sink:false,mechanics:[local(1,planet('nauvis')),local(2,planet('fulgora')),{id:3,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:item.Item}}],targets:[{id:4,flow:{location:space,flow:item},amount:1}],target_expressions:[{id:5,constant:0,terms:[{id:6,flow:{location:planet('fulgora'),flow:item},coefficient:1}]}]};
-const source=extra=>({entries:locatedEntries(universe),index:new Map(),visibleIds:null,solutions:new Map(),solved:false,targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:true,collapse:false,showUtilities:true,onlyEnabled:false,...extra});
+const local=(id,location)=>({id,enabled:true,location,mechanic:{type:'recipe',fuel:null,modules:{modules:[],beacons:[]},recipe:{id:'iron',quality:'normal'},machine:{id:'furnace',quality:'normal'}}});
+const universe={id:7,name:'宇宙',strict_source:true,strict_sink:false,mechanics:[local(1,planet('nauvis')),local(2,planet('fulgora')),{id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:item.Item}}],targets:[{id:4,flow:{location:space,flow:item},amount:1}],target_expressions:[{id:5,constant:0,terms:[{id:6,flow:{location:planet('fulgora'),flow:item},coefficient:1}]}]};
+const source=extra=>({entries:universe.mechanics,index:new Map(),visibleIds:null,solutions:new Map(),solved:false,targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:true,collapse:false,showUtilities:true,onlyEnabled:false,...extra});
 
 test('located projection keeps IDs, location and transfer identity without mutating documents',()=>{
   const before=JSON.stringify(universe),view=universeView(universe);
@@ -25,15 +25,16 @@ test('located projection keeps IDs, location and transfer identity without mutat
 test('both cargo directions retain type and quality without acquiring a local launch role',()=>{
   const ref={id:'ore',quality:'legendary'},location=planet('fulgora');
   for (const type of ['rocket-export','orbital-drop']) {
-    const view=mechanicView({id:2,enabled:true,mechanic:{type,location,item:ref}});
+    const row={id:2,enabled:true,location,mechanic:{type,item:ref}};
+    const view=universeView({mechanics:[row],targets:[],target_expressions:[]}).mechanics[0];
     assert.deepEqual(view,{id:2,enabled:true,location,mechanic:{type,item:ref}});
-    assert.equal(mechanicView(view),view);
+    assert.equal(view,row);
     assert.equal(mechanicPrimary(view.mechanic).quality,'legendary');
     assert.equal(isCargoKind(view.mechanic.type),true);
     assert.equal(mechanicUnit(view.mechanic.type),'件/s');
   }
   const launch={type:'item-launch',item:ref};
-  const local=mechanicView({id:2,enabled:true,mechanic:{type:'local',location,mechanic:launch}});
+  const local=universeView({mechanics:[{id:2,enabled:true,location,mechanic:launch}],targets:[],target_expressions:[]}).mechanics[0];
   assert.equal(local.mechanic,launch);
   assert.equal(isCargoKind(local.mechanic.type),false);
   assert.equal(mechanicUnit(local.mechanic.type),'系数');
@@ -101,7 +102,7 @@ test('scalar, single row and full replies retain precisely the unchanged univers
   assert.equal(term.target_expressions[0].terms[1].coefficient, -2);
   assert.equal(amount.target_expressions[0].terms[1].coefficient, 3);
 
-  const moved = accept({kind: 'universe-row', universe: 7, index: 1, entry: local(2, space)});
+  const moved = accept({kind: 'row', scope:{universe: 7}, index: 1, entry: local(2, space)});
   assert.notEqual(moved.mechanics, term.mechanics);
   assert.equal(moved.mechanics[0], term.mechanics[0]);
   assert.equal(moved.mechanics[2], term.mechanics[2]);

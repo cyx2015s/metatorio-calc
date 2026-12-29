@@ -104,7 +104,22 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
         else {
             panic!("insertion sent an in-place row update")
         };
-        assert_eq!(document, frame.export_document());
+        assert_eq!(document, frame.editor_document());
+        let project = &document.projects[0];
+        let published = match scope {
+            AnalysisScope::Factory(_) => &project.factories[0].mechanics[0],
+            AnalysisScope::Universe(_) => &project.universes[0].mechanics[0],
+        };
+        assert_eq!(published.id, id);
+        assert_eq!(published.location, location);
+        assert_eq!(
+            published.mechanic.recipe,
+            Some(IdWithQuality::new("stamp", "rare"))
+        );
+        assert_eq!(
+            published.mechanic.machine,
+            Some(IdWithQuality::from("first"))
+        );
         assert_eq!(
             rt.dispatch_checked(&guard, request).unwrap_err().code,
             "stale-edit"
@@ -117,7 +132,11 @@ fn inserts_a_configured_row_in_one_publication_and_one_history_step() {
         );
         rt.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(rt.state().read_snapshot().export_document(), document);
+        assert_eq!(rt.state().read_snapshot().editor_document(), document);
+        assert_eq!(
+            rt.state().read_snapshot().export_document(),
+            frame.export_document()
+        );
     }
 }
 

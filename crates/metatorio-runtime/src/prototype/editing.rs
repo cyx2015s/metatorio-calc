@@ -15,6 +15,10 @@ use std::collections::BTreeMap;
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct EditorFacts {
+    /// Only for a selected device in a production editor. Browser
+    /// details, beacons and fluids have no local production layout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controls: Option<DeviceControls>,
     pub module_slots: Option<u16>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub module_slots_by_quality: BTreeMap<String, usize>,
@@ -37,7 +41,65 @@ pub fn fluid_temperature_range(fluid: &FluidComponent) -> Option<[metatorio_core
     metatorio_core::Temperature::range([fluid.default_temperature, fluid.max_temperature()])
 }
 
+/// Physical inlets for the selected device, before binding to row values.
+/// In particular, a fusion reactor has an electric load and an independent
+/// item inlet. A burner generator gets fuel through a conversion instead.
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct DeviceControls {
+    pub fluid: bool,
+    pub input: bool,
+    pub output: bool,
+    pub heat: Option<f64>,
+    pub fuel: Option<Inlet>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
+pub enum Inlet {
+    Item,
+    Fluid,
+}
+
+impl DeviceControls {
+    fn read(store: &PrototypeStore, catalog: &str, name: &str) -> Option<Self> {
+        use metatorio_core::mechanic::FuelSource;
+        let kind = crate::editor::device_kind(catalog)?;
+        let machine = metatorio_core::IdWithQuality::from(name);
+        let mut fields = kind.defaults()?;
+        fields.machine = Some(&machine);
+        let limits = fields.temperature_fields(Some(store));
+        let fuel =
+            fields
+                .fuel
+                .and_then(|_| kind.fuel_source(store, name))
+                .map(|source| match source {
+                    FuelSource::Item(_) => Inlet::Item,
+                    FuelSource::Fluid(_) => Inlet::Fluid,
+                });
+        Some(Self {
+            fluid: fields.fluid.is_some() && (fields.input.is_none() || limits.input.is_some()),
+            input: limits.input.is_some(),
+            output: limits.output.is_some(),
+            heat: limits.heat.map(|(_, min)| min),
+            fuel,
+        })
+    }
+}
+
 impl EditorFacts {
+    pub fn for_selection(
+        store: &PrototypeStore,
+        catalog: &str,
+        record: PrototypeRecord<'_>,
+    ) -> Self {
+        Self {
+            controls: DeviceControls::read(store, catalog, &record.name),
+            ..Self::read(store, record)
+        }
+    }
+
     fn source(&mut self, source: &EnergySource) {
         let kind = match source {
             EnergySource::Electric(_) => "electric",

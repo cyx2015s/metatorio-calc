@@ -340,7 +340,7 @@ pub(super) fn scope_page(
     report: &mut PageReport,
 ) -> Result<Value, McpError> {
     let window = page.offset..page.offset.saturating_add(page.limit);
-    let mut value = serde_json::to_value(scope.document_page(window))
+    let mut value = serde_json::to_value(scope.editor_page(window))
         .map_err(|e| McpError::internal_error(format!("工厂序列化失败: {e}"), None))?;
     let document = value.as_object_mut().expect("scope document");
     let ordinary = scope.factory_environment().is_some();

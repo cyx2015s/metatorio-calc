@@ -88,7 +88,9 @@ async function checkModuleContext(page) {
       if (command === 'editor_facts' && args.kind === 'machine') {
         // Like the shell, an empty context ID cannot resolve any machine.
         if (args.contextId !== 'test' || game.slots == null) return null;
-        return {...await invoke(command, args), module_slots:game.slots,
+        const facts = await invoke(command, args);
+        return {...facts, module_slots:game.slots,
+          controls:{...facts.controls, fuel:game.slots === 4 ? 'item' : null},
           machine_energy_source:game.slots === 4 ? 'burner' : 'electric'};
       }
       if (command === 'mechanic_options' && args.field === 'module') {

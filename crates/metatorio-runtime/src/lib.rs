@@ -18,6 +18,7 @@ pub mod boundary;
 pub mod column_gen;
 pub mod diagnostic;
 pub mod document;
+pub mod editor;
 pub mod factorio;
 pub mod flow;
 pub mod id;

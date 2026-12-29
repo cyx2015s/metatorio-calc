@@ -279,6 +279,143 @@ const BOTH: [AnalysisScope; 2] = [
 ];
 
 #[test]
+fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
+    for scope in BOTH {
+        let mut runtime = Runtime::new();
+        runtime.replace_workspace(session()).unwrap();
+        let submit = |field| {
+            let mechanic = NewMechanic {
+                kind: MechanicKind::Boiler,
+                initial: Some(field),
+            };
+            match scope {
+                AnalysisScope::Factory(factory) => AppMessage::Factory {
+                    project: PROJECT,
+                    factory,
+                    action: FactoryAction::AddMechanic(mechanic),
+                },
+                AnalysisScope::Universe(_) => universe(UniverseAction::AddMechanic {
+                    location: Location::Space,
+                    mechanic,
+                }),
+            }
+        };
+        let before = runtime.state().checkpoint();
+        let guard = runtime.edit_guard(PROJECT).unwrap();
+        let invalid = submit(MechanicAction::SetItem("ore".into()));
+        assert!(runtime.dispatch_checked(&guard, invalid).is_err());
+        assert_eq!(runtime.state().checkpoint(), before);
+        let machine = IdWithQuality::new("custom", "rare");
+        let add = submit(MechanicAction::SetMachine(machine.clone()));
+        let receipt = runtime.dispatch_checked(&guard, add.clone()).unwrap();
+        let [id] = receipt.created.mechanics.as_slice() else {
+            panic!("expected exactly one new row");
+        };
+        let pinned = runtime.state().read_snapshot();
+        let rows = pinned.scope(PROJECT, scope).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.mechanic_version(*id), Some(receipt.revision));
+        assert_eq!(rows.solve_version(), receipt.revision);
+        let added = rows.row(1);
+        assert!(added.enabled);
+        assert_eq!(added.id, *id);
+        assert_eq!(added.location, rows.row(0).location);
+        let fields = added.local().unwrap();
+        assert_eq!(fields.kind, MechanicKind::Boiler);
+        assert_eq!(fields.machine, Some(&machine));
+        assert_eq!(fields.fuel, Some(&None));
+        assert!(fields.modules.is_none());
+        assert_eq!(
+            runtime.dispatch_checked(&guard, add).unwrap_err().code,
+            "stale-edit"
+        );
+        assert!(pinned.is_current(runtime.state()));
+        runtime.undo().unwrap();
+        assert_eq!(runtime.state().read_scope(PROJECT, scope).unwrap().len(), 1);
+        runtime.redo().unwrap();
+        let restored = runtime.state().read_scope(PROJECT, scope).unwrap().row(1);
+        assert_eq!(restored.id, *id);
+        assert_eq!(restored.location, added.location);
+        assert_eq!(restored.local(), Some(fields));
+    }
+}
+
+#[test]
+fn default_template_matches_every_wire_default_after_reopen() {
+    let mut state = session();
+    let receipt = state
+        .dispatch(AppMessage::Project {
+            project: PROJECT,
+            action: ProjectAction::AddFactory {
+                name: "template".into(),
+                template: FactoryTemplate::DefaultMechanics,
+            },
+        })
+        .unwrap();
+    let target = AnalysisScope::Factory(receipt.created.factories[0]);
+    let project = state.read_snapshot().export_project(PROJECT).unwrap();
+    let saved = json!({"projects":[project]});
+    let reopened = RuntimeState::new(serde_json::from_value(saved).unwrap()).unwrap();
+    for world in [&state, &reopened] {
+        let rows = world.read_scope(PROJECT, target).unwrap();
+        assert_eq!(rows.len(), MechanicKind::ALL.len());
+        assert_eq!(receipt.created.mechanics.len(), rows.len());
+        for (index, kind) in MechanicKind::ALL.into_iter().enumerate() {
+            let row = rows.row(index);
+            assert_eq!(row.id, receipt.created.mechanics[index]);
+            assert!(row.enabled && row.location.is_none());
+            let wire = kind.default_mechanic().unwrap();
+            assert_eq!(row.local(), Some(wire.components()));
+        }
+    }
+}
+
+#[test]
+fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
+    use metatorio_runtime::state::read::ReadContent;
+    let mut state = session();
+    let scope = AnalysisScope::Universe(UNIVERSE);
+    let planet = Location::Planet("coast".into());
+    let item = IdWithQuality::new("cargo", "rare");
+    for export in [true, false] {
+        let add = |location, item| {
+            universe(if export {
+                UniverseAction::AddRocketExport { location, item }
+            } else {
+                UniverseAction::AddOrbitalDrop { location, item }
+            })
+        };
+        let before = state.checkpoint();
+        for bad in [
+            add(Location::Space, item.clone()),
+            add(planet.clone(), IdWithQuality::default()),
+        ] {
+            assert!(state.dispatch(bad).is_err());
+            assert_eq!(state.checkpoint(), before);
+        }
+        state.dispatch(add(planet.clone(), item.clone())).unwrap();
+    }
+    let project = state.read_snapshot().export_project(PROJECT).unwrap();
+    let reopened =
+        RuntimeState::new(serde_json::from_value(json!({"projects":[project]})).unwrap()).unwrap();
+    for world in [&state, &reopened] {
+        let rows = world.read_scope(PROJECT, scope).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (index, export) in [(1, true), (2, false)] {
+            let row = rows.row(index);
+            assert_eq!(row.location, Some(&planet));
+            assert!(row.local().is_none());
+            let cargo = match row.content {
+                ReadContent::RocketExport(cargo) if export => cargo,
+                ReadContent::OrbitalDrop(cargo) if !export => cargo,
+                _ => panic!("direction changed"),
+            };
+            assert_eq!(cargo, &item);
+        }
+    }
+}
+
+#[test]
 fn every_kind_accepts_exactly_its_independently_editable_roles_without_a_catalog() {
     use MechanicAction::*;
     let base = session();

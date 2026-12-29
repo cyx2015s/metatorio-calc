@@ -15,9 +15,10 @@
   import { compactNumber } from "$lib/format";
   import { underflowed } from "./input";
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
-  import { acceptsFuelFluid, fuelDevice, type MechanicActions } from "$lib/mechanics/actions";
+  import type { MechanicActions, MechanicPickKind } from "$lib/mechanics/actions";
+  import { controls, selected } from "$lib/mechanics/editor";
   import type { TemperatureEdit_Serialize as TemperatureEdit } from "$lib/runtime/bindings";
-  import type { CatalogKind, DispatchResult, MechanicEntry, EditorFacts } from "$lib/runtime/types";
+  import type { DispatchResult, MechanicEntry, EditorFacts } from "$lib/runtime/types";
 
 
 
@@ -40,7 +41,7 @@
     onRevealInNetwork?: (mechanicId: number) => void;
   } = $props();
 
-  const onPick = (kind: CatalogKind | 'beacon-module', a?: number, b?: number) => actions.pick(entry.id, kind, a, b);
+  const onPick = (kind: MechanicPickKind, a?: number, b?: number) => actions.pick(entry.id, kind, a, b);
   const onToggleEnabled = () => actions.commands.setMechanicEnabled(entry.id, !entry.enabled).catch(() => {});
   const onAddBeacon = () => actions.addBeacon(entry.id);
   const onPickFuel = () => actions.pickFuel(entry.id);
@@ -76,13 +77,13 @@
   let solarBalanceInfo = $state<import("$lib/runtime/types").SolarBalance | null>(null);
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope, entry));
   $effect(() => {
-    if (entry.mechanic.type !== "solar") {
+    if (!entry.mechanic.accumulator) {
       solarBalanceInfo = null;
       return;
     }
     // 工厂或宇宙环境变化时同样需要使已显示的太阳能配平结果失效。
     void environmentKey; void runtime.flowRevision;
-    void entry.location; void entry.mechanic.solar_panel; void entry.mechanic.accumulator;
+    void entry.location; void entry.mechanic.machine; void entry.mechanic.accumulator;
     let alive = true;
     solarBalanceInfo = null;
     const request = untrack(() => runtime.loadSolarBalance(actions.commands.scope, entry));
@@ -103,7 +104,7 @@
   const siloLabel = (name: string) => runtime.localizedName("entity", name) || name;
   const launchLabel = $derived(chosenSilo ? siloLabel(chosenSilo) : launch === "weight" ? "按重量" : "按槽位");
   let solarOrbit = $derived(
-    kind === "solar" &&
+    !!entry.mechanic.accumulator &&
       (entry.location ? entry.location.kind === "space" :
         runtime.document?.projects.find(p => p.id === project)?.factories.find(f => f.id === factory)?.settings.surface != null),
   );
@@ -111,16 +112,14 @@
 
   const primary = $derived(mechanicPrimary(entry.mechanic, runtime.processes));
   const primaryName = $derived(primary.name);
-  const primaryIcon = $derived(iconTypeForKind(primary.kind));
   let machineName = $derived(entry.mechanic.machine?.id ?? "");
   let fluidName = $derived(entry.mechanic.fluid ?? "");
 
-  // The same generator row can refer to a fluid or a solid-fuel device.
-  const device = $derived(kind === "generator"
-    ? { kind: "generator" as const, id: primaryName }
-    : fuelDevice(entry.mechanic));
-  const deviceKind = $derived(device?.kind);
-  const deviceId = $derived(device?.id);
+  // An equipment lookup is shared across visible rows. A fixed process
+  // consumes an entire selection and never opens an unrelated machine picker.
+  const deviceKind = $derived(machineKind(kind));
+  const needsInlets = $derived(entry.mechanic.fuel !== undefined || entry.mechanic.input !== undefined
+    || entry.mechanic.heat !== undefined || entry.mechanic.output !== undefined);
   const prototypeKey = $derived(runtime.prototypeKey);
   let menus = $state({ process: false, modules: false, settings: false, actions: false });
   // Undefined is a pending lookup. Null is a draft without a matching
@@ -128,13 +127,8 @@
   let detail = $state.raw<EditorFacts | null>();
   const fuel = $derived(entry.mechanic.fuel);
   const fluidFuel = $derived(fuel?.kind === "fluid" ? fuel : null);
-  const readsFuelTemperature = $derived(fluidFuel && kind !== "fusion-reactor" &&
-    (detail === null || (detail?.machine_energy_source === "fluid" && acceptsFuelFluid(detail, fluidFuel.fluid))));
-  const burnerGenerator = $derived(kind === "generator" && detail?.machine_energy_source === "burner");
-  const unknownGenerator = $derived(kind === "generator" && !!primaryName && detail === undefined && !fluidName);
-  const hasInputTemperature = $derived("temperature" in entry.mechanic && !burnerGenerator && !unknownGenerator);
-  const heatFloor = $derived(detail === null && kind === "boiler" ? 15 :
-    detail?.heat_working_temperature == null ? null : Math.max(15, detail.heat_working_temperature));
+  const fields = $derived(controls(entry.mechanic, detail, solarContinuous));
+  const heatFloor = $derived(fields.heat);
   let invalidHeat = $state(false);
   function validateHeat(field: HTMLInputElement) {
     const floor = heatFloor ?? 15;
@@ -146,14 +140,12 @@
   $effect(() => {
     detail = undefined;
     invalidHeat = false;
-    if (!deviceKind || deviceKind === "fusion-reactor" ||
-        (deviceKind === "reactor" && !menus.settings)) return;
-    if (!deviceId) {
+    if (!needsInlets || !machineName) {
       detail = null;
       return;
     }
     const source = prototypeKey;
-    const kind = deviceKind, id = deviceId;
+    const kind = deviceKind, id = machineName;
     let alive = true;
     untrack(() => runtime.getEditorFacts(kind, id)).then(result => {
       if (alive && source === prototypeKey) detail = result;
@@ -163,11 +155,10 @@
     };
   });
   const primaryQuality = $derived(primary.quality);
-  let machineQuality = $derived(entry.mechanic.machine?.quality ?? "normal");
   // 本地化显示名（无翻译回退内部 id）
   let primaryLabel = $derived(primary.mode ?? (primaryName ? runtime.localizedName(primary.kind, primaryName) : ""));
   const neighbourEstimate = $derived(
-    kind === "reactor" || kind === "fusion-reactor"
+    fields.neighbours
       ? (runtime.projectFor(actions.commands.scope)?.settings.reactor_neighbours?.[primaryName] ?? 3)
       : 3,
   );
@@ -205,17 +196,12 @@
     menus[menu] = open;
   }
   $effect(() => { onInteractionChange?.(Object.values(menus).some(Boolean)); });
-  let moduleGroups = $derived(groupModules(entry.mechanic.module_config?.modules ?? []));
-  let beacons = $derived(entry.mechanic.module_config?.beacons ?? []);
+  let moduleGroups = $derived(groupModules(entry.mechanic.modules?.modules ?? []));
+  let beacons = $derived(entry.mechanic.modules?.beacons ?? []);
   let beaconCount = $derived(beacons.reduce((sum, beacon) => sum + beacon.count, 0));
-  const configurableMachine = $derived(kind === "recipe" || kind === "mining");
-  const canPickFuel = $derived(!!deviceId && kind !== "generator" && (kind === "fusion-reactor" ||
-    detail?.machine_energy_source === "burner" || detail?.machine_energy_source === "fluid"));
-  const hasSettings = $derived(!!fuel || canPickFuel || hasInputTemperature ||
-    kind === "reactor" || kind === "fusion-reactor" || kind === "solar" || kind === "item-launch");
   $effect(() => {
     // Clearing an inactive fuel can remove the entire menu mid-interaction.
-    if (!hasSettings && menus.settings) menuChanged("settings", false);
+    if (!fields.settings && menus.settings) menuChanged("settings", false);
   });
   const amountUnit = $derived(mechanicUnit(kind));
   const kindText = $derived(mechanicKindLabels[kind]);
@@ -251,55 +237,51 @@
 <div class="identity" class:off={!entry.enabled} data-mechanic-editor={entry.id} aria-label={`${kindText}：${primaryLabel}`}>
     <div class="title-row">
       <span class="primary-title" title={displayTitle}>{displayTitle}</span>
-      <span class="kind-label" title={kindText}>{(configurableMachine || primary.mode) && machineLabel ? machineLabel : kindText}</span>
+      <span class="kind-label" title={kindText}>{(primary.role !== "machine") && machineLabel ? machineLabel : kindText}</span>
     </div>
     <div class="configuration">
       {#if entry.location}
         <LocationPicker {project} value={entry.location} planetsOnly={isCargoKind(kind)} label="机制地点"
           onChange={(location, expected) => actions.setLocation(entry.id, location, expected).catch(() => {})} />
       {/if}
-      {#if entry.mechanic.process}
-        <SecondaryMenu title="选择生产方式" onOpenChange={(open) => menuChanged("process", open)}>
-          {#snippet trigger(toggle, open)}
-            <button class="icon-btn primary" aria-label="更换生产方式" aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
-              <HoverIcon type="entity" name={primaryName || "+"} size={24} quality={primaryQuality} hint="点击更换生产方式" />
-            </button>
-          {/snippet}
-          {#snippet children(close)}
-            <ProcessChoices {entry} scope={actions.commands.scope} {close} />
-          {/snippet}
-        </SecondaryMenu>
-      {:else}
-        <button class="icon-btn primary" aria-label={`更换${kindText}：${primaryLabel || "未设置"}`} onclick={() => onPick(primary.kind)}>
-          <HoverIcon type={primaryIcon} name={primaryName || "+"} size={24} detailKind={primaryName ? primary.kind : undefined} quality={primaryQuality} hint={primaryName ? `点击更换${kindText}` : undefined} />
-        </button>
+      {#each fields.pickers as picker, index (picker.role)}
+        {#if picker.role === "process"}
+          <SecondaryMenu title="选择生产方式" onOpenChange={(open) => menuChanged("process", open)}>
+            {#snippet trigger(toggle, open)}
+              <button class="icon-btn primary" aria-label="更换生产方式" aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
+                <HoverIcon type="entity" name={primaryName || "+"} size={24} quality={primaryQuality} hint="点击更换生产方式" />
+              </button>
+            {/snippet}
+            {#snippet children(close)}
+              <ProcessChoices {entry} scope={actions.commands.scope} {close} />
+            {/snippet}
+          </SecondaryMenu>
+        {:else}
+          {@const value = selected(entry.mechanic, picker.role)}
+          {@const name = typeof value === "string" ? value : value?.id}
+          {@const quality = typeof value === "object" ? value.quality : undefined}
+          {@const label = index === 0 ? '更换' + kindText + '：' + (primaryLabel || '未设置')
+            : picker.role === "machine" ? '更换机器：' + (machineLabel || '未选择')
+            : picker.role === "fluid" ? '更换流体：' + (fluidLabel || '未选择')
+            : picker.role === "accumulator" ? "更换蓄电器" : picker.title}
+          <button class="icon-btn" class:primary={index === 0} class:machine-button={index > 0 && picker.role === "machine"}
+            data-component={picker.role} aria-label={label} onclick={() => onPick(picker.role)}>
+            <HoverIcon type={iconTypeForKind(picker.catalog)} name={name || "+"} {quality}
+              size={24} detailKind={name ? picker.catalog : undefined} hint={name ? label : undefined} />
+          </button>
+        {/if}
+      {/each}
+      {#if entry.mechanic.fluid !== undefined && !fields.fluid}
+        {#if fields.pending}
+          <span class="sub">等待设备原型</span>
+        {:else}
+          <span class="sub" title="使用对应类别的燃料转换机制供能">燃料 · {detail?.burner_fuel_categories.join(" / ")}</span>
+        {/if}
       {/if}
-      {#if configurableMachine}
-        <button class="icon-btn machine-button" aria-label={`更换机器：${machineLabel || "未选择"}`}
-          onclick={() => onPick(machineKind(kind))}>
-          <HoverIcon type="entity" name={machineName || "+"} size={24} detailKind={machineName ? machineKind(kind) : undefined} quality={machineQuality} hint={machineName ? "点击更换机器" : undefined} />
-        </button>
-      {:else if kind === "tile-dispose"}
-        <button class="icon-btn" aria-label="选择可销毁物品的地格" onclick={() => onPick("tile")}>
-          <HoverIcon type="tile" name={entry.mechanic.tile || "+"} size={24} detailKind={entry.mechanic.tile ? "tile" : undefined} hint={entry.mechanic.tile ? "点击更换地格" : undefined} />
-        </button>
-      {:else if unknownGenerator}
-        <span class="sub">等待发电机原型</span>
-      {:else if burnerGenerator}
-        <span class="sub" title="使用对应类别的燃料转换机制供能">燃料 · {detail?.burner_fuel_categories.join(" / ")}</span>
-      {:else if kind === "generator" || kind === "boiler"}
-        <button class="icon-btn" aria-label={`更换流体：${fluidLabel || "未选择"}`} onclick={() => onPick("fluid")}>
-          <HoverIcon type="fluid" name={fluidName || "+"} size={24} detailKind={fluidName ? "fluid" : undefined} hint={fluidName ? "点击更换流体" : undefined} />
-        </button>
-      {:else if kind === "solar" && !solarContinuous}
-        <button class="icon-btn" aria-label="更换蓄电器" onclick={() => onPick("accumulator")}>
-          <HoverIcon type="entity" name={entry.mechanic.accumulator?.id || "+"} size={24} quality={entry.mechanic.accumulator?.quality} detailKind={entry.mechanic.accumulator ? "accumulator" : undefined} hint={entry.mechanic.accumulator ? "点击更换蓄电器" : undefined} />
-        </button>
-      {/if}
-      {#if configurableMachine}
+      {#if fields.modules}
         <SecondaryMenu title="插件与插件塔" onOpenChange={(open) => menuChanged("modules", open)}>
           {#snippet trigger(toggle, open)}
-            {@const previewSummary = `编辑插件与插件塔：${entry.mechanic.module_config?.modules.length ?? 0} 个机器插件，${beaconCount} 座塔（${beacons.length} 组配置）`}
+            {@const previewSummary = `编辑插件与插件塔：${entry.mechanic.modules?.modules.length ?? 0} 个机器插件，${beaconCount} 座塔（${beacons.length} 组配置）`}
             <button class="config-preview" onclick={toggle} aria-expanded={open} aria-haspopup="dialog"
               aria-label={previewSummary}
               title={!moduleGroups.length && !beacons.length ? previewSummary : undefined}>
@@ -323,51 +305,52 @@
             onPickBeaconModule={(beacon, module) => onPick("beacon-module", beacon, module)} {onAddBeacon} />
         </SecondaryMenu>
       {/if}
-      {#if hasSettings}
+      {#if fields.settings}
         <SecondaryMenu title={`${kindText}设置`} onOpenChange={(open) => { menuChanged("settings", open); invalidHeat = false; }}>
           {#snippet trigger(toggle, open)}
             <button class="settings-button" onclick={toggle} aria-expanded={open} aria-haspopup="dialog" title="编辑机制参数">
               {#if entry.mechanic.fuel}<Icon type={entry.mechanic.fuel.kind === "fluid" ? "fluid" : "item"}
                 name={entry.mechanic.fuel.kind === "fluid" ? entry.mechanic.fuel.fluid : entry.mechanic.fuel.item.id} size={20} />
               {/if}
-              {(kind === "reactor" || kind === "fusion-reactor") ? `相邻 ${entry.mechanic.neighbours ?? neighbourEstimate}` : kind === "item-launch" ? launchLabel : "参数"} ▾
+              {fields.neighbours ? `相邻 ${entry.mechanic.neighbours ?? neighbourEstimate}` : fields.launch ? launchLabel : "参数"} ▾
             </button>
           {/snippet}
 
-          {#if fuel || canPickFuel}
+          {#if fuel || fields.acceptsFuel}
             <div class="setting-line"><span>燃料</span>
-              <button class="btn" disabled={!canPickFuel} onclick={onPickFuel}>{fuelLabel(fuel)}</button>
+              <button class="btn" disabled={!fields.acceptsFuel} onclick={onPickFuel}>{fuelLabel(fuel)}</button>
               {#if fuel}<button class="btn ghost" onclick={() => resetFuel(null)}>恢复自动</button>{/if}
-              {#if fuel && !canPickFuel && detail !== undefined}
+              {#if fuel && !fields.acceptsFuel && detail !== undefined}
                 <span class="sub">已保留原配置，当前设备或目录没有可选的燃料入口。</span>
               {/if}
             </div>
           {/if}
-          {#if detail === null && (hasInputTemperature || readsFuelTemperature)}
+          {#if detail === null && (fields.input || fields.fuelTemperature)}
             <span class="sub">没有设备原型，温度按草稿编辑。</span>
           {/if}
-          {#if hasInputTemperature || ["reactor", "fusion-reactor", "solar"].includes(kind)}
+          {#if fields.input || fields.output || fields.neighbours || fields.accumulator}
             <div class="row2">
-              {#if kind === "generator" || kind === "boiler"}
+              {#if fields.fluid && entry.mechanic.machine}
                 <button class="icon-btn" class:empty={!fluidName} aria-label={`流体：${fluidLabel || "未选择"} · 点击更换`} onclick={() => onPick("fluid")}>
                   <HoverIcon type="fluid" name={fluidName || "fluid"} size={24} detailKind={fluidName ? "fluid" : undefined} hint={fluidName ? "点击更换流体" : undefined} />
                 </button>
                 <span class="sub">{fluidLabel || "选择流体"}</span>
               {/if}
-              {#if hasInputTemperature}
-                {@const plasma = kind === "fusion-generator"}
+              {#if fields.input}
+                {@const fixedFluid = !fields.fluid}
                 {@render fluidTemperature(
-                  plasma ? "输入温度" : "温度", entry.mechanic.temperature,
-                  plasma ? "等离子体输入温度（留空使用原型默认温度）" : "输入流体温度（留空使用默认值）",
+                  fixedFluid ? "输入温度" : "温度", entry.mechanic.input,
+                  fixedFluid ? "输入温度（留空使用原型默认温度）" : "输入流体温度（留空使用默认值）",
                   input => ({input}),
-                  "默认", plasma ? "聚变发电机输入温度" : undefined,
+                  "默认", fixedFluid ? kindText + "输入温度" : undefined,
                 )}
-                {#if kind === "boiler" && (detail === null || detail?.boiler_mode === "heat-fluid-inside")}
-                  {@render fluidTemperature("输出温度", entry.mechanic.output_temperature,
-                    "连续加热的输出温度（留空使用设备和流体共同允许的最高温度）",
-                    output => ({output}), "最高")}
-                {/if}
-              {:else if (kind === "reactor" || kind === "fusion-reactor")}
+              {/if}
+              {#if fields.output}
+                {@render fluidTemperature("输出温度", entry.mechanic.output,
+                  "连续加热的输出温度（留空使用设备和流体共同允许的最高温度）",
+                  output => ({output}), "最高")}
+              {/if}
+              {#if fields.neighbours}
                 <label class="sub temp" title="相邻反应堆数量；留空继承项目估计">
                   相邻
                   <input
@@ -385,7 +368,8 @@
                       (commands, n) => commands.setNeighbours(entry.id, n))}
                   />
                 </label>
-              {:else if kind === "solar"}
+              {/if}
+              {#if fields.accumulator}
                 {#if !solarContinuous}<button
                   class="icon-btn"
                   class:empty={!entry.mechanic.accumulator?.id}
@@ -425,20 +409,20 @@
             </div>
             {/if}
 
-            {#if kind === "boiler" && heatFloor != null}
+            {#if heatFloor != null}
               <div class="setting-line">
                 <label class="sub temp heat-grade">
                   供热温度（℃）
                   <input
                     type="number" step="any" placeholder="满负荷"
-                    value={entry.mechanic.heat_temperature ?? ""}
+                    value={entry.mechanic.heat ?? ""}
                     aria-invalid={invalidHeat}
                     onfocus={focusNumber}
                     oninput={(event) => validateHeat(event.currentTarget)}
                     onchange={(event) => {
                       const field = event.currentTarget;
                       if (!validateHeat(field)) return;
-                      return saveNumber(field, () => entry.mechanic.heat_temperature,
+                      return saveNumber(field, () => entry.mechanic.heat,
                         (commands, heat) => commands.setTemperature(entry.id, {heat}));
                     }}
                   />
@@ -451,7 +435,7 @@
               </div>
             {/if}
 
-            {#if fluidFuel && readsFuelTemperature}
+            {#if fluidFuel && fields.fuelTemperature}
               <div class="setting-line">
                 {@render fluidTemperature("燃料温度", fluidFuel.temperature,
                   detail?.burns_fluid ? "锁定燃料入口温度（留空接受整个温区）" : "供能流体温度（留空使用默认温度）",
@@ -467,7 +451,7 @@
                 <span class="sub">保留的温度 {fluidFuel.temperature} ℃ 未用于当前燃料。</span>
               </div>
             {/if}
-            {#if kind === "item-launch"}
+            {#if fields.launch}
               <div class="row2b">
                 <span>自动选井</span>
                 {#each ["weight", "slots"] as mode}

@@ -137,7 +137,7 @@
       const primary = mechanicPrimary(entry.mechanic, runtime.processes);
       const label = primary.mode ?? (primary.name ? localize(primary.prototypeKind, primary.name) : parseClusterKey(member.name, localize).label);
       const quality = primary.quality && primary.quality !== "normal" ? primary.quality : null;
-      const machineId = entry.mechanic.machine?.id;
+      const machineId = primary.role !== "machine" && entry.mechanic.machine?.id;
       const machineLabel = machineId ? localize(machineKind(entry.mechanic.type), machineId) : "";
       return {
         label,

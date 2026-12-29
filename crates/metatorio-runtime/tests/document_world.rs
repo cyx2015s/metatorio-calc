@@ -349,7 +349,8 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
     >(true)))
         .unwrap();
     let view = s.read_snapshot();
-    let expected = view.export_project(P).unwrap();
+    let editor = view.editor_document();
+    let expected = &editor.projects[0];
     let project = view.project_rows().next().unwrap();
     assert_eq!(project.id(), P);
     assert_eq!(project.entity(), s.project_entity(P).unwrap());
@@ -405,7 +406,7 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
                 rows.truncate(range.len());
             }
             assert_eq!(
-                json!(scope.document_page(range.clone())),
+                json!(scope.editor_page(range.clone())),
                 reference,
                 "{range:?}"
             );
@@ -515,7 +516,10 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
         .unwrap();
     assert!(matches!(
         rt.state().sync_document(Some(base)).update,
-        state::DocumentUpdate::FactoryRow { index: 1, entry, .. } if entry.id == repaired && entry.enabled && entry.mechanic == plan[1]
+        state::DocumentUpdate::Row { project:P, scope:HERE, index: 1, entry, .. }
+            if entry.id == repaired && entry.enabled && entry.location.is_none()
+                && entry.mechanic.kind == editor::ActivityKind::Local(MechanicKind::Solar)
+                && entry == rt.state().read_scope(P,HERE).unwrap().row(1).editor_row()
     ));
     let rows = rt.state().read_scope(P, HERE).unwrap();
     assert_eq!(rows.row(1).local(), Some(plan[1].components()));

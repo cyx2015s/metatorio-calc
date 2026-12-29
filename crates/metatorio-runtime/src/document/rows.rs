@@ -8,9 +8,15 @@ use std::{
 
 /// The project-file and IPC representation is an ordinary array.
 /// Use `vec![...].into()` or `iter.collect()` to initialize it.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct MechanicRows<T>(Arc<Vec<T>>);
+
+impl<T> Default for MechanicRows<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
 
 impl<T> MechanicRows<T> {
     pub(crate) fn same_storage(&self, rhs: &Self) -> bool {

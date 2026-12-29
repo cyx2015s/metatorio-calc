@@ -132,7 +132,7 @@ fn prepare(override_for_soplex: bool) {
     );
     std::fs::write(
         output,
-        serde_json::to_vec(&json!({"document":frame.export_document(),"universes":universes}))
+        serde_json::to_vec(&json!({"document":frame.editor_document(),"universes":universes}))
             .unwrap(),
     )
     .unwrap();

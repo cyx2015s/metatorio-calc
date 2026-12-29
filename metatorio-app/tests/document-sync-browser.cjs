@@ -83,12 +83,12 @@ function installServer({fixture, games}) {
   const implicit = () => fixture?.quality && project.universes?.length;
   if (fixture?.quality) {
     rows.length = 1;
-    delete rows[0].mechanic.module_config;
+    rows[0].mechanic.modules = {modules:[],beacons:[]};
     Object.assign(project.settings, {all_accessible:false, quality_limit:null});
     const mechanism = structuredClone(rows[0].mechanic);
     mechanism.machine.quality = 'rare';
     project.universes = [{id:5, name:'高品质', targets:[], external_inputs:[], target_expressions:[],
-      mechanics:[{id:6, enabled:false, mechanic:{type:'local', location:{kind:'space'}, mechanic:mechanism}}]}];
+      mechanics:[{id:6, enabled:false, location:{kind:'space'}, mechanic:mechanism}]}];
   }
   const universeVersions = new Map(), transports = [];
   if (fixture?.secondFactory) project.factories.push({
@@ -113,7 +113,7 @@ function installServer({fixture, games}) {
   function apply(index, entry) {
     if (entry.id !== rows[index].id) throw Error('unrelated row');
     rows[index] = entry;
-    patch = { kind:'factory-row', base:revision, project:project.id, factory:factory.id, index, entry };
+    patch = { kind:'row', base:revision, project:project.id, scope:{factory:factory.id}, index, entry };
     revision++;
     history = { can_undo:!!previous.length, can_redo:!!future.length, undo_label:'edit-' + revision };
   }
@@ -125,8 +125,8 @@ function installServer({fixture, games}) {
   function replay(i) {
     const next = fixture.edits[i];
     const { update } = next;
-    if (update.kind !== 'factory-row' || update.base !== revision ||
-        update.project !== project.id || update.factory !== factory.id ||
+    if (update.kind !== 'row' || update.base !== revision ||
+        update.project !== project.id || update.scope.factory !== factory.id ||
         update.entry.id !== rows[update.index]?.id) throw Error('incompatible fixture at ' + i);
     ({revision, history, context_generations: versions, solve_generations: inputs, update: patch} = next);
     rows[patch.index] = patch.entry;
@@ -213,7 +213,7 @@ function installServer({fixture, games}) {
   window.__expandRow = async args => {
     if (fixture?.quality) return [[{Item:{id:'iron-ore',quality:implicit() ? 'rare' : 'normal'}},-1]];
     if (!fixture) {
-      const boiler = rows.length > 512 && args.mechanic === 84 && rows[83].mechanic.temperature === 15;
+      const boiler = rows.length > 512 && args.mechanic === 84 && rows[83].mechanic.input === 15;
       if (boiler || args.mechanic === rows.at(-1).id) return [[{Item:{id:'steel-plate',quality:'normal'}},1]];
     }
     return expand(args);
@@ -348,7 +348,7 @@ function installServer({fixture, games}) {
           const id = 700 + transports.length;
           receipt.created.mechanics.push(id);
           const type = action['add-rocket-export'] ? 'rocket-export' : 'orbital-drop';
-          u.mechanics.push({id, enabled:true, mechanic:{type, ...cargo}});
+          u.mechanics.push({id, enabled:true, location:cargo.location, mechanic:{type, item:cargo.item}});
         } else throw Error('unexpected edit ' + JSON.stringify(message));
         receipt.revision = ++revision;
         receipt.changed = true;
@@ -482,7 +482,7 @@ async function regressions(browser, url) {
       !s.stats.slice(mark).some(request => request.kind === 'full')];
     return {retry, identity, undo, redo, ack, external, note};
   });
-  assert.deepEqual(state.retry, [['factory-row',0],['full',null]]);
+  assert.deepEqual(state.retry, [['row',0],['full',null]]);
   for (const [key, values] of Object.entries(state)) {
     if (key !== 'retry') assert.ok(values.every(Boolean), key + ': ' + JSON.stringify(values));
   }
@@ -507,7 +507,7 @@ async function regressions(browser, url) {
   // A hidden boiler changes externally. Its remounted editor and a second
   // change while the editor is pinned must both see the latest inputs.
   const temperature = value => page.evaluate(async n => {
-    window.__server.change(3, {temperature:n});
+    window.__server.change(3, {input:n});
     await window.__syncProbe.runtime.refresh();
   }, value);
   await temperature(35);
@@ -679,7 +679,7 @@ async function catalogPublication(page) {
     return {kept, stayed, failed, safe, restart, installed, malformed, stillInstalled, empty:r.inspectionCatalog};
   });
   assert.deepEqual(checks, {
-    kept:[['current',true],['factory-row',true],['factory-table',true],['revision-only',true]],
+    kept:[['current',true],['row',true],['factory-table',true],['revision-only',true]],
     stayed:true, failed:true, safe:true, restart:['current','full'], installed:'demo.view@2',
     malformed:['current','full'], stillInstalled:'demo.view@2', empty:[],
   });
@@ -1074,7 +1074,7 @@ async function scalarEdits(browser, url) {
     }
   });
   assert.deepEqual(reads, {partial:0, compared:true, refreshed:true,
-    replies:['scalar','factory-row','factory-table','full']});
+    replies:['scalar','row','factory-table','full']});
   await close();
 }
 
@@ -1286,7 +1286,7 @@ async function previewRaces(browser, url) {
   // Page one, including off-screen boiler #84, was captured at revision
   // zero. Its delayed response must not be joined by the new generation.
   await page.evaluate(async () => {
-    window.__server.change(83, {temperature:35});
+    window.__server.change(83, {input:35});
     await window.__syncProbe.runtime.refresh();
   });
   const ready = () => waitFor(async () => !/正在读取|读取失败/.test(await panel.textContent()));
@@ -1345,7 +1345,7 @@ async function measure({tasks, full, count}) {
     await new Promise(requestAnimationFrame);
     const frame = performance.now();
     const { kind, encode, decode } = s.stats[j];
-    if (s.stats.length !== j+1 || kind !== (full ? 'full' : unchanged ? 'current' : 'factory-row')) {
+    if (s.stats.length !== j+1 || kind !== (full ? 'full' : unchanged ? 'current' : 'row')) {
       throw Error('unexpected IPC ' + JSON.stringify(s.stats.slice(j)));
     }
     const next = r.selectedFactory.mechanics;
@@ -1357,7 +1357,7 @@ async function measure({tasks, full, count}) {
     }
     if (tasks && index === 1) {
       const label = document.querySelector('[data-mechanic-id="' + entry.id + '"] .config-preview')?.ariaLabel;
-      const n = next[index].mechanic.module_config.modules.length;
+      const n = next[index].mechanic.modules.modules.length;
       if (!label?.includes('：' + n + ' 个机器插件')) throw Error('stale module preview ' + label);
     }
     if (i >= warming) {

@@ -522,11 +522,24 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
                 .dispatch(AppMessage::History(HistoryAction::Undo))
                 .unwrap();
             let update = r.sync_document(Some(base)).update;
-            assert!(matches!(
-                (universe, update),
-                (true, DocumentUpdate::UniverseRow { .. })
-                    | (false, DocumentUpdate::FactoryRow { .. })
-            ));
+            let expected = if universe {
+                Scope::Universe(UniverseId(5))
+            } else {
+                Scope::Factory(FactoryId(5))
+            };
+            let DocumentUpdate::Row {
+                project: P,
+                scope,
+                entry,
+                ..
+            } = update
+            else {
+                panic!("expected a single machine edit")
+            };
+            assert_eq!(scope, expected);
+            assert_eq!(entry.id, mechanic);
+            assert_eq!(entry.location.is_some(), universe);
+            assert_eq!(entry.mechanic.machine, Some(q("assembler", "rare")));
             assert_eq!(
                 r.state().read_snapshot().export_document(),
                 original.export_document()

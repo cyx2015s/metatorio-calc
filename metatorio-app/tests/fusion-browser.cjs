@@ -9,8 +9,8 @@ withBrowser({ port: 5222 }, async (browser, url) => {
    const p=window.__layoutDocument.projects[0],factory=p.factories[0],q=(id,quality='normal')=>({id,quality});
    p.settings.reactor_neighbours={r:5};
    factory.mechanics.splice(0,factory.mechanics.length,
-    {id:1,enabled:true,mechanic:{type:'fusion-reactor',reactor:q('r','rare'),neighbours:null,fuel:null}},
-    {id:2,enabled:true,mechanic:{type:'fusion-generator',generator:q('g','rare'),temperature:4000000}});
+    {id:1,enabled:true,mechanic:{type:'fusion-reactor',machine:q('r','rare'),neighbours:null,fuel:null}},
+    {id:2,enabled:true,mechanic:{type:'fusion-generator',machine:q('g','rare'),input:4000000}});
    const raw=window.__TAURI_INTERNALS__.invoke;window.__fusionEdits=[];
    window.__expandRow=async args=>args.mechanic===1?[['Electricity',-1e7],[{Fluid:{name:'plasma',temperature:[6e6,6e6]}},4]]:[['Electricity',5e7],[{Fluid:{name:'plasma',temperature:[4e6,4e6]}},-0.5]];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
@@ -20,6 +20,11 @@ withBrowser({ port: 5222 }, async (browser, url) => {
      return index;
     }
     if(command==='mechanic_options'&&args.field==='fuel'&&args.mechanic===1&&args.request.scope.factory===2)return {kind:'item',names:['cell']};
+    if(command==='editor_facts'&&['fusion-reactor','fusion-generator'].includes(args.kind)){
+     const reactor=args.kind==='fusion-reactor';
+     return {...await raw(command,args),burns_fluid:reactor?null:false,burner_fuel_categories:reactor?['fusion']:[],machine_energy_source:reactor?'electric':null,
+       controls:{fluid:false,input:!reactor,output:false,heat:null,fuel:reactor?'item':null}};
+    }
     if(command==='prototype_detail'&&['r','g'].includes(args.name))return {kind:args.kind,name:args.name,localized_name:args.name==='r'?'测试聚变堆':'测试聚变机',categories:[],ingredients:[],products:[],module_slots:0,burner_fuel_categories:args.name==='r'?['fusion']:[],machine_energy_source:args.name==='r'?'electric':null,fluid_filter:args.name==='r'?'cold':'plasma',output_fluid_filter:args.name==='r'?'plasma':'hot',neighbour_bonus:args.name==='r'?1:null};
     if(command==='icon'){
      const c=document.createElement('canvas');c.width=c.height=32;const ctx=c.getContext('2d');ctx.fillStyle=args.name==='r'?'#b033aa':'#3456ab';ctx.fillRect(0,0,32,32);
@@ -27,10 +32,10 @@ withBrowser({ port: 5222 }, async (browser, url) => {
     }
     if(command==='dispatch'&&args.message.action?.action?.mechanic){
      const value=args.message.action.action.mechanic,entry=factory.mechanics.find(e=>e.id===value.mechanic),a=value.action;window.__fusionEdits.push(value);
-     if(a['set-temperature'])entry.mechanic.temperature=a['set-temperature'].input;
+     if(a['set-temperature'])entry.mechanic.input=a['set-temperature'].input;
      if('set-neighbours' in a)entry.mechanic.neighbours=a['set-neighbours'];
      if('set-fuel' in a)entry.mechanic.fuel=a['set-fuel'];
-     if(a['set-machine'])entry.mechanic[entry.mechanic.type==='fusion-reactor'?'reactor':'generator']=a['set-machine'];
+     if(a['set-machine'])entry.mechanic.machine=a['set-machine'];
      return {revision:window.__fusionEdits.length,changed:true,created:[],commands:[],history:{can_undo:true,can_redo:false}};
     }
     return raw(command,args);
@@ -56,7 +61,7 @@ withBrowser({ port: 5222 }, async (browser, url) => {
   await page.keyboard.press('Escape');
   await generator.getByRole('button',{name:'参数',exact:false}).click();
   await page.getByLabel('聚变发电机输入温度').fill('6000000');await page.getByLabel('聚变发电机输入温度').press('Tab');
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].factories[0].mechanics[1].mechanic.temperature===6000000));
+  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].factories[0].mechanics[1].mechanic.input===6000000));
   assert.deepEqual(await page.evaluate(()=>window.__fusionEdits.at(-1)),{mechanic:2,action:{'set-temperature':{input:6000000}}});
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'网络',exact:true}).click();

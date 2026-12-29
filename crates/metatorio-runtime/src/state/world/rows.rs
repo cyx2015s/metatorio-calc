@@ -9,6 +9,7 @@ mod transfer;
 use crate::document::{FactoryDocument, UniverseDocument, UniverseMechanicEntry};
 use crate::document::{FrozenRows, MechanicRows};
 use metatorio_core::{DualVar, LocatedDualVar};
+use read::{ReadContent, ReadRow};
 pub(crate) use transfer::ProjectDraft;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,40 +21,48 @@ impl Node for MechanicEntry {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
-        w.insert(id, Enabled(self.enabled));
-        mechanism::write(w, id, &self.mechanic);
+        ReadRow::local_row(self.id, self.enabled, self.mechanic.components()).put(w, id);
     }
     fn read(w: &World, id: Entity) -> Self {
         read::row_reader(w)(id).factory_entry()
     }
 }
+
+impl<'a> ReadContent<'a> {
+    pub(crate) fn from_located(value: &'a LocatedMechanic) -> (&'a Location, Self) {
+        match value {
+            LocatedMechanic::Local(local) => (
+                &local.location,
+                ReadContent::Local(local.mechanic.components()),
+            ),
+            LocatedMechanic::RocketExport(cargo) => {
+                (&cargo.location, ReadContent::RocketExport(&cargo.item))
+            }
+            LocatedMechanic::OrbitalDrop(cargo) => {
+                (&cargo.location, ReadContent::OrbitalDrop(&cargo.item))
+            }
+        }
+    }
+}
+impl<'a> ReadRow<'a> {
+    pub(crate) fn located(id: MechanicId, enabled: bool, value: &'a LocatedMechanic) -> Self {
+        let (location, content) = ReadContent::from_located(value);
+        Self {
+            id,
+            enabled,
+            location: Some(location),
+            content,
+        }
+    }
+}
+
 impl Node for UniverseMechanicEntry {
     type Id = MechanicId;
     fn key(&self) -> Self::Id {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
-        w.insert(id, Enabled(self.enabled));
-        use mechanism::{Item, Transport};
-        // Node::put initializes a fresh entity. Row edits and plan selection
-        // never retag a local entity as a shipment or vice versa.
-        let location = match &self.mechanic {
-            LocatedMechanic::Local(local) => {
-                mechanism::write(w, id, &local.mechanic);
-                &local.location
-            }
-            LocatedMechanic::RocketExport(cargo) => {
-                w.insert(id, Transport::RocketExport);
-                w.insert(id, Item::new(cargo.item.clone()));
-                &cargo.location
-            }
-            LocatedMechanic::OrbitalDrop(cargo) => {
-                w.insert(id, Transport::OrbitalDrop);
-                w.insert(id, Item::new(cargo.item.clone()));
-                &cargo.location
-            }
-        };
-        w.insert(id, location.clone());
+        ReadRow::located(self.id, self.enabled, &self.mechanic).put(w, id);
     }
     fn read(w: &World, id: Entity) -> Self {
         read::row_reader(w)(id).universe_entry()
@@ -232,8 +241,8 @@ impl Edit<'_> {
             let mut order = Vec::new();
             for kind in MechanicKind::ALL {
                 let key = self.ids.allocate();
-                let entry = MechanicEntry::new(key, kind).expect("registered template");
-                order.push(spawn(w, id, &entry, rev));
+                let fields = kind.defaults().expect("registered template");
+                order.push(ReadRow::local_row(key, true, fields).spawn(w, id, rev));
                 created.push(key);
             }
             set_order::<MechanicId>(w, id, order);
@@ -493,33 +502,34 @@ fn inspectors(w: &World, project: Entity) -> Arc<InspectionRegistry> {
     part::<Arc<InspectionRegistry>>(w, part::<ChildOf>(w, project).0).clone()
 }
 
-/// A bounded read uses the same serializer and header fields as a file.
-/// Slice the four ordered tables before decoding components. Expression
-/// terms stay together, and partial mechanic lists never enter FrozenRows.
+/// Slice the ordered entity IDs *before* decoding components. The editor
+/// and its pages use identical role names, including explicit null values.
+/// Only a whole-file read can populate the frozen file-entry cache.
 struct TableRead<'a> {
     world: &'a World,
     owner: Entity,
-    window: Option<std::ops::Range<usize>>,
+    window: std::ops::Range<usize>,
 }
 
 impl<'a> read::ReadScope<'a> {
-    /// Only a serialization capability is returned. A partial table is
-    /// not a valid solver input, import or undo checkpoint.
-    pub fn document_page(self, range: std::ops::Range<usize>) -> impl serde::Serialize + 'a {
+    /// The range applies to each collection separately. A target
+    /// expression and its terms always remain together.
+    pub fn editor_page(self, window: std::ops::Range<usize>) -> impl serde::Serialize + 'a {
         TableRead {
             world: self.w,
             owner: self.id,
-            window: Some(range),
+            window,
         }
     }
 }
 
 impl serde::Serialize for TableRead<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let rows = self.editor_rows();
         if self.world.get::<FactoryId>(self.owner).is_some() {
-            self.factory().serialize(serializer)
+            self.factory_with(rows).serialize(serializer)
         } else {
-            self.universe().serialize(serializer)
+            self.universe_with(rows).serialize(serializer)
         }
     }
 }
@@ -529,43 +539,36 @@ impl<'a> TableRead<'a> {
         Self {
             world,
             owner,
-            window: None,
+            window: 0..usize::MAX,
         }
     }
 
-    fn rows<T: Node>(&self) -> Vec<T> {
-        let Some(range) = &self.window else {
-            return materialize(self.world, self.owner);
-        };
-        let children = order::<T::Id>(self.world, self.owner);
+    fn selected<K: Key>(&self) -> impl ExactSizeIterator<Item = Entity> + '_ {
+        let children = order::<K>(self.world, self.owner);
         children
-            .get(range.start..range.end.min(children.len()))
-            .unwrap_or_default()
-            .iter()
-            .map(|&e| T::read(self.world, e))
-            .collect()
-    }
-
-    fn mechanics<T: Send + Sync + 'static>(
-        &self,
-        own: impl Fn(read::ReadRow<'a>) -> T,
-    ) -> MechanicRows<T> {
-        let Some(range) = &self.window else {
-            return read::frame::freeze_rows(self.world, self.owner, false, own);
-        };
-        let rows = order::<MechanicId>(self.world, self.owner);
-        rows.get(range.start..range.end.min(rows.len()))
+            .get(self.window.start..self.window.end.min(children.len()))
             .unwrap_or_default()
             .iter()
             .copied()
-            .map(read::row_reader(self.world))
-            .map(own)
+    }
+
+    fn rows<T: Node>(&self) -> Vec<T> {
+        self.selected::<T::Id>()
+            .map(|e| T::read(self.world, e))
             .collect()
     }
-    fn factory(&self) -> FactoryDocument {
+
+    fn editor_rows(&self) -> MechanicRows<crate::editor::ProductionRow> {
+        self.selected::<MechanicId>()
+            .map(read::row_reader(self.world))
+            .map(read::ReadRow::editor_row)
+            .collect()
+    }
+
+    fn factory_with<R>(&self, mechanics: MechanicRows<R>) -> crate::document::FactoryContent<R> {
         let (w, id) = (self.world, self.owner);
         let c = part::<Constraints>(w, id);
-        FactoryDocument {
+        crate::document::FactoryContent {
             name: part::<Title>(w, id).0.clone(),
             overrides: builtin_settings()
                 .overrides(w, id)
@@ -581,7 +584,7 @@ impl<'a> TableRead<'a> {
                     legacy_major_quality: String::new(),
                 }
             },
-            mechanics: self.mechanics(read::ReadRow::factory_entry),
+            mechanics,
             external_inputs: self.rows(),
             targets: self.rows(),
             target_expressions: self.rows(),
@@ -591,17 +594,17 @@ impl<'a> TableRead<'a> {
         }
     }
 
-    fn universe(&self) -> UniverseDocument {
+    fn universe_with<R>(&self, mechanics: MechanicRows<R>) -> crate::document::UniverseContent<R> {
         let (w, id) = (self.world, self.owner);
         let c = part::<Constraints>(w, id);
-        UniverseDocument {
+        crate::document::UniverseContent {
             name: part::<Title>(w, id).0.clone(),
             overrides: builtin_settings()
                 .overrides(w, id)
                 .expect("universe settings"),
             inspection_settings: InspectionSettings::read(w, id),
             id: *part(w, id),
-            mechanics: self.mechanics(read::ReadRow::universe_entry),
+            mechanics,
             external_inputs: self.rows(),
             targets: self.rows(),
             target_expressions: self.rows(),
@@ -643,7 +646,12 @@ impl Node for FactoryDocument {
         self.table_data().install(w, id, parent, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
-        TableRead::full(w, id).factory()
+        TableRead::full(w, id).factory_with(read::frame::freeze_rows(
+            w,
+            id,
+            false,
+            read::ReadRow::factory_entry,
+        ))
     }
 }
 
@@ -656,7 +664,12 @@ impl Node for UniverseDocument {
         self.table_data().install(w, id, parent, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
-        TableRead::full(w, id).universe()
+        TableRead::full(w, id).universe_with(read::frame::freeze_rows(
+            w,
+            id,
+            false,
+            read::ReadRow::universe_entry,
+        ))
     }
 }
 
@@ -684,17 +697,51 @@ impl Node for ProjectDocument {
     }
 
     fn read(w: &World, id: Entity) -> Self {
-        let settings = builtin_settings().project(w, id).expect("project settings");
-        Self {
-            id: *part(w, id),
-            name: part::<Title>(w, id).0.clone(),
-            context_id: part::<CatalogId>(w, id).0.clone(),
-            settings: settings.settings,
-            planning: settings.planning,
-            row_annotations: annotations::save(w, id),
-            inspection_settings: InspectionSettings::read(w, id),
-            factories: materialize(w, id),
-            universes: materialize(w, id),
+        read_project(w, id, materialize(w, id), materialize(w, id))
+    }
+}
+
+fn read_project<F, U>(
+    w: &World,
+    id: Entity,
+    factories: Vec<crate::document::FactoryContent<F>>,
+    universes: Vec<crate::document::UniverseContent<U>>,
+) -> crate::document::ProjectContent<F, U> {
+    let settings = builtin_settings().project(w, id).expect("project settings");
+    crate::document::ProjectContent {
+        id: *part(w, id),
+        name: part::<Title>(w, id).0.clone(),
+        context_id: part::<CatalogId>(w, id).0.clone(),
+        settings: settings.settings,
+        planning: settings.planning,
+        row_annotations: annotations::save(w, id),
+        inspection_settings: InspectionSettings::read(w, id),
+        factories,
+        universes,
+    }
+}
+
+impl DocumentWorld {
+    /// A live document is never round-tripped through its disk representation.
+    pub(in crate::state) fn editor_document(&self) -> crate::editor::EditorDocument {
+        let w = &self.w;
+        let table = |id| TableRead::full(w, id);
+        let projects = nodes::<ProjectId>(w, self.root)
+            .map(|id| {
+                let factories = nodes::<FactoryId>(w, id)
+                    .map(table)
+                    .map(|t| t.factory_with(t.editor_rows()))
+                    .collect();
+                let universes = nodes::<UniverseId>(w, id)
+                    .map(table)
+                    .map(|t| t.universe_with(t.editor_rows()))
+                    .collect();
+                read_project(w, id, factories, universes)
+            })
+            .collect();
+        crate::editor::EditorDocument {
+            projects,
+            ..Default::default()
         }
     }
 }

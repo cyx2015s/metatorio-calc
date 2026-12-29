@@ -1,0 +1,80 @@
+import { PRODUCTION_FORMS } from "../runtime/bindings.ts";
+import type { CatalogKind, CargoKind, EditorFacts, IdWithQuality, Mechanic, MechanicKind } from "../runtime/types";
+
+type Template = (typeof PRODUCTION_FORMS)[number];
+export type Selector = Template['selectors'][number];
+export type PrototypeField = Selector['role'];
+type ActiveRole = Exclude<PrototypeField, 'process'>;
+
+const templates = new Map<Mechanic['type'], Template>(PRODUCTION_FORMS.map(form => [form.kind, form]));
+export const cargoKinds = PRODUCTION_FORMS.filter(f => f.cargo).map(f => f.kind);
+export function isCargoKind(kind: Mechanic["type"]): kind is CargoKind {
+  return templates.get(kind)?.cargo === true;
+}
+
+export const mechanicKindLabels: Record<string, string> =
+  Object.fromEntries(PRODUCTION_FORMS.map(f => [f.kind, f.label]));
+
+function menus() {
+  const groups = new Map<string, {kind: MechanicKind; label: string}[]>();
+  for (const form of PRODUCTION_FORMS) {
+    if (form.cargo || !form.group) continue;
+    const items = groups.get(form.group) ?? [];
+    items.push({kind: form.kind, label: form.label});
+    groups.set(form.group, items);
+  }
+  return Array.from(groups, ([label, items]) => ({label, items}));
+}
+
+export const mechKindGroups = menus();
+
+export function selectors(kind: Mechanic['type']): readonly Selector[] {
+  return templates.get(kind)?.selectors ?? [];
+}
+
+export function machineKind(kind: Mechanic['type']): CatalogKind {
+  return selectors(kind).find(field => field.role === 'machine')?.catalog ?? 'entity';
+}
+
+export const deviceCatalogs = new Set<string>(
+  PRODUCTION_FORMS.flatMap(form => form.selectors.filter(s => s.role === 'machine').map(s => s.catalog)),
+);
+
+export function mechanicUnit(kind: Mechanic['type']) {
+  if (isCargoKind(kind)) return "件/s";
+  return selectors(kind).some(s => s.role === 'machine' || s.role === 'process') ? "台" : "系数";
+}
+
+export function selected(m: Mechanic, role: PrototypeField): string | IdWithQuality | undefined {
+  const slot: ActiveRole = role === 'process' ? 'machine' : role;
+  return m[slot];
+}
+
+/** Determine the available editors from live component presence. The
+ * user can clear retained values even if the new device refuses them.
+ * undefined = device lookup in flight, null = no prototype (draft).
+ * No lookup or display plugin is needed for a component without equipment. */
+export function controls(m: Mechanic, detail: EditorFacts | null | undefined, continuous: boolean) {
+  const installed = detail?.controls;
+  const pending = detail === undefined && !!m.machine?.id;
+  const fluid = m.fluid !== undefined && (!m.machine || (installed?.fluid ?? (!pending || !!m.fluid)));
+  const pickers = selectors(m.type).filter(({role}) =>
+    m[role] !== undefined && (role !== 'fluid' || fluid) && (role !== 'accumulator' || !continuous)
+  );
+  const fuel = m.fuel;
+  const input = m.input !== undefined && (installed?.input ?? (!pending || !!m.fluid));
+  const output = m.output !== undefined && (installed?.output ?? !pending);
+  const heat = m.heat === undefined || pending ? null : installed ? installed.heat : 15;
+  const acceptsFuel = m.fuel !== undefined && !!m.machine?.id && !!installed?.fuel;
+  const fuelTemperature = fuel?.kind === 'fluid' &&
+    (detail === null || (installed?.fuel === 'fluid' && (!detail?.fuel_fluid_filter || detail.fuel_fluid_filter === fuel.fluid)));
+  const neighbours = m.neighbours !== undefined;
+  const accumulator = m.accumulator !== undefined;
+  const launch = m.launch !== undefined;
+  return {
+    pickers, pending, input, output, heat, acceptsFuel, fuelTemperature,
+    fluid, neighbours, accumulator, launch,
+    modules: m.modules !== undefined,
+    settings: !!fuel || acceptsFuel || input || output || heat !== null || neighbours || accumulator || launch,
+  };
+}

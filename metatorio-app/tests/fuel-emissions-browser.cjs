@@ -14,7 +14,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
     const location = {kind: 'planet', name: 'nauvis'}, air = {Pollution: {name: 'pollution'}};
     f.mechanics[1].mechanic = {type: 'item-fuel', item: {id: 'coal', quality: 'normal'}};
     p.universes = [{...f, name: '燃料复核', targets: [], mechanics: f.mechanics.map(row => ({
-      ...row, mechanic: {type: 'local', location, mechanic: row.mechanic},
+      ...row, location,
     }))}];
     const mix = (amount, delta) => ({mechanic: 1, amount, cost: 9,
       fuel_draws: delta ? [{source: 2, watts: 150000 * delta, emission_delta: [['pollution', delta]]}] : []});

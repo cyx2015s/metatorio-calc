@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { activeMechanics, aggregateBomBucket, bomQuantity, buildingsFor, groupEntriesByLocation } from '../src/lib/mechanics/bom.ts';
-import { locatedEntries } from '../src/lib/mechanics/located.ts';
 
 const ref = (id, quality = 'normal') => ({id, quality});
 const a = {kind:'planet', name:'a'}, b = {kind:'planet', name:'b'}, space = {kind:'space'};
@@ -10,7 +9,7 @@ const tower = (changes = {}) => ({
 });
 const line = (id, amount, location, beacons) => ({
   id, enabled:true, location, amount,
-  mechanic:{type:'recipe', machine:ref('furnace'), module_config:{modules:[ref('speed')], beacons}},
+  mechanic:{type:'recipe', machine:ref('furnace'), modules:{modules:[ref('speed')], beacons}},
 });
 const counts = rows => rows.map(({id,quality,exact,ceil}) => [id,quality,exact,ceil]);
 
@@ -37,11 +36,11 @@ test('one physical entity used by a recipe and a process is one inventory type i
   const rows = buildingsFor([furnace, custom]);
   assert.deepEqual(rows, buildingsFor([custom, furnace]));
   assert.deepEqual(counts(rows), [['furnace','normal',0.75,2]]);
-  furnace.mechanic.module_config.modules = [ref('furnace')]; // separate item namespace
+  furnace.mechanic.modules.modules = [ref('furnace')]; // separate item namespace
   const bill = aggregateBomBucket([furnace,custom]);
   assert.deepEqual(bill.buildings, rows);
   assert.deepEqual(counts(bill.machineModules), [['furnace','normal',0.25,1]]);
-  const solar = {id:3,amount:1,mechanic:{type:'solar',solar_panel:ref('panel'),accumulator:ref('accumulator')}};
+  const solar = {id:3,amount:1,mechanic:{type:'solar',machine:ref('panel'),accumulator:ref('accumulator')}};
   const reserve = {id:4,amount:0.5,mechanic:{
     type:'process', process:{provider:'grid',id:'reserve',revision:1}, machine:ref('accumulator'),
   }};
@@ -92,13 +91,13 @@ test('only matching tower and module configurations pool, independent of duplica
 });
 
 test('small nonzero loads and fractional accumulators survive; cargo stays in items per second', () => {
-  const rocket = {type:'rocket-export',location:a,item:ref('iron')};
-  const entries = locatedEntries({mechanics:[
-    {id:1,enabled:true,mechanic:rocket},
-    {id:2,enabled:true,mechanic:{...rocket,type:'orbital-drop',location:b}},
-    {id:3,enabled:true,mechanic:{type:'local',location:a,mechanic:{type:'item-launch',item:rocket.item}}},
-    {id:4,enabled:true,mechanic:{type:'local',location:b,mechanic:{type:'solar',solar_panel:ref('panel'),accumulator:ref('battery')}}},
-  ]});
+  const rocket = {type:'rocket-export',item:ref('iron')};
+  const entries = [
+    {id:1,enabled:true,location:a,mechanic:rocket},
+    {id:2,enabled:true,location:b,mechanic:{...rocket,type:'orbital-drop'}},
+    {id:3,enabled:true,location:a,mechanic:{type:'item-launch',item:rocket.item}},
+    {id:4,enabled:true,location:b,mechanic:{type:'solar',machine:ref('panel'),accumulator:ref('battery')}},
+  ];
   const loads = new Map([[1,{amount:1e-20}],[2,{amount:3}],[3,{amount:1}],[4,{amount:1e-12}]]);
   const active = activeMechanics(entries,loads);
   assert.deepEqual(active.map(row=>row.id),[1,2,3,4]);

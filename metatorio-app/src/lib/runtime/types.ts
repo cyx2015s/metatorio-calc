@@ -2,8 +2,6 @@
 import type * as Wire from "./bindings";
 // 去掉可选 never 互斥标记，便于用 `in` 收窄 action 变体类型。
 type Variant<T> = T extends readonly unknown[] ? { [K in keyof T]: Variant<T[K]> } : T extends object ? { [K in keyof T as undefined extends T[K] ? Exclude<T[K], undefined> extends never ? never : K : K]: Variant<T[K]> } : T;
-type UnionKeys<T> = T extends unknown ? keyof T : never;
-type UnionValue<T, K extends PropertyKey> = T extends unknown ? K extends keyof T ? T[K] : never : never;
 export type ProjectId = Wire.ProjectId;
 export type FactoryId = Wire.FactoryId;
 export type UniverseId = Wire.UniverseId;
@@ -60,12 +58,10 @@ export type ProjectSettings = Wire.ProjectSettings_Serialize;
 export type LpSolver = Wire.LpSolver;
 export type Location = Wire.Location;
 export type LocatedDualVar = Wire.LocatedDualVar_Serialize;
-export type LocatedMechanic = Wire.LocatedMechanic_Serialize;
-export type UniverseMechanicEntry = Wire.UniverseDocument_Serialize["mechanics"][number];
 export type LocatedTarget = Wire.FlowTarget_Serialize<LocatedDualVar>;
 export type LocatedTargetTerm = Wire.TargetTerm_Serialize<LocatedDualVar>;
 export type LocatedTargetExpression = Wire.TargetExpression_Serialize<LocatedDualVar>;
-export type UniverseDocument = Wire.UniverseDocument_Serialize;
+export type UniverseDocument = Wire.UniverseContent_Serialize<MechanicEntry>;
 export type LocatedMechanicSolution = Wire.LocatedMechanicSolution_Serialize;
 export type LocatedFlow = Wire.ResourceBalance<LocatedDualVar>;
 export type UniverseSolveResult = Wire.UniverseSolveResult_Serialize;
@@ -95,21 +91,19 @@ export type FlowAmount = Wire.FlowAmount_Serialize;
 export type PrototypeDetail = Wire.PrototypeDetail_Serialize;
 export type EditorFacts = NonNullable<Awaited<ReturnType<typeof import("./bindings").commands.editorFacts>>>;
 export type AutoPlanProgress = Wire.AutoPlanProgressEvent_Serialize;
-type LocalMechanic = { type: Wire.Mechanic_Serialize["type"] } & {
-  [K in Exclude<UnionKeys<Wire.Mechanic_Serialize>, "type">]?: UnionValue<Wire.Mechanic_Serialize, K>
-};
-// 地点统一由行持有。运输保留原种类与物品，不能带本地设备参数。
-type Cargo = Omit<Exclude<LocatedMechanic, { type: "local" }>, "location">;
-export type CargoKind = Cargo["type"];
-export type Mechanic = LocalMechanic | (Cargo & { [K in Exclude<keyof LocalMechanic, keyof Cargo>]?: never });
-export type MechanicEntry = Wire.MechanicEntry_Serialize<Mechanic> & { location?: Location };
+// Every editor reads the exact same sparse role record, including cargo.
+// A missing field, explicit null and a numeric zero carry distinct meanings.
+export type MechanicEntry = Wire.ProductionRow_Serialize;
+export type Mechanic = MechanicEntry["mechanic"];
+export type CargoKind = Wire.Transport;
+type LocalFactory = Wire.FactoryContent_Serialize<MechanicEntry>;
 export type FlowTarget = Wire.FlowTarget_Serialize<DualVar> & { location?: Location };
 export type TargetTerm = Wire.TargetTerm_Serialize<DualVar> & { location?: Location };
-export type ExternalInput = Wire.FactoryDocument_Serialize["external_inputs"][number] & { location?: Location };
+export type ExternalInput = LocalFactory["external_inputs"][number] & { location?: Location };
 export type TargetExpression = Omit<Wire.TargetExpression_Serialize<DualVar>, "terms"> & { terms: TargetTerm[] };
-export type FactoryDocument = Omit<Wire.FactoryDocument_Serialize, "mechanics" | "targets" | "target_expressions" | "external_inputs"> & { mechanics: MechanicEntry[]; targets: FlowTarget[]; target_expressions: TargetExpression[]; external_inputs: ExternalInput[] };
-export type ProjectDocument = Omit<Wire.ProjectDocument_Serialize, "factories"> & { factories: FactoryDocument[] };
-export type AppDocument = Omit<Wire.AppDocument_Serialize, "projects"> & { projects: ProjectDocument[] };
+export type FactoryDocument = Omit<LocalFactory, "targets" | "target_expressions" | "external_inputs"> & { targets: FlowTarget[]; target_expressions: TargetExpression[]; external_inputs: ExternalInput[] };
+export type ProjectDocument = Omit<Wire.ProjectContent_Serialize<MechanicEntry, MechanicEntry>, "factories"> & { factories: FactoryDocument[] };
+export type AppDocument = Omit<Wire.Workspace_Serialize<MechanicEntry, MechanicEntry>, "projects"> & { projects: ProjectDocument[] };
 export function itemOf(flow: DualVar): IdWithQuality | undefined {
   if (flow !== null && typeof flow === "object" && "Item" in flow) {
     return flow.Item as IdWithQuality;

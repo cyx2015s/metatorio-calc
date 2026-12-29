@@ -12,6 +12,8 @@ mod sites;
 pub(crate) use inputs::UniverseInputs;
 pub use sites::SourceSites;
 
+use crate::state::read::{ReadContent, ReadRow};
+use metatorio_core::mechanic::MechanicComponents;
 use std::collections::HashMap;
 
 use metatorio_core::{
@@ -169,14 +171,22 @@ fn expand_local(
     mechanic: &Mechanic,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Vec<(SolverFlow<LocatedDualVar>, f64)> {
-    metatorio_core::expand::expand([(0usize, mechanic)], &context)
-        .variables
+    local_column(&context, location, mechanic.components(), costs)
         .into_iter()
-        .map(|v| {
-            let pen = crate::solve::recipe_item_flow_penalty(mechanic, &v.flow, costs);
-            (locate_flow(location, v.flow), v.cost + pen)
-        })
         .collect()
+}
+
+type LocatedColumn = (SolverFlow<LocatedDualVar>, f64);
+
+fn local_column(
+    context: &Context<'_>,
+    location: &Location,
+    fields: MechanicComponents<'_>,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> Option<LocatedColumn> {
+    let v = metatorio_core::expand::expand_one((), fields, context)?;
+    let penalty = crate::solve::item_flow_penalty(fields.kind, &v.flow, costs);
+    Some((locate_flow(location, v.flow), v.cost + penalty))
 }
 
 fn expand_prepared(
@@ -206,25 +216,32 @@ fn cargo_column(
     costs: &crate::document::OrbitalTransportCosts,
     lifts: Option<&crate::solve::rockets::Lifts>,
 ) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
-    match mechanic {
-        LocatedMechanic::Local(_) => Err("只有轨道货运可以展开为航线列".into()),
-        LocatedMechanic::RocketExport(cargo) | LocatedMechanic::OrbitalDrop(cargo) => {
-            let route = if matches!(mechanic, LocatedMechanic::RocketExport(_)) {
-                cargo::Route::Export
-            } else {
-                cargo::Route::Drop
-            };
-            let (coefficients, cost) = cargo::CargoItem::with_lifts(store, &cargo.item.id, lifts)
-                .column(
-                route,
-                &cargo.location,
-                &cargo.item,
-                cargo::spoil_multiplier(store, &cargo.item.quality),
-                costs,
-            )?;
-            Ok(vec![(coefficients.collect(), cost)])
-        }
-    }
+    let (location, content) = ReadContent::from_located(mechanic);
+    Ok(vec![transport_column(
+        store, location, content, costs, lifts,
+    )?])
+}
+
+fn transport_column(
+    store: &PrototypeStore,
+    location: &Location,
+    content: ReadContent<'_>,
+    costs: &crate::document::OrbitalTransportCosts,
+    lifts: Option<&crate::solve::rockets::Lifts>,
+) -> Result<LocatedColumn, String> {
+    let (route, item) = match content {
+        ReadContent::Local(_) => return Err("只有轨道货运可以展开为航线列".into()),
+        ReadContent::RocketExport(item) => (cargo::Route::Export, item),
+        ReadContent::OrbitalDrop(item) => (cargo::Route::Drop, item),
+    };
+    let (coefficients, cost) = cargo::CargoItem::with_lifts(store, &item.id, lifts).column(
+        route,
+        location,
+        item,
+        cargo::spoil_multiplier(store, &item.quality),
+        costs,
+    )?;
+    Ok((coefficients.collect(), cost))
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -241,44 +258,37 @@ pub struct UniversePreview {
     pub mechanics: Vec<UniversePreviewEntry>,
     pub sources: Vec<LocatedDualVar>,
 }
-fn located_solar_balance(
-    store: &PrototypeStore,
-    game: &metatorio_core::GameState,
-    mechanic: &LocatedMechanic,
-) -> Option<metatorio_core::SolarBalance> {
-    let LocatedMechanic::Local(local) = mechanic else {
-        return None;
-    };
-    let Mechanic::Solar(solar) = &local.mechanic else {
-        return None;
-    };
-    metatorio_core::solar_balance(&Context::new(store, game), solar)
-}
-
-/// Standalone APIs accept both raw projects and settings-only snapshots.
-/// Expand one saved row with the effective game and costs of its scope.
-/// All physical columns remain distinct for price and coefficient queries.
+/// Compatibility for a detached, already materialized entry.
 pub fn expand_universe_entry(
     store: &PrototypeStore,
     base: &metatorio_core::GameState,
     entry: &crate::UniverseMechanicEntry,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
+    let row = ReadRow::located(entry.id, entry.enabled, &entry.mechanic);
     let game = entry_game(store, base, &entry.mechanic);
-    expand_entry_at(store, &game, entry, costs)
+    Ok(expand_entry_at(&Context::new(store, &game), row, costs)?
+        .into_iter()
+        .collect())
 }
 
+/// The same checks apply to a single row, the visible page and the full
+/// preview. This includes disabled rows and incomplete, editable choices.
 fn expand_entry_at(
-    store: &PrototypeStore,
-    game: &metatorio_core::GameState,
-    entry: &crate::UniverseMechanicEntry,
+    ctx: &Context<'_>,
+    row: ReadRow<'_>,
     costs: &crate::document::OrbitalTransportCosts,
-) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
-    if let LocatedMechanic::Local(local) = &entry.mechanic {
-        crate::validate::configured_machine(store, entry.id, &local.mechanic)
+) -> Result<Option<LocatedColumn>, String> {
+    let location = row.location.ok_or("宇宙工厂的机制缺少地点")?;
+    if let ReadContent::Local(fields) = row.content {
+        crate::validate::configured_components(ctx.prototype, row.id, fields)
             .map_err(|e| e.to_string())?;
+        costs.validate()?;
+        return Ok(local_column(ctx, location, fields, costs));
     }
-    expand_prepared(store, game, &entry.mechanic, costs)
+    costs.validate()?;
+    crate::validate::check_profile_content(ctx.prototype, row).map_err(|e| e.to_string())?;
+    transport_column(ctx.prototype, location, row.content, costs, None).map(Some)
 }
 
 /// A page and a full preview share the same expansion, including the
@@ -304,20 +314,31 @@ impl<'a> PreviewRows<'a> {
         }
     }
 
-    pub fn row(&mut self, entry: &'a crate::UniverseMechanicEntry) -> UniversePreviewEntry {
-        let game = match &entry.mechanic {
-            LocatedMechanic::Local(local) => self
+    fn context(&mut self, row: ReadRow<'a>) -> Context<'_> {
+        let game = match (row.content, row.location) {
+            (ReadContent::Local(_), Some(location)) => self
                 .games
-                .entry(&local.location)
-                .or_insert_with(|| inputs::game_at(self.store, self.base, &local.location)),
+                .entry(location)
+                .or_insert_with(|| inputs::game_at(self.store, self.base, location)),
             _ => self.base,
         };
-        preview_entry_at(self.store, game, entry, self.costs)
+        Context::new(self.store, game)
+    }
+
+    /// One production row has at most one physical column. A valid but
+    /// unfinished selection can have none. A zero-flow column is distinct.
+    pub fn column(&mut self, row: ReadRow<'a>) -> Result<Option<LocatedColumn>, String> {
+        let costs = self.costs;
+        expand_entry_at(&self.context(row), row, costs)
+    }
+
+    pub fn row(&mut self, row: ReadRow<'a>) -> UniversePreviewEntry {
+        let costs = self.costs;
+        preview_entry_at(&self.context(row), row, costs)
     }
 }
 
-/// The same per-row coefficients and diagnostics as [`preview_universe`].
-/// Callers selecting one row need neither the other rows nor a source scan.
+/// Compatibility for an already materialized entry without a source scan.
 pub fn preview_universe_entry(
     store: &PrototypeStore,
     base: &metatorio_core::GameState,
@@ -325,35 +346,30 @@ pub fn preview_universe_entry(
     costs: &crate::document::OrbitalTransportCosts,
 ) -> UniversePreviewEntry {
     let game = entry_game(store, base, &entry.mechanic);
-    preview_entry_at(store, &game, entry, costs)
+    let row = ReadRow::located(entry.id, entry.enabled, &entry.mechanic);
+    preview_entry_at(&Context::new(store, &game), row, costs)
 }
 
 fn preview_entry_at(
-    store: &PrototypeStore,
-    game: &metatorio_core::GameState,
-    entry: &crate::UniverseMechanicEntry,
+    ctx: &Context<'_>,
+    row: ReadRow<'_>,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> UniversePreviewEntry {
-    match expand_entry_at(store, game, entry, costs) {
-        Ok(variants) => {
-            let mut total = SolverFlow::default();
-            for (flow, _) in variants {
-                for (key, amount) in flow {
-                    *total.entry(key).or_insert(0.0) += amount;
-                }
-            }
-            UniversePreviewEntry {
-                id: entry.id,
-                error: None,
-                solar_balance: located_solar_balance(store, game, &entry.mechanic),
-                flows: total
-                    .into_iter()
-                    .map(|(flow, amount)| LocatedFlow { flow, amount })
-                    .collect(),
-            }
-        }
+    match expand_entry_at(ctx, row, costs) {
+        Ok(column) => UniversePreviewEntry {
+            id: row.id,
+            error: None,
+            solar_balance: row
+                .local()
+                .and_then(|fields| metatorio_core::expand::solar_balance_components(ctx, fields)),
+            flows: column
+                .into_iter()
+                .flat_map(|(flow, _)| flow)
+                .map(|(flow, amount)| LocatedFlow { flow, amount })
+                .collect(),
+        },
         Err(error) => UniversePreviewEntry {
-            id: entry.id,
+            id: row.id,
             flows: vec![],
             error: Some(error),
             solar_balance: None,
@@ -371,7 +387,7 @@ fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
     let mechanics = universe
         .mechanics
         .iter()
-        .map(|entry| page.row(entry))
+        .map(|entry| page.row(ReadRow::located(entry.id, entry.enabled, &entry.mechanic)))
         .collect();
     let sources = SourceSites::frame(universe, universe.budgets.iter().map(|b| &b.metric))
         .sources(store, accessibility);

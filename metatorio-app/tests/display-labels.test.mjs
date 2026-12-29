@@ -19,14 +19,14 @@ test('suggestions identify the selected slot and quality, independently of the d
     ['recipe','set-recipe','recipe','recipe'],
     ['recipe','set-machine','machine','machine'],
     ['mining','set-machine','machine','mining-machine'],
-    ['generator','set-machine','generator','generator'],
-    ['fusion-generator','set-machine','generator','fusion-generator'],
-    ['reactor','set-machine','reactor','reactor'],
-    ['fusion-reactor','set-machine','reactor','fusion-reactor'],
-    ['boiler','set-machine','boiler','boiler'],
-    ['solar','set-machine','solar_panel','solar-panel'],
+    ['generator','set-machine','machine','generator'],
+    ['fusion-generator','set-machine','machine','fusion-generator'],
+    ['reactor','set-machine','machine','reactor'],
+    ['fusion-reactor','set-machine','machine','fusion-reactor'],
+    ['boiler','set-machine','machine','boiler'],
+    ['solar','set-machine','machine','solar-panel'],
     ['solar','set-accumulator','accumulator','accumulator'],
-    ['plant','set-item','seed','item'],
+    ['plant','set-item','item','item'],
     ['item-fuel','set-item','item','item'],
     ['virtual-science','set-item','item','item'],
   ]) {
@@ -106,10 +106,10 @@ test('synthetic icon labels are Chinese without changing prototype IDs', () => {
 
 test('headings keep the machine prototype for complete processes, including those with tile roles', () => {
   for (const [mechanic, kind, name] of [
-    [{type:'solar',solar_panel:{id:'panel'}},'entity','panel'],
+    [{type:'solar',machine:{id:'panel'}},'entity','panel'],
     [{type:'process',process:{provider:'custom',id:'water',revision:1},machine:{id:'pump'}},'entity','pump'],
     [{type:'mining',resource:'ore'},'resource','ore'],
-    [{type:'plant',seed:{id:'seed'}},'item','seed'],
+    [{type:'plant',item:{id:'seed'}},'item','seed'],
     [{type:'recipe',recipe:{id:'plate'}},'recipe','plate'],
     [{type:'virtual-science',item:{id:'science'}},'item','science'],
   ]) assert.deepEqual(mechanicPrototype(mechanic), {kind,name});
@@ -117,7 +117,7 @@ test('headings keep the machine prototype for complete processes, including thos
 
 test('disposal uses the item identity even when a destruction tile is configured', () => {
   const mechanic = { type: 'tile-dispose', item: { id: 'spoilage', quality: 'epic' }, tile: 'lava' };
-  assert.deepEqual(mechanicPrimary(mechanic), { kind: 'item', prototypeKind: 'item', name: 'spoilage', quality: 'epic' });
+  assert.deepEqual(mechanicPrimary(mechanic), { role: 'item', kind: 'item', prototypeKind: 'item', name: 'spoilage', quality: 'epic' });
   assert.deepEqual(mechanicPrototype(mechanic), { kind: 'item', name: 'spoilage' });
 });
 

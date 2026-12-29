@@ -169,17 +169,34 @@ pub struct BudgetUsage {
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanUsage {
     pub id: MechanicId,
+    #[cfg_attr(feature = "specta", specta(type = crate::editor::PlanSelection))]
     pub column: PlanColumn,
     /// An idle configuration may preserve a conversion needed by the plan.
     pub amount: f64,
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone)]
 pub enum PlanColumn {
     Factory(Mechanic),
     Universe(LocatedMechanic),
+}
+
+impl Serialize for PlanColumn {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use crate::state::read::ReadContent;
+        let (location, content) = match self {
+            Self::Factory(row) => (None, ReadContent::Local(row.components())),
+            Self::Universe(row) => {
+                let (location, content) = ReadContent::from_located(row);
+                (Some(location.clone()), content)
+            }
+        };
+        crate::editor::PlanSelection {
+            location,
+            mechanic: content.editor_components(),
+        }
+        .serialize(s)
+    }
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]

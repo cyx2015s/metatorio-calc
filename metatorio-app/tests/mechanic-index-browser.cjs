@@ -18,8 +18,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
       replace(n, planet) {
         this.rev++;
         universe.mechanics=Array.from({length:n}, (_,i)=>({
-          id:100+i, enabled:true, mechanic:{type:'local',location:{kind:'planet',name:planet},
-            mechanic:structuredClone(project.factories[0].mechanics[0].mechanic)},
+          id:100+i, enabled:true, location:{kind:'planet',name:planet},
+          mechanic:structuredClone(project.factories[0].mechanics[0].mechanic),
         }));
       },
     };
@@ -40,7 +40,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
         if (row.id!==id) throw Error('stale address');
         if (rev===2 && i===0 && control.fail) { control.fail=false; return null; }
         const key=rev===1 ? 'coal' : i===0 ? 'iron-ore' : 'iron-plate';
-        const flow={location:row.mechanic.location,flow:{Item:{id:key,quality:'normal'}}};
+        const flow={location:row.location,flow:{Item:{id:key,quality:'normal'}}};
         return {id,error:null,solar_balance:null,flows:[[flow.location,flow.flow,1]]};
       });
       if (rows[0][0]===control.size) {

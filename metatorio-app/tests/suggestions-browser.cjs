@@ -12,7 +12,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   await page.addInitScript(() => {
     const factory = window.__layoutDocument.projects[0].factories[0];
     const q = (id, quality='normal') => ({id, quality});
-    const engine = quality => ({type:'generator', generator:q('steam-engine', quality), fluid:'steam', temperature:165});
+    const engine = quality => ({type:'generator', machine:q('steam-engine', quality), fluid:'steam', input:165});
     factory.mechanics[1].mechanic = engine('normal');
     factory.mechanics[2].mechanic = {type:'item-fuel', item:q('coal')};
     const process = id => ({ provider:'field/test',revision:3,id });
@@ -47,7 +47,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         const id = 100 + revision;
         const mechanic = add.kind === 'generator' ? engine(add.initial['set-machine'].quality)
           : add.kind === 'process' ? {type:'process',machine,process:add.initial['set-process']}
-          : {type:'reactor', reactor:q(''), neighbours:add.initial['set-neighbours'], fuel:null};
+          : {type:'reactor', machine:q(''), neighbours:add.initial['set-neighbours'], fuel:null};
         factory.mechanics.push({id, enabled:true, mechanic});
         return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:{can_undo:true,can_redo:false}};
       }

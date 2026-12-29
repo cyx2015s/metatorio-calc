@@ -40,17 +40,17 @@ async function seed(page, count, withHeat = false) {
     {...mode('closed', null),title:'循环回收',process:{provider:'external',revision:4,id:'closed'}},
   ];
   const variants=[
-   {type:'recipe',recipe:q('iron-plate'),machine:q('assembling-machine-2'),module_config:config},
-   {type:'recipe',recipe:q('iron-plate','rare'),machine:q('assembling-machine-2'),module_config:config},
-   {type:'mining',resource:'iron-ore',machine:q('assembling-machine-2'),module_config:config},
-   {type:'boiler',boiler:q('boiler'),fluid:'water',temperature:15,output_temperature:165},
-   {type:'reactor',reactor:q('nuclear-reactor'),neighbours:4},
-   {type:'solar',solar_panel:q('solar-panel'),accumulator:q('accumulator')},
-   {type:'generator',generator:q('boiler'),fluid:'steam',temperature:500},
-   {type:'fluid-heat',fluid:'steam',temperature:500},
+   {type:'recipe',recipe:q('iron-plate'),machine:q('assembling-machine-2'),modules:config,fuel:null},
+   {type:'recipe',recipe:q('iron-plate','rare'),machine:q('assembling-machine-2'),modules:config,fuel:null},
+   {type:'mining',resource:'iron-ore',machine:q('assembling-machine-2'),modules:config,fuel:null},
+   {type:'boiler',machine:q('boiler'),fluid:'water',input:15,output:165,heat:null,fuel:null},
+   {type:'reactor',machine:q('nuclear-reactor'),neighbours:4,fuel:null},
+   {type:'solar',machine:q('solar-panel'),accumulator:q('accumulator')},
+   {type:'generator',machine:q('boiler'),fluid:'steam',input:500},
+   {type:'fluid-heat',fluid:'steam',input:500},
    {type:'virtual-science',item:q('iron-plate','rare')},
    {type:'spoil',item:q('iron-plate')},
-   {type:'plant',seed:q('iron-plate')},
+   {type:'plant',item:q('iron-plate')},
    {type:'item-fuel',item:q('coal')},
    {type:'fluid-fuel',fluid:'steam'},
    {type:'item-launch',item:q('iron-plate'),launch:'weight'},
@@ -123,20 +123,37 @@ async function seed(page, count, withHeat = false) {
     if(command==='project_save_path') return null;
     if(command==='milestones_ordered' || command==='implicit_sources' || command==='accessibility') return [];
     if(command==='productivity') return {recipes:[],mining:0,auto_mining:0,infinite_levels:[],ignore:false};
-    if(command==='prototype_detail'||command==='editor_facts') {
+    if(command==='editor_facts') {
+     const machine=args.kind==='machine'||args.kind==='mining-machine';
+     const boiler=args.kind==='boiler', generator=args.kind==='generator';
+     const powered=machine||boiler||args.kind==='reactor';
+     const heat=withHeat&&boiler?5000:null;
+     const facts={
+       module_slots:machine?3:args.kind==='beacon'?2:null,
+       uses_beacon_effects:machine||null,uses_module_effects:machine||null,
+       machine_energy_source:heat?'heat':powered?'electric':null,
+       burner_fuel_categories:[],burns_fluid:generator?false:null,
+       heat_working_temperature:heat,boiler_mode:boiler?'heat-fluid-inside':null,
+     };
+     if(powered||generator||args.kind==='solar-panel') facts.controls={
+       fluid:boiler||generator,input:boiler||generator,output:boiler,heat,fuel:null,
+     };
+     return facts;
+    }
+    if(command==='prototype_detail') {
      const stat=(key,value,unit)=>({key,value,unit});
      const tile=args.kind==='tile'?{fluid:args.name==='water'?'water':null,destroys_dropped_items:args.name==='lava'}:undefined;
      const qualities=args.kind==='module' ? ['normal','rare','legendary'].map((quality,i)=>({quality,stats:[stat('effect-speed',0.5*(i+1),'percent'),stat('effect-consumption',0.7,'percent')]})):[];
      const product={kind:'item',name:'iron-plate',amount:2,base_rate:1,probability:0.5,productivity:1,amount_min:2,amount_max:6,quality_min:'rare',quality_max:'legendary',quality_change:1,temperature:null,min_temperature:null,max_temperature:null};
-     return {kind:args.kind,name:args.name,localized_name:names[args.name]||args.name,module_slots:args.kind==='beacon'?2:3,uses_beacon_effects:true,machine_energy_source:withHeat&&args.kind==='boiler'?'heat':'electric',heat_working_temperature:withHeat&&args.kind==='boiler'?5000:null,boiler_mode:'heat-fluid-inside',boiler_burns_fluid:false,ingredients:[],results:args.kind==='recipe'?[product,{...product,productivity:2}]:[],categories:[],fuel_value_j:null,fuel_categories:[],rocket_launch_products:[],surface_conditions:[],calculation:{stats:args.kind==='recipe'?[stat('craft-time',2,'seconds')]:[],qualities,tile}};
+     const heat=withHeat&&args.kind==='boiler'?5000:null;
+     return {kind:args.kind,name:args.name,localized_name:names[args.name]||args.name,module_slots:args.kind==='beacon'?2:3,uses_beacon_effects:true,machine_energy_source:heat?'heat':'electric',heat_working_temperature:heat,boiler_mode:'heat-fluid-inside',boiler_burns_fluid:false,ingredients:[],results:args.kind==='recipe'?[product,{...product,productivity:2}]:[],categories:[],fuel_value_j:null,fuel_categories:[],rocket_launch_products:[],surface_conditions:[],calculation:{stats:args.kind==='recipe'?[stat('craft-time',2,'seconds')]:[],qualities,tile}};
     }
     if(command==='preview_local_edit')return {machine:null,removed_modules:0,cleared_fields:[],issues:[]};
     if(command==='mechanic_options') {
      const {project,scope}=args.request;
      const p=doc.projects.find(p=>p.id===project);
      const table='universe' in scope?p?.universes?.find(u=>u.id===scope.universe):p?.factories?.find(f=>f.id===scope.factory);
-     const source=table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
-     const row=source?.type==='local'?source.mechanic:source;
+     const row=table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
      if(!row) throw Error('missing picker row');
      if(args.field==='item'&&row.type==='item-fuel') return {kind:'item',names:['coal']};
      if(args.field==='item'&&['tile-dispose','rocket-export','orbital-drop'].includes(row.type)) return null;
@@ -145,7 +162,7 @@ async function seed(page, count, withHeat = false) {
        return {kind,names:index.entries.filter(entry=>entry.kind===kind).map(entry=>entry.name)};
      }
      if(args.field==='module'||args.field?.['beacon-module']){
-       const config=row.module_config;
+       const config=row.modules;
        const tower=config?.beacons[args.field?.['beacon-module']?.beacon];
        return {kind:'module',names:['speed-module-3','quality-module-3'],
          slots:tower?2*tower.count:3,used:tower?tower.modules.reduce((n,[,count])=>n+count,0):config.modules.length};
@@ -197,9 +214,9 @@ async function seed(page, count, withHeat = false) {
      if(action?.mechanic){ const entry=mechanics.find(m=>m.id===action.mechanic.mechanic); const a=action.mechanic.action;
        if('set-fuel' in a) entry.mechanic.fuel=a['set-fuel'];
        const t=a['set-temperature'];
-       if(t && 'input' in t) entry.mechanic.temperature=t.input;
-       if(t && 'output' in t) entry.mechanic.output_temperature=t.output;
-       if(t && 'heat' in t) entry.mechanic.heat_temperature=t.heat;
+       if(t && 'input' in t) entry.mechanic.input=t.input;
+       if(t && 'output' in t) entry.mechanic.output=t.output;
+       if(t && 'heat' in t) entry.mechanic.heat=t.heat;
        if(t && 'fuel' in t) entry.mechanic.fuel.temperature=t.fuel;
      }
      return {revision:1,changed:true,created:[],commands:[],history};
@@ -230,6 +247,7 @@ async function checkFluidFuel(browser, url) {
   await page.addInitScript(() => {
     const factory = window.__layoutDocument.projects[0].factories[0];
     factory.mechanics[2].mechanic.fuel = {kind:'fluid', fluid:'water', temperature:91};
+    factory.mechanics[3].mechanic.output = null;
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
       if (command === 'mechanic_options' && args.field === 'fuel') {
@@ -247,6 +265,11 @@ async function checkFluidFuel(browser, url) {
       }
       if (command === 'editor_facts' && ['machine','mining-machine','boiler','reactor'].includes(args.kind)) {
         result.machine_energy_source = 'fluid';
+        result.controls.fuel = 'fluid';
+        if (args.kind === 'boiler') {
+          result.boiler_mode = 'output-to-separate-pipe';
+          result.controls.output = false;
+        }
         result.burns_fluid = args.kind === 'mining-machine';
         result.fuel_fluid_filter = result.burns_fluid ? 'water' : 'steam';
         result.fluid_filter = 'water';
@@ -269,6 +292,11 @@ async function checkFluidFuel(browser, url) {
     });
     await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel?.fluid === 'steam', id));
     if (await settings(id).getAttribute('aria-expanded') !== 'true') await settings(id).click();
+    if (id === 4) {
+      const boiler = page.getByRole('dialog', {name:'锅炉设置'});
+      assert.equal(await boiler.getByLabel('温度', {exact:true}).inputValue(), '15');
+      assert.equal(await boiler.getByLabel('输出温度', {exact:true}).count(), 0);
+    }
     await page.getByText('请输入高于流体默认温度的值，默认温度无法供热。').waitFor();
     await fuel.fill('215.125');
     await fuel.press('Tab');
@@ -504,24 +532,24 @@ async function run() {
       await output.press('Tab');
       assert.equal(await output.evaluate(input => input.validity.valid), true);
       await waitFor(() => page.evaluate(value =>
-        window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.output_temperature === value, exact));
+        window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.output === value, exact));
     }
     await supply.fill('5000');
     await supply.press('Tab');
     assert.equal(await supply.evaluate(input=>input.validity.valid),false);
     await supply.fill('5000.01');
     await supply.press('Tab');
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat_temperature===5000.01));
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat===5000.01));
     await boiler.getByLabel('温度', {exact:true}).fill('-0.25');
     await boiler.getByRole('button', {name:'关闭', exact:true}).click();
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.temperature===-0.25));
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.input===-0.25));
     await boilerRow.locator('.settings-button').click();
     assert.equal(await supply.inputValue(),'5000.01');
     assert.equal(await output.inputValue(),'200.5');
     assert.equal(await boiler.getByLabel('温度', {exact:true}).inputValue(), '-0.25');
     await supply.fill('');
     await supply.press('Tab');
-    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat_temperature===null));
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat===null));
     await boiler.getByRole('button', {name:'关闭',exact:true}).click();
     for (const width of [1920, 1024, 800]) {
       await page.setViewportSize({width, height:900});

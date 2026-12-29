@@ -2,18 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildNetwork,networkFlowTarget} from '../src/lib/mechanics/network.ts';
 import {layoutLocations} from '../src/lib/mechanics/location-layout.ts';
-import {locatedEntries,visibleRows} from '../src/lib/mechanics/located.ts';
+import {visibleRows} from '../src/lib/mechanics/located.ts';
 
 const planet=name=>({kind:'planet',name}),space={kind:'space'},nauvis=planet('nauvis'),fulgora=planet('fulgora');
 const item={Item:{id:'iron-plate',quality:'rare'}};
-const transport=(id,type,location)=>({id,enabled:true,mechanic:{type,location,item:item.Item}});
-const local=(id,location)=>({id,enabled:true,mechanic:{type:'local',location,mechanic:{type:'recipe',recipe:{id:'iron',quality:'rare'},machine:{id:'furnace',quality:'normal'}}}});
+const transport=(id,type,location)=>({id,enabled:true,location,mechanic:{type,item:item.Item}});
+const local=(id,location)=>({id,enabled:true,location,mechanic:{type:'recipe',fuel:null,modules:{modules:[],beacons:[]},recipe:{id:'iron',quality:'rare'},machine:{id:'furnace',quality:'normal'}}});
 const flow=(location,amount)=>({flow:item,location,amount});
 const entries=[transport(1,'rocket-export',nauvis),transport(2,'orbital-drop',fulgora),local(3,nauvis),local(4,fulgora)];
 const index=new Map([[1,[flow(nauvis,-1),{location:nauvis,flow:'RocketWeightCapacity',amount:-50000},flow(space,1)]],
   [2,[flow(space,-1),flow(fulgora,1)]],[3,[flow(nauvis,4)]],[4,[flow(fulgora,-4)]]]);
 function build(extra={}) {
-  return buildNetwork({entries:locatedEntries({mechanics:entries}),index,visibleIds:null,isolateLocations:true,
+  return buildNetwork({entries:entries,index,visibleIds:null,isolateLocations:true,
     solutions:new Map([[1,{amount:3}],[2,{amount:2}],[3,{amount:5}],[4,{amount:7}]]),solved:true,
     targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:false,
     collapse:false,showUtilities:true,onlyEnabled:false,...extra});
@@ -56,7 +56,7 @@ test('a collapsed three-stop route still addresses the original three material p
   assert.deepEqual(split.nodes.find(n=>n.id===networkFlowTarget(split,item,space))?.location,space);
 });
 test('list and graph share row location slices without filtering the far cargo port',()=>{
-  const all=locatedEntries({mechanics:entries}),ids=[1,2,4];
+  const all=entries,ids=[1,2,4];
   assert.equal(visibleRows(all,null),all);
   assert.deepEqual(visibleRows(all,ids,space),[]);
   const filtered=visibleRows(all,ids,nauvis);
@@ -74,7 +74,7 @@ test('a located electricity target keeps its material edge in the primary layout
   assert.equal(model.edges.find(edge=>edge.source==='m:4')?.utility,true);
 });
 test('space targets and actual local space production/consumption are preserved',()=>{
-  const shown=build({entries:locatedEntries({mechanics:[...entries,local(5,space),local(6,space)]}),
+  const shown=build({entries:[...entries,local(5,space),local(6,space)],
     index:new Map([...index,[5,[flow(space,1)]],[6,[flow(space,-1)]]]),locatedTargets:[{location:space,flow:item}]});
   assertLocal(shown);
   assert.ok(shown.nodes.some(n=>n.target&&n.location.kind==='space'));
@@ -88,7 +88,7 @@ test('filtering and disabled mechanisms never reintroduce cross-location connect
   assert.equal(shown.nodes.filter(n=>n.kind==='mechanic').length,1);
   assert.match(shown.edges.find(e=>typeof e.flow==='object').label,/单位 1\/s/);
   const empty=build({visibleIds:[]});assert.deepEqual(empty.nodes,[]);assert.deepEqual(empty.edges,[]);
-  const disabled=build({entries:locatedEntries({mechanics:entries}).map(e=>({...e,enabled:e.id!==1})),onlyEnabled:true});
+  const disabled=build({entries:entries.map(e=>({...e,enabled:e.id!==1})),onlyEnabled:true});
   assert.ok(!disabled.nodes.some(n=>n.id==='m:1'));assertLocal(disabled);
 });
 test('location layout no longer creates empty transport hubs or cross-cluster links',async()=>{

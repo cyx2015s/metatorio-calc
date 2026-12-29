@@ -54,6 +54,28 @@ fn every_native_pair_round_trips_with_no_stale_columns() {
 }
 
 #[test]
+fn complete_role_installation_repairs_the_same_kind_without_replacing_the_entity() {
+    #[derive(Clone, Debug, PartialEq)]
+    struct Extension(u32);
+
+    let mut world = World::default();
+    let id = world.spawn();
+    let fields = MechanicKind::Recipe.defaults().unwrap();
+    write_components(&mut world, id, fields);
+    world.insert(id, Extension(42));
+    world.remove::<Machine>(id);
+    world.insert(id, OutputTemperature(None));
+    let pinned = world.clone();
+
+    write_components(&mut world, id, fields);
+    assert_eq!(query(&world, id), Some(fields));
+    assert_eq!(world.get::<Extension>(id), Some(&Extension(42)));
+    assert!(pinned.get::<Machine>(id).is_none());
+    assert!(pinned.get::<OutputTemperature>(id).is_some());
+    assert!(pinned.same_components::<Extension>(&world));
+}
+
+#[test]
 fn typed_columns_are_authoritative_and_can_be_queried_without_an_enum() {
     let mut world = World::default();
     let craft = world.spawn();

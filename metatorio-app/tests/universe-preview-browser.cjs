@@ -12,16 +12,22 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     // Same scope and row numbers on purpose. A local launch and the two
     // cargo directions must not share a picker, coefficients or search terms.
     const mechanics = Array.from({length:1027}, (_,i) => ({
-      id:i+1, enabled:i!==444, mechanic:{type:'local', location:at('nauvis'),
-        mechanic:structuredClone(factory.mechanics[0].mechanic)},
+      id:i+1, enabled:i!==444, location:at('nauvis'),
+      mechanic:structuredClone(factory.mechanics[0].mechanic),
     }));
-    mechanics[1].mechanic.mechanic = {type:'solar', solar_panel:item('solar-panel'), accumulator:item('accumulator')};
-    mechanics[2].mechanic = {type:'rocket-export', location:at('nauvis'), item:item('iron-plate')};
+    mechanics[1].mechanic = {type:'solar', machine:item('solar-panel'), accumulator:item('accumulator')};
+    mechanics[2].mechanic = {type:'rocket-export', item:item('iron-plate')};
     const located = {location:at('vulcanus'), flow:{Item:item('iron-plate')}};
     const u = {id:2,name:'分页验证',mechanics,strict_source:true,strict_sink:false,
       external_inputs:[{id:8,flow:located,penalty:1}],targets:[{id:9,flow:located,amount:1}],target_expressions:[]};
     p.universes = [u];
-    const s = window.__pages = {p,u,revision:0,session:'browser',game:1,level:0,calls:[],sources:0,invalid:0,
+    const s = window.__pages = {p,u,revision:0,session:'browser',game:1,level:0,calls:[],updates:[],sources:0,invalid:0,
+      relocate(index, name) {
+        mechanics[index].location = at(name);
+        this.patch = {kind:'row', base:this.revision, project:p.id, scope:{universe:u.id},
+          index, entry:structuredClone(mechanics[index])};
+        this.revision++;
+      },
       hold(cmd) {
         let signal, release;
         const started = new Promise(r => signal = r), gate = new Promise(r => release = r);
@@ -33,7 +39,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
       if (cmd === 'sync_document') {
         const sync = await original(cmd,args);
-        return {...sync,session:s.session,revision:s.revision,context_generations:[[1,s.game]],
+        const update = s.patch && args.base === s.patch.base && s.revision === args.base + 1
+          ? structuredClone(s.patch) : sync.update;
+        s.updates.push(update.kind);
+        return {...sync,update,session:s.session,revision:s.revision,context_generations:[[1,s.game]],
           implicit_universe_quality:s.level ? [[1,u.id,s.level]] : [],
           solve_generations:window.__scopeVersions(sync.update.document,s.revision)};
       }
@@ -56,9 +65,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
         s.calls.push(args.rows);
         reply = args.rows.map(([i,id]) => {
           if (id===999 && fail) { fail=false; return {id:-1,flows:[],error:null,solar_balance:null}; }
-          const m = mechanics[i].mechanic;
-          const amount = m.type==='rocket-export' ? -stamp : stamp;
-          return {id,error:null,flows:[[m.location,'Electricity',amount]],
+          const {location, mechanic} = mechanics[i];
+          const amount = mechanic.type==='rocket-export' ? -stamp : stamp;
+          return {id,error:null,flows:[[location,'Electricity',amount]],
             solar_balance:id===2 ? {continuous_daylight:false,average_power:42,peak_power:60,
               cycle_seconds:420,surplus_per_cycle:100,accumulator_capacity:500,recommended_accumulators:0.2} : null};
         });
@@ -105,9 +114,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
 
   const result = await page.evaluate(async () => {
     const s=window.__pages, r=s.runtime;
-    const {mechanicView} = await import('/src/lib/mechanics/located.ts');
     const local = {project:1,factory:2}, scope = {...local,kind:'universe'};
-    const row = i => mechanicView(r.document.projects[0].universes[0].mechanics[i]);
+    const row = i => r.document.projects[0].universes[0].mechanics[i];
     const read = i => r.loadMechanicPreview(scope,row(i));
     const first = async i => (await read(i)).flows[0];
     const failed = promise => promise.then(()=>false,()=>true);
@@ -132,19 +140,24 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     await Promise.all([0,1,2].map(read));
     const prices=calls();
     const before=row(2);
-    const impostor={...before,mechanic:{type:'item-launch',item:before.mechanic.item}};
+    const impostor={...before,mechanic:{type:'item-launch',item:before.mechanic.item,launch:'weight'}};
     const localInstead=await failed(r.loadMechanicPreview(scope,impostor));
     s.u.mechanics[2].mechanic.type='orbital-drop';
     await refresh();
     const direction=[await failed(r.loadMechanicPreview(scope,before)),(await first(2)).amount,calls()];
 
-    const old=row(0);
-    s.u.mechanics[0].mechanic.location.name='gleba';
-    await refresh();
+    // The ordinary factory and the universe both own row #1 in table #2.
+    // A location-only patch must touch exactly the latter, and invalidate
+    // its preview even when the mechanism components keep their identity.
+    const old=row(0), factoryRow=r.selectedFactory.mechanics[0], cursor=s.updates.length;
+    s.relocate(0, 'gleba');
+    await r.refresh();
+    const relocated=[s.updates.slice(cursor), factoryRow===r.selectedFactory.mechanics[0],
+      !('location' in factoryRow), row(0)!==old, row(0).mechanic===old.mechanic, row(0).location.name];
     const gate=s.hold('mechanic_preview_batch'), pending=failed(read(0));
     await gate.started;
     const moved=s.u.mechanics.shift();
-    moved.mechanic.location.name='fulgora';
+    moved.location.name='fulgora';
     s.u.mechanics.splice(4,0,moved);
     await refresh();
     const current=await first(4);
@@ -186,10 +199,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     sourceGate.release();
     const late=[await oldPage,await oldSources,newPage.amount,(await first(4)).amount,
       fresh[0].flow.Custom.name,fresh===await r.loadUniverseSources(1,2),calls()];
-    return {mixed,unchanged,prices,localInstead,direction,movement,localSetting,masked,inherited,grade,replaced,late,invalid:s.invalid};
+    return {mixed,unchanged,prices,localInstead,direction,relocated,movement,localSetting,masked,inherited,grade,replaced,late,invalid:s.invalid};
   });
   assert.deepEqual(result,{
     mixed:[null,'nauvis',-1,42,[[0,1],[1,2],[2,3]]], unchanged:[], prices:[[2,3]],
+    relocated:[['row'],true,true,true,true,'gleba'],
     localInstead:true, direction:[true,1,[[2,3]]], movement:[true,true,'fulgora','fulgora',[[0,1],[4,1]]],
     localSetting:[[4,1]], masked:[], inherited:[[4,1]], grade:3,replaced:4,
     late:[true,true,22,22,'source-22',true,[[4,1],[4,1]]], invalid:0,

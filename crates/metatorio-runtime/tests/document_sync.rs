@@ -1,4 +1,4 @@
-//! The cold document is the oracle for every incremental publication.
+//! Replay each delta against its captured editor snapshot and check wire roles independently.
 use metatorio_runtime::{state::read::ReadSnapshot, *};
 use serde_json::{Value, json};
 
@@ -67,7 +67,8 @@ fn background_file_and_ipc_readers_publish_exactly_their_captured_world() {
     .unwrap();
     let patch = r.sync_task(Some(initial));
     let changed = serde_json::to_value(r.sync_document(Some(initial))).unwrap();
-    assert_eq!(changed["update"]["kind"], "factory-row");
+    assert_eq!(changed["update"]["kind"], "row");
+    assert_eq!(changed["update"]["scope"], json!({"factory":2}));
     assert!(
         !changed["context_generations"]
             .as_array()
@@ -152,7 +153,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     );
 }
 
-fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
+fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
     let sync = state.sync_document(Some(old.revision()));
     assert_eq!(sync.revision, state.revision());
     assert_eq!(sync.history, state.history_status());
@@ -169,7 +170,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
     assert!(universes.eq(stamps.universes.iter().copied()));
     let update = serde_json::to_value(&sync.update).unwrap();
     assert_eq!(update["kind"], kind);
-    let mut actual = serde_json::to_value(old.export_document()).unwrap();
+    let mut actual = serde_json::to_value(old.editor_document()).unwrap();
     if kind != "full" {
         assert_eq!(update["base"], old.revision());
     }
@@ -237,24 +238,21 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
             }
             row[field] = update["value"].clone();
         }
-        _ => {
+        "row" => {
             let project = &mut actual["projects"][0];
             assert_eq!(update["project"], project["id"]);
-            let scope = if kind == "factory-row" {
-                "factory"
+            let (group, id) = if let Some(id) = update["scope"].get("factory") {
+                ("factories", id)
             } else {
-                "universe"
+                ("universes", &update["scope"]["universe"])
             };
-            let container = &mut project[if scope == "factory" {
-                "factories"
-            } else {
-                "universes"
-            }][0];
-            assert_eq!(container["id"], update[scope]);
+            let container = &mut project[group][0];
+            assert_eq!(&container["id"], id);
             let row = &mut container["mechanics"][update["index"].as_u64().unwrap() as usize];
             assert_eq!(row["id"], update["entry"]["id"]);
             *row = update["entry"].clone();
         }
+        _ => panic!("unknown update: {kind}"),
     }
     let cold = state.sync_document(None);
     let wire: Value = serde_json::to_value(cold).unwrap();
@@ -265,7 +263,7 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
         println!(
             "METATORIO_SYNC {}",
             json!({
-                "previous": old.export_document(),
+                "previous": old.editor_document(),
                 "base": old.revision(),
                 "sync": sync,
                 "expected": actual,
@@ -274,8 +272,94 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
     }
     assert_eq!(
         actual,
-        serde_json::to_value(state.read_snapshot().export_document()).unwrap()
+        serde_json::to_value(state.read_snapshot().editor_document()).unwrap()
     );
+    update
+}
+
+fn verify_row(
+    state: &RuntimeState,
+    old: &ReadSnapshot,
+    scope: impl Into<analysis::AnalysisScope>,
+) -> Value {
+    let update = verify(state, old, "row");
+    let scope: analysis::AnalysisScope = scope.into();
+    assert_eq!(update["scope"], json!(scope));
+    update["entry"].clone()
+}
+
+#[test]
+fn editor_roles_and_addresses_are_independent_of_file_variants() {
+    use analysis::AnalysisScope::{Factory, Universe};
+
+    // Both kinds of owners deliberately share their numeric address, row ID
+    // and index. Neither a row key nor the presence of a machine picks a scope.
+    let gear = json!({"id":"gear","quality":"rare"});
+    let machine = json!({"id":"assembler","quality":"normal"});
+    let modules = json!({"modules":[{"id":"speed-module","quality":"normal"}],"beacons":[]});
+    let recipe = json!({"type":"recipe","machine":machine,"recipe":gear,
+                        "module_config":modules,"fuel":null});
+    let planet = json!({"kind":"planet","name":"nauvis"});
+    let local_file = json!({"type":"local","location":{"kind":"space"},"mechanic":recipe});
+    let mut state = RuntimeState::new(serde_json::from_value(json!({
+        "projects":[{"id":1,
+            "factories":[{"id":2,"mechanics":[{"id":10,"enabled":true,"mechanic":recipe}]}],
+            "universes":[{"id":2,"mechanics":[
+                {"id":10,"enabled":true,"mechanic":local_file},
+                {"id":11,"enabled":true,"mechanic":{"type":"rocket-export","item":gear,"location":planet}},
+                {"id":12,"enabled":true,"mechanic":{"type":"orbital-drop","item":gear,"location":planet}}
+            ]}]
+        }]
+    })).unwrap()).unwrap();
+
+    // The file retains the local wrapper and module_config. IPC flattens
+    // location, names the modules role, and keeps fuel:null only where legal.
+    let saved = json!(state.read_snapshot().export_document());
+    let saved = &saved["projects"][0];
+    assert_eq!(saved["factories"][0]["mechanics"][0]["mechanic"], recipe);
+    assert_eq!(
+        saved["universes"][0]["mechanics"][0]["mechanic"],
+        local_file
+    );
+    let ordinary = json!({"id":10,"enabled":true,"mechanic":{
+        "type":"recipe","machine":machine,"recipe":gear,"modules":modules,"fuel":null
+    }});
+    let mut placed = ordinary.clone();
+    placed["location"] = json!({"kind":"space"});
+    let rocket = json!({"id":11,"enabled":true,"location":planet,
+                        "mechanic":{"type":"rocket-export","item":gear}});
+    let drop = json!({"id":12,"enabled":true,"location":planet,
+                      "mechanic":{"type":"orbital-drop","item":gear}});
+    let full = json!(state.sync_document(None).update);
+    let published = &full["document"]["projects"][0];
+    assert_eq!(published["factories"][0]["mechanics"], json!([ordinary]));
+    assert_eq!(
+        published["universes"][0]["mechanics"],
+        json!([placed, rocket, drop])
+    );
+
+    let universe = Universe(UniverseId(2));
+    for (scope, mut expected) in [
+        (Factory(FactoryId(2)), ordinary),
+        (universe, placed),
+        (universe, rocket),
+        (universe, drop),
+    ] {
+        let before = state.read_snapshot();
+        let mechanic = MechanicId(expected["id"].as_u64().unwrap());
+        state
+            .dispatch(AppMessage::edit(
+                ProjectId(1),
+                scope,
+                ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                    mechanic,
+                    enabled: false,
+                }),
+            ))
+            .unwrap();
+        expected["enabled"] = json!(false);
+        assert_eq!(verify_row(&state, &before, scope), expected);
+    }
 }
 
 fn scalar_state() -> RuntimeState {
@@ -695,15 +779,15 @@ fn either_scope_and_history_navigation_match_fresh_snapshots() {
     let start = s.read_snapshot();
     verify(&s, &start, "current");
     s.dispatch(enabled(12, false)).unwrap();
-    verify(&s, &start, "factory-row");
+    verify_row(&s, &start, FactoryId(2));
     let edited = s.read_snapshot();
     s.dispatch(enabled(12, false)).unwrap();
     verify(&s, &edited, "current");
     s.undo().unwrap();
-    verify(&s, &edited, "factory-row");
+    verify_row(&s, &edited, FactoryId(2));
     let undone = s.read_snapshot();
     s.redo().unwrap();
-    verify(&s, &undone, "factory-row");
+    verify_row(&s, &undone, FactoryId(2));
     // Revisiting a history slot retires the revision that used to occupy it.
     verify(&s, &start, "full");
     let redone = s.read_snapshot();
@@ -716,10 +800,10 @@ fn either_scope_and_history_navigation_match_fresh_snapshots() {
         }),
     ))
     .unwrap();
-    verify(&s, &redone, "universe-row");
+    verify_row(&s, &redone, UniverseId(3));
     let old_branch = s.read_snapshot();
     s.undo().unwrap();
-    verify(&s, &old_branch, "universe-row");
+    verify_row(&s, &old_branch, UniverseId(3));
     s.dispatch(enabled(10, false)).unwrap();
     verify(&s, &old_branch, "full");
     assert!(!s.history_status().can_redo);
@@ -774,7 +858,7 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
         current.row(1).local().unwrap().modules.unwrap().modules,
         vec![IdWithQuality::new("speed-module", "normal"); 2]
     );
-    verify(&s, &original, "factory-row");
+    verify_row(&s, &original, FactoryId(2));
     let edited = s.read_snapshot();
     assert!(!s.dispatch(slot(0)).unwrap().changed);
     verify(&s, &edited, "current");
@@ -783,7 +867,7 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
         s.read_snapshot().export_document(),
         original.export_document()
     );
-    verify(&s, &edited, "factory-row");
+    verify_row(&s, &edited, FactoryId(2));
     s.redo().unwrap();
     assert_eq!(
         s.read_snapshot().export_document(),
@@ -882,7 +966,7 @@ fn a_detached_write_cannot_change_a_patch_base() {
         panic!("expected a committed document")
     };
     document.projects[0].factories[0].mechanics[0].enabled = false;
-    assert_ne!(s.read_snapshot().export_document(), document);
+    assert_ne!(s.read_snapshot().editor_document(), document);
     assert_eq!(s.checkpoint(), original);
     verify(&s, &base, "current");
     for revision in [None, Some(u64::MAX)] {
@@ -892,13 +976,13 @@ fn a_detached_write_cannot_change_a_patch_base() {
         else {
             panic!("an unknown revision cannot be a patch base")
         };
-        assert_eq!(published, base.export_document());
+        assert_eq!(published, base.editor_document());
     }
     s.dispatch(enabled(10, false)).unwrap();
-    assert_eq!(s.read_snapshot().export_document(), document);
-    verify(&s, &base, "factory-row");
+    assert_eq!(s.read_snapshot().editor_document(), document);
+    verify_row(&s, &base, FactoryId(2));
     s.undo().unwrap();
-    assert_eq!(s.read_snapshot().export_document(), base.export_document());
+    assert_eq!(s.read_snapshot().editor_document(), base.editor_document());
 }
 
 #[derive(Clone, PartialEq)]
@@ -954,7 +1038,7 @@ fn inspection_controls_only_travel_with_full_documents() {
     };
     check(runtime.sync_document(Some(full.revision)), "current");
     runtime.dispatch(enabled(11, false)).unwrap();
-    check(runtime.sync_document(Some(full.revision)), "factory-row");
+    check(runtime.sync_document(Some(full.revision)), "row");
     let snapshot = runtime.state().read_snapshot();
     let project = snapshot.project(ProjectId(1)).unwrap().entity();
     runtime
@@ -1018,12 +1102,12 @@ fn session_edits_can_bridge_one_row_but_not_a_different_row_or_structure() {
     annotate(&mut s, 2);
     s.dispatch(enabled(10, true)).unwrap();
     annotate(&mut s, 3);
-    verify(&s, &original, "factory-row");
+    verify_row(&s, &original, FactoryId(2));
     let latest = s.read_snapshot();
     for _ in 0..5 {
         s.undo().unwrap();
     }
-    verify(&s, &latest, "factory-row");
+    verify_row(&s, &latest, FactoryId(2));
     let restored = s.read_snapshot();
     s.dispatch(enabled(10, false)).unwrap();
     annotate(&mut s, 4);
@@ -1041,7 +1125,7 @@ fn session_edits_can_bridge_one_row_but_not_a_different_row_or_structure() {
     ))
     .unwrap();
     annotate(&mut s, 6);
-    verify(&s, &mixed, "universe-row");
+    verify_row(&s, &mixed, UniverseId(3));
     s.dispatch(factory(MechanicListAction::Remove {
         mechanic: MechanicId(10),
     }))
@@ -1064,7 +1148,11 @@ fn document_sync_10k() {
     s.dispatch(enabled(10_009, false)).unwrap();
     assert!(matches!(
         s.sync_document(Some(base)).update,
-        DocumentUpdate::FactoryRow { index: 9999, .. }
+        DocumentUpdate::Row {
+            scope: analysis::AnalysisScope::Factory(FactoryId(2)),
+            index: 9999,
+            ..
+        }
     ));
     let before_note = s.revision();
     annotate(&mut s, 1);
@@ -1209,12 +1297,12 @@ fn consecutive_changes_to_one_row_can_collapse_but_not_cross_checkpoints() {
     for toggle in [false, true, false] {
         s.dispatch(enabled(10, toggle)).unwrap();
     }
-    verify(&s, &original, "factory-row");
+    verify_row(&s, &original, FactoryId(2));
     let latest = s.read_snapshot();
     for _ in 0..3 {
         s.undo().unwrap();
     }
-    verify(&s, &latest, "factory-row");
+    verify_row(&s, &latest, FactoryId(2));
     s.redo().unwrap();
     let unmodified = s.read_snapshot();
     s.redo().unwrap();

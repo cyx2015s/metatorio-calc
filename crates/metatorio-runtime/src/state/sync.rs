@@ -2,9 +2,9 @@
 //! when deciding whether a row or one ordered flow table is sufficient.
 use super::{HistoryStatus, RuntimeState, history::Delta};
 use crate::{
-    AppDocument, ExternalInput, FactoryId, FlowTarget, MechanicEntry, ProjectId, TargetExpression,
-    UniverseId, UniverseMechanicEntry,
+    ExternalInput, FactoryId, FlowTarget, ProjectId, TargetExpression, UniverseId,
     analysis::AnalysisScope,
+    editor::{EditorDocument, ProductionRow},
     id::{ExternalInputId, TargetExpressionId, TargetId, TargetTermId},
 };
 use metatorio_core::{DualVar, LocatedDualVar};
@@ -91,7 +91,7 @@ pub enum DocumentTable<F> {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum DocumentUpdate {
     Full {
-        document: AppDocument,
+        document: EditorDocument,
     },
     Current {
         base: u64,
@@ -118,19 +118,12 @@ pub enum DocumentUpdate {
         universe: UniverseId,
         table: DocumentTable<LocatedDualVar>,
     },
-    FactoryRow {
+    Row {
         base: u64,
         project: ProjectId,
-        factory: FactoryId,
+        scope: AnalysisScope,
         index: usize,
-        entry: MechanicEntry,
-    },
-    UniverseRow {
-        base: u64,
-        project: ProjectId,
-        universe: UniverseId,
-        index: usize,
-        entry: UniverseMechanicEntry,
+        entry: ProductionRow,
     },
 }
 
@@ -161,7 +154,7 @@ impl RuntimeState {
                 _ => None,
             }
             .unwrap_or_else(|| DocumentUpdate::Full {
-                document: world.export(),
+                document: world.editor_document(),
             });
             // Reuse the planning rule and the World's per-scope quality
             // counts. No row scan, including on a full history replay.

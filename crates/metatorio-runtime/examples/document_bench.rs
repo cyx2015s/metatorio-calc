@@ -321,7 +321,9 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     batch("sync", count, &mut state, &mut |s, i| {
         let r = s.dispatch(temperature(row, 270 + i as i32)).unwrap();
         let sync = s.sync_document(Some(r.revision - 1));
-        assert!(matches!(sync.update,DocumentUpdate::FactoryRow{ref entry,..} if entry.id==row));
+        assert!(
+            matches!(sync.update,DocumentUpdate::Row { project: P, scope: Scope::Factory(F), ref entry, .. } if entry.id == row && entry.location.is_none())
+        );
         drop(black_box(sync));
         r
     });
@@ -374,7 +376,7 @@ fn run(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     sig["pinned_doc"] = json!(old_doc);
     let full = state.sync_document(None);
     assert!(
-        matches!(&full.update, DocumentUpdate::Full { document } if document == final_doc.as_ref())
+        matches!(&full.update, DocumentUpdate::Full { document } if document == &state.read_snapshot().editor_document())
     );
     sig["final"] = json!({"doc":checksum(&*final_doc), "sync":checksum(&full),
         "history":state.history_status(), "revision":rev});

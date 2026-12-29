@@ -1,6 +1,6 @@
 // Rust 侧拥有线协议契约；这里只保留浏览器环境守卫和界面参数顺序适配。
 import { commands as generatedCommands, events } from "./bindings.ts";
-import { desktopCommands } from "./desktop-commands";
+import { desktopCommands } from "./desktop-commands.ts";
 import type {
   AutoPlanProgressNotification_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,
   UniverseSolveErrorEvent_Serialize, UniverseSolveResultEvent_Serialize,

@@ -41,10 +41,8 @@ impl Edit<'_> {
             let before = before.ok_or(RuntimeError::InvalidOperation(
                 "不能将轨道货运替换为本地生产",
             ))?;
-            let blank = kind
-                .default_mechanic()
-                .ok_or(RuntimeError::UnsupportedMechanic)?;
-            mechanism::write(w, id, &blank);
+            let defaults = kind.defaults().ok_or(RuntimeError::UnsupportedMechanic)?;
+            mechanism::write_components(w, id, defaults);
             // The whole row is specified by the caller. A transient machine
             // choice must not pick a different configuration or trim slots.
             for action in fields {

@@ -2,7 +2,7 @@ import type { BeaconConfig, CargoKind, CatalogKind, IdWithQuality, Location, Mec
 import type { MechanicSolutionMap } from './workspace';
 import { compactNumber } from '../format.ts';
 import { locationKey } from './located.ts';
-import { isCargoKind } from './presentation.ts';
+import { isCargoKind, machineKind } from './presentation.ts';
 
 export type ActiveMechanic = MechanicEntry & { amount: number };
 
@@ -67,22 +67,10 @@ export function buildingsFor(entries: readonly ActiveMechanic[], solar: Record<n
     } else buildings.set(key, {key, id: ref.id, quality, kind, exact, ceil: units(exact), estimated});
   }
   for (const {id, mechanic: m, amount} of entries) {
-    switch (m.type) {
-      case 'recipe': add('machine', m.machine, amount); break;
-      case 'mining': add('mining-machine', m.machine, amount); break;
-      case 'process': add('entity', m.machine, amount); break;
-      case 'generator': add('generator', m.generator, amount); break;
-      case 'fusion-generator': add('fusion-generator', m.generator, amount); break;
-      case 'boiler': add('boiler', m.boiler, amount); break;
-      case 'reactor': add('reactor', m.reactor, amount); break;
-      case 'fusion-reactor': add('fusion-reactor', m.reactor, amount); break;
-      case 'solar': {
-        add('solar-panel', m.solar_panel, amount);
-        const balance = solar[id];
-        if (balance && !balance.continuous_daylight && balance.recommended_accumulators != null) {
-          add('accumulator', m.accumulator, amount * balance.recommended_accumulators, true);
-        }
-      }
+    if (m.machine) add(machineKind(m.type), m.machine, amount);
+    const balance = m.accumulator && solar[id];
+    if (balance && !balance.continuous_daylight && balance.recommended_accumulators != null) {
+      add('accumulator', m.accumulator, amount * balance.recommended_accumulators, true);
     }
   }
   return [...buildings.values()].sort(compare);
@@ -136,10 +124,10 @@ export function aggregateBomBucket(entries: readonly ActiveMechanic[], solar: Re
       transports.push({id, transport: m.type, location, item: m.item, rate: amount});
       continue;
     }
-    if ((m.type !== 'recipe' && m.type !== 'mining') || !m.module_config) continue;
+    if (!m.modules) continue;
     const machines = units(amount);
-    for (const module of m.module_config.modules ?? []) count(machineModules, module, amount, machines);
-    for (const config of m.module_config.beacons ?? []) {
+    for (const module of m.modules.modules ?? []) count(machineModules, module, amount, machines);
+    for (const config of m.modules.beacons ?? []) {
       const {beacon, count: towers} = config;
       if (!beacon?.id || !(towers > 0)) continue;
       const modules = contents(config);

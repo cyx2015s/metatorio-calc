@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import { machineKind } from "$lib/mechanics/editor";
   // 插件配置编辑器（复刻旧 egui ModuleConfigEditor）：
   // - 机器插件槽：已填槽图标（点击更换，右键 / × 移除）+ 空槽（点击添加），
   //   展示当前品质的实际槽数。整组配置由后端统一校验和提交。
@@ -39,7 +40,7 @@
 
   const machineId = $derived(entry.mechanic.machine?.id);
   const quality = $derived(entry.mechanic.machine?.quality ?? "normal");
-  const detailKind = $derived(entry.mechanic.type === "mining" ? "mining-machine" : "machine");
+  const detailKind = $derived(machineKind(entry.mechanic.type));
   const machineKey = $derived(JSON.stringify([runtime.prototypeKey, actions.commands.scope, entry.id, detailKind, machineId, quality]));
   let mounted = true;
   onDestroy(() => { mounted = false; });
@@ -49,8 +50,8 @@
   let batchBusy = $state(false);
   let batchNotice = $state<string | null>(null);
 
-  let modules = $derived(entry.mechanic.module_config?.modules ?? []);
-  let beacons = $derived(entry.mechanic.module_config?.beacons ?? []);
+  let modules = $derived(entry.mechanic.modules?.modules ?? []);
+  let beacons = $derived(entry.mechanic.modules?.beacons ?? []);
   let slotCount = $derived(Math.max(moduleSlots(machineDetail, quality) ?? 0, modules.length));
   /** 机器是否吃插件塔效果（EffectReceiver.uses_beacon_effects，未声明按 true）。
    *  false 时不允许添加插件塔——加了也不生效（后端同样忽略其效果与耗电）。 */

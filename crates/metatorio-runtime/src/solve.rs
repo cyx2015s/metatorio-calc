@@ -2259,7 +2259,15 @@ pub fn recipe_item_flow_penalty(
     flow: &Flow,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> f64 {
-    if costs.item_flow_penalty_per_sec <= 0.0 || !matches!(mechanic, Mechanic::Recipe(_)) {
+    item_flow_penalty(crate::MechanicKind::of(mechanic), flow, costs)
+}
+
+pub(crate) fn item_flow_penalty(
+    kind: crate::MechanicKind,
+    flow: &Flow,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> f64 {
+    if costs.item_flow_penalty_per_sec <= 0.0 || kind != crate::MechanicKind::Recipe {
         return 0.0;
     }
     let total_item_flow: f64 = flow

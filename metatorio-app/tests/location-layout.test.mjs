@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import {layoutLocations} from '../src/lib/mechanics/location-layout.ts';
 import {buildNetwork,networkIconQualities} from '../src/lib/mechanics/network.ts';
-import {locatedEntries} from '../src/lib/mechanics/located.ts';
 
 test('explicit transport nodes replace all hidden space delivery links',()=>{
  const planet={kind:'planet',name:'a'},space={kind:'space'},flow={Item:{id:'ore',quality:'rare'}};
- const universe={mechanics:[{id:1,enabled:true,mechanic:{type:'rocket-export',location:planet,item:flow.Item}},{id:2,enabled:true,mechanic:{type:'orbital-drop',location:planet,item:flow.Item}}]};
- const entries=locatedEntries(universe);
+ const universe={mechanics:[{id:1,enabled:true,location:planet,mechanic:{type:'rocket-export',item:flow.Item}},{id:2,enabled:true,location:planet,mechanic:{type:'orbital-drop',item:flow.Item}}]};
+ const entries=universe.mechanics;
  assert.deepEqual(entries.map(e=>e.mechanic.type),['rocket-export','orbital-drop']);
  const model=buildNetwork({entries,index:new Map([[1,[{location:planet,flow,amount:-1},{location:space,flow,amount:1}]],[2,[{location:space,flow,amount:-1},{location:planet,flow,amount:1}]]]),visibleIds:null,solutions:new Map(),solved:false,targets:[],locatedTargets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:true,collapse:false,showUtilities:true,onlyEnabled:false});
  assert.equal(model.edges.length,4);assert.ok(model.edges.every(e=>e.kind!=='compatibility'));

@@ -161,7 +161,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     const location = {kind:'planet', name:'nauvis'};
     p.universes = [{id:7, name:'跨星球工厂', targets:[], target_expressions:[], external_inputs:[],
       strict_source:true, strict_sink:false, budgets:[{metric:'power', min:null, max:15, penalty:null}],
-      mechanics:[{id:101, enabled:true, mechanic:{type:'local', location, mechanic:p.factories[0].mechanics[0].mechanic}}]}];
+      mechanics:[{id:101, enabled:true, location, mechanic:p.factories[0].mechanics[0].mechanic}]}];
     await runtime.refresh();
     await runtime.selectUniverse(7);
   });

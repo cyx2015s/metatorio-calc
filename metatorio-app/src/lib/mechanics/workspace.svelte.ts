@@ -35,7 +35,7 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
   if (primary.quality && primary.quality !== 'normal') {
     parts.push(primary.quality, localize('quality', primary.quality));
   }
-  if (m.machine?.id && !m.process) {
+  if (m.machine?.id && !m.process && primary.role !== 'machine') {
     const mk = machineKind(m.type);
     parts.push(m.machine.id, localize(mk, m.machine.id));
     if (m.machine.quality && m.machine.quality !== 'normal') {
@@ -49,10 +49,10 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
     if (m.fuel.kind === 'item') parts.push(m.fuel.item.id, localize('item', m.fuel.item.id));
     else parts.push(m.fuel.fluid, localize('fluid', m.fuel.fluid));
   }
-  for (const mod of m.module_config?.modules ?? []) {
+  for (const mod of m.modules?.modules ?? []) {
     parts.push(mod.id, localize('module', mod.id));
   }
-  for (const beacon of m.module_config?.beacons ?? []) {
+  for (const beacon of m.modules?.beacons ?? []) {
     parts.push(beacon.beacon.id, localize('beacon', beacon.beacon.id));
     for (const [mod] of beacon.modules) {
       parts.push(mod.id, localize('module', mod.id));

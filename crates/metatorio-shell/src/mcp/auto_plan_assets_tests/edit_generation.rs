@@ -348,6 +348,17 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
             .all(|r| r.error.is_none() && !r.flows.is_empty())
     );
     assert!(full.mechanics[3].error.is_some());
+    let table = payload(
+        mcp.get_planning_state(params(json!({"project":1,"universe":4})))
+            .await
+            .unwrap(),
+    );
+    let rows = &table["universe"]["mechanics"];
+    assert_eq!(rows[0]["location"], planet);
+    assert_eq!(rows[0]["mechanic"]["type"], "solar");
+    assert_eq!(rows[0]["mechanic"]["machine"]["id"], "solar-panel");
+    assert_eq!(rows[1]["mechanic"]["type"], "rocket-export");
+    assert_eq!(rows[2]["mechanic"]["type"], "orbital-drop");
     let request = |id| params(json!({"project":1,"universe":4,"mechanic":id}));
     for (index, expected) in full.mechanics.iter().enumerate() {
         let response = payload(
@@ -358,6 +369,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         assert_eq!(response["edit_guard"], json!(guard));
         assert_eq!(response["mechanic"]["id"], expected.id.0);
         assert_eq!(response["mechanic"]["enabled"], index != 0);
+        assert_eq!(response["mechanic"], rows[index]);
         assert_eq!(response["expansion"], json!(expected));
     }
     assert!(mcp.get_planning_state(request(50)).await.is_err());

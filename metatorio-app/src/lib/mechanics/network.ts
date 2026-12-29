@@ -6,7 +6,8 @@ import type { MechanicSolutionMap } from './workspace';
 import type { Localize } from '../display-labels.ts';
 import { presentFlow, isEnergyFlow, isHeatFlow } from '../dual-var.ts';
 import { compactNumber } from '../format.ts';
-import { isCargoKind, mechanicKindLabels, mechanicPrimary } from './presentation.ts';
+import { selected, selectors } from './editor.ts';
+import { mechanicKindLabels, mechanicPrimary } from './presentation.ts';
 import type { ProcessIndex } from './processes.ts';
 
 export interface NetworkNode {
@@ -51,11 +52,9 @@ export function networkIconQualities(node: NetworkNode): string[] {
     return quality ? [quality] : [];
   }
   return [...new Set(node.entries.flatMap(({mechanic: m}) => {
-    const prototype = m.process ? m.machine : m.type === 'recipe' ? m.recipe : m.type === 'solar' ? m.solar_panel
-      : (m.type === 'generator' || m.type === 'fusion-generator') ? m.generator : m.type === 'boiler' ? m.boiler
-      : (m.type === 'reactor' || m.type === 'fusion-reactor') ? m.reactor : m.type === 'plant' ? m.seed
-      : isCargoKind(m.type) || ['spoil', 'item-fuel', 'item-launch', 'virtual-science'].includes(m.type) ? m.item : undefined;
-    return prototype ? [prototype.quality] : [];
+    const role = selectors(m.type)[0]?.role;
+    const prototype = role && selected(m, role);
+    return typeof prototype === 'object' ? [prototype.quality] : [];
   }))];
 }
 export interface NetworkSource {
@@ -172,7 +171,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
   for (const entry of visibleRows(source.entries, source.visibleIds, source.locationFilter)) {
     if (source.onlyEnabled && !entry.enabled) continue;
     const m = entry.mechanic;
-    const group = source.mergeRecipes && m.type === 'recipe'
+    const group = source.mergeRecipes && m.recipe
       ? JSON.stringify(['recipe', locationKey(entry.location), m.recipe?.id, m.machine?.id]) : String(entry.id);
     const id = `m:${group}`;
     let node = nodes.get(id);
@@ -205,7 +204,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
       node.label += `\n${qualities.map(quality => source.localize('quality', quality)).join(' / ')}`;
     }
     const machine = node.entries[0].mechanic.machine;
-    if (machine) node.label += `\n${source.localize('entity', machine.id)}`;
+    if (machine && mechanicPrimary(node.entries[0].mechanic).role !== "machine") node.label += `\n${source.localize('entity', machine.id)}`;
     node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ' ' + node.label;
     if (node.location) node.search += ` ${locationLabel(node.location,source.localize)}`;
   }

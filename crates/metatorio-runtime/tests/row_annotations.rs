@@ -708,7 +708,11 @@ fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_s
         let DocumentUpdate::Full { document } = update else {
             panic!("expected metadata in full IPC frame")
         };
-        assert_eq!(document, saved.export_document());
+        assert_eq!(document, saved.editor_document());
+        assert_eq!(
+            document.projects[0].row_annotations,
+            saved.export_document().projects[0].row_annotations
+        );
         assert!(cleanup.apply(&mut r).is_err());
         assert!(run.apply(&mut r, 0).is_err());
         assert!(saved.is_current(r.state()));

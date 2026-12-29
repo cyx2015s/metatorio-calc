@@ -106,13 +106,23 @@ impl<T> SnapshotTask<T> {
 
     /// Call outside the runtime mutex, preferably on a blocking worker.
     pub fn resolve(self) -> Result<T, RuntimeError> {
+        self.resolve_with(|_, output| output)
+    }
+
+    /// Inspect the exact World that produced these inputs. The borrow
+    /// cannot escape, even when a caller selects only part of a table.
+    pub fn resolve_with<R>(
+        self,
+        read: impl FnOnce(&ReadSnapshot, T) -> R,
+    ) -> Result<R, RuntimeError> {
         let selected =
             self.view
                 .resolved_inputs(self.project, self.target, &self.source.installed.store)?;
         let inputs = self
             .source
             .assemble(self.project, self.target, selected, self.generation);
-        (self.build)(&self.view, inputs)
+        let output = (self.build)(&self.view, inputs)?;
+        Ok(read(&self.view, output))
     }
 }
 

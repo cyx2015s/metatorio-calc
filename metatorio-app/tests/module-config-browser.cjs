@@ -15,9 +15,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
     const [source, target, mining] = project.factories[0].mechanics;
     source.mechanic.machine.quality = mining.mechanic.machine.quality = 'rare';
     target.mechanic.machine.id = 'limited-machine';
-    target.mechanic.module_config = { modules: [], beacons: [] };
+    target.mechanic.modules = { modules: [], beacons: [] };
     const location = { kind: 'planet', name: 'nauvis' };
-    const local = { id: 101, enabled: true, mechanic: { type: 'local', location, mechanic: structuredClone(mining.mechanic) } };
+    const local = { id: 101, enabled: true, location, mechanic: structuredClone(mining.mechanic) };
     project.universes = [{ id: 7, name: '宇宙工厂', external_inputs: [], strict_source: true, strict_sink: false,
       mechanics: [local], targets: [], target_expressions: [] }];
 
@@ -35,9 +35,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       }
       if (command === 'mechanic_options' && (args.field === 'module' || args.field?.['beacon-module'])) {
         const options = await invoke(command, args);
-        const row = args.request.scope.universe === 7 ? local.mechanic.mechanic
+        const row = args.request.scope.universe === 7 ? local.mechanic
           : project.factories[0].mechanics.find(m => m.id === args.mechanic).mechanic;
-        const tower = args.field === 'module' ? null : row.module_config.beacons[args.field['beacon-module'].beacon];
+        const tower = args.field === 'module' ? null : row.modules.beacons[args.field['beacon-module'].beacon];
         const slots = tower
           ? (towerSlots.module_slots_by_quality[tower.beacon.quality] ?? towerSlots.module_slots) * tower.count
           : (machineSlots.module_slots_by_quality[row.machine.quality] ?? machineSlots.module_slots);
@@ -61,7 +61,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
 
       const { message, expected } = args;
       if (message.scope !== 'edit') throw Error('expected a scoped module edit');
-      const mechanic = message.action.target.universe === 7 ? local.mechanic.mechanic
+      const mechanic = message.action.target.universe === 7 ? local.mechanic
         : project.factories[0].mechanics.find(entry => entry.id === mutation.mechanic).mechanic;
       const action = mutation.action.module;
       game.attempts.push(structuredClone({ expected, message, action }));
@@ -69,8 +69,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       if (expected?.session !== 'browser' || expected.project !== 1 || expected.revision !== game.revision
           || expected.context_generation !== game.generation) throw { code: 'stale-edit', message: '原配置已更新' };
       if (game.reject) throw { code: 'invalid-config', message: '此设备不支持该插件' };
-      const row = mechanic.module_config.beacons[0];
-      if (action['replace-config']) mechanic.module_config = structuredClone(action['replace-config'].config);
+      const row = mechanic.modules.beacons[0];
+      if (action['replace-config']) mechanic.modules = structuredClone(action['replace-config'].config);
       else if (action['set-beacon-count']) row.count = action['set-beacon-count'].count;
       else if (action['set-beacon-share']) row.share = action['set-beacon-share'].share;
       else if (action['set-beacon-module-count']) {
@@ -95,7 +95,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   const original = await page.evaluate(async () => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     window.game.runtime = runtime;
-    return window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.module_config;
+    return window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.modules;
   });
   // Mining stores a resource name only. Its machine has a separate grade.
   await page.locator('[data-mechanic-id="3"] .primary').click();
@@ -247,7 +247,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   // Two normal beacons have four slots. Improving [6, 2] to [4, 2]
   // must be possible without clearing either stack or changing the towers.
   await page.evaluate(async () => {
-    const tower = window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.mechanic.module_config.beacons[0];
+    const tower = window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.modules.beacons[0];
     tower.beacon.quality = 'normal';
     tower.count = 2;
     tower.modules[0][1] = 6;

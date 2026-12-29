@@ -8,7 +8,7 @@ import {solveVersions, type ScopeVersions} from './solve-versions';
 import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
-import { locationKey, mechanicView, universeView } from "$lib/mechanics/located";
+import { locationKey, universeView } from "$lib/mechanics/located";
 import { isCargoKind } from "$lib/mechanics/presentation";
 import { indexProcesses } from "$lib/mechanics/processes";
 import { MechanicCommands, scopeMessage, scopeTarget, type MechanicScope } from "./mechanic-commands";
@@ -1253,15 +1253,12 @@ class RuntimeStore {
     const current = this.positionedRow(scope, entry.id);
     if (!current) return Promise.reject(Error('机制不存在'));
     const {index, row} = current;
-    // Hash the stored row including its location. The visible type keeps
-    // both cargo directions distinct from each other and from local launch.
-    const visible = mechanicView(row);
-    if (locationKey(visible.location) !== locationKey(entry.location)
-        || (visible.mechanic !== entry.mechanic && JSON.stringify(visible.mechanic) !== JSON.stringify(entry.mechanic))) {
-      return Promise.reject(Error('机制配置已改变'));
-    }
+    // The location is a row component even for a local device. A change
+    // of site invalidates a cached preview, a mere enable toggle does not.
+    const identity = (v: MechanicEntry) => JSON.stringify([v.location, v.mechanic]);
+    const hash = identity(row);
+    if (row !== entry && identity(entry) !== hash) return Promise.reject(Error('机制配置已改变'));
     const key = JSON.stringify([scope.kind, scope.project, scope.factory, entry.id]);
-    const hash = JSON.stringify(row.mechanic);
     const environment = this.mechanicEnvironmentKey(scope, entry);
     const request = this.previewRequest(scope);
     const pages = this.pages;
@@ -1269,7 +1266,7 @@ class RuntimeStore {
       const value = await pages.get(request, index, entry.id);
       if (this.mechanicEnvironmentKey(scope, entry) !== environment) throw Error('机制环境已改变');
       const now = this.positionedRow(scope, entry.id)?.row;
-      if (now !== row && (!now || JSON.stringify(now.mechanic) !== hash)) throw Error('机制配置已改变');
+      if (now !== row && (!now || identity(now) !== hash)) throw Error('机制配置已改变');
       return value;
     }, request.revision, environment);
   }

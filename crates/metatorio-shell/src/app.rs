@@ -3003,7 +3003,7 @@ pub async fn editor_facts(
     };
     Ok(store
         .get(group, &name)
-        .map(|r| EditorFacts::read(&store, r)))
+        .map(|r| EditorFacts::for_selection(&store, &kind, r)))
 }
 
 #[cfg(test)]

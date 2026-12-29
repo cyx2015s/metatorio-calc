@@ -83,7 +83,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     const project = window.__layoutDocument.projects[0];
     const p = doc.projects[0], f = p.factories[0];
     const factory = {...project.factories[0], ...f, settings:{planet:null, surface:null, major_quality:'normal'},
-      mechanics:f.mechanics.map(m => ({...m, mechanic:{module_config:{modules:[],beacons:[]}, ...m.mechanic}}))};
+      mechanics:f.mechanics.map(m => ({...m, mechanic:{modules:{modules:[],beacons:[]}, fuel:null, ...m.mechanic}}))};
     const sibling = {...factory, id:33, name:'另一工厂', targets:[], mechanics:[], external_inputs:[]};
     Object.assign(project, p, {settings:{...project.settings, ...p.settings}, factories:[factory, sibling]});
     window.__layoutDocument.schema_version = doc.schema_version;

@@ -60,15 +60,15 @@ test('document updates replace the addressed row and retain all other identities
   for (const located of [false, true]) {
     const previous = fixture();
     const project = previous.projects[0];
-    project.universes = [{ id: 5, mechanics: [{id: 3, mechanic: { type: 'local', location: {kind: 'space'} }}] }];
+    project.universes = [{ id: 5, mechanics: [{id: 3, location:{kind:'space'}, mechanic:{type:'recipe'}}] }];
     const scope = located ? 'universes' : 'factories';
     const row = project[scope][0].mechanics[0];
     const saved = structuredClone(previous);
     const next = structuredClone(saved);
     const entry = next.projects[0][scope][0].mechanics[0];
     entry.enabled = false;
-    const update = { kind: located ? 'universe-row' : 'factory-row', project: 1, base: 8,
-      ...(located ? {universe: 5} : {factory: 2}), index: 0, entry: structuredClone(entry) };
+    const update = { kind: 'row', project: 1, base: 8,
+      scope: located ? {universe: 5} : {factory: 2}, index: 0, entry: structuredClone(entry) };
     const merged = mergeDocument(previous, 8, {revision: 9, update});
     assert.deepEqual(merged, next);
     assert.deepEqual(previous, saved);
@@ -94,17 +94,17 @@ test('session-only revisions retain the exact file and require the accepted base
   for (const revision of [4, 5]) assert.equal(mergeDocument(previous, 5, {revision, update}), undefined);
   assert.equal(mergeDocument(previous, 5, {revision: 8, update: {kind:'current', base:5}}), undefined);
   const entry = {...previous.projects[0].factories[0].mechanics[0], enabled:false};
-  const next = {revision:10, update:{kind:'factory-row', project:1, factory:2, index:0, base:8, entry}};
+  const next = {revision:10, update:{kind:'row', project:1, scope:{factory:2}, index:0, base:8, entry}};
   assert.equal(mergeDocument(previous, 5, next), undefined);
   assert.equal(mergeDocument(previous, 8, next).projects[0].factories[0].mechanics[0].enabled, false);
 });
 
 test('wrong revisions, positions, IDs and scopes request a complete snapshot without mutation', () => {
   const previous = fixture(), saved = structuredClone(previous);
-  const update = {kind: 'factory-row', project: 1, factory: 2, base: 5, index: 0, entry:{id: 3, enabled: false}};
+  const update = {kind: 'row', project: 1, scope:{factory: 2}, base: 5, index: 0, entry:{id: 3, enabled: false}};
   for (const patch of [
-    {base: 2}, {project: 4}, {factory: 9}, {factory: 4}, {index: -1}, {index: 0.5},
-    {index: 1}, {entry: {id: 6}}, {kind: 'universe-row', universe: 2}, {kind: 'current'},
+    {base: 2}, {project: 4}, {scope: {factory: 9}}, {scope: {factory: 4}}, {index: -1}, {index: 0.5},
+    {index: 1}, {entry: {id: 6}}, {scope:{universe:2}}, {scope:{factory:2,universe:2}}, {entry:{...update.entry,location:{kind:'space'}}}, {kind: 'current'},
   ]) {
     assert.equal(mergeDocument(previous, 5, {revision: 6, update: {...update,...patch}}), undefined);
   }

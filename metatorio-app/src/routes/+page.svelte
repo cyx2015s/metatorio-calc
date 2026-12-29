@@ -61,7 +61,7 @@
     type MechanicFocusRequest,
     type MechanicViewMode,
   } from "$lib/mechanics/workspace";
-  import { cargoKinds, mechanicKindLabels, mechanicPrimary } from "$lib/mechanics/presentation";
+  import { cargoKinds, mechanicKindLabels, mechanicPrimary, mechKindGroups } from "$lib/mechanics/presentation";
   import { presentFlow } from "$lib/dual-var";
 
   const LEFT_RAIL_DEFAULT = 324;
@@ -70,46 +70,6 @@
   const RAIL_MAX = 480;
   const LEFT_WIDTH_KEY = "metatorio.leftRailWidth";
   const RIGHT_WIDTH_KEY = "metatorio.rightRailWidth";
-
-  const mechKindGroups: {
-    label: string;
-    items: { kind: MechanicKind; label: string }[];
-  }[] = [
-    {
-      label: "生产加工",
-      items: [
-        { kind: "recipe", label: "配方" },
-        { kind: "mining", label: "采矿" },
-        { kind: "plant", label: "种植" },
-        { kind: "spoil", label: "变质" },
-        { kind: "virtual-science", label: "虚拟科研" },
-      ],
-    },
-    {
-      label: "能源与热力",
-      items: [
-        { kind: "generator", label: "发电机" },
-        { kind: "boiler", label: "锅炉" },
-        { kind: "reactor", label: "反应堆" },
-        { kind: "fusion-reactor", label: "聚变反应堆" },
-        { kind: "fusion-generator", label: "聚变发电机" },
-        { kind: "solar", label: "太阳能" },
-        { kind: "item-fuel", label: "物品燃料" },
-        { kind: "fluid-fuel", label: "流体燃料" },
-        { kind: "fluid-heat", label: "流体热" },
-      ],
-    },
-    {
-      label: "太空物流",
-      items: [{ kind: "item-launch", label: "火箭发射" }],
-    },
-    {
-      label: "地格处理",
-      items: [
-        { kind: "tile-dispose", label: "地格销毁" },
-      ],
-    },
-  ];
 
   function clampRailWidth(value: number): number {
     return Math.round(Math.min(RAIL_MAX, Math.max(RAIL_MIN, value)));
@@ -753,7 +713,7 @@
     const added = currentActions.commands.getEntry(id);
     if (!added) return;
     const primary = mechanicPrimary(added.mechanic);
-    await currentActions.pick(added.id, primary.kind);
+    await currentActions.pick(added.id, primary.role);
   }
 
   function showFactoryInputs() {

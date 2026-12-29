@@ -363,7 +363,7 @@ pub(crate) fn check_launch(
     Ok(())
 }
 
-pub(crate) fn configured_components(
+pub fn configured_components(
     store: &PrototypeStore,
     id: MechanicId,
     row: metatorio_core::mechanic::MechanicComponents<'_>,

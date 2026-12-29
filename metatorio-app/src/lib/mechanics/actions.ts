@@ -1,13 +1,14 @@
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
-import { isCargoKind, mechanicKindLabels, mechanicPrimary } from './presentation';
+import { mechanicKindLabels } from './presentation';
+import { selectors, type PrototypeField } from './editor';
 import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
-import type { CargoKind, CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
+import type { CargoKind, CatalogKind, DualVar, Location, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
 import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
-export type MechanicPickKind = CatalogKind | 'beacon-module';
+export type MechanicPickKind = PrototypeField | 'module' | 'beacon' | 'beacon-module';
 type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'disposalTilesOnly' | 'initialName' | 'initialQuality'>>;
 const preset = (value?: IdWithQuality) => ({ initialName: value?.id, initialQuality: value?.quality });
 
@@ -23,24 +24,6 @@ export interface MechanicEditorHost {
   select(request: SelectorRequest): void;
   confirm(request: ConfirmState): void;
   notice(message: string): void;
-}
-
-/** Used by both the editor's field visibility and the fuel picker. */
-export function fuelDevice(m: Mechanic): { kind: CatalogKind; id: string } | null {
-  switch (m.type) {
-    case 'recipe': return { kind: 'machine', id: m.machine?.id ?? '' };
-    case 'mining': return { kind: 'mining-machine', id: m.machine?.id ?? '' };
-    case 'boiler': return { kind: 'boiler', id: m.boiler?.id ?? '' };
-    case 'reactor':
-    case 'fusion-reactor': return { kind: m.type, id: m.reactor?.id ?? '' };
-    default: return null;
-  }
-}
-
-/** A boiler's water inlet and the energy source's fuel inlet are separate. */
-export function acceptsFuelFluid(detail: EditorFacts | null, fluid: string) {
-  return detail?.machine_energy_source === 'fluid' &&
-    (!detail.fuel_fluid_filter || detail.fuel_fluid_filter === fluid);
 }
 
 /** The same effective capacity is used by the picker, menu and clipboard. */
@@ -145,124 +128,68 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         launch ? {"add-rocket-export": cargo} : {"add-orbital-drop": cargo}, expected);
     });
   }
-  // ── 机制拾取器分发 ──────────────────────────────────────────────
-  async function pick(
-    mechanic: MechanicId,
-    kind: CatalogKind | "beacon-module",
-    a?: number,
-    b?: number,
-  ) {
+  /** One handler per component. Never infer the edited slot from its
+   * catalog: e.g. fuel and working fluid may use the very same picker. */
+  async function pick(mechanic: MechanicId, role: MechanicPickKind, a?: number, b?: number) {
     const entry = getEntry(mechanic);
-    const primary = entry && mechanicPrimary(entry.mechanic);
+    if (!entry) return;
+    const m = entry.mechanic;
+    const { commands, openSelector, ready, review } = beginSelection(mechanic);
     const workTitle = (label: string) => {
-      if (!entry?.mechanic.machine?.id) return label;
-      return entry.mechanic.module_config?.modules?.length
+      if (!m.machine?.id) return label;
+      return m.modules?.modules.length
         ? label + " · 必要时会换机并移除超出槽位的插件"
         : label + " · 必要时会自动换机";
     };
-    const { commands, openSelector, ready, review } = beginSelection(mechanic);
     try {
-      switch (kind) {
-        case "recipe":
-          openSelector(
-            "recipe",
-            workTitle("选择配方"),
-            (name, quality) => review(commands.recipeEdit(mechanic, name, quality)),
-            preset(entry?.mechanic.recipe),
-          );
-          break;
-        case "machine":
-        case "mining-machine": {
-          // The physical pair is checked by the same Rust rules as SetMachine.
-          // In particular, a category match does not override a fixed recipe.
-          const result = await mechanicOptions(runtime.previewRequest(scope), mechanic, "machine");
-          if (!ready()) return;
-          if (result?.kind !== kind) return showNotice("机制类型已改变，请刷新后重试");
-          const mining = kind === "mining-machine";
-          const allowedNames = result.names;
-          if (!allowedNames.length) {
-            return showNotice(mining ? "当前目录没有符合条件的采矿机" : "当前目录没有符合条件的制造机");
+      if (role !== "module" && role !== "beacon" && role !== "beacon-module") {
+        const field = selectors(m.type).find(f => f.role === role);
+        if (!field || m[role] === undefined) return;
+        const { catalog, title } = field;
+        switch (field.role) {
+          case "recipe":
+            return openSelector(catalog, workTitle(title),
+              (name, quality) => review(commands.recipeEdit(mechanic, name, quality)), preset(m.recipe));
+          case "machine": {
+            const options: PickerOptions = preset(m.machine);
+            if (m.recipe || m.resource !== undefined) {
+              const result = await mechanicOptions(runtime.previewRequest(scope), mechanic, "machine");
+              if (!ready()) return;
+              if (!result || result.kind !== catalog) return showNotice("机制类型已改变，请刷新后重试");
+              const label = m.recipe ? "制造机" : "采矿机";
+              if (!result.names.length) return showNotice("当前目录没有符合条件的" + label);
+              options.allowedNames = result.names;
+              options.kinds = [{kind: catalog, label}];
+            }
+            return openSelector(catalog, title,
+              (name, quality) => review(commands.machineEdit(mechanic, name, quality)), options);
           }
-          openSelector(
-            kind,
-            mining ? "选择采矿机" : "选择机器",
-            (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
-            { kinds: [{ kind, label: mining ? "采矿机" : "制造机" }], allowedNames, ...preset(entry?.mechanic.machine) },
-          );
-          break;
+          case "tile":
+            return openSelector(catalog, title, name => commands.setTile(mechanic, name),
+              { kinds: [{kind: catalog, label: "地格"}], initialName: m.tile, disposalTilesOnly: true });
+          case "resource": {
+            const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "resource");
+            return openSelector(catalog, workTitle(title), name => review(commands.resourceEdit(mechanic, name)),
+              {kinds: [{kind: catalog, label: "资源"}], allowedNames: options?.names, initialName: m.resource});
+          }
+          case "fluid": {
+            const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "working-fluid");
+            return openSelector(catalog, title, name => commands.setFluid(mechanic, name),
+              {allowedNames: options?.names, initialName: m.fluid});
+          }
+          case "item": {
+            const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "item");
+            return openSelector(catalog, title, (name, quality) => commands.setItem(mechanic, name, quality),
+              {allowedNames: options?.names, ...preset(m.item)});
+          }
+          case "accumulator":
+            return openSelector(catalog, title,
+              (name, quality) => commands.setAccumulator(mechanic, name, quality), preset(m.accumulator));
+          case "process":
+            return; // ProcessChoices commits the complete opaque selection.
         }
-        case "tile": {
-          if (entry?.mechanic.type !== "tile-dispose") return;
-          openSelector(
-            "tile",
-            "选择可销毁物品的地格",
-            (name) => commands.setTile(mechanic, name),
-            { kinds: [{ kind, label: "地格" }], initialName: entry.mechanic.tile, disposalTilesOnly: true },
-          );
-          break;
-        }
-        case "resource": {
-          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "resource");
-          openSelector(
-            "resource",
-            workTitle("选择资源"),
-            (name) => review(commands.resourceEdit(mechanic, name)),
-            { kinds: [{ kind, label: "资源" }], allowedNames: options?.names, initialName: entry?.mechanic.resource },
-          );
-          break;
-        }
-        case "fluid": {
-          const mechKind = entry?.mechanic.type;
-          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "working-fluid");
-          openSelector(
-            "fluid",
-            mechKind === "fluid-fuel" ? "选择热值流体（燃料）" : mechKind === "fluid-heat" ? "选择提热流体" : "选择流体",
-            (name) => commands.setFluid(mechanic, name),
-            { allowedNames: options?.names, initialName: entry?.mechanic.fluid },
-          );
-          break;
-        }
-        case "item": {
-          if (!entry) return;
-          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "item");
-          const titles: Partial<Record<Mechanic["type"], string>> = {
-            "virtual-science": "选择科研包", spoil: "选择会变质的物品", plant: "选择种子",
-            "item-fuel": "选择燃料", "item-launch": "选择发射物品",
-          };
-          openSelector(
-            "item",
-            isCargoKind(entry.mechanic.type) ? cargoTitle(entry.mechanic.type) : titles[entry.mechanic.type] ?? "选择物品",
-            (name, quality) => commands.setItem(mechanic, name, quality),
-            { allowedNames: options?.names, initialName: primary?.name, initialQuality: primary?.quality },
-          );
-          break;
-        }
-        case "generator":
-        case "fusion-generator":
-        case "boiler":
-        case "reactor":
-        case "fusion-reactor":
-        case "solar-panel": {
-          const title = ({
-            generator: "选择发电机", "fusion-generator": "选择聚变发电机", boiler: "选择锅炉",
-            reactor: "选择反应堆", "fusion-reactor": "选择聚变反应堆", "solar-panel": "选择太阳能板",
-          } as const)[kind];
-          openSelector(
-            kind,
-            title,
-            (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
-            { initialName: primary?.name, initialQuality: primary?.quality },
-          );
-          break;
-        }
-        case "accumulator":
-          openSelector(
-            "accumulator",
-            "选择蓄电器",
-            (name, quality) => commands.setAccumulator(mechanic, name, quality),
-            preset(entry?.mechanic.accumulator),
-          );
-          break;
+      }
+      switch (role) {
         case "module": {
           const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "module");
           if (!ready()) return;
@@ -271,7 +198,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             return showNotice(`插件槽已满（${options.slots} 个）`);
           // 编辑已有槽位：预选当前插件（只改品质也可确认）。
           const currentModule =
-            a != null ? entry?.mechanic.module_config?.modules[a] : undefined;
+            a != null ? m.modules?.modules[a] : undefined;
           openSelector(
             "module",
             options ? "选择插件" : "选择插件（先选择机器）",
@@ -282,7 +209,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         }
         case "beacon": {
           const beacon = a ?? 0;
-          const current = entry?.mechanic.module_config?.beacons[beacon]?.beacon;
+          const current = m.modules?.beacons[beacon]?.beacon;
           openSelector("beacon", "选择插件塔", (name, quality) =>
             commands
               .moduleMessage(mechanic, {
@@ -296,7 +223,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         case "beacon-module": {
           const beacon = a ?? 0;
           const moduleIdx = b ?? 0;
-          const beaconCfg = entry?.mechanic.module_config?.beacons[beacon];
+          const beaconCfg = m.modules?.beacons[beacon];
           const beaconModuleCount = beaconCfg?.modules.length ?? 0;
           const current = beaconCfg?.modules[moduleIdx]?.[0];
           const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, {"beacon-module": {beacon}});
@@ -338,8 +265,8 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   async function pickFuel(mechanic: MechanicId) {
     const { commands, openSelector, ready } = beginSelection(mechanic);
     const m = getEntry(mechanic)?.mechanic;
-    const device = m && fuelDevice(m);
-    if (!m || !device?.id) return;
+    const device = m?.machine;
+    if (!m || m.fuel === undefined || !device?.id) return;
     try {
       const inlet = await mechanicOptions(runtime.previewRequest(scope), mechanic, "fuel");
       if (!ready()) return;
@@ -358,7 +285,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
       const quality = item && runtime.catalogIndex?.qualities.includes(item.quality) ? item.quality : undefined;
       openSelector(kind, "选择燃料", (id, quality) => {
         const current = getEntry(mechanic)?.mechanic;
-        if (current?.type !== m.type || fuelDevice(current)?.id !== device.id) {
+        if (current?.type !== m.type || current.machine?.id !== device.id || current.machine.quality !== device.quality) {
           return showNotice("设备或数据源已更换，请重新选择燃料");
         }
         if (kind === "item") return commands.setFuel(mechanic, {kind, item: {id, quality}});
@@ -374,7 +301,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   function addBeacon(mechanic: MechanicId) {
     const { commands, openSelector } = beginSelection(mechanic);
     openSelector("beacon", "选择插件塔（添加）", (name, quality) => {
-      const existing = getEntry(mechanic)?.mechanic.module_config?.beacons ?? [];
+      const existing = getEntry(mechanic)?.mechanic.modules?.beacons ?? [];
       // 重复按 IdWithQuality 判等：同种插件塔不同品质允许并存
       if (
         existing.some(

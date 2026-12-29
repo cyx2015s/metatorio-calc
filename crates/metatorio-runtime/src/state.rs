@@ -798,45 +798,34 @@ impl Edit<'_> {
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         use crate::UniverseAction::*;
-        use metatorio_core::OrbitalCargoMechanic;
+        use read::ReadContent;
         let scope = AnalysisScope::Universe(universe);
-        let (mechanic, initial) = match action {
-            Table(edit) => return self.edit_table(project, universe, edit),
+        match action {
+            Table(edit) => self.edit_table(project, universe, edit),
             SetMechanicLocation { mechanic, location } => {
                 let changed = self.set_location((project, scope, mechanic), location)?;
-                return Ok(Outcome::solve_if(changed, project, scope));
+                Ok(Outcome::solve_if(changed, project, scope))
             }
-            AddMechanic { location, mechanic } => (
-                LocatedMechanic::Local(LocalLocatedMechanic {
-                    location,
-                    mechanic: mechanic
-                        .kind
-                        .default_mechanic()
-                        .ok_or(RuntimeError::UnsupportedMechanic)?,
-                }),
-                mechanic.initial,
-            ),
-            AddRocketExport { location, item } => (
-                LocatedMechanic::RocketExport(OrbitalCargoMechanic { location, item }),
+            AddMechanic { location, mechanic } => {
+                self.add_local(project, scope, Some(&location), mechanic, store)
+            }
+            AddRocketExport { location, item } => self.insert_mechanic(
+                project,
+                scope,
+                Some(&location),
+                ReadContent::RocketExport(&item),
                 None,
+                store,
             ),
-            AddOrbitalDrop { location, item } => (
-                LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic { location, item }),
+            AddOrbitalDrop { location, item } => self.insert_mechanic(
+                project,
+                scope,
+                Some(&location),
+                ReadContent::OrbitalDrop(&item),
                 None,
+                store,
             ),
-        };
-        if store.is_none()
-            && let LocatedMechanic::RocketExport(route) | LocatedMechanic::OrbitalDrop(route) =
-                &mechanic
-        {
-            crate::validate::cargo(None, &route.location, &route.item)?;
         }
-        let entry = crate::UniverseMechanicEntry {
-            id: self.allocate_id(),
-            enabled: true,
-            mechanic,
-        };
-        self.insert_mechanic(project, scope, &entry, initial, store)
     }
 
     fn set_budgets(
@@ -868,11 +857,7 @@ impl Edit<'_> {
                 let changed = self.change_context(project_id, factory_id, action)?;
                 Ok(Outcome::solve_if(changed, project_id, scope))
             }
-            FactoryAction::AddMechanic(new) => {
-                let entry = MechanicEntry::new(self.allocate_id(), new.kind)
-                    .ok_or(RuntimeError::UnsupportedMechanic)?;
-                self.insert_mechanic(project_id, scope, &entry, new.initial, store)
-            }
+            FactoryAction::AddMechanic(new) => self.add_local(project_id, scope, None, new, store),
         }
     }
 

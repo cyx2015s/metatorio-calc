@@ -290,6 +290,7 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
             .revision
     };
     let old = read(0).await.unwrap();
+    let pinned = flow_task(host.state(), PROJECT, FACTORY).await.unwrap();
     let changed = edit(AppMessage::edit(
         PROJECT,
         FACTORY,
@@ -299,6 +300,16 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
         },
     ));
     assert!(read(0).await.is_err());
+    // The old task must expand the original setting and publish the
+    // corresponding role, even after a new value has been committed.
+    let (config, flow) = factory_row_preview(host.state(), pinned, 1).await.unwrap();
+    assert_eq!(config.mechanic.input, Some(Some(65.into())));
+    assert_eq!(
+        flow.into_iter()
+            .map(|(flow, rate)| (None, flow, rate))
+            .collect::<MechanicColumn>(),
+        old[0].as_ref().unwrap().flows
+    );
     let new = read(changed).await.unwrap();
     assert_ne!(new, old);
     let undo = edit(AppMessage::History(HistoryAction::Undo));

@@ -611,8 +611,19 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     let saved = payload(mcp.dispatch(args(500.01)).await.unwrap());
     assert_eq!(saved["changed"], true);
     let edited = read();
-    let projected = serde_json::to_value(&edited.projects[0].factories[0].mechanics[0]).unwrap();
-    assert_eq!(projected["mechanic"]["heat_temperature"], 500.01);
+    let saved_row = serde_json::to_value(&edited.projects[0].factories[0].mechanics[0]).unwrap();
+    assert_eq!(saved_row["mechanic"]["heat_temperature"], 500.01);
+    // File keys are independent of editor roles. Automatic temperatures are
+    // editable slots even after undo, so they must survive as explicit nulls.
+    let editor_delta = |base: u64, heat: Option<f64>| {
+        json!({
+            "kind":"row", "project":1, "scope":{"factory":2}, "base":base, "index":0,
+            "entry":{"id":3,"enabled":true,"mechanic":{
+                "type":"boiler","machine":{"id":"heat-exchanger","quality":"normal"},
+                "fluid":"water","input":null,"output":null,"heat":heat,"fuel":null
+            }}
+        })
+    };
     let delta = crate::app::sync_document(&mcp.host, Some(0))
         .await
         .unwrap()
@@ -639,9 +650,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     );
     assert_eq!(
         serde_json::to_value(&delta.update).unwrap(),
-        json!({
-            "kind":"factory-row", "project":1, "factory":2, "base":0, "index":0, "entry":projected
-        })
+        editor_delta(0, Some(500.01))
     );
     let undo = crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Undo))
         .await
@@ -657,8 +666,8 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     assert_eq!(restored.revision, undo.revision);
     assert!(restored.history.can_redo);
     assert_eq!(
-        serde_json::to_value(&restored.update).unwrap()["entry"],
-        serde_json::to_value(&doc.projects[0].factories[0].mechanics[0]).unwrap()
+        serde_json::to_value(&restored.update).unwrap(),
+        editor_delta(delta.revision, None)
     );
     assert_eq!(read(), doc);
     let replay = payload(mcp.dispatch(args(500.01)).await.unwrap());
