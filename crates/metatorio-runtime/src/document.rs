@@ -6,6 +6,7 @@ use metatorio_core::{
 use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub(crate) mod annotations;
 pub use annotations::{AnnotationRow, RowAnnotationKind, SavedRowAnnotation};
@@ -743,8 +744,29 @@ pub struct PlanningPreferences {
     /// 未设置上限时保留所有合格机型。显式偏好机型始终保留。
     pub alternative_count: Option<usize>,
     pub machine_preferences: Vec<IdWithQuality>,
+    /// 仅限制自动生成的工作点。空列表允许所有已安装的来源。
+    pub process_filters: Vec<ProcessFilter>,
     pub enumerate_modules: Vec<IdWithQuality>,
     pub enumerate_beacons: Vec<AutoBeaconPlan>,
+}
+
+/// 同一工作点必须满足该来源的全部维度。来源版本、键和值均按原文匹配。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessFilter {
+    pub provider: String,
+    pub revision: u32,
+    #[serde(deserialize_with = "process_facets")]
+    #[cfg_attr(feature = "specta", specta(type = BTreeMap<String, String>))]
+    pub facets: BTreeMap<String, String>,
+}
+
+fn process_facets<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    // A repeated key must not silently replace an earlier restriction.
+    BTreeMap::deserialize(metatorio_json::unique_value(d)?).map_err(serde::de::Error::custom)
 }
 
 /// 自动规划插件塔布局策略。

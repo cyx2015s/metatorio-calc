@@ -99,6 +99,7 @@ fn build_nauvis_doc(name: &str, targets: Vec<(DualVar, f64)>) -> AppDocument {
         enumerate_beacons: Vec::new(),
         preserve_existing_mechanics: false,
         ignore_surface_conditions: false,
+        process_filters: Vec::new(),
     };
 
     let flow_targets = targets

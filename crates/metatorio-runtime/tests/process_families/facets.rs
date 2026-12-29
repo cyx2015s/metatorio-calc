@@ -3,6 +3,9 @@
 use super::*;
 use processes::{Declaration, Facet};
 
+#[path = "filters.rs"]
+mod filters;
+
 fn attr(key: &str, label: &str, value: &str, text: &str) -> Facet {
     Facet {
         key: key.into(),
@@ -14,6 +17,15 @@ fn attr(key: &str, label: &str, value: &str, text: &str) -> Facet {
 
 fn batch(calls: Arc<AtomicUsize>, fault: &'static str) -> Games {
     let mut app = App::new().add(factorio::install);
+    if fault == "peer" {
+        app.provide::<Provider>(processes::provider(
+            "peer",
+            3,
+            "Sorting",
+            "Batch",
+            Sorter::default(),
+        ));
+    }
     app.provide::<Provider>(processes::compiled_provider(
         "sorter",
         3,
@@ -55,7 +67,9 @@ fn batch(calls: Arc<AtomicUsize>, fault: &'static str) -> Games {
                 "repeat" => second.facets.push(attr("screen", "筛网", "fine", "细筛")),
                 "whitespace" => second.facets[0].value = " quiet".into(),
                 "title" => second.title = " ".into(),
-                "" => (),
+                "sparse" => second.facets[1] = attr("screen", "筛网", "fine", "细筛"),
+                "steam" => second.process = Heater.expand(catalog, &"vapor".into())?,
+                "" | "peer" => (),
                 _ => unreachable!(),
             }
             Ok(rows)

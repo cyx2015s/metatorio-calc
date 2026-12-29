@@ -304,6 +304,7 @@ pub(crate) fn prepare_candidates<'a>(
         mut inputs,
         selections,
     } = source;
+    let processes = providers.processes.clone();
     let mut environment = SurfaceEnvironment::new(store, options, providers);
     environment.exclusions = inputs.exclusions.clone();
     // A pinned user outlet may have no corresponding prototype temperature.
@@ -338,6 +339,7 @@ pub(crate) fn prepare_candidates<'a>(
         // Automatic discovery requires an actual unlock. Explicit equipment
         // preferences can also name grades that have no unlock in this dump.
         let access = ProcessAccess {
+            processes,
             // Standalone callers can supply recipe progression separately
             // from equipment availability. A mode unlock is work-specific.
             progression: accessibility.or(options.accessibility.as_ref()),
@@ -387,14 +389,21 @@ pub(crate) fn prepare_candidates<'a>(
 }
 
 struct ProcessAccess<'a> {
+    processes: process_filters::Selection<'a>,
     progression: Option<&'a Accessibility>,
     automatic: Vec<String>,
 }
 
 impl ProcessAccess<'_> {
-    fn unlocked(&self, mode: &metatorio_core::process::FrozenProcess) -> bool {
-        self.progression
-            .is_none_or(|access| mode.research_met(access))
+    fn allows(
+        &self,
+        key: &metatorio_core::ProcessKey,
+        mode: &metatorio_core::process::FrozenProcess,
+    ) -> bool {
+        self.processes.allows(key, mode)
+            && self
+                .progression
+                .is_none_or(|access| mode.research_met(access))
     }
 }
 
@@ -409,7 +418,7 @@ fn enumerate_processes(
 ) -> Result<(), String> {
     for (key, mode) in metatorio_core::Processes::modes(store) {
         if mode.intake_rate().is_some()
-            || !access.unlocked(mode)
+            || !access.allows(key, mode)
             || mode
                 .required_tile()
                 .is_some_and(|tile| !environment.site.permits_tile(tile))
@@ -515,7 +524,7 @@ fn pick_intake<'a>(
     let major = quality_at(ctx, options.major_quality);
     let rate = |id: &str, grade: &str| {
         let (key, mode) = family.get(id, grade)?;
-        (access.unlocked(mode) && !environment.exclusions.blocks_process(key))
+        (access.allows(key, mode) && !environment.exclusions.blocks_process(key))
             .then_some(mode.intake_rate()?)
     };
     let candidates = family
@@ -1012,6 +1021,7 @@ pub(crate) mod families;
 pub(crate) mod fluids;
 mod for_solve;
 pub(crate) mod launch;
+pub(crate) mod process_filters;
 mod quote_index;
 mod solar;
 

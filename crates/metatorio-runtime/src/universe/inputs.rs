@@ -91,7 +91,7 @@ impl<'a> UniverseInputs<'a> {
         &'s self,
         measured: MeasuredGrades<'s>,
     ) -> Result<CandidateSites<'s>, crate::RuntimeError> {
-        let providers = candidates::selected(&self.snapshot.games)?;
+        let providers = candidates::selected(self.snapshot)?;
         Ok(CandidateSites {
             providers,
             inputs: self,

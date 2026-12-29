@@ -1144,6 +1144,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         enumerate_beacons: cfg.beacons.clone(),
         preserve_existing_mechanics: false,
         ignore_surface_conditions: false,
+        process_filters: Vec::new(),
     };
 
     let targets: Vec<FlowTarget> = cfg

@@ -96,6 +96,7 @@ fn make_nauvis_project(
         enumerate_beacons: beacons,
         preserve_existing_mechanics: false,
         ignore_surface_conditions: false,
+        process_filters: Vec::new(),
     };
 
     let factory = FactoryDocument {
@@ -358,6 +359,7 @@ fn make_universe_project(
         enumerate_beacons: beacons,
         preserve_existing_mechanics: false,
         ignore_surface_conditions: false,
+        process_filters: Vec::new(),
     };
 
     // 宇宙工厂：行星天然矿藏与太空星块由隐式来源自动提供，这里只给各星球少量电网/外部基准

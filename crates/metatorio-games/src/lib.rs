@@ -670,7 +670,9 @@ impl<'a, C: Capability> Selected<'a, C> {
     }
 }
 
-fn validate_id(id: &str) -> Result<(), String> {
+/// Check a stored reference using the same case-sensitive registration
+/// syntax as installed games, services and providers.
+pub fn validate_id(id: &str) -> Result<(), String> {
     if !id.starts_with(|c: char| c.is_ascii_alphanumeric())
         || !id
             .bytes()

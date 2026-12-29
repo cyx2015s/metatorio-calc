@@ -570,8 +570,7 @@ impl Mechanism for Heater {
     }
 }
 
-#[test]
-fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
+fn thermal_press() -> Value {
     let mut data = raw();
     data["fluid"] =
         json!({"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1kJ"}});
@@ -582,6 +581,21 @@ fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
         "energy_source":{"type":"fluid","fluid_box":{"filter":"steam"},
             "scale_fluid_usage":true,"minimum_input_temperature":120,"maximum_input_temperature":300}
     });
+    data
+}
+
+fn sees_grade(rt: &Runtime) -> bool {
+    solve::factory_candidates(&rt.solve_snapshot_inputs(P,F).unwrap()).unwrap().iter()
+            .any(|row| {
+                let r=row.references();
+                r.recipe.is_some() && r.machine.unwrap().id == "press"
+                  && matches!(r.fuel,Some(metatorio_core::Fuel::Fluid{fluid,temperature:Some(t)}) if fluid=="steam" && f64::from(*t)==165.)
+            })
+}
+
+#[test]
+fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
+    let data = thermal_press();
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(processes::provider(
         "heat",
@@ -591,14 +605,6 @@ fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
         Heater,
     ));
     let games = app.try_finish(Games::assemble).unwrap();
-    let sees_grade = |rt: &Runtime| {
-        solve::factory_candidates(&rt.solve_snapshot_inputs(P,F).unwrap()).unwrap().iter()
-            .any(|row| {
-                let r=row.references();
-                r.recipe.is_some() && r.machine.unwrap().id == "press"
-                  && matches!(r.fuel,Some(metatorio_core::Fuel::Fluid{fluid,temperature:Some(t)}) if fluid=="steam" && f64::from(*t)==165.)
-            })
-    };
     assert!(!sees_grade(&setup(
         document(),
         factorio::bundled(),

@@ -81,6 +81,7 @@ pub struct Ranked;
 pub(crate) struct Providers<'a> {
     pub(super) generator: &'a dyn Generator,
     pub(super) variants: Vec<(&'a str, &'a <Variants as Capability>::Provider)>,
+    pub(super) processes: super::process_filters::Selection<'a>,
 }
 
 pub(crate) struct Source<'a> {
@@ -97,6 +98,7 @@ impl<'a> Source<'a> {
             providers: Providers {
                 generator: &Ranked,
                 variants: Vec::new(),
+                processes: Default::default(),
             },
         }
     }
@@ -114,7 +116,7 @@ impl<'a> Source<'a> {
         Ok(Self {
             inputs,
             selections: None,
-            providers: selected(&snapshot.games)?,
+            providers: selected(snapshot)?,
         })
     }
 }
@@ -126,8 +128,9 @@ impl Default for Source<'_> {
 }
 
 pub(crate) fn selected(
-    games: &metatorio_games::Games,
+    snapshot: &crate::ProjectSnapshot,
 ) -> Result<Providers<'_>, crate::RuntimeError> {
+    let games = &snapshot.games;
     let generator = games
         .select::<Candidates>(None)
         .map_err(crate::RuntimeError::InvalidValue)?
@@ -141,6 +144,10 @@ pub(crate) fn selected(
     Ok(Providers {
         generator,
         variants,
+        processes: super::process_filters::Selection::checked(
+            &snapshot.store,
+            &snapshot.selected.planning.process_filters,
+        )?,
     })
 }
 

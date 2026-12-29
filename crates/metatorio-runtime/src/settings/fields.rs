@@ -220,6 +220,30 @@ impl SettingField for MachinePreferences {
     .validate(|list| unique(list.iter()));
 }
 
+pub struct ProcessFilters;
+impl SettingField for ProcessFilters {
+    type Value = Vec<document::ProcessFilter>;
+    const DEFINITION: Definition<Self::Value> = Definition::<Self::Value>::builtin(
+        "process_filters",
+        "工作点限制",
+        SettingImpact::Planning,
+        |_, p| &p.process_filters,
+        |_, p| &mut p.process_filters,
+    )
+    .validate(|filters| {
+        let valid = |s: &str| !s.is_empty() && s.trim() == s && !s.contains(char::is_control);
+        unique(filters.iter().map(|f| &f.provider))
+            && filters.iter().all(|f| {
+                f.revision != 0
+                    && metatorio_games::validate_id(&f.provider).is_ok()
+                    && !f.facets.is_empty()
+                    && f.facets
+                        .iter()
+                        .all(|(key, value)| valid(key) && valid(value))
+            })
+    });
+}
+
 pub struct EnumerateModules;
 impl SettingField for EnumerateModules {
     type Value = Vec<IdWithQuality>;
@@ -417,6 +441,7 @@ pub const CATALOG: &[Field] = &[
          "description": "null 允许所有合格机型。正整数将每项操作补选至指定机型数，可能漏掉可行或更优方案。合格偏好全部保留，同一机型的多个品质只占一个名额。"
     })).compact("候选机器数量"),
     field::<MachinePreferences>(PLANNING),
+    direct::<ProcessFilters>(PLANNING),
     field::<EnumerateModules>(PLANNING),
     field::<EnumerateBeacons>(PLANNING),
     direct::<ReactorNeighbours>(ESTIMATES),

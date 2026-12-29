@@ -39,8 +39,8 @@ pub use document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, CURRENT_SCHEMA_VERSION, ExternalInput,
     FactoryDocument, FactorySettings, FlowTarget, InfiniteTechLevel, LocatedExternalInput,
     LocatedTarget, MechanicEntry, MechanicKind, MechanicRows, Milestone, PlanningPreferences,
-    ProjectDocument, ProjectSettings, RecipeProductivity, TargetExpression, TargetTerm, TimeScale,
-    UniverseDocument, UniverseMechanicEntry,
+    ProcessFilter, ProjectDocument, ProjectSettings, RecipeProductivity, TargetExpression,
+    TargetTerm, TimeScale, UniverseDocument, UniverseMechanicEntry,
 };
 pub use id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,

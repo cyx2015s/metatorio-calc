@@ -131,8 +131,8 @@ impl SettingRegistry {
         Ok(())
     }
 
-    /// Register or update the defaults. The 18 legacy fields have a direct
-    /// projection; installed extensions without one keep their own defaults.
+    /// Built-in settings project directly from the document defaults.
+    /// Installed extensions without a projection keep their own defaults.
     pub fn write_project(
         &self,
         world: &mut World,

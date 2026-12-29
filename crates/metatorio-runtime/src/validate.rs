@@ -657,6 +657,9 @@ pub(crate) fn validate_setting(
         SettingAction::SetValue(value) => {
             use crate::settings::fields;
             value.direct()?;
+            if let Some(filters) = value.get::<fields::ProcessFilters>() {
+                crate::auto_plan::process_filters::Selection::checked(store, filters)?;
+            }
             if let Some(estimates) = value.get::<fields::ReactorNeighbours>() {
                 for name in estimates.keys() {
                     require(store, PrototypeGroup::Entity, "反应堆", name)?;
