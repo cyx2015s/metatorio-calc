@@ -152,7 +152,7 @@ async function seed(page, count, withHeat = false) {
      const heat=withHeat&&args.kind==='boiler'?5000:null;
      return {kind:args.kind,name:args.name,localized_name:names[args.name]||args.name,module_slots:args.kind==='beacon'?2:3,uses_beacon_effects:true,machine_energy_source:heat?'heat':'electric',heat_working_temperature:heat,boiler_mode:'heat-fluid-inside',boiler_burns_fluid:false,ingredients:[],results:args.kind==='recipe'?[product,{...product,productivity:2}]:[],categories:[],fuel_value_j:null,fuel_categories:[],rocket_launch_products:[],surface_conditions:[],calculation:{stats:args.kind==='recipe'?[stat('craft-time',2,'seconds')]:[],qualities,tile}};
     }
-    if(command==='preview_local_edit')return {machine:null,removed_modules:0,cleared_fields:[],issues:[]};
+    if(command==='preview_local_edit')return {changed:true,machine:null,removed_modules:0,cleared_fields:[],issues:[]};
     if(command==='mechanic_options') {
      const {project,scope}=args.request;
      const p=doc.projects.find(p=>p.id===project);

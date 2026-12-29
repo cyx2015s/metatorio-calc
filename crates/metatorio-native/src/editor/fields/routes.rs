@@ -1,0 +1,96 @@
+//! Both cargo directions name the planet end of a route. A local
+//! production row can also be on a space platform. These are direct
+//! commands, guarded by the same row version as the prototype picker.
+use super::{AppMessage, ComboBox, MechanicAction, PrototypeStore, Row, Scope, Ui, WARN};
+use metatorio_core::{LaunchChoice, Location};
+use metatorio_data::store::PrototypeGroup;
+use metatorio_runtime::{UniverseAction, analysis::AnalysisScope, validate::MechanicPicker};
+
+fn launch_title(choice: &LaunchChoice) -> &str {
+    match choice {
+        LaunchChoice::Slots => "按槽位",
+        LaunchChoice::Weight => "按重量",
+        LaunchChoice::Silo(name) => name,
+    }
+}
+
+pub(super) fn show(
+    ui: &mut Ui,
+    store: &PrototypeStore,
+    scope: Scope,
+    row: Row<'_>,
+) -> Option<AppMessage> {
+    if let (AnalysisScope::Universe(universe), Some(location)) = (scope.target, row.location) {
+        let choice = ComboBox::from_id_salt("location")
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(format!("地点 · {location}"))
+            .show_ui(ui, |ui| {
+                let mut planet = None;
+                if row.local().is_some()
+                    && ui
+                        .selectable_label(location == &Location::Space, "太空")
+                        .clicked()
+                {
+                    planet = Some(Location::Space);
+                }
+                for p in store.group(PrototypeGroup::Planet) {
+                    let active = matches!(location, Location::Planet(name) if name == &p.name);
+                    if ui.selectable_label(active, &p.name).clicked() {
+                        planet = Some(Location::Planet(p.name.clone()));
+                    }
+                }
+                planet
+            })
+            .inner
+            .flatten();
+        if let Some(chosen) = choice.filter(|v| v != location) {
+            return Some(AppMessage::Universe {
+                project: scope.project,
+                universe,
+                action: UniverseAction::SetMechanicLocation {
+                    mechanic: row.id,
+                    location: chosen,
+                },
+            });
+        }
+    }
+    let initial = row.local()?.launch?;
+    let choice = ComboBox::from_id_salt("launch")
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(format!("发射 · {}", launch_title(initial)))
+        .show_ui(ui, |ui| {
+            let mut selected = None;
+            for mode in [LaunchChoice::Slots, LaunchChoice::Weight] {
+                if ui
+                    .selectable_label(initial == &mode, launch_title(&mode))
+                    .clicked()
+                {
+                    selected = Some(mode);
+                }
+            }
+            match MechanicPicker::LaunchSilo.for_content(store, row.content) {
+                Ok(Some(mut choices)) => {
+                    for name in choices.names_mut().iter() {
+                        if ui
+                            .selectable_label(initial.silo() == Some(name.as_str()), name)
+                            .clicked()
+                        {
+                            selected = Some(LaunchChoice::Silo(name.clone()));
+                        }
+                    }
+                }
+                Err(e) => {
+                    ui.colored_label(WARN, e.to_string());
+                }
+                Ok(None) => {}
+            }
+            selected
+        })
+        .inner
+        .flatten();
+    choice
+        .filter(|v| v != initial)
+        .map(|chosen| scope.edit(row.id, MechanicAction::SetLaunch(chosen)))
+}

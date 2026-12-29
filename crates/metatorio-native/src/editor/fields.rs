@@ -12,20 +12,27 @@ use metatorio_runtime::{
 
 mod fuel;
 mod production;
+mod routes;
 use fuel::FuelDraft;
 
-struct TemperatureField {
-    kind: TemperatureEdit,
+enum Number {
+    Temperature(TemperatureEdit),
+    Neighbours(Option<u8>),
+}
+
+struct NumberField {
+    kind: Number,
     original: String,
     text: String,
 }
 
-impl TemperatureField {
-    fn new(kind: TemperatureEdit) -> Self {
+impl NumberField {
+    fn new(kind: Number) -> Self {
         use TemperatureEdit::*;
         let original = match kind {
-            Input(n) | Output(n) | Fuel(n) => n.map(|n| n.to_string()),
-            Heat(n) => n.map(|n| n.to_string()),
+            Number::Temperature(Input(n) | Output(n) | Fuel(n)) => n.map(|n| n.to_string()),
+            Number::Temperature(Heat(n)) => n.map(|n| n.to_string()),
+            Number::Neighbours(n) => n.map(|n| n.to_string()),
         }
         .unwrap_or_default();
         Self {
@@ -38,26 +45,34 @@ impl TemperatureField {
     fn label(&self) -> &'static str {
         use TemperatureEdit::*;
         match self.kind {
-            Input(_) => "输入温度",
-            Output(_) => "输出温度",
-            Heat(_) => "热源温度",
-            Fuel(_) => "燃料温度",
+            Number::Temperature(Input(_)) => "输入温度",
+            Number::Temperature(Output(_)) => "输出温度",
+            Number::Temperature(Heat(_)) => "热源温度",
+            Number::Temperature(Fuel(_)) => "燃料温度",
+            Number::Neighbours(_) => "相邻数量",
         }
     }
 
-    fn parse(&self) -> Result<TemperatureEdit, &'static str> {
+    fn parse(&self) -> Result<MechanicAction, &'static str> {
         use TemperatureEdit::*;
         let s = self.text.trim();
+        let Number::Temperature(kind) = self.kind else {
+            let n = (!s.is_empty())
+                .then(|| s.parse::<u8>())
+                .transpose()
+                .map_err(|_| "请输入 0 到 255 的整数，或留空继承项目估计。")?;
+            return Ok(MechanicAction::SetNeighbours(n));
+        };
         let value = (!s.is_empty())
             .then(|| s.parse::<Temperature>())
             .transpose()
             .map_err(|_| "请输入可表示的有限温度，或留空恢复默认。")?;
-        Ok(match self.kind {
+        Ok(MechanicAction::SetTemperature(match kind {
             Input(_) => Input(value),
             Output(_) => Output(value),
             Fuel(_) => Fuel(value),
             Heat(_) => Heat(value.map(Temperature::degrees)),
-        })
+        }))
     }
 }
 
@@ -191,7 +206,7 @@ pub(super) struct Draft {
     pub scope: Scope,
     pub id: MechanicId,
     pub base: EditGuard,
-    fields: Vec<TemperatureField>,
+    fields: Vec<NumberField>,
     heat_min: Option<f64>,
     slots: Option<Slots>,
     fuel: Option<FuelDraft>,
@@ -219,18 +234,22 @@ impl Draft {
             // One editable row, only when selected or changed. Use exactly
             // the same capability check as the reducer, including fuel mode.
             let supported = m.temperature_fields(store);
+            let mut temperature = |edit| fields.push(NumberField::new(Number::Temperature(edit)));
             if let Some(v) = supported.input {
-                fields.push(TemperatureField::new(TemperatureEdit::Input(*v)))
+                temperature(TemperatureEdit::Input(*v));
             }
             if let Some(v) = supported.output {
-                fields.push(TemperatureField::new(TemperatureEdit::Output(*v)))
+                temperature(TemperatureEdit::Output(*v));
             }
             if let Some(v) = supported.fuel {
-                fields.push(TemperatureField::new(TemperatureEdit::Fuel(*v)))
+                temperature(TemperatureEdit::Fuel(*v));
             }
             if let Some((v, min)) = supported.heat {
                 heat_min = Some(min);
-                fields.push(TemperatureField::new(TemperatureEdit::Heat(*v)));
+                temperature(TemperatureEdit::Heat(*v));
+            }
+            if let Some(n) = m.neighbours {
+                fields.push(NumberField::new(Number::Neighbours(*n)));
             }
             slots = Slots::read(store, m);
             fuel = FuelDraft::read(store, m, supported.fuel.is_some());
@@ -245,7 +264,7 @@ impl Draft {
             fuel,
             heat_min,
             title: row.title().to_owned(),
-            detail: row.detail(),
+            detail: row.detail(store),
         }
     }
 
@@ -259,7 +278,7 @@ impl Draft {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        source: Option<(&PrototypeStore, Rows<'_>, MechanicComponents<'_>)>,
+        source: Option<(&PrototypeStore, Rows<'_>, Row<'_>)>,
     ) -> Option<AppMessage> {
         let mut action = None;
         ui.colored_label(ACCENT, RichText::new(&self.title).strong().size(17.));
@@ -267,12 +286,16 @@ impl Draft {
         if let Some(picker) = &mut self.picker {
             let (store, rows, row) = source?;
             return picker
-                .show(ui, store, rows, self.id, row)
+                .show(ui, store, rows, row)
                 .map(|edit| self.scope.edit(self.id, edit));
         }
-        if let Some((store, _, row)) =
-            source.filter(|(s, _, m)| production::Picker::available(s, *m))
-        {
+        if let Some((store, _, row)) = source {
+            if let Some(message) = ui
+                .add_enabled_ui(!self.dirty(), |ui| routes::show(ui, store, self.scope, row))
+                .inner
+            {
+                return Some(message);
+            }
             self.picker = ui
                 .add_enabled_ui(!self.dirty(), |ui| production::Picker::open(ui, store, row))
                 .inner;
@@ -281,11 +304,17 @@ impl Draft {
                 return None;
             }
         } else if self.fields.is_empty() && self.slots.is_none() && self.fuel.is_none() {
-            ui.label("此行没有可用的温度、燃料或插件设置。");
+            ui.label("当前没有可用的游戏数据。");
         }
         if !self.fields.is_empty() {
             ui.add_space(5.);
-            ui.weak("单位为 °C，留空恢复默认。");
+            if self
+                .fields
+                .iter()
+                .any(|f| matches!(f.kind, Number::Temperature(_)))
+            {
+                ui.weak("温度单位为 °C，留空恢复默认。");
+            }
         }
         let pending = self.fields.iter().position(|f| f.text != f.original);
         let module_pending = self.slots.as_ref().is_some_and(Slots::changed);
@@ -313,19 +342,20 @@ impl Draft {
                         let clicked = ui
                             .add_enabled(active && edit.is_ok(), egui::Button::new("应用"))
                             .clicked();
-                        if active
-                            && (clicked || enter)
-                            && let Ok(value) = edit
-                        {
-                            action = Some(MechanicAction::SetTemperature(value));
-                        }
-                        edit
+                        edit.map(|value| {
+                            if active && (clicked || enter) {
+                                action = Some(value);
+                            }
+                        })
                     })
                     .inner;
                 if let Err(e) = edit {
                     ui.colored_label(WARN, e);
                 }
-                if let TemperatureEdit::Heat(_) = field.kind
+                if let Number::Neighbours(_) = field.kind {
+                    ui.weak("相邻数量留空时继承项目估计。");
+                }
+                if let Number::Temperature(TemperatureEdit::Heat(_)) = field.kind
                     && let Some(min) = self.heat_min
                 {
                     ui.weak(format!("运行温度需高于 {min} °C。"));
@@ -353,16 +383,17 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metatorio_core::{Mechanic, RecipeMechanic};
+    use metatorio_core::RecipeMechanic;
     use serde_json::json;
 
     #[test]
     fn module_picker_offers_normal_when_a_minimal_dump_has_no_qualities() {
-        let row = Mechanic::Recipe(RecipeMechanic {
+        let recipe = RecipeMechanic {
             recipe: "plain".into(),
             machine: "free".into(),
             ..Default::default()
-        });
+        };
+        let row = MechanicComponents::recipe(&recipe);
         let mut raw = json!({
             "item":{"part":{}},
             "module":{"gain":{"category":"boost","effect":{"speed":1.0}}},
@@ -372,14 +403,14 @@ mod tests {
         });
         let store = PrototypeStore::load(&raw).unwrap();
         assert!(store.quality_order().is_empty());
-        let slots = Slots::read(Some(&store), row.components()).unwrap();
+        let slots = Slots::read(Some(&store), row).unwrap();
         assert_eq!(slots.capacity, 1);
         assert_eq!(slots.choices, ["gain"]);
         assert_eq!(slots.qualities, ["normal"]);
 
         raw["quality"] = json!({"normal":{"level":0,"next":"rare"},"rare":{"level":1}});
         let store = PrototypeStore::load(&raw).unwrap();
-        let slots = Slots::read(Some(&store), row.components()).unwrap();
+        let slots = Slots::read(Some(&store), row).unwrap();
         assert_eq!(slots.qualities, ["normal", "rare"]);
     }
 }

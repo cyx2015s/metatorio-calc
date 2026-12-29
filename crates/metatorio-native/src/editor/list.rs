@@ -62,10 +62,16 @@ pub(super) fn summary(ui: &mut Ui, rows: Rows<'_>) {
 
 /// Each line has its own ellipsis. Truncating a two-line button as one
 /// paragraph hides the machine, which makes identical recipes ambiguous.
-pub(super) fn entry(ui: &mut Ui, row: Row<'_>, selected: bool, size: Vec2) -> Response {
+pub(super) fn entry(
+    ui: &mut Ui,
+    row: Row<'_>,
+    store: Option<&metatorio_data::store::PrototypeStore>,
+    selected: bool,
+    size: Vec2,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let title = row.title();
-    let detail = row.detail();
+    let detail = row.detail(store);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,

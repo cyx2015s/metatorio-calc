@@ -150,41 +150,38 @@ impl Scope {
 
 pub(crate) trait RowText<'a> {
     fn title(self) -> &'a str;
-    fn detail(self) -> String;
-    fn matches(self, needle: &str) -> bool;
+    fn detail(self, store: Option<&PrototypeStore>) -> String;
+    fn matches(self, store: Option<&PrototypeStore>, needle: &str) -> bool;
 }
 
-fn cargo_direction(content: Content<'_>) -> &'static str {
-    match content {
-        Content::RocketExport(_) => "火箭发射",
-        Content::OrbitalDrop(_) => "轨道投送",
-        Content::Local(_) => unreachable!(),
-    }
+fn label(content: Content<'_>) -> &'static str {
+    editor::form(content.activity_kind()).map_or("未知机制", |form| form.label)
 }
 
 impl<'a> RowText<'a> for Row<'a> {
     fn title(self) -> &'a str {
-        let m = match self.content {
-            Content::RocketExport(c) | Content::OrbitalDrop(c) => return &c.id,
-            Content::Local(m) => m,
+        let name = match self.content {
+            Content::RocketExport(c) | Content::OrbitalDrop(c) => Some(&c.id),
+            Content::Local(m) => m
+                .recipe
+                .map(|v| &v.id)
+                .or(m.resource)
+                .or(m.item.map(|v| &v.id))
+                .or(m.machine.map(|v| &v.id))
+                .or(m.fluid),
         };
-        let name = match m.kind {
-            MechanicKind::Mining => m.resource,
-            MechanicKind::FluidFuel | MechanicKind::FluidHeat => m.fluid,
-            MechanicKind::TileDispose => m.tile,
-            _ => m.recipe.or(m.item).or(m.machine).map(|id| &id.id),
-        };
-        name.map_or("未配置", String::as_str)
+        name.filter(|s| !s.is_empty())
+            .map_or("未配置", String::as_str)
     }
 
-    fn detail(self) -> String {
+    fn detail(self, store: Option<&PrototypeStore>) -> String {
         let mut parts = vec![];
         if let Some(location) = self.location {
             parts.push(location.to_string());
         }
         match self.content {
             Content::RocketExport(c) | Content::OrbitalDrop(c) => {
-                parts.push(cargo_direction(self.content).to_owned());
+                parts.push(label(self.content).to_owned());
                 if c.quality != "normal" {
                     parts.push(c.quality.clone());
                 }
@@ -199,8 +196,34 @@ impl<'a> RowText<'a> for Row<'a> {
                         parts.push(format!("机器 {}", machine.quality));
                     }
                 }
-                if let Some(process) = m.process {
-                    parts.push(process.to_string());
+                if let Some(tile) = m.tile {
+                    parts.push(format!("地格 {tile}"));
+                }
+                if let Some(fluid) = m.fluid
+                    && fluid != self.title()
+                    && !fluid.is_empty()
+                {
+                    let role = if m.has_working_fluid(store) {
+                        "流体"
+                    } else {
+                        "未用流体"
+                    };
+                    parts.push(format!("{role} {fluid}"));
+                }
+                if let Some(cell) = m.accumulator
+                    && !cell.id.is_empty()
+                {
+                    parts.push(format!("蓄电器 {} · {}", cell.id, cell.quality));
+                }
+                if let Some(key) = m.process {
+                    if let Some(mode) = store.and_then(|s| key.get(s).ok()) {
+                        parts.push(mode.title().to_owned());
+                        if let Some(site) = mode.intake() {
+                            parts.push(format!("地格 {}", site.tile));
+                        }
+                    } else {
+                        parts.push(key.to_string());
+                    }
                 }
                 if let Some(product) = refs.recipe.or(refs.item)
                     && product.quality != "normal"
@@ -226,25 +249,36 @@ impl<'a> RowText<'a> for Row<'a> {
                     }
                 }
                 if parts.is_empty() {
-                    parts.push(format!("{:?}", m.kind));
+                    parts.push(label(self.content).to_owned());
                 }
             }
         }
         parts.join("  ·  ")
     }
 
-    fn matches(self, needle: &str) -> bool {
+    fn matches(self, store: Option<&PrototypeStore>, needle: &str) -> bool {
         let contains = |s: &str| s.contains(needle) || s.to_lowercase().contains(needle);
-        if contains(self.title()) || self.location.is_some_and(|loc| contains(&loc.to_string())) {
+        if contains(self.title())
+            || contains(label(self.content))
+            || self.location.is_some_and(|loc| contains(&loc.to_string()))
+        {
             return true;
         }
         match self.content {
-            Content::RocketExport(c) | Content::OrbitalDrop(c) => {
-                contains(cargo_direction(self.content)) || contains(&c.quality)
-            }
+            Content::RocketExport(c) | Content::OrbitalDrop(c) => contains(&c.quality),
             Content::Local(m) => {
-                m.process
-                    .is_some_and(|key| contains(&key.provider) || contains(&key.id))
+                [m.tile, m.resource, m.fluid]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| contains(s))
+                    || m.process.is_some_and(|key| {
+                        contains(&key.provider)
+                            || contains(&key.id)
+                            || store.and_then(|s| key.get(s).ok()).is_some_and(|mode| {
+                                contains(mode.title())
+                                    || mode.intake().is_some_and(|site| contains(&site.tile))
+                            })
+                    })
                     || m.references()
                         .quality_ids()
                         .any(|key| contains(&key.id) || contains(&key.quality))
@@ -255,26 +289,29 @@ impl<'a> RowText<'a> for Row<'a> {
 
 #[test]
 fn process_row_keeps_opaque_key_searchable_without_an_installed_catalog() {
-    use metatorio_core::{IdWithQuality, Mechanic, ProcessKey, ProcessMechanic};
+    use metatorio_core::{IdWithQuality, ProcessKey, mechanic::MechanicComponents};
     let process = ProcessKey {
         provider: "external".into(),
         id: r#"{"serial":18446744073709551615}"#.into(),
         revision: 9,
     };
     let key = process.to_string();
-    let mechanism = Mechanic::Process(ProcessMechanic {
-        process,
-        machine: IdWithQuality::new("device", "rare"),
-    });
+    let machine = IdWithQuality::new("device", "rare");
+    let mechanism = MechanicComponents {
+        kind: MechanicKind::Process,
+        process: Some(&process),
+        machine: Some(&machine),
+        ..Default::default()
+    };
     let row = Row {
         id: MechanicId(1),
         enabled: true,
         location: None,
-        content: Content::Local(mechanism.components()),
+        content: Content::Local(mechanism),
     };
     assert_eq!(row.title(), "device");
-    assert!(row.detail().contains(&key));
+    assert!(row.detail(None).contains(&key));
     for needle in ["device", "rare", "external", "18446744073709551615"] {
-        assert!(row.matches(needle));
+        assert!(row.matches(None, needle));
     }
 }

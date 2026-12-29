@@ -10,7 +10,18 @@ const M: MechanicId = MechanicId(7);
 fn game() -> PrototypeStore {
     PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
-        "item":{"plain":{},"first-seed":{"plant_result":"tree"},"second-seed":{"plant_result":"tree"}},
+        "planet":{"nauvis":{},"vulcanus":{}},
+        "tile":{"stone":{},"pit":{"destroys_dropped_items":true}},
+        "boiler":{"heater":{"fluid_box":{"filter":"water"},"energy_source":{"type":"void"},
+            "energy_consumption":"1MW","mode":"heat-fluid-inside"}},
+        "burner-generator":{"wheel":{"max_power_output":"10MW",
+            "burner":{"type":"burner","fuel_inventory_size":1,"fuel_categories":["chemical"]},
+            "energy_source":{"type":"electric","usage_priority":"secondary-output"}}},
+        "generator":{"engine":{"fluid_box":{"filter":"water"},"maximum_temperature":500}},
+        "solar-panel":{"panel":{"production":"12kW"}},
+        "accumulator":{"cell":{}},
+        "item":{"payload":{"weight":500,"stack_size":1,"rocket_launch_products":[{"name":"plain","amount":1}]},
+            "plain":{},"first-seed":{"plant_result":"tree"},"second-seed":{"plant_result":"tree"}},
         "plant":{"tree":{"growth_ticks":90}},
         "fluid":{"water":{"default_temperature":15},"oil":{"default_temperature":25,"fuel_value":"8MJ"}},
         "recipe":{"plate":{"categories":["pressing"]},"rivet":{"categories":["pressing"]},"wire":{"categories":["drawing"]}},
@@ -57,21 +68,19 @@ fn visible(frame: &mut Frame, label: &str) -> bool {
 #[test]
 fn conversion_inputs_use_world_roles_and_preserve_the_selected_seed_grade() {
     for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, UniverseId(2))] {
-        for (row, open, rejected, choice, confirm, edit) in [
+        for (row, open, rejected, choice, edit) in [
             (
                 json!({"type":"plant","seed":IdWithQuality::new("first-seed","rare")}),
-                "更换物品",
+                "选择种子",
                 "plain",
                 "second-seed",
-                "应用物品",
                 MechanicAction::SetItem(IdWithQuality::new("second-seed", "rare")),
             ),
             (
                 json!({"type":"fluid-fuel","fluid":""}),
-                "更换流体",
+                "选择热值流体（燃料）",
                 "water",
                 "oil",
-                "应用流体",
                 MechanicAction::SetFluid("oil".into()),
             ),
         ] {
@@ -85,7 +94,7 @@ fn conversion_inputs_use_world_roles_and_preserve_the_selected_seed_grade() {
             f.click(choice);
             assert!(f.action.is_none());
             assert!(before.is_current(rt.state()));
-            f.click(confirm);
+            f.click("应用选择");
             apply(&mut f, &mut rt, scope.edit(M, edit));
             rt.undo().unwrap();
             assert_eq!(
@@ -115,10 +124,10 @@ fn changing_work_and_quality_is_one_guarded_step_in_either_scope() {
             let mut f = Frame::new(&rt);
             f.editor.select(scope);
             f.events(vec![]);
-            let (button, choice, commit) = if mining {
-                ("更换资源", "petroleum", "应用资源")
+            let (button, choice) = if mining {
+                ("选择资源", "petroleum")
             } else {
-                ("更换配方", "wire", "应用配方")
+                ("选择配方", "wire")
             };
             f.click(button);
             assert!(f.editor.has_draft());
@@ -140,7 +149,7 @@ fn changing_work_and_quality_is_one_guarded_step_in_either_scope() {
             };
             assert!(visible(&mut f, forecast));
             assert!(f.action.is_none());
-            f.click(commit);
+            f.click("应用选择");
             let edit = if mining {
                 MechanicAction::SetResource(choice.into())
             } else {
@@ -172,7 +181,7 @@ fn manual_machine_picker_uses_the_opening_row_and_catalog_generation() {
     for stale in [false, true] {
         let mut rt = press();
         let mut f = Frame::new(&rt);
-        f.click("更换机器");
+        f.click("选择机器");
         assert!(!visible(&mut f, "drawer"));
         f.click("stamper");
         assert!(visible(&mut f, "换用 stamper · normal"));
@@ -191,7 +200,7 @@ fn manual_machine_picker_uses_the_opening_row_and_catalog_generation() {
             assert!(!f.editor.has_draft());
             assert!(f.action.is_none());
         } else {
-            f.click("应用机器");
+            f.click("应用选择");
             apply(
                 &mut f,
                 &mut rt,
@@ -218,11 +227,11 @@ fn a_missing_grade_requires_an_explicit_choice_even_if_only_normal_exists() {
     )
     .unwrap();
     let mut f = Frame::new(&rt);
-    f.click("更换机器");
-    f.click("应用机器");
+    f.click("选择机器");
+    f.click("应用选择");
     assert!(f.action.is_none());
     f.click("normal");
-    f.click("应用机器");
+    f.click("应用选择");
     apply(
         &mut f,
         &mut rt,
@@ -288,14 +297,14 @@ fn retooling_previews_module_loss_and_resets_it_when_the_choice_changes() {
     );
     let before = rt.state().read_snapshot();
     let mut f = Frame::new(&rt);
-    f.click("更换配方");
+    f.click("选择配方");
     f.click("wire");
     assert!(visible(&mut f, "将移除末尾 2 个插件"));
     f.click("rivet");
     assert!(!visible(&mut f, "将移除末尾 2 个插件"));
     assert!(before.is_current(rt.state()));
     f.click("wire");
-    f.click("应用配方");
+    f.click("应用选择");
     let scope = Scope::new(P, FactoryId(2));
     apply(
         &mut f,
@@ -315,4 +324,287 @@ fn retooling_previews_module_loss_and_resets_it_when_the_choice_changes() {
         rt.state().read_snapshot().export_document(),
         before.export_document()
     );
+}
+
+#[test]
+fn machine_and_auxiliary_controls_are_independent() {
+    let scope = Scope::new(P, FactoryId(2));
+    for (row, button, sibling, pick, reject, action) in [
+        (
+            json!({"type":"boiler","boiler":IdWithQuality::from("retired"),"fluid":"water"}),
+            "选择锅炉",
+            "选择流体",
+            "heater",
+            "engine",
+            MechanicAction::SetMachine("heater".into()),
+        ),
+        (
+            json!({"type":"solar","solar_panel":IdWithQuality::from("panel")}),
+            "选择蓄电器",
+            "选择太阳能板",
+            "cell",
+            "engine",
+            MechanicAction::SetAccumulator("cell".into()),
+        ),
+        (
+            json!({"type":"tile-dispose","item":IdWithQuality::from("plain")}),
+            "选择可销毁物品的地格",
+            "选择物品",
+            "pit",
+            "stone",
+            MechanicAction::SetTile("pit".into()),
+        ),
+    ] {
+        let mut rt = paired(row);
+        let mut f = Frame::new(&rt);
+        assert!(visible(&mut f, sibling));
+        f.click(button);
+        assert!(!visible(&mut f, reject));
+        f.click(pick);
+        f.click("应用选择");
+        apply(&mut f, &mut rt, scope.edit(M, action));
+    }
+}
+
+#[test]
+fn switching_generator_rebinds_fluid_and_temperature_without_losing_the_machine_picker() {
+    let scope = Scope::new(P, UniverseId(2));
+    let mut rt = paired(
+        json!({"type":"generator","generator":IdWithQuality::from("wheel"),
+        "fluid":"oil","temperature":87}),
+    );
+    let mut f = Frame::new(&rt);
+    f.editor.select(scope);
+    f.events(vec![]);
+    assert!(!visible(&mut f, "选择流体"));
+    assert!(!visible(&mut f, "输入温度"));
+    f.click("选择发电机");
+    assert!(!visible(&mut f, "heater"));
+    f.click("engine");
+    f.click("应用选择");
+    apply(
+        &mut f,
+        &mut rt,
+        scope.edit(M, MechanicAction::SetMachine("engine".into())),
+    );
+    let mut f = Frame::new(&rt);
+    f.editor.select(scope);
+    f.events(vec![]);
+    assert!(visible(&mut f, "输入温度"));
+    f.click("选择流体");
+    // The saved value remains visible until the user chooses a repair.
+    assert!(visible(&mut f, "当前原型不可用，请重选。"));
+    assert!(visible(&mut f, "匹配 1 项"));
+    f.click("应用选择");
+    assert!(f.action.is_none());
+    f.click("water");
+    f.click("应用选择");
+    apply(
+        &mut f,
+        &mut rt,
+        scope.edit(M, MechanicAction::SetFluid("water".into())),
+    );
+}
+
+#[test]
+fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_trial() {
+    use metatorio_core::Location;
+    let scope = Scope::new(P, UniverseId(2));
+    for (kind, select) in [
+        ("rocket-export", "选择火箭发运物品"),
+        ("orbital-drop", "选择轨道投送物品"),
+    ] {
+        let doc = serde_json::from_value(json!({"projects":[{"id":P,"context_id":"demo",
+            "universes":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
+                "type":kind,"location":{"kind":"planet","name":"nauvis"},"item":IdWithQuality::new("first-seed","rare")}}]}]
+        }]})).unwrap();
+        let mut rt = Runtime::from_document(doc).unwrap();
+        rt.install_context("demo".into(), game()).unwrap();
+        let mut f = Frame::new(&rt);
+        f.click("地点 · nauvis");
+        assert!(!visible(&mut f, "太空"));
+        f.click("vulcanus");
+        apply(
+            &mut f,
+            &mut rt,
+            AppMessage::Universe {
+                project: P,
+                universe: UniverseId(2),
+                action: UniverseAction::SetMechanicLocation {
+                    mechanic: M,
+                    location: Location::Planet("vulcanus".into()),
+                },
+            },
+        );
+        let mut f = Frame::new(&rt);
+        f.click(select);
+        f.click("plain");
+        f.click("应用选择");
+        let next = IdWithQuality::new("plain", "rare");
+        apply(
+            &mut f,
+            &mut rt,
+            scope.edit(M, MechanicAction::SetItem(next.clone())),
+        );
+        let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
+        assert_eq!(row.location, Some(&Location::Planet("vulcanus".into())));
+        assert!(
+            matches!((kind, row.content), ("rocket-export",ReadContent::RocketExport(item))|
+            ("orbital-drop",ReadContent::OrbitalDrop(item)) if item == &next)
+        );
+    }
+}
+
+#[test]
+fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached_results() {
+    use metatorio_core::{ProcessKey, process::offshore::Choice};
+    let make = |tile: &str, quality: &str| Choice {
+        tile: tile.into(),
+        machine: IdWithQuality::new("pump", quality),
+    };
+    let selected = make("lake", "rare");
+    let scope = Scope::new(P, FactoryId(2));
+    let mut rt = paired(
+        json!({"type":"process","machine":IdWithQuality::from("pump"),
+        "process": ProcessKey { provider:"retired".into(), revision:1,id:"18446744073709551615".into() }}),
+    );
+    let install = |rt: &mut Runtime| {
+        let raw = json!({
+            "quality":{"normal":{"next":"rare"},"rare":{"level":1}},
+            "fluid":{"water":{"default_temperature":15}},
+            "tile":{"sea":{"fluid":"water"},"lake":{"fluid":"water"}},
+            "offshore-pump":{"pump":{"pumping_speed":1,"energy_source":{"type":"void"}}}
+        });
+        let store = PrototypeStore::load_with(&raw, |b| rt.catalog_passes().attach(b)).unwrap();
+        rt.install_context("demo".into(), store).unwrap();
+    };
+    install(&mut rt);
+    for stale in [true, false] {
+        let mut f = Frame::new(&rt);
+        assert!(!visible(&mut f, "选择机器"));
+        f.click("选择生产方式");
+        f.type_in("搜索生产方式、设备、地格或扩展", "LAKE");
+        assert!(visible(&mut f, "匹配 2 项"));
+        f.click("地格抽取 · lake · pump · rare");
+        assert!(visible(&mut f, "换用 pump · rare"));
+        if stale {
+            install(&mut rt);
+            f.view = View::capture(&rt);
+            assert!(visible(&mut f, "工程已变更，旧草稿不能直接提交。"));
+            assert!(!visible(&mut f, "应用选择"));
+            assert!(f.action.is_none());
+        } else {
+            f.click("应用选择");
+            apply(
+                &mut f,
+                &mut rt,
+                scope.edit(M, MechanicAction::SetProcess(selected.key())),
+            );
+            let m = rt
+                .state()
+                .read_scope(P, scope.target)
+                .unwrap()
+                .row(0)
+                .local()
+                .unwrap();
+            assert_eq!(m.process, Some(&selected.key()));
+            assert_eq!(m.machine, Some(&selected.machine));
+            rt.undo().unwrap();
+            let m = rt
+                .state()
+                .read_scope(P, scope.target)
+                .unwrap()
+                .row(0)
+                .local()
+                .unwrap();
+            assert_eq!(m.process.unwrap().id, "18446744073709551615");
+        }
+    }
+}
+
+#[test]
+fn explicit_zero_neighbours_and_inherited_neighbours_are_distinct() {
+    let scope = Scope::new(P, FactoryId(2));
+    let mut rt = paired(json!({"type":"reactor","neighbours":0}));
+    let mut f = Frame::new(&rt);
+    f.type_in("0", "256");
+    f.click("应用");
+    assert!(f.action.is_none());
+    f.type_in("256", " ");
+    f.click("应用");
+    apply(
+        &mut f,
+        &mut rt,
+        scope.edit(M, MechanicAction::SetNeighbours(None)),
+    );
+    let mut f = Frame::new(&rt);
+    f.type_in("默认", "0");
+    f.click("应用");
+    apply(
+        &mut f,
+        &mut rt,
+        scope.edit(M, MechanicAction::SetNeighbours(Some(0))),
+    );
+}
+
+#[test]
+fn leaving_a_missing_launch_silo_unlocks_the_item_picker() {
+    use metatorio_core::LaunchChoice;
+    let scope = Scope::new(P, FactoryId(2));
+    let mut rt = paired(json!({"type":"item-launch","launch":{"silo":"retired"}}));
+    let mut f = Frame::new(&rt);
+    f.click("发射 · retired");
+    f.click("按重量");
+    apply(
+        &mut f,
+        &mut rt,
+        scope.edit(M, MechanicAction::SetLaunch(LaunchChoice::Weight)),
+    );
+    let mut f = Frame::new(&rt);
+    f.click("选择发射物品");
+    assert!(visible(&mut f, "匹配 1 项"));
+    f.click("payload");
+    f.click("应用选择");
+    apply(
+        &mut f,
+        &mut rt,
+        scope.edit(M, MechanicAction::SetItem("payload".into())),
+    );
+}
+
+#[test]
+fn reselecting_the_same_burner_can_repair_a_retired_inlet_in_one_step() {
+    let scope = Scope::new(P, FactoryId(2));
+    let mut rt = paired(
+        json!({"type":"generator","generator":IdWithQuality::from("wheel"),
+        "fluid":"oil","temperature":87}),
+    );
+    let mut f = Frame::new(&rt);
+    f.click("选择发电机");
+    assert!(visible(&mut f, "将清空工作流体、输入温度"));
+    f.click("应用选择");
+    apply(
+        &mut f,
+        &mut rt,
+        scope.edit(M, MechanicAction::SetMachine("wheel".into())),
+    );
+    let m = rt
+        .state()
+        .read_scope(P, scope.target)
+        .unwrap()
+        .row(0)
+        .local()
+        .unwrap();
+    assert_eq!(m.fluid.map(String::as_str), Some(""));
+    assert_eq!(m.input, Some(&None));
+    rt.undo().unwrap();
+    let m = rt
+        .state()
+        .read_scope(P, scope.target)
+        .unwrap()
+        .row(0)
+        .local()
+        .unwrap();
+    assert_eq!(m.fluid.map(String::as_str), Some("oil"));
+    assert_eq!(m.input, Some(&Some(87.into())));
 }

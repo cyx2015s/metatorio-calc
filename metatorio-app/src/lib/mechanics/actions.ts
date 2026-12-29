@@ -93,7 +93,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
       const result = await previewLocalEdit(edit.message, expected).catch(error => {
         if (relevant()) throw error;
       });
-      if (!result || !relevant()) return;
+      if (!result?.changed || !relevant()) return;
       const {machine, removed_modules, cleared_fields, issues} = result;
       if (!removed_modules && !cleared_fields.length && !issues.length) {
         await edit.apply();

@@ -57,6 +57,8 @@ fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub struct LocalEditPreview {
+    /// Re-selecting the same machine can repair obsolete dependent slots.
+    pub changed: bool,
     /// The resulting machine, only if the machine or its quality changed.
     pub machine: Option<IdWithQuality>,
     /// Number of modules removed from the machine's own slots.
@@ -105,6 +107,7 @@ impl read::ReadScope<'_> {
                 new.references().fuel.is_some(),
             );
             LocalEditPreview {
+                changed: old != new,
                 machine: new.machine.filter(|&v| Some(v) != old.machine).cloned(),
                 removed_modules: slots(old).saturating_sub(slots(new)),
                 cleared_fields,

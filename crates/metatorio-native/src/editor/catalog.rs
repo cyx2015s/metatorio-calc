@@ -81,22 +81,34 @@ impl Search {
         }
         let reset = self.refresh(store, include);
         let rows = self.matches.as_deref().unwrap_or_default();
-        ui.weak(format!("匹配 {} 项", rows.len()));
-        let mut scroll = egui::ScrollArea::vertical()
-            .max_height(260.)
-            .id_salt("choices");
-        if reset {
-            scroll = scroll.vertical_scroll_offset(0.);
-        }
-        scroll.show_rows(ui, 25., rows.len(), |ui, range| {
-            for i in range {
-                let Some(record) = store.record(rows[i]) else {
-                    continue;
-                };
+        show_results(ui, rows, reset, |ui, id| {
+            if let Some(record) = store.record(id) {
                 draw(ui, record);
             }
         });
     }
+}
+
+/// Catalog selections cache only addresses in a guarded snapshot. Both
+/// prototype and provider choices can have thousands of off-screen rows.
+pub(super) fn show_results<T: Copy>(
+    ui: &mut Ui,
+    rows: &[T],
+    reset: bool,
+    mut draw: impl FnMut(&mut Ui, T),
+) {
+    ui.weak(format!("匹配 {} 项", rows.len()));
+    let mut scroll = egui::ScrollArea::vertical()
+        .max_height(260.)
+        .id_salt("choices");
+    if reset {
+        scroll = scroll.vertical_scroll_offset(0.);
+    }
+    scroll.show_rows(ui, 25., rows.len(), |ui, range| {
+        for &address in &rows[range] {
+            draw(ui, address);
+        }
+    });
 }
 
 #[cfg(test)]

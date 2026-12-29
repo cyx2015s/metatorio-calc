@@ -81,8 +81,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
           await new Promise(resolve => { window.releaseTrial = resolve; });
           if (fail) throw {code:'preview-failed', message:'车间旧预览错误'};
         }
-        const clean = {machine:null, removed_modules:0, cleared_fields:[], issues:[]};
+        const clean = {changed:true,machine:null, removed_modules:0, cleared_fields:[], issues:[]};
         if (located) return {...clean, issues:['传送带配方不支持保留的产能插件']};
+        if (edit.mechanic === 2 && generator.machine.id === 'burner-generator' && generator.fluid === '')
+          return {...clean, changed:false};
         if (edit.mechanic === 2) return {...clean, machine:normal('burner-generator'),
           cleared_fields:['工作流体','输入温度']};
         if (edit.mechanic === 3) return clean;
@@ -255,6 +257,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   assert.equal(done.generator.fluid, '');
   assert.equal(done.generator.input, null);
   assert.equal(done.mining.resource, 'coal');
+
+  // A no-op is decided by the same reducer as a repair, after the trial.
+  await select(2, 'burner-generator');
+  await page.waitForFunction(n => window.probe.trials.length > n, done.trials.length);
+  await picker.waitFor({state:'hidden'});
+  assert.equal(await apply.count(), 0);
+  assert.deepEqual((await read()).writes, done.writes);
 
   // Start with the four installed modules again. A rejected trial for a
   // superseded owner must not post a notification over the new workspace.

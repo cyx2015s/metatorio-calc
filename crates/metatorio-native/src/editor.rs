@@ -63,7 +63,7 @@ pub struct Editor {
     pub(crate) running: usize,
     search: String,
     matches: Vec<usize>,
-    matched_revision: Option<(WorkspaceId, u64)>,
+    matched_revision: Option<(WorkspaceId, u64, u64)>,
     results: Vec<ResultView>,
     pub(crate) preview: Option<Preview>,
     show_flows: bool,
@@ -421,7 +421,14 @@ impl Editor {
             });
             return intent;
         };
-        let revision = (state.version.workspace_id(), state.version.revision);
+        let store = state.context_store(scope.project);
+        let guard = state.guard(scope.project).expect("published scope");
+        // Captions and provider names in the filter may change on reinstall.
+        let revision = (
+            state.version.workspace_id(),
+            state.version.revision,
+            guard.context_generation,
+        );
         if self.selection.is_none() {
             self.selection = rows.row_id(0);
         }
@@ -429,12 +436,7 @@ impl Editor {
         if !blocked {
             if let Some(index) = selected {
                 if self.draft.as_ref().is_none_or(|d| !d.current(state, index)) {
-                    self.draft = Some(Draft::read(
-                        scope,
-                        rows.row(index),
-                        state.guard(scope.project).unwrap().clone(),
-                        state.context_store(scope.project),
-                    ));
+                    self.draft = Some(Draft::read(scope, rows.row(index), guard.clone(), store));
                 }
             } else {
                 self.draft = None;
@@ -518,8 +520,7 @@ impl Editor {
                             let editable = !stale && !self.submitting && self.panel.is_none();
                             let source = selected
                                 .filter(|_| !stale)
-                                .and_then(|i| rows.row(i).local())
-                                .and_then(|m| Some((state.context_store(scope.project)?, rows, m)));
+                                .and_then(|i| Some((store?, rows, rows.row(i))));
                             let response = ui.add_enabled_ui(editable, |ui| draft.show(ui, source));
                             if editable && let Some(message) = response.inner {
                                 intent = Some(Intent::Apply {
@@ -587,7 +588,7 @@ impl Editor {
             if filtered && self.matched_revision != Some(revision) {
                 let needle = self.search.trim().to_lowercase();
                 self.matches = (0..rows.len())
-                    .filter(|&i| rows.row(i).matches(&needle))
+                    .filter(|&i| rows.row(i).matches(store, &needle))
                     .collect();
                 self.matched_revision = Some(revision);
             }
@@ -643,6 +644,7 @@ impl Editor {
                                 let response = list::entry(
                                     ui,
                                     row,
+                                    store,
                                     selected,
                                     egui::vec2((width - 124.).max(70.), height),
                                 );

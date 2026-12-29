@@ -3341,6 +3341,8 @@ export type LocalEditPreview = LocalEditPreview_Serialize | LocalEditPreview_Des
  *  Describes the configuration, not overall production feasibility.
  */
 export type LocalEditPreview_Deserialize = {
+	/**  Re-selecting the same machine can repair obsolete dependent slots. */
+	changed: boolean,
 	/**  The resulting machine, only if the machine or its quality changed. */
 	machine?: IdWithQuality | null,
 	/**  Number of modules removed from the machine's own slots. */
@@ -3358,6 +3360,8 @@ export type LocalEditPreview_Deserialize = {
  *  Describes the configuration, not overall production feasibility.
  */
 export type LocalEditPreview_Serialize = {
+	/**  Re-selecting the same machine can repair obsolete dependent slots. */
+	changed: boolean,
 	/**  The resulting machine, only if the machine or its quality changed. */
 	machine: IdWithQuality | null,
 	/**  Number of modules removed from the machine's own slots. */
