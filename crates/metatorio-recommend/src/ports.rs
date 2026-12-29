@@ -146,8 +146,8 @@ impl<'a> Ports<'a> {
         }
         let produces = amount > 0.;
         let path = match (key, wanted) {
-            (DualVar::Item(a), DualVar::Item(b)) if a == b => Some(Route::Direct),
-            (DualVar::Electricity, DualVar::Electricity) if produces => Some(Route::Direct),
+            (DualVar::Electricity, DualVar::Electricity) if !produces => return,
+            _ if key == wanted => Some(Route::Direct),
             (
                 DualVar::Fluid {
                     name,
@@ -198,11 +198,15 @@ impl<'a> Ports<'a> {
 // Known, fixed execution modes can distinguish a net change from an
 // internal return. Use the same directional temperature matching as native
 // devices. A balanced catalyst is neither a source nor a disposal route.
-pub(super) fn scripted(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<Suggestion>) {
+pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<Suggestion>) {
     for (key, mode) in metatorio_core::Processes::modes(store) {
         let mut ports = Ports::default();
-        for (flow, &rate) in mode.net() {
-            ports.flow(flow, rate, wanted, Point::default());
+        if matches!(wanted, DualVar::Fluid { .. }) {
+            for (flow, &rate) in mode.net() {
+                ports.flow(flow, rate, wanted, Point::default());
+            }
+        } else if let Some(&rate) = mode.net().get(wanted) {
+            ports.flow(wanted, rate, wanted, Point::default());
         }
         let returning = mode.returns().iter().find(|(flow, ..)| flow == wanted);
         if ports.producer.is_none() && ports.consumer.is_none() && returning.is_none() {
@@ -237,10 +241,7 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
     let game = catalog_game(store);
     let ctx = Context::new(store, &game);
     let fluid = match wanted {
-        DualVar::Fluid { name, temperature } => {
-            scripted(store, wanted, &mut out);
-            Some((name.as_str(), *temperature))
-        }
+        DualVar::Fluid { name, temperature } => Some((name.as_str(), *temperature)),
         DualVar::Electricity => None,
         _ => unreachable!(),
     };

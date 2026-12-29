@@ -35,7 +35,7 @@ pub fn install_provider(app: &mut ecs_app::App) {
         Provider::new::<Recommendations>(
             "catalog",
             "原型端口",
-            "按物品品质和流体端口筛选目录候选，不判断工厂可达性",
+            "按原型端口和工作点净流量筛选目录候选，不判断工厂可达性",
             std::sync::Arc::new(|store, flow| Ok(suggest_for_flow(store, flow))),
         )
         .preferred(),
@@ -44,8 +44,8 @@ pub fn install_provider(app: &mut ecs_app::App) {
 
 /// 生成编辑器的供需建议。自动规划按可达性、地点和配置独立枚举。
 ///
-/// 物品和流体按两侧端口分别收集，能量只列生产者。已知确切回流量的脚本
-/// 设备按净供需推荐，两侧相等时只报告回流，不能修复供给不足。
+/// 物品和流体按两侧端口分别收集，能量只列生产者。已知确切回流量的工作点
+/// 按净供需推荐，包含污染物。两侧相等时只报告回流，不能修复供给不足。
 pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion> {
     let mut out = Vec::new();
     let mut push_item = |kind, name: &str| {
@@ -57,13 +57,9 @@ pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion
         });
     };
     match flow {
-        DualVar::VirtualScience(name) => push_item(Kind::VirtualScience, &name),
-        DualVar::Item(ref item) => {
-            let mut suggestions = item_suggestions(store, item);
-            ports::scripted(store, &flow, &mut suggestions);
-            return suggestions;
-        }
-        DualVar::Fluid { .. } | DualVar::Electricity => return ports::suggest(store, &flow),
+        DualVar::VirtualScience(ref name) => push_item(Kind::VirtualScience, name),
+        DualVar::Item(ref item) => out = item_suggestions(store, item),
+        DualVar::Fluid { .. } | DualVar::Electricity => out = ports::suggest(store, &flow),
         DualVar::ItemFuel { .. } | DualVar::ItemFuelSupply { .. } => {
             for record in store.group(PrototypeGroup::Item) {
                 // Supply rows have exact identities. Only a burner demand
@@ -79,6 +75,9 @@ pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion
         }
         _ => {}
     }
+    // Fixed points carry their own keys. Discover them independently of
+    // which kinds of stock equipment the catalog knows how to assemble.
+    ports::fixed(store, &flow, &mut out);
     out
 }
 

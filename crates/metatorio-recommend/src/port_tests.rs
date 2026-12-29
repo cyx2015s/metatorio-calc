@@ -32,13 +32,24 @@ fn replay(
     suggestions: &[&Suggestion],
     verify: impl Fn(&Suggestion, MechanicComponents<'_>, &Flow),
 ) {
-    let mut rt = metatorio_runtime::Runtime::from_document(
-        serde_json::from_value(json!({
-            "projects":[{"id":1, "context_id":"catalog",
-                "factories":[{"id":2}], "universes":[{"id":3}]}]
-        }))
-        .unwrap(),
+    replay_on(
+        metatorio_runtime::Runtime::new(),
+        store,
+        suggestions,
+        verify,
     )
+}
+
+fn replay_on(
+    mut rt: metatorio_runtime::Runtime,
+    store: PrototypeStore,
+    suggestions: &[&Suggestion],
+    verify: impl Fn(&Suggestion, MechanicComponents<'_>, &Flow),
+) {
+    rt.import_document_value(json!({
+        "projects":[{"id":1, "context_id":"catalog",
+            "factories":[{"id":2}], "universes":[{"id":3}]}]
+    }))
     .unwrap();
     rt.install_context("catalog".into(), store).unwrap();
     let project = ProjectId(1);
@@ -64,7 +75,11 @@ fn replay(
             assert!(row.enabled);
             let fields = row.local().unwrap();
             assert_eq!(ActivityKind::from(fields.kind), suggestion.preset.kind);
-            assert_eq!(fields.machine.unwrap().id, suggestion.name);
+            if let Some(choice) = fields.process {
+                assert_eq!(choice.to_string(), suggestion.name);
+            } else {
+                assert_eq!(fields.machine.unwrap().id, suggestion.name);
+            }
             let store = rt.context_store_by_id("catalog").unwrap();
             let mut game = catalog_game(store);
             game.reactor_neighbours.insert("core".into(), 0);
@@ -564,9 +579,22 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         type Choice = String;
         type Output = Process;
         fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
-            Ok(["neutral", "enrich", "exhaust"].map(String::from).into())
+            Ok(["neutral", "enrich", "exhaust", "scrub"]
+                .map(String::from)
+                .into())
         }
         fn expand(&self, _: &PrototypeCatalog, id: &Self::Choice) -> Result<Process, String> {
+            let pollution = DualVar::Pollution {
+                name: "pollution".into(),
+            };
+            if id == "scrub" {
+                return Ok(Process {
+                    machine: "screen".into(),
+                    required_tile: None,
+                    watts: 50.,
+                    ports: vec![(pollution, -0.25)],
+                });
+            }
             let returns = match id.as_str() {
                 "neutral" => 2.,
                 "enrich" => 3.,
@@ -578,7 +606,13 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
                 machine: "screen".into(),
                 required_tile: None,
                 watts: 25.,
-                ports: vec![(die.clone(), -2.), (die, returns), (steam(165), 1.)],
+                ports: vec![
+                    (die.clone(), -2.),
+                    (die, returns),
+                    (steam(165), 1.),
+                    (pollution.clone(), -1.),
+                    (pollution, returns * 0.5),
+                ],
             })
         }
     }
@@ -588,13 +622,15 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         "screen",
         1,
         "Screen",
-        "Three operating modes",
+        "Net changes and internal returns",
         Screen,
     ));
     let rt = Runtime::with_games(app.try_finish(Games::assemble).unwrap()).unwrap();
     let store = PrototypeStore::load_with(
         &json!({
             "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+            "planet":{"nauvis":{}},
+            "airborne-pollutant":{"pollution":{}},
             "container":{"screen":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}},
             "item":{"die":{"stack_size":1}},
             "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1kJ"}}
@@ -632,4 +668,38 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
             .all(|s| s.role == "producer" && s.note.as_deref().unwrap().contains("降温"))
     );
     assert!(suggest_for_flow(&store, steam(200)).is_empty());
+    assert!(suggest_for_flow(&store, DualVar::Electricity).is_empty());
+    assert!(
+        suggest_for_flow(
+            &store,
+            DualVar::Pollution {
+                name: "spores".into()
+            }
+        )
+        .is_empty()
+    );
+
+    let pollution = DualVar::Pollution {
+        name: "pollution".into(),
+    };
+    let points = suggest_for_flow(&store, pollution.clone());
+    assert_eq!(points.len(), 4);
+    let rows = [
+        ("scrub", "consumer"),
+        ("neutral", "return"),
+        ("enrich", "producer"),
+        ("exhaust", "consumer"),
+    ]
+    .map(|(id, role)| pick(&points, &format!("screen/{id}@1"), role).unwrap());
+    replay_on(rt, store, &rows, |suggestion, row, flow| {
+        assert_eq!(row.machine.unwrap().id, "screen");
+        let expected = match suggestion.name.as_str() {
+            "screen/scrub@1" => -0.25,
+            "screen/neutral@1" => 0.,
+            "screen/enrich@1" => 0.5,
+            "screen/exhaust@1" => -0.5,
+            _ => unreachable!(),
+        };
+        assert_eq!(flow.get(&pollution).copied().unwrap_or_default(), expected);
+    });
 }
