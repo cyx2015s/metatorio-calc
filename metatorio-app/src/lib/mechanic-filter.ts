@@ -82,7 +82,7 @@ export { FLOW_PAGE_SIZE };
 type LoadPage = typeof import('./runtime/client').mechanicPreviewBatch;
 type Request = Parameters<LoadPage>[0];
 type Page = { rows: Parameters<LoadPage>[1]; result: ReturnType<LoadPage> };
-export interface RowPreview { flows: ExpandedFlow[]; solar: SolarBalance | null }
+export interface RowPreview { flows: ExpandedFlow[] | null; solar: SolarBalance | null }
 
 /** A diagnosis for this exact row, distinct from a stale address or unavailable page. */
 export class MechanicExpansionError extends Error {}
@@ -131,6 +131,9 @@ export class MechanicFlowPages {
     if (row == null) throw Error('机制不存在、位置已改变或配置不兼容，请刷新并检查设备');
     if (row.id !== id) throw Error('预览行与请求的机制不匹配');
     if (row.error != null) throw new MechanicExpansionError(row.error);
+    // The row exists even if the current draft did not yield a
+    // production column. An empty array is a real zero-net activity.
+    if (row.flows === null) return {flows:null,solar:row.solar_balance ?? null};
     const universe = 'universe' in request.scope;
     const flows = row.flows.map(([location, flow, value]) => {
       const amount = value ?? NaN;

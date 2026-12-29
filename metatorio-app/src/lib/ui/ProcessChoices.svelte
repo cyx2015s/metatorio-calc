@@ -31,7 +31,7 @@
 
   const current = $derived(session.key && runtime.processes.get(processKey(session.key)));
   const matches = $derived(current && matchesProcess(current, session.machine));
-  const catalog = $derived(processMenu(runtime.processes, (kind, id) => runtime.localizedName(kind, id)));
+  const catalog = $derived(processMenu(runtime.processes, runtime.catalogIndex?.process_menu, (kind, id) => runtime.localizedName(kind, id)));
   const previewId = $props.id();
   let inspected = $state<string>();
   let filters = $state.raw<Record<string, string>>(untrack(() => catalog.initial(matches ? current : undefined)));
@@ -85,8 +85,8 @@
           <select aria-label={field.label} value={filters[field.id] ?? ""}
             onchange={event => chooseFilter(field.id, event.currentTarget.value)}>
             <option value="">全部</option>
-            {#each field.choices as [id, name]}
-              <option value={id}>{name}</option>
+            {#each field.choices as choice}
+              <option value={choice.id}>{choice.text}</option>
             {/each}
           </select>
         </label>
@@ -95,6 +95,9 @@
     <div class="search">
       <input type="search" aria-label="搜索生产方式" placeholder="名称、物料、科技、参数、来源或 ID" bind:value={search}
         oninput={() => inspected = undefined} />
+      {#if filters.source && fields.some(f => f.id !== "source" && filters[f.id])}
+        <button class="btn ghost" onclick={() => reset("source")}>同一来源</button>
+      {/if}
       <button class="btn ghost" onclick={() => reset()}>全部组合</button>
       <small>{rows.length} 项</small>
     </div>
@@ -105,7 +108,7 @@
         {@const label = previewId + "-choice-" + i}
         <div class="mode">
           <button type="button" class="choice" disabled={selected} title={processLabel(row.option.process)} onclick={() => choose(row.option)}>
-            <HoverIcon type="entity" name={row.value.machine} size={24} quality={row.value.quality} />
+            <HoverIcon type="entity" name={row.option.machine.id} size={24} quality={row.option.machine.quality} />
             <span id={label}>
               <strong>{row.option.caption}</strong>{selected ? "（当前）" : ""}
               <small>{row.machine} · {row.quality} · {row.source}</small>

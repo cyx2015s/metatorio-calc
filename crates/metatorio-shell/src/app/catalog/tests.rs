@@ -101,7 +101,11 @@ async fn supplementing_a_locale_retires_untranslated_pages_even_without_a_store_
         id
     );
     assert!(in_flight.locale(&state).is_err());
-    assert!(in_flight.publish(&state, before.index).is_err());
+    assert!(
+        in_flight
+            .publish(&state, before.index, before.process_menu)
+            .is_err()
+    );
     let after = desktop(&state, &id).await.unwrap();
     assert_eq!(before.session, after.session);
     assert_eq!(before.stamp.installation, after.stamp.installation);
@@ -165,7 +169,11 @@ async fn replacement_rejects_old_store_handles_and_the_cache_retains_at_most_one
     assert_eq!(labels.stamp, before.stamp);
     // Complete the first worker *after* the replacement. Even its locale
     // and ID still agree. Only the installation can disambiguate them.
-    assert!(worker.publish(&state, before.index).is_err());
+    assert!(
+        worker
+            .publish(&state, before.index, before.process_menu)
+            .is_err()
+    );
     let after = desktop(&state, "id").await.unwrap();
     assert_eq!(before.session, after.session);
     assert_ne!(before.stamp.installation, after.stamp.installation);

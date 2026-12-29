@@ -4,11 +4,14 @@ use super::{Edit, PrototypeStore, Row, Rows, Trial, Ui, WARN};
 use crate::{editor::catalog::show_results, project::matches_process};
 use metatorio_core::Location;
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
-use metatorio_runtime::{SelectionEdit, editor::ProcessSite};
+use metatorio_runtime::{
+    SelectionEdit,
+    editor::{ProcessMenu, ProcessSite},
+};
 use metatorio_shell::app::{CatalogLabels, CatalogStamp};
 
 mod filters;
-use filters::{Filters, Source};
+use filters::Filters;
 
 pub(in crate::editor) struct Modes {
     trial: Trial,
@@ -98,10 +101,7 @@ impl Modes {
     pub(in crate::editor) fn new(store: &PrototypeStore, key: Option<&ProcessKey>) -> Self {
         Self {
             trial: Trial::default(),
-            filters: Filters::new(
-                store,
-                key.filter(|k| k.get(store).is_ok()).map(Source::from),
-            ),
+            filters: Filters::new(store, key),
             search: String::new(),
             language: None,
             matches: None,
@@ -134,16 +134,17 @@ impl Modes {
             self.staged = None;
         }
         let rows = self.matches.get_or_insert_with(Vec::new);
-        rows.clear();
-        rows.extend(
-            Processes::modes(store)
-                .enumerate()
-                .filter_map(|(i, (key, mode))| {
-                    (self.filters.matches(key, mode)
-                        && (query.is_empty() || matches_process(key, Some(mode), labels, &query)))
-                    .then_some(i)
-                }),
-        );
+        let mut modes = Processes::modes(store);
+        self.filters
+            .matching(store.projection::<ProcessMenu>(), modes.len(), rows);
+        if !query.is_empty() {
+            let mut cursor = 0;
+            rows.retain(|&i| {
+                let entry = modes.nth(i - cursor);
+                cursor = i + 1;
+                entry.is_some_and(|(key, mode)| matches_process(key, Some(mode), labels, &query))
+            });
+        }
         true
     }
 
@@ -169,7 +170,9 @@ impl Modes {
             None
         };
 
-        let mut changed = self.filters.show(ui, store);
+        let mut changed = self
+            .filters
+            .show(ui, store.projection::<ProcessMenu>(), labels);
         changed |= ui
             .add(
                 egui::TextEdit::singleline(&mut self.search)

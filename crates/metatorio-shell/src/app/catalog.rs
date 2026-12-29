@@ -223,13 +223,19 @@ impl Slot {
         })
     }
 
-    fn publish(&self, state: &AppState, index: CatalogIndex) -> Result<PublishedCatalog, String> {
+    fn publish(
+        &self,
+        state: &AppState,
+        index: CatalogIndex,
+        process_menu: metatorio_runtime::editor::ProcessMenu,
+    ) -> Result<PublishedCatalog, String> {
         // Leave the large index outside the validation closure. On
         // failure it must be dropped after releasing the runtime lock.
         let (session, stamp) = self.identity(state)?;
         Ok(PublishedCatalog {
             session,
             stamp,
+            process_menu,
             index,
         })
     }
@@ -285,10 +291,15 @@ pub(super) async fn desktop(
     let store = context_store_arc(state, context_id).await?;
     let slot = Slot::for_store(state, context_id, &store)?;
     let worker = slot.clone();
-    let index = tokio::task::spawn_blocking(move || worker.build(&store))
-        .await
-        .map_err(|error| error.to_string())?;
-    slot.publish(state, index)
+    let (index, menu) = tokio::task::spawn_blocking(move || {
+        (
+            worker.build(&store),
+            metatorio_runtime::editor::ProcessMenu::build(&store),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    slot.publish(state, index, menu)
 }
 
 pub(crate) async fn catalog_index_for(

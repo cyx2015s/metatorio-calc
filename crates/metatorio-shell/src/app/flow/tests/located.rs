@@ -109,7 +109,7 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
     let expected = [Some(2), Some(0), None, None, Some(1), Some(2)];
     for (item, index) in result.iter().zip(expected) {
         match (item, index) {
-            (Some(item), Some(i)) => item.assert_located(&baseline.mechanics[i]),
+            (Some(item), Some(i)) => assert_eq!(item, &baseline.mechanics[i]),
             (None, None) => (),
             _ => panic!("wrong preview at {index:?}"),
         }
@@ -139,21 +139,24 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
 #[tokio::test]
 async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() {
     let store = PrototypeStore::load(&json!({
-        "item":{"die":{}},
+        "item":{"die":{},"sample":{}},
         "assembling-machine":{"press":{"crafting_speed":1,"energy_source":{"type":"void"}}},
-        "recipe":{"loop":{"energy_required":1,
+        "recipe":{"trace":{"energy_required":2e12,"ingredients":[],
+                   "results":[{"type":"item","name":"sample","amount":1}]},
+                  "loop":{"energy_required":1,
             "ingredients":[{"type":"item","name":"die","amount":1}],
             "results":[{"type":"item","name":"die","amount":1}]}}
     }))
     .unwrap();
     let cycle = json!({"type":"recipe","recipe":IdWithQuality::from("loop"),"machine":IdWithQuality::from("press")});
+    let trace = json!({"type":"recipe","recipe":IdWithQuality::from("trace"),"machine":IdWithQuality::from("press")});
     let draft = json!({"type":"fluid-heat"});
     let here =
         |mechanic: &Value| json!({"type":"local","location":Location::Space,"mechanic":mechanic});
     let input = json!({"projects":[{
         "id":1,"context_id":"demo","settings":{"all_accessible":true},
-        "factories":[{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft}]}],
-        "universes":[{"id":3,"mechanics":[{"id":7,"mechanic":here(&cycle)},{"id":8,"mechanic":here(&draft)}]}]
+        "factories":[{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft},{"id":9,"mechanic":trace}]}],
+        "universes":[{"id":3,"mechanics":[{"id":7,"mechanic":here(&cycle)},{"id":8,"mechanic":here(&draft)},{"id":9,"mechanic":here(&trace)}]}]
     }]});
     let mut runtime = Runtime::from_document(serde_json::from_value(input).unwrap()).unwrap();
     runtime.install_context("demo".into(), store).unwrap();
@@ -162,11 +165,35 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
     *state.runtime.lock().unwrap() = runtime;
     let host: Arc<dyn Host> = Arc::new(MemoryHost(state));
     for scope in [AnalysisScope::Factory(FACTORY), AnalysisScope::Universe(U)] {
-        let column =
-            |index, id| mechanic_columns(&host, PROJECT, scope, version, index, MechanicId(id));
-        assert_eq!(column(0, 7).await.unwrap(), [MechanicColumn::new()]);
-        assert!(column(1, 8).await.unwrap().is_empty());
-        assert!(column(0, 8).await.is_err());
+        let request =
+            |index, id| mechanic_preview(&host, PROJECT, scope, version, index, MechanicId(id));
+        let zero = request(0, 7).await.unwrap();
+        let unfinished = request(1, 8).await.unwrap();
+        let trace = request(2, 9).await.unwrap();
+        assert_eq!(zero.flows, Some(MechanicColumn::new()));
+        assert!(zero.error.is_none());
+        assert!(unfinished.flows.is_none() && unfinished.error.is_none());
+        assert!(request(0, 8).await.is_err());
+        let expected_location =
+            matches!(scope, AnalysisScope::Universe(_)).then_some(Location::Space);
+        assert_eq!(
+            trace.flows,
+            Some(vec![(
+                expected_location,
+                DualVar::Item("sample".into()),
+                5e-13
+            )])
+        );
+        let values = mechanic_preview_batch(
+            &host,
+            at(&host, scope, 0),
+            vec![(0, MechanicId(7)), (1, MechanicId(8)), (2, MechanicId(9))],
+        )
+        .await
+        .unwrap();
+        assert_eq!(values, [Some(zero), Some(unfinished), Some(trace)]);
+        assert_eq!(json!(values[0])["flows"], json!([]));
+        assert_eq!(json!(values[1])["flows"], Value::Null);
         let task = host
             .state()
             .runtime
@@ -205,7 +232,7 @@ async fn universe_preview_10k() {
     let entries = page().await.unwrap();
     assert_eq!(entries.len(), 48);
     for (actual, expected) in entries.iter().zip(&reference.mechanics) {
-        actual.as_ref().unwrap().assert_located(expected);
+        assert_eq!(actual.as_ref().unwrap(), expected);
     }
     assert_eq!(sources().await.unwrap(), reference.sources);
     let mut samples = [vec![], vec![], vec![]];

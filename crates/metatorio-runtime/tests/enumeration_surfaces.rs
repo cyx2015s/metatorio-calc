@@ -588,10 +588,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
 #[cfg(feature = "highs")]
 #[test]
 fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetical() {
-    use metatorio_core::{
-        DualVar, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-        TileDisposeMechanic,
-    };
+    use metatorio_core::{DualVar, Location, TileDisposeMechanic};
     let mut dump = fixture();
     dump["tile"]["lava"] = json!({});
     dump["tile"]["empty-space"] = json!({});
@@ -619,30 +616,23 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
 
     for location in [Location::Space, Location::planet("airless")] {
         let item = IdWithQuality::new("gear", "normal");
-        let entry = UniverseMechanicEntry {
-            id: MechanicId(1),
-            enabled: true,
-            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                location: location.clone(),
-                mechanic: LocalActivity::tile_dispose(TileDisposeMechanic {
-                    tile: "empty-space".into(),
-                    item: item.clone(),
-                }),
-            }),
-        };
-        let preview = universe::preview_universe_entry(
-            &store,
-            &GameState::default(),
-            &entry,
-            &Default::default(),
-        );
+        use metatorio_runtime::state::read::{ReadContent, ReadRow};
+        let device = LocalActivity::tile_dispose(TileDisposeMechanic {
+            tile: "empty-space".into(),
+            item: item.clone(),
+        });
+        let preview = editor::PreviewRows::new(&store, &GameState::default(), &Default::default())
+            .row(ReadRow {
+                id: MechanicId(1),
+                enabled: true,
+                location: Some(&location),
+                content: ReadContent::Local(device.components()),
+            });
         assert!(preview.error.is_none(), "{:?}", preview.error);
-        assert_eq!(preview.flows.len(), 1);
         assert_eq!(
-            preview.flows[0].flow,
-            LocatedDualVar::new(location, DualVar::Item(item))
+            preview.flows,
+            Some(vec![(Some(location), DualVar::Item(item), -1.)])
         );
-        assert_eq!(preview.flows[0].amount, -1.);
     }
 }
 

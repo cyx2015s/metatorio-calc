@@ -166,13 +166,24 @@ test('script parameters are per source, distinct from equipment roles and never 
     option(4, 'A', 'v4', 'normal', 'rare'),
   ];
   const index = indexProcesses(modes, localize);
-  const picker = processMenu(index, localize);
+  const menu = {
+    sources: [{provider:'demo',revision:3,rows:[0,1,2]}, {provider:'demo',revision:4,rows:[3]}],
+    axes: [
+      {source:null,key:'quality',label:'品质',catalog:'quality',choices:[
+        {value:'normal',text:null,rows:[0]}, {value:'rare',text:null,rows:[1,2,3]}]},
+      {source:0,key:'quality',label:'品质',catalog:null,choices:[
+        {value:'quick',text:'同名',rows:[0]}, {value:'slow',text:'同名',rows:[1,2]}]},
+      {source:0,key:'__proto__',label:'筛网',catalog:null,choices:[
+        {value:'fine',text:'fine',rows:[1,2]}]},
+    ],
+  };
+  const picker = processMenu(index, menu, localize);
   assert.deepEqual(picker.visible({}).map(f => f.label), ['来源', '品质']);
   const selected = picker.initial(modes[1]);
   const fields = picker.visible(selected);
   assert.deepEqual(fields.map(f => f.label), ['来源','品质','品质（quality）','筛网']);
-  assert.equal(fields[2].choices.get('quick'), '同名（quick）');
-  assert.equal(selected.quality, 'rare');
+  assert.equal(fields[2].choices.find(c=>c.id==='quick').text, '同名（quick）');
+  assert.equal(selected[fields[1].id], 'rare');
   assert.equal(selected[fields[2].id], 'slow');
   assert.equal(selected[fields[3].id], 'fine');
   assert.deepEqual(picker.matching(selected, '').map(r=>r.option.process.id), ['B','C']);
@@ -201,7 +212,7 @@ test('material search follows each declared mode, including a shore fishery that
     mode('C',{items:['brine'],fluids:['unlisted-coolant']}),
     mode('D',{}),
   ];
-  const picker = processMenu(indexProcesses(modes,localize),localize);
+  const picker = processMenu(indexProcesses(modes,localize),{sources:[{provider:'coastal',revision:1,rows:[0,1,2,3]}],axes:[]},localize);
   const matches = query => picker.matching({},query).map(row => row.option.process.id);
   assert.deepEqual(picker.visible({}), [], 'material references are search terms, not selection axes');
   assert.deepEqual(matches('lake 湖面'), ['A','B','C','D']);
@@ -216,7 +227,7 @@ test('opening a process index does not eagerly localize material references', ()
   const mode = {process:{provider:'demo',revision:1,id:'X'},title:'循环',machine:rated('press'),
     tile:null,items:['ore'],fluids:['coolant']};
   const index = indexProcesses([mode], () => { throw Error('unexpected material lookup'); });
-  const picker = processMenu(index, (kind, name) => name);
+  const picker = processMenu(index, {sources:[{provider:'demo',revision:1,rows:[0]}],axes:[]}, (kind, name) => name);
   assert.equal(picker.matching({},'ore coolant').length,1);
 });
 
@@ -244,4 +255,31 @@ test('a missing prototype does not turn a dedicated burner into a fluid port', (
     assert(config.settings, 'the old fuel can still be cleared');
     assert.equal(config.defaultNeighbours, 3);
   }
+});
+
+test('one provider can publish a sparse dimension unknown to the host, independent of machine and quality', () => {
+  const choices = [null,'null','coast'].map((tile,i) => ({
+    process:{provider:'survey',revision:2,id:String(i)},title:'采样',machine:rated('tool'),tile,
+  }));
+  const menu = {
+    sources:[{provider:'survey',revision:2,rows:[0,1,2]}],
+    axes:[
+      {source:null, key:'tile', label:'地格', catalog:'tile', choices:[
+        {value:null,text:'无地格',rows:[0]}, {value:'null',text:null,rows:[1]}, {value:'coast',text:null,rows:[2]}]},
+      {source:0,key:'source',label:'取样口',catalog:null,choices:[
+        {value:'bottom',text:'海床',rows:[0,2]}]},
+    ],
+  };
+  const localize=(_,id)=>id;
+  const picker=processMenu(indexProcesses(choices,localize),menu,localize);
+  const [tile,water]=picker.visible({});
+  assert.equal(water.label,'取样口');
+  const ids=filters=>picker.matching(filters,'').map(row=>row.option.process.id);
+  const selected=i=>picker.initial(choices[i]);
+  assert.notEqual(selected(0)[tile.id],selected(1)[tile.id]);
+  assert.equal(selected(1)[water.id],undefined);
+  assert.deepEqual(ids(selected(1)),['1']);
+  assert.deepEqual(ids({[water.id]:'bottom'}),['0','2']);
+  assert.deepEqual(ids({...selected(1),[water.id]:'bottom'}),[]);
+  assert.deepEqual(ids({[tile.id]:'removed'}),[]);
 });

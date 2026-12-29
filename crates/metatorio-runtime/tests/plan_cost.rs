@@ -122,12 +122,18 @@ fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) ->
         .universe_snapshot_inputs(result.project, result.universe)
         .unwrap();
     let game = input.base_game_state();
-    let by_id: std::collections::HashMap<_, _> = input
-        .frame()
-        .mechanics
-        .iter()
-        .map(|entry| (entry.id, entry))
-        .collect();
+    let scope = rt
+        .state()
+        .read_scope(
+            result.project,
+            metatorio_runtime::analysis::AnalysisScope::Universe(result.universe),
+        )
+        .unwrap();
+    let mut previews = metatorio_runtime::editor::PreviewRows::new(
+        &input.store,
+        &game,
+        &input.selected.settings.orbital_transport_costs,
+    );
     let mut record = |key: &LocatedDualVar, amount: f64| {
         // Public launch previews and burner emissions can project private
         // allocation rows differently. No guessed volumes for those ports.
@@ -148,23 +154,15 @@ fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) ->
             .terms
             .push(amount);
     };
-    let mut ambiguous = 0usize;
     for m in mechanics.iter().filter(|m| m.amount != 0.) {
-        let variants = metatorio_runtime::universe::expand_universe_entry(
-            &input.store,
-            &game,
-            by_id[&m.mechanic],
-            &input.selected.settings.orbital_transport_costs,
-        )
-        .unwrap();
-        // One amount shared across multiple variants cannot be assigned to
-        // an individual variant without the original primal vector.
-        let [(flow, _)] = variants.as_slice() else {
-            ambiguous += 1;
-            continue;
-        };
-        for (port, coefficient) in flow {
-            record(port, m.amount * coefficient);
+        let preview =
+            previews.row(scope.row(scope.index(m.mechanic).expect("active production row")));
+        let flow = preview
+            .flows
+            .unwrap_or_else(|| panic!("active production row has no column: {:?}", preview.error));
+        for (location, key, coefficient) in flow {
+            let port = LocatedDualVar::new(location.expect("universe port"), key);
+            record(&port, m.amount * coefficient);
         }
     }
     for edge in &report.transfers {
@@ -217,7 +215,6 @@ fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) ->
         "budgets": budgets,
         "balances": rows,
         "observed_terms": observed,
-        "ambiguous_activities": ambiguous,
         "equations": equations,
     })
 }

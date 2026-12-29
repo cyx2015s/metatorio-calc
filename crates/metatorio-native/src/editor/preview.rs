@@ -19,12 +19,12 @@ pub(crate) struct Request {
 
 pub(crate) struct Preview {
     pub key: Request,
-    columns: Result<Vec<app::MechanicColumn>, String>,
+    result: Result<app::MechanicPreview, String>,
 }
 
 impl Request {
     pub async fn read(self, host: &Arc<dyn Host>) -> Preview {
-        let columns = app::mechanic_columns(
+        let result = app::mechanic_preview(
             host,
             self.scope.project,
             self.scope.target,
@@ -33,64 +33,58 @@ impl Request {
             self.id,
         )
         .await;
-        Preview { key: self, columns }
+        Preview { key: self, result }
     }
 }
 
 impl Preview {
     pub fn show(&self, ui: &mut Ui) {
-        let columns = match &self.columns {
+        let preview = match &self.result {
+            Ok(value) => value,
             Err(reason) => {
                 ui.colored_label(WARN, reason);
                 return;
             }
-            Ok(columns) if columns.is_empty() => {
-                ui.weak("此配置没有展开出有效生产列。");
-                return;
-            }
-            Ok(columns) => columns,
         };
-        if columns.len() > 1 {
-            ui.weak("不同生产列可分别分配负荷。");
+        if let Some(error) = &preview.error {
+            ui.colored_label(WARN, error);
+            return;
         }
-        if columns.iter().flatten().any(|(_, flow, value)| {
+        let Some(column) = &preview.flows else {
+            ui.weak("当前配置没有展开出生产列。");
+            return;
+        };
+        if column.is_empty() {
+            ui.weak("单位负荷下的净流量为零。");
+            return;
+        }
+        if column.iter().any(|(_, flow, value)| {
             matches!(flow, metatorio_core::DualVar::ItemFuel { .. }) && *value < 0.
         }) {
             ui.weak("物品燃料按基础排放率预览。求解后的流量平衡包含实际燃料倍率。");
         }
-        for (i, column) in columns.iter().enumerate() {
-            if columns.len() > 1 {
-                ui.strong(format!("生产列 {}", i + 1));
+        for (location, flow, amount) in column {
+            let mut name = label(flow);
+            if let Some(loc) = location {
+                name = format!("{loc} · {name}");
             }
-            if column.is_empty() {
-                ui.weak("无流量系数");
-            }
-            for (location, flow, amount) in column {
-                let mut name = label(flow);
-                if let Some(loc) = location {
-                    name = format!("{loc} · {name}");
-                }
-                let color = if *amount > 0. {
-                    ACCENT
-                } else {
-                    ui.visuals().text_color()
-                };
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [(ui.available_width() - 104.).max(64.), 21.],
-                        egui::Label::new(&name).truncate(),
-                    )
-                    .on_hover_text(&name);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let sign = if *amount > 0. { "+" } else { "" };
-                        ui.colored_label(
-                            color,
-                            format!("{sign}{} {}", number(*amount), unit(flow)),
-                        )
+            let color = if *amount > 0. {
+                ACCENT
+            } else {
+                ui.visuals().text_color()
+            };
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [(ui.available_width() - 104.).max(64.), 21.],
+                    egui::Label::new(&name).truncate(),
+                )
+                .on_hover_text(&name);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let sign = if *amount > 0. { "+" } else { "" };
+                    ui.colored_label(color, format!("{sign}{} {}", number(*amount), unit(flow)))
                         .on_hover_text(format!("{name}  {amount} {}", unit(flow)));
-                    });
                 });
-            }
+            });
         }
     }
 }

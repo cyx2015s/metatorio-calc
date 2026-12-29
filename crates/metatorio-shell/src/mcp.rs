@@ -354,10 +354,10 @@ impl MetatorioMcp {
         指定 factory 或 universe 时，effective 包含继承后的 settings、planning 和 inspection_settings，overrides 只记录本地字段。  \
         若有 context_error，目录不可用，effective 仅按工程合并，未验证隐式品质上限。  \
         再加 `mechanic`（该工厂 `mechanics` 列表里的 id）→ **聚焦到这一个机制**：\
-        `config` 是它的零件（类型 / 机器 / 配方 / 插件 / 插件塔 / 燃料），`inputs`/\
-        `outputs` 是它在**系数 = 1 时每秒**的消耗与产出（已含机器速度、插件与插件塔\
-        效果）。匿名物品燃料按基础排放率展示，求解后的污染量还需加上实际燃料修正。了解机制的消耗和产出时用它，\
-        **不要从机制名去猜**。  \
+        `mechanic` 与表格中的行相同，`controls` 给出设备的生效字段与工作温区。\
+        `expansion` 为空表示尚无生产列，error 表示配置有冲突，此时仍可用原配置与 edit_guard 修复。\
+        `expansion.inputs` 和 `expansion.outputs` 为单位负荷每秒的净消耗和净产出，分别分页，\
+        数值均为正，宇宙工厂每条流含 location。两表总数都为零的生产列仍有效。实际燃料会修正基础排放。  \
         索引、工厂表、设置和偏好中的列表及邻居数映射按相同 `offset` 和 `limit`（默认 50、上限 1000）\
         独立分页。查 `page.totals` 获取各集合总数，查 `page.truncated` 了解哪些集合被截断。\
         字段名清单、单行内的配置和表达式项保持完整。  \
@@ -494,16 +494,10 @@ impl MetatorioMcp {
             let mut report = PageReport::default();
             let mut value = serde_json::json!({"project":project, "solve":null, "revision":revision, "edit_guard":guard});
             if let Some(row) = row {
-                let index = scope
-                    .index(row.id)
-                    .ok_or_else(|| McpError::invalid_params("机制不在该宇宙工厂中", None))?;
-                let (entry, preview) = universe_row_preview(host.state(), row.task, index)
-                    .await
-                    .map_err(|e| McpError::invalid_params(e, None))?;
-                value["universe"] = serde_json::json!(universe);
-                value["mechanic"] = serde_json::json!(entry);
-                value["expansion"] = serde_json::json!(preview);
-                value["rate_note"] = serde_json::json!(PREVIEW_RATES);
+                let details =
+                    mechanic_level_value(&host, project, target, scope, row, page, &mut report)
+                        .await?;
+                value.as_object_mut().unwrap().extend(details);
             } else {
                 read.add_effective(&mut value, project, target, &mut report, page)?;
                 value["universe"] = planning::scope_page(scope, page, &mut report)?;
@@ -586,8 +580,18 @@ impl MetatorioMcp {
                 ));
             };
             let scope = read.scope(p, AnalysisScope::Factory(f))?;
-            let value =
-                mechanic_level_value(&host, p.0, f.0, scope, row, page, &mut report).await?;
+            let value = serde_json::Value::Object(
+                mechanic_level_value(
+                    &host,
+                    p,
+                    AnalysisScope::Factory(f),
+                    scope,
+                    row,
+                    page,
+                    &mut report,
+                )
+                .await?,
+            );
             let mut value = report.finish_read(value, solve, revision, page)?;
             if let Some(guard) = guard.as_ref() {
                 verify_expansion_read(&host, guard)?;
@@ -2245,96 +2249,64 @@ struct PlanningStateParams {
 
 const PREVIEW_RATES: &str = "单位负荷每秒的名义流量，含机器速度、插件与插件塔。计算实际流量时，先乘以求解行的 amount，再按污染物名称加上该行各 fuel_draws 的 emission_delta。";
 
-/// 「机制层」载荷：一个机制的**配置** + 它在**系数 = 1** 时的每秒产/耗。
-///
-/// 为什么要这一层：文档里的机制只有 `machine` / `recipe` / `module_config` 这些零件，
-/// agent 光看机制名（甚至看零件）也推不出「一个系数到底消耗什么、产出什么」——机器
-/// 速度、插件、插件塔都参与之后更是如此。这里给的是 GUI 机制卡显示的**同一份展开
-/// 结果**（[`factory_row_preview`]），不是另写一套近似。
+/// All hosts retain a real column even when every resource cancels.
 async fn mechanic_level_value(
     host: &Arc<dyn Host>,
-    project: u64,
-    factory: u64,
+    project: ProjectId,
+    target: AnalysisScope,
     scope: metatorio_runtime::state::read::ReadScope<'_>,
     row: planning::RowTask,
     page: Page,
     report: &mut PageReport,
-) -> Result<serde_json::Value, McpError> {
-    let mechanic = row.id.0;
-    let index = scope.index(row.id).ok_or_else(|| {
-        McpError::invalid_params(
-            format!(
-                "机制 {mechanic} 不在工厂 {factory} 里：先 get_planning_state \
-                     {{project, factory}} 读 mechanics 列表拿 id"
-            ),
-            None,
-        )
-    })?;
-    let (entry, flow) = factory_row_preview(host.state(), row.task, index)
+) -> Result<serde_json::Map<String, serde_json::Value>, McpError> {
+    use serde_json::json;
+    let index = scope
+        .index(row.id)
+        .ok_or_else(|| McpError::invalid_params("机制不在该工厂中", None))?;
+    let detail = focus_row(host.state(), row.task, index)
         .await
-        .map_err(|error| {
-            McpError::invalid_params(format!("读取机制 {mechanic} 的流失败: {error}"), None)
-        })?;
-    let config = serde_json::to_value(&entry.mechanic).unwrap_or(serde_json::Value::Null);
-    let (inputs, outputs) = split_mechanic_flow(&flow);
-    let (inputs, inputs_total) = page.slice(&inputs);
-    let (outputs, outputs_total) = page.slice(&outputs);
-    report.record("mechanic.inputs", inputs_total, inputs.len());
-    report.record("mechanic.outputs", outputs_total, outputs.len());
-
-    let encode = |items: Vec<(DualVar, f64)>| {
-        items
-            .into_iter()
-            .map(|(flow, amount)| serde_json::json!({ "flow": flow, "amount": amount }))
-            .collect::<Vec<_>>()
+        .map_err(|e| McpError::invalid_params(e, None))?;
+    let preview = detail.preview;
+    let expansion = if let Some(error) = preview.error {
+        json!({"error":error})
+    } else if let Some(flow) = preview.flows {
+        let (inputs, outputs) = split_mechanic_flow(flow);
+        let mut section = |name: &str, ports: &MechanicColumn| {
+            let (slice, total) = page.slice(ports);
+            report.record(&format!("expansion.{name}"), total, slice.len());
+            slice
+                .into_iter()
+                .map(|(location, flow, amount)| {
+                    let mut port = json!({"flow":flow,"amount":amount});
+                    if let Some(site) = location {
+                        port["location"] = json!(site)
+                    }
+                    port
+                })
+                .collect::<Vec<_>>()
+        };
+        json!({"inputs":section("inputs",&inputs),"outputs":section("outputs",&outputs),"solar_balance":preview.solar_balance})
+    } else {
+        serde_json::Value::Null
     };
-    let mut object = serde_json::Map::new();
-    object.insert("level".to_string(), serde_json::json!("mechanic"));
-    object.insert("project".to_string(), serde_json::json!(project));
-    object.insert("factory".to_string(), serde_json::json!(factory));
-    object.insert("mechanic".to_string(), serde_json::json!(mechanic));
-    object.insert("enabled".to_string(), serde_json::json!(entry.enabled));
-    object.insert("config".to_string(), config);
-    object.insert("rate_note".to_string(), serde_json::json!(PREVIEW_RATES));
-    object.insert(
-        "inputs".to_string(),
-        serde_json::json!(encode(inputs.clone())),
-    );
-    object.insert(
-        "outputs".to_string(),
-        serde_json::json!(encode(outputs.clone())),
-    );
-    // 与其它集合同一口径：截断了就说清怎么收窄，绝不静默丢。
-    if inputs.len() < inputs_total {
-        object.insert(
-            "inputs_hint".to_string(),
-            serde_json::json!(truncation_hint(inputs_total, inputs.len())),
-        );
-    }
-    if outputs.len() < outputs_total {
-        object.insert(
-            "outputs_hint".to_string(),
-            serde_json::json!(truncation_hint(outputs_total, outputs.len())),
-        );
-    }
-    Ok(serde_json::Value::Object(object))
+    Ok(serde_json::Map::from_iter([
+        ("level".into(), json!("mechanic")),
+        ("project".into(), json!(project)),
+        ("target".into(), json!(target)),
+        ("mechanic".into(), json!(detail.row)),
+        ("controls".into(), json!(detail.controls)),
+        ("expansion".into(), expansion),
+        ("rate_note".into(), json!(PREVIEW_RATES)),
+    ]))
 }
 
-/// 把展开出来的带符号流拆成 `(消耗, 产出)`，两边都是**正数**：符号改由数组名承载。
-///
-/// 展开结果里正数是产出、负数是消耗（见 `mechanic_flow` 的约定），直接给 LLM 看
-/// `-2.0` 容易被读成「产出 2」。接近 0 的浮点残渣（`|v| <= 1e-12`）在展开侧已经
-/// 过滤过，这里不再重复判断。
-#[allow(clippy::type_complexity)]
-fn split_mechanic_flow(flow: &[(DualVar, f64)]) -> (Vec<(DualVar, f64)>, Vec<(DualVar, f64)>) {
-    let mut inputs = Vec::new();
-    let mut outputs = Vec::new();
-    for (flow, amount) in flow {
-        if *amount < 0.0 {
-            inputs.push((flow.clone(), -amount));
-        } else {
-            outputs.push((flow.clone(), *amount));
-        }
+/// The side of the table carries the sign. Never throw away a small
+/// but nonzero rate or merge inputs at different sites.
+fn split_mechanic_flow(flow: MechanicColumn) -> (MechanicColumn, MechanicColumn) {
+    let (mut inputs, outputs): (MechanicColumn, MechanicColumn) =
+        flow.into_iter().partition(|(_, _, v)| *v < 0.);
+    for (_, _, amount) in &mut inputs {
+        *amount = -*amount;
     }
     (inputs, outputs)
 }
@@ -3216,20 +3188,23 @@ mod tests {
             temperature: [15.into(); 2],
         };
 
-        let (inputs, outputs) = split_mechanic_flow(&[
-            (iron.clone(), -2.0),
-            (gear.clone(), 1.0),
-            (water.clone(), -0.5),
+        let (inputs, outputs) = split_mechanic_flow(vec![
+            (None, iron.clone(), -2.0),
+            (None, gear.clone(), 1.0),
+            (Some(metatorio_core::Location::Space), water.clone(), -0.5),
         ]);
         assert_eq!(inputs.len(), 2);
         assert_eq!(outputs.len(), 1);
         // 消耗是正数（方向由 inputs 数组承载）。
-        assert_eq!(inputs[0], (iron, 2.0));
-        assert_eq!(inputs[1], (water, 0.5));
-        assert_eq!(outputs[0], (gear, 1.0));
+        assert_eq!(inputs[0], (None, iron, 2.0));
+        assert_eq!(
+            inputs[1],
+            (Some(metatorio_core::Location::Space), water, 0.5)
+        );
+        assert_eq!(outputs[0], (None, gear, 1.0));
 
         // 只有消耗（例如采矿机吃电）或只有产出（例如太阳能）都不能丢。
-        let (inputs, outputs) = split_mechanic_flow(&[(DualVar::Electricity, -0.09)]);
+        let (inputs, outputs) = split_mechanic_flow(vec![(None, DualVar::Electricity, -0.09)]);
         assert_eq!(inputs.len(), 1);
         assert!(outputs.is_empty());
     }

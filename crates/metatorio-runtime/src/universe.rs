@@ -12,7 +12,9 @@ mod sites;
 pub(crate) use inputs::UniverseInputs;
 pub use sites::SourceSites;
 
-use crate::state::read::{ReadContent, ReadRow};
+use crate::editor::{MechanicPreview, PreviewRows};
+use crate::state::read::ReadRow;
+pub(crate) use inputs::game_at;
 use metatorio_core::mechanic::MechanicComponents;
 use std::collections::HashMap;
 
@@ -178,20 +180,6 @@ pub(crate) fn expand_model_cargo(
     )
 }
 
-/// A standalone call prepares one environment. Batch callers reuse it across rows.
-fn entry_game<'a>(
-    store: &PrototypeStore,
-    base: &'a metatorio_core::GameState,
-    mechanic: &LocatedMechanic,
-) -> std::borrow::Cow<'a, metatorio_core::GameState> {
-    match mechanic {
-        LocatedMechanic::Local(local) => {
-            std::borrow::Cow::Owned(inputs::game_at(store, base, &local.location))
-        }
-        _ => std::borrow::Cow::Borrowed(base),
-    }
-}
-
 type LocatedColumn = (SolverFlow<LocatedDualVar>, f64);
 
 fn local_column(
@@ -207,7 +195,7 @@ fn local_column(
 
 // Public previews expose physical debits. A prepared model reuses its lift ladder.
 // Costs are validated once per batch, outside the pricing loop.
-fn transport_column(
+pub(crate) fn transport_column(
     store: &PrototypeStore,
     location: &Location,
     transport: Transport,
@@ -228,137 +216,9 @@ fn transport_column(
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, PartialEq, Serialize)]
-pub struct UniversePreviewEntry {
-    pub id: MechanicId,
-    pub flows: Vec<LocatedFlow>,
-    pub error: Option<String>,
-    pub solar_balance: Option<metatorio_core::SolarBalance>,
-}
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, PartialEq, Serialize)]
 pub struct UniversePreview {
-    pub mechanics: Vec<UniversePreviewEntry>,
+    pub mechanics: Vec<MechanicPreview>,
     pub sources: Vec<LocatedDualVar>,
-}
-/// Compatibility for a detached, already materialized entry.
-pub fn expand_universe_entry(
-    store: &PrototypeStore,
-    base: &metatorio_core::GameState,
-    entry: &crate::UniverseMechanicEntry,
-    costs: &crate::document::OrbitalTransportCosts,
-) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
-    let row = ReadRow::located(entry.id, entry.enabled, &entry.mechanic);
-    let game = entry_game(store, base, &entry.mechanic);
-    Ok(expand_entry_at(&Context::new(store, &game), row, costs)?
-        .into_iter()
-        .collect())
-}
-
-/// The same checks apply to a single row, the visible page and the full
-/// preview. This includes disabled rows and incomplete, editable choices.
-fn expand_entry_at(
-    ctx: &Context<'_>,
-    row: ReadRow<'_>,
-    costs: &crate::document::OrbitalTransportCosts,
-) -> Result<Option<LocatedColumn>, String> {
-    let location = row.location.ok_or("宇宙工厂的机制缺少地点")?;
-    costs.validate()?;
-    match row.content {
-        ReadContent::Local(fields) => {
-            crate::validate::configured_components(ctx.prototype, row.id, fields)
-                .map_err(|e| e.to_string())?;
-            Ok(local_column(ctx, location, fields, costs))
-        }
-        ReadContent::Cargo(direction, item) => {
-            transport_column(ctx.prototype, location, direction, item, costs, None).map(Some)
-        }
-    }
-}
-
-/// A page and a full preview share the same expansion, including the
-/// environment of each local row. A transport always uses the base game.
-pub struct PreviewRows<'a> {
-    store: &'a PrototypeStore,
-    base: &'a metatorio_core::GameState,
-    costs: &'a crate::document::OrbitalTransportCosts,
-    games: HashMap<&'a Location, metatorio_core::GameState>,
-}
-
-impl<'a> PreviewRows<'a> {
-    pub fn new(
-        store: &'a PrototypeStore,
-        base: &'a metatorio_core::GameState,
-        costs: &'a crate::document::OrbitalTransportCosts,
-    ) -> Self {
-        Self {
-            store,
-            base,
-            costs,
-            games: HashMap::new(),
-        }
-    }
-
-    fn context(&mut self, row: ReadRow<'a>) -> Context<'_> {
-        let game = match (row.content, row.location) {
-            (ReadContent::Local(_), Some(location)) => self
-                .games
-                .entry(location)
-                .or_insert_with(|| inputs::game_at(self.store, self.base, location)),
-            _ => self.base,
-        };
-        Context::new(self.store, game)
-    }
-
-    /// One production row has at most one physical column. A valid but
-    /// unfinished selection can have none. A zero-flow column is distinct.
-    pub fn column(&mut self, row: ReadRow<'a>) -> Result<Option<LocatedColumn>, String> {
-        let costs = self.costs;
-        expand_entry_at(&self.context(row), row, costs)
-    }
-
-    pub fn row(&mut self, row: ReadRow<'a>) -> UniversePreviewEntry {
-        let costs = self.costs;
-        preview_entry_at(&self.context(row), row, costs)
-    }
-}
-
-/// Compatibility for an already materialized entry without a source scan.
-pub fn preview_universe_entry(
-    store: &PrototypeStore,
-    base: &metatorio_core::GameState,
-    entry: &crate::UniverseMechanicEntry,
-    costs: &crate::document::OrbitalTransportCosts,
-) -> UniversePreviewEntry {
-    let game = entry_game(store, base, &entry.mechanic);
-    let row = ReadRow::located(entry.id, entry.enabled, &entry.mechanic);
-    preview_entry_at(&Context::new(store, &game), row, costs)
-}
-
-fn preview_entry_at(
-    ctx: &Context<'_>,
-    row: ReadRow<'_>,
-    costs: &crate::document::OrbitalTransportCosts,
-) -> UniversePreviewEntry {
-    match expand_entry_at(ctx, row, costs) {
-        Ok(column) => UniversePreviewEntry {
-            id: row.id,
-            error: None,
-            solar_balance: row
-                .local()
-                .and_then(|fields| metatorio_core::expand::solar_balance_components(ctx, fields)),
-            flows: column
-                .into_iter()
-                .flat_map(|(flow, _)| flow)
-                .map(|(flow, amount)| LocatedFlow { flow, amount })
-                .collect(),
-        },
-        Err(error) => UniversePreviewEntry {
-            id: row.id,
-            flows: vec![],
-            error: Some(error),
-            solar_balance: None,
-        },
-    }
 }
 
 fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {

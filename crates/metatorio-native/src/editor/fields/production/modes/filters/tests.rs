@@ -2,7 +2,7 @@ use super::super::Modes;
 use super::*;
 use crate::project::{Content, Row, RowText};
 use metatorio_core::{
-    DualVar, Process,
+    DualVar, Process, Processes,
     mechanic::MechanicComponents,
     process::{Declaration, Facet, Family},
 };
@@ -14,7 +14,10 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
     let dump = json!({
         "quality":{"normal":{"level":0}},
         "item":{"plate":{"stack_size":10}},
-        "container":{"box":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}
+        "container":{
+            "box":{"inventory_size":1,"collision_box":[[0,0],[1,1]]},
+            "other":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}
+        }
     });
     let store = PrototypeStore::load_with(&dump, |builder| {
         let mut modes = Processes::default();
@@ -39,7 +42,7 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
                             }]
                         },
                         process: Process {
-                            machine: "box".into(),
+                            machine: if value == "absent" { "other" } else { "box" }.into(),
                             required_tile: None,
                             watts: 10.,
                             ports: vec![(DualVar::Item("plate".into()), 1.)],
@@ -53,21 +56,48 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
     })
     .unwrap();
     assert_ne!(caption("alpha", "冷却"), caption("beta", "冷却"));
+    let menu = store.projection::<ProcessMenu>();
+    assert_eq!(menu.sources.len(), 3);
+    // Before selecting a source no author can take over the built-in role.
+    let create = Filters::new(&store, None);
+    assert_eq!(create.fields.len(), 1);
+    assert_eq!(menu.axes[create.fields[0].axis].catalog, Some("entity"));
     let mut checked = 0;
     for (i, (key, mode)) in Processes::modes(&store).enumerate() {
         if key.id != "job-beta" {
             continue;
         }
         let mut picker = Modes::new(&store, Some(key));
+        assert!(picker.refresh(&store, false, None));
+        assert_eq!(
+            picker.matches.as_deref(),
+            Some([i - 1, i, i + 1].as_slice())
+        );
         let params = &mut picker.filters.fields;
-        assert!(params.iter().any(|f| matches!(f.axis, Axis::Machine)));
+        assert!(
+            params
+                .iter()
+                .any(|f| menu.axes[f.axis].catalog == Some("entity"))
+        );
         let authored = params
             .iter_mut()
-            .find(|f| matches!(&f.axis, Axis::Parameter(k) if k == "machine"))
+            .find(|f| {
+                let axis = &menu.axes[f.axis];
+                axis.source.is_some() && axis.key == "machine"
+            })
             .unwrap();
-        let (value, text) = authored.axis.value(mode).unwrap();
-        authored.selection = Some((value.to_string(), caption(value, text)));
-        assert!(picker.refresh(&store, false, None));
+        let axis = &menu.axes[authored.axis];
+        authored.selection = Some(
+            axis.choices
+                .iter()
+                .position(|c| c.value.as_deref() == Some("beta"))
+                .unwrap(),
+        );
+        let choice = &axis.choices[authored.selection.unwrap()];
+        assert_eq!(choice.value.as_deref(), Some("beta"));
+        let text = choice.text.as_deref().unwrap();
+        assert_eq!(text, mode.facets()[0].text);
+        assert!(picker.refresh(&store, true, None));
         // alpha has the same displayed text, the third has no field,
         // and the other providers and revisions declare the same key.
         assert_eq!(picker.matches.as_deref(), Some([i].as_slice()));
@@ -99,6 +129,82 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
 }
 
 #[test]
+fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
+    let dump = json!({
+        "item":{"plate":{"stack_size":10}},
+        "container":{"box":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}
+    });
+    let store = PrototypeStore::load_with(&dump, |builder| {
+        let family = Family::compiled("sorter", 1, "sorter", "screens", |_| {
+            let pairs = [
+                ("fast", "coarse"),
+                ("quiet", "fine"),
+                ("quiet", "coarse"),
+                ("quiet", "fine"),
+            ];
+            Ok(pairs
+                .into_iter()
+                .enumerate()
+                .map(|(i, (drive, screen))| Declaration {
+                    id: format!("work-{i}"),
+                    title: "batch".into(),
+                    facets: [("drive", drive), ("screen", screen)]
+                        .map(|(k, v)| Facet {
+                            key: k.into(),
+                            label: k.into(),
+                            value: v.into(),
+                            text: v.into(),
+                        })
+                        .into(),
+                    process: Process {
+                        machine: "box".into(),
+                        required_tile: None,
+                        watts: 5.,
+                        ports: vec![(DualVar::Item("plate".into()), 1.)],
+                    },
+                })
+                .collect())
+        });
+        family
+            .bind(builder.catalog(), Processes::default(), || Ok(()))?
+            .publish(builder)
+    })
+    .unwrap();
+    let menu = store.projection::<ProcessMenu>();
+    let mut picker = Modes::new(&store, None);
+    assert!(picker.filters.source.is_none());
+    assert_eq!(picker.filters.fields.len(), 2);
+    assert!(picker.refresh(&store, false, None));
+    assert_eq!(picker.matches.as_deref(), Some([0, 1, 2, 3].as_slice()));
+    let select = |picker: &mut Modes, key: &str, value: &str| {
+        let field = picker
+            .filters
+            .fields
+            .iter_mut()
+            .find(|f| menu.axes[f.axis].key == key)
+            .unwrap();
+        let choices = &menu.axes[field.axis].choices;
+        field.selection = Some(
+            choices
+                .iter()
+                .position(|c| c.value.as_deref() == Some(value))
+                .unwrap(),
+        );
+        assert!(picker.refresh(&store, true, None));
+        assert!(picker.staged.is_none());
+    };
+    select(&mut picker, "drive", "fast");
+    assert_eq!(picker.matches.as_deref(), Some([0].as_slice()));
+    select(&mut picker, "screen", "fine");
+    assert!(picker.matches.as_ref().unwrap().is_empty());
+    select(&mut picker, "drive", "quiet");
+    assert_eq!(picker.matches.as_deref(), Some([1, 3].as_slice()));
+    picker.search = "work-3".into();
+    assert!(picker.refresh(&store, true, None));
+    assert_eq!(picker.matches.as_deref(), Some([3].as_slice()));
+}
+
+#[test]
 fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     use metatorio_core::Temperature;
     use metatorio_shell::app::{CatalogLabels, CatalogStamp};
@@ -116,28 +222,41 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     });
     let store = PrototypeStore::load_with(&dump, |builder| {
         let family = Family::compiled("tidal", 1, "script", "test", |_| {
-            Ok(vec![Declaration {
-                id: "job".into(),
-                title: "batch".into(),
-                facets: vec![],
-                process: Process {
-                    machine: "box".into(),
-                    required_tile: Some("shore".into()),
-                    watts: 20.,
-                    ports: vec![
-                        (DualVar::Item("seed".into()), -1.),
-                        (DualVar::Item("seed".into()), 1.),
-                        (
-                            DualVar::Fluid {
-                                name: "brine".into(),
-                                temperature: Temperature::from(15).point(),
-                            },
-                            -2.,
-                        ),
-                        (DualVar::Item("plate".into()), 1.),
-                    ],
+            Ok(vec![
+                Declaration {
+                    id: "job".into(),
+                    title: "batch".into(),
+                    facets: vec![],
+                    process: Process {
+                        machine: "box".into(),
+                        required_tile: Some("shore".into()),
+                        watts: 20.,
+                        ports: vec![
+                            (DualVar::Item("seed".into()), -1.),
+                            (DualVar::Item("seed".into()), 1.),
+                            (
+                                DualVar::Fluid {
+                                    name: "brine".into(),
+                                    temperature: Temperature::from(15).point(),
+                                },
+                                -2.,
+                            ),
+                            (DualVar::Item("plate".into()), 1.),
+                        ],
+                    },
                 },
-            }])
+                Declaration {
+                    id: "inland".into(),
+                    title: "batch".into(),
+                    facets: vec![],
+                    process: Process {
+                        machine: "box".into(),
+                        required_tile: None,
+                        watts: 5.,
+                        ports: vec![(DualVar::Item("plate".into()), 1.)],
+                    },
+                },
+            ])
         });
         family
             .bind(builder.catalog(), Processes::default(), || Ok(()))?
@@ -146,14 +265,25 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     .unwrap();
     let (key, mode) = Processes::modes(&store).next().unwrap();
     let mut picker = Modes::new(&store, Some(key));
+    let menu = store.projection::<ProcessMenu>();
     let tile = picker
         .filters
         .fields
         .iter_mut()
-        .find(|f| matches!(f.axis, Axis::Tile))
+        .find(|f| menu.axes[f.axis].catalog == Some("tile"))
         .unwrap();
-    assert_eq!(tile.axis.value(mode), Some(("shore", "shore")));
-    tile.selection = Some(("shore".into(), "shore".into()));
+    let axis = &menu.axes[tile.axis];
+    tile.selection = Some(
+        axis.choices
+            .iter()
+            .position(|c| c.value.as_deref() == Some("shore"))
+            .unwrap(),
+    );
+    let shore = &axis.choices[tile.selection.unwrap()];
+    assert_eq!(option_label(axis, shore, None), "shore");
+    let inland = axis.choices.iter().find(|c| c.value.is_none()).unwrap();
+    assert_eq!(option_label(axis, inland, None), "无地格");
+    assert_eq!(inland.rows, [1]);
     let row = Row {
         id: MechanicId(1),
         enabled: true,
@@ -180,6 +310,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
             ("entity/box".into(), "洗选机".into()),
         ])),
     };
+    assert_eq!(option_label(axis, shore, Some(&labels)), "岸滩 (shore)");
     picker.search = "seed SHORE brine PLATE".into();
     assert!(picker.refresh(&store, true, None));
     assert_eq!(picker.matches.as_deref(), Some([0].as_slice()));

@@ -384,23 +384,25 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
         .unwrap()
         .preview();
     assert_eq!(preview.mechanics.len(), 3);
-    assert!(!preview.mechanics[0].flows.is_empty());
+    assert!(!preview.mechanics[0].flows.as_ref().unwrap().is_empty());
     assert!(
         preview.mechanics[0]
             .flows
+            .as_ref()
+            .unwrap()
             .iter()
-            .all(|f| f.flow.location == Location::planet("nauvis"))
+            .all(|f| f.0 == Some(Location::planet("nauvis")))
     );
-    let transfer = &preview.mechanics[1].flows;
+    let transfer = preview.mechanics[1].flows.as_ref().unwrap();
     assert_eq!(transfer.len(), 3);
     assert!(
         transfer
             .iter()
-            .any(|f| f.flow.location == Location::Space && f.amount == 1.0)
+            .any(|f| f.0 == Some(Location::Space) && f.2 == 1.0)
     );
-    assert!(transfer.iter().any(|f| f.amount == -1000.0));
+    assert!(transfer.iter().any(|f| f.2 == -1000.0));
     assert!(preview.mechanics[2].error.is_some());
-    assert!(preview.mechanics[2].flows.is_empty());
+    assert!(preview.mechanics[2].flows.is_none());
 }
 
 #[test]
@@ -448,10 +450,12 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
         assert_eq!(balance.continuous_daylight, i == 1);
         let power = entry
             .flows
-            .iter()
-            .find(|f| f.flow.flow == DualVar::Electricity)
+            .as_ref()
             .unwrap()
-            .amount;
+            .iter()
+            .find(|f| f.1 == DualVar::Electricity)
+            .unwrap()
+            .2;
         assert!((balance.average_power - power).abs() < 1e-6);
     }
 }

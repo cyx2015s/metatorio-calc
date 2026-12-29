@@ -2,19 +2,21 @@
 //! never its expansion: two rows may require different interpolation ends.
 use super::{AppState, ensure_context_for_project_offlock, with_runtime};
 use crate::host::Host;
-use metatorio_core::{
-    Context, DualVar, Location,
-    expand::{expand_one, solar_balance_components},
-};
+use metatorio_core::DualVar;
+#[cfg(test)]
+use metatorio_core::{Context, Location};
+pub use metatorio_runtime::editor::{MechanicColumn, MechanicPreview};
+#[cfg(test)]
+use metatorio_runtime::universe;
 use metatorio_runtime::{
     AppMessage, Diagnostic, EditGuard, FactoryEnvironment, FactoryId, MechanicId, ProjectId,
     ProjectSnapshot, ScopeAction,
     editor::ProductionRow,
     solve::SnapshotTask,
     state::read::{ReadRow, ReadScope},
-    universe,
 };
 use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
+use metatorio_runtime::{editor::PreviewRows, prototype::DeviceControls};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -37,66 +39,6 @@ metatorio_json::json_record! {
     }
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, PartialEq, serde::Serialize)]
-pub struct MechanicPreview {
-    pub id: MechanicId,
-    pub flows: MechanicColumn,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub solar_balance: Option<metatorio_core::SolarBalance>,
-}
-
-impl MechanicPreview {
-    #[cfg(test)]
-    pub(crate) fn assert_located(&self, expected: &universe::UniversePreviewEntry) {
-        assert_eq!(self.id, expected.id);
-        assert_eq!(self.solar_balance, expected.solar_balance);
-        assert_eq!(self.error, expected.error);
-        assert_eq!(self.flows.len(), expected.flows.len());
-        for ((location, flow, amount), source) in self.flows.iter().zip(&expected.flows) {
-            assert_eq!(location.as_ref(), Some(&source.flow.location));
-            assert_eq!(flow, &source.flow.flow);
-            assert_eq!(*amount, source.amount);
-        }
-    }
-
-    fn local(context: &Context<'_>, entry: ReadRow<'_>) -> Self {
-        let solar_balance = entry
-            .local()
-            .and_then(|fields| solar_balance_components(context, fields));
-        let (flows, error) = match expand_entry(context, entry) {
-            Ok(flows) => (
-                flows.into_iter().map(|(key, v)| (None, key, v)).collect(),
-                None,
-            ),
-            Err(error) => (Vec::new(), Some(error)),
-        };
-        Self {
-            id: entry.id,
-            flows,
-            error,
-            solar_balance,
-        }
-    }
-}
-
-impl From<universe::UniversePreviewEntry> for MechanicPreview {
-    fn from(entry: universe::UniversePreviewEntry) -> Self {
-        Self {
-            id: entry.id,
-            flows: entry
-                .flows
-                .into_iter()
-                .map(|v| (Some(v.flow.location), v.flow.flow, v.amount))
-                .collect(),
-            error: entry.error,
-            solar_balance: entry.solar_balance,
-        }
-    }
-}
-
 /// A missing or moved row is None. A configuration error stays on its
 /// own row and can be retried. A successful empty expansion is valid data.
 pub async fn mechanic_preview_batch(
@@ -111,24 +53,8 @@ pub async fn mechanic_preview_batch(
     let task = request
         .pin_rows(state, rows.iter().map(|row| row.1))
         .await?;
-    preview_rows(state, task, move |scope, inputs| {
-        Ok(match request.scope {
-            AnalysisScope::Factory(_) => {
-                let settings = scope.factory_environment().ok_or("工厂不存在")?;
-                let game = inputs.factory_game_state(settings);
-                let context = Context::new(&inputs.store, &game);
-                select_page(scope, rows, |row| MechanicPreview::local(&context, row))
-            }
-            AnalysisScope::Universe(_) => {
-                let base = inputs.base_game_state();
-                let mut page = universe::PreviewRows::new(
-                    &inputs.store,
-                    &base,
-                    &inputs.selected.settings.orbital_transport_costs,
-                );
-                select_page(scope, rows, |row| page.row(row).into())
-            }
-        })
+    preview_rows(state, task, move |scope, page, _| {
+        Ok(select_page(scope, rows, |row| page.row(row)))
     })
     .await
 }
@@ -396,64 +322,43 @@ pub(super) async fn read_factory_environment<T: Send + 'static>(
     .map_err(|error| error.to_string())?
 }
 
-/// Only the MCP reply owns an editor configuration. Expansion always
-/// borrows the live roles from the task's original snapshot.
-pub(crate) async fn factory_row_preview(
+/// One focused row owns its configuration for repair even if it has
+/// no physical column. A page of cards needs only coefficients.
+pub(crate) struct FocusedRow {
+    pub row: ProductionRow,
+    pub controls: Option<DeviceControls>,
+    pub preview: MechanicPreview,
+}
+
+pub(crate) async fn focus_row(
     state: &AppState,
     task: SnapshotTask<ProjectSnapshot>,
     index: usize,
-) -> Result<(ProductionRow, Vec<(DualVar, f64)>), String> {
-    preview_rows(state, task, move |scope, inputs| {
-        let settings = scope.factory_environment().ok_or("工厂不存在")?;
-        let row = row_at(scope, index)?;
-        let game = inputs.factory_game_state(settings);
-        let flows = expand_entry(&Context::new(&inputs.store, &game), row)?;
-        Ok((row.editor_row(), flows))
+) -> Result<FocusedRow, String> {
+    preview_rows(state, task, move |scope, page, store| {
+        let row = scope.row_reader()(index).ok_or("机制不存在")?;
+        Ok(FocusedRow {
+            row: row.editor_row(),
+            controls: row
+                .local()
+                .filter(|r| r.machine.is_some() && r.process.is_none())
+                .map(|r| DeviceControls::for_row(store, r)),
+            preview: page.row(row),
+        })
     })
     .await
 }
-
-/// A located row also reports solar balance and per-row expansion errors.
-pub(crate) async fn universe_row_preview(
-    state: &AppState,
-    task: SnapshotTask<ProjectSnapshot>,
-    index: usize,
-) -> Result<(ProductionRow, universe::UniversePreviewEntry), String> {
-    preview_rows(state, task, move |scope, inputs| {
-        let row = row_at(scope, index)?;
-        if row.location.is_none() {
-            return Err("宇宙工厂不存在".into());
-        }
-        let game = inputs.base_game_state();
-        let preview = universe::PreviewRows::new(
-            &inputs.store,
-            &game,
-            &inputs.selected.settings.orbital_transport_costs,
-        )
-        .row(row);
-        Ok((row.editor_row(), preview))
-    })
-    .await
-}
-
-fn row_at(scope: ReadScope<'_>, index: usize) -> Result<ReadRow<'_>, String> {
-    scope.row_reader()(index).ok_or_else(|| "机制不存在".into())
-}
-
-/// One column of the physical expansion, before solver-only auxiliary
-/// variables. A location is present for every flow of a universe column.
-pub type MechanicColumn = Vec<(Option<Location>, DualVar, f64)>;
 
 /// A valid draft may have no column. Preserve the distinction between an
 /// unexpanded selection and one physical operation with a zero net flow.
-pub async fn mechanic_columns(
+pub async fn mechanic_preview(
     host: &Arc<dyn Host>,
     project: ProjectId,
     scope: AnalysisScope,
     version: InputVersion,
     index: usize,
     id: MechanicId,
-) -> Result<Vec<MechanicColumn>, String> {
+) -> Result<MechanicPreview, String> {
     let state = host.state();
     let stale = "机制或游戏数据已更改，请重新选择";
     let task = with_runtime(state, |r| {
@@ -463,37 +368,11 @@ pub async fn mechanic_columns(
         r.settings_task(project, Some(scope))
             .map_err(|e| e.to_string())
     })?;
-    preview_rows(state, task, move |rows, inputs| {
+    preview_rows(state, task, move |rows, page, _| {
         if rows.row_id(index) != Some(id) {
             return Err(stale.into());
         }
-        let row = rows.row(index);
-        Ok(match scope {
-            AnalysisScope::Factory(_) => {
-                let game = inputs.factory_game_state(rows.factory_environment().ok_or(stale)?);
-                let ctx = Context::new(&inputs.store, &game);
-                variable(&ctx, row)?
-                    .into_iter()
-                    .map(|flow| flow.into_iter().map(|(k, v)| (None, k, v)).collect())
-                    .collect()
-            }
-            AnalysisScope::Universe(_) => {
-                let base = inputs.base_game_state();
-                universe::PreviewRows::new(
-                    &inputs.store,
-                    &base,
-                    &inputs.selected.settings.orbital_transport_costs,
-                )
-                .column(row)?
-                .into_iter()
-                .map(|(flow, _)| {
-                    flow.into_iter()
-                        .map(|(k, v)| (Some(k.location), k.flow, v))
-                        .collect()
-                })
-                .collect()
-            }
-        })
+        Ok(page.row(rows.row(index)))
     })
     .await
 }
@@ -503,13 +382,32 @@ pub async fn mechanic_columns(
 async fn preview_rows<T: Send + 'static>(
     state: &AppState,
     task: SnapshotTask<ProjectSnapshot>,
-    read: impl FnOnce(ReadScope<'_>, &ProjectSnapshot) -> Result<T, String> + Send + 'static,
+    read: impl for<'r> FnOnce(
+        ReadScope<'r>,
+        &mut PreviewRows<'r>,
+        &metatorio_data::store::PrototypeStore,
+    ) -> Result<T, String>
+    + Send
+    + 'static,
 ) -> Result<T, String> {
     let (project, target) = task.scope_key().ok_or("工厂不存在")?;
     run_preview(state, move || {
         task.resolve_with(|view, inputs| {
             let rows = view.scope(project, target).ok_or("工厂不存在")?;
-            Ok(render(inputs, |inputs| read(rows, inputs)))
+            Ok(render(inputs, |inputs| {
+                let game = match target {
+                    AnalysisScope::Factory(_) => {
+                        inputs.factory_game_state(rows.factory_environment().ok_or("工厂不存在")?)
+                    }
+                    AnalysisScope::Universe(_) => inputs.base_game_state(),
+                };
+                let mut page = PreviewRows::new(
+                    &inputs.store,
+                    &game,
+                    &inputs.selected.settings.orbital_transport_costs,
+                );
+                read(rows, &mut page, &inputs.store)
+            }))
         })
         .map_err(|e| e.to_string())?
     })
@@ -577,27 +475,9 @@ pub(super) fn mechanic_flow_from_snapshot(
             .variables
             .into_iter()
             .flat_map(|v| v.flow)
-            .filter(|(_, v)| v.abs() > 1e-12)
+            .filter(|(_, v)| *v != 0.)
             .collect(),
     )
-}
-
-fn variable(
-    context: &Context<'_>,
-    entry: ReadRow<'_>,
-) -> Result<Option<metatorio_core::Flow>, String> {
-    let fields = entry.local().ok_or("请选择本地生产机制")?;
-    validate::configured_components(context.prototype, entry.id, fields)
-        .map_err(|e| e.to_string())?;
-    Ok(expand_one(entry.id, fields, context).map(|v| v.flow))
-}
-
-fn expand_entry(context: &Context<'_>, entry: ReadRow<'_>) -> Result<Vec<(DualVar, f64)>, String> {
-    Ok(variable(context, entry)?
-        .into_iter()
-        .flatten()
-        .filter(|(_, v)| v.abs() > 1e-12)
-        .collect())
 }
 
 #[cfg(test)]

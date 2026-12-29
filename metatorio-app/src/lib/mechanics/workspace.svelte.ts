@@ -83,7 +83,7 @@ export class MechanicWorkspaceState {
   completed = $state(0);
   retry = $state(0);
   private source: () => MechanicWorkspaceSource;
-  private loadFlow: (entry: MechanicEntry) => Promise<ExpandedFlow[]>;
+  private loadFlow: (entry: MechanicEntry) => Promise<ExpandedFlow[] | null>;
   private previousScope = '';
 
   get input() { return this.filters.input; }
@@ -92,7 +92,7 @@ export class MechanicWorkspaceState {
   set output(value: FlowFilter | null) { this.filters.output = value; }
 
   constructor(source: () => MechanicWorkspaceSource,
-    load: (entry: MechanicEntry) => Promise<ExpandedFlow[]>) {
+    load: (entry: MechanicEntry) => Promise<ExpandedFlow[] | null>) {
     this.source = source;
     this.loadFlow = load;
   }
@@ -129,7 +129,7 @@ export class MechanicWorkspaceState {
         if (!alive) return;
         batch.forEach((result, i) => {
           const id = entries[offset + i].id;
-          if (result.status === 'fulfilled') index.set(id, result.value);
+          if (result.status === 'fulfilled' && result.value !== null) index.set(id, result.value);
           else failures.push(id);
         });
         this.completed = offset + batch.length;

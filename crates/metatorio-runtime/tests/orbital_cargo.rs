@@ -146,7 +146,7 @@ fn legacy_cargo_is_recoverable_but_invalid_references_cannot_supply_a_column() {
             };
             assert_eq!(entry.id, row.id);
             assert!(
-                entry.error.is_some() && entry.flows.is_empty(),
+                entry.error.is_some() && entry.flows.is_none(),
                 "{saved}: {entry:?}"
             );
             assert!(

@@ -68,7 +68,10 @@
   }
   const inputs = $derived(mechanicFlows.filter(item => item.amount < 0));
   const outputs = $derived(mechanicFlows.filter(item => item.amount >= 0));
-  const lanes = $derived(failure ? [] : [{ label: "输入", items: inputs }, { label: "输出", items: outputs }]);
+  const emptyPreview = $derived(loadingFlows || failure ? null :
+    preview === null ? "当前配置没有展开出生产列" :
+    !preview.length ? "单位负荷下的净流量为零" : null);
+  const lanes = $derived(failure || emptyPreview ? [] : [{ label: "输入", items: inputs }, { label: "输出", items: outputs }]);
   const scale = $derived(solution ? Math.max(0, solution.amount) : 1);
 </script>
 
@@ -80,6 +83,8 @@
         <strong>{failure.invalid ? "机制展开失败" : "预览暂不可用"}</strong>
         <span>{failure.message}</span>
       </div>
+    {:else if emptyPreview}
+      <div class="preview-error">{emptyPreview}</div>
     {/if}
     {#each lanes as lane}
       <div class="flow-lane">
@@ -100,6 +105,8 @@
           {#if failure}
             <p>{failure.message}</p>
             <button class="btn" onclick={() => retry++}>重新预览</button>
+          {:else if emptyPreview}
+            <p>{emptyPreview}</p>
           {:else}
             <p>{loadingFlows ? "加载中…" : solution ? "当前求解用量下的流量"
               : entry.enabled ? "未求解：以下为单位机制流量" : "已停用，以下为单位机制流量"}</p>

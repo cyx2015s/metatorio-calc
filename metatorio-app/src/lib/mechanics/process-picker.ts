@@ -1,92 +1,101 @@
 import { normalizeSearch } from "../rich-text.ts";
-import { addProcessTerms, type ProcessIndex, type ProcessOption } from "./processes.ts";
+import { addProcessTerms, processKey, type ProcessIndex, type ProcessOption } from "./processes.ts";
 import type { Localize } from "../display-labels";
+import type { ProcessMenu } from "../runtime/bindings";
 
 type Filters = Record<string, string>;
+type Choice = { id: string; text: string; rows: number[] };
 type Axis = {
   id: string;
   source?: string;
-  key?: string;
   label: string;
-  choices: Map<string, string>;
-  present: number;
+  choices: Choice[];
 };
 
-function sourceOf(option: ProcessOption) {
-  return JSON.stringify([option.process.provider, option.process.revision]);
-}
-
-// Never expose an author key as an object path. The display title is
-// not an identifier, and two providers may use "quality" differently.
-function attributes(option: ProcessOption) {
-  const source = sourceOf(option);
-  const values: Filters = {
-    source, tile: JSON.stringify(option.tile), machine: option.machine.id, quality: option.machine.quality,
-  };
-  for (const f of option.facets ?? []) values[JSON.stringify([source, f.key])] = f.value;
-  return values;
-}
-
-/** Built only for the open menu. Each row is one admitted key. At no
- * point do we combine, invent, or infer a legal tuple from its fields. */
-export function processMenu(index: ProcessIndex, localize: Localize) {
-  const groups = new Map<string, number>();
-  const axes = new Map<string, Axis>();
-  function add(id: string, label: string, value: string, name: string, source?: string, key?: string) {
-    let axis = axes.get(id);
-    if (!axis) {
-      axis = {id, source, key, label, choices: new Map(), present: 0};
-      axes.set(id, axis);
-    }
-    axis.present++;
-    axis.choices.set(value, name);
-  }
+/** The catalog supplies sparse memberships in the same order as its
+ * options. Only the captions and search terms depend on this locale.
+ * A provider's own attribute names are never used as object paths. */
+export function processMenu(index: ProcessIndex, menu: ProcessMenu | undefined, localize: Localize) {
   const rows = Array.from(index, ([key, option]) => {
-    const value = attributes(option);
-    const machine = localize("entity", value.machine);
-    const quality = localize("quality", value.quality);
+    const { id, quality: grade } = option.machine;
+    const machine = localize("entity", id);
+    const quality = localize("quality", grade);
     const source = option.process.provider + " @" + option.process.revision;
-    groups.set(value.source, (groups.get(value.source) ?? 0) + 1);
-    add("source", "来源", value.source, source);
-    add("tile", "地格", value.tile, option.tile ? localize("tile", option.tile) : "无地格");
-    add("machine", "设备", value.machine, machine);
-    add("quality", "品质", value.quality, quality);
-    for (const f of option.facets ?? []) {
-      add(JSON.stringify([value.source, f.key]), f.label, f.value, f.text, value.source, f.key);
-    }
-    const title = [option.caption, machine, quality, source].join(" · ");
-    const terms = [title, value.machine, value.quality];
+    const terms = [option.caption, machine, quality, source, id, grade];
     addProcessTerms(terms, option, localize);
     const text = normalizeSearch(terms.join(" "));
-    return {key, option, value, machine, quality, source, text};
+    return {key, option, machine, quality, source, text};
   });
-  const fields = [...axes.values()].filter(axis =>
-    axis.choices.size > 1 || (axis.source && axis.present !== groups.get(axis.source)));
-  const ambiguous = fields.filter(axis => axis.key && fields.some(other =>
-    other !== axis && other.label === axis.label && (!other.source || other.source === axis.source)));
-  for (const axis of ambiguous) axis.label += "（" + axis.key + "）";
-  for (const axis of fields) {
-    const names = new Map<string, number>();
-    for (const text of axis.choices.values()) names.set(text, (names.get(text) ?? 0) + 1);
-    for (const [id, text] of axis.choices) {
-      if (names.get(text)! > 1) axis.choices.set(id, text + "（" + id + "）");
-    }
+  const fields: Axis[] = [];
+  const sources = menu?.sources ?? [];
+  if (sources.length > 1) {
+    fields.push({
+      id: "source", label: "来源",
+      choices: sources.map(({provider, revision, rows}, i) =>
+        ({id:String(i), text:provider + " @" + revision, rows})),
+    });
   }
+  const axes = menu?.axes ?? [];
+  axes.forEach((axis, i) => {
+    const scope = axis.source;
+    const ambiguous = scope !== null && axes.some(other => other !== axis &&
+      other.label === axis.label && (other.source === null || other.source === scope));
+    const counts = new Map<string, number>();
+    // A null choice is a real option, distinct from "all" and the string "null".
+    const nullable = axis.choices.some(c => c.value === null);
+    const choices = axis.choices.map(({value, text, rows}) => {
+      const id = nullable ? JSON.stringify(value) : value!;
+      const title = text ?? localize(axis.catalog!, value!);
+      counts.set(title, (counts.get(title) ?? 0) + 1);
+      return {id, text:title, rows};
+    });
+    for (const c of choices) if (counts.get(c.text)! > 1) c.text += "（" + c.id + "）";
+    fields.push({
+      id:"axis/" + i, source:scope === null ? undefined : String(scope),
+      label:ambiguous ? axis.label + "（" + axis.key + "）" : axis.label, choices,
+    });
+  });
+
   function visible(filters: Filters) {
-    return fields.filter(f => !f.source || groups.size === 1 || f.source === filters.source);
+    return fields.filter(f => f.source === undefined || sources.length === 1 || f.source === filters.source);
   }
   function initial(option?: ProcessOption) {
-    if (!option) return {};
-    const values = attributes(option);
     const filters: Filters = {};
-    for (const field of visible(values)) if (values[field.id]) filters[field.id] = values[field.id];
+    if (!option) return filters;
+    const key = processKey(option.process);
+    const position = rows.findIndex(row => row.key === key);
+    if (position < 0) return filters;
+    for (const field of fields) {
+      const pick = field.choices.find(choice => choice.rows.includes(position));
+      if (pick) filters[field.id] = pick.id;
+    }
     return filters;
   }
   function matching(filters: Filters, search: string) {
-    const keys = Object.keys(filters).filter(key => filters[key]);
     const terms = search.trim().split(/\s+/).map(token => normalizeSearch(token)).filter(Boolean);
-    return rows.filter(row => keys.every(key => row.value[key] === filters[key])
-      && terms.every(token => row.text.includes(token)));
+    const tests = [];
+    for (const field of visible(filters)) {
+      const value = filters[field.id];
+      if (!value) continue;
+      const match = field.choices.find(c => c.id === value);
+      if (!match) return [];
+      tests.push({positions: match.rows, cursor: 0});
+    }
+    // Each list is sorted. Walk the shortest one, advancing the others
+    // monotonically. No dense matrix of options times possible settings.
+    tests.sort((a,b) => a.positions.length - b.positions.length);
+    const first = tests.shift();
+    const candidates = first ? first.positions : rows.keys();
+    const result = [];
+    next: for (const i of candidates) {
+      for (const t of tests) {
+        while (t.positions[t.cursor] < i) t.cursor++;
+        if (t.positions[t.cursor] !== i) continue next;
+      }
+      const row = rows[i];
+      if (terms.every(token => row.text.includes(token))) result.push(row);
+    }
+    return result;
   }
   return {rows, visible, initial, matching};
 }

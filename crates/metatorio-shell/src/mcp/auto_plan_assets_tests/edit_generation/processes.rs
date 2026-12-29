@@ -133,11 +133,27 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
     assert_eq!(role, "process");
     for (kind, scope) in [("factory", 2), ("universe", 6)] {
         let view = state.runtime.lock().unwrap().state().read_snapshot();
+        // A missing provider/key is an error on the original row. It
+        // cannot prevent the client from learning which choice to repair
+        // or from obtaining a guard against the published generation.
+        let old = if kind == "factory" { 3 } else { 7 };
+        let missing = payload(
+            read(json!({"project":1,(kind):scope,"mechanic":old}))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(missing["mechanic"]["id"], old);
+        assert_eq!(
+            missing["mechanic"]["mechanic"]["process"],
+            json!(metatorio_core::ProcessKey::default())
+        );
+        assert!(missing["expansion"]["error"].is_string());
         let choices = || {
             read(json!({"project":1,(kind):scope,"mechanic":template,
             "picker":{"prototype":role},"limit":1,"offset":1}))
         };
         let page = payload(choices().await.unwrap());
+        assert_eq!(missing["edit_guard"], page["edit_guard"]);
         assert_eq!(page["mechanic"], template);
         assert_eq!(page["page"]["totals"]["options.choices"], 2);
         let key = &page["options"]["choices"][0]["process"];
@@ -173,13 +189,28 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
                 .await
                 .unwrap(),
         );
-        let fields = if kind == "factory" {
-            &row["config"]
-        } else {
-            &row["mechanic"]["mechanic"]
-        };
+        assert_eq!(row["target"], json!({(kind):scope}));
+        assert_eq!(&row["mechanic"]["id"], id);
+        let fields = &row["mechanic"]["mechanic"];
         assert_eq!(&fields["process"], key);
         assert_eq!(fields["machine"]["id"], "box");
+        assert_eq!(row["expansion"]["inputs"][0]["amount"], 1.);
+        assert_eq!(row["expansion"]["outputs"][0]["amount"], 2.);
+        let location = row["expansion"]["outputs"][0].get("location");
+        if kind == "factory" {
+            assert!(location.is_none());
+        } else {
+            assert_eq!(location, Some(&json!({"kind":"space"})));
+        }
+        let tail = payload(
+            read(json!({"project":1,(kind):scope,"mechanic":id,"offset":1,"limit":1}))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(tail["page"]["totals"]["expansion.outputs"], 1);
+        assert_eq!(tail["expansion"]["inputs"], json!([]));
+        assert_eq!(tail["expansion"]["outputs"], json!([]));
+        assert_eq!(row["mechanic"], tail["mechanic"]);
     }
 }
 

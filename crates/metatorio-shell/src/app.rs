@@ -508,6 +508,9 @@ pub struct CatalogStamp {
 pub struct PublishedCatalog {
     pub session: String,
     pub stamp: CatalogStamp,
+    /// Row numbers belong exclusively to this response's process list.
+    /// Paged searches use keyed, self-contained choices instead.
+    pub process_menu: metatorio_runtime::editor::ProcessMenu,
     #[serde(flatten)]
     pub index: CatalogIndex,
 }
@@ -1802,6 +1805,9 @@ pub(crate) fn filter_processes<'a>(
                 || reference("entity", &p.machine.id)
                 || reference("quality", &p.machine.quality)
                 || p.tile.as_deref().is_some_and(|s| reference("tile", s))
+                || p.required_technology
+                    .as_deref()
+                    .is_some_and(|s| reference("technology", s))
                 || p.items.iter().any(|s| reference("item", s))
                 || p.fluids.iter().any(|s| reference("fluid", s))
                 || p.facets.iter().any(|f| {
@@ -1887,10 +1893,10 @@ use flow::mechanic_flow_from_snapshot;
 pub(crate) use flow::request as preview_request;
 pub use flow::{
     MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PickerTarget, PreviewRequest,
-    ProcessPreview, mechanic_columns, mechanic_options, mechanic_preview_batch, preview_local_edit,
+    ProcessPreview, mechanic_options, mechanic_preview, mechanic_preview_batch, preview_local_edit,
     process_preview, universe_sources,
 };
-pub(crate) use flow::{factory_row_preview, read_options, universe_row_preview};
+pub(crate) use flow::{focus_row, read_options};
 
 /// 科技的最低等级：名字以 `-<number>` 结尾时取该数字（Factorio 规则），
 /// 否则为 0（非升级档科技）。
@@ -4577,11 +4583,11 @@ mod tests {
         };
         let reference = capture().preview();
         assert_eq!(reference.mechanics.len(), 1);
-        assert!(!reference.mechanics[0].flows.is_empty());
+        assert!(!reference.mechanics[0].flows.as_ref().unwrap().is_empty());
         let reference = reference
             .mechanics
             .into_iter()
-            .map(|e| Some(MechanicPreview::from(e)))
+            .map(Some)
             .collect::<Vec<_>>();
         assert!(!capture().has_cached_accessibility());
 

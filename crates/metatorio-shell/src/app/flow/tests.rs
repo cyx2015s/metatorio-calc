@@ -41,6 +41,7 @@ fn local(previews: Vec<Option<MechanicPreview>>) -> Vec<Option<Vec<(DualVar, f64
             p.map(|p| {
                 assert_eq!(p.error, None);
                 p.flows
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|(location, key, amount)| {
                         assert_eq!(location, None);
@@ -258,7 +259,7 @@ async fn a_configured_converter_at_the_default_grade_is_not_an_unfinished_draft(
             .as_deref()
             .is_some_and(|e| e.contains("15℃") && e.contains("water"))
     );
-    assert!(rejected.flows.is_empty());
+    assert!(rejected.flows.is_none());
     assert!(page[1].as_ref().unwrap().error.is_none());
 }
 
@@ -382,18 +383,20 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
     .await
     .unwrap();
     let bad = page[0].as_ref().unwrap();
-    assert!(bad.flows.is_empty());
+    assert!(bad.flows.is_none());
     assert_eq!(bad.id, MechanicId(10));
     let good = page[1].as_ref().unwrap();
     assert_eq!(good.error, None);
     assert!(
         good.flows
+            .as_ref()
+            .unwrap()
             .contains(&(None, DualVar::Item("part".into()), 1.))
     );
     for error in [
         bad.error.clone().unwrap(),
         mechanic_flow_from_snapshot(&snapshot, MechanicId(10)).unwrap_err(),
-        mechanic_columns(
+        mechanic_preview(
             &host,
             PROJECT,
             AnalysisScope::Factory(FACTORY),
@@ -402,8 +405,10 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
             MechanicId(10),
         )
         .await
-        .unwrap_err(),
-        mechanic_columns(
+        .unwrap()
+        .error
+        .unwrap(),
+        mechanic_preview(
             &host,
             PROJECT,
             AnalysisScope::Universe(UniverseId(3)),
@@ -412,7 +417,9 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
             MechanicId(12),
         )
         .await
-        .unwrap_err(),
+        .unwrap()
+        .error
+        .unwrap(),
     ] {
         assert!(error.contains("script-module"), "{error}");
     }
@@ -450,14 +457,9 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
     assert!(read(0).await.is_err());
     // The old task must expand the original setting and publish the
     // corresponding role, even after a new value has been committed.
-    let (config, flow) = factory_row_preview(host.state(), pinned, 1).await.unwrap();
-    assert_eq!(config.mechanic.input, Some(Some(65.into())));
-    assert_eq!(
-        flow.into_iter()
-            .map(|(flow, rate)| (None, flow, rate))
-            .collect::<MechanicColumn>(),
-        old[0].as_ref().unwrap().flows
-    );
+    let focus = focus_row(host.state(), pinned, 1).await.unwrap();
+    assert_eq!(focus.row.mechanic.input, Some(Some(65.into())));
+    assert_eq!(Some(&focus.preview), old[0].as_ref());
     let new = read(changed).await.unwrap();
     assert_ne!(new, old);
     let undo = edit(AppMessage::History(HistoryAction::Undo));

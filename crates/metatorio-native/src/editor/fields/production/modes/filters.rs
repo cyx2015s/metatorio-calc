@@ -1,161 +1,121 @@
-//! A provider revision owns its entire parameter vocabulary. Switching
-//! source rebuilds the fields, so display labels never establish identity.
-use super::{FrozenProcess, ProcessKey, Processes, PrototypeStore, Ui};
+//! Only offsets into the catalog captured by the edit guard live in this
+//! dialog. Labels may arrive after opening and never decide identity.
+use super::{CatalogLabels, ProcessKey, PrototypeStore, Ui};
 use egui::ComboBox;
-use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Hash)]
-pub(super) struct Source {
-    provider: String,
-    revision: u32,
-}
-
-impl From<&ProcessKey> for Source {
-    fn from(key: &ProcessKey) -> Self {
-        Self {
-            provider: key.provider.clone(),
-            revision: key.revision,
-        }
-    }
-}
-
-fn in_source(source: Option<&Source>, key: &ProcessKey) -> bool {
-    source.is_none_or(|s| key.provider == s.provider && key.revision == s.revision)
-}
-
-#[derive(Hash)]
-enum Axis {
-    Machine,
-    Quality,
-    Tile,
-    Parameter(String),
-}
-
-impl Axis {
-    /// (opaque value, human text). An absent author parameter never
-    /// satisfies a filter, even if the key names a built-in field.
-    fn value<'a>(&self, m: &'a FrozenProcess) -> Option<(&'a str, &'a str)> {
-        let device = m.machine();
-        let id: &'a str = match self {
-            Self::Machine => &device.id,
-            Self::Quality => &device.quality,
-            Self::Tile => match m.required_tile() {
-                Some(tile) => tile,
-                None => return Some(("", "无地格")),
-            },
-            Self::Parameter(key) => {
-                let f = m.facets().iter().find(|f| f.key == *key)?;
-                return Some((&f.value, &f.text));
-            }
-        };
-        Some((id, id))
-    }
-}
+use metatorio_runtime::editor::{ProcessMenu, ProcessMenuAxis, ProcessMenuChoice};
 
 /// Even two values within the same filter can legitimately share a name.
 fn caption(code: &str, label: &str) -> String {
     if code.is_empty() || code == label {
         label.to_owned()
+    } else if label.is_empty() {
+        code.to_owned()
     } else {
         format!("{label} ({code})")
     }
 }
 
+fn option_label(
+    axis: &ProcessMenuAxis,
+    choice: &ProcessMenuChoice,
+    labels: Option<&CatalogLabels>,
+) -> String {
+    let code = choice.value.as_deref().unwrap_or_default();
+    if let Some(text) = &choice.text {
+        return caption(code, text);
+    }
+    // Do not fall back from a tile to a same-named item or fluid.
+    if let (Some(kind), Some(labels)) = (axis.catalog, labels)
+        && let Some(label) = labels.names.get(&format!("{kind}/{code}"))
+    {
+        return caption(code, &metatorio_data::locale::plain_text(label));
+    }
+    code.to_owned()
+}
+
 struct Field {
-    axis: Axis,
-    title: String,
-    selection: Option<(String, String)>,
+    axis: usize,
+    selection: Option<usize>,
 }
 
 impl Field {
-    fn new(axis: Axis, title: impl Into<String>) -> Self {
-        Self {
-            axis,
-            title: title.into(),
-            selection: None,
-        }
-    }
-
-    fn matches(&self, mode: &FrozenProcess) -> bool {
-        self.selection.as_ref().is_none_or(|(code, _)| {
-            self.axis
-                .value(mode)
-                .is_some_and(|(value, _)| value == code)
-        })
-    }
-
-    fn show(&mut self, ui: &mut Ui, store: &PrototypeStore, source: Option<&Source>) -> bool {
-        let mut changed = false;
-        let current = self.selection.as_ref().map_or("全部", |(_, s)| s.as_str());
-        ComboBox::from_id_salt(("mode", source, &self.axis))
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        menu: &ProcessMenu,
+        source: Option<usize>,
+        labels: Option<&CatalogLabels>,
+    ) -> bool {
+        let axis = &menu.axes[self.axis];
+        let title = if axis.source.is_some() {
+            format!("参数 · {}", caption(&axis.key, &axis.label))
+        } else {
+            axis.label.clone()
+        };
+        let current = self.selection.map_or_else(
+            || "全部".to_owned(),
+            |i| option_label(axis, &axis.choices[i], labels),
+        );
+        let old = self.selection;
+        ComboBox::from_id_salt(("mode", source, self.axis))
             .width(ui.available_width())
             .truncate()
-            .selected_text(format!("{} · {current}", self.title))
+            .selected_text(format!("{title} · {current}"))
             .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(self.selection.is_none(), "全部")
-                    .clicked()
-                {
-                    self.selection = None;
-                    changed = true;
-                }
-                // Only an open popup needs its vocabulary. Borrow the
-                // distinct options from the catalog; clone just the pick.
-                let mut choices = BTreeMap::new();
-                for (key, mode) in Processes::modes(store) {
-                    if in_source(source, key)
-                        && let Some((value, text)) = self.axis.value(mode)
+                ui.selectable_value(&mut self.selection, None, "全部");
+                for (i, choice) in axis.choices.iter().enumerate() {
+                    if axis.source.is_none()
+                        && let Some(s) = source
+                        && !choice
+                            .rows
+                            .iter()
+                            .any(|r| menu.sources[s].rows.binary_search(r).is_ok())
                     {
-                        choices.insert(value, text);
+                        continue;
                     }
-                }
-                for (value, text) in choices {
-                    let active = self.selection.as_ref().is_some_and(|(v, _)| v == value);
-                    let name = caption(value, text);
-                    if ui.selectable_label(active, &name).clicked() {
-                        self.selection = Some((value.to_owned(), name));
-                        changed = true;
-                    }
+                    ui.selectable_value(
+                        &mut self.selection,
+                        Some(i),
+                        option_label(axis, choice, labels),
+                    );
                 }
             });
-        changed
+        old != self.selection
     }
 }
 
 pub(super) struct Filters {
-    source: Option<Source>,
+    source: Option<usize>,
     fields: Vec<Field>,
     last: Option<usize>,
 }
 
 impl Filters {
-    pub(super) fn new(store: &PrototypeStore, source: Option<Source>) -> Self {
-        let mut fields = vec![
-            Field::new(Axis::Machine, "设备"),
-            Field::new(Axis::Quality, "品质"),
-        ];
-        let mut params = BTreeMap::new();
-        let mut tiles = false;
-        for (key, mode) in Processes::modes(store) {
-            if !in_source(source.as_ref(), key) {
-                continue;
-            }
-            tiles |= mode.required_tile().is_some();
-            if source.is_some() {
-                for f in mode.facets() {
-                    params.insert(&f.key, &f.label);
-                }
-            }
-        }
-        if tiles {
-            fields.push(Field::new(Axis::Tile, "地格"));
-        }
-        for (key, label) in params {
-            fields.push(Field::new(
-                Axis::Parameter(key.clone()),
-                format!("参数 · {}", caption(key, label)),
-            ));
-        }
+    pub(super) fn new(store: &PrototypeStore, key: Option<&ProcessKey>) -> Self {
+        let menu = store.projection::<ProcessMenu>();
+        // Start with all alternatives from the installed source, not
+        // just the current tuple. A removed key has no trusted source.
+        let source = key.filter(|k| k.get(store).is_ok()).and_then(|k| {
+            menu.sources
+                .iter()
+                .position(|s| s.provider == k.provider && s.revision == k.revision)
+        });
+        Self::at_source(menu, source)
+    }
+
+    fn at_source(menu: &ProcessMenu, source: Option<usize>) -> Self {
+        let fields = menu
+            .axes
+            .iter()
+            .enumerate()
+            .filter(|(_, axis)| {
+                menu.sources.len() == 1 || axis.source.is_none() || axis.source == source
+            })
+            .map(|(axis, _)| Field {
+                axis,
+                selection: None,
+            })
+            .collect();
         Self {
             source,
             fields,
@@ -163,57 +123,79 @@ impl Filters {
         }
     }
 
-    pub(super) fn matches(&self, key: &ProcessKey, mode: &FrozenProcess) -> bool {
-        in_source(self.source.as_ref(), key) && self.fields.iter().all(|f| f.matches(mode))
+    // All lists are sorted by the same catalog offset. Intersect in place:
+    // no copies of names or modes and no new set allocation per search.
+    pub(super) fn matching(&self, menu: &ProcessMenu, count: usize, rows: &mut Vec<usize>) {
+        rows.clear();
+        let source = self.source.map(|i| menu.sources[i].rows.as_slice());
+        let picks = self.fields.iter().filter_map(|field| {
+            Some(
+                menu.axes[field.axis].choices[field.selection?]
+                    .rows
+                    .as_slice(),
+            )
+        });
+        let mut lists = source.into_iter().chain(picks);
+        let Some(first) = lists.next() else {
+            rows.extend(0..count);
+            return;
+        };
+        rows.extend_from_slice(first);
+        for list in lists {
+            let mut i = 0;
+            rows.retain(|row| {
+                while i < list.len() && list[i] < *row {
+                    i += 1;
+                }
+                list.get(i) == Some(row)
+            });
+        }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, store: &PrototypeStore) -> bool {
-        let mut change = None;
-        let label = self.source.as_ref().map_or_else(
-            || "全部来源".into(),
-            |s| format!("来源 · {} @{}", s.provider, s.revision),
-        );
-        ComboBox::from_id_salt("mode-source")
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(label)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(self.source.is_none(), "全部来源")
-                    .clicked()
-                {
-                    change = Some(None);
-                }
-                let mut sources = BTreeSet::new();
-                for (key, _) in Processes::modes(store) {
-                    sources.insert((key.provider.as_str(), key.revision));
-                }
-                for (provider, revision) in sources {
-                    let active = self
-                        .source
-                        .as_ref()
-                        .is_some_and(|s| s.provider == provider && s.revision == revision);
-                    if ui
-                        .selectable_label(active, format!("{provider} @{revision}"))
-                        .clicked()
-                    {
-                        change = Some(Some(Source {
-                            provider: provider.to_owned(),
-                            revision,
-                        }));
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        menu: &ProcessMenu,
+        labels: Option<&CatalogLabels>,
+    ) -> bool {
+        let mut changed = false;
+        if !menu.sources.is_empty() {
+            let mut source = self.source;
+            let label = source.map_or_else(
+                || "全部来源".into(),
+                |i| {
+                    let s = &menu.sources[i];
+                    format!("来源 · {} @{}", s.provider, s.revision)
+                },
+            );
+            ComboBox::from_id_salt("mode-source")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut source, None, "全部来源");
+                    for (i, s) in menu.sources.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut source,
+                            Some(i),
+                            format!("{} @{}", s.provider, s.revision),
+                        );
                     }
-                }
-            });
-        let mut changed = change.is_some();
-        if let Some(source) = change {
-            *self = Self::new(store, source);
-        }
-        if self.source.is_none() {
-            ui.weak("选择来源后可按该版本的参数筛选。");
+                });
+            if source != self.source {
+                *self = Self::at_source(menu, source);
+                changed = true;
+            }
+            if source.is_none()
+                && menu.sources.len() > 1
+                && menu.axes.iter().any(|a| a.source.is_some())
+            {
+                ui.weak("选择来源后可按该版本的参数筛选。");
+            }
         }
         for (i, field) in self.fields.iter_mut().enumerate() {
-            if field.show(ui, store, self.source.as_ref()) {
-                self.last = field.selection.as_ref().map(|_| i);
+            if field.show(ui, menu, self.source, labels) {
+                self.last = field.selection.map(|_| i);
                 changed = true;
             }
         }

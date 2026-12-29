@@ -55,7 +55,7 @@ export function summarizePreviews(entries: readonly ActiveMechanic[], previews: 
   let generated = 0, consumed = 0, missing = 0;
   for (const [i, entry] of entries.entries()) {
     const preview = previews[i];
-    if (!preview) { missing++; continue; }
+    if (!preview?.flows) { missing++; continue; }
     if (preview.solar) solar[entry.id] = preview.solar;
     let incomplete = false;
     for (const {flow, amount} of preview.flows) {

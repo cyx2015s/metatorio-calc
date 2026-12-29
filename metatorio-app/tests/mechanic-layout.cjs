@@ -62,7 +62,19 @@ async function seed(page, count, withHeat = false) {
   const doc={schema_version:1,projects:[project]};
   const ctx={id:'test',name:'vanilla-2.1',created_at:0,game_version:'2.1.22',mods:[],loaded:true,groups:[],icon_root:null,active:true};
   let callbacks=new Map(),callbackId=1; const calls=[]; window.__layoutCalls=calls; window.__layoutDocument=doc;
-  const index={context_id:'test',qualities:['normal','rare','legendary'],names:{},entries:[],processes};
+  // The IPC payload ties each option to original catalog row numbers.
+  const process_menu = {
+    sources:[{provider:'field/test',revision:3,rows:[0,1,2,3]},{provider:'external',revision:4,rows:[4]}],
+    axes:[
+      {source:null,key:'tile',label:'地格',catalog:'tile',choices:[
+        {value:'water',text:null,rows:[0,2,3]},{value:'brine',text:null,rows:[1]},{value:null,text:'无地格',rows:[4]}]},
+      {source:null,key:'machine',label:'设备',catalog:'entity',choices:[
+        {value:'assembling-machine-2',text:null,rows:[0,1,3,4]},{value:'boiler',text:null,rows:[2]}]},
+      {source:null,key:'quality',label:'品质',catalog:'quality',choices:[
+        {value:'rare',text:null,rows:[0,1,2,4]},{value:'legendary',text:null,rows:[3]}]},
+    ],
+  };
+  const index={context_id:'test',qualities:['normal','rare','legendary'],names:{},entries:[],processes,process_menu};
   for(const [name,localized_name] of Object.entries(names)) for(const kind of ['item','entity','recipe','machine','module','fluid','quality','beacon','mining-machine','generator','boiler','reactor','solar-panel','accumulator','tile','resource']) index.entries.push({kind,name,localized_name,group:'test',subgroup:'test',icon_type:kind==='fluid'?'fluid':'item',module_slots:3,categories:['crafting','basic-solid'],fuel_categories:[],fuel_value_j:null,technology_base_level:0,technology_max_level:null});
   for(const entry of index.entries) if(entry.kind==='tile') {entry.tile={fluid:entry.name==='water'?'water':null,destroys_dropped_items:entry.name==='lava'}; if(entry.name==='water') entry.localized_name='湖面';}
   const history={can_undo:false,can_redo:false};

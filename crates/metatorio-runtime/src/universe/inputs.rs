@@ -112,7 +112,7 @@ impl<'a> UniverseInputs<'a> {
     }
 }
 
-pub(super) fn game_at(store: &PrototypeStore, base: &GameState, location: &Location) -> GameState {
+pub(crate) fn game_at(store: &PrototypeStore, base: &GameState, location: &Location) -> GameState {
     let (planet, surface) = environment_for(location);
     let mut game = base.clone();
     apply_environment_to_game_state(store, &mut game, planet, surface);

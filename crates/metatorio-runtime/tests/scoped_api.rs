@@ -105,9 +105,11 @@ fn output(snapshot: &UniverseSnapshot, quality: &str) -> f64 {
     assert!(m.error.is_none(), "{m:?}");
     let item = DualVar::Item(IdWithQuality::new("part", quality));
     m.flows
+        .as_ref()
+        .unwrap()
         .iter()
-        .filter(|f| f.flow.flow == item)
-        .map(|f| f.amount)
+        .filter(|f| f.1 == item)
+        .map(|f| f.2)
         .sum()
 }
 
@@ -385,10 +387,12 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     assert_eq!(
         preview.mechanics[0]
             .flows
-            .iter()
-            .find(|f| f.flow.flow == part)
+            .as_ref()
             .unwrap()
-            .amount,
+            .iter()
+            .find(|f| f.1 == part)
+            .unwrap()
+            .2,
         2.
     );
 
@@ -450,11 +454,13 @@ fn universe_preview_reuses_only_the_matching_planets_solar_environment() {
     {
         let power = row
             .flows
+            .as_ref()
+            .unwrap()
             .iter()
-            .find(|f| f.flow.flow == DualVar::Electricity)
+            .find(|f| f.1 == DualVar::Electricity)
             .unwrap();
-        assert!((power.amount - expected).abs() < 1e-8, "{row:?}");
+        assert!((power.2 - expected).abs() < 1e-8, "{row:?}");
         let balance = row.solar_balance.as_ref().unwrap();
-        assert_eq!(balance.average_power, power.amount);
+        assert_eq!(balance.average_power, power.2);
     }
 }

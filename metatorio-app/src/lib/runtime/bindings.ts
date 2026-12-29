@@ -3676,14 +3676,22 @@ export type MechanicPreview = MechanicPreview_Serialize | MechanicPreview_Deseri
 
 export type MechanicPreview_Deserialize = {
 	id: MechanicId,
-	flows: ([Location | null, DualVar_Deserialize, number | null])[],
+	/**
+	 *  None means no physical column. A validation failure also carries
+	 *  a diagnostic. An unfinished selection can still be edited.
+	 */
+	flows?: ([Location | null, DualVar_Deserialize, number | null])[] | null,
 	error?: string | null,
 	solar_balance?: SolarBalance | null,
 };
 
 export type MechanicPreview_Serialize = {
 	id: MechanicId,
-	flows: ([Location | null, DualVar_Serialize, number | null])[],
+	/**
+	 *  None means no physical column. A validation failure also carries
+	 *  a diagnostic. An unfinished selection can still be edited.
+	 */
+	flows: ([Location | null, DualVar_Serialize, number | null])[] | null,
 	error?: string,
 	solar_balance?: SolarBalance,
 };
@@ -4228,6 +4236,80 @@ export type ProcessKey = {
 	provider: string,
 	id: string,
 	revision: number,
+};
+
+export type ProcessMenu = ProcessMenu_Serialize | ProcessMenu_Deserialize;
+
+export type ProcessMenuAxis = ProcessMenuAxis_Serialize | ProcessMenuAxis_Deserialize;
+
+export type ProcessMenuAxis_Deserialize = {
+	/**
+	 *  An author key is scoped to one source, even if it spells "machine".
+	 *  Unscoped axes are common to all sources.
+	 */
+	source?: number | null,
+	key: string,
+	label: string,
+	/**
+	 *  Resolve prototype names against the same installation's locale.
+	 *  Author labels are literal, never names in a prototype catalog.
+	 */
+	catalog?: string | null,
+	choices: ProcessMenuChoice_Deserialize[],
+};
+
+export type ProcessMenuAxis_Serialize = {
+	/**
+	 *  An author key is scoped to one source, even if it spells "machine".
+	 *  Unscoped axes are common to all sources.
+	 */
+	source: number | null,
+	key: string,
+	label: string,
+	/**
+	 *  Resolve prototype names against the same installation's locale.
+	 *  Author labels are literal, never names in a prototype catalog.
+	 */
+	catalog: string | null,
+	choices: ProcessMenuChoice_Serialize[],
+};
+
+export type ProcessMenuChoice = ProcessMenuChoice_Serialize | ProcessMenuChoice_Deserialize;
+
+export type ProcessMenuChoice_Deserialize = {
+	/**
+	 *  No terrain requirement is a real choice. An absent author attribute
+	 *  instead contributes no row to any choice of that attribute.
+	 */
+	value?: string | null,
+	text?: string | null,
+	rows: number[],
+};
+
+export type ProcessMenuChoice_Serialize = {
+	/**
+	 *  No terrain requirement is a real choice. An absent author attribute
+	 *  instead contributes no row to any choice of that attribute.
+	 */
+	value: string | null,
+	text: string | null,
+	rows: number[],
+};
+
+export type ProcessMenuSource = {
+	provider: string,
+	revision: number,
+	rows: number[],
+};
+
+export type ProcessMenu_Deserialize = {
+	sources: ProcessMenuSource[],
+	axes: ProcessMenuAxis_Deserialize[],
+};
+
+export type ProcessMenu_Serialize = {
+	sources: ProcessMenuSource[],
+	axes: ProcessMenuAxis_Serialize[],
 };
 
 export type ProcessOption = ProcessOption_Serialize | ProcessOption_Deserialize;
@@ -4854,11 +4936,21 @@ export type PublishedCatalog = PublishedCatalog_Serialize | PublishedCatalog_Des
 export type PublishedCatalog_Deserialize = {
 	session: string,
 	stamp: CatalogStamp_Deserialize,
+	/**
+	 *  Row numbers belong exclusively to this response's process list.
+	 *  Paged searches use keyed, self-contained choices instead.
+	 */
+	process_menu: ProcessMenu_Deserialize,
 } & CatalogIndex_Deserialize;
 
 export type PublishedCatalog_Serialize = {
 	session: string,
 	stamp: CatalogStamp_Serialize,
+	/**
+	 *  Row numbers belong exclusively to this response's process list.
+	 *  Paged searches use keyed, self-contained choices instead.
+	 */
+	process_menu: ProcessMenu_Serialize,
 } & CatalogIndex_Serialize;
 
 export type QualityCalculation = {

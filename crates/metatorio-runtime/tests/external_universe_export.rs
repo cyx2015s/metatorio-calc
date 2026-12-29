@@ -117,7 +117,7 @@ fn prepare(override_for_soplex: bool) {
                 preview
                     .mechanics
                     .iter()
-                    .map(|m| m.flows.len())
+                    .map(|m| m.flows.as_ref().map_or(0, Vec::len))
                     .sum::<usize>(),
                 status
             );

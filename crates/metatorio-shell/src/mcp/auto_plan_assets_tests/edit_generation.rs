@@ -339,7 +339,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     .unwrap();
     assert_eq!(page.len(), full.mechanics.len());
     for (actual, expected) in page.iter().zip(&full.mechanics) {
-        actual.as_ref().unwrap().assert_located(expected);
+        assert_eq!(actual.as_ref(), Some(expected));
     }
     assert_eq!(
         universe_sources(&mcp.host, request).await.unwrap(),
@@ -351,7 +351,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     assert!(
         full.mechanics[1..3]
             .iter()
-            .all(|r| r.error.is_none() && !r.flows.is_empty())
+            .all(|r| r.error.is_none() && r.flows.as_ref().is_some_and(|v| !v.is_empty()))
     );
     assert!(full.mechanics[3].error.is_some());
     let table = payload(
@@ -376,7 +376,24 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         assert_eq!(response["mechanic"]["id"], expected.id.0);
         assert_eq!(response["mechanic"]["enabled"], index != 0);
         assert_eq!(response["mechanic"], rows[index]);
-        assert_eq!(response["expansion"], json!(expected));
+        let expansion = &response["expansion"];
+        if let Some(error) = &expected.error {
+            assert_eq!(expansion["error"], *error);
+            assert!(expansion.get("outputs").is_none());
+        } else if let Some(rates) = &expected.flows {
+            for (name, sign) in [("inputs", -1.), ("outputs", 1.)] {
+                let entries:Vec<_>=rates.iter().filter(|(_,_,v)|v*sign>0.)
+                    .map(|(location,flow,v)|json!({"location":location,"flow":flow,"amount":v.abs()})).collect();
+                assert_eq!(expansion[name], json!(entries));
+                assert_eq!(
+                    response["page"]["totals"][format!("expansion.{name}")],
+                    entries.len()
+                );
+            }
+            assert_eq!(expansion["solar_balance"], json!(expected.solar_balance));
+        } else {
+            assert!(expansion.is_null());
+        }
     }
     assert!(mcp.get_planning_state(request(50)).await.is_err());
 
@@ -401,9 +418,9 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         .unwrap()
         .install_context("asset".into(), PrototypeStore::load(&json!({})).unwrap())
         .unwrap();
-    let (entry, preview) = universe_row_preview(state, row.task, index).await.unwrap();
-    assert_eq!(entry.id.0, 7);
-    assert_eq!(json!(preview), json!(full.mechanics[2]));
+    let detail = focus_row(state, row.task, index).await.unwrap();
+    assert_eq!(detail.row.id.0, 7);
+    assert_eq!(detail.preview, full.mechanics[2]);
     let stale = verify_expansion_read(&mcp.host, read.guard.as_ref().unwrap()).unwrap_err();
     assert_eq!(stale.data.unwrap()["code"], "stale-read");
     let current = payload(mcp.get_planning_state(request(7)).await.unwrap());

@@ -106,7 +106,7 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
         let u = rt.universe_snapshot_inputs(P, U).unwrap();
         let preview = u.preview();
         let entry = &preview.mechanics[0];
-        assert!(entry.flows.is_empty());
+        assert!(entry.flows.is_none());
         assert!(entry.error.as_deref().unwrap().contains("AM1"));
         for err in [
             rt.solve_factory(P, F).unwrap_err(),

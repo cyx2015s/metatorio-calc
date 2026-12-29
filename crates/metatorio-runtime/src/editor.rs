@@ -15,6 +15,10 @@ use metatorio_core::{IdWithQuality, Location, mechanic::ComponentValues};
 use metatorio_data::store::PrototypeGroup as Group;
 use serde::Serialize;
 
+mod preview;
+pub use preview::{MechanicColumn, MechanicPreview, PreviewRows};
+mod process;
+pub use process::*;
 mod site;
 pub use site::ProcessSite;
 

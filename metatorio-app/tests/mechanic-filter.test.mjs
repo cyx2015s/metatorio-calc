@@ -216,3 +216,22 @@ test('same numeric IDs never batch across worlds, catalogs or kinds and every lo
   await assert.rejects(pages.get(base,2,1),/不匹配/);
   await assert.rejects(pages.get(base,3,1),/地点/);
 });
+
+test('an unfinished selection, a zero net activity and a trace port remain distinct in the cache', async () => {
+  const tiny = 5e-13;
+  const batches = [];
+  const pages = new MechanicFlowPages(async (scope, rows) => {
+    batches.push(rows);
+    return rows.map(([,id]) => ({id,flows:id===1 ? null : id===2 ? [] : [[null,'Heat',tiny]]}));
+  });
+  const cache = new MechanicFlowCache();
+  const read = id => cache.get(String(id),'draft',() => pages.get(request(1,2,3),id-1,id),3);
+  for (let pass=0;pass<2;pass++) {
+    const [draft, empty, trace] = await Promise.all([1,2,3].map(read));
+    assert.equal(draft.flows,null);
+    assert.deepEqual(empty.flows,[]);
+    assert.deepEqual(trace.flows,[{flow:'Heat',amount:tiny}]);
+    assert.equal(matchesMechanic(trace.flows,null,{flow:'Heat'}),true);
+  }
+  assert.equal(batches.length,1);
+});

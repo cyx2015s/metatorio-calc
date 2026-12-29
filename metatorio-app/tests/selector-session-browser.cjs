@@ -378,7 +378,7 @@ async function checkProcessEdits(browser, url) {
   await page.keyboard.press('Escape');
   await page.evaluate(() => {
     game.catalog = game.runtime.catalogIndex;
-    game.runtime.catalogIndex = {...game.catalog,processes:[]};
+    game.runtime.catalogIndex = {...game.catalog,processes:[],process_menu:{sources:[],axes:[]}};
   });
   await open(15);
   assert.match(await dialog.getByRole('alert').textContent(), /不提供.*9007199254740993/);
@@ -464,7 +464,18 @@ async function checkProcessEdits(browser, url) {
       ],
     });
     const catalog = game.runtime.catalogIndex;
-    game.runtime.catalogIndex = {...catalog, processes: [...catalog.processes,
+    const process_menu = structuredClone(catalog.process_menu);
+    process_menu.sources.push({provider:'script/sorter',revision:3,rows:[5,6,7]});
+    process_menu.axes[0].choices[2].rows.push(5,6,7);
+    process_menu.axes[1].choices.push({value:'sorter',text:null,rows:[5,6,7]});
+    process_menu.axes[2].choices.push({value:'normal',text:null,rows:[5,6,7]});
+    process_menu.axes.push(
+      {source:2,key:'quality',label:'驱动',catalog:null,choices:[
+        {value:'fast',text:'高速',rows:[5]},{value:'quiet',text:'静音',rows:[6,7]}]},
+      {source:2,key:'__proto__',label:'筛网',catalog:null,choices:[
+        {value:'coarse',text:'粗筛',rows:[5,6]},{value:'fine',text:'细筛',rows:[7]}]},
+    );
+    game.runtime.catalogIndex = {...catalog, process_menu, processes: [...catalog.processes,
       option('fast','fast','coarse'), option('quiet','quiet','coarse'), option('quiet-fine','quiet','fine'),
     ]};
   });
@@ -503,7 +514,14 @@ async function checkProcessEdits(browser, url) {
     const catalog = game.runtime.catalogIndex;
     const shore = {...catalog.entries.find(e => e.kind === 'tile' && e.name === 'water'),
       name:'coast',localized_name:'海岸'};
-    game.runtime.catalogIndex = {...catalog, entries:[...catalog.entries,shore], processes:[...catalog.processes,
+    const process_menu = structuredClone(catalog.process_menu);
+    process_menu.sources.push({provider:'press',revision:3,rows:[8,9]});
+    process_menu.axes[0].choices.push({value:'coast',text:null,rows:[8,9]});
+    process_menu.axes[1].choices.push({value:'press',text:null,rows:[8,9]});
+    process_menu.axes[2].choices[2].rows.push(8,9);
+    process_menu.axes.push({source:3,key:'profile',label:'档位',catalog:null,choices:[
+      {value:'eco-a',text:'节能',rows:[8]},{value:'eco-b',text:'节能',rows:[9]}]});
+    game.runtime.catalogIndex = {...catalog, process_menu, entries:[...catalog.entries,shore], processes:[...catalog.processes,
       mode('single','eco-a'), mode('cycle','eco-b')]};
   });
   const press = async () => {
