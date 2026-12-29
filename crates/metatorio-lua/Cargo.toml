@@ -6,12 +6,14 @@ license = "MIT"
 description = "Trusted local Lua forms and inspections with optional finite activity adapters"
 
 [features]
+linked = ["dep:metatorio-forms"]
 default = ["microlp"]
 activities = ["dep:metatorio-activity-io", "dep:metatorio-solver"]
 microlp = ["activities", "metatorio-activity-io/microlp"]
 highs = ["activities", "metatorio-activity-io/highs"]
 
 [dependencies]
+metatorio-forms = { workspace = true, features = ["linked"], optional = true }
 metatorio-tasks.workspace = true
 metatorio-json.workspace = true
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }

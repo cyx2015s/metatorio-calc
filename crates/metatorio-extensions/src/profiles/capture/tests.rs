@@ -2,6 +2,7 @@
 //! modules independent of the large game-data regression.
 use super::*;
 use crate::Extensions;
+use metatorio_forms::FieldKind;
 use std::{
     fs,
     path::{Path, PathBuf},

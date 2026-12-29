@@ -3625,7 +3625,6 @@ dependencies = [
  "serde_json",
  "specta",
  "tempfile",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -3637,6 +3636,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3764,6 +3764,7 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-activity-io",
+ "metatorio-forms",
  "metatorio-json",
  "metatorio-solver",
  "metatorio-tasks",

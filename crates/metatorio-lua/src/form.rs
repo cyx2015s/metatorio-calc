@@ -78,6 +78,22 @@ impl Program {
         ))
     }
 
+    /// Snapshot code and declared dependencies as a linked transform.
+    /// Fingerprint the original manifest and script exactly as in the
+    /// published Factorio profile format, including declared permissions.
+    #[cfg(feature = "linked")]
+    pub fn linked(path: &Path, kind: &str) -> Result<metatorio_forms::linked::Compiler, String> {
+        let (program, declared) = Self::load_with_reads(path, kind)?;
+        let bytes = serde_json::to_vec(&program.revision_inputs()).map_err(|e| e.to_string())?;
+        metatorio_forms::linked::Compiler::source(
+            program.id.clone(),
+            program.title.clone(),
+            &bytes,
+            declared,
+            move |input, lookup, resolve| program.evaluate(input, lookup, resolve),
+        )
+    }
+
     pub fn revision_inputs(&self) -> [&str; 2] {
         [&self.manifest, &self.source]
     }

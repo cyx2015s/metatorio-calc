@@ -6,6 +6,8 @@ use metatorio_json::parse_number;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+#[cfg(feature = "linked")]
+pub mod linked;
 mod number;
 pub use number::Number;
 mod text;

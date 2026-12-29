@@ -6,9 +6,11 @@ description = "Checked parameter forms for native drafts, text documents and imm
 license = "MIT"
 
 [features]
+linked = ["dep:xxhash-rust"]
 specta = ["dep:specta"]
 
 [dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh3"], optional = true }
 metatorio-tasks.workspace = true
 metatorio-json.workspace = true
 specta = { workspace = true, optional = true }
