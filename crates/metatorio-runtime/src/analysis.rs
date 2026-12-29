@@ -24,7 +24,7 @@ pub use quotes::{QuoteWindow, RecipeQuotes};
 
 use crate::solve::{SolveSnapshot, UniverseSnapshot, check_solve_cancelled};
 use crate::{FactoryId, MechanicEntry, MechanicId, ProjectId, Runtime, RuntimeError, UniverseId};
-use metatorio_core::{LocatedMechanic, Mechanic};
+use metatorio_core::{LocalActivity, LocatedMechanic};
 use metatorio_production::analysis::{FrontierOptions, Model};
 use metatorio_solver::{IndexKey, LpSolution, lp_model::ResolutionError};
 use metrics::{Columns, MeasuredGrades};
@@ -177,8 +177,25 @@ pub struct PlanUsage {
 
 #[derive(Debug, Clone)]
 pub enum PlanColumn {
-    Factory(Mechanic),
+    Factory(LocalActivity),
     Universe(LocatedMechanic),
+}
+
+impl PlanColumn {
+    pub fn local(&self) -> Option<metatorio_core::mechanic::MechanicComponents<'_>> {
+        match self {
+            Self::Factory(row) => Some(row.components()),
+            Self::Universe(LocatedMechanic::Local(row)) => Some(row.mechanic.components()),
+            _ => None,
+        }
+    }
+
+    pub fn location(&self) -> Option<&metatorio_core::Location> {
+        match self {
+            Self::Factory(_) => None,
+            Self::Universe(row) => Some(row.location()),
+        }
+    }
 }
 
 impl Serialize for PlanColumn {
@@ -392,7 +409,7 @@ impl AnalysisSnapshot {
                     factory.mechanics = all
                         .mechanics
                         .into_iter()
-                        .filter(|mechanic| !quote || matches!(mechanic, Mechanic::Recipe(_)))
+                        .filter(|mechanic| !quote || mechanic.references().recipe.is_some())
                         .enumerate()
                         .map(|(i, mechanic)| MechanicEntry {
                             id: MechanicId(i as u64),

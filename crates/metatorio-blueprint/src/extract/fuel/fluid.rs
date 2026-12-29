@@ -1,9 +1,13 @@
 //! Rebind solved physical conversions to their energy inlets. Re-expanding
 //! the actual receiver detects temperature limits, capacity caps, emissions
 //! and spent-fluid effects that an abstract power balance cannot establish.
-use super::{ActiveRow, Context, DualVar, ExtractError, Flow, FuelAssignment, Mechanic};
+use super::{ActiveRow, Context, DualVar, ExtractError, Flow, FuelAssignment};
 use crate::FluidPortRegistry;
-use metatorio_core::{Fuel, expand::recipe_port_flows};
+use metatorio_core::{
+    Fuel,
+    expand::recipe_port_flows_components,
+    mechanic::{MechanicComponents, MechanicKind},
+};
 use metatorio_runtime::id::MechanicId;
 use metatorio_solver::CompensatedSum;
 
@@ -48,11 +52,12 @@ pub(crate) fn restore_fluid_inputs(
     assignments: &mut Vec<FuelAssignment>,
 ) -> Result<(), ExtractError> {
     let mut sources: Vec<Source> = Vec::new();
-    for (idx, row) in rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| matches!(r.mechanic, Mechanic::FluidHeat(_) | Mechanic::FluidFuel(_)))
-    {
+    for (idx, row) in rows.iter().enumerate().filter(|(_, r)| {
+        matches!(
+            r.mechanic.kind,
+            MechanicKind::FluidHeat | MechanicKind::FluidFuel
+        )
+    }) {
         let [flow] = row.flows.as_slice() else {
             continue;
         };
@@ -90,7 +95,7 @@ pub(crate) fn restore_fluid_inputs(
         return Ok(());
     }
     for row in rows.iter_mut() {
-        let Mechanic::Recipe(rm) = row.mechanic else {
+        let (Some(recipe), Some(machine)) = (row.mechanic.recipe, row.mechanic.machine) else {
             continue;
         };
         let [input, output] = row.flows.as_slice() else {
@@ -106,7 +111,7 @@ pub(crate) fn restore_fluid_inputs(
         let problem = |reason: &str| {
             ExtractError::Fuel(format!(
                 "{}（{}）的流体供能{reason}。请在机器上指定实际燃料和温度后重新求解。",
-                rm.recipe.id, rm.machine.id
+                recipe.id, machine.id
             ))
         };
         if candidates.next().is_some() {
@@ -115,16 +120,19 @@ pub(crate) fn restore_fluid_inputs(
         let DualVar::Fluid { name, temperature } = &source.liquid else {
             unreachable!()
         };
-        let mut direct = rm.clone();
-        direct.fuel = Some(Fuel::Fluid {
+        let fuel = Some(Fuel::Fluid {
             fluid: name.clone(),
             temperature: matches!(key, DualVar::FluidHeat { .. }).then_some(temperature[0]),
         });
+        let direct = MechanicComponents {
+            fuel: Some(&fuel),
+            ..row.mechanic
+        };
         ports
-            .check_energy(&direct, ctx.prototype)
+            .check_energy(direct, ctx.prototype)
             .map_err(ExtractError::Fuel)?;
-        let (actual, products) =
-            recipe_port_flows(&direct, ctx).ok_or_else(|| problem("无法按实际燃料展开"))?;
+        let (actual, products) = recipe_port_flows_components(direct, ctx)
+            .ok_or_else(|| problem("无法按实际燃料展开"))?;
         let units = -power / source.joules;
         let mut expected = input.clone();
         expected.shift_remove(key);

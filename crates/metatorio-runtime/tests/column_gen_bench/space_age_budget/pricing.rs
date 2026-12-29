@@ -6,7 +6,7 @@ use super::*;
 use ecs_app::App;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{
-    column_gen::{Activity, Algorithm, Decision, Pricing, Round},
+    column_gen::{Algorithm, Decision, Pricing, Round},
     factorio,
 };
 use std::sync::{
@@ -34,8 +34,7 @@ impl Algorithm for Optimist {
                 family,
                 |probe| {
                     proposals += 1;
-                    is_pack =
-                        matches!(probe.activity(),Activity::Recipe(recipe) if recipe.id==PACK);
+                    is_pack = probe.recipe().is_some_and(|recipe| recipe.id == PACK);
                     if is_pack && probe.budget_adjustment > 0. {
                         self.scarce.store(true, Ordering::Relaxed);
                     }

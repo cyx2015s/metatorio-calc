@@ -7,11 +7,10 @@ struct Workbench {
     session: Session,
 }
 
-fn incompatible(m: &mut Mechanic) {
-    let Mechanic::Recipe(recipe) = m else {
-        panic!("expected smelting recipe")
-    };
-    recipe.machine.id = "assembling-machine-1".into();
+fn incompatible(m: &mut LocalActivity) {
+    let fields = m.components_mut();
+    assert!(fields.recipe.is_some(), "expected smelting recipe");
+    fields.machine.unwrap().id = "assembling-machine-1".into();
 }
 
 impl Workbench {

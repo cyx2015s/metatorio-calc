@@ -15,7 +15,7 @@ use crate::{
     auto_plan::{RecipeIndex, RecipeValues},
 };
 use metatorio_core::expand::launch::batch_capacity;
-use metatorio_core::{DualVar, IdWithQuality, Location, Mechanic, ModuleConfig};
+use metatorio_core::{DualVar, IdWithQuality, Location, ModuleConfig};
 use metatorio_production::analysis::{Model, Sensitivity};
 use metatorio_solver::{CompensatedSum, IndexKey};
 use serde::Serialize;
@@ -193,9 +193,9 @@ pub(super) fn price<K: Key, R: IndexKey>(
         let Some(&(mechanic, origin)) = columns.0.get(id) else {
             continue;
         };
-        match origin.local() {
-            Some((Mechanic::Recipe(_), _)) => {}
-            Some((Mechanic::ItemFuel(_), _)) => {
+        match origin.local().map(|(m, _)| m.kind()) {
+            Some(crate::MechanicKind::Recipe) => {}
+            Some(crate::MechanicKind::ItemFuel) => {
                 if quote_fuels {
                     converters.push((id, amount));
                 }
@@ -470,7 +470,13 @@ fn value_recipe<K: Key>(
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     valuation: Valuation,
 ) -> Result<Option<RecipePrice>, RuntimeError> {
-    let Some((Mechanic::Recipe(recipe), location)) = origin.local() else {
+    let Some((row, location)) = origin.local() else {
+        return Ok(None);
+    };
+    let fields = row.references();
+    let (Some(recipe), Some(machine), Some(modules)) =
+        (fields.recipe, fields.machine, fields.modules)
+    else {
         return Ok(None);
     };
     let mut incomplete = false;
@@ -579,10 +585,10 @@ fn value_recipe<K: Key>(
     Ok(Some(RecipePrice {
         id: mechanic,
         location: location.cloned(),
-        recipe: recipe.recipe.clone(),
-        machine: recipe.machine.clone(),
-        modules: recipe.module_config.clone(),
-        fuel: recipe.fuel.clone(),
+        recipe: recipe.clone(),
+        machine: machine.clone(),
+        modules: modules.clone(),
+        fuel: fields.fuel.cloned(),
         amount,
         cost: spec.cost,
         inputs,
@@ -622,14 +628,20 @@ pub(super) fn quote_additional<K: Key, R: IndexKey>(
         let Some(&(id, origin)) = columns.0.get(var) else {
             continue;
         };
-        let Some((Mechanic::Recipe(recipe), location)) = origin.local() else {
+        let Some((row, location)) = origin.local() else {
+            continue;
+        };
+        let fields = row.references();
+        let (Some(recipe), Some(machine), Some(modules)) =
+            (fields.recipe, fields.machine, fields.modules)
+        else {
             continue;
         };
         if existing
-            .get(&(location, &recipe.recipe, &recipe.machine))
+            .get(&(location, recipe, machine))
             .is_some_and(|same| {
                 same.iter()
-                    .any(|r| r.modules == recipe.module_config && r.fuel == recipe.fuel)
+                    .any(|r| &r.modules == modules && r.fuel.as_ref() == fields.fuel)
             })
         {
             continue;
@@ -742,7 +754,7 @@ mod tests {
 
     #[test]
     fn batch_quotes_keep_one_physical_value_and_the_selected_fuel() {
-        let recipe = Mechanic::Recipe(Default::default());
+        let recipe = metatorio_core::LocalActivity::recipe(Default::default());
         let slots = DualVar::RocketSlotCapacity;
         let batch = batch_port(false, 4.);
         let demand = DualVar::ItemFuel {

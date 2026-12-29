@@ -100,8 +100,8 @@ fn setup(
     runtime
 }
 
-fn recipe(name: &str) -> Mechanic {
-    Mechanic::Recipe(RecipeMechanic {
+fn recipe(name: &str) -> LocalActivity {
+    LocalActivity::recipe(RecipeMechanic {
         recipe: id(name),
         machine: id("assembler"),
         module_config: Default::default(),
@@ -147,7 +147,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
             f.mechanics.push(MechanicEntry {
                 id: MechanicId(77),
                 enabled: true,
-                mechanic: Mechanic::FluidHeat(metatorio_core::mechanic::FluidHeatMechanic {
+                mechanic: LocalActivity::fluid_heat(metatorio_core::mechanic::FluidHeatMechanic {
                     fluid: "steam".into(),
                     temperature: Some(temperature.into()),
                 }),

@@ -1,5 +1,5 @@
 //! Serde buffers internally tagged enums before choosing a variant. The
-//! outer `serde_ignored` visitor cannot see discarded fields inside Mechanic,
+//! outer `serde_ignored` visitor cannot see discarded fields inside LocalActivity,
 //! LocatedMechanic or Fuel. Compare input keys to the *selected* variant's
 //! serialized keys. The file scanner and callers with a decoded Value follow
 //! the same path, keeping only a single mechanism's projection at a time.
@@ -48,7 +48,7 @@ pub(super) enum Node<'a> {
     LocatedEntries(&'a [UniverseMechanicEntry]),
     Entry(&'a MechanicEntry),
     LocatedEntry(&'a UniverseMechanicEntry),
-    Mechanic(&'a metatorio_core::Mechanic),
+    Mechanic(&'a metatorio_core::LocalActivity),
     Located(&'a metatorio_core::LocatedMechanic),
     Fields(&'a Value),
     Ignore,

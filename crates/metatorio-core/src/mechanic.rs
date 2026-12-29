@@ -1,11 +1,6 @@
-//! 工厂组件（Mechanic）枚举与插件配置。
-//!
-//! **`Mechanic` 表示工厂的 1 个组件（单个生产单元）**，不是列表：
-//! 如 `Mechanic::Recipe(RecipeMechanic)` 即 1 个配方 + 1 个机器 + 可选燃料 +
-//! 可选插件配置；工厂整体是用户层的 `Vec<Mechanic>`。
-//!
-//! 纯数据层：求解逻辑（AsFlow）与偏好配置（machine_preferences/enumerate_*）
-//! 均不在此层。
+//! Factorio production roles and module configurations.
+//! LocalActivity owns a frozen selection. A World row exposes the same
+//! MechanicComponents directly from its component columns.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -364,7 +359,7 @@ impl Default for BeaconConfig {
     }
 }
 
-// ── Mechanic 枚举 ────────────────────────────────────────────────
+// ── 生产活动与选择 ────────────────────────────────────────────────
 // 工厂的一个组件（单例配置）。每个变体持有 1 个 struct（不内联）。
 // #[non_exhaustive]：机制集合会继续扩展，禁止外部穷尽匹配。
 
@@ -391,8 +386,8 @@ pub enum Fuel {
 
 mod components;
 pub use components::{
-    ComponentValues, FuelSource, Mechanic, MechanicComponents, MechanicComponentsMut, MechanicKind,
-    MechanicRefs, TemperatureFields, TemperatureView,
+    ComponentValues, FuelSource, LocalActivity, MechanicComponents, MechanicComponentsMut,
+    MechanicKind, MechanicRefs, TemperatureFields, TemperatureView,
 };
 
 /// 将带品质的科研包兑换为同名、不带品质的科研价值。

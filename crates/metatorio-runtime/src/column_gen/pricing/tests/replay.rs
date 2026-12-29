@@ -51,11 +51,17 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
                 physical.push((idx, mech));
             },
         );
-        if group.machine.id == "grid" {
+        if group.machine().id == "grid" {
             assert_eq!(group.slots.capacity, 4);
             assert_eq!(physical.len(), 70); // C(4+4,4)
         }
-        towers |= !group.beacons.is_empty();
+        towers |= !group
+            .template
+            .references()
+            .modules
+            .unwrap()
+            .beacons
+            .is_empty();
         scalar |= group.scalable_recipe().is_some();
         expanded |= group.scalable_recipe().is_none();
         let mut duals = AIndexMap::default();
@@ -111,7 +117,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
     assert!(scalar && expanded && towers);
     assert_eq!(set.raw_full_candidates, full.len());
     assert_eq!(remaining.len(), full.len());
-    let signatures = |items: &[Mechanic]| {
+    let signatures = |items: &[LocalActivity]| {
         items
             .iter()
             .map(|m| serde_json::to_string(m).unwrap())
@@ -131,7 +137,11 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
     options.enumerate_modules = vec!["efficiency".into(), "alt".into()];
     options.enumerate_beacons.clear();
     let mut f = FactoryFrame::default();
-    let grid = |m: &Mechanic| matches!(m, Mechanic::Recipe(r) if r.recipe.id=="grid" && r.recipe.quality=="normal");
+    let grid = |m: &LocalActivity| {
+        m.components()
+            .recipe
+            .is_some_and(|r| r.id == "grid" && r.quality == "normal")
+    };
     let all: Vec<_> = crate::auto_plan::enumerate_all(&store, &ctx, &options)
         .into_iter()
         .filter(grid)
@@ -213,7 +223,7 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
     let mut group = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default())
         .groups
         .into_iter()
-        .find(|g| g.machine.id == "grid")
+        .find(|g| g.machine().id == "grid")
         .unwrap();
     assert_eq!(group.combos.len(), 1);
     assert!(group.replay.is_some());
@@ -242,14 +252,13 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
         panic!("{winners:?}")
     };
     assert_eq!(*winner, group.slots.count() - 2);
-    let Mechanic::Recipe(winner_config) = group.materialize(*winner) else {
-        unreachable!()
-    };
-    assert_eq!(
-        winner_config.module_config.modules[..29],
-        vec![IdWithQuality::from("m0"); 29]
-    );
-    assert_eq!(winner_config.module_config.modules[29].id, "m1");
+    let winner_config = group.materialize(*winner);
+    let fields = winner_config.components();
+    assert!(fields.recipe.is_some());
+    let modules = &fields.modules.unwrap().modules;
+    assert_eq!(modules.len(), 30);
+    assert_eq!(modules[..29], vec![IdWithQuality::from("m0"); 29]);
+    assert_eq!(modules[29].id, "m1");
     group.mark_added(*winner);
     let token = control::CancellationToken::default();
     let prices = token.scope(|| {
@@ -330,7 +339,7 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
         .unwrap()
         .groups
         .into_iter()
-        .find(|g| g.machine.id == "grid")
+        .find(|g| g.machine().id == "grid")
         .unwrap();
         assert!(g.scalable_recipe().is_some());
         assert_eq!(g.slots.count(), n);
@@ -352,10 +361,10 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
             // quality 1e-18 must include q and s, even after sharing.
             let mut mixed = false;
             for (i, rc) in full {
-                let Mechanic::Recipe(row) = g.materialize(i) else {
-                    unreachable!()
-                };
-                let modules = &row.module_config.modules;
+                let row = g.materialize(i);
+                let fields = row.components();
+                assert!(fields.recipe.is_some());
+                let modules = &fields.modules.unwrap().modules;
                 if modules.len() == 3
                     && ["tiny", "q", "s"]
                         .iter()
@@ -397,7 +406,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
     let ctx = Context::new(&store, &game);
     let full: Vec<_> = crate::auto_plan::enumerate_all(&store, &ctx, &options)
         .into_iter()
-        .filter(|m| matches!(m, Mechanic::Recipe(_)))
+        .filter(|m| m.components().recipe.is_some())
         .collect();
     assert_eq!(full.len(), 6188);
     for disabled in [vec![], vec![0usize, 1, 2, 12, 23, 79, 300, 892, 1349]] {
@@ -422,7 +431,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
             .unwrap()
             .groups
             .into_iter()
-            .find(|g| g.machine.id == "grid")
+            .find(|g| g.machine().id == "grid")
             .unwrap()
         };
         // A budget just under the physical count activates prefix sharing.

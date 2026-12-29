@@ -609,7 +609,7 @@ fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor
     .unwrap();
     let scope = FactoryId(2);
     let old = local(r.state().read_scope(P, FACTORY).unwrap(), 0)
-        .to_mechanic()
+        .to_activity()
         .unwrap();
     let original = vec![old.clone(), old.clone()];
     r.solve_snapshot_inputs(P, scope)

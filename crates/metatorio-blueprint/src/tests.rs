@@ -395,7 +395,7 @@ fn test_cold_start_scc_detection_gleba_and_kovarex() {
 
 #[test]
 fn stress_matrix_belts_stacks_and_sandbox_io() {
-    use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
+    use metatorio_core::{GameState, IdWithQuality, LocalActivity, RecipeMechanic};
     use metatorio_runtime::{
         document::MechanicEntry,
         solve::{FactoryFrame, MechanicSolution, SolveStatus},
@@ -418,7 +418,7 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
     .map(|(i, (recipe, machine))| {
         let mut entry = MechanicEntry::default();
         entry.id.0 = i as u64 + 1;
-        entry.mechanic = Mechanic::Recipe(RecipeMechanic {
+        entry.mechanic = LocalActivity::recipe(RecipeMechanic {
             machine: IdWithQuality::new(machine, "normal"),
             recipe: IdWithQuality::new(recipe, "normal"),
             ..Default::default()
@@ -512,7 +512,7 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
 
 #[test]
 fn minimal_single_mechanic_suite() {
-    use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
+    use metatorio_core::{GameState, IdWithQuality, LocalActivity, RecipeMechanic};
     use metatorio_runtime::{
         document::MechanicEntry,
         solve::{FactoryFrame, MechanicSolution, SolveStatus},
@@ -597,7 +597,7 @@ fn minimal_single_mechanic_suite() {
     for c in cases {
         let mut entry = MechanicEntry::default();
         entry.id.0 = 1;
-        entry.mechanic = Mechanic::Recipe(RecipeMechanic {
+        entry.mechanic = LocalActivity::recipe(RecipeMechanic {
             machine: IdWithQuality::new(c.machine, "normal"),
             recipe: IdWithQuality::new(c.recipe, "normal"),
             ..Default::default()

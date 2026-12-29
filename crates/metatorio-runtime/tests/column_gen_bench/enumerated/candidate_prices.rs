@@ -177,7 +177,7 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
         let mine = |id, enabled, n| MechanicEntry {
             id: MechanicId(id),
             enabled,
-            mechanic: Mechanic::Mining(MiningMechanic {
+            mechanic: LocalActivity::mining(MiningMechanic {
                 resource: "ore".into(),
                 machine: "drill".into(),
                 fuel: None,

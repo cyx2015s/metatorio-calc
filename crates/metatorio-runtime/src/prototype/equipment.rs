@@ -21,6 +21,22 @@ impl Equipment {
     pub fn accepts(&self, record: PrototypeRecord<'_>) -> bool {
         record.group == PrototypeGroup::Entity && (self.accepts)(record)
     }
+
+    /// Validate explicit choices and saved equipment against exactly the
+    /// same membership rule used by the catalog. Keep missing old devices
+    /// editable at the file boundary, independently of the active catalog.
+    pub(crate) fn check(&self, record: PrototypeRecord<'_>) -> Result<(), String> {
+        if self.accepts(record) {
+            Ok(())
+        } else if self.kind == Reactor && has::<data::ReactorComponent>(record) {
+            Err(format!(
+                "反应堆 {} 无法向热网供热，请检查热接口和能量源",
+                record.name
+            ))
+        } else {
+            Err(format!("{} 不支持{}", record.name, self.label))
+        }
+    }
 }
 
 fn has<T: Send + Sync + 'static>(record: PrototypeRecord<'_>) -> bool {

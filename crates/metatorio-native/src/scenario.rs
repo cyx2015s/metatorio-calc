@@ -1,7 +1,7 @@
 //! Deterministic input shared by both frame drivers. The desktop does not
 //! evaluate a second implementation of the edits or the undo/redo rules.
 use metatorio_core::{
-    BoilerMechanic, DualVar, Fuel, IdWithQuality, Mechanic, RecipeMechanic, Temperature,
+    BoilerMechanic, DualVar, Fuel, IdWithQuality, LocalActivity, RecipeMechanic, Temperature,
 };
 use metatorio_runtime::*;
 
@@ -28,7 +28,7 @@ pub fn demo() -> AppDocument {
         ("copper-cable", "assembling-machine-2"),
         ("electronic-circuit", "assembling-machine-2"),
     ]) {
-        row.mechanic = Mechanic::Recipe(RecipeMechanic {
+        row.mechanic = LocalActivity::recipe(RecipeMechanic {
             recipe: item(recipe),
             machine: item(machine),
             ..Default::default()
@@ -118,12 +118,12 @@ pub fn document(rows: usize) -> AppDocument {
         name: name.into(),
         temperature: t.point(),
     };
-    let furnace = Mechanic::Recipe(RecipeMechanic {
+    let furnace = LocalActivity::recipe(RecipeMechanic {
         recipe: item("iron-plate"),
         machine: item("electric-furnace"),
         ..Default::default()
     });
-    let boiler = Mechanic::Boiler(BoilerMechanic {
+    let boiler = LocalActivity::boiler(BoilerMechanic {
         boiler: item("boiler"),
         fluid: "water".into(),
         temperature: Some(15.into()),

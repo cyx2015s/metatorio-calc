@@ -2,7 +2,7 @@
 use metatorio_core::context::{Context, GameState};
 use metatorio_core::dual_var::DualVar;
 use metatorio_core::expand::expand;
-use metatorio_core::mechanic::{Mechanic, RecipeMechanic};
+use metatorio_core::mechanic::{LocalActivity, RecipeMechanic};
 use metatorio_core::{IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
 use serde_json::json;
@@ -115,7 +115,7 @@ fn real_dump_recipe_with_quality_module_has_flow() {
     };
     let ctx = Context::new(&store, &game);
     // chemical-plant 允许 quality 效果（真实 dump），品质插件效果应生效。
-    let mechanic = Mechanic::Recipe(RecipeMechanic {
+    let mechanic = LocalActivity::recipe(RecipeMechanic {
         recipe: IdWithQuality::new("electronic-circuit", "normal"),
         machine: IdWithQuality::new("chemical-plant", "normal"),
         module_config: ModuleConfig {
@@ -164,7 +164,7 @@ fn real_dump_quality_variant_recipe_has_flow() {
     };
     let ctx = Context::new(&store, &game);
     // 配方品质 = uncommon（品质变体机制条目）。
-    let mechanic = Mechanic::Recipe(RecipeMechanic {
+    let mechanic = LocalActivity::recipe(RecipeMechanic {
         recipe: IdWithQuality::new("electronic-circuit", "uncommon"),
         machine: IdWithQuality::new("assembling-machine-2", "normal"),
         module_config: ModuleConfig::default(),
@@ -200,7 +200,7 @@ fn quality_module_with_zero_limit_still_has_flow() {
         ..Default::default()
     };
     let ctx = Context::new(&store, &game);
-    let mechanic = Mechanic::Recipe(RecipeMechanic {
+    let mechanic = LocalActivity::recipe(RecipeMechanic {
         recipe: IdWithQuality::new("electronic-circuit", "normal"),
         machine: IdWithQuality::new("chemical-plant", "normal"),
         module_config: ModuleConfig {
@@ -238,7 +238,7 @@ fn quality_variant_with_quality_module_has_multi_quality_flow() {
         ..Default::default()
     };
     let ctx = Context::new(&store, &game);
-    let mechanic = Mechanic::Recipe(RecipeMechanic {
+    let mechanic = LocalActivity::recipe(RecipeMechanic {
         recipe: IdWithQuality::new("electronic-circuit", "uncommon"),
         machine: IdWithQuality::new("chemical-plant", "normal"),
         module_config: ModuleConfig {

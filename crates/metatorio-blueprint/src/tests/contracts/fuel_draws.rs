@@ -57,7 +57,7 @@ fn two_burners() -> (FactoryFrame, SolveStatus) {
         let id = MechanicId(f.mechanics.len() as u64 + 1);
         f.mechanics.push(MechanicEntry {
             id,
-            mechanic: Mechanic::ItemFuel(ItemFuelMechanic {
+            mechanic: LocalActivity::item_fuel(ItemFuelMechanic {
                 item: IdWithQuality::new(name, quality),
             }),
             ..Default::default()

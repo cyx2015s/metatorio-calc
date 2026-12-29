@@ -2,7 +2,9 @@
 //! factory can still be a perfectly good Factorio blueprint string.
 use std::sync::OnceLock;
 
-use metatorio_core::{DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic, Temperature};
+use metatorio_core::{
+    DualVar, GameState, IdWithQuality, LocalActivity, RecipeMechanic, Temperature,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     document::{FlowTarget, MechanicEntry, TargetExpression, TargetTerm},
@@ -30,7 +32,7 @@ fn solved(recipes: &[(&str, &str, f64)]) -> (FactoryFrame, SolveStatus) {
     for (i, &(recipe, machine, amount)) in recipes.iter().enumerate() {
         let mut entry = MechanicEntry::default();
         entry.id.0 = i as u64 + 1;
-        entry.mechanic = Mechanic::Recipe(RecipeMechanic {
+        entry.mechanic = LocalActivity::recipe(RecipeMechanic {
             machine: IdWithQuality::new(machine, "normal"),
             recipe: IdWithQuality::new(recipe, "normal"),
             ..Default::default()
@@ -614,7 +616,7 @@ fn unpowered_burner_is_rejected_and_solved_fuel_preserves_quality() {
     ));
     let mut fuel = MechanicEntry::default();
     fuel.id.0 = 2;
-    fuel.mechanic = Mechanic::ItemFuel(metatorio_core::ItemFuelMechanic {
+    fuel.mechanic = LocalActivity::item_fuel(metatorio_core::ItemFuelMechanic {
         item: IdWithQuality::new("coal", "rare"),
     });
     let SolveStatus::Solved { mechanics, .. } = &mut status else {
@@ -742,7 +744,7 @@ fn burner_never_invents_fuel_for_a_real_provider_or_uses_a_target_product() {
     };
     let mut fuel = MechanicEntry::default();
     fuel.id.0 = 2;
-    fuel.mechanic = Mechanic::ItemFuel(metatorio_core::ItemFuelMechanic {
+    fuel.mechanic = LocalActivity::item_fuel(metatorio_core::ItemFuelMechanic {
         item: IdWithQuality::new("coal", "normal"),
     });
     doc.mechanics.push(fuel);
@@ -767,10 +769,7 @@ fn explicit_machine_fuel_works_without_a_conversion_column() {
         build_factory_blueprint(doc, &status, store, ports, &GameState::default(), &options)
     };
     let set = |doc: &mut FactoryFrame, name| {
-        let Mechanic::Recipe(r) = &mut doc.mechanics[0].mechanic else {
-            unreachable!()
-        };
-        r.fuel = Some(metatorio_core::Fuel::Item {
+        *doc.mechanics[0].mechanic.fuel_mut().unwrap() = Some(metatorio_core::Fuel::Item {
             item: IdWithQuality::new(name, "normal"),
         });
     };
@@ -1163,10 +1162,10 @@ fn only_placed_towers_and_installed_modules_need_to_exist() {
     let opts = LayoutOptions::default();
     let plan = |name: &str, count, n| {
         let (mut doc, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.)]);
-        let Mechanic::Recipe(row) = &mut doc.mechanics[0].mechanic else {
-            unreachable!()
-        };
-        row.module_config
+        doc.mechanics[0]
+            .mechanic
+            .modules_mut()
+            .unwrap()
             .beacons
             .push(metatorio_core::BeaconConfig {
                 beacon: name.into(),

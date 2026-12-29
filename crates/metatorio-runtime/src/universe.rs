@@ -17,7 +17,7 @@ use metatorio_core::mechanic::MechanicComponents;
 use std::collections::HashMap;
 
 use metatorio_core::{
-    Context, DualVar, Flow, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic,
+    Context, DualVar, Flow, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
 };
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
@@ -168,7 +168,7 @@ fn entry_game<'a>(
 fn expand_local(
     context: Context<'_>,
     location: &Location,
-    mechanic: &Mechanic,
+    mechanic: &LocalActivity,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Vec<(SolverFlow<LocatedDualVar>, f64)> {
     local_column(&context, location, mechanic.components(), costs)
@@ -810,7 +810,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::document::{LocatedTarget, ProjectSettings, UniverseMechanicEntry};
-    use metatorio_core::{LocalLocatedMechanic, LocatedMechanic, Mechanic, RecipeMechanic};
+    use metatorio_core::{LocalActivity, LocalLocatedMechanic, LocatedMechanic, RecipeMechanic};
     use serde_json::json;
 
     fn item(name: &str) -> IdWithQuality {
@@ -851,7 +851,7 @@ pub(crate) mod tests {
             enabled: true,
             mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                 location,
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     recipe: item("free-ore"),
                     machine: item("assembling-machine-1"),
                     module_config: Default::default(),
@@ -1016,7 +1016,7 @@ pub(crate) mod tests {
                     enabled: true,
                     mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                         location: Location::planet("nauvis"),
-                        mechanic: Mechanic::Recipe(RecipeMechanic {
+                        mechanic: LocalActivity::recipe(RecipeMechanic {
                             recipe: item("free-ore"),
                             machine: item("silo"),
                             module_config: Default::default(),

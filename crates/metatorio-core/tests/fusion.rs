@@ -17,15 +17,15 @@ fn dump() -> Value {
 fn id(s: &str) -> IdWithQuality {
     IdWithQuality::new(s, "normal")
 }
-fn reactor(neighbours: Option<u8>) -> Mechanic {
-    Mechanic::FusionReactor(FusionReactorMechanic {
+fn reactor(neighbours: Option<u8>) -> LocalActivity {
+    LocalActivity::fusion_reactor(FusionReactorMechanic {
         reactor: id("r"),
         neighbours,
         fuel: Some(Fuel::Item { item: id("cell") }),
     })
 }
-fn generator(temperature: i32) -> Mechanic {
-    Mechanic::FusionGenerator(FusionGeneratorMechanic {
+fn generator(temperature: i32) -> LocalActivity {
+    LocalActivity::fusion_generator(FusionGeneratorMechanic {
         generator: id("g"),
         temperature: Some(temperature.into()),
     })
@@ -37,7 +37,7 @@ fn game() -> GameState {
         ..Default::default()
     }
 }
-fn run(dump: Value, m: &Mechanic, game: &GameState) -> Expansion<usize> {
+fn run(dump: Value, m: &LocalActivity, game: &GameState) -> Expansion<usize> {
     let store = PrototypeStore::load(&dump).unwrap();
     expand([(0, m)], &Context::new(&store, game))
 }
@@ -80,9 +80,8 @@ fn fusion_reactor_uses_project_estimates_but_keeps_fuel_and_coolant_fixed() {
 #[test]
 fn fusion_quality_scales_materials_not_temperature_or_sustaining_electricity() {
     let mut m = reactor(None);
-    if let Mechanic::FusionReactor(r) = &mut m {
-        r.reactor.quality = "rare".into()
-    }
+    assert_eq!(m.kind(), mechanic::MechanicKind::FusionReactor);
+    m.components_mut().machine.unwrap().quality = "rare".into();
     let mut game = game();
     game.entities_require_heating = true;
     let e = run(dump(), &m, &game);
@@ -102,9 +101,8 @@ fn fusion_generator_limits_power_and_returns_actual_consumed_fluid() {
         close(e.variables[0].cost, 15.0);
     }
     let mut m = generator(4000000);
-    if let Mechanic::FusionGenerator(g) = &mut m {
-        g.generator.quality = "rare".into()
-    }
+    assert_eq!(m.kind(), mechanic::MechanicKind::FusionGenerator);
+    m.components_mut().machine.unwrap().quality = "rare".into();
     let mut game = game();
     game.entities_require_heating = true;
     let e = run(dump(), &m, &game);
@@ -150,9 +148,9 @@ fn invalid_explicit_fuels_cannot_generate_free_heat_or_plasma() {
                 fuel: Some(fuel.clone()),
             };
             let m = if fusion {
-                Mechanic::FusionReactor(r)
+                LocalActivity::fusion_reactor(r)
             } else {
-                Mechanic::Reactor(r)
+                LocalActivity::reactor(r)
             };
             assert!(run(dump(), &m, &game()).variables.is_empty());
         }
@@ -163,7 +161,7 @@ fn nuclear_and_fusion_share_estimate_policy_and_legacy_explicit_values() {
     let mut game = game();
     game.reactor_neighbours.insert("n".into(), 5);
     for (n, expected) in [(None, 240e6), (Some(0), 40e6)] {
-        let m = Mechanic::Reactor(ReactorMechanic {
+        let m = LocalActivity::reactor(ReactorMechanic {
             reactor: id("n"),
             neighbours: n,
             fuel: None,
@@ -172,17 +170,12 @@ fn nuclear_and_fusion_share_estimate_policy_and_legacy_explicit_values() {
         close(amount(&output, DualVar::heat_at(1000.0)), expected);
         close(amount(&output, DualVar::Heat), 0.0);
     }
-    let m: Mechanic = serde_json::from_value(
+    let m: LocalActivity = serde_json::from_value(
         json!({"type":"reactor","reactor":{"id":"n","quality":"normal"},"neighbours":0}),
     )
     .unwrap();
-    assert!(matches!(
-        m,
-        Mechanic::Reactor(ReactorMechanic {
-            neighbours: Some(0),
-            ..
-        })
-    ));
+    assert_eq!(m.kind(), mechanic::MechanicKind::Reactor);
+    assert_eq!(m.components().neighbours, Some(&Some(0)));
 }
 #[test]
 fn temperature_tables_include_neighbour_outputs_and_project_overrides() {
@@ -208,7 +201,7 @@ fn fractional_output_matches_the_fusion_table_and_generator_inlet() {
         name: "plasma".into(),
         temperature: t.point(),
     };
-    let generator = Mechanic::FusionGenerator(FusionGeneratorMechanic {
+    let generator = LocalActivity::fusion_generator(FusionGeneratorMechanic {
         generator: id("g"),
         temperature: Some(t),
     });
@@ -222,7 +215,7 @@ fn vanilla_asset_fusion_flows_match_documented_rates() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let r = Mechanic::FusionReactor(FusionReactorMechanic {
+    let r = LocalActivity::fusion_reactor(FusionReactorMechanic {
         reactor: id("fusion-reactor"),
         neighbours: None,
         fuel: Some(Fuel::Item {
@@ -237,7 +230,7 @@ fn vanilla_asset_fusion_flows_match_documented_rates() {
         -1.0 / 400.0,
     );
     close(amount(&e, DualVar::Electricity), -10e6);
-    let g = Mechanic::FusionGenerator(FusionGeneratorMechanic {
+    let g = LocalActivity::fusion_generator(FusionGeneratorMechanic {
         generator: id("fusion-generator"),
         temperature: Some(4000000.into()),
     });

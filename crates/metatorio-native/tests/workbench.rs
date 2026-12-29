@@ -1,5 +1,5 @@
 use egui::{Context, Event, FullOutput, ImeEvent, RawInput, Rect, Shape, Vec2};
-use metatorio_core::{Mechanic, Temperature};
+use metatorio_core::{LocalActivity, Temperature};
 use metatorio_native::{
     editor::{Editor, Intent},
     project::{Scope, View},
@@ -382,10 +382,8 @@ fn replacing_a_workspace_at_the_same_revision_rebuilds_filtered_indices() {
 #[test]
 fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
     let mut doc = scenario::document(10_000);
-    let Mechanic::Recipe(row) = &mut doc.projects[0].factories[0].mechanics[9_999].mechanic else {
-        panic!()
-    };
-    row.recipe.id = "铜线".into();
+    let row = &mut doc.projects[0].factories[0].mechanics[9_999].mechanic;
+    row.components_mut().recipe.expect("recipe role").id = "铜线".into();
     let r = Runtime::from_document(doc).unwrap();
     let mut ui = Frame::new(&r);
     let n = ui.editor.visible_range().len();

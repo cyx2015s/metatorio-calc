@@ -27,14 +27,14 @@ fn turbine(fusion: bool) -> Value {
     d
 }
 
-fn unit(fusion: bool, t: i32) -> Mechanic {
+fn unit(fusion: bool, t: i32) -> LocalActivity {
     if fusion {
-        Mechanic::FusionGenerator(FusionGeneratorMechanic {
+        LocalActivity::fusion_generator(FusionGeneratorMechanic {
             generator: "engine".into(),
             temperature: Some(t.into()),
         })
     } else {
-        Mechanic::Generator(GeneratorMechanic {
+        LocalActivity::generator(GeneratorMechanic {
             generator: "engine".into(),
             fluid: "steam".into(),
             temperature: Some(t.into()),
@@ -185,7 +185,7 @@ fn an_unfiltered_inlet_uses_the_local_carrier_with_one_interval_per_fuel() {
         let mut dump = open_engine(burns);
         dump["generator"]["engine"]["minimum_input_temperature"] = json!(110.5);
         let project = energy_project(fluid("steam", 120), &[(DualVar::Electricity, 105.)]);
-        let expected = Mechanic::Generator(GeneratorMechanic {
+        let expected = LocalActivity::generator(GeneratorMechanic {
             generator: "engine".into(),
             fluid: "steam".into(),
             temperature: (!burns).then_some(120.into()),
@@ -204,12 +204,10 @@ fn unfiltered_limits_are_diagnosed_without_bypassing_the_filter_or_fuel_value() 
         factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
             .unwrap()
             .into_iter()
-            .filter_map(|m| {
-                if let Mechanic::Generator(g) = m {
-                    Some((g.fluid, g.temperature))
-                } else {
-                    None
-                }
+            .filter(|m| m.kind() == MechanicKind::Generator)
+            .map(|m| {
+                let g = m.components();
+                (g.fluid.unwrap().clone(), *g.input.unwrap())
             })
             .collect::<std::collections::BTreeSet<_>>()
     };
@@ -259,7 +257,7 @@ fn only_generators_that_destroy_inert_fluid_offer_a_disposal_column() {
             d["generator"]["engine"]["destroy_non_fuel_fluid"] = json!(destroy);
             let rt = make_runtime(&d, fluid("used", 15), &[]);
             let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-            let sink = Mechanic::Generator(GeneratorMechanic {
+            let sink = LocalActivity::generator(GeneratorMechanic {
                 generator: "engine".into(),
                 fluid: "used".into(),
                 temperature: (!burns).then_some(15.into()),
@@ -289,7 +287,7 @@ fn only_retained_local_outlets_can_supply_a_turbine_at_a_non_catalog_grade() {
     p.planning.preserve_existing_mechanics = true;
     p.factories[0].strict_sink = true;
     p.universes[0].strict_sink = true;
-    let heater = Mechanic::Boiler(BoilerMechanic {
+    let heater = LocalActivity::boiler(BoilerMechanic {
         boiler: "heater".into(),
         fluid: "steam".into(),
         temperature: Some(15.into()),

@@ -4,7 +4,7 @@
 //! machine makes 0.96/s, and a 24-module fill only makes 0.512/s.
 
 use super::*;
-use metatorio_core::{Accessible, Mechanic};
+use metatorio_core::{Accessible, LocalActivity};
 use metatorio_data::store::PrototypeGroup;
 use metatorio_runtime::analysis::{Budget, Indicator};
 use metatorio_runtime::{MechanicKind, Milestone};
@@ -347,7 +347,7 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
                 p.factories[0].mechanics.push(MechanicEntry {
                     id: MechanicId(99),
                     enabled: false,
-                    mechanic: Mechanic::Recipe(metatorio_core::RecipeMechanic {
+                    mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
                         recipe: "kmauts-1".into(),
                         machine: HOST.into(),
                         fuel: None,

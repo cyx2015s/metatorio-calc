@@ -11,7 +11,7 @@
 //! item × quality. Each real activity retains its cost, identity and energy.
 use super::{FuelDraw, MechanicId, RuntimeError};
 use crate::flow::FlowKey as Key;
-use metatorio_core::{DualVar, Mechanic};
+use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{FusionReactorComponent, ItemComponent, store::PrototypeStore};
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
@@ -23,13 +23,13 @@ pub(crate) const MW: f64 = 1_000_000.;
 /// source. Its fixed part must survive both scaling and exact cancellation.
 pub(crate) fn electric_emissions(
     store: &PrototypeStore,
-    row: &Mechanic,
+    row: &LocalActivity,
 ) -> Option<Vec<(String, f64)>> {
-    let Mechanic::FusionReactor(m) = row else {
+    if row.kind() != crate::MechanicKind::FusionReactor {
         return None;
     };
     let fixed = &store
-        .entity(&m.reactor.id)?
+        .entity(&row.references().machine?.id)?
         .component::<FusionReactorComponent>()?
         .energy_source
         .emissions_per_minute;
@@ -95,18 +95,20 @@ impl<R> Default for Inputs<R> {
 }
 
 impl<R: IndexKey + Copy> Inputs<R> {
-    pub fn note(&mut self, store: &PrototypeStore, id: R, row: &Mechanic) {
-        match row {
-            Mechanic::ItemFuel(f) => {
-                if let Some(item) = store
-                    .item(&f.item.id)
+    pub fn note(&mut self, store: &PrototypeStore, id: R, row: &LocalActivity) {
+        match row.kind() {
+            crate::MechanicKind::ItemFuel => {
+                if let Some(item) = row
+                    .references()
+                    .item
+                    .and_then(|fuel| store.item(&fuel.id))
                     .and_then(|r| r.component::<ItemComponent>())
                     && item.fuel_emissions_multiplier != 1.
                 {
                     self.suppliers.push((id, item.fuel_emissions_multiplier));
                 }
             }
-            Mechanic::FusionReactor(_) => {
+            crate::MechanicKind::FusionReactor => {
                 if let Some(fixed) = electric_emissions(store, row) {
                     self.electric.insert(id, fixed);
                 }

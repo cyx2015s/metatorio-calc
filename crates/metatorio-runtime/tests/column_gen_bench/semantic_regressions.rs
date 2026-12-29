@@ -767,7 +767,7 @@ fn signed_weight_capacity_target_prices_unmentioned_cargo() {
 
 #[test]
 fn preserving_disabled_mechanic_excludes_it_from_pricing() {
-    use metatorio_core::{Mechanic, RecipeMechanic};
+    use metatorio_core::{LocalActivity, RecipeMechanic};
     use metatorio_runtime::document::MechanicEntry;
     use metatorio_runtime::id::MechanicId;
 
@@ -787,7 +787,7 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
         project.factories[0].mechanics = vec![MechanicEntry {
             id: MechanicId(8),
             enabled: false,
-            mechanic: Mechanic::Recipe(RecipeMechanic {
+            mechanic: LocalActivity::recipe(RecipeMechanic {
                 recipe: IdWithQuality::new("recipe", "normal"),
                 machine: IdWithQuality::new("machine", "normal"),
                 module_config: config,

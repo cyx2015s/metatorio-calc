@@ -4,8 +4,13 @@ use super::*;
 /// Use the signed, net operating column. A circulating port cannot
 /// seed the temperature search. A sink may request work at an otherwise
 /// unlisted point or interval boundary, but supplies no heat or material.
-fn ports(ctx: &Context<'_>, grades: &mut Grades, mut controls: Option<&mut Grades>, m: &Mechanic) {
-    for col in metatorio_core::expand::expand([((), m)], ctx).variables {
+fn ports(
+    ctx: &Context<'_>,
+    grades: &mut Grades,
+    mut controls: Option<&mut Grades>,
+    m: &LocalActivity,
+) {
+    if let Some(col) = metatorio_core::expand::expand_one((), m.components(), ctx) {
         for (key, amount) in col.flow {
             if amount > 0. {
                 include_grade(grades, &key);
@@ -91,7 +96,7 @@ impl LocalInputs<'_> {
         &mut self,
         ctx: &Context<'_>,
         family: &families::Family<'_>,
-        visit: impl FnOnce(&mut dyn FnMut(Mechanic) -> bool),
+        visit: impl FnOnce(&mut dyn FnMut(LocalActivity) -> bool),
     ) {
         let mut missing = self.missing_grades(ctx, family);
         if missing.is_empty() {
@@ -106,7 +111,7 @@ impl LocalInputs<'_> {
         });
     }
 
-    pub(crate) fn add_converters(self, ctx: &Context<'_>, out: &mut Vec<Mechanic>) {
+    pub(crate) fn add_converters(self, ctx: &Context<'_>, out: &mut Vec<LocalActivity>) {
         for (name, mut points) in self.grades {
             let Some(f) = fluid_record(ctx, &name) else {
                 continue;
@@ -122,7 +127,7 @@ impl LocalInputs<'_> {
             for point in points {
                 // The fixed list already contains the maximum point.
                 if f64::from(point) > f.default_temperature && point < high {
-                    let converter = Mechanic::FluidHeat(FluidHeatMechanic {
+                    let converter = LocalActivity::fluid_heat(FluidHeatMechanic {
                         fluid: name.clone(),
                         temperature: Some(point),
                     });
@@ -149,7 +154,7 @@ impl LocalInputs<'_> {
     pub(in crate::auto_plan) fn observe_materials(
         &mut self,
         ctx: &Context<'_>,
-        rows: &[Mechanic],
+        rows: &[LocalActivity],
     ) -> Result<(), String> {
         for m in rows {
             metatorio_tasks::check_cancelled()?;
@@ -160,7 +165,7 @@ impl LocalInputs<'_> {
         Ok(())
     }
 
-    pub(super) fn observe_bound(&mut self, ctx: &Context<'_>, m: &Mechanic) {
+    pub(super) fn observe_bound(&mut self, ctx: &Context<'_>, m: &LocalActivity) {
         if self.exclusions.find(m).is_none() {
             ports(ctx, &mut self.grades, None, m);
         }

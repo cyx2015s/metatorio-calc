@@ -7,7 +7,8 @@ pub(crate) use candidates::RecipeValues;
 use super::families::{Family, Slots, Walk};
 use crate::{MechanicId, RuntimeError, solve::check_solve_cancelled};
 use metatorio_core::{
-    BeaconConfig, Context, Fuel, IdWithQuality, Location, Mechanic, ModuleConfig, RecipeMechanic,
+    BeaconConfig, Context, Fuel, IdWithQuality, LocalActivity, Location, ModuleConfig,
+    RecipeMechanic,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -16,7 +17,7 @@ use std::{
 
 struct Claim {
     site: Option<Location>,
-    recipe: RecipeMechanic,
+    recipe: LocalActivity,
     disabled: bool,
 }
 
@@ -66,9 +67,9 @@ impl RecipeIndex {
         }
     }
 
-    pub fn exclude(&mut self, site: Option<Location>, recipe: RecipeMechanic, disabled: bool) {
+    pub fn exclude(&mut self, site: Option<Location>, recipe: LocalActivity, disabled: bool) {
         self.claims
-            .entry(recipe.recipe.id.clone())
+            .entry(recipe.references().recipe.expect("recipe claim").id.clone())
             .or_default()
             .push(Claim {
                 site,
@@ -128,24 +129,22 @@ impl RecipeIndex {
                 disabled,
             } in rows
             {
-                if place.as_ref() != site || recipe.machine != family.machine {
+                let fields = recipe.references();
+                if place.as_ref() != site || fields.machine != Some(&family.machine) {
                     continue;
                 }
-                let Some(q) = qualities.iter().position(|k| *k == recipe.recipe) else {
+                let config = fields.modules.expect("recipe loadout");
+                let Some(q) = qualities.iter().position(|k| Some(k) == fields.recipe) else {
                     continue;
                 };
-                let Some(b) = family
-                    .beacons
-                    .iter()
-                    .position(|t| *t == recipe.module_config.beacons)
-                else {
+                let Some(b) = family.beacons.iter().position(|t| *t == config.beacons) else {
                     continue;
                 };
                 let eligible = family
                     .fuels
                     .iter()
                     .enumerate()
-                    .filter(|(_, f)| f.as_deref() == recipe.fuel.as_ref());
+                    .filter(|(_, f)| f.as_deref() == fields.fuel);
                 if eligible.clone().next().is_none() {
                     continue;
                 }
@@ -157,7 +156,7 @@ impl RecipeIndex {
                         *omitted.entry(at).or_default() |= *disabled;
                     }
                 };
-                let installed = &recipe.module_config.modules;
+                let installed = &config.modules;
                 if distinct {
                     if let Some(rank) = family.slots.rank(allowed, installed) {
                         mark(rank)
@@ -226,7 +225,7 @@ impl RecipeIndex {
         filter: Option<&str>,
         mut skip: usize,
         mut take: usize,
-        mut emit: impl FnMut(MechanicId, Option<&Location>, Mechanic) -> Result<(), RuntimeError>,
+        mut emit: impl FnMut(MechanicId, Option<&Location>, LocalActivity) -> Result<(), RuntimeError>,
     ) -> Result<usize, RuntimeError> {
         let mut total = 0;
         for product in &self.products {
@@ -262,7 +261,7 @@ impl Product {
         self.holes.partition_point(|h| h.next <= index)
     }
 
-    fn select(&self, index: usize) -> (MechanicId, Mechanic) {
+    fn select(&self, index: usize) -> (MechanicId, LocalActivity) {
         let before = self.holes_before(index);
         let removed = if before == 0 {
             0
@@ -281,7 +280,7 @@ impl Product {
             .materialize(q / self.qualities.len(), &self.allowed);
         (
             id,
-            Mechanic::Recipe(RecipeMechanic {
+            LocalActivity::recipe(RecipeMechanic {
                 recipe,
                 machine: self.machine.clone(),
                 module_config: ModuleConfig { modules, beacons },

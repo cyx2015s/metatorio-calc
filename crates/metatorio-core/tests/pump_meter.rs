@@ -1,6 +1,6 @@
 //! Compare the expanded LP column with the independent game harness.
 //! The host checks idle draw and the disconnected stock pump in pump.py.
-use metatorio_core::{Context, DualVar, GameState, IdWithQuality, Mechanic, expand::expand};
+use metatorio_core::{Context, DualVar, GameState, IdWithQuality, LocalActivity, expand::expand};
 use metatorio_data::store::PrototypeStore;
 use serde_json::Value;
 use std::{env, fs, path::PathBuf};
@@ -30,7 +30,7 @@ fn offshore_pump_columns_fit_measured_energy_water_and_emissions() {
         let name = row["name"].as_str().unwrap();
         let machine = IdWithQuality::new(name, row["quality"].as_str().unwrap());
         let tile = row["first"]["tile"].as_str().unwrap().into();
-        let m = Mechanic::from(metatorio_core::process::offshore::Choice { machine, tile });
+        let m = LocalActivity::from(metatorio_core::process::offshore::Choice { machine, tile });
         let table = expand([(0, &m)], &ctx);
         let slope = |key: &str| {
             (row["last"][key].as_f64().unwrap() - row["first"][key].as_f64().unwrap()) / seconds

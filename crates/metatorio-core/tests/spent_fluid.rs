@@ -1,6 +1,6 @@
 use metatorio_core::{
     Context, DualVar, FluidFuelMechanic, FluidHeatMechanic, GameState, GeneratorMechanic,
-    IdWithQuality, Mechanic, Temperature,
+    IdWithQuality, LocalActivity, Temperature,
     energy::{FluidFuelSpec, FuelSpec, energy_source_as_flow},
     expand::expand,
 };
@@ -120,7 +120,7 @@ fn generator_and_explicit_fuel_obey_the_same_outlet_and_override_rules() {
             false,
             &mut 1.,
         );
-        let generator = Mechanic::Generator(GeneratorMechanic {
+        let generator = LocalActivity::generator(GeneratorMechanic {
             generator: IdWithQuality::new("engine", "normal"),
             fluid: "steam".into(),
             temperature: Some(115.into()),
@@ -168,7 +168,7 @@ fn generator_spent_rate_uses_consumed_volume_after_power_limiting() {
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
     // Twice the available heat per unit of steam at the same power cap.
-    let engine = Mechanic::Generator(GeneratorMechanic {
+    let engine = LocalActivity::generator(GeneratorMechanic {
         generator: IdWithQuality::new("engine", "normal"),
         fluid: "steam".into(),
         temperature: Some(215.into()),
@@ -248,7 +248,7 @@ fn unassigned_fuel_and_shared_energy_conversions_do_not_mint_spent_fluid() {
                 DualVar::FluidFuel {
                     filter: "steam".into(),
                 },
-                Mechanic::FluidFuel(FluidFuelMechanic {
+                LocalActivity::fluid_fuel(FluidFuelMechanic {
                     fluid: "steam".into(),
                 }),
             )
@@ -257,7 +257,7 @@ fn unassigned_fuel_and_shared_energy_conversions_do_not_mint_spent_fluid() {
                 DualVar::FluidHeat {
                     filter: "steam".into(),
                 },
-                Mechanic::FluidHeat(FluidHeatMechanic {
+                LocalActivity::fluid_heat(FluidHeatMechanic {
                     fluid: "steam".into(),
                     temperature: Some(115.into()),
                 }),

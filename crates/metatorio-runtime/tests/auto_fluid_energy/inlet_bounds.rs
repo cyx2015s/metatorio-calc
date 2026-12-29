@@ -167,7 +167,7 @@ fn manual_anonymous_energy_does_not_remove_a_narrow_inlet_from_physical_planning
     p.factories[0].mechanics.push(MechanicEntry {
         id: MechanicId(50),
         enabled: true,
-        mechanic: Mechanic::Recipe(metatorio_core::RecipeMechanic {
+        mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
             recipe: IdWithQuality::new("make", "normal"),
             machine: IdWithQuality::new("plant", "normal"),
             fuel: None,

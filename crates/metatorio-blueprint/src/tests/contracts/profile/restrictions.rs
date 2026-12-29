@@ -122,11 +122,9 @@ fn sparse_status_and_layout_cannot_hide_stale_loadouts_or_limits() {
         problem.contains("#2") && problem.contains("upgraded"),
         "{problem}"
     );
-    let Mechanic::Recipe(stale) = &mut doc.mechanics[1].mechanic else {
-        unreachable!()
-    };
-    stale.machine = "upgraded".into();
-    stale.module_config.modules.push("script-module".into());
+    let stale = doc.mechanics[1].mechanic.components_mut();
+    *stale.machine.unwrap() = "upgraded".into();
+    stale.modules.unwrap().modules.push("script-module".into());
     assert!(
         check(&doc)
             .unwrap_err()

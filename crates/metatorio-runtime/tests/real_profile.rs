@@ -1,10 +1,10 @@
 //! Repository dump and the user-facing rule example. Check both material
 //! and power rates, then compare the freshly built and reopened snapshots.
-use metatorio_core::{Context, DualVar, GameState, IdWithQuality, Mechanic, expand::expand};
+use metatorio_core::{Context, DualVar, GameState, IdWithQuality, LocalActivity, expand::expand};
 use metatorio_data::{profile, store::PrototypeStore};
 use serde_json::json;
 
-fn refinery(recipe: &str) -> Mechanic {
+fn refinery(recipe: &str) -> LocalActivity {
     serde_json::from_value(json!({
         "type":"recipe", "recipe":IdWithQuality::from(recipe),
         "machine":IdWithQuality::from("oil-refinery")

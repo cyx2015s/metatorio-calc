@@ -6,7 +6,7 @@ use crate::{
     LayoutOptions, build_factory_blueprint, decode_blueprint_string, extract::production_plan,
 };
 use metatorio_core::{
-    BeaconConfig, DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic, Temperature,
+    BeaconConfig, DualVar, GameState, IdWithQuality, LocalActivity, RecipeMechanic, Temperature,
     mechanic::SolarMechanic,
 };
 use metatorio_runtime::{
@@ -93,15 +93,17 @@ fn gears() -> FactoryDocument {
 
 pub(super) fn accelerated_gears() -> FactoryDocument {
     let mut f = gears();
-    let Mechanic::Recipe(recipe) = &mut f.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    recipe.module_config.beacons.push(BeaconConfig {
-        beacon: id("beacon"),
-        count: 4,
-        share: 2.,
-        modules: vec![(id("speed-module-3"), 8)],
-    });
+    f.mechanics[0]
+        .mechanic
+        .modules_mut()
+        .unwrap()
+        .beacons
+        .push(BeaconConfig {
+            beacon: id("beacon"),
+            count: 4,
+            share: 2.,
+            modules: vec![(id("speed-module-3"), 8)],
+        });
     f
 }
 
@@ -272,7 +274,7 @@ fn local_production_does_not_count_as_import() {
     f.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: true,
-        mechanic: Mechanic::Recipe(RecipeMechanic {
+        mechanic: LocalActivity::recipe(RecipeMechanic {
             machine: id("electric-furnace"),
             recipe: id("iron-plate"),
             ..Default::default()
@@ -326,7 +328,7 @@ fn off_site_water_is_an_inlet_but_only_the_remainder_is_a_supply_column() {
     f.mechanics.push(MechanicEntry {
         id: MechanicId(4),
         enabled: true,
-        mechanic: Mechanic::from(metatorio_core::process::offshore::Choice {
+        mechanic: LocalActivity::from(metatorio_core::process::offshore::Choice {
             tile: "water".into(),
             machine: id("offshore-pump"),
         }),
@@ -460,7 +462,7 @@ fn a_closed_power_balance_cannot_follow_a_material_only_substitution() {
     f.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: true,
-        mechanic: Mechanic::Solar(SolarMechanic {
+        mechanic: LocalActivity::solar(SolarMechanic {
             solar_panel: id("solar-panel"),
             accumulator: id("accumulator"),
         }),
@@ -470,11 +472,9 @@ fn a_closed_power_balance_cannot_follow_a_material_only_substitution() {
     let (game, solved, snapshot) = solve(&f);
     assert!(solved.report.budgets[0].value > 16.);
     let mut one = f.clone();
-    let Mechanic::Recipe(recipe) = &mut one.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    recipe.module_config.beacons[0].count = 1;
-    recipe.module_config.beacons[0].modules[0].1 = 2;
+    let beacon = &mut one.mechanics[0].mechanic.modules_mut().unwrap().beacons[0];
+    beacon.count = 1;
+    beacon.modules[0].1 = 2;
     assert!(!matches!(solve(&one).1.status, SolveStatus::Solved { .. }));
     let opts = LayoutOptions::default();
     let bp = build_factory_blueprint(snapshot.frame(), &solved.status, store, ports, &game, &opts)

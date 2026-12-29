@@ -16,13 +16,16 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
     let ctx = Context::new(&snapshot.store, &game);
     let mut checked = 0;
     for m in &candidates {
-        let Mechanic::Boiler(b) = m else { continue };
-        if b.boiler.id != "se-energy-transmitter-chamber" || b.fluid == name {
+        let b = m.components();
+        if b.kind != MechanicKind::Boiler
+            || b.machine.unwrap().id != "se-energy-transmitter-chamber"
+            || b.fluid.unwrap() == name
+        {
             continue;
         }
         assert_eq!(
-            b.fuel,
-            Some(Fuel::Fluid {
+            b.references().fuel,
+            Some(&Fuel::Fluid {
                 fluid: name.into(),
                 temperature: None
             })
@@ -148,7 +151,7 @@ fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
             "tile":{(tile):data["tile"][tile],(blocked):data["tile"][blocked]},
             "fluid":{(carrier):data["fluid"][carrier]},
             "generator":{(id):data["generator"][id]}});
-        let expected = Mechanic::Generator(GeneratorMechanic {
+        let expected = LocalActivity::generator(GeneratorMechanic {
             generator: id.into(),
             fluid: carrier.into(),
             temperature: None,

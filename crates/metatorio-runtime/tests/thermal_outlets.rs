@@ -6,7 +6,7 @@ mod planner;
 
 use ecs_app::App;
 use metatorio_core::{
-    Context, DualVar, Fuel, GameState, Mechanic, Process, Processes, Temperature,
+    Context, DualVar, Fuel, GameState, LocalActivity, Process, Processes, Temperature,
 };
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Provider};
@@ -117,7 +117,7 @@ fn runtime(
     rt
 }
 
-fn choices(rt: &Runtime) -> Vec<Mechanic> {
+fn choices(rt: &Runtime) -> Vec<LocalActivity> {
     factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap()
 }
 
@@ -158,13 +158,13 @@ fn add_bath(rt: &mut Runtime, enabled: bool) {
     }
 }
 
-fn generator(cs: &[Mechanic], x: f64) -> bool {
+fn generator(cs: &[LocalActivity], x: f64) -> bool {
     cs.iter()
-        .any(|m| matches!(m,Mechanic::Generator(g) if g.temperature==Some(t(x))))
+        .any(|m| m.kind() == MechanicKind::Generator && m.components().input == Some(&Some(t(x))))
 }
-fn converter(cs: &[Mechanic], x: f64) -> bool {
+fn converter(cs: &[LocalActivity], x: f64) -> bool {
     cs.iter()
-        .any(|m| matches!(m,Mechanic::FluidHeat(g) if g.temperature==Some(t(x))))
+        .any(|m| m.kind() == MechanicKind::FluidHeat && m.components().input == Some(&Some(t(x))))
 }
 
 #[test]
@@ -220,8 +220,12 @@ fn a_sink_requests_a_working_window_without_inventing_heat() {
         let mut rt = runtime(&d, ports.clone(), Some(steam(15.)), item(), 1.);
         let cs = choices(&rt);
         for point in [122.5, 175.] {
-            assert!(cs.iter().any(|m| matches!(m,Mechanic::Boiler(b)
-                if b.temperature==Some(t(15.))&& b.output_temperature==Some(t(point)))));
+            assert!(cs.iter().any(|m| {
+                let b = m.components();
+                b.kind == MechanicKind::Boiler
+                    && b.input == Some(&Some(t(15.)))
+                    && b.output == Some(&Some(t(point)))
+            }));
         }
         // Heating to 500 and cooling cannot achieve this cost. The least
         // allowed point is directly attainable by one 107.5 W boiler.
@@ -248,14 +252,12 @@ fn recipe_points(rt: &Runtime, quote: bool) -> Vec<Option<Temperature>> {
     let rows = enumerate_with_coverage(store, &Context::new(store, &game), &options, None, quote)
         .mechanics;
     if quote {
-        assert!(rows.iter().all(|r| matches!(r, Mechanic::Recipe(_))));
+        assert!(rows.iter().all(|r| r.kind() == MechanicKind::Recipe));
     }
-    rows.into_iter()
-        .filter_map(|m| match m {
-            Mechanic::Recipe(m) => match m.fuel {
-                Some(Fuel::Fluid { temperature, .. }) => Some(temperature),
-                _ => None,
-            },
+    rows.iter()
+        .filter(|m| m.kind() == MechanicKind::Recipe)
+        .filter_map(|m| match m.references().fuel {
+            Some(Fuel::Fluid { temperature, .. }) => Some(*temperature),
             _ => None,
         })
         .collect()
@@ -284,8 +286,8 @@ fn physical_and_recipe_only_probes_see_the_same_operating_points() {
         );
     }
     add_bath(&mut rt, false);
-    assert!(!choices(&rt).iter().any(|m| matches!(m,Mechanic::Recipe(m)
-        if matches!(m.fuel,Some(Fuel::Fluid{temperature:Some(value),..}) if value==t(165.)))));
+    assert!(!choices(&rt).iter().any(|m| m.kind() == MechanicKind::Recipe
+        && matches!(m.references().fuel,Some(Fuel::Fluid{temperature:Some(value),..}) if *value==t(165.))));
 }
 
 #[test]
@@ -301,7 +303,11 @@ fn pumped_default_fluid_can_burn_but_does_not_supply_sensible_heat() {
         for method in MODES {
             let mut rt = runtime(&d, vec![], None, item(), 1.);
             let cs = choices(&rt);
-            assert!(cs.iter().any(|m| matches!(m, Mechanic::Process(r) if r.process.provider==metatorio_core::process::offshore::ID)));
+            assert!(cs.iter().any(|m| {
+                m.components()
+                    .process
+                    .is_some_and(|key| key.provider == metatorio_core::process::offshore::ID)
+            }));
             let expected = if burns {
                 vec![None]
             } else {
@@ -347,7 +353,7 @@ fn minable_working_points_are_not_local_supply_without_a_harvester() {
     assert!(converter(&cs, 180.));
     let plant = cs
         .into_iter()
-        .find(|m| matches!(m, Mechanic::Plant(_)))
+        .find(|m| m.kind() == MechanicKind::Plant)
         .unwrap();
     let id = rt
         .solve_snapshot_inputs(P, F)

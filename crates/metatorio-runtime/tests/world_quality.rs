@@ -1,8 +1,8 @@
 //! Live quality floors are a projection, not an automatic edit. Use stores
 //! with independent quality chains to expose lower or formerly unknown names.
 use metatorio_core::{
-    BeaconConfig, DualVar, Fuel, IdWithQuality, LocatedDualVar, LocatedMechanic, Location,
-    Mechanic, ModuleConfig, OrbitalCargoMechanic, RecipeMechanic, SolarMechanic,
+    BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic,
+    Location, ModuleConfig, OrbitalCargoMechanic, RecipeMechanic, SolarMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
@@ -94,7 +94,7 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
     f.mechanics.push(MechanicEntry {
         id: MechanicId(5),
         enabled: false,
-        mechanic: Mechanic::Recipe(RecipeMechanic {
+        mechanic: LocalActivity::recipe(RecipeMechanic {
             machine: item("machine"),
             recipe: item("recipe"),
             fuel: Some(Fuel::Item { item: item("fuel") }),
@@ -140,7 +140,7 @@ fn configured_roles_and_inactive_terms_respect_each_quality_limit() {
         enabled: false,
         mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
             location: Location::Space,
-            mechanic: Mechanic::Solar(SolarMechanic {
+            mechanic: LocalActivity::solar(SolarMechanic {
                 solar_panel: item("panel"),
                 accumulator: item("storage"),
             }),

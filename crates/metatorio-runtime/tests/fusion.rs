@@ -43,10 +43,9 @@ fn legacy_import_keeps_explicit_neighbours_and_inherits_when_missing() {
     let doc: metatorio_runtime::document::AppDocument = serde_json::from_value(migrated).unwrap();
     let entries = &doc.projects[0].factories[0].mechanics;
     for (entry, expected) in entries.iter().zip([None, Some(0), Some(5)]) {
-        let Mechanic::Reactor(reactor) = &entry.mechanic else {
-            panic!("expected reactor")
-        };
-        assert_eq!(reactor.neighbours, expected);
+        let reactor = entry.mechanic.components();
+        assert_eq!(reactor.kind, MechanicKind::Reactor);
+        assert_eq!(reactor.neighbours, Some(&expected));
     }
     assert_eq!(entries.len(), 3);
 }
@@ -162,11 +161,23 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
         accessibility: None,
     };
     let all = enumerate_all(&inputs.store, &ctx, &options);
-    assert!(all.iter().any(|m|matches!(m,Mechanic::FusionReactor(r) if r.neighbours.is_none()&&r.reactor.quality=="rare")));
-    assert!(all.iter().any(|m|matches!(m,Mechanic::FusionGenerator(g) if g.temperature==Some(6000000.into())&&g.generator.quality=="rare")));
     assert!(
         all.iter()
-            .any(|m| matches!(m,Mechanic::Reactor(r) if r.neighbours.is_none()))
+            .map(LocalActivity::components)
+            .any(|r| r.kind == MechanicKind::FusionReactor
+                && r.neighbours == Some(&None)
+                && r.machine.unwrap().quality == "rare")
+    );
+    assert!(
+        all.iter()
+            .map(LocalActivity::components)
+            .any(|g| g.kind == MechanicKind::FusionGenerator
+                && g.input == Some(&Some(6000000.into()))
+                && g.machine.unwrap().quality == "rare")
+    );
+    assert!(
+        all.iter()
+            .any(|m| m.kind() == MechanicKind::Reactor && m.components().neighbours == Some(&None))
     );
 }
 #[cfg(feature = "highs")]

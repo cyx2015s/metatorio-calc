@@ -47,15 +47,17 @@ fn a_field_is_limited_per_receiver_before_sparse_extraction_and_when_borrowed() 
     assert_eq!(ports.receiver_limit_for("exempt", "wide"), None);
     assert_eq!(ports.receiver_limit_for("press", "unrelated"), None);
     let (mut doc, status) = solved(&[("basic", "press", 1.), ("basic", "press", 0.)]);
-    let Mechanic::Recipe(row) = &mut doc.mechanics[1].mechanic else {
-        unreachable!()
-    };
-    row.module_config.beacons.push(BeaconConfig {
-        beacon: "wide".into(),
-        count: 2,
-        share: 2.,
-        ..Default::default()
-    });
+    doc.mechanics[1]
+        .mechanic
+        .modules_mut()
+        .unwrap()
+        .beacons
+        .push(BeaconConfig {
+            beacon: "wide".into(),
+            count: 2,
+            share: 2.,
+            ..Default::default()
+        });
     let options = LayoutOptions::default();
     let game = GameState::default();
     let check = |doc: &FactoryFrame| production_plan(doc, &status, &store, &ports, &game, &options);
@@ -204,11 +206,9 @@ fn dormant_equipment_does_not_enter_blueprint_or_neighbour_exposure() {
     let mut options = LayoutOptions::default();
     let (mut doc, status) = solved(&[("basic", "press", 1.)]);
     let clean = production_plan(&doc, &status, &store, &ports, &game, &options).unwrap();
-    let Mechanic::Recipe(row) = &mut doc.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    row.module_config.modules.push("boost".into());
-    row.module_config.beacons = vec![
+    let config = doc.mechanics[0].mechanic.modules_mut().unwrap();
+    config.modules.push("boost".into());
+    config.beacons = vec![
         BeaconConfig {
             beacon: "wide".into(),
             ..Default::default()

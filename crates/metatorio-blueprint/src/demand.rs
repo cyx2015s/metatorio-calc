@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use metatorio_core::{AIndexMap, Context, DualVar, Flow, GameState, Mechanic};
+use metatorio_core::{AIndexMap, Context, DualVar, Flow, GameState, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, MechanicId,
@@ -43,7 +43,9 @@ pub struct FuelAssignment {
 #[derive(Debug)]
 pub struct ProductionRow<'a> {
     pub sol: &'a MechanicSolution,
-    pub mechanic: &'a Mechanic,
+    /// Borrow the solved roles, including provider identity. A present
+    /// `None` fuel slot still represents an automatic physical inlet.
+    pub mechanic: MechanicComponents<'a>,
     pub(crate) flows: Vec<Flow>,
     pub(crate) remaining: f64,
     pub(crate) supplemental: Vec<(DualVar, f64)>,
@@ -79,8 +81,14 @@ impl ProductionRow<'_> {
     fn finish(&mut self, ctx: &Context<'_>) -> Result<(), ExtractError> {
         // Gross recipe ports are expanded before the common heating term
         // in core::expand. For every other mechanism expand added it already.
-        if matches!(self.mechanic, Mechanic::Recipe(_)) {
-            let heat = metatorio_core::expand::mechanic_heating(ctx, self.mechanic);
+        if self.mechanic.recipe.is_some() {
+            let heat = metatorio_core::expand::mechanic_heating_components(ctx, self.mechanic)
+                .ok_or_else(|| {
+                    ExtractError::Mechanic(format!(
+                        "机制 #{} 无法确认环境供热",
+                        self.sol.mechanic.0
+                    ))
+                })?;
             if heat > 0. {
                 self.supplemental
                     .push((DualVar::Heat, -heat * self.sol.amount));

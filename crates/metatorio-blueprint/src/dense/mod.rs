@@ -401,7 +401,7 @@ pub(crate) fn search<'a>(
     // constructing dependency graphs. The site may have other activities.
     if source
         .activities()
-        .filter(|r| matches!(r.mechanic, metatorio_core::Mechanic::Recipe(_)))
+        .filter(|r| r.mechanic.recipe.is_some())
         .nth(MAX_BANKS)
         .is_some()
     {

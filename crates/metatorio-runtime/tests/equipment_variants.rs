@@ -6,7 +6,7 @@
 mod planner;
 
 use ecs_app::App;
-use metatorio_core::{DualVar, LocatedDualVar, Location, Mechanic};
+use metatorio_core::{DualVar, LocalActivity, LocatedDualVar, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Capability, Games, Preference, Provider};
 use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult};
@@ -170,7 +170,7 @@ fn thermal(games: Games, blocked: bool) -> Runtime {
         p.factories[0].mechanics.push(MechanicEntry {
             id: MechanicId(10 + i as u64),
             enabled: false,
-            mechanic: Mechanic::Recipe(press),
+            mechanic: LocalActivity::recipe(press),
         });
     }
     setup(games, p, PrototypeStore::load(&data).unwrap())
@@ -184,8 +184,13 @@ fn only_the_contributed_loaded_grade_unlocks_the_thermal_consumer() {
         temperature: Some(165.into()),
     };
     let check_inlet = |rt: &Runtime| {
-        factory_candidates(&rt.solve_snapshot_inputs(P,F).unwrap()).unwrap().iter().any(|row|
-            matches!(row,Mechanic::Recipe(r) if r.machine.id=="heater" && r.fuel.as_ref()==Some(&inlet)))
+        factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+            .unwrap()
+            .iter()
+            .any(|row| {
+                let r = row.references();
+                r.recipe.is_some() && r.machine.unwrap().id == "heater" && r.fuel == Some(&inlet)
+            })
     };
     assert!(!check_inlet(&thermal(factorio::bundled(), false)));
     assert!(!check_inlet(&thermal(installed(&Arc::default()), true)));
@@ -244,9 +249,11 @@ impl Algorithm for Witness {
         let mut improvements = Vec::new();
         for i in 0..round.family_count() {
             round.scan(i, Scan::Expanded, |offer| {
-                if let Mechanic::Recipe(r) = offer.mechanic()
-                    && r.machine.quality == "rare"
-                    && r.module_config.modules.len() == 2
+                let row = offer.mechanic();
+                let r = row.components();
+                if r.kind == MechanicKind::Recipe
+                    && r.machine.unwrap().quality == "rare"
+                    && r.modules.unwrap().modules.len() == 2
                 {
                     self.priced_full_rare_press.fetch_add(1, Ordering::SeqCst);
                 }
@@ -400,13 +407,13 @@ fn choices_are_pinned_to_the_job_and_duplicate_equipment_does_not_multiply_colum
     let initial = installed(&Arc::default());
     let mut rt = runtime(initial.clone());
     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-    let count = |rows: Vec<Mechanic>| {
+    let count = |rows: Vec<LocalActivity>| {
         (
             rows.iter()
-                .filter(|m| matches!(m, Mechanic::Recipe(_)))
+                .filter(|m| m.kind() == MechanicKind::Recipe)
                 .count(),
             rows.iter()
-                .filter(|m| matches!(m, Mechanic::Solar(_)))
+                .filter(|m| m.kind() == MechanicKind::Solar)
                 .count(),
         )
     };
@@ -508,10 +515,8 @@ fn an_independent_shortlist_can_rank_actual_grades_but_not_displace_a_pin() {
         let rows = search(p).unwrap();
         let machines = rows
             .iter()
-            .filter_map(|m| match m {
-                Mechanic::Recipe(r) => Some(&r.machine),
-                _ => None,
-            })
+            .filter(|m| m.kind() == MechanicKind::Recipe)
+            .map(|m| m.components().machine.unwrap())
             .collect::<Vec<_>>();
         assert_eq!(machines.len(), if pinned.is_some() { 2 } else { 5 });
         assert!(machines.iter().all(|m| m.id == expected));

@@ -1,10 +1,7 @@
 //! 把旧版 metatorio-egui 工程文件转换为新版 AppDocument JSON。
 //!
-//! 旧版持久化是 dyn Trait + typetag 的多态对象（每个机制一个
-//! `{"type":"factorio:X", "instances":[...]}`），且机制内部是 **SoA**：
-//! 同质变体存进一个 `instances` 数组。新版的 `Mechanic` 是枚举变体（**AoS**），
-//! 每个 `MechanicEntry` 是一个具体机制。因此转换时把旧版每种机制的
-//! `instances` 展开成多条新 `MechanicEntry`（每条一个变体）。
+//! 旧工程按机制类型聚合 instances。导入时将每个实例恢复为独立的
+//! 有序行，并让当前存档解码器校验其组件，避免在 World 中保留旧结构。
 //!
 //! 核心差异：
 //! - 旧 `IdWithQuality` = `(name, quality_level:u8)`（JSON 数组 `["name",level]`），
@@ -645,7 +642,7 @@ mod tests {
 
     #[test]
     fn legacy_modules_use_context_quality_indices_in_machines_and_plans() {
-        use metatorio_core::{IdWithQuality, Mechanic};
+        use metatorio_core::IdWithQuality;
         let config = json!({
             "modules": [["production", 2], ["speed", 0]],
             "beacons": [{
@@ -673,14 +670,13 @@ mod tests {
         let doc: crate::AppDocument = serde_json::from_value(migrated).unwrap();
         let p = &doc.projects[0];
         let machinery = &p.factories[0].mechanics;
-        let (Mechanic::Recipe(r), Mechanic::Mining(m)) =
-            (&machinery[0].mechanic, &machinery[1].mechanic)
-        else {
-            panic!("unexpected legacy mechanism types");
-        };
+        let r = machinery[0].mechanic.components();
+        let m = machinery[1].mechanic.components();
+        assert_eq!(r.kind, crate::MechanicKind::Recipe);
+        assert_eq!(m.kind, crate::MechanicKind::Mining);
         for config in [
-            &r.module_config,
-            &m.module_config,
+            r.modules.unwrap(),
+            m.modules.unwrap(),
             &p.planning.enumerate_beacons[0].module_config,
         ] {
             assert_eq!(

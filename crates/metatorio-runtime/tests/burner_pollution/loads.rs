@@ -157,7 +157,7 @@ fn fusion_gross_emissions_split_by_draw_and_recover_a_cancelled_pollutant() {
         "input_fluid_box":{"filter":"cold"},"output_fluid_box":{"filter":"plasma"}
     }});
     let mut f = anonymous(2, 0.5, true);
-    f.mechanics[0].mechanic = Mechanic::FusionReactor(FusionReactorMechanic {
+    f.mechanics[0].mechanic = LocalActivity::fusion_reactor(FusionReactorMechanic {
         reactor: "r".into(),
         neighbours: Some(0),
         fuel: None,

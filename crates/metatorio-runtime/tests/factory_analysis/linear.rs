@@ -616,7 +616,9 @@ fn a_disabled_alias_cannot_relabel_the_planet_or_recipe_in_a_solution() {
     let snapshot = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
     let rows = snapshot.frame().enabled_by_id().unwrap();
     assert!(
-        matches!(rows.get(&MechanicId(0)), Some(metatorio_core::Mechanic::Recipe(r)) if r.recipe.id=="cheap")
+        rows.get(&MechanicId(0))
+            .and_then(|m| m.components().recipe)
+            .is_some_and(|r| r.id == "cheap")
     );
     let u = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
     let UniverseSolveStatus::Solved { mechanics, .. } = &u.status else {

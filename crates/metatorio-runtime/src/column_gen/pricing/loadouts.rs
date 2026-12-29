@@ -113,9 +113,7 @@ impl PricingGroup {
         }
         let Some(replay) = &self.replay else { return };
         let operation = scalar_ctx.and_then(|ctx| {
-            let Activity::Recipe(id) = &self.activity else {
-                return None;
-            };
+            let id = self.recipe()?;
             Some(Operation::Recipe {
                 recipe: ctx
                     .prototype
@@ -123,7 +121,7 @@ impl PricingGroup {
                     .component::<RecipeComponent>()?,
                 machine: ctx
                     .prototype
-                    .entity(&self.machine.id)?
+                    .entity(&self.machine().id)?
                     .component::<CraftingMachineComponent>()?,
             })
         });

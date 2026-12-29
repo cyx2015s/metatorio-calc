@@ -1,6 +1,6 @@
 //! Demand-driven matrices use the same planner as an empty desktop factory.
 //! Only supply and desired products are prescribed. No recipe is preselected.
-use super::{Mechanic, PrototypeStore, ScenarioConfig, matrix::valid_slug};
+use super::{PrototypeStore, ScenarioConfig, matrix::valid_slug};
 use metatorio_data::{Temperature, store::PrototypeGroup};
 use metatorio_runtime::solve::{FactoryFrame, SolveResult, mechanic_usage};
 use serde::{Deserialize, Serialize};
@@ -297,13 +297,13 @@ impl Report {
             .mechanics
             .iter()
             .filter_map(|m| {
-                let Mechanic::Recipe(r) = &m.mechanic else {
-                    return None;
-                };
+                let fields = m.mechanic.components();
+                let recipe = fields.recipe?;
+                let machine = fields.machine?;
                 let &amount = usage.get(&m.id)?;
                 (amount > 0.).then(|| Recipe {
-                    recipe: r.recipe.id.clone(),
-                    machine: r.machine.id.clone(),
+                    recipe: recipe.id.clone(),
+                    machine: machine.id.clone(),
                     exact_machines: amount,
                 })
             })

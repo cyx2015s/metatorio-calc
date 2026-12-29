@@ -7,8 +7,8 @@ mod planner;
 use planner::PlanMode;
 
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-    Mechanic, ModuleConfig, RecipeMechanic,
+    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
+    Location, ModuleConfig, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{analysis::*, solve::PlanMethod, *};
@@ -114,7 +114,7 @@ fn fixture(pairs: &[(&str, &str)], budgets: Vec<Budget>, buy_x: bool) -> Runtime
         }
     }
     for (i, &(machine, recipe)) in pairs.iter().enumerate() {
-        let mechanic = Mechanic::Recipe(RecipeMechanic {
+        let mechanic = LocalActivity::recipe(RecipeMechanic {
             machine: id(machine),
             recipe: id(recipe),
             module_config: ModuleConfig {

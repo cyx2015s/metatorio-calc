@@ -10,7 +10,9 @@ use crate::{
     auto_plan::{Enumeration, RecipeIndex, RecipeValues},
     solve::{self, check_solve_cancelled},
 };
-use metatorio_core::{Context, LocalLocatedMechanic, LocatedMechanic, Mechanic, RecipeMechanic};
+use metatorio_core::{
+    Context, LocalActivity, LocalLocatedMechanic, LocatedMechanic, RecipeMechanic,
+};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -75,12 +77,12 @@ impl AnalysisSnapshot {
         for row in std::mem::take(&mut prices.recipes) {
             rows.exclude(
                 row.location,
-                RecipeMechanic {
+                metatorio_core::LocalActivity::recipe(RecipeMechanic {
                     machine: row.machine,
                     recipe: row.recipe,
                     module_config: row.modules,
                     fuel: row.fuel,
-                },
+                }),
                 false,
             );
         }
@@ -267,7 +269,7 @@ impl RecipeQuotes {
         recipe: Option<&str>,
         offset: usize,
         limit: usize,
-        entry: impl Fn(MechanicId, Option<&metatorio_core::Location>, Mechanic) -> Row,
+        entry: impl Fn(MechanicId, Option<&metatorio_core::Location>, LocalActivity) -> Row,
         mut price: impl FnMut(Vec<Row>) -> Result<(), RuntimeError>,
     ) -> Result<usize, RuntimeError> {
         // Batch size bounds intermediate expansions only. It does not affect

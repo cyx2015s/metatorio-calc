@@ -5,7 +5,7 @@
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use std::collections::HashMap;
 
-use metatorio_core::{IdWithQuality, LocatedMechanic, Location, Mechanic};
+use metatorio_core::{IdWithQuality, LocalActivity, LocatedMechanic, Location};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 
 // Ranking and fuel discovery can run while the site's thermal grades are
@@ -14,12 +14,12 @@ use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 pub(super) struct Exclusions<'a>(Option<std::sync::Arc<Blocked<'a>>>);
 
 struct Blocked<'a> {
-    rows: Index<'a, Mechanic>,
+    rows: Index<'a, LocalActivity>,
     families: std::collections::HashSet<(PrototypeGroup, &'a str, &'a str, &'a str)>,
 }
 
 impl<'a> Exclusions<'a> {
-    pub(super) fn new(rows: Index<'a, Mechanic>, disabled: &[&'a Mechanic]) -> Self {
+    pub(super) fn new(rows: Index<'a, LocalActivity>, disabled: &[&'a LocalActivity]) -> Self {
         if disabled.is_empty() {
             return Self::default();
         }
@@ -28,14 +28,16 @@ impl<'a> Exclusions<'a> {
             .filter_map(|&row| {
                 // A family always admits empty slots and no beacons. Without a
                 // disabled bare variant it cannot possibly be fully excluded.
-                let (group, operation, machine) = match row {
-                    Mechanic::Recipe(r) if r.module_config == Default::default() => {
-                        (PrototypeGroup::Recipe, &r.recipe.id, &r.machine)
-                    }
-                    Mechanic::Mining(m) if m.module_config == Default::default() => {
-                        (PrototypeGroup::Entity, &m.resource, &m.machine)
-                    }
-                    _ => return None,
+                let fields = row.components();
+                let config = fields.modules?;
+                if !config.modules.is_empty() || !config.beacons.is_empty() {
+                    return None;
+                }
+                let machine = fields.machine?;
+                let (group, operation) = if let Some(work) = fields.recipe {
+                    (PrototypeGroup::Recipe, &work.id)
+                } else {
+                    (PrototypeGroup::Entity, fields.resource?)
                 };
                 Some((
                     group,
@@ -48,7 +50,7 @@ impl<'a> Exclusions<'a> {
         Self(Some(std::sync::Arc::new(Blocked { rows, families })))
     }
 
-    pub(super) fn find(&self, row: &Mechanic) -> Option<usize> {
+    pub(super) fn find(&self, row: &LocalActivity) -> Option<usize> {
         self.0.as_ref()?.rows.find(row)
     }
 
@@ -71,8 +73,8 @@ impl<'a> Exclusions<'a> {
         blocked
             .rows
             .find_by(bucket, |m| {
-                matches!(m,Mechanic::Solar(row)
-            if row.solar_panel==*panel && storage.is_none_or(|s|row.accumulator==*s))
+                let row = m.references();
+                row.machine == Some(panel) && storage.is_none_or(|s| row.accumulator == Some(s))
             })
             .is_some()
     }
@@ -132,7 +134,7 @@ pub(crate) trait Configuration: PartialEq {
     fn bucket(&self) -> Bucket<'_>;
 }
 
-impl Configuration for Mechanic {
+impl Configuration for LocalActivity {
     fn bucket(&self) -> Bucket<'_> {
         local(self.components(), None)
     }
@@ -306,7 +308,7 @@ mod tests {
         r.module_config.beacons.push(beacon);
         LocatedMechanic::Local(LocalLocatedMechanic {
             location: Location::planet(if n % 16 < 8 { "a" } else { "b" }),
-            mechanic: Mechanic::Recipe(r),
+            mechanic: LocalActivity::recipe(r),
         })
     }
 

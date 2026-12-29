@@ -5,7 +5,7 @@
 
 use crate::solve::ExpandedVarId;
 use metatorio_core::{
-    Accessibility, Accessible, Context, IdWithQuality, Mechanic, ModuleConfig, NORMAL_QUALITY,
+    Accessibility, Accessible, Context, IdWithQuality, LocalActivity, ModuleConfig, NORMAL_QUALITY,
     Temperature,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
@@ -72,7 +72,7 @@ pub fn best_modules(
 ///
 /// 等价时不应回写文档：那会平白 bump revision、触发落盘并让求解缓存失效
 /// （连续两次 auto-plan 会因此都重算）。
-pub fn same_mechanics(existing: &[Mechanic], planned: &[Mechanic]) -> bool {
+pub fn same_mechanics(existing: &[LocalActivity], planned: &[LocalActivity]) -> bool {
     existing.len() == planned.len()
         && existing::assignments(existing.iter().map(Some), planned)
             .iter()
@@ -199,7 +199,7 @@ pub(crate) fn with_planning_notices(mut message: String, notices: &[String]) -> 
 
 #[derive(Default)]
 pub struct CandidateSet {
-    pub mechanics: Vec<Mechanic>,
+    pub mechanics: Vec<LocalActivity>,
     pub coverage: CandidateCoverage,
 }
 
@@ -210,7 +210,7 @@ pub fn enumerate_all(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
-) -> Vec<Mechanic> {
+) -> Vec<LocalActivity> {
     enumerate_with_coverage(store, ctx, options, None, false).mechanics
 }
 
@@ -289,7 +289,7 @@ pub(crate) fn enumerate_with_inputs(
 
 type Prepared<'a> = (
     SurfaceEnvironment<'a>,
-    Vec<Mechanic>,
+    Vec<LocalActivity>,
     fluids::LocalInputs<'a>,
 );
 
@@ -384,7 +384,7 @@ fn enumerate_processes(
     store: &PrototypeStore,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
-    out: &mut Vec<Mechanic>,
+    out: &mut Vec<LocalActivity>,
 ) -> Result<(), String> {
     // An automatically discovered device is not a hand-picked machine.
     let grades = allowed_qualities(store, options, |a, q| {
@@ -400,7 +400,7 @@ fn enumerate_processes(
             .entity(&mode.machine().id)
             .is_some_and(|r| entity_available(store, r, options, environment))
         {
-            out.push(Mechanic::Process(metatorio_core::ProcessMechanic {
+            out.push(LocalActivity::process(metatorio_core::ProcessMechanic {
                 process: key.clone(),
                 machine: mode.machine().clone(),
             }));
@@ -417,7 +417,7 @@ fn enumerate_tiles<'a>(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
-    out: &mut Vec<Mechanic>,
+    out: &mut Vec<LocalActivity>,
 ) -> Result<metatorio_solver::AIndexSet<&'a str>, String> {
     let major_quality = quality_name(ctx, options.major_quality);
     // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
@@ -471,7 +471,7 @@ fn enumerate_tiles<'a>(
                 let (key, _) = family
                     .get(&machine.id, &machine.quality)
                     .ok_or_else(|| format!("抽取设备 {} 没有对应工作点", machine.id))?;
-                out.push(Mechanic::Process(metatorio_core::ProcessMechanic {
+                out.push(LocalActivity::process(metatorio_core::ProcessMechanic {
                     process: key.clone(),
                     machine,
                 }));
@@ -485,10 +485,10 @@ fn enumerate_disposals(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
-    disabled: &[&Mechanic],
+    disabled: &[&LocalActivity],
     exhaustive: bool,
     disposals: metatorio_solver::AIndexSet<&str>,
-    out: &mut Vec<Mechanic>,
+    out: &mut Vec<LocalActivity>,
 ) -> Result<(), String> {
     let store = ctx.prototype;
     if disposals.is_empty() {
@@ -502,17 +502,20 @@ fn enumerate_disposals(
         if index.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
             return Ok(());
         }
-        if let Mechanic::TileDispose(d) = row
-            && disposals.contains(d.tile.as_str())
+        let fields = row.components();
+        if let (Some(tile), Some(item)) = (fields.tile, fields.item)
+            && disposals.contains(tile.as_str())
         {
-            blocked.entry(&d.item).or_default().insert(d.tile.as_str());
+            blocked.entry(item).or_default().insert(tile.as_str());
         }
     }
     let mut emit = |tile: &str, item| {
-        out.push(Mechanic::TileDispose(metatorio_core::TileDisposeMechanic {
-            tile: tile.to_owned(),
-            item,
-        }));
+        out.push(LocalActivity::tile_dispose(
+            metatorio_core::TileDisposeMechanic {
+                tile: tile.to_owned(),
+                item,
+            },
+        ));
     };
     for record in store.group(PrototypeGroup::Item) {
         if metatorio_tasks::check_cancelled().is_err() {
@@ -1050,7 +1053,7 @@ fn enumerate_simple(
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     mut launches: Option<&mut launch::Batches<'_>>,
-    out: &mut Vec<Mechanic>,
+    out: &mut Vec<LocalActivity>,
 ) {
     use crate::MechanicKind as Kind;
     use crate::prototype::{conversion_input, fluid_conversion_input, item_conversion_input};
@@ -1081,12 +1084,12 @@ fn enumerate_simple(
         for quality in 0..quality_range {
             let id = IdWithQuality::new(record.name.clone(), quality_name(ctx, quality));
             if has_science {
-                out.push(Mechanic::VirtualScience(
+                out.push(LocalActivity::virtual_science(
                     metatorio_core::VirtualScienceMechanic { item: id.clone() },
                 ));
             }
             if has_spoil {
-                out.push(Mechanic::Spoil(metatorio_core::SpoilMechanic {
+                out.push(LocalActivity::spoil(metatorio_core::SpoilMechanic {
                     item: id.clone(),
                 }));
             }
@@ -1105,13 +1108,13 @@ fn enumerate_simple(
                         .entity(plant_entity)
                         .is_some_and(|record| buildable_on_surface(store, record, environment))
                 {
-                    out.push(Mechanic::Plant(metatorio_core::PlantMechanic {
+                    out.push(LocalActivity::plant(metatorio_core::PlantMechanic {
                         seed: id.clone(),
                     }));
                 }
             }
             if has_fuel {
-                out.push(Mechanic::ItemFuel(metatorio_core::ItemFuelMechanic {
+                out.push(LocalActivity::item_fuel(metatorio_core::ItemFuelMechanic {
                     item: id.clone(),
                 }));
             }
@@ -1125,16 +1128,20 @@ fn enumerate_simple(
         if fluid_conversion_input(Kind::FluidFuel, fluid).is_ok() {
             // 燃料只看热值、与温度无关 → 每个热值流体只需**一个**候选
             // （展开时用覆盖整个可行温度区间的变量，温度交给温度转换去挑）。
-            out.push(Mechanic::FluidFuel(metatorio_core::FluidFuelMechanic {
-                fluid: name.to_owned(),
-            }));
+            out.push(LocalActivity::fluid_fuel(
+                metatorio_core::FluidFuelMechanic {
+                    fluid: name.to_owned(),
+                },
+            ));
         }
         // 保留最高温档。外供和当地可生产的其他档位由 fluids::bind 补齐。
         if let Some(temperature) = heat_converter_maximum(fluid) {
-            out.push(Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
-                fluid: name.to_owned(),
-                temperature: Some(temperature),
-            }));
+            out.push(LocalActivity::fluid_heat(
+                metatorio_core::FluidHeatMechanic {
+                    fluid: name.to_owned(),
+                    temperature: Some(temperature),
+                },
+            ));
         }
     }
 }
@@ -1147,7 +1154,7 @@ fn enumerate_energy<'a>(
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     inputs: &fluids::LocalInputs<'_>,
-    out: &mut Vec<Mechanic>,
+    out: &mut Vec<LocalActivity>,
 ) -> solar::Devices<'a> {
     let energy_start = out.len();
     let mut heat_temperatures = options.heat_temperatures.clone();
@@ -1184,10 +1191,12 @@ fn enumerate_energy<'a>(
             && metatorio_core::energy::validate_burner_generator(generator).is_ok()
         {
             // 物品、品质和燃尽产物由 ItemFuel 候选结算。发电机仅购买兼容的焦耳。
-            out.push(Mechanic::Generator(metatorio_core::GeneratorMechanic {
-                generator: IdWithQuality::new(&record.name, &major_quality),
-                ..Default::default()
-            }));
+            out.push(LocalActivity::generator(
+                metatorio_core::GeneratorMechanic {
+                    generator: IdWithQuality::new(&record.name, &major_quality),
+                    ..Default::default()
+                },
+            ));
         }
         if let Some(boiler) = record.component::<BoilerComponent>() {
             inputs.boilers(
@@ -1199,7 +1208,7 @@ fn enumerate_energy<'a>(
             );
         }
         if record.has("FusionReactorComponent") {
-            out.push(Mechanic::FusionReactor(
+            out.push(LocalActivity::fusion_reactor(
                 metatorio_core::FusionReactorMechanic {
                     reactor: IdWithQuality::new(record.name.clone(), major_quality.clone()),
                     neighbours: None,
@@ -1217,7 +1226,7 @@ fn enumerate_energy<'a>(
         {
             if generator.burns_fluid && fluid.fuel_value().amount > 0.0 {
                 for temperature in inputs.combustion_grades(name, [lo, hi]) {
-                    out.push(Mechanic::FusionGenerator(
+                    out.push(LocalActivity::fusion_generator(
                         metatorio_core::FusionGeneratorMechanic {
                             generator: IdWithQuality::new(
                                 record.name.clone(),
@@ -1239,7 +1248,7 @@ fn enumerate_energy<'a>(
                     0.0,
                     None,
                 ) {
-                    out.push(Mechanic::FusionGenerator(
+                    out.push(LocalActivity::fusion_generator(
                         metatorio_core::FusionGeneratorMechanic {
                             generator: IdWithQuality::new(
                                 record.name.clone(),
@@ -1255,7 +1264,7 @@ fn enumerate_energy<'a>(
             && reactor.can_supply_heat()
         {
             heat_temperatures.push(reactor.heat_buffer.max_temperature);
-            out.push(Mechanic::Reactor(metatorio_core::ReactorMechanic {
+            out.push(LocalActivity::reactor(metatorio_core::ReactorMechanic {
                 reactor: IdWithQuality::new(record.name.clone(), major_quality.clone()),
                 fuel: None,
                 neighbours: None,
@@ -1268,11 +1277,12 @@ fn enumerate_energy<'a>(
     heat_temperatures.sort_by(f64::total_cmp);
     heat_temperatures.dedup();
     for i in energy_start..out.len() {
-        let Mechanic::Boiler(base) = &out[i] else {
+        let base = out[i].components();
+        let Some(machine) = base.machine.filter(|_| base.heat.is_some()) else {
             continue;
         };
         let Some(boiler) = store
-            .entity(&base.boiler.id)
+            .entity(&machine.id)
             .and_then(|r| r.component::<BoilerComponent>())
         else {
             continue;
@@ -1280,15 +1290,15 @@ fn enumerate_energy<'a>(
         let EnergySource::Heat(source) = &boiler.energy_source else {
             continue;
         };
-        let Some(load) = metatorio_core::expand::boiler_heat_load(ctx, boiler, base) else {
+        let Some(load) = metatorio_core::expand::boiler_heat_load_components(ctx, boiler, base)
+        else {
             continue;
         };
-        let base = base.clone();
         for &t in &heat_temperatures {
             if t > source.min_working_temperature && t < load.temperature {
-                let mut partial = base.clone();
-                partial.heat_temperature = Some(t);
-                out.push(Mechanic::Boiler(partial));
+                let mut partial = out[i].clone();
+                *partial.components_mut().heat.expect("heat role") = Some(t);
+                out.push(partial);
             }
         }
     }
@@ -1301,12 +1311,12 @@ fn enumerate_energy<'a>(
 pub fn mechanic_accessible(
     store: &PrototypeStore,
     accessible: &Accessibility,
-    mechanic: &Mechanic,
+    mechanic: &LocalActivity,
 ) -> bool {
-    let Mechanic::Recipe(mechanic) = mechanic else {
-        return true;
-    };
-    recipe_unlocked(store, accessible, &mechanic.recipe.id)
+    mechanic
+        .references()
+        .recipe
+        .is_none_or(|work| recipe_unlocked(store, accessible, &work.id))
 }
 
 /// 旧版先展开后过滤的对照实现。实际规划在展开前按配方检查一次。
@@ -1314,19 +1324,19 @@ pub fn mechanic_accessible(
 pub(crate) fn filter_accessible_candidates(
     store: &PrototypeStore,
     accessible: &Accessibility,
-    mut candidates: Vec<Mechanic>,
-) -> (Vec<Mechanic>, usize) {
+    mut candidates: Vec<LocalActivity>,
+) -> (Vec<LocalActivity>, usize) {
     let original_len = candidates.len();
     let mut recipes = std::collections::HashMap::<String, bool>::new();
     candidates.retain(|candidate| {
-        let Mechanic::Recipe(recipe) = candidate else {
+        let Some(recipe) = candidate.references().recipe else {
             return mechanic_accessible(store, accessible, candidate);
         };
-        if let Some(answer) = recipes.get(&recipe.recipe.id) {
+        if let Some(answer) = recipes.get(&recipe.id) {
             return *answer;
         }
         let answer = mechanic_accessible(store, accessible, candidate);
-        recipes.insert(recipe.recipe.id.clone(), answer);
+        recipes.insert(recipe.id.clone(), answer);
         answer
     });
     let dropped = original_len - candidates.len();
@@ -1371,7 +1381,7 @@ mod tests {
     use metatorio_core::BeaconConfig;
 
     /// 用给定 dump 在当前表面枚举全部候选。
-    fn enumerate_on(planet: Option<&str>, dump: &serde_json::Value) -> Vec<Mechanic> {
+    fn enumerate_on(planet: Option<&str>, dump: &serde_json::Value) -> Vec<LocalActivity> {
         enumerate_on_with_beacons(planet, dump, Vec::new())
     }
 
@@ -1379,7 +1389,7 @@ mod tests {
         planet: Option<&str>,
         dump: &serde_json::Value,
         enumerate_beacons: Vec<AutoBeaconPlan>,
-    ) -> Vec<Mechanic> {
+    ) -> Vec<LocalActivity> {
         let store = PrototypeStore::load(dump).expect("dump 加载失败");
         let game = metatorio_core::GameState::default();
         let ctx = metatorio_core::Context::new(&store, &game);
@@ -1399,14 +1409,12 @@ mod tests {
         enumerate_all(&store, &ctx, &options)
     }
 
-    fn recipe_machines(candidates: &[Mechanic], recipe: &str) -> Vec<String> {
+    fn recipe_machines(candidates: &[LocalActivity], recipe: &str) -> Vec<String> {
         candidates
             .iter()
-            .filter_map(|mechanic| match mechanic {
-                Mechanic::Recipe(mechanic) if mechanic.recipe.id == recipe => {
-                    Some(mechanic.machine.id.clone())
-                }
-                _ => None,
+            .filter_map(|mechanic| {
+                let row = mechanic.references();
+                (row.recipe?.id == recipe).then_some(row.machine?.id.clone())
             })
             .collect()
     }
@@ -1557,11 +1565,10 @@ mod tests {
             candidates
                 .iter()
                 .filter(|candidate| {
-                    matches!(
-                        candidate,
-                        Mechanic::Recipe(mechanic)
-                            if mechanic.machine.id == machine && !mechanic.module_config.beacons.is_empty()
-                    )
+                    let fields = candidate.references();
+                    fields.recipe.is_some()
+                        && fields.machine.is_some_and(|m| m.id == machine)
+                        && fields.modules.is_some_and(|c| !c.beacons.is_empty())
                 })
                 .count()
         };
@@ -1615,9 +1622,13 @@ mod tests {
                     accessibility: None,
                 }
             };
-        let has_machine = |candidates: &[Mechanic], machine: &str| {
+        let has_machine = |candidates: &[LocalActivity], machine: &str| {
             candidates.iter().any(|candidate| {
-                matches!(candidate, Mechanic::Recipe(mechanic) if mechanic.machine.id == machine)
+                candidate.references().recipe.is_some()
+                    && candidate
+                        .references()
+                        .machine
+                        .is_some_and(|m| m.id == machine)
             })
         };
 
@@ -1662,11 +1673,10 @@ mod tests {
             with_beacons
                 .iter()
                 .filter(|candidate| {
-                    matches!(
-                        candidate,
-                        Mechanic::Recipe(mechanic)
-                            if mechanic.machine.id == machine && !mechanic.module_config.beacons.is_empty()
-                    )
+                    let fields = candidate.references();
+                    fields.recipe.is_some()
+                        && fields.machine.is_some_and(|m| m.id == machine)
+                        && fields.modules.is_some_and(|c| !c.beacons.is_empty())
                 })
                 .count()
         };
@@ -1687,7 +1697,7 @@ mod tests {
     #[test]
     fn same_mechanics_ignores_order_and_detects_differences() {
         let recipe = |machine: &str| {
-            Mechanic::Recipe(metatorio_core::RecipeMechanic {
+            LocalActivity::recipe(metatorio_core::RecipeMechanic {
                 recipe: IdWithQuality::new("gear", "normal"),
                 machine: IdWithQuality::new(machine, "normal"),
                 module_config: ModuleConfig::default(),
@@ -1880,7 +1890,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            candidates.push(Mechanic::Recipe(metatorio_core::RecipeMechanic {
+            candidates.push(LocalActivity::recipe(metatorio_core::RecipeMechanic {
                 recipe: IdWithQuality::new(name, if index < 3 { "normal" } else { "legendary" }),
                 machine: IdWithQuality::new(format!("machine-{index}"), "normal"),
                 module_config: ModuleConfig {
@@ -1892,7 +1902,7 @@ mod tests {
         }
         candidates.insert(
             1,
-            Mechanic::Solar(metatorio_core::SolarMechanic {
+            LocalActivity::solar(metatorio_core::SolarMechanic {
                 solar_panel: IdWithQuality::new("panel", "normal"),
                 accumulator: IdWithQuality::new("accumulator", "normal"),
             }),
@@ -1993,10 +2003,8 @@ mod tests {
         let candidates = enumerate_on(None, &dump);
         let temperatures: Vec<Temperature> = candidates
             .iter()
-            .filter_map(|mechanic| match mechanic {
-                Mechanic::Generator(generator) => generator.temperature,
-                _ => None,
-            })
+            .filter(|m| m.kind() == crate::MechanicKind::Generator)
+            .filter_map(|m| *m.components().input.unwrap())
             .collect();
         assert!(
             temperatures.contains(&415.into()),
@@ -2037,10 +2045,8 @@ mod tests {
             }
             let temperatures: Vec<_> = enumerate_on(None, &dump)
                 .into_iter()
-                .filter_map(|mechanic| match mechanic {
-                    Mechanic::Generator(g) => g.temperature,
-                    _ => None,
-                })
+                .filter(|m| m.kind() == crate::MechanicKind::Generator)
+                .filter_map(|m| *m.components().input.unwrap())
                 .collect();
             assert!(temperatures.contains(&100.into()));
             assert!(temperatures.contains(&500.into()), "效率封顶不等于输入限温");
@@ -2084,9 +2090,10 @@ mod tests {
         let candidates = enumerate_on(None, &dump);
         let pairs: Vec<(Option<Temperature>, Option<Temperature>)> = candidates
             .iter()
-            .filter_map(|mechanic| match mechanic {
-                Mechanic::Boiler(boiler) => Some((boiler.temperature, boiler.output_temperature)),
-                _ => None,
+            .filter(|m| m.kind() == crate::MechanicKind::Boiler)
+            .map(|m| {
+                let row = m.components();
+                (*row.input.unwrap(), *row.output.unwrap())
             })
             .collect();
         assert!(
@@ -2130,10 +2137,8 @@ mod tests {
         let candidates = enumerate_on(None, &dump);
         let temperatures: Vec<Option<Temperature>> = candidates
             .iter()
-            .filter_map(|mechanic| match mechanic {
-                Mechanic::Generator(generator) => Some(generator.temperature),
-                _ => None,
-            })
+            .filter(|m| m.kind() == crate::MechanicKind::Generator)
+            .map(|m| *m.components().input.unwrap())
             .collect();
         assert_eq!(
             temperatures,

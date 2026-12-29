@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_core::{IdWithQuality, Temperature};
+use metatorio_core::{IdWithQuality, RecipeMechanic, Temperature};
 use serde_json::json;
 
 fn id(name: &str) -> IdWithQuality {
@@ -14,7 +14,7 @@ fn check_ambiguous_supply(
     ports: &FluidPortRegistry,
     game: &metatorio_core::GameState,
 ) {
-    use metatorio_core::{FluidHeatMechanic, Mechanic};
+    use metatorio_core::{FluidHeatMechanic, LocalActivity};
     use metatorio_runtime::{MechanicEntry, MechanicId, solve::SolveStatus};
     let rejected = |doc: &metatorio_runtime::solve::FactoryFrame, status: &SolveStatus| {
         crate::extract::production_plan(
@@ -42,10 +42,7 @@ fn check_ambiguous_supply(
     // projected onto a single physical source without a matching quantity.
     assert!(rejected(factory, &changed).contains("转换量"));
     let mut doc = factory.clone();
-    let Mechanic::Recipe(rm) = &mut doc.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    rm.machine = id("steam-exhaust");
+    *doc.mechanics[0].mechanic.components_mut().machine.unwrap() = id("steam-exhaust");
     assert!(rejected(&doc, solved).contains("副产物"));
     // 4 units at 165 °C plus 1 at 315 °C have the same total heat as
     // 6 at 165 °C. They cannot feed a shared, isothermal inlet.
@@ -55,7 +52,7 @@ fn check_ambiguous_supply(
     doc.mechanics.push(MechanicEntry {
         id: hotter.mechanic,
         enabled: true,
-        mechanic: Mechanic::FluidHeat(FluidHeatMechanic {
+        mechanic: LocalActivity::fluid_heat(FluidHeatMechanic {
             fluid: "steam".into(),
             temperature: Some(315.into()),
         }),
@@ -110,16 +107,18 @@ fn energy_boxes_are_disjoint_from_recipe_storage_in_both_directions() {
         }),
         ..Default::default()
     };
-    ports.check_energy(&rm("steam"), &store).unwrap();
+    ports
+        .check_energy(MechanicComponents::recipe(&rm("steam")), &store)
+        .unwrap();
     assert!(
         ports
-            .check_energy(&rm("acid"), &store)
+            .check_energy(MechanicComponents::recipe(&rm("acid")), &store)
             .unwrap_err()
             .contains("过滤")
     );
     assert!(
         ports
-            .check_energy(&rm("water"), &store)
+            .check_energy(MechanicComponents::recipe(&rm("water")), &store)
             .unwrap_err()
             .contains("独立管口")
     );
@@ -186,7 +185,10 @@ fn unsupported_energy_connections_never_fall_back_to_a_recipe_inlet() {
             ..Default::default()
         };
         let err = p
-            .check_energy(&rm, &PrototypeStore::load(&raw).unwrap())
+            .check_energy(
+                MechanicComponents::recipe(&rm),
+                &PrototypeStore::load(&raw).unwrap(),
+            )
             .unwrap_err();
         assert!(err.contains("能源入口") && err.contains("steam"), "{err}");
     }
@@ -196,7 +198,7 @@ fn unsupported_energy_connections_never_fall_back_to_a_recipe_inlet() {
 #[test]
 fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
     use crate::{LayoutOptions, ProductionDemand, verify_generated};
-    use metatorio_core::{DualVar, Mechanic};
+    use metatorio_core::{DualVar, LocalActivity};
     use metatorio_runtime::{
         document::*,
         id::*,
@@ -285,13 +287,13 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
         doc.mechanics.push(MechanicEntry {
             id: MechanicId(11),
             enabled: true,
-            mechanic: Mechanic::Recipe(recipe),
+            mechanic: LocalActivity::recipe(recipe),
         });
         if name == "steam-auto" {
             doc.mechanics.push(MechanicEntry {
                 id: MechanicId(14),
                 enabled: true,
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     recipe: id("iron-stick"),
                     machine: id(name),
                     ..Default::default()
@@ -305,7 +307,7 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
             doc.mechanics.push(MechanicEntry {
                 id: MechanicId(16),
                 enabled: true,
-                mechanic: Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
+                mechanic: LocalActivity::fluid_heat(metatorio_core::FluidHeatMechanic {
                     fluid: "steam".into(),
                     temperature: Some(165.into()),
                 }),
@@ -336,11 +338,9 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
     let mut cold = project.factories[0].clone();
     cold.id = FactoryId(2 + names.len() as u64);
     cold.settings.planet = Some("aquilo".into());
-    let Mechanic::Recipe(recipe) = &mut cold.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    recipe.machine = id("assembling-machine-2");
-    recipe.fuel = None;
+    let recipe = cold.mechanics[0].mechanic.components_mut();
+    *recipe.machine.unwrap() = id("assembling-machine-2");
+    *recipe.fuel.unwrap() = None;
     cold.external_inputs[1].flow = DualVar::Electricity;
     cold.external_inputs.push(ExternalInput {
         id: ExternalInputId(14),

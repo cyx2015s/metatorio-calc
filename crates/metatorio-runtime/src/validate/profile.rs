@@ -1,6 +1,8 @@
 //! A force decision removes known choices. Keep arbitrary missing-mod
 //! drafts editable and never translate their recorded IDs to a successor.
-use super::{DualVar, Fuel, Mechanic, MechanicId, PrototypeGroup, PrototypeStore, RuntimeError};
+use super::{
+    DualVar, Fuel, LocalActivity, MechanicId, PrototypeGroup, PrototypeStore, RuntimeError,
+};
 use metatorio_core::{Accessible, LocatedMechanic, ModuleConfig};
 
 pub(super) fn retired(store: &PrototypeStore, group: PrototypeGroup, name: &str) -> Option<String> {
@@ -122,7 +124,7 @@ fn row_result(
 pub fn check_profile_row(
     store: &PrototypeStore,
     id: impl Into<Option<MechanicId>>,
-    row: &Mechanic,
+    row: &LocalActivity,
 ) -> Result<(), RuntimeError> {
     check_refs(store, id, row.references())
 }
@@ -228,7 +230,7 @@ pub(crate) fn factory_profile(
     store: &PrototypeStore,
     factory: &crate::FactoryFrame,
     preserve: bool,
-    plan: &[Mechanic],
+    plan: &[LocalActivity],
 ) -> Result<(), RuntimeError> {
     check_flows(store, factory.balance_keys())?;
     if store.restrictions().is_some() {

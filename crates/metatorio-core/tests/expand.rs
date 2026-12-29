@@ -3,7 +3,7 @@
 use metatorio_core::context::{Context, GameState};
 use metatorio_core::dual_var::DualVar;
 use metatorio_core::expand::expand;
-use metatorio_core::mechanic::{Mechanic, RecipeMechanic};
+use metatorio_core::mechanic::{LocalActivity, RecipeMechanic};
 use metatorio_core::prim_var::AIndexMap;
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
@@ -43,8 +43,8 @@ fn fluid_dump() -> Value {
     })
 }
 
-fn recipe_mechanic(recipe: &str) -> Mechanic {
-    Mechanic::Recipe(RecipeMechanic {
+fn recipe_mechanic(recipe: &str) -> LocalActivity {
+    LocalActivity::recipe(RecipeMechanic {
         recipe: recipe.into(),
         machine: "assembling-machine-1".into(),
         module_config: Default::default(),
@@ -89,8 +89,8 @@ fn stable_key_order_from_caller() {
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
 
-    // 调用方持久结构：AIndexMap<config ID, Mechanic> 键序 = 稳定标识（UI 拖动不改变键序）
-    let mut configs: AIndexMap<String, Mechanic> =
+    // 调用方持久结构：AIndexMap<config ID, LocalActivity> 键序 = 稳定标识（UI 拖动不改变键序）
+    let mut configs: AIndexMap<String, LocalActivity> =
         AIndexMap::with_hasher(ahash::RandomState::default());
     configs.insert("iron-plate".to_string(), recipe_mechanic("iron-plate"));
     configs.insert("heat-water".to_string(), recipe_mechanic("heat-water"));
@@ -128,10 +128,10 @@ fn fluid_fuel_and_fluid_heat_mechanics_expand() {
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
 
-    let fuel = Mechanic::FluidFuel(FluidFuelMechanic {
+    let fuel = LocalActivity::fluid_fuel(FluidFuelMechanic {
         fluid: "steam".to_string(),
     });
-    let heat = Mechanic::FluidHeat(FluidHeatMechanic {
+    let heat = LocalActivity::fluid_heat(FluidHeatMechanic {
         fluid: "steam".to_string(),
         temperature: Some(500.into()),
     });
@@ -176,7 +176,7 @@ fn fluid_fuel_and_fluid_heat_mechanics_expand() {
         Some(&400_000.0)
     );
     // 温度不高于默认温度时（None → steam 默认 100℃）不产热
-    let cold = Mechanic::FluidHeat(FluidHeatMechanic {
+    let cold = LocalActivity::fluid_heat(FluidHeatMechanic {
         fluid: "water".to_string(),
         temperature: None,
     });
@@ -203,7 +203,7 @@ fn vitamelange_extract_recovers_one_catalyst_outside_the_productivity_bonus() {
     };
     let extract = DualVar::Item(id.into());
     let (inputs, products) = metatorio_core::expand::recipe_port_flows(&row, &ctx).unwrap();
-    let mechanic = Mechanic::Recipe(row);
+    let mechanic = LocalActivity::recipe(row);
     let column = expand([((), &mechanic)], &ctx);
     // Per 15 s, speed 8. Uniform [4, 8] less one catalyst leaves 5 eligible
     // units on average. Receiver adds 25% even without a module.
@@ -230,9 +230,9 @@ fn conversion_ports_keep_fractional_bounds_on_both_sides_of_zero() {
     }));
     let game = GameState::default();
     let ctx = Context::new(&data, &game);
-    let fuel = |name: &str| Mechanic::FluidFuel(FluidFuelMechanic { fluid: name.into() });
+    let fuel = |name: &str| LocalActivity::fluid_fuel(FluidFuelMechanic { fluid: name.into() });
     let heat = |name: &str| {
-        Mechanic::FluidHeat(FluidHeatMechanic {
+        LocalActivity::fluid_heat(FluidHeatMechanic {
             fluid: name.into(),
             temperature: Some((-5).into()),
         })
@@ -240,7 +240,7 @@ fn conversion_ports_keep_fractional_bounds_on_both_sides_of_zero() {
     let valid = fuel("cold");
     let too_warm = heat("cold");
     let narrow = fuel("thin");
-    let no_heat = Mechanic::FluidHeat(FluidHeatMechanic {
+    let no_heat = LocalActivity::fluid_heat(FluidHeatMechanic {
         fluid: "flat".into(),
         temperature: Some(10.into()),
     });

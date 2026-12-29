@@ -1,6 +1,6 @@
 //! Solid burners must never run at full speed after dropping their fuel flow.
 use metatorio_core::{
-    Context, DualVar, Fuel, GameState, IdWithQuality, Mechanic,
+    Context, DualVar, Fuel, GameState, IdWithQuality, LocalActivity,
     energy::{FluidFuelSpec, FuelSpec, ItemFuelSpec, energy_source_as_flow},
     expand::expand,
 };
@@ -111,7 +111,7 @@ fn recipe_mine_and_boiler_accept_real_mixed_fuels_only_or_request_automatic_supp
         json!({"type":"boiler","boiler":{"id":"boiler","quality":"normal"},"fluid":"water","output_temperature":115}),
     ] {
         let make = |raw: &Value| {
-            let m: Mechanic = serde_json::from_value(raw.clone()).unwrap();
+            let m: LocalActivity = serde_json::from_value(raw.clone()).unwrap();
             expand([((), &m)], &ctx).variables
         };
         let anonymous = make(&row);

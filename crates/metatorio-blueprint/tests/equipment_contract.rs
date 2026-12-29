@@ -12,8 +12,8 @@ use metatorio_blueprint::{
     verify_generated,
 };
 use metatorio_core::{
-    Context, DualVar, IdWithQuality, Mechanic,
-    mechanic::{Fuel, ReactorMechanic, SolarMechanic},
+    Context, DualVar, IdWithQuality, LocalActivity,
+    mechanic::{Fuel, MechanicKind, ReactorMechanic, SolarMechanic},
 };
 use metatorio_data::{ReactorComponent, store::PrototypeStore};
 use metatorio_runtime::{
@@ -27,19 +27,22 @@ struct Isolated;
 
 impl EquipmentCheck for Isolated {
     fn source(&self, row: &ProductionRow<'_>, ctx: &Context<'_>) -> Result<(), String> {
-        let Mechanic::Reactor(r) = row.mechanic else {
+        let fields = row.mechanic;
+        let (MechanicKind::Reactor, Some(machine), Some(neighbours)) =
+            (fields.kind, fields.machine, fields.neighbours)
+        else {
             return Err("需要供热设备".into());
         };
-        if !matches!(r.fuel, Some(Fuel::Item { .. })) {
+        if !matches!(fields.fuel, Some(Some(Fuel::Item { .. }))) {
             return Err("需指定固体燃料".into());
         }
         let proto = ctx
             .prototype
-            .entity(&r.reactor.id)
+            .entity(&machine.id)
             .and_then(|r| r.component::<ReactorComponent>())
             .ok_or("缺少反应堆原型")?;
-        let n = r.neighbours.unwrap_or_else(|| {
-            metatorio_data::fusion::reactor_neighbours(&ctx.game.reactor_neighbours, &r.reactor.id)
+        let n = neighbours.unwrap_or_else(|| {
+            metatorio_data::fusion::reactor_neighbours(&ctx.game.reactor_neighbours, &machine.id)
         });
         if n != 0 && proto.neighbour_bonus != 0. {
             return Err("求解使用了邻接加成".into());
@@ -105,7 +108,7 @@ impl Planner for Strip {
         let Some(row) = d.activities().find(|r| r.sol.mechanic == self.row) else {
             return Ok(None);
         };
-        let Some(unit) = row.mechanic.references().machine else {
+        let Some(unit) = row.mechanic.machine else {
             return Ok(None);
         };
         let (w, h) = metatorio_blueprint::catalog::entity_footprint_from_store(
@@ -228,7 +231,7 @@ fn build(
     f.mechanics.push(MechanicEntry {
         id: HEATER,
         enabled: true,
-        mechanic: Mechanic::Reactor(ReactorMechanic {
+        mechanic: LocalActivity::reactor(ReactorMechanic {
             reactor: id(machine),
             neighbours,
             fuel: Some(Fuel::Item { item: id(fuel) }),
@@ -237,7 +240,7 @@ fn build(
     f.mechanics.push(MechanicEntry {
         id: MechanicId(4),
         enabled: true,
-        mechanic: Mechanic::Solar(SolarMechanic {
+        mechanic: LocalActivity::solar(SolarMechanic {
             solar_panel: id("solar-panel"),
             accumulator: id("accumulator"),
         }),

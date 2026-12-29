@@ -282,10 +282,8 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let rows = candidates
         .iter()
-        .filter_map(|m| match m {
-            Mechanic::Recipe(r) => Some(&r.module_config.beacons),
-            _ => None,
-        })
+        .filter(|m| m.kind() == MechanicKind::Recipe)
+        .map(|m| &m.components().modules.unwrap().beacons)
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 4); // empty or filled machine socket, bare or legal pair
     assert!(rows.into_iter().all(|b| b.is_empty() || b == &pair));

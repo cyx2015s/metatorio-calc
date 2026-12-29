@@ -1,8 +1,7 @@
-//! Borrowed roles shared by native activities and the editable document.
-//!
-//! The wire format is still the original tagged enum. A row in a component
-//! store can borrow the same roles, then materialize one native value at the
-//! boundary where a solver or serializer needs ownership.
+//! Local production is a set of typed roles. Document entities own those
+//! roles as separate columns. A frozen row shares its fixed selection with
+//! sibling loadouts and exposes the same view without a file-format visit.
+//! Only the decoder dispatches on the historical record names.
 
 use super::*;
 use crate::{ProcessKey, ProcessMechanic};
@@ -14,6 +13,7 @@ use metatorio_data::{
     BoilerComponent, CraftingMachineComponent, MiningDrillComponent, ReactorComponent,
 };
 use metatorio_data::{BurnerGeneratorComponent, FusionReactorComponent};
+use std::sync::Arc;
 
 // One structural declaration in both directions. No `..` on the native
 // payloads: even a new *optional* field must get a role before this compiles.
@@ -24,29 +24,37 @@ macro_rules! define_mechanics {
         $( $(#[$attr:meta])* $kind:ident($record:ident as $borrow:ident) { $( $native:ident: $role:ident ),+ } ),+
         $(,)?
     ) => {
-        #[non_exhaustive]
-        #[cfg_attr(feature = "specta", derive(specta::Type))]
-        #[derive(Debug, Clone, PartialEq, Serialize)]
-        #[serde(tag = "type", rename_all = "kebab-case")]
-        pub enum Mechanic {
-            $( $kind($record), )+
-        }
-
-        // Migrate legacy file records before they can enter the World.
-        // The old tag is never a selectable, exported or matchable kind.
-        impl<'de> Deserialize<'de> for Mechanic {
-            fn deserialize<D:serde::Deserializer<'de>>(deserializer:D)->Result<Self,D::Error>{
+        // File tags are private to this codec. In particular no reader,
+        // planner or provider can dispatch on an obsolete file variant.
+        impl<'de> Deserialize<'de> for LocalActivity {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 #[derive(Deserialize)]
-                #[serde(tag="type", rename_all="kebab-case")]
-                enum Record {
+                #[serde(tag = "type", rename_all = "kebab-case")]
+                enum Mechanic {
                     $( $kind($record), )+
-                    #[serde(rename="tile-extract")]
+                    #[serde(rename = "tile-extract")]
                     OldIntake(crate::process::offshore::Choice),
                 }
-                Ok(match Record::deserialize(deserializer)? {
-                    $( Record::$kind(record)=>Self::$kind(record), )+
-                    Record::OldIntake(choice)=>choice.into(),
+                Ok(match Mechanic::deserialize(d)? {
+                    $( Mechanic::$kind(record) => Self::$borrow(record), )+
+                    Mechanic::OldIntake(choice) => choice.into(),
                 })
+            }
+        }
+
+        impl Serialize for LocalActivity {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeMap;
+                let row = self.components();
+                let mut file = s.serialize_map(None)?;
+                file.serialize_entry("type", &row.kind)?;
+                match row.kind {
+                    $( MechanicKind::$kind => {
+                        $( write_field!(file, row, $native, $role); )+
+                    }, )+
+                    MechanicKind::Unsupported => return Err(serde::ser::Error::custom("unsupported production layout")),
+                }
+                file.end()
             }
         }
 
@@ -61,12 +69,6 @@ macro_rules! define_mechanics {
         impl MechanicKind {
             pub const ALL: [Self; [$(Self::$kind),+].len()] = [$(Self::$kind),+];
 
-            pub fn of(value: &Mechanic) -> Self {
-                match value {
-                    $( Mechanic::$kind(_) => Self::$kind, )+
-                }
-            }
-
             /// Defaults for a new row. Bind each concrete role once, without
             /// materializing a tagged file record on the editor path.
             pub fn defaults(self) -> Option<MechanicComponents<'static>> {
@@ -80,11 +82,8 @@ macro_rules! define_mechanics {
                 }
             }
 
-            pub fn default_mechanic(self) -> Option<Mechanic> {
-                match self {
-                    $( Self::$kind => Some(Mechanic::$kind(Default::default())), )+
-                    Self::Unsupported => None,
-                }
+            pub fn default_activity(self) -> Option<LocalActivity> {
+                self.defaults()?.to_activity()
             }
         }
 
@@ -141,22 +140,17 @@ macro_rules! define_mechanics {
             )+
         }
 
-        impl Mechanic {
-            #[inline]
-            pub fn components(&self) -> MechanicComponents<'_> {
-                match self {
-                    $( Self::$kind(v) => MechanicComponents::$borrow(v), )+
-                }
-            }
-
-            pub fn components_mut(&mut self) -> MechanicComponentsMut<'_> {
-                match self {
-                    $( Self::$kind($record { $( $native ),+ }) => MechanicComponentsMut {
+        impl LocalActivity {
+            $(
+                #[inline]
+                pub fn $borrow(record: $record) -> Self {
+                    let $record { $( $native ),+ } = record;
+                    Self::pack(ComponentValues {
                         $( $role: Some($native), )+
-                        ..Default::default()
-                    }, )+
+                        ..ComponentValues::empty(MechanicKind::$kind)
+                    })
                 }
-            }
+            )+
         }
 
         impl MechanicComponents<'_> {
@@ -175,27 +169,127 @@ macro_rules! define_mechanics {
 
             /// Refuse a missing role or a stale component from a previous
             /// kind. Never substitute a default or silently discard a field.
-            pub fn to_mechanic(mut self) -> Option<Mechanic> {
-                let value = match self.kind {
-                    $( MechanicKind::$kind => Mechanic::$kind($record {
-                        $( $native: self.$role.take()?.clone(), )+
-                    }), )+
-                    MechanicKind::Unsupported => return None,
-                };
-                ($( self.$slot.is_none() )&&+).then_some(value)
+            pub fn to_activity(self) -> Option<LocalActivity> {
+                self.valid_shape().then(|| LocalActivity::pack(self.values()))
             }
         }
     };
 }
 
-// Preserve variant order: it is also the stable order of committed rows.
+// Match the one optional key historically omitted from boiler records.
+// Other nulls, including automatic fuel, are explicitly written.
+macro_rules! write_field {
+    ($file:ident, $row:ident, heat_temperature, heat) => {
+        if let Some(value) = $row.heat.copied().flatten() {
+            $file.serialize_entry("heat_temperature", &value)?;
+        }
+    };
+    ($file:ident, $row:ident, $native:ident, $role:ident) => {
+        $file.serialize_entry(
+            stringify!($native),
+            $row.$role.expect("checked local activity"),
+        )?;
+    };
+}
+
+// Vary loadouts independently of the activity they are installed on.
+// The planner can share a single immutable selection across every ordinal
+// in a family. This storage decision never changes role availability.
+macro_rules! production_roles {
+    (
+        selection { $( $fixed:ident: $fty:ty ),+ $(,)? }
+        loadout { $( $config:ident: $cty:ty ),+ $(,)? }
+        $( $layouts:tt )+
+    ) => {
+        #[derive(Debug, Clone, PartialEq)]
+        struct Selection {
+            kind: MechanicKind,
+            $( $fixed: Option<$fty>, )+
+        }
+
+        /// A complete, owned production choice. Shape is checked at creation;
+        /// edits can change role values but cannot add or remove a slot.
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct LocalActivity {
+            selection: Arc<Selection>,
+            $( $config: Option<$cty>, )+
+        }
+
+        impl LocalActivity {
+            #[inline]
+            fn pack(values: ComponentValues<MechanicKind>) -> Self {
+                Self {
+                    selection: Arc::new(Selection {
+                        kind: values.kind,
+                        $( $fixed: values.$fixed, )+
+                    }),
+                    $( $config: values.$config, )+
+                }
+            }
+
+            #[inline]
+            pub fn kind(&self) -> MechanicKind {
+                self.selection.kind
+            }
+
+            #[inline]
+            pub fn components(&self) -> MechanicComponents<'_> {
+                MechanicComponents {
+                    kind: self.kind(),
+                    $( $fixed: self.selection.$fixed.as_ref(), )+
+                    $( $config: self.$config.as_ref(), )+
+                }
+            }
+
+            pub fn components_mut(&mut self) -> MechanicComponentsMut<'_> {
+                let selection = Arc::make_mut(&mut self.selection);
+                MechanicComponentsMut {
+                    $( $fixed: selection.$fixed.as_mut(), )+
+                    $( $config: self.$config.as_mut(), )+
+                }
+            }
+
+            /// Compare the fixed selection before applying equipment effects.
+            /// The exact modules, towers and fuel remain the caller's choice.
+            pub fn same_selection(&self, other: &Self) -> bool {
+                self.selection == other.selection
+            }
+
+            /// Resolve a family witness without copying its machine and work.
+            #[inline]
+            pub fn with_loadout(&self, $( $config: $cty ),+) -> Option<Self> {
+                $( self.$config.as_ref()?; )+
+                Some(Self {
+                    selection: Arc::clone(&self.selection),
+                    $( $config: Some($config), )+
+                })
+            }
+        }
+
+        define_mechanics! {
+            roles { $( $fixed: $fty, )+ $( $config: $cty, )+ }
+            $( $layouts )+
+        }
+    };
+}
+
+impl LocalActivity {
+    #[inline]
+    pub fn modules_mut(&mut self) -> Option<&mut ModuleConfig> {
+        self.modules.as_mut()
+    }
+
+    #[inline]
+    pub fn fuel_mut(&mut self) -> Option<&mut Option<Fuel>> {
+        self.fuel.as_mut()
+    }
+}
+
 // Native field on the left, shared component role on the right.
-define_mechanics! {
-    roles {
+production_roles! {
+    selection {
         machine: IdWithQuality,
         recipe: IdWithQuality,
-        modules: ModuleConfig,
-        fuel: Option<Fuel>,
         item: IdWithQuality,
         accumulator: IdWithQuality,
         fluid: String,
@@ -207,6 +301,10 @@ define_mechanics! {
         resource: String,
         launch: LaunchChoice,
         process: ProcessKey,
+    }
+    loadout {
+        modules: ModuleConfig,
+        fuel: Option<Fuel>,
     }
     #[default]
     Recipe(RecipeMechanic as recipe) {
@@ -436,7 +534,7 @@ impl<'a> Device<'a> {
     }
 }
 
-impl Mechanic {
+impl LocalActivity {
     #[inline]
     pub fn references(&self) -> MechanicRefs<'_> {
         self.components().references()

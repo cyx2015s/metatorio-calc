@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
+use metatorio_core::{
+    DualVar, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
+};
 use metatorio_production::{
     BalanceModel, ProblemSize, ProductionSolution,
     analysis::{Limit, Metric, Model},
@@ -327,12 +329,12 @@ impl Budget {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Origin<'a> {
-    Factory(&'a Mechanic),
+    Factory(&'a LocalActivity),
     Universe(&'a LocatedMechanic),
 }
 
 impl<'a> Origin<'a> {
-    pub(super) fn local(self) -> Option<(&'a Mechanic, Option<&'a Location>)> {
+    pub(super) fn local(self) -> Option<(&'a LocalActivity, Option<&'a Location>)> {
         match self {
             Self::Factory(m) => Some((m, None)),
             Self::Universe(LocatedMechanic::Local(m)) => Some((&m.mechanic, Some(&m.location))),
@@ -651,7 +653,7 @@ pub(crate) fn solve_factory_budgets(
 
 pub(crate) fn solve_candidate_budgets(
     problem: BalanceModel<DualVar, ExpandedVarId>,
-    candidates: &[Mechanic],
+    candidates: &[LocalActivity],
     budgets: &[Budget],
     pairs: &[[ExpandedVarId; 2]],
     progress: impl FnMut(ProblemSize),

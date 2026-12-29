@@ -51,15 +51,13 @@ fn mixing_fuels_does_not_merge_distinct_capacities_or_enable_non_fuels() {
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let mut names: Vec<_> = candidates
         .iter()
-        .filter_map(|m| match m {
-            Mechanic::Recipe(r) => match &r.fuel {
-                Some(Fuel::Fluid {
-                    fluid,
-                    temperature: None,
-                }) => Some(fluid.as_str()),
-                _ => panic!("unbound or invalid fuel {m:?}"),
-            },
-            _ => None,
+        .filter(|m| m.kind() == MechanicKind::Recipe)
+        .map(|m| match m.references().fuel {
+            Some(Fuel::Fluid {
+                fluid,
+                temperature: None,
+            }) => fluid.as_str(),
+            _ => panic!("unbound or invalid fuel {m:?}"),
         })
         .collect();
     names.sort();

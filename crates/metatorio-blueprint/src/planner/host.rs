@@ -101,7 +101,7 @@ fn run(
     };
     let kinds = demand
         .activities()
-        .map(|r| format!("{:?}", r.mechanic.components().kind))
+        .map(|r| format!("{:?}", r.mechanic.kind))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();

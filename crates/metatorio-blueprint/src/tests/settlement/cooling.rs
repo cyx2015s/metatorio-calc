@@ -1,7 +1,7 @@
 //! A conversion is a receipt for one LP column. Its heat is an additional
 //! output of that column, not a separately adjustable product.
 use super::{MechanicId, Order, ProductionDemand, item};
-use metatorio_core::{DualVar, Fuel, Mechanic, RecipeMechanic, Temperature};
+use metatorio_core::{DualVar, Fuel, LocalActivity, RecipeMechanic, Temperature};
 use serde_json::{Value, json};
 
 fn oil(bounds: [f64; 2]) -> DualVar {
@@ -56,7 +56,7 @@ fn chemical_inlet_consumes_the_full_mass_and_both_endpoint_columns_release_heat(
     }});
     raw["recipe"] = json!({"wire":{"category":"crafting","energy_required":1,
         "ingredients":[], "results":[{"type":"item","name":"wire","amount":1}] }});
-    let machine = Mechanic::Recipe(RecipeMechanic {
+    let machine = LocalActivity::recipe(RecipeMechanic {
         recipe: "wire".into(),
         machine: "press".into(),
         fuel: Some(Fuel::Fluid {

@@ -332,8 +332,8 @@ impl Matrix {
                         }),
                     ..Default::default()
                 };
-                let (flows, outputs) = metatorio_core::expand::recipe_port_flows(
-                    &recipe,
+                let (flows, outputs) = metatorio_core::expand::recipe_port_flows_components(
+                    metatorio_core::mechanic::MechanicComponents::recipe(&recipe),
                     &metatorio_core::Context::new(store, &Default::default()),
                 )
                 .ok_or_else(|| format!("cannot expand {slug}"))?;

@@ -1,5 +1,5 @@
 //! Manual, automatic and imported configurations share physical eligibility.
-use metatorio_core::{Context, GameState, IdWithQuality, Mechanic, expand::expand};
+use metatorio_core::{Context, GameState, IdWithQuality, expand::expand_components};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_runtime::*;
 use serde_json::{Value, json};
@@ -77,8 +77,9 @@ fn expanded(rt: &Runtime) -> bool {
     let store = rt.context_arc(P).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    let m = &first_row(rt).to_mechanic().unwrap();
-    !expand([((), m)], &ctx).variables.is_empty()
+    !expand_components([((), first_row(rt))], &ctx)
+        .variables
+        .is_empty()
 }
 
 fn check_error(rt: &mut Runtime, problem: &str) {
@@ -288,9 +289,10 @@ fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusion
     let mut rt = runtime(recipe("assembler", "alien"), true);
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let pair = |id: &str, name: &str| {
-        candidates
-            .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(r) if r.machine.id == id && r.recipe.id == name))
+        candidates.iter().any(|m| {
+            let r = m.components();
+            r.recipe.is_some_and(|recipe| recipe.id == name) && r.machine.unwrap().id == id
+        })
     };
     assert!(pair("assembler", "plain"));
     assert!(pair("preset", "fixed"));

@@ -1,7 +1,7 @@
 //! Full-load generator flows. Fuel is bought by energy, but only the item
 //! conversion knows the name and quality of its spent product.
 use metatorio_core::{
-    Context, DualVar, GameState, GeneratorMechanic, IdWithQuality, ItemFuelMechanic, Mechanic,
+    Context, DualVar, GameState, GeneratorMechanic, IdWithQuality, ItemFuelMechanic, LocalActivity,
     energy::{burner_item, validate_burner_generator},
     expand::expand,
 };
@@ -69,7 +69,7 @@ fn generator_matches_the_sixty_second_factorio_probe() {
             ..Default::default()
         };
         let ctx = Context::new(&store, &game);
-        let row = Mechanic::Generator(generator(quality));
+        let row = LocalActivity::generator(generator(quality));
         let columns = expand([(0, &row)], &ctx);
         let column = &columns.variables[0];
         assert_eq!(column.cost, 6.);
@@ -103,7 +103,7 @@ fn conflicting_fluid_state_and_invalid_burners_never_generate_free_power() {
         row.fluid = fluid.into();
         row.temperature = temp.map(Into::into);
         assert!(
-            expand([(0, &Mechanic::Generator(row))], &ctx)
+            expand([(0, &LocalActivity::generator(row))], &ctx)
                 .variables
                 .is_empty()
         );
@@ -118,7 +118,7 @@ fn conflicting_fluid_state_and_invalid_burners_never_generate_free_power() {
         let store = PrototypeStore::load(&d).unwrap();
         let ctx = Context::new(&store, &game);
         assert!(validate_burner_generator(component(&store)).is_err());
-        let row = Mechanic::Generator(generator("normal"));
+        let row = LocalActivity::generator(generator("normal"));
         assert!(expand([(0, &row)], &ctx).variables.is_empty());
     }
 }
@@ -149,10 +149,10 @@ fn catalog_multipliers_preserve_generator_load_and_the_actual_spent_item() {
             ..Default::default()
         };
         let rare = |id| DualVar::Item(IdWithQuality::new(id, "rare"));
-        let cell = Mechanic::ItemFuel(ItemFuelMechanic {
+        let cell = LocalActivity::item_fuel(ItemFuelMechanic {
             item: IdWithQuality::new("dirty-cell", "rare"),
         });
-        let unit = Mechanic::Generator(generator("rare"));
+        let unit = LocalActivity::generator(generator("rare"));
         let expansion = expand([(0, &unit), (1, &cell)], &Context::new(&store, &game));
         assert_eq!(expansion.variables.len(), 2);
         let load = &expansion.variables[0].flow;

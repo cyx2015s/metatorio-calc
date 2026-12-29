@@ -195,7 +195,7 @@ impl Verified<'_> {
 /// zero-based positions in this batch, never document or entity IDs.
 #[derive(Clone, Copy)]
 pub enum Candidates<'a> {
-    Factory(&'a [Mechanic]),
+    Factory(&'a [LocalActivity]),
     Universe(&'a [crate::UniverseMechanicEntry]),
 }
 
@@ -273,7 +273,7 @@ impl Search<'_> {
 
     pub(super) fn factory(
         self,
-        rows: &mut Vec<Mechanic>,
+        rows: &mut Vec<LocalActivity>,
         snapshot: &SolveSnapshot,
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
@@ -395,18 +395,12 @@ impl metatorio_games::Operation for Planning {
         planner: metatorio_games::Selected<'a, Self>,
         _: Self::Input,
     ) -> Result<impl metatorio_games::Response + 'a, String> {
-        use crate::analysis::AnalysisSnapshot;
+        use crate::analysis::{AnalysisSnapshot, PlanColumn};
 
-        #[derive(serde::Serialize)]
-        #[serde(untagged)]
-        enum Rows {
-            Factory(Vec<metatorio_core::Mechanic>),
-            Universe(Vec<metatorio_core::LocatedMechanic>),
-        }
         #[derive(serde::Serialize)]
         struct Proposal {
             report: AutoPlanReport,
-            mechanics: Rows,
+            mechanics: Vec<PlanColumn>,
         }
 
         let snapshot = document
@@ -420,8 +414,12 @@ impl metatorio_games::Operation for Planning {
         let (rows, report) =
             run_with(source, planner.provider, |_| {}).map_err(|e| e.to_string())?;
         let mechanics = match rows {
-            ProductionPlan::Factory(_, items) => Rows::Factory(items),
-            ProductionPlan::Universe(_, items) => Rows::Universe(items),
+            ProductionPlan::Factory(_, items) => {
+                items.into_iter().map(PlanColumn::Factory).collect()
+            }
+            ProductionPlan::Universe(_, items) => {
+                items.into_iter().map(PlanColumn::Universe).collect()
+            }
         };
         Ok(document.answer(Proposal { report, mechanics }))
     }

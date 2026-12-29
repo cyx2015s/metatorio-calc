@@ -1,7 +1,8 @@
 use super::*;
 use ecs_app::{App, order::Node};
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
+    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location,
+    OrbitalCargoMechanic, SolarMechanic,
 };
 use metatorio_runtime::analysis::inspection::{Findings, Inspector, Inspectors, PointViewV1};
 use metatorio_runtime::{MechanicId, UniverseId, analysis::*};
@@ -20,11 +21,14 @@ fn report() -> AnalysisReport {
         cost: 4.,
         amount,
     };
-    let local = |id, amount| PlanUsage {
+    let solar = |id, amount, quality: &str| PlanUsage {
         id: MechanicId(id),
         column: PlanColumn::Universe(LocatedMechanic::Local(LocalLocatedMechanic {
             location: Location::Space,
-            mechanic: Mechanic::Solar(Default::default()),
+            mechanic: LocalActivity::solar(SolarMechanic {
+                solar_panel: IdWithQuality::new("solar-panel", quality),
+                ..Default::default()
+            }),
         })),
         amount,
     };
@@ -34,15 +38,24 @@ fn report() -> AnalysisReport {
         cost: 3.,
         exchange: None,
         mechanics: vec![
-            local(3, 0.25),
-            local(4, 1.25),
-            local(5, 0.),
+            solar(3, 0.25, "rare"),
+            solar(4, 1.25, "normal"),
+            solar(5, 0., "epic"),
             PlanUsage {
                 id: MechanicId(6),
                 amount: 100.,
                 column: PlanColumn::Universe(LocatedMechanic::Local(LocalLocatedMechanic {
                     location: Location::Space,
-                    mechanic: Mechanic::FluidFuel(Default::default()),
+                    mechanic: LocalActivity::fluid_fuel(Default::default()),
+                })),
+            },
+            // Moving a machine as cargo adds no installed equipment.
+            PlanUsage {
+                id: MechanicId(7),
+                amount: 100.,
+                column: PlanColumn::Universe(LocatedMechanic::RocketExport(OrbitalCargoMechanic {
+                    location: Location::planet("nauvis"),
+                    item: IdWithQuality::new("solar-panel", "rare"),
                 })),
             },
         ],
@@ -225,22 +238,6 @@ fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation
         .unwrap()
         .extensions;
     let mut input = report();
-    let AnalysisResult::Frontier(frontier) = &mut input.result else {
-        unreachable!()
-    };
-    for (m, quality) in frontier.points[0]
-        .mechanics
-        .iter_mut()
-        .zip(["rare", "normal", "epic"])
-    {
-        let PlanColumn::Universe(LocatedMechanic::Local(local)) = &mut m.column else {
-            unreachable!()
-        };
-        let Mechanic::Solar(solar) = &mut local.mechanic else {
-            unreachable!()
-        };
-        solar.solar_panel = IdWithQuality::new("solar-panel", quality);
-    }
     inspectors.inspect(SCOPE, true, &mut input).unwrap();
     let totals = &observations(&input)[0].facts;
     assert_eq!(totals.len(), 3);

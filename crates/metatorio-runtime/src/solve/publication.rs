@@ -141,7 +141,7 @@ impl SolveSnapshot {
     pub fn publish(
         &self,
         runtime: &mut Runtime,
-        rows: Vec<Mechanic>,
+        rows: Vec<LocalActivity>,
     ) -> Result<DispatchResult, RuntimeError> {
         if !self.current(runtime) {
             return Err(RuntimeError::InvalidOperation(

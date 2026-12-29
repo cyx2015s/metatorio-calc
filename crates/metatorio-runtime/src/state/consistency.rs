@@ -223,7 +223,7 @@ pub(super) fn flow_quality(flow: &DualVar) -> Option<&str> {
 
 /// Include explicit references even when the current expansion doesn't
 /// consume them (e.g. accumulator, fuel and beacon module quality).
-pub fn mechanic_quality_level(qualities: &[String], mechanic: &Mechanic) -> usize {
+pub fn mechanic_quality_level(qualities: &[String], mechanic: &LocalActivity) -> usize {
     mechanic
         .references()
         .quality_ids()

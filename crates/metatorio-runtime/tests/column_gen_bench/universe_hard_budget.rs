@@ -4,7 +4,7 @@
 
 use super::*;
 use metatorio_core::{
-    LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location, Mechanic,
+    LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
     OrbitalCargoMechanic, RecipeMechanic,
 };
 use metatorio_runtime::{
@@ -98,7 +98,7 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         let press = |site: &str| {
             LocatedMechanic::Local(LocalLocatedMechanic {
                 location: Location::planet(site),
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     machine: id("press"),
                     recipe: id("stamp"),
                     fuel: None,

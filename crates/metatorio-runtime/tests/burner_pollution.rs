@@ -10,15 +10,15 @@ use planner::PlanMode;
 #[path = "burner_pollution/generated.rs"]
 mod generated;
 
-use metatorio_core::{Accessible, DualVar, Fuel, IdWithQuality, Mechanic, RecipeMechanic};
+use metatorio_core::{Accessible, DualVar, Fuel, IdWithQuality, LocalActivity, RecipeMechanic};
 use metatorio_data::{
     profile,
     store::{PrototypeGroup, PrototypeStore},
 };
 use metatorio_runtime::{
     AppDocument, Diagnostic, ExternalInput, ExternalInputId, FactoryDocument, FactoryId,
-    FlowTarget, LpSolver, MechanicEntry, MechanicId, Milestone, ProjectDocument, ProjectId,
-    Runtime, SolveResult, SolveStatus, TargetId,
+    FlowTarget, LpSolver, MechanicEntry, MechanicId, MechanicKind, Milestone, ProjectDocument,
+    ProjectId, Runtime, SolveResult, SolveStatus, TargetId,
     analysis::{Budget, Indicator, Resource},
 };
 use serde_json::json;
@@ -116,7 +116,7 @@ fn line(id: u64, limit: f64, wood: bool, manual: bool) -> FactoryDocument {
             f.mechanics.push(MechanicEntry {
                 id: MechanicId(key + 3),
                 enabled: true,
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     machine: MACHINE.into(),
                     recipe: RECIPE.into(),
                     module_config: Default::default(),
@@ -297,10 +297,8 @@ use metatorio_runtime::{
 
 fn anonymous(id: u64, limit: f64, wood: bool) -> FactoryDocument {
     let mut f = line(id, limit, wood, true);
-    let Mechanic::Recipe(r) = &mut f.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    r.fuel = None;
+    assert_eq!(f.mechanics[0].mechanic.kind(), MechanicKind::Recipe);
+    *f.mechanics[0].mechanic.fuel_mut().unwrap() = None;
     f.mechanics.truncate(1);
     for (i, name) in [CARBON, "wood"]
         .into_iter()
@@ -310,7 +308,7 @@ fn anonymous(id: u64, limit: f64, wood: bool) -> FactoryDocument {
         f.mechanics.push(MechanicEntry {
             id: MechanicId(10 * id + 6 + i as u64),
             enabled: true,
-            mechanic: Mechanic::ItemFuel(ItemFuelMechanic { item: name.into() }),
+            mechanic: LocalActivity::item_fuel(ItemFuelMechanic { item: name.into() }),
         });
     }
     f

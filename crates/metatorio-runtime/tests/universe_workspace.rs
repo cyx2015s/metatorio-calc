@@ -332,8 +332,8 @@ fn universe_expression_reordering_uses_the_same_wire_contract_as_shared_panels()
 #[test]
 fn universe_preview_preserves_locations_disabled_entries_and_individual_errors() {
     use metatorio_core::{
-        IdWithQuality, ItemFuelMechanic, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
-        OrbitalCargoMechanic,
+        IdWithQuality, ItemFuelMechanic, LocalActivity, LocalLocatedMechanic, LocatedMechanic,
+        Location, OrbitalCargoMechanic,
     };
     use metatorio_runtime::UniverseMechanicEntry;
     use metatorio_runtime::id::MechanicId;
@@ -346,7 +346,7 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
                 enabled: false,
                 mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                     location: Location::planet("nauvis"),
-                    mechanic: Mechanic::ItemFuel(ItemFuelMechanic { item: item.clone() }),
+                    mechanic: LocalActivity::item_fuel(ItemFuelMechanic { item: item.clone() }),
                 }),
             },
             UniverseMechanicEntry {
@@ -396,7 +396,7 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
 #[test]
 fn universe_solar_preview_matches_the_same_location_expansion() {
     use metatorio_core::{
-        DualVar, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
+        DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location,
         SolarMechanic,
     };
     use metatorio_runtime::UniverseMechanicEntry;
@@ -415,7 +415,7 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
             enabled: true,
             mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                 location,
-                mechanic: Mechanic::Solar(SolarMechanic {
+                mechanic: LocalActivity::solar(SolarMechanic {
                     solar_panel: IdWithQuality::from("panel"),
                     accumulator: IdWithQuality::from("storage"),
                 }),

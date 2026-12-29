@@ -274,10 +274,7 @@ fn every_quality_slot_is_requested_and_a_missing_mod_breaks_replay() {
     let game = GameState::default();
     let opts = LayoutOptions::default();
     let (mut doc, status) = solved(&[("basic", "press", 1.)]);
-    let Mechanic::Recipe(row) = &mut doc.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    row.module_config.modules = vec!["boost".into(); 25];
+    doc.mechanics[0].mechanic.modules_mut().unwrap().modules = vec!["boost".into(); 25];
     let generated = build_factory_blueprint(&doc, &status, &store, &ports, &game, &opts).unwrap();
     assert!(
         generated.verification.passed,
@@ -339,14 +336,13 @@ fn absent_mod_quality_is_not_an_implicit_normal_blueprint_request() {
     let options = LayoutOptions::default();
     for field in ["machine", "recipe", "module"] {
         let (mut doc, status) = solved(&[("basic", "press", 1.)]);
-        let Mechanic::Recipe(row) = &mut doc.mechanics[0].mechanic else {
-            unreachable!()
-        };
-        row.module_config.modules = vec!["boost".into()];
+        let fields = doc.mechanics[0].mechanic.components_mut();
+        let config = fields.modules.unwrap();
+        config.modules = vec!["boost".into()];
         let entry = match field {
-            "machine" => &mut row.machine,
-            "recipe" => &mut row.recipe,
-            _ => &mut row.module_config.modules[0],
+            "machine" => fields.machine.unwrap(),
+            "recipe" => fields.recipe.unwrap(),
+            _ => &mut config.modules[0],
         };
         entry.quality = "mod-grade".into();
         let err = production_plan(&doc, &status, &missing, &ports, &game, &options).unwrap_err();

@@ -5,7 +5,7 @@ use super::*;
 fn inspect(
     store: &PrototypeStore,
     record: PrototypeRecord<'_>,
-    selected: Option<&Mechanic>,
+    selected: Option<&LocalActivity>,
     mut report: impl FnMut(String),
 ) {
     if let Some(generator) = record.component::<BurnerGeneratorComponent>() {
@@ -25,10 +25,9 @@ fn inspect(
         report(format!("锅炉 {} 的工质受限。{reason}。", record.name));
     }
     if let Some(g) = record.component::<GeneratorComponent>() {
-        let carrier = match selected {
-            Some(Mechanic::Generator(m)) => Some(m.fluid.as_str()),
-            _ => None,
-        };
+        let carrier = selected
+            .and_then(|m| m.components().fluid)
+            .map(String::as_str);
         if let Err(reason) = inlets::generator(store, g, carrier) {
             report(format!("发电机 {} 未参与自动规划，{reason}。", record.name));
         }
@@ -113,7 +112,7 @@ pub(super) fn candidate_limits(
 pub(crate) fn explain_inlets<'a>(
     description: &mut String,
     store: &PrototypeStore,
-    active: impl Iterator<Item = &'a Mechanic>,
+    active: impl Iterator<Item = &'a LocalActivity>,
 ) {
     let mut issues = BTreeSet::new();
     for m in active {

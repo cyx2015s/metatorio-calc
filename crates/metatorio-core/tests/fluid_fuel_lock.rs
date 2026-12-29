@@ -1,7 +1,8 @@
 //! A fuel's chemical energy is temperature independent. Its source grade is
 //! still a physical choice, just as it is on a generator's feed port.
 use metatorio_core::{
-    Context, DualVar, Fuel, GameState, GeneratorMechanic, Mechanic, RecipeMechanic, Temperature,
+    Context, DualVar, Fuel, GameState, GeneratorMechanic, LocalActivity, RecipeMechanic,
+    Temperature,
     expand::{expand, recipe_port_flows},
 };
 use metatorio_data::store::PrototypeStore;
@@ -44,8 +45,8 @@ fn mill(fluid: &str, temperature: Option<Temperature>) -> RecipeMechanic {
     }
 }
 
-fn generator(temperature: Option<Temperature>) -> Mechanic {
-    Mechanic::Generator(GeneratorMechanic {
+fn generator(temperature: Option<Temperature>) -> LocalActivity {
+    LocalActivity::generator(GeneratorMechanic {
         generator: "gen".into(),
         fluid: "oil".into(),
         temperature,
@@ -73,7 +74,10 @@ fn choosing_a_grade_narrows_the_port_without_changing_fuel_value() {
         let (inputs, _) = recipe_port_flows(&m, &ctx).unwrap();
         assert!(inputs.contains_key(&key), "{selected:?} {inputs:?}");
         close(inputs[&key], -1.);
-        let rows = expand([(0, &Mechanic::Recipe(m)), (1, &generator(selected))], &ctx);
+        let rows = expand(
+            [(0, &LocalActivity::recipe(m)), (1, &generator(selected))],
+            &ctx,
+        );
         let [mill, generator] = rows.variables.as_slice() else {
             panic!("{selected:?}")
         };
@@ -93,7 +97,10 @@ fn invalid_locks_cannot_be_relaxed_or_replaced_by_anonymous_energy() {
         let selected = Some(Temperature::new(t).unwrap());
         let m = mill("oil", selected);
         assert!(recipe_port_flows(&m, &ctx).is_none());
-        let rows = expand([(0, &Mechanic::Recipe(m)), (1, &generator(selected))], &ctx);
+        let rows = expand(
+            [(0, &LocalActivity::recipe(m)), (1, &generator(selected))],
+            &ctx,
+        );
         assert!(rows.variables.is_empty());
     }
     let mut automatic = mill("oil", None);
@@ -111,11 +118,11 @@ fn invalid_locks_cannot_be_relaxed_or_replaced_by_anonymous_energy() {
 #[test]
 fn physical_chemical_fuel_grade_is_editable_and_persists() {
     let store = store();
-    let mut row = Mechanic::Recipe(mill("oil", None));
+    let mut row = LocalActivity::recipe(mill("oil", None));
     let t = Temperature::new(34.75).unwrap();
     *row.temperature_fields_mut(Some(&store)).fuel.unwrap() = Some(t);
-    let row: Mechanic = serde_json::from_slice(&serde_json::to_vec(&row).unwrap()).unwrap();
+    let row: LocalActivity = serde_json::from_slice(&serde_json::to_vec(&row).unwrap()).unwrap();
     assert_eq!(row.temperature_fields(Some(&store)).fuel, Some(&Some(t)));
-    let wrong = Mechanic::Recipe(mill("other", None));
+    let wrong = LocalActivity::recipe(mill("other", None));
     assert!(wrong.temperature_fields(Some(&store)).fuel.is_none());
 }

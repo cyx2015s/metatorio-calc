@@ -2,7 +2,7 @@
 //! equipment has physical sockets, footprint or an electricity bill.
 use metatorio_core::expand::{expand, recipe_port_flows};
 use metatorio_core::mechanic::BeaconConfig;
-use metatorio_core::{Context, DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic};
+use metatorio_core::{Context, DualVar, GameState, IdWithQuality, LocalActivity, RecipeMechanic};
 use metatorio_data::{profile, store::PrototypeStore};
 use serde_json::json;
 
@@ -80,7 +80,7 @@ fn check(ctx: &Context, row: RecipeMechanic, speed: f64, yield_per_craft: f64, k
         assert_eq!(input[&DualVar::Item(IdWithQuality::from("in"))], -speed);
     }
     assert_eq!(output[&key], speed * yield_per_craft);
-    let columns = expand([(0, &Mechanic::Recipe(row))], ctx);
+    let columns = expand([(0, &LocalActivity::recipe(row))], ctx);
     let column = &columns.variables[0];
     assert_eq!(column.flow[&key], speed * yield_per_craft);
     // The 1/30 default drain and the tick-to-second conversion round in
@@ -147,7 +147,7 @@ fn dormant_towers_change_neither_flows_nor_cost() {
     };
     let ctx = Context::new(&store, &game);
     let column = |row| {
-        expand([((), &Mechanic::Recipe(row))], &ctx)
+        expand([((), &LocalActivity::recipe(row))], &ctx)
             .variables
             .remove(0)
     };

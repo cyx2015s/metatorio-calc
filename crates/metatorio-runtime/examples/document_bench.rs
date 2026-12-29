@@ -12,8 +12,8 @@
 //! now pins a World for stamps, replacing the old cached generations table.
 //! --world exports only the final checksum after all timed operations.
 use metatorio_core::{
-    GeneratorMechanic, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
-    ModuleConfig, RecipeMechanic,
+    GeneratorMechanic, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedMechanic,
+    Location, ModuleConfig, RecipeMechanic,
 };
 use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
@@ -36,7 +36,7 @@ fn fixture(rows: usize) -> AppDocument {
     ]}))
     .unwrap();
     let item = |id: &str| IdWithQuality::new(id, "normal");
-    let generator = Mechanic::Generator(GeneratorMechanic {
+    let generator = LocalActivity::generator(GeneratorMechanic {
         generator: item("steam-turbine"),
         fluid: "steam".into(),
         temperature: Some(165.into()),
@@ -48,7 +48,7 @@ fn fixture(rows: usize) -> AppDocument {
             mechanic: if i % 8 == 0 || i + 1 == rows {
                 generator.clone()
             } else {
-                Mechanic::Recipe(RecipeMechanic {
+                LocalActivity::recipe(RecipeMechanic {
                     recipe: item(["iron-gear-wheel", "copper-cable", "electronic-circuit"][i % 3]),
                     machine: item("assembling-machine-3"),
                     module_config: ModuleConfig {

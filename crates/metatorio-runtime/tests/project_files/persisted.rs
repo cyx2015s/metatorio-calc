@@ -1,12 +1,12 @@
 //! The typed API can supply values that no valid JSON file can express.
 use super::{AppDocument, ProjectId, Runtime, fs, sample, write_document_file};
 use metatorio_core::{
-    BeaconConfig, BoilerMechanic, DualVar, LocatedMechanic, Location, Mechanic, RecipeMechanic,
-    dual_var::HeatTemperature,
+    BeaconConfig, BoilerMechanic, DualVar, LocalActivity, LocatedMechanic, Location,
+    RecipeMechanic, dual_var::HeatTemperature,
 };
 use metatorio_runtime::{
-    AppMessage, BudgetEdit, FactoryId, MechanicEntry, MechanicId, ProjectImport, ScopeAction,
-    UniverseId, UniverseMechanicEntry,
+    AppMessage, BudgetEdit, FactoryId, MechanicEntry, MechanicId, MechanicKind, ProjectImport,
+    ScopeAction, UniverseId, UniverseMechanicEntry,
     analysis::{AnalysisScope, Budget, Indicator, Resource},
 };
 use serde_json::json;
@@ -36,7 +36,7 @@ fn draft() -> AppDocument {
     p.factories[0].mechanics.push(MechanicEntry {
         id: MechanicId(8),
         enabled: false,
-        mechanic: Mechanic::Recipe(recipe),
+        mechanic: LocalActivity::recipe(recipe),
     });
     let mut row = UniverseMechanicEntry {
         id: MechanicId(9),
@@ -46,7 +46,7 @@ fn draft() -> AppDocument {
     let LocatedMechanic::Local(m) = &mut row.mechanic else {
         unreachable!()
     };
-    m.mechanic = Mechanic::Boiler(BoilerMechanic {
+    m.mechanic = LocalActivity::boiler(BoilerMechanic {
         heat_temperature: Some(250.5),
         ..Default::default()
     });
@@ -107,19 +107,16 @@ fn invalid_values_do_not_replace_a_file_or_install_part_of_an_import() {
             4 => u.target_expressions[0].constant = f64::NAN,
             5 => u.target_expressions[0].terms[0].coefficient = f64::NAN,
             6 => {
-                let Mechanic::Recipe(m) = &mut f.mechanics[0].mechanic else {
-                    unreachable!()
-                };
-                m.module_config.beacons[0].share = f64::NAN;
+                let m = &mut f.mechanics[0].mechanic;
+                assert_eq!(m.kind(), MechanicKind::Recipe);
+                m.modules_mut().unwrap().beacons[0].share = f64::NAN;
             }
             7 => {
                 let LocatedMechanic::Local(local) = &mut u.mechanics[0].mechanic else {
                     unreachable!()
                 };
-                let Mechanic::Boiler(m) = &mut local.mechanic else {
-                    unreachable!()
-                };
-                m.heat_temperature = Some(f64::NAN);
+                assert_eq!(local.mechanic.kind(), MechanicKind::Boiler);
+                *local.mechanic.components_mut().heat.unwrap() = Some(f64::NAN);
             }
             8 => u.external_inputs[0].penalty = f64::NAN,
             9 => f.targets[0].flow = DualVar::private::<()>(1),

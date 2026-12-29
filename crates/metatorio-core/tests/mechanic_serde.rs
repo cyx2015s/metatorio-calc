@@ -1,7 +1,8 @@
-//! Mechanic 枚举的集成测试（外部 crate 视角：验证 non_exhaustive 与 serde 行为）。
+//! 外部调用方通过生产角色读写本地活动。文件仍用历史标签和字段名。
 
+use metatorio_core::mechanic::MechanicKind;
 use metatorio_core::{
-    BeaconConfig, BoilerMechanic, GeneratorMechanic, IdWithQuality, Mechanic, ModuleConfig,
+    BeaconConfig, BoilerMechanic, GeneratorMechanic, IdWithQuality, LocalActivity, ModuleConfig,
     NORMAL_QUALITY, RecipeMechanic,
 };
 
@@ -11,8 +12,7 @@ fn id(s: &str) -> IdWithQuality {
 
 #[test]
 fn recipe_mechanic_serde_roundtrip() {
-    // Mechanic 是工厂的单个组件：1 配方 + 1 机器 + 可选燃料 + 插件配置
-    let m = Mechanic::Recipe(RecipeMechanic {
+    let m = LocalActivity::recipe(RecipeMechanic {
         recipe: id("iron-plate"),
         machine: id("assembling-machine-2"),
         module_config: ModuleConfig {
@@ -22,26 +22,25 @@ fn recipe_mechanic_serde_roundtrip() {
         fuel: None,
     });
     let json = serde_json::to_string(&m).unwrap();
-    // tag = "type"，变体名 kebab-case："recipe"
     assert!(json.contains(r#""type":"recipe""#), "json: {json}");
     assert!(
         json.contains(r#""recipe":{"id":"iron-plate","quality":"normal"}"#),
         "json: {json}"
     );
-    let back: Mechanic = serde_json::from_str(&json).unwrap();
+    let back: LocalActivity = serde_json::from_str(&json).unwrap();
     assert_eq!(m, back);
 }
 
 #[test]
 fn generator_mechanic_serde_roundtrip() {
-    let m = Mechanic::Generator(GeneratorMechanic {
+    let m = LocalActivity::generator(GeneratorMechanic {
         generator: id("steam-engine"),
         fluid: "steam".to_string(),
         temperature: None,
     });
     let json = serde_json::to_string(&m).unwrap();
     assert!(json.contains(r#""type":"generator""#), "json: {json}");
-    let back: Mechanic = serde_json::from_str(&json).unwrap();
+    let back: LocalActivity = serde_json::from_str(&json).unwrap();
     assert_eq!(m, back);
 }
 
@@ -67,15 +66,14 @@ fn fuel_serde_distinguishes_item_vs_fluid() {
 #[test]
 fn missing_fields_default() {
     // struct 级 #[serde(default)]：缺字段容错（mod 数据污染场景）
-    let m: Mechanic = serde_json::from_str(r#"{"type": "mining"}"#).unwrap();
-    match m {
-        Mechanic::Mining(mining) => {
-            assert_eq!(mining.resource, "");
-            assert_eq!(mining.machine, IdWithQuality::default());
-            assert!(mining.fuel.is_none());
-        }
-        _ => panic!("expected mining"),
-    }
+    let m: LocalActivity = serde_json::from_str(r#"{"type": "mining"}"#).unwrap();
+    assert_eq!(m.kind(), MechanicKind::Mining);
+    let mining = m.components();
+    assert_eq!(mining.resource.map(String::as_str), Some(""));
+    assert_eq!(mining.machine, Some(&IdWithQuality::default()));
+    assert_eq!(mining.fuel, Some(&None));
+    assert_eq!(mining.modules, Some(&ModuleConfig::default()));
+    assert!(mining.recipe.is_none());
     // 组件级缺字段容错
     let b: BoilerMechanic =
         serde_json::from_str(r#"{"boiler": {"id": "boiler", "quality": "normal"}}"#).unwrap();
@@ -83,21 +81,82 @@ fn missing_fields_default() {
 }
 
 #[test]
-fn non_exhaustive_requires_wildcard() {
-    // 外部 crate 对 #[non_exhaustive] 枚举必须包含 `_` 分支——能编译即验证
-    let m: Mechanic = serde_json::from_str(r#"{"type": "reactor"}"#).unwrap();
-    let _ = match m {
-        Mechanic::Recipe(_) => 1,
-        Mechanic::Mining(_) => 2,
-        Mechanic::Spoil(_) => 3,
-        Mechanic::Plant(_) => 4,
-        Mechanic::ItemFuel(_) => 5,
-        Mechanic::ItemLaunch(_) => 6,
-        Mechanic::Generator(_) => 7,
-        Mechanic::Boiler(_) => 8,
-        Mechanic::Reactor(_) => 9,
-        _ => 99, // non_exhaustive：未来新增变体
-    };
+fn every_layout_keeps_its_tag_and_exact_roles() {
+    for kind in MechanicKind::ALL {
+        let activity = kind.default_activity().unwrap();
+        let saved = serde_json::to_value(&activity).unwrap();
+        assert_eq!(saved["type"], serde_json::to_value(kind).unwrap());
+        let restored: LocalActivity = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.kind(), kind);
+        assert_eq!(restored.components(), kind.defaults().unwrap());
+        assert!(restored.components().valid_shape());
+    }
+    assert!(MechanicKind::Unsupported.default_activity().is_none());
+    assert!(serde_json::from_str::<LocalActivity>(r#"{"type":"unknown"}"#).is_err());
+}
+
+#[test]
+fn file_names_and_optional_heat_match_legacy_boiler_records() {
+    let mut row: LocalActivity = serde_json::from_str(
+        r#"{"type":"boiler","boiler":{"id":"exchanger","quality":"normal"},"fluid":"water","temperature":15}"#,
+    ).unwrap();
+    let fields = row.components();
+    assert_eq!(fields.machine, Some(&id("exchanger")));
+    assert_eq!(fields.input, Some(&Some(15.into())));
+    assert_eq!(fields.heat, Some(&None));
+    let mut expected = serde_json::json!({
+        "type":"boiler","boiler":{"id":"exchanger","quality":"normal"},"fluid":"water",
+        "temperature":15,"output_temperature":null,"fuel":null
+    });
+    assert_eq!(serde_json::to_value(&row).unwrap(), expected);
+    *row.components_mut().heat.unwrap() = Some(500.25);
+    expected["heat_temperature"] = serde_json::json!(500.25);
+    assert_eq!(serde_json::to_value(&row).unwrap(), expected);
+}
+
+#[test]
+fn sibling_loadouts_keep_their_selection_and_mutate_independently() {
+    use metatorio_core::Fuel;
+    let base = LocalActivity::recipe(RecipeMechanic {
+        machine: id("mill"),
+        recipe: id("plate"),
+        ..Default::default()
+    });
+    let mut variant = base
+        .with_loadout(
+            ModuleConfig {
+                modules: vec![id("speed")],
+                ..Default::default()
+            },
+            Some(Fuel::Item { item: id("coal") }),
+        )
+        .unwrap();
+    let machine = base.components().machine.unwrap();
+    assert!(std::ptr::eq(machine, variant.components().machine.unwrap()));
+    let prior = variant.clone();
+    variant
+        .modules_mut()
+        .unwrap()
+        .modules
+        .push(id("efficiency"));
+    *variant.fuel_mut().unwrap() = None;
+    assert!(std::ptr::eq(machine, variant.components().machine.unwrap()));
+    variant.components_mut().machine.unwrap().quality = "rare".into();
+    assert_eq!(machine, &id("mill"));
+    assert_eq!(prior.components().machine, Some(machine));
+    assert_eq!(prior.components().modules.unwrap().modules, [id("speed")]);
+    assert_eq!(
+        prior.components().fuel,
+        Some(&Some(Fuel::Item { item: id("coal") }))
+    );
+    assert_eq!(variant.components().fuel, Some(&None));
+    assert_eq!(variant.components().machine.unwrap().quality, "rare");
+    assert_eq!(base.components().modules, Some(&ModuleConfig::default()));
+    assert!(
+        LocalActivity::reactor(Default::default())
+            .with_loadout(ModuleConfig::default(), None)
+            .is_none()
+    );
 }
 
 #[test]

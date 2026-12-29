@@ -1,8 +1,8 @@
 //! Declared Celsius grades must agree before and after netting, in cached
 //! recipe terms, at equipment ports and in a real projected Py catalogue.
 use metatorio_core::{
-    BoilerMechanic, Context, DualVar, FluidHeatMechanic, GameState, GeneratorMechanic, Mechanic,
-    MiningMechanic, RecipeMechanic, Temperature,
+    BoilerMechanic, Context, DualVar, FluidHeatMechanic, GameState, GeneratorMechanic,
+    LocalActivity, MiningMechanic, RecipeMechanic, Temperature,
     expand::{RecipeTerms, expand, recipe_port_flows},
 };
 use metatorio_data::{
@@ -59,7 +59,7 @@ fn only_a_return_at_the_same_grade_cancels_a_material_input() {
         let (gross_in, gross_out) = recipe_port_flows(&m, &ctx).unwrap();
         assert_eq!(gross_in[&point(0.875)], -1.);
         assert_eq!(gross_out[&point(returned)], 1.);
-        let column = expand([((), &Mechanic::Recipe(m.clone()))], &ctx);
+        let column = expand([((), &LocalActivity::recipe(m.clone()))], &ctx);
         let net = &column.variables[0].flow;
         assert_eq!(net[&DualVar::Item("p".into())], 1.);
         if returned == 0.875 {
@@ -90,11 +90,11 @@ fn negative_default_is_not_a_zero_degree_source_of_free_heat() {
         }
         let store = PrototypeStore::load(&d).unwrap();
         let ctx = Context::new(&store, &game);
-        let net = expand([((), &Mechanic::Recipe(cycle()))], &ctx);
+        let net = expand([((), &LocalActivity::recipe(cycle()))], &ctx);
         assert_eq!(net.variables[0].flow[&point(-0.25)], 1.);
         assert!(!net.variables[0].flow.contains_key(&point(0.)));
         for (t, watts) in [(-0.25, None), (-0.125, Some(125.)), (-0., Some(250.))] {
-            let heat = Mechanic::FluidHeat(FluidHeatMechanic {
+            let heat = LocalActivity::fluid_heat(FluidHeatMechanic {
                 fluid: "f".into(),
                 temperature: Some(degrees(t)),
             });
@@ -135,7 +135,7 @@ fn equipment_and_recipe_terms_use_the_same_real_bounds_and_disjoint_inputs_fail_
         store.temperatures("f").unwrap(),
         [-0.25, -0.125, 0.125, 0.75, 1.].map(degrees)
     );
-    let mine = Mechanic::Mining(MiningMechanic {
+    let mine = LocalActivity::mining(MiningMechanic {
         resource: "deposit".into(),
         machine: "mine".into(),
         ..Default::default()
@@ -152,7 +152,7 @@ fn equipment_and_recipe_terms_use_the_same_real_bounds_and_disjoint_inputs_fail_
     assert!(RecipeTerms::new(&m, &ctx).is_none());
     assert!(recipe_port_flows(&m, &ctx).is_none());
     assert!(
-        expand([(0, &Mechanic::Recipe(m)), (1, &mine)], &ctx)
+        expand([(0, &LocalActivity::recipe(m)), (1, &mine)], &ctx)
             .variables
             .is_empty()
     );
@@ -169,13 +169,13 @@ fn subdegree_heater_and_generator_share_a_real_grade() {
     let store = PrototypeStore::load(&d).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    let boiler = Mechanic::Boiler(BoilerMechanic {
+    let boiler = LocalActivity::boiler(BoilerMechanic {
         boiler: "boil".into(),
         fluid: "f".into(),
         ..Default::default()
     });
     let generator = |t| {
-        Mechanic::Generator(GeneratorMechanic {
+        LocalActivity::generator(GeneratorMechanic {
             generator: "generate".into(),
             fluid: "f".into(),
             temperature: Some(degrees(t)),

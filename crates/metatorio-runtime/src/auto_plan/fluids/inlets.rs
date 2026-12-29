@@ -48,7 +48,7 @@ impl LocalInputs<'_> {
         id: IdWithQuality,
         g: &GeneratorComponent,
         catalog: &AIndexMap<String, Vec<Temperature>>,
-        out: &mut Vec<Mechanic>,
+        out: &mut Vec<LocalActivity>,
     ) {
         let Ok(inlets) = generator(store, g, None) else {
             return;
@@ -58,11 +58,13 @@ impl LocalInputs<'_> {
                 continue;
             };
             let mut add = |temperature| {
-                out.push(Mechanic::Generator(metatorio_core::GeneratorMechanic {
-                    generator: id.clone(),
-                    fluid: name.to_owned(),
-                    temperature,
-                }))
+                out.push(LocalActivity::generator(
+                    metatorio_core::GeneratorMechanic {
+                        generator: id.clone(),
+                        fluid: name.to_owned(),
+                        temperature,
+                    },
+                ))
             };
             if g.burns_fluid {
                 self.combustion_grades(name, [lo, hi]).for_each(add);

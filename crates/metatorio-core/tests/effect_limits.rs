@@ -2,7 +2,7 @@
 //! models the base speed and custom floor used by Py. No game files are needed.
 use metatorio_core::expand::{expand, recipe_port_flows};
 use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, Mechanic, MiningMechanic, ModuleConfig,
+    Context, DualVar, GameState, IdWithQuality, LocalActivity, MiningMechanic, ModuleConfig,
     RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
@@ -79,7 +79,7 @@ fn farm_speed_floor_follows_the_receiver_after_partial_slot_fill() {
         let (inputs, outputs) = recipe_port_flows(&plant, &ctx).unwrap();
         close(inputs[&item("stock", "normal")], -speed);
         close(outputs[&item("product", "normal")], speed);
-        let expanded = expand([(0, &Mechanic::Recipe(plant))], &ctx);
+        let expanded = expand([(0, &LocalActivity::recipe(plant))], &ctx);
         close(
             expanded.variables[0].flow[&item("product", "normal")],
             speed,
@@ -98,8 +98,8 @@ fn bounded_effects_reach_production_energy_emissions_and_downgrades() {
     game.recipe_productivity.insert("grow".into(), 0.4);
     game.mining_productivity = 0.4;
     let ctx = Context::new(&store, &game);
-    let grow = Mechanic::Recipe(farm("rare", 0));
-    let drill = Mechanic::Mining(MiningMechanic {
+    let grow = LocalActivity::recipe(farm("rare", 0));
+    let drill = LocalActivity::mining(MiningMechanic {
         resource: "rock".into(),
         machine: IdWithQuality::new("drill", "normal"),
         ..Default::default()
@@ -239,10 +239,10 @@ fn metered_working_power_changes_but_drain_does_not() {
                 let mut rare = normal.clone();
                 rare.machine.quality = "rare".into();
                 let cases = [
-                    (Mechanic::Recipe(normal), 150000. * factor + watts),
-                    (Mechanic::Recipe(rare), rated * factor + watts),
+                    (LocalActivity::recipe(normal), 150000. * factor + watts),
+                    (LocalActivity::recipe(rare), rated * factor + watts),
                     (
-                        Mechanic::Mining(MiningMechanic {
+                        LocalActivity::mining(MiningMechanic {
                             resource: "rock".into(),
                             machine: IdWithQuality::new("drill", "normal"),
                             ..Default::default()

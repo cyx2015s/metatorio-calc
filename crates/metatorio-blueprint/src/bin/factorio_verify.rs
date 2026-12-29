@@ -28,7 +28,7 @@ use metatorio_blueprint::{
     encode_blueprint_string, sandbox_io,
 };
 use metatorio_core::mechanic::BeaconConfig;
-use metatorio_core::{DualVar, IdWithQuality, Mechanic, ModuleConfig, RecipeMechanic};
+use metatorio_core::{DualVar, IdWithQuality, LocalActivity, ModuleConfig, RecipeMechanic};
 use metatorio_data::{Temperature, store::PrototypeStore};
 use metatorio_runtime::document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, ExternalInput, FactoryDocument,
@@ -1235,7 +1235,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
             .map(|(i, &(recipe, machine))| MechanicEntry {
                 id: MechanicId(i as u64 + 1),
                 enabled: true,
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     recipe: IdWithQuality::new(recipe, "normal"),
                     machine: IdWithQuality::new(machine, cfg.equipment_quality),
                     module_config: ModuleConfig {
@@ -1253,7 +1253,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         factory.mechanics.push(MechanicEntry {
             id,
             enabled: true,
-            mechanic: Mechanic::ItemFuel(metatorio_core::mechanic::ItemFuelMechanic {
+            mechanic: LocalActivity::item_fuel(metatorio_core::mechanic::ItemFuelMechanic {
                 item: IdWithQuality::new(fuel, "normal"),
             }),
         });

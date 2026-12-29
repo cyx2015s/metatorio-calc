@@ -9,7 +9,7 @@ use metatorio_blueprint::{
     InstalledDevice, LayoutOptions, Planner, ProductionDemand, ProductionRow, Proposal,
     build_with_planner, decode_blueprint_string, schema::BlueprintEntity, verify_generated,
 };
-use metatorio_core::{Context, DualVar, Mechanic, Process};
+use metatorio_core::{Context, DualVar, Process};
 use metatorio_data::store::{CatalogBuilder, PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{
@@ -101,9 +101,15 @@ fn gross_ports_and_duty_survive_as_offsite_work_until_a_placement_contract_is_in
     let demand = ProductionDemand::from_snapshot(&snapshot, &solution, &registry, &game).unwrap();
     let row = demand
         .activities()
-        .find(|r| matches!(r.mechanic, Mechanic::Process(_)))
+        .find(|r| r.mechanic.process.is_some())
         .unwrap();
-    assert!(matches!(row.mechanic,Mechanic::Process(m) if m.process.id=="recycle"));
+    let key = row.mechanic.process.unwrap();
+    assert_eq!(
+        (key.provider.as_str(), key.id.as_str(), key.revision),
+        ("wet", "recycle", 1)
+    );
+    assert_eq!(row.mechanic.machine.unwrap().id, "sieve");
+    assert!(row.mechanic.recipe.is_none() && row.mechanic.fuel.is_none());
     assert_eq!(row.remaining(), 1.5);
     let missing = demand
         .equipment_plan_for(None, [row.sol.mechanic])
@@ -143,7 +149,15 @@ impl factorio::CatalogPass for InstallSieve {
 struct EastAccess;
 impl EquipmentCheck for EastAccess {
     fn source(&self, row: &ProductionRow<'_>, _: &Context<'_>) -> Result<(), String> {
-        if !matches!(row.mechanic,Mechanic::Process(m) if m.process.to_string()=="wet/recycle@1") {
+        if !row
+            .mechanic
+            .process
+            .is_some_and(|key| key.provider == "wet" && key.id == "recycle" && key.revision == 1)
+            || !row
+                .mechanic
+                .machine
+                .is_some_and(|machine| machine.id == "sieve")
+        {
             return Err("unexpected operation".into());
         }
         Ok(())
@@ -173,10 +187,7 @@ impl Planner for Pair {
         d: &'a ProductionDemand<'_>,
         _: &LayoutOptions,
     ) -> Result<Option<Proposal<'a>>, String> {
-        let Some(row) = d
-            .activities()
-            .find(|r| matches!(r.mechanic, Mechanic::Process(_)))
-        else {
+        let Some(row) = d.activities().find(|r| r.mechanic.process.is_some()) else {
             return Ok(None);
         };
         let id = row.sol.mechanic;

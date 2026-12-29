@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_core::{Flow, ItemFuelMechanic, Mechanic, expand::expand};
+use metatorio_core::{Flow, ItemFuelMechanic, expand::expand_one, mechanic::MechanicComponents};
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::solve::add_conversion_flows;
 use serde_json::json;
@@ -46,11 +46,10 @@ fn fuel_supply_identity_is_not_burner_compatibility() {
     let game = metatorio_core::GameState::default();
     let ctx = Context::new(&store, &game);
     let supply = |id: &str| {
-        let row = Mechanic::ItemFuel(ItemFuelMechanic { item: id.into() });
-        expand([((), &row)], &ctx)
-            .variables
+        let row = ItemFuelMechanic { item: id.into() };
+        expand_one((), MechanicComponents::item_fuel(&row), &ctx)?
+            .flow
             .into_iter()
-            .flat_map(|r| r.flow)
             .find_map(|(k, v)| (v > 0. && matches!(k, DualVar::ItemFuelSupply { .. })).then_some(k))
     };
     let demand = |id: &str, slot| DualVar::ItemFuel {

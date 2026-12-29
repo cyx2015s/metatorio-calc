@@ -151,7 +151,7 @@ impl Edit<'_> {
         &mut self,
         project: ProjectId,
         factory: FactoryId,
-        plan: Vec<Mechanic>,
+        plan: Vec<LocalActivity>,
         store: &PrototypeStore,
     ) -> Result<Applied, RuntimeError> {
         let target = AnalysisScope::Factory(factory);

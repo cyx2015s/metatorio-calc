@@ -20,7 +20,9 @@ use super::families::{
 use super::fluids::LocalInputs;
 use crate::id::MechanicId;
 use metatorio_core::mechanic::{ModuleEffectKey, module_effect};
-use metatorio_core::{Context, IdWithQuality, LocatedMechanic, Location, Mechanic, ModuleConfig};
+use metatorio_core::{
+    Context, IdWithQuality, LocalActivity, LocatedMechanic, Location, ModuleConfig,
+};
 use metatorio_tasks as control;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
@@ -34,7 +36,7 @@ pub(crate) enum Enumeration {
 #[derive(Default)]
 pub(crate) struct Packed {
     prices: Option<Box<super::RecipeIndex>>,
-    pending: Vec<(Option<Location>, Mechanic, Witnesses)>,
+    pending: Vec<(Option<Location>, LocalActivity, Witnesses)>,
     failure: Option<String>,
     force_physical: bool,
     // Ranges are disjoint, appended in LP order, and keyed by actual IDs.
@@ -109,7 +111,7 @@ impl Enumeration {
         packed.prices.expect("candidate price index").settle(values)
     }
 
-    pub(super) fn exclude_recipes(&mut self, disabled: &[&Mechanic], site: Option<&Location>) {
+    pub(super) fn exclude_recipes(&mut self, disabled: &[&LocalActivity], site: Option<&Location>) {
         let index = match self {
             Self::Index(index) => index.as_mut(),
             Self::ForSolve(packed) => {
@@ -121,8 +123,8 @@ impl Enumeration {
             _ => return,
         };
         for m in disabled {
-            if let Mechanic::Recipe(recipe) = m {
-                index.exclude(site.cloned(), recipe.clone(), true);
+            if m.references().recipe.is_some() {
+                index.exclude(site.cloned(), (*m).clone(), true);
             }
         }
     }
@@ -192,12 +194,12 @@ impl Enumeration {
         let count = family.slots.count();
         if packed.force_physical {
             // The explicit physical baseline must never silently substitute
-            // a quotient, even when Vec<Mechanic> cannot address all rows.
+            // a quotient, even when Vec<LocalActivity> cannot address all rows.
             let n = count
                 .saturating_mul(family.qualities)
                 .saturating_mul(family.beacons.len())
                 .saturating_mul(family.fuels.len());
-            if n > isize::MAX as usize / size_of::<Mechanic>() {
+            if n > isize::MAX as usize / size_of::<LocalActivity>() {
                 packed.failure = Some(format!(
                     "{}（{}）的物理候选列表超出本机可寻址范围，无法完整枚举。请改用优化规划器或减少插件种类。",
                     family.name, family.machine.id
@@ -290,7 +292,7 @@ impl Enumeration {
     pub fn append(
         &mut self,
         mut next: u64,
-        mut emit: impl FnMut(MechanicId, Option<&Location>, Mechanic),
+        mut emit: impl FnMut(MechanicId, Option<&Location>, LocalActivity),
     ) -> Result<(), crate::RuntimeError> {
         let Self::ForSolve(packed) = self else {
             return Ok(());
@@ -306,7 +308,7 @@ impl Enumeration {
             let entry_bytes = if location.is_some() {
                 size_of::<crate::document::UniverseMechanicEntry>()
             } else {
-                size_of::<Mechanic>()
+                size_of::<LocalActivity>()
             };
             if (next as usize).saturating_add(n) > isize::MAX as usize / entry_bytes {
                 return Err(crate::RuntimeError::InvalidValue(
@@ -336,7 +338,11 @@ impl Enumeration {
         (offset < rows.ordinals.len()).then_some((rows, offset))
     }
 
-    pub fn physical<'a>(&self, id: MechanicId, metadata: &'a Mechanic) -> Cow<'a, Mechanic> {
+    pub fn physical<'a>(
+        &self,
+        id: MechanicId,
+        metadata: &'a LocalActivity,
+    ) -> Cow<'a, LocalActivity> {
         let mut row = Cow::Borrowed(metadata);
         if let Some((witnesses, offset)) = self.lookup(id) {
             witnesses.fill(offset, row.to_mut());
@@ -344,7 +350,7 @@ impl Enumeration {
         row
     }
 
-    pub fn restore(&self, id: MechanicId, row: &mut Mechanic) {
+    pub fn restore(&self, id: MechanicId, row: &mut LocalActivity) {
         if let Some((witnesses, offset)) = self.lookup(id) {
             witnesses.fill(offset, row);
         }
@@ -360,7 +366,7 @@ impl Enumeration {
     /// A packed witness is materialized only for validation and expansion.
     pub fn expand<'a>(
         &self,
-        rows: impl Iterator<Item = (MechanicId, &'a Mechanic)> + Clone,
+        rows: impl Iterator<Item = (MechanicId, &'a LocalActivity)> + Clone,
         ctx: &Context,
         validate: bool,
     ) -> Result<metatorio_core::Expansion<MechanicId>, crate::RuntimeError> {
@@ -382,8 +388,10 @@ impl Enumeration {
             if validate {
                 crate::validate::configured_machine(ctx.prototype, id, &actual)?;
             }
-            out.variables
-                .extend(expand([(id, actual.as_ref())], ctx).variables);
+            if let Some(variable) = metatorio_core::expand::expand_one(id, actual.components(), ctx)
+            {
+                out.variables.push(variable);
+            }
         }
         Ok(out)
     }
@@ -394,11 +402,8 @@ impl Enumeration {
 }
 
 impl Witnesses {
-    fn fill(&self, offset: usize, row: &mut Mechanic) {
-        let config = row
-            .components_mut()
-            .modules
-            .expect("packed family has modules");
+    fn fill(&self, offset: usize, row: &mut LocalActivity) {
+        let config = row.modules_mut().expect("packed family has modules");
         config.modules = match &self.ordinals {
             Ordinals::All(r) => self.slots.materialize(r.start + offset, &self.allowed),
             Ordinals::Distinct { ranks, .. } => {
@@ -440,7 +445,6 @@ impl Packed {
                     let excluded = effects::exclusions(
                         inputs.disabled().iter().chain(inputs.retained()).copied(),
                         &activity,
-                        &family.machine,
                         beacons,
                         fuel.as_deref(),
                     );
@@ -457,14 +461,15 @@ impl Packed {
                         specific.as_slice()
                     };
                     for ordinals in choices {
-                        let template = activity.clone().materialize(
-                            family.machine.clone(),
-                            ModuleConfig {
-                                modules: Vec::new(),
-                                beacons: beacons.clone(),
-                            },
-                            fuel.as_deref().cloned(),
-                        );
+                        let template = activity
+                            .with_loadout(
+                                ModuleConfig {
+                                    modules: Vec::new(),
+                                    beacons: beacons.clone(),
+                                },
+                                fuel.as_deref().cloned(),
+                            )
+                            .expect("loadout family");
                         self.pending.push((
                             location.cloned(),
                             template,

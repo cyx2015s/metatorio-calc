@@ -11,7 +11,7 @@ use metatorio_blueprint::{
     schema::{INVENTORY_ASSEMBLING_MACHINE_MODULES, build_module_insert_plans},
     verify_blueprint_with_prototypes, verify_generated,
 };
-use metatorio_core::{DualVar, Fuel, Mechanic, RecipeMechanic};
+use metatorio_core::{DualVar, Fuel, LocalActivity, RecipeMechanic};
 use metatorio_data::{
     ItemComponent, profile,
     store::{PrototypeGroup, PrototypeStore},
@@ -64,7 +64,7 @@ impl Line {
             mechanics: vec![MechanicEntry {
                 id: MechanicId(n + 1),
                 enabled: true,
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     machine: self.machine.into(),
                     recipe: self.recipe.into(),
                     fuel,

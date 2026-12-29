@@ -1,7 +1,7 @@
 //! An empty cleanup is an observation, not a new transaction. Rates, row
 //! identity and order have identical semantics in ordinary and located lists.
 use crate::{analysis::AnalysisScope, *};
-use metatorio_core::{LocatedMechanic, Location, Mechanic, OrbitalCargoMechanic};
+use metatorio_core::{LocalActivity, LocatedMechanic, Location, OrbitalCargoMechanic};
 use std::collections::HashMap;
 
 const P: ProjectId = ProjectId(1);
@@ -23,7 +23,7 @@ fn state() -> RuntimeState {
         factory.mechanics.push(MechanicEntry {
             id,
             enabled: true,
-            mechanic: Mechanic::Recipe(Default::default()),
+            mechanic: LocalActivity::recipe(Default::default()),
         });
         universe.mechanics.push(UniverseMechanicEntry {
             id,
@@ -168,7 +168,7 @@ fn order_is_scoped_stable_and_checked_against_the_published_rows() {
 fn universe_cleanup_is_one_undoable_commit_and_keeps_tiny_support() {
     let mechanic = LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
         location: Location::planet("nauvis"),
-        mechanic: Mechanic::Recipe(metatorio_core::RecipeMechanic {
+        mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
             recipe: "smelt".into(),
             machine: "assembler".into(),
             ..Default::default()

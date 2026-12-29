@@ -1,6 +1,7 @@
 use crate::settings::{SettingField as _, fields};
 use metatorio_core::{
-    Accessible, DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Mechanic, ModuleConfig,
+    Accessible, DualVar, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic,
+    ModuleConfig,
 };
 use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
@@ -694,15 +695,14 @@ impl<F: Default> Default for ExternalInput<F> {
     }
 }
 
-/// 一条有序的、面向用户的机制。core 里的枚举仍然只是「一个机制」；顺序与稳定身份
-/// 属于应用层。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
+/// Ordered production in a file or a detached planning frame. Stable
+/// identities and activation are separate from the physical selection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     default,
     bound(deserialize = "M: Deserialize<'de>, MechanicEntry<M>: Default")
 )]
-pub struct MechanicEntry<M = Mechanic> {
+pub struct MechanicEntry<M = LocalActivity> {
     pub id: MechanicId,
     pub enabled: bool,
     pub mechanic: M,
@@ -713,12 +713,12 @@ impl MechanicEntry {
         Some(Self {
             id,
             enabled: true,
-            mechanic: kind.default_mechanic()?,
+            mechanic: kind.default_activity()?,
         })
     }
 
     pub fn kind(&self) -> MechanicKind {
-        MechanicKind::of(&self.mechanic)
+        self.mechanic.kind()
     }
 }
 
@@ -928,7 +928,7 @@ mod tests {
     fn all_current_core_mechanics_have_runtime_defaults() {
         for kind in MechanicKind::ALL {
             let row = MechanicEntry::new(MechanicId(7), kind).unwrap();
-            assert_eq!(kind.default_mechanic(), Some(row.mechanic.clone()));
+            assert_eq!(kind.default_activity(), Some(row.mechanic.clone()));
             assert_eq!(row.kind(), kind);
             let wire = serde_json::to_value(&row).unwrap();
             assert_eq!(

@@ -1,5 +1,5 @@
 //! Editing contracts shared by the desktop and MCP dispatchers.
-use metatorio_core::{Context, DualVar, GameState, Mechanic, expand::expand};
+use metatorio_core::{Context, DualVar, GameState, LocalActivity, expand::expand_components};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::*;
 use metatorio_runtime::{
@@ -88,7 +88,7 @@ fn reject(runtime: &mut Runtime, message: AppMessage) {
 #[test]
 fn serialized_input_field_is_present_exactly_for_editable_inputs_even_when_null() {
     for kind in MechanicKind::ALL {
-        let mut m = kind.default_mechanic().unwrap();
+        let mut m = kind.default_activity().unwrap();
         let wire = serde_json::to_value(&m).unwrap();
         let fields = m.temperature_fields_mut(None);
         assert_eq!(
@@ -150,7 +150,7 @@ fn temperature_roles_match_independent_file_values_in_both_scopes() {
             "fuel" => expected["fuel"]["temperature"] = value.clone(),
             _ => unreachable!(),
         }
-        let expected: Mechanic = serde_json::from_value(expected).unwrap();
+        let expected: LocalActivity = serde_json::from_value(expected).unwrap();
         assert_eq!(
             serde_json::to_value(MechanicAction::SetTemperature(change)).unwrap(),
             json!({"set-temperature":{(field):value}})
@@ -431,9 +431,8 @@ fn a_fluid_powered_reactor_uses_the_same_fuel_edit_in_actual_expansion() {
             .unwrap();
         let components = local(rt.state().read_scope(P, FACTORY).unwrap());
         assert_eq!(components.kind, MechanicKind::Reactor);
-        let m = components.to_mechanic().unwrap();
         let ctx = Context::new(rt.context_store(ProjectId(1)).unwrap(), &game);
-        let result = expand([(0, &m)], &ctx);
+        let result = expand_components([(0, components)], &ctx);
         let flow = &result.variables[0].flow;
         let input = DualVar::Fluid {
             name: "steam".into(),
@@ -483,7 +482,7 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
             factory.mechanics.push(MechanicEntry {
                 id: MechanicId(9),
                 enabled: true,
-                mechanic: Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
+                mechanic: LocalActivity::fluid_heat(metatorio_core::FluidHeatMechanic {
                     fluid: "steam".to_string(),
                     temperature: Some(115.into()),
                 }),

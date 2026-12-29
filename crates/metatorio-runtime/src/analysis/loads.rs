@@ -6,7 +6,7 @@ use super::metrics::{Evaluator, Origin};
 use super::{Budget, Indicator, Measure};
 use crate::solve::combustion::{MW, adjusted_emissions, electric_emissions, emission_rates};
 use crate::{FactoryFrame, MechanicId, MechanicSolution, SolveStatus};
-use metatorio_core::{Context, DualVar, Flow, IdWithQuality, Mechanic, expand::expand};
+use metatorio_core::{Context, DualVar, Flow, IdWithQuality, LocalActivity, expand::expand};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_production::FlowSpec;
 use metatorio_solver::CompensatedSum;
@@ -36,8 +36,8 @@ struct Activity<'a> {
 /// NetOutput and NetInput take the positive/negative parts *before* summing.
 fn split_emissions(
     store: &PrototypeStore,
-    entries: &HashMap<MechanicId, &Mechanic>,
-    mechanic: &Mechanic,
+    entries: &HashMap<MechanicId, &LocalActivity>,
+    mechanic: &LocalActivity,
     row: &MechanicSolution,
     flow: &mut Flow,
     out: &mut Vec<Activity<'_>>,
@@ -89,11 +89,15 @@ fn split_emissions(
     let mut remaining = CompensatedSum::default();
     remaining.add(capacity);
     for draw in draws {
-        let Some(Mechanic::ItemFuel(fuel)) = entries.get(&draw.source) else {
+        let Some(fuel) = entries
+            .get(&draw.source)
+            .filter(|m| m.kind() == crate::MechanicKind::ItemFuel)
+            .and_then(|m| m.references().item)
+        else {
             return Err(format!("无法还原物品燃料来源 #{}", draw.source.0));
         };
         let item = store
-            .item(&fuel.item.id)
+            .item(&fuel.id)
             .and_then(|r| r.component::<ItemComponent>())
             .ok_or("缺少分配的燃料原型")?;
         if !draw.watts.is_finite()

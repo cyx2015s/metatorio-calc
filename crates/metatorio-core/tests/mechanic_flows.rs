@@ -3,7 +3,7 @@ use metatorio_core::context::{Context, GameState};
 use metatorio_core::dual_var::DualVar;
 use metatorio_core::expand::expand;
 use metatorio_core::mechanic::{
-    BoilerMechanic, Fuel, GeneratorMechanic, ItemFuelMechanic, ItemLaunchMechanic, Mechanic,
+    BoilerMechanic, Fuel, GeneratorMechanic, ItemFuelMechanic, ItemLaunchMechanic, LocalActivity,
     PlantMechanic, ReactorMechanic, SpoilMechanic, TileDisposeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
@@ -13,7 +13,7 @@ fn id(name: &str) -> IdWithQuality {
     IdWithQuality::new(name, "normal")
 }
 
-fn flow(dump: Value, mechanic: Mechanic) -> metatorio_core::prim_var::Flow {
+fn flow(dump: Value, mechanic: LocalActivity) -> metatorio_core::prim_var::Flow {
     let store = PrototypeStore::load(&dump).expect("dump should load");
     let game = GameState {
         max_quality: store.quality_order().len().saturating_sub(1),
@@ -24,7 +24,7 @@ fn flow(dump: Value, mechanic: Mechanic) -> metatorio_core::prim_var::Flow {
 
 fn flow_with_game(
     dump: Value,
-    mechanic: Mechanic,
+    mechanic: LocalActivity,
     game: GameState,
 ) -> metatorio_core::prim_var::Flow {
     let store = PrototypeStore::load(&dump).expect("dump should load");
@@ -34,7 +34,7 @@ fn flow_with_game(
 fn flow_loaded(
     store: PrototypeStore,
     game: GameState,
-    mechanic: Mechanic,
+    mechanic: LocalActivity,
 ) -> metatorio_core::prim_var::Flow {
     let ctx = Context::new(&store, &game);
     let expansion = expand([(0usize, &mechanic)], &ctx);
@@ -54,7 +54,7 @@ fn item_fuel_preserves_burnt_result() {
                 }
             }
         }),
-        Mechanic::ItemFuel(ItemFuelMechanic { item: id("coal") }),
+        LocalActivity::item_fuel(ItemFuelMechanic { item: id("coal") }),
     );
 
     assert_eq!(flow[&DualVar::Item(id("coal"))], -1.0);
@@ -86,7 +86,7 @@ fn item_fuel_keeps_multi_category_supply_key() {
         max_quality: store.quality_order().len().saturating_sub(1),
         ..Default::default()
     };
-    let mechanic = Mechanic::ItemFuel(ItemFuelMechanic {
+    let mechanic = LocalActivity::item_fuel(ItemFuelMechanic {
         item: id("biofuel"),
     });
     let flow = flow_loaded(store, game, mechanic);
@@ -121,7 +121,7 @@ fn spoil_changes_quality_and_consumes_the_source() {
                 "legendary": { "type": "quality", "name": "legendary", "level": 4 }
             }
         }),
-        Mechanic::Spoil(SpoilMechanic { item: id("fresh") }),
+        LocalActivity::spoil(SpoilMechanic { item: id("fresh") }),
     );
 
     dbg!(&flow);
@@ -142,7 +142,7 @@ fn tile_extract_produces_the_tiles_fluid() {
             "fluid": { "water": { "default_temperature": 15.0, "max_temperature": 100.0 } },
             "offshore-pump": { "offshore-pump": { "pumping_speed": 20.0 } }
         }),
-        Mechanic::from(metatorio_core::process::offshore::Choice {
+        LocalActivity::from(metatorio_core::process::offshore::Choice {
             tile: "water".to_string(),
             machine: id("offshore-pump"),
         }),
@@ -166,7 +166,7 @@ fn tile_dispose_consumes_the_item_without_output() {
                 "tile": { "lava": { "destroys_dropped_items": true }, "empty-space": {} },
                 "item": { "stone": { "stack_size": 50 } }
             }),
-            Mechanic::TileDispose(TileDisposeMechanic {
+            LocalActivity::tile_dispose(TileDisposeMechanic {
                 tile: tile.to_string(),
                 item: id("stone"),
             }),
@@ -190,7 +190,7 @@ fn tile_dispose_refuses_a_tile_that_cannot_destroy_items() {
         ..Default::default()
     };
     let ctx = Context::new(&store, &game);
-    let mechanic = Mechanic::TileDispose(TileDisposeMechanic {
+    let mechanic = LocalActivity::tile_dispose(TileDisposeMechanic {
         tile: "grass".to_string(),
         item: id("stone"),
     });
@@ -211,7 +211,7 @@ fn plant_is_a_per_second_cycle() {
                 }
             }
         }),
-        Mechanic::Plant(PlantMechanic { seed: id("seed") }),
+        LocalActivity::plant(PlantMechanic { seed: id("seed") }),
     );
 
     assert_eq!(flow[&DualVar::Item(id("seed"))], -1.0);
@@ -239,7 +239,7 @@ fn generator_consumes_fluid_and_produces_electricity() {
                 }
             }
         }),
-        Mechanic::Generator(GeneratorMechanic {
+        LocalActivity::generator(GeneratorMechanic {
             generator: id("steam-engine"),
             fluid: "steam".to_string(),
             temperature: Some(100.into()),
@@ -275,7 +275,7 @@ fn boiler_output_mode_converts_fluid() {
                 }
             }
         }),
-        Mechanic::Boiler(BoilerMechanic {
+        LocalActivity::boiler(BoilerMechanic {
             boiler: id("boiler"),
             fluid: "water".to_string(),
             temperature: Some(15.into()),
@@ -315,7 +315,7 @@ fn exchanger_uses_its_heat_source_threshold_independently_of_the_steam_target() 
                 "fluid_box":{"filter":"water"},"output_fluid_box":{"filter":"steam"}
             }}
         }),
-        Mechanic::Boiler(BoilerMechanic {
+        LocalActivity::boiler(BoilerMechanic {
             boiler: id("exchanger"),
             fluid: "water".into(),
             temperature: None,
@@ -352,7 +352,7 @@ fn boiler_heat_fluid_inside_raises_same_fluid_temperature() {
                 }
             }
         }),
-        Mechanic::Boiler(BoilerMechanic {
+        LocalActivity::boiler(BoilerMechanic {
             boiler: id("fluid-heater"),
             fluid: "water".to_string(),
             temperature: Some(15.into()),
@@ -402,7 +402,7 @@ fn fuel_burning_generator_consumes_a_full_temperature_interval() {
                 }
             }
         }),
-        Mechanic::Generator(GeneratorMechanic {
+        LocalActivity::generator(GeneratorMechanic {
             generator: id("fuel-turbine"),
             fluid: "fuel-oil".to_string(),
             temperature: None,
@@ -443,7 +443,7 @@ fn reactor_outputs_heat() {
                 }
             }
         }),
-        Mechanic::Reactor(ReactorMechanic {
+        LocalActivity::reactor(ReactorMechanic {
             reactor: id("reactor"),
             neighbours: Some(2),
             fuel: Some(Fuel::Item { item: id("fuel") }),
@@ -488,7 +488,7 @@ fn reactor_quality_uses_default_multiplier() {
                 }
             }
         }),
-        Mechanic::Reactor(ReactorMechanic {
+        LocalActivity::reactor(ReactorMechanic {
             reactor: IdWithQuality::new("reactor", "quality"),
             neighbours: Some(0),
             fuel: Some(Fuel::Item {
@@ -521,7 +521,7 @@ fn item_launch_uses_rocket_silo_capacity() {
                 }
             }
         }),
-        Mechanic::ItemLaunch(ItemLaunchMechanic {
+        LocalActivity::item_launch(ItemLaunchMechanic {
             item: id("satellite"),
             launch: metatorio_core::LaunchChoice::Slots,
         }),
@@ -543,7 +543,7 @@ fn weighted_launch_uses_resolved_weight_and_whole_items_at_every_quality() {
         });
         let result = flow(
             dump,
-            Mechanic::ItemLaunch(ItemLaunchMechanic {
+            LocalActivity::item_launch(ItemLaunchMechanic {
                 item: IdWithQuality::new("payload", quality),
                 launch: metatorio_core::LaunchChoice::Weight,
             }),
@@ -591,7 +591,7 @@ fn recipe_in_rocket_silo_produces_launch_capacity() {
                 }
             }
         }),
-        Mechanic::Recipe(metatorio_core::RecipeMechanic {
+        LocalActivity::recipe(metatorio_core::RecipeMechanic {
             recipe: IdWithQuality::new("rocket-part", "normal"),
             machine: IdWithQuality::new("silo", "normal"),
             module_config: Default::default(),
@@ -650,7 +650,7 @@ fn recipe_with_quality_module_produces_multi_quality_flow() {
             }
         }
     });
-    let mechanic = Mechanic::Recipe(metatorio_core::RecipeMechanic {
+    let mechanic = LocalActivity::recipe(metatorio_core::RecipeMechanic {
         recipe: IdWithQuality::new("iron-plate", "normal"),
         machine: IdWithQuality::new("assembling-machine-1", "normal"),
         module_config: metatorio_core::ModuleConfig {

@@ -7,8 +7,8 @@ mod planner;
 use planner::PlanMode;
 
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-    Mechanic, ReactorMechanic, RecipeMechanic,
+    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
+    Location, ReactorMechanic, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{analysis::*, document::LocatedExternalInput, *};
@@ -62,7 +62,7 @@ fn fixture(
         factory.mechanics.push(MechanicEntry {
             id: MechanicId(10 + i as u64),
             enabled: true,
-            mechanic: Mechanic::Reactor(ReactorMechanic {
+            mechanic: LocalActivity::reactor(ReactorMechanic {
                 reactor: name.into(),
                 neighbours: Some(0),
                 fuel: None,
@@ -76,7 +76,7 @@ fn fixture(
             factory.mechanics.push(MechanicEntry {
                 id: MechanicId(20 + i as u64),
                 enabled: true,
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     recipe: name.into(),
                     machine: name.into(),
                     ..Default::default()
@@ -116,7 +116,7 @@ fn build_runtime(store: PrototypeStore, factory: FactoryDocument, remote: bool) 
                 id: MechanicId(100 + entry.id.0),
                 enabled: true,
                 mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: if matches!(entry.mechanic, Mechanic::Reactor(_)) {
+                    location: if entry.mechanic.kind() == MechanicKind::Reactor {
                         source_location.clone()
                     } else {
                         home()

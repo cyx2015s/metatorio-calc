@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dual_var::DualVar;
 use crate::id::IdWithQuality;
-use crate::mechanic::Mechanic;
+use crate::mechanic::LocalActivity;
 
 /// 物理规划位置。
 ///
@@ -78,19 +78,18 @@ impl LocatedDualVar {
 }
 
 /// 放置于某一宇宙位置的普通机制。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalLocatedMechanic {
     pub location: Location,
-    pub mechanic: Mechanic,
+    pub mechanic: LocalActivity,
 }
 
 impl Default for LocalLocatedMechanic {
     fn default() -> Self {
         Self {
             location: Location::Space,
-            mechanic: Mechanic::Recipe(Default::default()),
+            mechanic: LocalActivity::recipe(Default::default()),
         }
     }
 }
@@ -99,7 +98,6 @@ impl Default for LocalLocatedMechanic {
 ///
 /// `location` 为所属行星：`RocketExport` 的起点，或 `OrbitalDrop` 的终点；
 /// 两个方向均保留包含品质在内的完整物品身份。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OrbitalCargoMechanic {
@@ -117,7 +115,6 @@ impl Default for OrbitalCargoMechanic {
 }
 
 /// 本地生产与双向星际货运机制的统一枚举。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum LocatedMechanic {

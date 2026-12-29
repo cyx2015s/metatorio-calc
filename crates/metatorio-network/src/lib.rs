@@ -5,7 +5,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use metatorio_core::{DualVar, Mechanic, NORMAL_QUALITY};
+use metatorio_core::{
+    DualVar, IdWithQuality, NORMAL_QUALITY,
+    mechanic::{MechanicComponents, MechanicKind},
+};
 
 use metatorio_runtime::{
     MechanicId,
@@ -231,30 +234,29 @@ impl FactoryGraph {
     }
 }
 
+fn qualified_name(item: &IdWithQuality) -> String {
+    if item.quality == NORMAL_QUALITY {
+        item.id.clone()
+    } else {
+        format!("{}@{}", item.id, item.quality)
+    }
+}
+
 fn format_dual_key(dual: &DualVar) -> Option<Material> {
     match dual {
-        DualVar::Item(iq) => {
-            let name = if iq.quality == NORMAL_QUALITY {
-                iq.id.clone()
-            } else {
-                format!("{}@{}", iq.id, iq.quality)
-            };
-            Some((name, FlowKind::Item))
-        }
+        DualVar::Item(item) => Some((qualified_name(item), FlowKind::Item)),
         DualVar::Fluid { name, .. } => Some((name.clone(), FlowKind::Fluid)),
         _ => None,
     }
 }
 
-fn mechanic_display(m: &Mechanic, ctx: &metatorio_core::Context) -> (String, String, bool, f64) {
-    match m {
-        Mechanic::Recipe(rm) => {
-            let name = if rm.recipe.quality == NORMAL_QUALITY {
-                rm.recipe.id.clone()
-            } else {
-                format!("{}@{}", rm.recipe.id, rm.recipe.quality)
-            };
-            let complexity = match rm.machine.id.as_str() {
+fn mechanic_display(
+    row: MechanicComponents<'_>,
+    ctx: &metatorio_core::Context,
+) -> (String, String, bool, f64) {
+    if let Some(machine) = row.machine {
+        if let Some(recipe) = row.recipe {
+            let complexity = match machine.id.as_str() {
                 "oil-refinery" => 2.2,
                 "chemical-plant" | "cryogenic-plant" => 1.25,
                 "foundry" | "electromagnetic-plant" => 1.35,
@@ -262,77 +264,74 @@ fn mechanic_display(m: &Mechanic, ctx: &metatorio_core::Context) -> (String, Str
                 "electric-furnace" | "steel-furnace" | "stone-furnace" => 0.85,
                 _ => 1.0,
             };
-            (name, rm.machine.id.clone(), false, complexity)
+            return (
+                qualified_name(recipe),
+                machine.id.clone(),
+                false,
+                complexity,
+            );
         }
-        Mechanic::Process(m) => {
+        if let Some(process) = row.process {
             // A named intake remains a source even if its provider or
             // choice format changes. Never classify by key text.
-            let mode = m.process.get(ctx.prototype).ok();
+            let mode = process.get(ctx.prototype).ok();
             let site = mode.and_then(|def| def.intake());
             let name = match (mode, site) {
                 (Some(def), Some(site)) => format!("{} · {}", def.title(), site.tile),
                 (Some(def), None) => def.title().into(),
-                _ => m.process.to_string(),
+                _ => process.to_string(),
             };
-            (
+            return (
                 name,
-                m.machine.id.clone(),
+                machine.id.clone(),
                 site.is_some(),
                 if site.is_some() { 0. } else { 1. },
-            )
+            );
         }
-        Mechanic::Mining(mm) => (
-            format!("mine:{}", mm.resource),
-            mm.machine.id.clone(),
-            true,
-            0.0,
-        ),
-        Mechanic::Plant(pm) => (
-            format!("plant:{}", pm.seed.id),
+        if let Some(resource) = row.resource {
+            return (format!("mine:{resource}"), machine.id.clone(), true, 0.);
+        }
+        return (machine.id.clone(), machine.id.clone(), false, 1.);
+    }
+    if let Some(tile) = row.tile {
+        return (format!("dispose:{tile}"), "disposal".into(), true, 0.);
+    }
+    // A shared item or fluid slot does not distinguish what the activity does.
+    match (row.kind, row.item, row.fluid) {
+        (MechanicKind::Plant, Some(seed), _) => (
+            format!("plant:{}", seed.id),
             "agricultural-tower".to_string(),
             true,
-            0.0,
+            0.,
         ),
-        Mechanic::Spoil(sm) => (
-            format!("spoil:{}", sm.item.id),
+        (MechanicKind::Spoil, Some(item), _) => (
+            format!("spoil:{}", item.id),
             "spoil".to_string(),
             false,
             0.6,
         ),
-        Mechanic::ItemLaunch(il) => (
-            format!("launch:{}", il.item.id),
+        (MechanicKind::ItemLaunch, Some(item), _) => (
+            format!("launch:{}", item.id),
             "rocket-silo".to_string(),
             false,
             1.5,
         ),
-        Mechanic::TileDispose(row) => (
-            format!("dispose:{}", row.tile),
-            "disposal".into(),
+        (MechanicKind::ItemFuel, Some(item), _) => {
+            (format!("fuel:{}", item.id), "conversion".into(), true, 0.)
+        }
+        (MechanicKind::FluidFuel, _, Some(fluid)) => {
+            (format!("fuel:{fluid}"), "conversion".into(), true, 0.)
+        }
+        (MechanicKind::FluidHeat, _, Some(fluid)) => {
+            (format!("heat:{fluid}"), "conversion".into(), true, 0.)
+        }
+        (kind, Some(item), _) => (
+            format!("{kind:?}:{}", qualified_name(item)),
+            "other".into(),
             true,
-            0.0,
+            0.,
         ),
-        Mechanic::ItemFuel(row) => (
-            format!("fuel:{}", row.item.id),
-            "conversion".into(),
-            true,
-            0.0,
-        ),
-        Mechanic::FluidFuel(row) => (
-            format!("fuel:{}", row.fluid),
-            "conversion".into(),
-            true,
-            0.0,
-        ),
-        Mechanic::FluidHeat(row) => (
-            format!("heat:{}", row.fluid),
-            "conversion".into(),
-            true,
-            0.0,
-        ),
-        other => match other.references().machine {
-            Some(machine) => (machine.id.clone(), machine.id.clone(), false, 1.0),
-            None => (format!("{other:?}"), "other".to_string(), true, 0.0),
-        },
+        (kind, _, _) => (format!("{kind:?}"), "other".into(), true, 0.),
     }
 }
 

@@ -4,7 +4,7 @@
 use metatorio_runtime::MechanicId;
 use std::collections::{HashMap, HashSet};
 
-use metatorio_core::{Mechanic, NORMAL_QUALITY, mechanic::MechanicKind};
+use metatorio_core::{NORMAL_QUALITY, mechanic::MechanicKind};
 use metatorio_data::{ElectricPoleComponent, store::PrototypeStore};
 
 use super::{DevicePlacement, Planner, Proposal};
@@ -97,7 +97,7 @@ fn pack<'a>(
 ) -> Result<Option<Proposal<'a>>, String> {
     let mut tasks = source
         .activities()
-        .filter(|r| MechanicKind::of(r.mechanic) == kind)
+        .filter(|r| r.mechanic.kind == kind)
         .map(|r| r.sol.mechanic)
         .peekable();
     if tasks.peek().is_none() {
@@ -437,10 +437,13 @@ pub(super) fn assess(demand: &ProductionDemand<'_>, c: &mut Proposal<'_>) -> Res
         let drain = |s: &metatorio_data::types::ElectricEnergySource| {
             s.drain.is_some_and(|d| d.amount != 0.)
         };
-        match row.mechanic {
-            Mechanic::Solar(solar) => {
-                let balance = metatorio_core::solar_balance(&demand.context(), solar)
-                    .ok_or("无法还原光照")?;
+        match row.mechanic.kind {
+            MechanicKind::Solar => {
+                let balance = metatorio_core::expand::solar_balance_components(
+                    &demand.context(),
+                    row.mechanic,
+                )
+                .ok_or("无法还原光照")?;
                 let panel = rec
                     .component::<SolarPanelComponent>()
                     .ok_or("缺少面板原型")?;
@@ -487,7 +490,7 @@ pub(super) fn assess(demand: &ProductionDemand<'_>, c: &mut Proposal<'_>) -> Res
                     }
                 }
             }
-            Mechanic::Generator(_) => {
+            MechanicKind::Generator => {
                 if rec
                     .component::<GeneratorComponent>()
                     .is_some_and(|g| drain(&g.energy_source))
@@ -502,7 +505,7 @@ pub(super) fn assess(demand: &ProductionDemand<'_>, c: &mut Proposal<'_>) -> Res
                     controlled |= (placement.load - previous).abs() > 1e-10;
                 }
             }
-            Mechanic::Boiler(_)
+            MechanicKind::Boiler
                 if a.ports.iter().any(|p| {
                     matches!(
                         p.flow,

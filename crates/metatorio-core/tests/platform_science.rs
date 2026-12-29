@@ -1,5 +1,5 @@
 use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, Mechanic, VirtualScienceMechanic,
+    Context, DualVar, GameState, IdWithQuality, LocalActivity, VirtualScienceMechanic,
 };
 use metatorio_core::{
     expand::expand,
@@ -105,7 +105,7 @@ fn science_values_use_capacity_quality_and_tool_durability_without_machine_bonus
         ("custom", 7.0),
     ] {
         let id = IdWithQuality::new("red", quality);
-        let mechanic = Mechanic::VirtualScience(VirtualScienceMechanic { item: id.clone() });
+        let mechanic = LocalActivity::virtual_science(VirtualScienceMechanic { item: id.clone() });
         let expansion = expand([(0, &mechanic)], &ctx);
         assert_eq!(expansion.len(), 1);
         let variable = &expansion.variables[0];
@@ -118,7 +118,7 @@ fn science_values_use_capacity_quality_and_tool_durability_without_machine_bonus
         );
         let serialized = serde_json::to_value(&mechanic).unwrap();
         assert_eq!(
-            serde_json::from_value::<Mechanic>(serialized).unwrap(),
+            serde_json::from_value::<LocalActivity>(serialized).unwrap(),
             mechanic
         );
     }
@@ -127,7 +127,7 @@ fn science_values_use_capacity_quality_and_tool_durability_without_machine_bonus
         Some(30.0)
     );
     assert!(store.is_science_pack("tech-only"));
-    let invalid = Mechanic::VirtualScience(VirtualScienceMechanic {
+    let invalid = LocalActivity::virtual_science(VirtualScienceMechanic {
         item: IdWithQuality::new("not-science", "normal"),
     });
     assert!(expand([(0, &invalid)], &ctx).is_empty());

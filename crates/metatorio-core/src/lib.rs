@@ -1,7 +1,7 @@
 //! metatorio-core：异星工厂量化工具的核心领域模型与物理/机制展开引擎。
 //!
 //! 本 crate 是整个系统的纯领域层（Domain Core），完全与 GUI 框架、外壳和具体求解器解耦：
-//! - **领域模型**：定义了生产单元 [`Mechanic`]（配方、采矿、反应堆、聚变、变质等）、流标识 [`DualVar`]、
+//! - **领域模型**：定义了生产单元 [`LocalActivity`]（配方、采矿、反应堆、聚变、变质等）、流标识 [`DualVar`]、
 //!   品质体系 [`IdWithQuality`]、跨星球空间坐标 [`Location`] 与 [`LocatedDualVar`]；
 //! - **机制代数展开**：通过 [`expand`](crate::expand::expand) 将具体游戏机制转化为数学规划所需的
 //!   原始变量（[`ExpandedVariable`]）与物质/能量代数流平衡向量（[`Flow`]）；
@@ -39,7 +39,7 @@ pub use location::{
 pub use mechanic::{
     BeaconConfig, BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel,
     FusionGeneratorMechanic, FusionReactorMechanic, GeneratorMechanic, ItemFuelMechanic,
-    ItemLaunchMechanic, LaunchChoice, Mechanic, MiningMechanic, ModuleConfig, PlantMechanic,
+    ItemLaunchMechanic, LaunchChoice, LocalActivity, MiningMechanic, ModuleConfig, PlantMechanic,
     ReactorMechanic, RecipeMechanic, SolarMechanic, SpoilMechanic, TileDisposeMechanic,
     VirtualScienceMechanic,
 };

@@ -2,7 +2,7 @@
 //! retain their original meaning until the user explicitly edits them.
 #[cfg(feature = "highs")]
 use metatorio_core::{
-    AccessibilityOptions, Context, GameState, Mechanic, compute_accessibility, expand::expand,
+    AccessibilityOptions, Context, GameState, compute_accessibility, expand::expand_components,
 };
 use metatorio_core::{Accessible, DualVar, IdWithQuality, Location};
 use metatorio_data::{
@@ -403,11 +403,11 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
     let all = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert!(
         all.iter()
-            .any(|m| matches!(m, Mechanic::Recipe(r) if r.recipe.id == "advanced"))
+            .any(|m| m.components().recipe.is_some_and(|r| r.id == "advanced"))
     );
     assert!(
         !all.iter()
-            .any(|m| matches!(m, Mechanic::Recipe(r) if r.recipe.id == "basic"))
+            .any(|m| m.components().recipe.is_some_and(|r| r.id == "basic"))
     );
     assert!(matches!(
         rt.auto_plan(P, F).unwrap().status,
@@ -423,14 +423,8 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
     assert_eq!(located.len(), 2);
     let original = previous.scope(P, Factory(F)).unwrap();
     let joint = previous.scope(P, Universe(U)).unwrap();
-    assert_eq!(
-        ordinary.factory_entry(0).unwrap(),
-        original.factory_entry(0).unwrap()
-    );
-    assert_eq!(
-        located.universe_entry(0).unwrap(),
-        joint.universe_entry(0).unwrap()
-    );
+    assert_eq!(ordinary.row(0).editor_row(), original.row(0).editor_row());
+    assert_eq!(located.row(0).editor_row(), joint.row(0).editor_row());
     assert!(ordinary.row(1).enabled && located.row(1).enabled);
     let advanced = ordinary.row(1).local().unwrap();
     assert_eq!(advanced.kind, MechanicKind::Recipe);
@@ -443,15 +437,15 @@ fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_rout
 fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
     let mut rt = runtime("basic", "oil-refinery", true, false);
     let ordinary = rt.state().read_scope(P, Factory(F)).unwrap();
-    let old = ordinary.factory_entry(0).unwrap();
+    let old = ordinary.row(0).local().unwrap();
     let store = rt.context_arc(P).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    assert!(expand([((), &old.mechanic)], &ctx).variables.is_empty());
+    assert!(expand_components([((), old)], &ctx).variables.is_empty());
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let recipes: Vec<_> = candidates
         .iter()
-        .filter(|m| matches!(m, Mechanic::Recipe(_)))
+        .filter(|m| m.kind() == MechanicKind::Recipe)
         .collect();
     assert_eq!(recipes.len(), 1);
     let valid = |m: metatorio_core::mechanic::MechanicComponents<'_>| {
@@ -460,7 +454,7 @@ fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
             && m.machine.unwrap().id == "oil-refinery"
     };
     assert!(valid(recipes[0].components()));
-    let expanded = expand([((), recipes[0])], &ctx);
+    let expanded = expand_components([((), recipes[0].components())], &ctx);
     let flow = &expanded.variables[0].flow;
     // 2 products every 2 s at +25% speed. The old machine had +10%.
     assert_eq!(flow[&DualVar::Item("resin".into())], 1.25);

@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_core::{BeaconConfig, Fuel};
 
 mod combustion;
 mod replay;
@@ -88,8 +89,15 @@ fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
     let ctx = Context::new(&store, &game);
     let seed = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
     for (id, returned) in [("extract", true), ("distinct", false)] {
-        let group = seed.groups.iter().find(|g| g.machine.id == "plant" &&
-            matches!(&g.activity, Activity::Recipe(r) if r.id == id && r.quality == "normal")).unwrap();
+        let group = seed
+            .groups
+            .iter()
+            .find(|g| {
+                g.machine().id == "plant"
+                    && g.recipe()
+                        .is_some_and(|r| r.id == id && r.quality == "normal")
+            })
+            .unwrap();
         assert_eq!(&group.added, &[true, false]);
         let extract = item_var("extract");
         // A returned item needs the net matrix column. Only a disjoint
@@ -114,24 +122,23 @@ fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
         };
         for (index, speed) in [(0, 8.), (1, 16.)] {
             let row = group.materialize(index);
-            let Mechanic::Recipe(recipe) = &row else {
-                unreachable!()
-            };
+            let fields = row.components();
+            assert_eq!(fields.recipe.unwrap().id, id);
             let (inputs, products) =
-                metatorio_core::expand::recipe_port_flows(recipe, &ctx).unwrap();
+                metatorio_core::expand::recipe_port_flows_components(fields, &ctx).unwrap();
             if returned {
                 close(inputs[&extract], -speed / 15.);
             } else {
                 assert!(!inputs.contains_key(&extract));
             }
             close(products[&extract], 7.25 * speed / 15.);
-            let column = expand([(0, &row)], &ctx);
+            let column = metatorio_core::expand::expand_one(0, fields, &ctx).unwrap();
             close(
-                column.variables[0].flow[&extract],
+                column.flow[&extract],
                 if returned { 6.25 } else { 7.25 } * speed / 15.,
             );
             close(
-                column.variables[0].flow[&item_var("spice")],
+                column.flow[&item_var("spice")],
                 if returned { -10. } else { 20. } * speed / 15.,
             );
         }
@@ -180,8 +187,14 @@ fn cancellations_must_not_hide_the_only_improving_column() {
     options.major_quality = 0;
     let ctx = Context::new(&store, &game);
     let group = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default())
-        .groups.into_iter().find(|g| g.machine.id == "grid" &&
-            matches!(&g.activity, Activity::Recipe(r) if r.id == "grid" && r.quality == "normal")).unwrap();
+        .groups
+        .into_iter()
+        .find(|g| {
+            g.machine().id == "grid"
+                && g.recipe()
+                    .is_some_and(|r| r.id == "grid" && r.quality == "normal")
+        })
+        .unwrap();
     assert!(group.scalable_recipe().is_some());
     assert_eq!(&group.added, &[true, false]);
     let a = item_var("ore");
@@ -417,9 +430,10 @@ fn a_downgraded_output_can_be_the_only_priced_provider() {
     let mut group = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default())
         .groups
         .into_iter()
-        .find(
-            |g| matches!(&g.activity, Activity::Recipe(r) if r.id == "grid" && r.quality == "rare"),
-        )
+        .find(|g| {
+            g.recipe()
+                .is_some_and(|r| r.id == "grid" && r.quality == "rare")
+        })
         .unwrap();
     assert!(group.scalable_recipe().is_some());
     group.added.fill(false);
@@ -463,9 +477,15 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
         .groups
         .into_iter()
         .filter(|group| {
-            group.machine.id == "liquid"
-                && group.beacons.is_empty()
-                && matches!(&group.activity, Activity::Recipe(r) if r.quality == "normal")
+            group.machine().id == "liquid"
+                && group
+                    .template
+                    .references()
+                    .modules
+                    .unwrap()
+                    .beacons
+                    .is_empty()
+                && group.recipe().is_some_and(|r| r.quality == "normal")
         })
         .collect();
     assert_eq!(groups.len(), 2, "two fuels, no water or anonymous inlet");
@@ -485,7 +505,7 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
         let Some(Fuel::Fluid {
             fluid,
             temperature: None,
-        }) = group.fuel.as_deref()
+        }) = group.template.references().fuel
         else {
             panic!()
         };
@@ -547,7 +567,7 @@ fn all_columns_and_signed_dependencies_cover_full_expansion() {
     let mut covered = HashSet::new();
     for group in &groups {
         let (inputs, outputs) = pricing_group_io(group, &ctx);
-        covered.insert(group.machine.id.as_str());
+        covered.insert(group.machine().id.as_str());
         for (idx, &added) in group.added.iter().enumerate() {
             let mech = group.materialize(idx);
             for var in expand([(0, &mech)], &ctx).variables {
@@ -571,12 +591,16 @@ fn all_columns_and_signed_dependencies_cover_full_expansion() {
         }
     }
     assert_eq!(covered.len(), 8, "missing fixture coverage: {covered:?}");
-    assert!(groups.iter().any(|g| !g.beacons.is_empty()));
+    assert!(
+        groups
+            .iter()
+            .any(|g| !g.template.references().modules.unwrap().beacons.is_empty())
+    );
     assert_eq!(unique, delayed.len());
 
     // A class may lose duplicate configurations but must retain every distinct
     // column. Compare actual row IDs and exact floating point bits, including cost.
-    let signatures = |candidates: &[Mechanic]| {
+    let signatures = |candidates: &[LocalActivity]| {
         expand(candidates.iter().enumerate(), &ctx)
             .variables
             .into_iter()
@@ -618,7 +642,10 @@ fn worker_observes_cancellation_and_no_partial_scan_is_accepted() {
             crate::column_gen::limits::Objective::uncapped(false),
         )
     });
-    let group = groups.iter_mut().find(|g| g.machine.id == "grid").unwrap();
+    let group = groups
+        .iter_mut()
+        .find(|g| g.machine().id == "grid")
+        .unwrap();
     group.combos = vec![group.combos[0].clone(); 4096].into();
     group.added = vec![false; group.combos.len()];
     let worker = rayon::ThreadPoolBuilder::new()
@@ -716,7 +743,7 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                             expected -= pi * rate;
                             scale += (pi * rate).abs();
                             if matches!(key, DualVar::Item(_))
-                                && matches!(mechanics[i], Mechanic::Recipe(_))
+                                && mechanics[i].components().recipe.is_some()
                             {
                                 let extra = rate.abs() * penalty;
                                 let charge = if phase_one { 0. } else { extra } + shadow * extra;

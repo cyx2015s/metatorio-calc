@@ -461,8 +461,8 @@ mod tests {
 
     #[test]
     fn recipe_item_flow_penalty_scales_with_total_item_io() {
-        use metatorio_core::{DualVar, Flow, Mechanic, RecipeMechanic};
-        let mech = Mechanic::Recipe(RecipeMechanic::default());
+        use metatorio_core::{DualVar, Flow, LocalActivity, RecipeMechanic};
+        let mech = LocalActivity::recipe(RecipeMechanic::default());
         let mut flow = Flow::default();
         flow.insert(
             DualVar::Item(IdWithQuality::new("copper-plate", "normal")),

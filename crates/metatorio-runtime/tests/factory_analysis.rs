@@ -5,8 +5,8 @@ mod planner;
 use planner::PlanMode;
 
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-    Mechanic, RecipeMechanic,
+    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
+    Location, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -117,7 +117,7 @@ fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runti
         .map(|(i, name)| MechanicEntry {
             id: MechanicId(10 + i as u64),
             enabled: true,
-            mechanic: Mechanic::Recipe(RecipeMechanic {
+            mechanic: LocalActivity::recipe(RecipeMechanic {
                 recipe: id(name),
                 machine: id("assembler"),
                 module_config: Default::default(),

@@ -6,7 +6,7 @@ use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
 use crate::document::UniverseMechanicEntry;
 use crate::id::MechanicId;
 use crate::{analysis::Budget, flow::FlowKey as Key};
-use metatorio_core::{DualVar, LocatedMechanic, Mechanic};
+use metatorio_core::{DualVar, LocalActivity, LocatedMechanic};
 use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
 
@@ -242,16 +242,16 @@ pub(crate) struct Expected {
 
 pub(crate) fn factory<'a>(
     store: &metatorio_data::store::PrototypeStore,
-    used: &mut Vec<Mechanic>,
-    retained: impl Iterator<Item = &'a Mechanic>,
-    witnesses: impl Iterator<Item = &'a Mechanic>,
+    used: &mut Vec<LocalActivity>,
+    retained: impl Iterator<Item = &'a LocalActivity>,
+    witnesses: impl Iterator<Item = &'a LocalActivity>,
     budgets: &[Budget],
     expected: Expected,
-    build: impl Fn(&[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId>,
+    build: impl Fn(&[LocalActivity]) -> BalanceModel<DualVar, ExpandedVarId>,
 ) -> Result<usize, RuntimeError> {
     // Order can affect the numerical basis. Keep any necessary zero-load
     // witnesses at the end, in the same order as their successful probe.
-    used.sort_by_key(|m| crate::document::MechanicKind::of(m) as u8);
+    used.sort_by_key(|m| m.kind() as u8);
     certify(
         used,
         retained,

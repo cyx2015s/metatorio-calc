@@ -11,7 +11,7 @@ use planner::PlanMode;
 
 use metatorio_core::{
     Context, DualVar, Flow, GameState, GeneratorMechanic, IdWithQuality, ItemFuelMechanic,
-    Mechanic, RecipeMechanic,
+    LocalActivity, RecipeMechanic,
     expand::{expand, recipe_port_flows},
 };
 use metatorio_data::{ItemComponent, profile, store::PrototypeStore};
@@ -42,7 +42,7 @@ fn recipe(machine: &str, id: &str) -> RecipeMechanic {
     }
 }
 
-fn flow(ctx: &Context, mechanic: Mechanic) -> Flow {
+fn flow(ctx: &Context, mechanic: LocalActivity) -> Flow {
     let columns = expand([((), &mechanic)], ctx);
     columns
         .variables
@@ -78,9 +78,9 @@ fn incubator(ctx: &Context, choice: &str) {
             (alternate, old)
         };
         replaced(ctx.prototype, retired, active);
-        let absent = Mechanic::Recipe(recipe(INCUBATOR, retired));
+        let absent = LocalActivity::recipe(recipe(INCUBATOR, retired));
         assert!(expand([((), &absent)], ctx).variables.is_empty());
-        let output = flow(ctx, Mechanic::Recipe(recipe(INCUBATOR, active)));
+        let output = flow(ctx, LocalActivity::recipe(recipe(INCUBATOR, active)));
         close(output[&DualVar::Electricity], -620_000.);
         output
     };
@@ -130,7 +130,7 @@ fn script_towers(ctx: &Context, case: &str) {
         );
     }
     assert!(store.entity("hidden-beacon-turd").is_none());
-    let array = flow(ctx, Mechanic::Recipe(recipe("data-array", SAMPLE)));
+    let array = flow(ctx, LocalActivity::recipe(recipe("data-array", SAMPLE)));
     // 1.2 MW operating power and 40 kW idle drain. Booster's +20 means
     // +2000%, not +20%. Solar-p changes speed as well as consumption.
     let (speed, yield_per_craft, watts) = match case {
@@ -144,7 +144,7 @@ fn script_towers(ctx: &Context, case: &str) {
     if case == "path2" {
         // dbwt grants a recipe; the returned sample is not new production.
         let row = recipe("data-array", "earth-generic-sample-duplication");
-        let output = flow(ctx, Mechanic::Recipe(row));
+        let output = flow(ctx, LocalActivity::recipe(row));
         close(output[&item("earth-generic-sample")], 1. / 40.);
     } else {
         assert!(store.recipe_retired("earth-generic-sample-duplication"));
@@ -155,7 +155,7 @@ fn script_towers(ctx: &Context, case: &str) {
         let mut farm = recipe("fawogae-plantation-mk02", "fawogae-1");
         farm.module_config.modules.push("fawogae".into());
         let speed = if case == "path1" { 0.25 } else { 0.05 };
-        let farm = flow(ctx, Mechanic::Recipe(farm));
+        let farm = flow(ctx, LocalActivity::recipe(farm));
         close(farm[&item("fawogae-spore")], -3. * speed / 100.);
         close(farm[&item("fawogae")], 7. * speed / 100.);
     }
@@ -177,14 +177,14 @@ fn generator(ctx: &Context, upgraded: bool) {
     assert_eq!(placement.place_result, active);
     let unit = flow(
         ctx,
-        Mechanic::Generator(GeneratorMechanic {
+        LocalActivity::generator(GeneratorMechanic {
             generator: active.into(),
             ..Default::default()
         }),
     );
     let fuel = flow(
         ctx,
-        Mechanic::ItemFuel(ItemFuelMechanic {
+        LocalActivity::item_fuel(ItemFuelMechanic {
             item: "charged-auog".into(),
         }),
     );
@@ -212,7 +212,7 @@ fn laser(ctx: &Context) {
     replaced(ctx.prototype, "full-render-fish", "full-render-fish-laser");
     let row = recipe(SLAUGHTER, "full-render-fish-laser");
     let (inputs, outputs) = recipe_port_flows(&row, ctx).unwrap();
-    let net = flow(ctx, Mechanic::Recipe(row));
+    let net = flow(ctx, LocalActivity::recipe(row));
     let turret = item("laser-turret");
     close(inputs[&turret] * 30., -1.);
     close(outputs[&turret] * 30., 0.999);
@@ -261,7 +261,7 @@ fn force_exports_have_the_expected_physical_columns_and_plans() {
             replaced(&store, "full-render-vrauks", "full-render-vrauks-lard");
             let row = flow(
                 &ctx,
-                Mechanic::Recipe(recipe(SLAUGHTER, "full-render-vrauks-lard")),
+                LocalActivity::recipe(recipe(SLAUGHTER, "full-render-vrauks-lard")),
             );
             close(row[&item("meat")], 4. / 10.);
             close(row[&fluid("grease", [10, 100])], -3. / 10.);
@@ -285,7 +285,7 @@ fn force_exports_have_the_expected_physical_columns_and_plans() {
             replaced(&store, "py-science-pack-1", "py-science-pack-1-turd");
             let row = flow(
                 &ctx,
-                Mechanic::Recipe(recipe("research-center-mk01", "py-science-pack-1-turd")),
+                LocalActivity::recipe(recipe("research-center-mk01", "py-science-pack-1-turd")),
             );
             close(row[&item("chitin")], -5. / 15.);
             close(row[&item("py-science-pack-1")], 5. / 15.);

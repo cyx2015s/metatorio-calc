@@ -6,7 +6,9 @@ mod planner;
 #[cfg(feature = "highs")]
 use planner::PlanMode;
 
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
+use metatorio_core::{
+    DualVar, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, FactoryAction, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime,
@@ -350,10 +352,13 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
         let [LocatedMechanic::Local(local)] = selected else {
             panic!("expected one machine: {selected:?}");
         };
-        let Mechanic::Recipe(row) = &local.mechanic else {
-            panic!("expected a recipe: {local:?}");
-        };
-        row.recipe.id.clone()
+        local
+            .mechanic
+            .components()
+            .recipe
+            .unwrap_or_else(|| panic!("expected a recipe: {local:?}"))
+            .id
+            .clone()
     };
 
     // The original 1 second cycle produces two units (+100%). An alternate
@@ -425,7 +430,7 @@ fn universe_preview_reuses_only_the_matching_planets_solar_environment() {
             .map(|(index, location)| {
                 let mechanic = LocatedMechanic::Local(LocalLocatedMechanic {
                     location,
-                    mechanic: Mechanic::Solar(SolarMechanic {
+                    mechanic: LocalActivity::solar(SolarMechanic {
                         solar_panel: IdWithQuality::from("panel"),
                         accumulator: IdWithQuality::from("storage"),
                     }),

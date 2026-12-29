@@ -125,7 +125,7 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
             item(bad)
         };
         // No selected input, launch silo or computed flows are required.
-        let blank = serde_json::to_value(kind.default_mechanic().unwrap()).unwrap();
+        let blank = serde_json::to_value(kind.default_activity().unwrap()).unwrap();
         let mut rt = Runtime::from_document(document(blank, false)).unwrap();
         rt.install_context("game".into(), store.clone()).unwrap();
         for target in [Factory(F), Universe(U)] {
@@ -440,7 +440,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
         let preview = |action| {
             scope.inspect_local_edit(store, id, action, |old, row| {
                 assert_eq!(old, ore);
-                row.to_mechanic().unwrap()
+                row.to_activity().unwrap()
             })
         };
         assert!(preview(SetResource("missing".into())).is_err());

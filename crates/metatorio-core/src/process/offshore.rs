@@ -2,7 +2,7 @@
 //! equipment supplies flow, power, drain and emissions. The identity
 //! carries no cached coefficients. All hosts use the same choice codec.
 use super::{FrozenProcess, Intake, Mechanism, Physical, ProcessKey, ProcessMechanic, Support};
-use crate::{DualVar, Flow, Mechanic, NORMAL_QUALITY, Temperature, energy::pump_load};
+use crate::{DualVar, Flow, LocalActivity, NORMAL_QUALITY, Temperature, energy::pump_load};
 use metatorio_data::{
     OffshorePumpComponent, QualityComponent, TileComponent,
     store::{PrototypeCatalog, PrototypeGroup},
@@ -148,10 +148,10 @@ impl Choice {
     }
 }
 
-impl From<Choice> for Mechanic {
+impl From<Choice> for LocalActivity {
     fn from(choice: Choice) -> Self {
         let process = choice.key();
-        Self::Process(ProcessMechanic {
+        Self::process(ProcessMechanic {
             process,
             machine: choice.machine,
         })

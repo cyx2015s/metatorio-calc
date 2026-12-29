@@ -6,7 +6,7 @@ use std::{
 };
 
 use metatorio_core::{
-    BeaconConfig, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic, ModuleConfig,
+    BeaconConfig, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location, ModuleConfig,
 };
 use metatorio_data::store::PrototypeStore;
 
@@ -61,7 +61,7 @@ use crate::message::{
 
 /// 只能由已核对输入的规划或分析任务提交，消息协议中没有此类型。
 pub(crate) enum ProductionPlan {
-    Factory(FactoryId, Vec<Mechanic>),
+    Factory(FactoryId, Vec<LocalActivity>),
     Universe(crate::UniverseId, Vec<LocatedMechanic>),
 }
 
@@ -2140,7 +2140,7 @@ mod tests {
         state: &mut RuntimeState,
         project: ProjectId,
         factory: FactoryId,
-        rows: Vec<Mechanic>,
+        rows: Vec<LocalActivity>,
     ) -> DispatchResult {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
         state
@@ -2161,7 +2161,7 @@ mod tests {
     fn mechanic_writeback_goes_through_reducer_bookkeeping() {
         let (mut state, project, factory) = state_with_factory();
         let recipe = MechanicKind::Recipe
-            .default_mechanic()
+            .default_activity()
             .expect("recipe 机制可用");
         let before = state.session.revision;
 
@@ -2194,7 +2194,7 @@ mod tests {
     fn preserving_auto_plan_appends_without_changing_existing_ids_or_enabled_flags() {
         let (mut state, project, factory) = state_with_factory();
         let make = |name: &str| {
-            Mechanic::Recipe(metatorio_core::RecipeMechanic {
+            LocalActivity::recipe(metatorio_core::RecipeMechanic {
                 recipe: metatorio_core::IdWithQuality::new(name, "normal"),
                 machine: metatorio_core::IdWithQuality::new("machine", "normal"),
                 module_config: Default::default(),
@@ -2276,7 +2276,7 @@ mod tests {
     fn auto_plan_writeback_forces_strict_source() {
         let (mut state, project, factory) = state_with_factory();
         let recipe = MechanicKind::Recipe
-            .default_mechanic()
+            .default_activity()
             .expect("recipe 机制可用");
         assert!(
             !factory_rows(&state, project, factory).strict_source(),

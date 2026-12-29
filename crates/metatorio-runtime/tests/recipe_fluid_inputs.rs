@@ -1,6 +1,6 @@
 #[cfg(feature = "highs")]
 use metatorio_core::IdWithQuality;
-use metatorio_core::{Context, GameState, Mechanic, RecipeMechanic, expand::expand};
+use metatorio_core::{Context, GameState, LocalActivity, RecipeMechanic, expand::expand};
 use metatorio_data::{CraftingMachineComponent, store::PrototypeStore};
 #[cfg(feature = "highs")]
 use metatorio_runtime::auto_plan::{EnumerateOptions, enumerate_all};
@@ -51,10 +51,9 @@ fn ammonia_fluid_smelting_enumerates_only_input_capable_machines_even_when_prefe
     for recipe in ["reduce-iron-chloride", "reduce-copper-chloride"] {
         let machines: Vec<_> = candidates
             .iter()
-            .filter_map(|candidate| match candidate {
-                Mechanic::Recipe(m) if m.recipe.id == recipe => Some(m.machine.id.as_str()),
-                _ => None,
-            })
+            .map(LocalActivity::components)
+            .filter(|m| m.recipe.is_some_and(|r| r.id == recipe))
+            .map(|m| m.machine.unwrap().id.as_str())
             .collect();
         assert_eq!(
             machines,
@@ -62,7 +61,13 @@ fn ammonia_fluid_smelting_enumerates_only_input_capable_machines_even_when_prefe
             "{recipe}: no input-less furnace may be enumerated"
         );
     }
-    assert!(candidates.iter().any(|candidate|matches!(candidate,Mechanic::Recipe(m) if m.recipe.id=="dry-smelting"&&m.machine.id=="stone-furnace")),"solid-only recipes still work in stone furnaces");
+    assert!(
+        candidates.iter().map(LocalActivity::components).any(|m| {
+            m.recipe.is_some_and(|r| r.id == "dry-smelting")
+                && m.machine.unwrap().id == "stone-furnace"
+        }),
+        "solid-only recipes still work in stone furnaces"
+    );
 }
 
 #[test]
@@ -80,7 +85,7 @@ fn imported_or_manual_invalid_machine_cannot_expand_fluid_recipe() {
         ("assembling-machine-1", false),
         ("blast-furnace", true),
     ] {
-        let mechanic = Mechanic::Recipe(RecipeMechanic {
+        let mechanic = LocalActivity::recipe(RecipeMechanic {
             recipe: "reduce-iron-chloride".into(),
             machine: machine.into(),
             ..Default::default()

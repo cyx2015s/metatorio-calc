@@ -2,11 +2,11 @@
 use super::PlanMode;
 use std::time::Instant;
 
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, LpSolver, ProjectId, Runtime, UniverseId, UniverseSolveResult,
-    UniverseSolveStatus, analysis::AnalysisScope,
+    UniverseSolveStatus, analysis::AnalysisScope, state::read::ReadContent,
 };
 use serde_json::json;
 
@@ -162,37 +162,32 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
         rows.len(),
         3,
         "caps={n_caps}; rows={:?}; solution={mechanics:?}",
-        (0..rows.len())
-            .map(|i| rows.universe_entry(i).unwrap())
-            .collect::<Vec<_>>()
+        rows.rows().map(|row| row.editor_row()).collect::<Vec<_>>()
     );
     assert_eq!(mechanics.len(), 3);
     let mut seen = [false; 3];
-    for i in 0..rows.len() {
-        let row = rows.universe_entry(i).unwrap();
+    for row in rows.rows() {
         assert!(row.enabled);
         let used = mechanics.iter().find(|m| m.mechanic == row.id).unwrap();
-        assert_eq!(&used.location, row.mechanic.location());
-        let (slot, amount, unit_cost) = match &row.mechanic {
-            LocatedMechanic::Local(local) => {
-                assert_eq!(local.location, Location::planet("fulgora"));
-                let Mechanic::Recipe(r) = &local.mechanic else {
-                    panic!("{row:?}")
-                };
-                assert_eq!(r.machine, id("electromagnetic-plant"));
-                assert_eq!(r.recipe, id(PACK));
-                assert_eq!(r.module_config.modules, vec![id(SPEED); 5]);
-                assert!(r.module_config.beacons.is_empty());
+        assert_eq!(Some(&used.location), row.location);
+        let (slot, amount, unit_cost) = match row.content {
+            ReadContent::Local(r) => {
+                assert_eq!(used.location, Location::planet("fulgora"));
+                assert_eq!(r.machine, Some(&id("electromagnetic-plant")));
+                assert_eq!(r.recipe, Some(&id(PACK)));
+                let modules = r.modules.unwrap();
+                assert_eq!(modules.modules, vec![id(SPEED); 5]);
+                assert!(modules.beacons.is_empty());
                 (0, plants, 16.)
             }
-            LocatedMechanic::RocketExport(c) => {
-                assert_eq!(c.location, Location::planet("fulgora"));
-                assert_eq!(c.item, id(PACK));
+            ReadContent::RocketExport(item) => {
+                assert_eq!(used.location, Location::planet("fulgora"));
+                assert_eq!(item, &id(PACK));
                 (1, export, 1.)
             }
-            LocatedMechanic::OrbitalDrop(c) => {
-                assert_eq!(c.location, Location::planet("nauvis"));
-                assert_eq!(c.item, id(PACK));
+            ReadContent::OrbitalDrop(item) => {
+                assert_eq!(used.location, Location::planet("nauvis"));
+                assert_eq!(item, &id(PACK));
                 (2, dropped, 1.)
             }
         };

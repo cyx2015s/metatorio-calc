@@ -3,7 +3,7 @@
 use super::*;
 #[path = "enumerated/candidate_prices.rs"]
 mod candidate_prices;
-use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, Mechanic, RecipeMechanic};
+use metatorio_core::{LocalActivity, LocatedDualVar, LocatedMechanic, Location, RecipeMechanic};
 use metatorio_runtime::{
     MechanicEntry, MechanicId, MechanicKind, UniverseId,
     analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, Budget, Indicator, PlanColumn},
@@ -111,7 +111,7 @@ fn saved(id: u64, enabled: bool, recipe: &str, n: usize) -> MechanicEntry {
     MechanicEntry {
         id: MechanicId(id),
         enabled,
-        mechanic: Mechanic::Recipe(RecipeMechanic {
+        mechanic: LocalActivity::recipe(RecipeMechanic {
             recipe: recipe.into(),
             machine: "press".into(),
             fuel: None,
@@ -278,7 +278,7 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
             MechanicEntry {
                 id: MechanicId(82),
                 enabled: false,
-                mechanic: Mechanic::FluidHeat(metatorio_core::mechanic::FluidHeatMechanic {
+                mechanic: LocalActivity::fluid_heat(metatorio_core::mechanic::FluidHeatMechanic {
                     fluid: "steam".into(),
                     temperature: Some(165.into()),
                 }),
@@ -317,14 +317,14 @@ fn only_a_required_steam_producer_gets_a_real_module_loadout_after_apply() {
                     assert_eq!(active.len(), 1 + usize::from(cold));
                     assert!(active.iter().all(|row| row.amount > 0.));
                     let witness = active.iter().find(|row| {
-                        matches!(&row.column,
-                    PlanColumn::Factory(Mechanic::Recipe(r)) if r.recipe.id=="witness")
+                        matches!(&row.column, PlanColumn::Factory(m)
+                            if m.components().recipe.is_some_and(|r| r.id == "witness"))
                     });
                     assert_eq!(witness.is_some(), cold);
                     if let Some(row) = witness {
-                        assert!(
-                            matches!(&row.column,PlanColumn::Factory(Mechanic::Recipe(r))
-                        if r.module_config.modules.len()==130)
+                        assert_eq!(
+                            row.column.local().unwrap().modules.unwrap().modules.len(),
+                            130
                         );
                         assert!((row.amount - 1. / 131.).abs() < 1e-8);
                     }
@@ -665,25 +665,23 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
                 },
             ];
             let mut heated = saved(8, false, "second", 7);
-            let Mechanic::Recipe(m) = &mut heated.mechanic else {
-                panic!()
-            };
-            m.machine = "thermal".into();
-            m.recipe.quality = "rare".into();
-            m.fuel = Some(Fuel::Fluid {
+            assert_eq!(heated.mechanic.kind(), MechanicKind::Recipe);
+            let m = heated.mechanic.components_mut();
+            *m.machine.unwrap() = "thermal".into();
+            m.recipe.unwrap().quality = "rare".into();
+            *m.fuel.unwrap() = Some(Fuel::Fluid {
                 fluid: "steam".into(),
                 temperature: Some(165.into()),
             });
-            m.module_config.beacons.push(tower.clone());
-            m.module_config.modules = vec!["a".into(); 7];
+            let modules = m.modules.unwrap();
+            modules.beacons.push(tower.clone());
+            modules.modules = vec!["a".into(); 7];
             let mut first = heated.clone();
             first.id = MechanicId(9);
             first.enabled = true;
-            let Mechanic::Recipe(m) = &mut first.mechanic else {
-                panic!()
-            };
-            m.recipe = "stamp".into();
-            m.module_config.modules = vec!["a".into(), "b".into()];
+            let m = first.mechanic.components_mut();
+            *m.recipe.unwrap() = "stamp".into();
+            m.modules.unwrap().modules = vec!["a".into(), "b".into()];
             let mut unsorted = saved(11, true, "stamp", 2);
             unsorted.mechanic.components_mut().modules.unwrap().modules =
                 vec!["b".into(), "a".into()];

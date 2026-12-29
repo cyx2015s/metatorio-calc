@@ -1,7 +1,7 @@
 //! Inlet, electrical outlet and exhaust are measured separately. The reference
 //! rates below come from the isolated Factorio 2.1.28 generator probe.
 use metatorio_core::{
-    Context, DualVar, GameState, GeneratorMechanic, IdWithQuality, Mechanic, expand::expand,
+    Context, DualVar, GameState, GeneratorMechanic, IdWithQuality, LocalActivity, expand::expand,
 };
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ fn check(dump: &Value, temp: i32, [input, watts, wasted, emissions]: [f64; 4]) {
         temperature: [t.into(); 2],
     };
     for (quality, scale) in [("normal", 1.), ("rare", 1.6)] {
-        let row = Mechanic::Generator(GeneratorMechanic {
+        let row = LocalActivity::generator(GeneratorMechanic {
             generator: IdWithQuality::new("engine", quality),
             fluid: "feed".into(),
             temperature: Some(temp.into()),
@@ -156,7 +156,7 @@ fn expanded_columns_match_the_game_meters() {
         let name = r["first"]["fluid"].as_str().unwrap();
         let t =
             metatorio_core::Temperature::new(r["first"]["temperature"].as_f64().unwrap()).unwrap();
-        let mechanic = Mechanic::Generator(GeneratorMechanic {
+        let mechanic = LocalActivity::generator(GeneratorMechanic {
             generator: IdWithQuality::new(id, quality),
             fluid: name.into(),
             temperature: Some(t),

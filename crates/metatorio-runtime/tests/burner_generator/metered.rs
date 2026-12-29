@@ -1,6 +1,6 @@
 use super::*;
 use metatorio_core::{
-    GeneratorMechanic, ItemFuelMechanic, LocalLocatedMechanic, LocatedMechanic, Mechanic,
+    GeneratorMechanic, ItemFuelMechanic, LocalActivity, LocalLocatedMechanic, LocatedMechanic,
 };
 use metatorio_runtime::{
     analysis::{Budget, Indicator},
@@ -52,14 +52,14 @@ fn scenario(fuel: Option<&str>, cap: bool) -> Runtime {
     for (id, mechanic) in [
         (
             10,
-            Mechanic::Generator(GeneratorMechanic {
+            LocalActivity::generator(GeneratorMechanic {
                 generator: "wheel".into(),
                 ..Default::default()
             }),
         ),
         (
             11,
-            Mechanic::ItemFuel(ItemFuelMechanic {
+            LocalActivity::item_fuel(ItemFuelMechanic {
                 item: fuel.unwrap_or("charged").into(),
             }),
         ),

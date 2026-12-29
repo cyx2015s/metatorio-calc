@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 use metatorio_core::GameState;
-use metatorio_core::{Context, DualVar, IdWithQuality, Mechanic, NORMAL_QUALITY, Temperature};
+use metatorio_core::{Context, DualVar, IdWithQuality, ModuleConfig, NORMAL_QUALITY, Temperature};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::analysis::{EquipmentDelta, SolvedLoads};
 pub use metatorio_runtime::beacon_strategy::entity_footprint as entity_tile_footprint;
@@ -300,10 +300,7 @@ impl ProductionDemand<'_> {
         &self,
         options: &crate::LayoutOptions,
     ) -> Result<FactoryPlan, ExtractError> {
-        let mut plan = if !self
-            .activities()
-            .any(|row| matches!(row.mechanic, Mechanic::Recipe(_)))
-        {
+        let mut plan = if !self.activities().any(|row| row.mechanic.recipe.is_some()) {
             self.equipment_plan(self.registry.output_container())?
         } else {
             self.material_plan(options)?
@@ -347,21 +344,23 @@ pub(crate) fn material_minimum(duty: f64) -> usize {
 /// One homogeneous physical loadout for an unchanged receiver. Multiple
 /// heterogeneous towers need a different realization certificate.
 pub(crate) fn recipe_beacon<'a>(
-    rm: &'a metatorio_core::RecipeMechanic,
+    recipe: &IdWithQuality,
+    machine: &IdWithQuality,
+    modules: &'a ModuleConfig,
     store: &PrototypeStore,
 ) -> Result<Option<(&'a metatorio_core::BeaconConfig, BranchBeaconSpec)>, ExtractError> {
-    let mut towers = rm.module_config.placed_beacons(store, &rm.machine.id);
+    let mut towers = modules.placed_beacons(store, &machine.id);
     let Some(bc) = towers.next() else {
         return Ok(None);
     };
-    let unsupported = || ExtractError::UnsupportedBeacon(rm.recipe.id.clone());
+    let unsupported = || ExtractError::UnsupportedBeacon(recipe.id.clone());
     if towers.next().is_some() {
         return Err(unsupported());
     }
-    let recipe = store
-        .get(metatorio_data::store::PrototypeGroup::Recipe, &rm.recipe.id)
+    let record = store
+        .get(metatorio_data::store::PrototypeGroup::Recipe, &recipe.id)
         .and_then(|r| r.component::<metatorio_data::RecipeComponent>());
-    let geometry = BeaconRow::for_recipe(store, &rm.machine.id, &bc.beacon, recipe)
+    let geometry = BeaconRow::for_recipe(store, &machine.id, &bc.beacon, record)
         .for_config(bc.count, bc.share)
         .ok_or_else(unsupported)?;
     let slots = effective_beacon_module_slots(store, &bc.beacon);
@@ -409,21 +408,27 @@ pub(crate) fn material_plan(
     let mut curves = BTreeMap::new();
     let mut exposures = BTreeMap::new();
     // Only borrow a loadout that is already used by a solved column.
-    let nearby = demand.activities().find_map(|row| match row.mechanic {
-        Mechanic::Recipe(r) => r
-            .module_config
-            .placed_beacons(store, &r.machine.id)
+    let nearby = demand.activities().find_map(|row| {
+        let fields = row.mechanic;
+        fields.recipe?;
+        fields
+            .modules?
+            .placed_beacons(store, &fields.machine?.id)
             .next()
-            .cloned(),
-        _ => None,
     });
     let mut offsite = Vec::new();
     let mut onsite = Vec::new();
     for row in demand.activities() {
         let sol = row.sol;
-        let Mechanic::Recipe(rm) = row.mechanic else {
+        let Some(recipe) = row.mechanic.recipe else {
             offsite.push(crate::BlueprintActivity::from_row(row, demand)?);
             continue;
+        };
+        let (Some(machine), Some(modules)) = (row.mechanic.machine, row.mechanic.modules) else {
+            return Err(ExtractError::Mechanic(format!(
+                "机制 #{} 缺少生产设备或插件配置",
+                sol.mechanic.0
+            )));
         };
         if sol.amount >= usize::MAX as f64 {
             return Err(ExtractError::Mechanic(format!(
@@ -464,9 +469,9 @@ pub(crate) fn material_plan(
             }
         }
 
-        let is_direct_drop = crate::catalog::is_direct_drop_machine(store, &rm.machine.id);
-        let can_mirror = crate::catalog::can_mirror_machine(store, &rm.machine.id);
-        let raw_fp = entity_tile_footprint(store, &rm.machine.id);
+        let is_direct_drop = crate::catalog::is_direct_drop_machine(store, &machine.id);
+        let can_mirror = crate::catalog::can_mirror_machine(store, &machine.id);
+        let raw_fp = entity_tile_footprint(store, &machine.id);
         // Recycler faces East (4), rotating its 2x4 North footprint to 4x2 so its chute drops East!
         let footprint = if is_direct_drop {
             (raw_fp.1, raw_fp.0)
@@ -474,20 +479,20 @@ pub(crate) fn material_plan(
             raw_fp
         };
         let machine_count = material_minimum(sol.amount);
-        let machine_modules: Vec<(String, String)> = rm
-            .module_config
-            .placed_modules(store, &rm.machine.id)
+        let machine_modules: Vec<(String, String)> = modules
+            .placed_modules(store, &machine.id)
             .iter()
             .map(|m| (m.id.clone(), m.quality.clone()))
             .collect();
 
-        let (local, beacon) = recipe_beacon(rm, store)?.unzip();
+        let (local, beacon) = recipe_beacon(recipe, machine, modules, store)?.unzip();
 
         if !options.search.fixed_beacons
-            && let Some(field) = local.or(nearby.as_ref())
-            && let Some(mut profile) = capacity::Exposure::new(rm, &row.flows, &ctx, field)
+            && let Some(field) = local.or(nearby)
+            && let Some(mut profile) =
+                capacity::Exposure::new(row.mechanic, &row.flows, &ctx, field)
         {
-            if let Some(max) = proto_meta.receiver_limit_for(&rm.machine.id, &field.beacon.id) {
+            if let Some(max) = proto_meta.receiver_limit_for(&machine.id, &field.beacon.id) {
                 profile.limit_receivers(max);
             }
             // With one receiver and a single transmitter there is
@@ -502,10 +507,10 @@ pub(crate) fn material_plan(
         units.push(BranchSpec {
             activity: Some(sol.mechanic),
             index: units.len(),
-            recipe: rm.recipe.id.clone(),
-            recipe_quality: rm.recipe.quality.clone(),
-            machine: rm.machine.id.clone(),
-            machine_quality: rm.machine.quality.clone(),
+            recipe: recipe.id.clone(),
+            recipe_quality: recipe.quality.clone(),
+            machine: machine.id.clone(),
+            machine_quality: machine.quality.clone(),
             exact_machines: sol.amount,
             machine_count,
             footprint,
@@ -516,7 +521,7 @@ pub(crate) fn material_plan(
             beacon,
             item_inputs,
             item_outputs,
-            catalyst_items: proto_meta.recipe_catalysts(&rm.recipe.id).to_vec(),
+            catalyst_items: proto_meta.recipe_catalysts(&recipe.id).to_vec(),
             fluid_inputs,
             fluid_outputs,
         });
@@ -1081,24 +1086,28 @@ pub(crate) fn expanded_rows<'a>(
                 sol.mechanic
             )));
         }
-        let &mechanic = entry_by_id.get(&sol.mechanic).ok_or_else(|| {
-            ExtractError::Mechanic(format!("missing solved mechanic {:?}", sol.mechanic))
-        })?;
-        if let Mechanic::Recipe(rm) = mechanic {
-            let config = &rm.module_config;
+        let mechanic = entry_by_id
+            .get(&sol.mechanic)
+            .ok_or_else(|| {
+                ExtractError::Mechanic(format!("missing solved mechanic {:?}", sol.mechanic))
+            })?
+            .components();
+        if let (Some(recipe), Some(machine), Some(config)) =
+            (mechanic.recipe, mechanic.machine, mechanic.modules)
+        {
             let store = ctx.prototype;
-            check_quality(store, &rm.machine.quality).map_err(ExtractError::Mechanic)?;
-            check_quality(store, &rm.recipe.quality).map_err(ExtractError::Mechanic)?;
+            check_quality(store, &machine.quality).map_err(ExtractError::Mechanic)?;
+            check_quality(store, &recipe.quality).map_err(ExtractError::Mechanic)?;
             check_module_requests(
                 store,
                 None,
                 config
-                    .placed_modules(store, &rm.machine.id)
+                    .placed_modules(store, &machine.id)
                     .iter()
                     .map(|m| (m.id.as_str(), m.quality.as_str())),
             )
             .map_err(ExtractError::Mechanic)?;
-            for tower in config.placed_beacons(store, &rm.machine.id) {
+            for tower in config.placed_beacons(store, &machine.id) {
                 check_module_requests(
                     store,
                     Some((&tower.beacon.id, &tower.beacon.quality)),
@@ -1110,14 +1119,15 @@ pub(crate) fn expanded_rows<'a>(
                 )
                 .map_err(ExtractError::Mechanic)?;
             }
-            fuel::check_recipe(rm, ctx)?;
+            fuel::check_recipe(recipe, machine, mechanic.fuel.and_then(Option::as_ref), ctx)?;
             ports
-                .check_energy(rm, ctx.prototype)
+                .check_energy(mechanic, ctx.prototype)
                 .map_err(ExtractError::Fuel)?;
         }
-        let flows = metatorio_core::expand::port_flows(mechanic, ctx).ok_or_else(|| {
-            ExtractError::Mechanic(format!("机制 #{} 无法展开实际端口", sol.mechanic.0))
-        })?;
+        let flows =
+            metatorio_core::expand::port_flows_components(mechanic, ctx).ok_or_else(|| {
+                ExtractError::Mechanic(format!("机制 #{} 无法展开实际端口", sol.mechanic.0))
+            })?;
         if flows.is_empty()
             || flows
                 .iter()

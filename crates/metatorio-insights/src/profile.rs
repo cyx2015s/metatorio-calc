@@ -2,9 +2,7 @@
 //! prototypes. A row can mention a choice both through its recipe and its
 //! machine. Count it once for that choice, including in a located plan.
 use ecs_app::{App, order::Node};
-use metatorio_core::{LocatedMechanic, Mechanic};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeGroup};
-use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
 use metatorio_runtime::factorio::CatalogPass;
 use std::{
@@ -103,19 +101,15 @@ impl Inspector for Trace {
             if row.amount <= 0. {
                 continue;
             }
-            let mechanic = match &row.column {
-                PlanColumn::Factory(m) => m,
-                PlanColumn::Universe(LocatedMechanic::Local(m)) => &m.mechanic,
-                _ => continue,
+            let Some(fields) = row.column.local() else {
+                continue;
             };
-            let recipe = match mechanic {
-                Mechanic::Recipe(r) => catalog.get(PrototypeGroup::Recipe, &r.recipe.id),
-                _ => None,
-            }
-            .and_then(|record| record.component::<Sources>())
-            .unwrap_or(&empty);
-            let machine = mechanic
-                .references()
+            let recipe = fields
+                .recipe
+                .and_then(|r| catalog.get(PrototypeGroup::Recipe, &r.id))
+                .and_then(|record| record.component::<Sources>())
+                .unwrap_or(&empty);
+            let machine = fields
                 .machine
                 .and_then(|m| catalog.entity(&m.id))
                 .and_then(|record| record.component::<Sources>())

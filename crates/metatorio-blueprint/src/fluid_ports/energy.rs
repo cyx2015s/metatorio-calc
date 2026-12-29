@@ -2,7 +2,7 @@
 //! fluid outlet have their own storages, independent of recipe fluid boxes.
 use super::{FluidPortDef, FluidPortKind as Kind, FluidPortRegistry, rotate_offset};
 use crate::{Blueprint, FactoryPlan, schema::Direction};
-use metatorio_core::{Fuel, RecipeMechanic};
+use metatorio_core::{Fuel, mechanic::MechanicComponents};
 use metatorio_data::{
     CraftingMachineComponent, FluidComponent, SpentFluidSpecification,
     store::{PrototypeGroup, PrototypeStore},
@@ -271,15 +271,15 @@ impl FluidPortRegistry {
     /// the cause behind a generic no-route diagnostic.
     pub(crate) fn check_energy(
         &self,
-        rm: &RecipeMechanic,
+        fields: MechanicComponents<'_>,
         store: &PrototypeStore,
     ) -> Result<(), String> {
-        let machine = &rm.machine.id;
-        let recipe = &rm.recipe.id;
+        let machine = &fields.machine.ok_or("缺少流体供能设备")?.id;
+        let recipe = &fields.recipe.ok_or("缺少流体供能设备的配方")?.id;
         let Some(Interface::Fluid { input, output }) = self.physical.energy.get(machine) else {
             return Ok(());
         };
-        let Some(Fuel::Fluid { fluid, .. }) = &rm.fuel else {
+        let Some(Some(Fuel::Fluid { fluid, .. })) = fields.fuel else {
             return Ok(());
         };
         let check = |port: &EnergyBox, kind: Kind, label: &str, name: &str| {

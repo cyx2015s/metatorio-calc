@@ -29,8 +29,8 @@ pub(crate) struct LocalInputs<'a> {
     measured: Grades,
     pub(super) heat_temperatures: Vec<f64>,
     abstract_balance: Vec<&'a DualVar>,
-    retained: Vec<&'a Mechanic>,
-    disabled: Vec<&'a Mechanic>,
+    retained: Vec<&'a LocalActivity>,
+    disabled: Vec<&'a LocalActivity>,
     // Exact membership for physical enumeration. The ordered slice above
     // also feeds the inverse mapping to compact effect classes.
     pub(super) exclusions: super::existing::Exclusions<'a>,
@@ -50,17 +50,17 @@ impl<'a> LocalInputs<'a> {
         self
     }
 
-    pub(crate) fn retained(&self) -> &[&'a Mechanic] {
+    pub(crate) fn retained(&self) -> &[&'a LocalActivity] {
         &self.retained
     }
 
-    pub(crate) fn disabled(&self) -> &[&'a Mechanic] {
+    pub(crate) fn disabled(&self) -> &[&'a LocalActivity] {
         &self.disabled
     }
 
     pub(crate) fn new(
         balances: impl Iterator<Item = &'a DualVar>,
-        retained: impl Iterator<Item = &'a Mechanic>,
+        retained: impl Iterator<Item = &'a LocalActivity>,
     ) -> Self {
         let mut result = Self {
             retained: retained.collect(),
@@ -92,7 +92,7 @@ impl<'a> LocalInputs<'a> {
     // delayed pricing and quote windows at precisely one site.
     fn preserved(
         balances: impl Iterator<Item = &'a DualVar>,
-        rows: impl Iterator<Item = (bool, &'a Mechanic)>,
+        rows: impl Iterator<Item = (bool, &'a LocalActivity)>,
     ) -> Self {
         let mut local = Self::new(balances, std::iter::empty());
         let mut excluded = super::existing::Index::new();
@@ -107,7 +107,7 @@ impl<'a> LocalInputs<'a> {
         local
     }
 
-    pub(crate) fn filter_generated(&self, rows: &mut Vec<Mechanic>) {
+    pub(crate) fn filter_generated(&self, rows: &mut Vec<LocalActivity>) {
         if !self.disabled.is_empty() {
             rows.retain(|m| self.exclusions.find(m).is_none());
         }
@@ -341,7 +341,7 @@ impl FuelCatalog {
 
     // An empty fuel role requests automatic binding. A fixed selection
     // or an activity with no such role is already a complete column.
-    fn bindings(&self, row: &Mechanic) -> Option<&[Choice]> {
+    fn bindings(&self, row: &LocalActivity) -> Option<&[Choice]> {
         let parts = row.components();
         if parts.fuel?.is_some() {
             return None;
@@ -349,11 +349,11 @@ impl FuelCatalog {
         self.0.get(&parts.machine?.id).map(Vec::as_slice)
     }
 
-    fn set(row: &mut Mechanic, choice: &Choice) {
-        *row.components_mut().fuel.expect("bound fuel role") = choice.as_deref().cloned();
+    fn set(row: &mut LocalActivity, choice: &Choice) {
+        *row.fuel_mut().expect("bound fuel role") = choice.as_deref().cloned();
     }
 
-    fn bind_fixed(&self, fixed: &mut Vec<Mechanic>) {
+    fn bind_fixed(&self, fixed: &mut Vec<LocalActivity>) {
         if self.0.is_empty() {
             return;
         }
@@ -422,7 +422,7 @@ impl<'a> FuelSites<'a> {
         ctx: &Context<'_>,
         options: &EnumerateOptions,
         environment: &mut SurfaceEnvironment,
-        fixed: &mut Vec<Mechanic>,
+        fixed: &mut Vec<LocalActivity>,
         inputs: &mut LocalInputs<'_>,
         enumeration: &mut Enumeration,
     ) -> Result<(), String> {
@@ -479,4 +479,27 @@ impl<'a> FuelSites<'a> {
         environment.fuels.bind_fixed(fixed);
         Ok(())
     }
+}
+
+#[test]
+fn binding_distinct_fuel_grades_does_not_duplicate_the_boiler_selection() {
+    let grades = [165, 500].map(|t| {
+        Some(Arc::new(Fuel::Fluid {
+            fluid: "steam".into(),
+            temperature: Some(t.into()),
+        }))
+    });
+    let catalog = FuelCatalog(HashMap::from([("heater".into(), grades.to_vec())]));
+    let mut rows = vec![LocalActivity::boiler(metatorio_core::BoilerMechanic {
+        boiler: "heater".into(),
+        fluid: "water".into(),
+        ..Default::default()
+    })];
+    catalog.bind_fixed(&mut rows);
+    assert_eq!(rows.len(), 2);
+    let [a, b] = [&rows[0], &rows[1]].map(LocalActivity::components);
+    assert!(std::ptr::eq(a.machine.unwrap(), b.machine.unwrap()));
+    assert!(std::ptr::eq(a.fluid.unwrap(), b.fluid.unwrap()));
+    assert_eq!(a.fuel.unwrap().as_ref(), grades[0].as_deref());
+    assert_eq!(b.fuel.unwrap().as_ref(), grades[1].as_deref());
 }

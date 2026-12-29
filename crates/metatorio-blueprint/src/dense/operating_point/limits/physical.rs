@@ -9,7 +9,7 @@ use crate::{
 use metatorio_core::mechanic::{BoilerMechanic, Fuel, GeneratorMechanic, SpoilMechanic};
 use std::sync::Arc;
 
-fn site(machine: Mechanic, target: DualVar, amount: f64) -> FactoryDocument {
+fn site(machine: LocalActivity, target: DualVar, amount: f64) -> FactoryDocument {
     let mut f = FactoryDocument {
         id: FactoryId(2),
         strict_source: true,
@@ -34,7 +34,7 @@ fn site(machine: Mechanic, target: DualVar, amount: f64) -> FactoryDocument {
 fn aging() -> FactoryDocument {
     let bacteria = IdWithQuality::new("iron-bacteria", "legendary");
     let mut f = site(
-        Mechanic::Spoil(SpoilMechanic {
+        LocalActivity::spoil(SpoilMechanic {
             item: bacteria.clone(),
         }),
         DualVar::Item(IdWithQuality::new("iron-ore", "legendary")),
@@ -52,7 +52,7 @@ fn aging() -> FactoryDocument {
 
 fn sunny() -> FactoryDocument {
     site(
-        Mechanic::Solar(SolarMechanic {
+        LocalActivity::solar(SolarMechanic {
             solar_panel: id("solar-panel"),
             accumulator: id("accumulator"),
         }),
@@ -197,10 +197,9 @@ fn solar_is_a_complete_electrical_layout_and_needs_its_night_storage() {
     let d =
         ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
     let row = &d.rows()[0];
-    let Mechanic::Solar(s) = row.mechanic else {
-        panic!()
-    };
-    let balance = metatorio_core::solar_balance(&d.context(), s).unwrap();
+    assert!(row.mechanic.accumulator.is_some());
+    let balance =
+        metatorio_core::expand::solar_balance_components(&d.context(), row.mechanic).unwrap();
     let duty = 423_000. / balance.average_power;
     assert!((row.sol.amount - duty).abs() < 1e-9);
     let opts = LayoutOptions::default();
@@ -339,7 +338,16 @@ fn snapshot_carries_the_label_separately_and_rejects_a_mismatched_solve() {
     };
     assert!(!inactive.enabled && solar.enabled && inactive.id == solar.id);
     let [row] = demand.rows() else { panic!() };
-    assert!(std::ptr::eq(row.mechanic, &solar.mechanic));
+    let original = solar.mechanic.components();
+    assert_eq!(row.mechanic, original);
+    assert!(std::ptr::eq(
+        row.mechanic.machine.unwrap(),
+        original.machine.unwrap()
+    ));
+    assert!(std::ptr::eq(
+        row.mechanic.accumulator.unwrap(),
+        original.accumulator.unwrap()
+    ));
     assert_eq!(
         demand
             .production_plan(&LayoutOptions::default())
@@ -388,8 +396,8 @@ fn every_placement_has_one_real_active_origin() {
     assert!(ProductionDemand::extract(&f, &solved.status, store, ports, &game).is_err());
 }
 
-fn steam(name: &str, t: impl Into<Temperature>) -> Mechanic {
-    Mechanic::Generator(GeneratorMechanic {
+fn steam(name: &str, t: impl Into<Temperature>) -> LocalActivity {
+    LocalActivity::generator(GeneratorMechanic {
         generator: id(name),
         fluid: "steam".into(),
         temperature: Some(t.into()),
@@ -688,17 +696,14 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
     let ports = crate::FluidPortRegistry::from_raw_dump(&raw);
     let mut f = gears();
     f.strict_sink = true;
-    let Mechanic::Recipe(r) = &mut f.mechanics[0].mechanic else {
-        panic!()
-    };
-    r.machine = id("steam-press");
+    *f.mechanics[0].mechanic.components_mut().machine.unwrap() = id("steam-press");
     f.targets[0].amount = 1.5;
     f.external_inputs[1].flow = fluid("steam", 165);
     f.external_inputs[1].penalty = 1.;
     f.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: true,
-        mechanic: Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
+        mechanic: LocalActivity::fluid_heat(metatorio_core::FluidHeatMechanic {
             fluid: "steam".into(),
             temperature: Some(165.into()),
         }),
@@ -835,7 +840,7 @@ fn two_uses_of_one_fluid_have_independent_handoffs_until_physically_joined() {
 fn facing_boxes_carry_one_boiler_and_two_engines_without_a_recipe() {
     let (store, ports) = &*DATA;
     let mut f = site(
-        Mechanic::Boiler(BoilerMechanic {
+        LocalActivity::boiler(BoilerMechanic {
             boiler: id("boiler"),
             fluid: "water".into(),
             temperature: Some(15.into()),
@@ -1058,7 +1063,7 @@ fn one_fuel_converter_can_serve_a_device_and_an_independent_energy_obligation() 
     let (store, ports) = &*DATA;
     let coal = IdWithQuality::new("coal", "rare");
     let mut f = site(
-        Mechanic::Generator(GeneratorMechanic {
+        LocalActivity::generator(GeneratorMechanic {
             generator: id("burner-generator"),
             fluid: String::new(),
             temperature: None,
@@ -1069,7 +1074,7 @@ fn one_fuel_converter_can_serve_a_device_and_an_independent_energy_obligation() 
     f.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: true,
-        mechanic: Mechanic::ItemFuel(metatorio_core::ItemFuelMechanic { item: coal.clone() }),
+        mechanic: LocalActivity::item_fuel(metatorio_core::ItemFuelMechanic { item: coal.clone() }),
     });
     f.external_inputs.push(ExternalInput {
         id: ExternalInputId(7),
@@ -1144,7 +1149,7 @@ fn one_fuel_converter_can_serve_a_device_and_an_independent_energy_obligation() 
 fn local_boiler_receives_the_sum_of_purchased_and_terrain_water() {
     let (store, ports) = &*DATA;
     let mut f = site(
-        Mechanic::Boiler(BoilerMechanic {
+        LocalActivity::boiler(BoilerMechanic {
             boiler: id("boiler"),
             fluid: "water".into(),
             temperature: Some(15.into()),
@@ -1157,7 +1162,7 @@ fn local_boiler_receives_the_sum_of_purchased_and_terrain_water() {
     f.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: true,
-        mechanic: Mechanic::from(metatorio_core::process::offshore::Choice {
+        mechanic: LocalActivity::from(metatorio_core::process::offshore::Choice {
             tile: "water".into(),
             machine: id("offshore-pump"),
         }),
@@ -1222,7 +1227,7 @@ fn an_offsite_boiler_does_not_multiply_the_chemical_plants_water_or_delivery_por
     f.mechanics.push(MechanicEntry {
         id: MechanicId(5),
         enabled: true,
-        mechanic: Mechanic::Boiler(BoilerMechanic {
+        mechanic: LocalActivity::boiler(BoilerMechanic {
             boiler: id("boiler"),
             fluid: "water".into(),
             temperature: Some(15.into()),
@@ -1233,7 +1238,7 @@ fn an_offsite_boiler_does_not_multiply_the_chemical_plants_water_or_delivery_por
     f.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: true,
-        mechanic: Mechanic::from(metatorio_core::process::offshore::Choice {
+        mechanic: LocalActivity::from(metatorio_core::process::offshore::Choice {
             tile: "water".into(),
             machine: id("offshore-pump"),
         }),
@@ -1533,15 +1538,17 @@ fn a_late_coverage_claim_cannot_overload_or_reassign_a_receiver() {
     // agrees on working emissions. It scales the fixed draw by duty, so
     // account separately for the idle 36% of the installed hardware.
     let mut alternative = f.clone();
-    let Mechanic::Recipe(r) = &mut alternative.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    r.module_config.beacons[0].count = 1;
-    r.module_config.beacons[0].share = 1.;
-    r.module_config.beacons[0].modules[0].1 = 2;
-    let fixed = metatorio_core::expand::RecipeTerms::new(r, &site.context())
-        .unwrap()
-        .fixed_watts;
+    let activity = &mut alternative.mechanics[0].mechanic;
+    let beacon = &mut activity.modules_mut().unwrap().beacons[0];
+    beacon.count = 1;
+    beacon.share = 1.;
+    beacon.modules[0].1 = 2;
+    let fixed = metatorio_core::expand::RecipeTerms::from_components(
+        activity.components(),
+        &site.context(),
+    )
+    .unwrap()
+    .fixed_watts;
     let (_, alt, _) = solve(&alternative);
     let SolveStatus::Solved { flows, .. } = &alt.status else {
         panic!()
@@ -1696,10 +1703,11 @@ fn stale_equipment_sources_and_direct_goals_cannot_invent_grid_or_purchases() {
             .to_string()
     };
     let mut changed = f.clone();
-    let Mechanic::Recipe(r) = &mut changed.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    r.machine = id("assembling-machine-3");
+    *changed.mechanics[0]
+        .mechanic
+        .components_mut()
+        .machine
+        .unwrap() = id("assembling-machine-3");
     assert!(err(&changed).contains("求解记录"));
     changed = f.clone();
     changed.external_inputs.pop();

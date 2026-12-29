@@ -6,7 +6,7 @@ mod planner;
 use planner::PlanMode;
 
 use ecs_app::App;
-use metatorio_core::{DualVar, LocatedDualVar, Location, Mechanic};
+use metatorio_core::{DualVar, LocalActivity, LocatedDualVar, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::analysis::{AnalysisQuery, AnalysisResult, Budget, Indicator};
@@ -60,10 +60,11 @@ impl Algorithm for First {
                 first.get_or_insert(offer);
             })?;
             if let Some(offer) = first {
-                let Mechanic::Recipe(m) = offer.mechanic() else {
-                    panic!("unexpected non-recipe")
-                };
-                assert_eq!(m.recipe.id, "press");
+                let m = offer.mechanic();
+                assert_eq!(
+                    m.components().recipe.expect("unexpected non-recipe").id,
+                    "press"
+                );
                 assert!(offer.reduced_cost() < 0.);
                 match round.phase() {
                     Phase::Feasibility => &self.feasibility,
@@ -180,7 +181,8 @@ fn verify(rt: &mut Runtime, machine: &str, expected: f64) {
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
         rows.iter()
-            .filter(|m| matches!(m,Mechanic::Recipe(r) if r.machine.id==machine))
+            .filter(|m| m.kind() == MechanicKind::Recipe
+                && m.components().machine.unwrap().id == machine)
             .count(),
         3
     );
@@ -374,10 +376,9 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
     let revision = rt.state().revision();
     rt.install_games(factorio::bundled()).unwrap();
     let rows = factory_candidates(&frozen).unwrap();
-    assert!(
-        rows.iter()
-            .any(|m| matches!(m,Mechanic::Recipe(r) if r.machine.id=="compact"))
-    );
+    assert!(rows.iter().any(
+        |m| m.kind() == MechanicKind::Recipe && m.components().machine.unwrap().id == "compact"
+    ));
     // The old registry remains readable by the running task. Even changing
     // back to precisely the same installation must not revive its results.
     let (plan, _) = frozen.plan(|_| {}).unwrap();

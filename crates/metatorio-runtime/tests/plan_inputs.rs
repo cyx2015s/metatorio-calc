@@ -3,7 +3,7 @@
 #![cfg(feature = "highs")]
 
 use metatorio_core::{
-    BeaconConfig, BoilerMechanic, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
+    BeaconConfig, BoilerMechanic, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location,
     RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
@@ -24,7 +24,7 @@ fn document() -> AppDocument {
     .unwrap()
 }
 
-fn check_invalid(row: Mechanic, field: &str) {
+fn check_invalid(row: LocalActivity, field: &str) {
     let mut invalid = document();
     invalid.projects[0].factories[0]
         .mechanics
@@ -49,7 +49,7 @@ fn check_invalid(row: Mechanic, field: &str) {
             mechanic,
         })
     };
-    let first = Mechanic::Recipe(RecipeMechanic::default());
+    let first = LocalActivity::recipe(RecipeMechanic::default());
     let err = factory
         .publish(&mut runtime, vec![first.clone(), row.clone()])
         .unwrap_err();
@@ -71,7 +71,7 @@ fn check_invalid(row: Mechanic, field: &str) {
 #[test]
 fn nonfinite_heat_would_turn_into_an_absent_limit_on_disk() {
     check_invalid(
-        Mechanic::Boiler(BoilerMechanic {
+        LocalActivity::boiler(BoilerMechanic {
             heat_temperature: Some(f64::NAN),
             ..Default::default()
         }),
@@ -86,5 +86,5 @@ fn nonfinite_beacon_share_would_make_the_saved_row_unreadable() {
         share: f64::INFINITY,
         ..Default::default()
     });
-    check_invalid(Mechanic::Recipe(recipe), "share");
+    check_invalid(LocalActivity::recipe(recipe), "share");
 }

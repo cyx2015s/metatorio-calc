@@ -1,7 +1,7 @@
 //! The sign of a quality bonus changes the set of physical products. In
 //! particular, testing for an epsilon here would silently delete real outputs.
 use metatorio_core::{
-    BeaconConfig, Context, DualVar, GameState, IdWithQuality, Mechanic, ModuleConfig,
+    BeaconConfig, Context, DualVar, GameState, IdWithQuality, LocalActivity, ModuleConfig,
     expand::expand, mechanic::RecipeMechanic,
 };
 use metatorio_data::{profile, store::PrototypeStore};
@@ -53,7 +53,7 @@ fn game() -> GameState {
 }
 
 fn output(ctx: &Context, machine: &str, modules: &[&str], towers: &[(&str, &str, usize)]) -> f64 {
-    let mechanic = Mechanic::Recipe(RecipeMechanic {
+    let mechanic = LocalActivity::recipe(RecipeMechanic {
         recipe: "plate".into(),
         machine: machine.into(),
         module_config: ModuleConfig {

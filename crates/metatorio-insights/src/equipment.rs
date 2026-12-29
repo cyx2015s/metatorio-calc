@@ -1,6 +1,4 @@
 use ecs_app::{App, order::Node};
-use metatorio_core::LocatedMechanic;
-use metatorio_runtime::analysis::PlanColumn;
 use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
 use metatorio_runtime::settings::{Definition, InspectionRegistry, SettingField, SettingImpact};
 use metatorio_solver::CompensatedSum;
@@ -44,13 +42,8 @@ impl Inspector for Equipment {
             if i.is_multiple_of(4096) {
                 metatorio_tasks::check_cancelled()?;
             }
-            let mechanic = match &row.column {
-                PlanColumn::Factory(m) => m,
-                PlanColumn::Universe(LocatedMechanic::Local(m)) => &m.mechanic,
-                _ => continue,
-            };
             if row.amount > 0.
-                && let Some(machine) = mechanic.references().machine
+                && let Some(machine) = row.column.local().and_then(|fields| fields.machine)
             {
                 if let Some(loads) = &mut details {
                     loads

@@ -37,7 +37,7 @@ impl<M, F: FlowKey> Contents<'_, M, F> {
     fn check_storage(
         &self,
         located: bool,
-        local: impl Fn(&M) -> Option<&Mechanic>,
+        local: impl Fn(&M) -> Option<&LocalActivity>,
     ) -> Result<(), RuntimeError> {
         builtin_settings().validate_layer(self.overrides)?;
         Budget::validate_persisted(self.budgets, located)?;

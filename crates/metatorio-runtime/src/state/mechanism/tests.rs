@@ -1,15 +1,15 @@
 use super::*;
 
-fn read(world: &World, entity: Entity) -> Mechanic {
-    query(world, entity).unwrap().to_mechanic().unwrap()
+fn read(world: &World, entity: Entity) -> LocalActivity {
+    query(world, entity).unwrap().to_activity().unwrap()
 }
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
 
 // Choose a distinct non-default value for each native field independently
 // of the component schema. In particular, equal Rust types cannot be swapped.
-fn sample(kind: MechanicKind) -> Mechanic {
-    let mut wire = serde_json::to_value(kind.default_mechanic().unwrap()).unwrap();
+fn sample(kind: MechanicKind) -> LocalActivity {
+    let mut wire = serde_json::to_value(kind.default_activity().unwrap()).unwrap();
     if kind == MechanicKind::Boiler {
         wire["heat_temperature"] = json!(581.75);
     }
@@ -46,7 +46,7 @@ fn every_native_pair_round_trips_with_no_stale_columns() {
             write(&mut world, e, next);
             assert_eq!(query(&world, e).unwrap(), next.components());
             assert_eq!(read(&world, e), *next);
-            let empty = MechanicKind::of(next).default_mechanic().unwrap();
+            let empty = next.kind().default_activity().unwrap();
             write(&mut world, e, &empty);
             assert_eq!(read(&world, e), empty);
         }
@@ -92,7 +92,7 @@ fn typed_columns_are_authoritative_and_can_be_queried_without_an_enum() {
     assert_eq!(world.iter::<Machine>().count(), 3);
     assert_eq!(world.iter::<Recipe>().count(), 1);
     assert_eq!(world.iter::<Accumulator>().count(), 1);
-    assert_eq!(world.iter::<Mechanic>().count(), 0);
+    assert_eq!(world.iter::<LocalActivity>().count(), 0);
 
     // A direct column edit, independent of the projection path.
     world.get_mut::<Machine>(craft).unwrap().0.id = "other".into();
@@ -153,10 +153,10 @@ fn invalid_composition_cannot_be_serialized_and_switching_preserves_other_roles(
     world.insert(e, Location);
     write(&mut world, e, &sample(MechanicKind::Recipe));
     world.insert(e, OutputTemperature(None));
-    assert!(query(&world, e).unwrap().to_mechanic().is_none());
+    assert!(query(&world, e).unwrap().to_activity().is_none());
     world.remove::<OutputTemperature>(e);
     world.remove::<Machine>(e);
-    assert!(query(&world, e).unwrap().to_mechanic().is_none());
+    assert!(query(&world, e).unwrap().to_activity().is_none());
     let heat = sample(MechanicKind::FluidHeat);
     write(&mut world, e, &heat);
     assert_eq!(read(&world, e), heat);

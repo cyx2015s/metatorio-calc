@@ -8,7 +8,7 @@ mod strips;
 use super::{Planner, Proposal};
 use crate::{LayoutOptions, ProductionDemand};
 pub(super) use contacts::circuits;
-use metatorio_core::{DualVar, Mechanic};
+use metatorio_core::{DualVar, mechanic::MechanicKind};
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -39,8 +39,8 @@ pub struct FluidCircuit {
 
 pub struct FluidPower;
 
-fn thermal(m: &Mechanic) -> bool {
-    matches!(m, Mechanic::Boiler(_) | Mechanic::Generator(_))
+fn thermal(kind: MechanicKind) -> bool {
+    matches!(kind, MechanicKind::Boiler | MechanicKind::Generator)
 }
 
 impl Planner for FluidPower {
@@ -55,7 +55,7 @@ impl Planner for FluidPower {
         d: &'a ProductionDemand<'_>,
         options: &LayoutOptions,
     ) -> Result<Option<Proposal<'a>>, String> {
-        if !d.activities().any(|r| thermal(r.mechanic)) {
+        if !d.activities().any(|r| thermal(r.mechanic.kind)) {
             return Ok(None);
         }
         strips::pack(d, options).map(Some)

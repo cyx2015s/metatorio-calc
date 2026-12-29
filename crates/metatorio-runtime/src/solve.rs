@@ -44,7 +44,7 @@ pub(crate) use files::{check_setting_fields, setting_input, strict_input};
 
 use metatorio_core::{
     Accessibility, AccessibilityOptions, Accessible, Context, DualVar, Flow, GameState,
-    IdWithQuality, Mechanic,
+    IdWithQuality, LocalActivity,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{LabComponent, PrototypeBaseComponent};
@@ -1232,10 +1232,10 @@ fn planning_backend(
 fn check_planning_row(
     store: &PrototypeStore,
     id: MechanicId,
-    row: &Mechanic,
+    row: &LocalActivity,
     preserve: bool,
 ) -> Result<(), RuntimeError> {
-    if preserve || matches!(row, Mechanic::Process(_)) {
+    if preserve || row.components().process.is_some() {
         crate::validate::configured_machine(store, id, row)?;
     }
     Ok(())
@@ -1727,7 +1727,7 @@ impl SolveSnapshot {
     pub fn plan(
         &self,
         progress: impl FnMut(AutoPlanProgress),
-    ) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
+    ) -> Result<(Vec<LocalActivity>, AutoPlanReport), RuntimeError> {
         let (rows, report) = planning::run(PlanSource::Factory(self), progress)?;
         let crate::state::ProductionPlan::Factory(_, rows) = rows else {
             unreachable!()
@@ -1821,7 +1821,7 @@ pub(crate) fn enumerate_factory_candidates(
 /// Materialise all eligible physical candidates, including equivalent
 /// disposal tiles which an optimized model can represent with one column.
 /// Useful when exporting a reproducible factory for inspection in the desktop app.
-pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<Mechanic>, RuntimeError> {
+pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<LocalActivity>, RuntimeError> {
     Ok(factory_candidates_with_coverage(snapshot)?.mechanics)
 }
 
@@ -1842,7 +1842,7 @@ pub fn factory_candidates_with_coverage(
 }
 
 impl SolveSnapshot {
-    pub(crate) fn planning_notices(&self, selected: &[Mechanic]) -> Vec<String> {
+    pub(crate) fn planning_notices(&self, selected: &[LocalActivity]) -> Vec<String> {
         let access = self.resolve_accessibility();
         let mut notes = crate::auto_plan::fluids::planning_notices(
             &self.store,
@@ -1907,7 +1907,9 @@ impl<'a> FactoryPlan<'a> {
         Context::new(&self.snapshot.store, &self.game).for_balance()
     }
 
-    fn indexed(rows: &[Mechanic]) -> impl Iterator<Item = (MechanicId, &Mechanic)> + Clone {
+    fn indexed(
+        rows: &[LocalActivity],
+    ) -> impl Iterator<Item = (MechanicId, &LocalActivity)> + Clone {
         rows.iter()
             .enumerate()
             .map(|(i, row)| (MechanicId(i as u64), row))
@@ -1915,7 +1917,7 @@ impl<'a> FactoryPlan<'a> {
 
     fn build(
         &self,
-        mechanics: &[Mechanic],
+        mechanics: &[LocalActivity],
         expansion: metatorio_core::Expansion<MechanicId>,
     ) -> BalanceModel<DualVar, ExpandedVarId> {
         let settings = &self.snapshot.selected.settings;
@@ -1932,7 +1934,10 @@ impl<'a> FactoryPlan<'a> {
         problem
     }
 
-    pub(crate) fn problem(&self, mechanics: &[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId> {
+    pub(crate) fn problem(
+        &self,
+        mechanics: &[LocalActivity],
+    ) -> BalanceModel<DualVar, ExpandedVarId> {
         self.build(
             mechanics,
             metatorio_core::expand::expand(Self::indexed(mechanics), &self.context()),
@@ -1944,7 +1949,7 @@ fn plan_factory(
     snapshot: &SolveSnapshot,
     mut progress: impl FnMut(AutoPlanProgress),
     search: planning::Search<'_>,
-) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
+) -> Result<(Vec<LocalActivity>, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Enumerating,
@@ -2187,7 +2192,7 @@ fn classify_balances<I: crate::flow::FlowKey, R: IndexKey>(
 
 /// 显式保留模式：将已启用的手动机制与自动生成候选一并纳入；追加写回时保持停用条目原状态不变。
 pub(crate) fn include_existing_candidates(
-    candidates: &mut Vec<Mechanic>,
+    candidates: &mut Vec<LocalActivity>,
     factory: &FactoryFrame,
 ) -> usize {
     use crate::auto_plan::existing::additions;
@@ -2215,11 +2220,11 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
     };
     let mut rejected = Vec::new();
     for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {
-        let Mechanic::Recipe(mechanic) = &entry.mechanic else {
+        let Some(work) = entry.mechanic.references().recipe else {
             continue;
         };
         let Some(recipe) = store
-            .get(PrototypeGroup::Recipe, &mechanic.recipe.id)
+            .get(PrototypeGroup::Recipe, &work.id)
             .and_then(|record| record.component::<metatorio_data::RecipeComponent>())
         else {
             continue;
@@ -2231,7 +2236,7 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
         ) {
             let message = format!(
                 "{}：{}",
-                mechanic.recipe.id,
+                work.id,
                 recipe
                     .surface_conditions
                     .iter()
@@ -2255,11 +2260,11 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
 
 /// 计算配方机制的单机物品总流速惩罚（输入+输出 `DualVar::Item` 绝对速率之和 × 配置系数）。
 pub fn recipe_item_flow_penalty(
-    mechanic: &Mechanic,
+    mechanic: &LocalActivity,
     flow: &Flow,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> f64 {
-    item_flow_penalty(crate::MechanicKind::of(mechanic), flow, costs)
+    item_flow_penalty(mechanic.kind(), flow, costs)
 }
 
 pub(crate) fn item_flow_penalty(
@@ -2283,7 +2288,7 @@ fn build_autoplan_problem(
     costs: &crate::document::OrbitalTransportCosts,
     targets: &inputs::Targets<DualVar>,
     all_sources: &Flow,
-    mechanics: &[Mechanic],
+    mechanics: &[LocalActivity],
     expansion: metatorio_core::Expansion<MechanicId>,
 ) -> BalanceModel<DualVar, ExpandedVarId> {
     let mut flows = expansion
@@ -2421,7 +2426,7 @@ pub(crate) fn visit_factory_columns(
     costs: &crate::document::OrbitalTransportCosts,
     rows: &[crate::MechanicEntry],
     enumeration: &Enumeration,
-    mut emit: impl FnMut(MechanicId, &Mechanic, Flow, f64) -> Result<(), RuntimeError>,
+    mut emit: impl FnMut(MechanicId, &LocalActivity, Flow, f64) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
     let by_id = inputs::enabled_by_id(rows)?;
     let expansion = enumeration.expand(
@@ -2881,7 +2886,7 @@ mod tests {
     #[test]
     fn existing_candidates_are_deduplicated_and_disabled_entries_stay_excluded() {
         let make = |name: &str| {
-            Mechanic::Recipe(metatorio_core::RecipeMechanic {
+            LocalActivity::recipe(metatorio_core::RecipeMechanic {
                 recipe: IdWithQuality::new(name, "normal"),
                 machine: IdWithQuality::new("machine", "normal"),
                 module_config: Default::default(),
@@ -2931,7 +2936,7 @@ mod tests {
         factory.mechanics.push(crate::document::MechanicEntry {
             id: MechanicId(1),
             enabled: true,
-            mechanic: Mechanic::Recipe(metatorio_core::RecipeMechanic {
+            mechanic: LocalActivity::recipe(metatorio_core::RecipeMechanic {
                 recipe: IdWithQuality::new("space-only", "normal"),
                 machine: IdWithQuality::new("machine", "normal"),
                 module_config: Default::default(),

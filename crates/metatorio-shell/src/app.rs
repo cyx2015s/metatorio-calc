@@ -18,7 +18,7 @@ use std::{
 use crate::host::{Host, Solution};
 use metatorio_core::{Accessible, DualVar};
 #[cfg(test)]
-use metatorio_core::{IdWithQuality, Mechanic};
+use metatorio_core::{IdWithQuality, LocalActivity};
 use metatorio_data::locale::{self as rich_text, localized_name, normalize_for_match};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
@@ -4328,7 +4328,7 @@ mod tests {
             .map(|(i, recipe)| MechanicEntry {
                 id: MechanicId(300 + i as u64),
                 enabled: true,
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     machine: IdWithQuality::new("assembling-machine-2", "normal"),
                     recipe: IdWithQuality::new(recipe, "normal"),
                     ..Default::default()
@@ -6187,20 +6187,22 @@ mod tests {
             .map(|quality| quality.to_string())
             .collect();
         let q = |name: &str| IdWithQuality::new("thing", name);
-        let level = |mechanic: &Mechanic| {
+        let level = |mechanic: &LocalActivity| {
             metatorio_runtime::state::mechanic_quality_level(&qualities, mechanic)
         };
 
         // 各机制主设备（含曾被 `_` 吞掉的 Solar）。
         assert_eq!(
-            level(&Mechanic::from(metatorio_core::process::offshore::Choice {
-                machine: q("epic"),
-                ..Default::default()
-            })),
+            level(&LocalActivity::from(
+                metatorio_core::process::offshore::Choice {
+                    machine: q("epic"),
+                    ..Default::default()
+                }
+            )),
             3
         );
         assert_eq!(
-            level(&Mechanic::TileDispose(
+            level(&LocalActivity::tile_dispose(
                 metatorio_core::TileDisposeMechanic {
                     item: q("rare"),
                     ..Default::default()
@@ -6209,7 +6211,7 @@ mod tests {
             2
         );
         assert_eq!(
-            level(&Mechanic::Boiler(metatorio_core::BoilerMechanic {
+            level(&LocalActivity::boiler(metatorio_core::BoilerMechanic {
                 boiler: q("normal"),
                 fuel: Some(metatorio_core::Fuel::Item {
                     item: q("legendary")
@@ -6219,14 +6221,14 @@ mod tests {
             4
         );
         assert_eq!(
-            level(&Mechanic::Solar(metatorio_core::SolarMechanic {
+            level(&LocalActivity::solar(metatorio_core::SolarMechanic {
                 solar_panel: q("legendary"),
                 accumulator: q("normal"),
             })),
             4
         );
         assert_eq!(
-            level(&Mechanic::Solar(metatorio_core::SolarMechanic {
+            level(&LocalActivity::solar(metatorio_core::SolarMechanic {
                 solar_panel: q("normal"),
                 accumulator: q("rare"),
             })),
@@ -6234,7 +6236,7 @@ mod tests {
             "蓄电器品质同样要计入（它是文档里的显式选择）"
         );
         assert_eq!(
-            level(&Mechanic::Reactor(metatorio_core::ReactorMechanic {
+            level(&LocalActivity::reactor(metatorio_core::ReactorMechanic {
                 reactor: q("epic"),
                 ..Default::default()
             })),
@@ -6242,7 +6244,7 @@ mod tests {
         );
 
         // 插件清单（recipe / mining）。
-        let recipe_with_module = Mechanic::Recipe(metatorio_core::RecipeMechanic {
+        let recipe_with_module = LocalActivity::recipe(metatorio_core::RecipeMechanic {
             recipe: q("normal"),
             machine: q("normal"),
             module_config: metatorio_core::ModuleConfig {
@@ -6254,7 +6256,7 @@ mod tests {
         assert_eq!(level(&recipe_with_module), 1);
 
         // 插件塔本体品质影响覆盖效率/耗电，塔内插件品质影响其效果——两者都要计入。
-        let recipe_with_beacon = Mechanic::Recipe(metatorio_core::RecipeMechanic {
+        let recipe_with_beacon = LocalActivity::recipe(metatorio_core::RecipeMechanic {
             recipe: q("normal"),
             machine: q("normal"),
             module_config: metatorio_core::ModuleConfig {
@@ -6268,7 +6270,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(level(&recipe_with_beacon), 3, "插件塔本体品质要计入");
-        let recipe_with_beacon_module = Mechanic::Recipe(metatorio_core::RecipeMechanic {
+        let recipe_with_beacon_module = LocalActivity::recipe(metatorio_core::RecipeMechanic {
             recipe: q("normal"),
             machine: q("normal"),
             module_config: metatorio_core::ModuleConfig {
@@ -6285,10 +6287,12 @@ mod tests {
 
         // 没有品质字段的机制（流体燃料/流体热只有流体名）恒为 normal。
         assert_eq!(
-            level(&Mechanic::FluidFuel(metatorio_core::FluidFuelMechanic {
-                fluid: "steam".to_string(),
-                ..Default::default()
-            })),
+            level(&LocalActivity::fluid_fuel(
+                metatorio_core::FluidFuelMechanic {
+                    fluid: "steam".to_string(),
+                    ..Default::default()
+                }
+            )),
             0
         );
     }
@@ -6654,7 +6658,7 @@ mod fusion_tests {
         assert_eq!(
             metatorio_runtime::state::mechanic_quality_level(
                 &["normal".into(), "rare".into()],
-                &Mechanic::FusionGenerator(metatorio_core::FusionGeneratorMechanic {
+                &LocalActivity::fusion_generator(metatorio_core::FusionGeneratorMechanic {
                     generator: IdWithQuality::new("g", "rare"),
                     temperature: None
                 })

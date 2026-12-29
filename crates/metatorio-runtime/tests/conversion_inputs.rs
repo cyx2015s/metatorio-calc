@@ -2,13 +2,14 @@
 #![cfg(feature = "highs")]
 
 use metatorio_core::{
-    FluidFuelMechanic, FluidHeatMechanic, IdWithQuality, ItemFuelMechanic, LocalLocatedMechanic,
-    LocatedMechanic, Location, Mechanic, PlantMechanic, SpoilMechanic, VirtualScienceMechanic,
+    FluidFuelMechanic, FluidHeatMechanic, IdWithQuality, ItemFuelMechanic, LocalActivity,
+    LocalLocatedMechanic, LocatedMechanic, Location, PlantMechanic, SpoilMechanic,
+    VirtualScienceMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppMessage, FactoryId, MechanicAction, MechanicId, ProjectId, Runtime, ScopeAction,
-    SolveStatus, UniverseId, UniverseSolveStatus,
+    AppMessage, FactoryId, MechanicAction, MechanicId, MechanicKind, ProjectId, Runtime,
+    ScopeAction, SolveStatus, UniverseId, UniverseSolveStatus,
     analysis::AnalysisScope::{Factory, Universe},
     column_gen::{solve_autoplan_column_gen, solve_universe_autoplan_column_gen},
     solve::factory_candidates,
@@ -79,22 +80,22 @@ fn runtime() -> Runtime {
     rt
 }
 
-fn spoil(id: &str) -> Mechanic {
-    Mechanic::Spoil(SpoilMechanic { item: id.into() })
+fn spoil(id: &str) -> LocalActivity {
+    LocalActivity::spoil(SpoilMechanic { item: id.into() })
 }
 
-fn heat(fluid: &str, temperature: impl Into<f64>) -> Mechanic {
-    Mechanic::FluidHeat(FluidHeatMechanic {
+fn heat(fluid: &str, temperature: impl Into<f64>) -> LocalActivity {
+    LocalActivity::fluid_heat(FluidHeatMechanic {
         fluid: fluid.into(),
         temperature: metatorio_core::Temperature::new(temperature.into()),
     })
 }
 
-fn item_fuel(item: &str) -> Mechanic {
-    Mechanic::ItemFuel(ItemFuelMechanic { item: item.into() })
+fn item_fuel(item: &str) -> LocalActivity {
+    LocalActivity::item_fuel(ItemFuelMechanic { item: item.into() })
 }
 
-fn local(mechanic: Mechanic) -> LocatedMechanic {
+fn local(mechanic: LocalActivity) -> LocatedMechanic {
     LocatedMechanic::Local(LocalLocatedMechanic {
         location: Location::planet("here"),
         mechanic,
@@ -114,19 +115,19 @@ fn a_mixed_rust_proposal_cannot_bypass_conversion_eligibility() {
         (item_fuel("part"), "part"),
         (spoil("part"), "part"),
         (
-            Mechanic::Plant(PlantMechanic {
+            LocalActivity::plant(PlantMechanic {
                 seed: "part".into(),
             }),
             "part",
         ),
         (
-            Mechanic::VirtualScience(VirtualScienceMechanic {
+            LocalActivity::virtual_science(VirtualScienceMechanic {
                 item: IdWithQuality::new("part", "normal"),
             }),
             "part",
         ),
         (
-            Mechanic::FluidFuel(FluidFuelMechanic {
+            LocalActivity::fluid_fuel(FluidFuelMechanic {
                 fluid: "water".into(),
             }),
             "water",
@@ -158,12 +159,16 @@ fn automatic_conversions_require_a_carrier_and_keep_the_exact_ceiling() {
     assert!(rows.contains(&heat("water", 100)));
     assert!(rows.contains(&heat("cold", -5.5)));
     assert!(rows.contains(&heat("thin", 15.9)));
-    assert!(rows.contains(&Mechanic::FluidFuel(FluidFuelMechanic {
+    assert!(rows.contains(&LocalActivity::fluid_fuel(FluidFuelMechanic {
         fluid: "thin".into()
     })));
-    assert!(!rows.iter().any(|m| matches!(m, Mechanic::FluidHeat(h)
-        if h.fluid == "oil" || h.fluid == "cold" && h.temperature == Some((-5).into()))));
-    assert!(rows.contains(&Mechanic::FluidFuel(FluidFuelMechanic {
+    assert!(!rows.iter().any(|m| {
+        let h = m.components();
+        h.kind == MechanicKind::FluidHeat
+            && (h.fluid.unwrap() == "oil"
+                || h.fluid.unwrap() == "cold" && h.input == Some(&Some((-5).into())))
+    }));
+    assert!(rows.contains(&LocalActivity::fluid_fuel(FluidFuelMechanic {
         fluid: "oil".into()
     })));
 }
@@ -223,7 +228,7 @@ fn natural_expiry_is_a_sink_but_triggers_are_not_automatic_waste_disposal() {
     // Explicit rows remain editable, including an unconfigured draft.
     f.publish(
         &mut rt,
-        vec![spoil("egg"), Mechanic::ItemFuel(Default::default())],
+        vec![spoil("egg"), LocalActivity::item_fuel(Default::default())],
     )
     .unwrap();
 }

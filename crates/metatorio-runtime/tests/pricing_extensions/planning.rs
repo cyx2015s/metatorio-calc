@@ -8,8 +8,8 @@ use metatorio_runtime::column_gen::{
 use metatorio_runtime::solve::planning::{Candidates as Batch, Job, Planner, Planning, Verified};
 
 struct NoModules;
-fn empty_slots(row: &Mechanic) -> bool {
-    matches!(row, Mechanic::Recipe(r) if r.module_config.modules.is_empty())
+fn empty_slots(row: &LocalActivity) -> bool {
+    row.kind() == MechanicKind::Recipe && row.components().modules.unwrap().modules.is_empty()
 }
 
 impl Planner for NoModules {
@@ -211,10 +211,8 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
     let mut loads = factory_candidates(&f)
         .unwrap()
         .into_iter()
-        .filter_map(|m| match m {
-            Mechanic::Recipe(r) => Some(r.module_config.modules.len()),
-            _ => None,
-        })
+        .filter(|m| m.kind() == MechanicKind::Recipe)
+        .map(|m| m.components().modules.unwrap().modules.len())
         .collect::<Vec<_>>();
     loads.sort();
     assert_eq!(loads, [0, 1, 2]);
@@ -225,10 +223,11 @@ fn a_cheaper_delayed_press_is_not_hidden_by_a_successful_seed_replay() {
         assert_eq!(stat.phase1_rounds, 0, "{stat:?}");
         assert!(stat.added_columns > 0 && stat.phase2_rounds > 1, "{stat:?}");
     }
-    let [Mechanic::Recipe(press)] = ordinary.as_slice() else {
+    let [press] = ordinary.as_slice() else {
         panic!("{ordinary:?}")
     };
-    assert_eq!(press.module_config.modules.len(), 2);
+    assert_eq!(press.kind(), MechanicKind::Recipe);
+    assert_eq!(press.components().modules.unwrap().modules.len(), 2);
     let [LocatedMechanic::Local(site)] = located.as_slice() else {
         panic!("{located:?}")
     };
@@ -294,10 +293,11 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
     let (rows, cost, stats) = solve_autoplan_column_gen(&factory, |_, _| {}).unwrap();
     assert_eq!(cost, 7.);
     assert!(stats.added_columns > 0 && counter.cost.load(Ordering::SeqCst) > 0);
-    let [Mechanic::Recipe(ordinary)] = rows.as_slice() else {
+    let [ordinary] = rows.as_slice() else {
         panic!("{rows:?}")
     };
-    assert_eq!(ordinary.machine.id, "compact");
+    assert_eq!(ordinary.kind(), MechanicKind::Recipe);
+    assert_eq!(ordinary.components().machine.unwrap().id, "compact");
     let before = counter.cost.load(Ordering::SeqCst);
     let (rows, cost, stats) = solve_universe_autoplan_column_gen(&universe, |_, _| {}).unwrap();
     assert_eq!(cost, 7.);
@@ -305,7 +305,7 @@ fn explicit_columns_pin_seed_prices_delayed_prices_and_replay_in_both_scopes() {
     let [LocatedMechanic::Local(site)] = rows.as_slice() else {
         panic!("{rows:?}")
     };
-    assert_eq!(site.mechanic, Mechanic::Recipe(ordinary.clone()));
+    assert_eq!(&site.mechanic, ordinary);
 }
 
 fn rejected_before_master(rt: &Runtime, reason: &str) {

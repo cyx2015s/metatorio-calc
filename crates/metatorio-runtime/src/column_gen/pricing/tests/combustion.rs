@@ -1,5 +1,5 @@
 use super::*;
-use crate::{FactoryFrame, MechanicEntry, MechanicId};
+use crate::{FactoryFrame, MechanicEntry, MechanicId, MechanicKind};
 
 #[test]
 fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
@@ -13,10 +13,14 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
     });
     options.enumerate_modules = vec!["efficiency".into()];
     let ctx = Context::new(&store, &game);
-    let relevant = |m: &Mechanic| match m {
-        Mechanic::Recipe(r) => r.machine.id == "burner",
-        Mechanic::Mining(m) => m.machine.id == "drill",
-        _ => false,
+    let relevant = |m: &LocalActivity| {
+        let row = m.components();
+        row.machine.is_some_and(|machine| {
+            matches!(
+                (row.kind, machine.id.as_str()),
+                (MechanicKind::Recipe, "burner") | (MechanicKind::Mining, "drill")
+            )
+        })
     };
     let full = crate::auto_plan::enumerate_all(&store, &ctx, &options);
     let mut doc = FactoryFrame::default();
@@ -34,7 +38,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
     };
     let priced = make(&doc, true);
     assert!(priced.unavailable.is_none());
-    assert!(priced.groups.iter().any(|g| g.machine.id == "grid"));
+    assert!(priced.groups.iter().any(|g| g.machine().id == "grid"));
     assert!(!priced.groups.iter().any(|g| relevant(&g.materialize(0))));
     assert!(
         priced
@@ -49,12 +53,10 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
         let plans: Vec<_> = priced
             .seeds
             .iter()
-            .filter_map(|m| match m {
-                Mechanic::Recipe(r) if relevant(m) && r.recipe.quality == quality => {
-                    Some(&r.module_config)
-                }
-                _ => None,
-            })
+            .filter(|m| relevant(m))
+            .map(LocalActivity::components)
+            .filter(|row| row.recipe.is_some_and(|r| r.quality == quality))
+            .map(|row| row.modules.unwrap())
             .collect();
         assert!(
             plans
@@ -67,15 +69,16 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
                 .any(|p| !p.modules.is_empty() && !p.beacons.is_empty())
         );
     }
-    assert!(priced.seeds.iter().any(|m| matches!(m, Mechanic::Mining(r)
-        if relevant(m) && !r.module_config.modules.is_empty())));
+    assert!(priced.seeds.iter().any(|m| relevant(m)
+        && m.kind() == MechanicKind::Mining
+        && !m.components().modules.unwrap().modules.is_empty()));
 
     // No pollution target, or no admissible converter: ordinary delayed pricing.
-    let delayed = |set: SeedSet| set.groups.iter().any(|g| g.machine.id == "burner");
+    let delayed = |set: SeedSet| set.groups.iter().any(|g| g.machine().id == "burner");
     assert!(delayed(make(&doc, false)));
     for (i, m) in full
         .iter()
-        .filter(|m| matches!(m, Mechanic::ItemFuel(_)))
+        .filter(|m| m.kind() == MechanicKind::ItemFuel)
         .enumerate()
     {
         doc.mechanics.push(MechanicEntry {

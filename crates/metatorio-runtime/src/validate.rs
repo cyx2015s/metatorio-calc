@@ -11,7 +11,7 @@
 //! 按名删除设置时，World 中当前生效的完整键优先。更换 Mod 后仍可清理旧条目。
 //! 未命中时再查目录，已知键允许重复删除，拼错名称或品质则报错。
 
-use metatorio_core::{BeaconConfig, DualVar, Fuel, IdWithQuality, Mechanic};
+use metatorio_core::{BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
 use crate::document::AutoBeaconPlan;
@@ -300,7 +300,7 @@ fn require_fuel(store: &PrototypeStore, fuel: &Option<Fuel>) -> Result<(), Runti
 pub fn configured_machine(
     store: &PrototypeStore,
     id: MechanicId,
-    row: &Mechanic,
+    row: &LocalActivity,
 ) -> Result<(), RuntimeError> {
     configured_components(store, id, row.components())
 }
@@ -936,14 +936,10 @@ pub(crate) fn validate_mechanic_site(
             {
                 return Err(RuntimeError::InvalidValue(issue));
             }
-            if store.entity(&m.id).is_some_and(|r| family.accepts(r)) {
-                Ok(())
-            } else {
-                Err(RuntimeError::InvalidValue(format!(
-                    "{} 不支持{}",
-                    m.id, family.label
-                )))
-            }
+            let record = store
+                .entity(&m.id)
+                .ok_or_else(|| missing(family.label, &m.id))?;
+            family.check(record).map_err(RuntimeError::InvalidValue)
         }
         (Kind::Solar, SetAccumulator(m)) => {
             require_component::<metatorio_data::AccumulatorComponent>(store, m, "蓄电器")
@@ -1602,7 +1598,10 @@ mod tests {
         let store = PrototypeStore::load(&serde_json::json!({
             "solar-panel":{"panel":{"production":"60kW"}},
             "accumulator":{"cell":{}},
-            "reactor":{"nuclear-reactor":{}},
+            "reactor":{
+                "nuclear-reactor":{"heat_buffer":{"connections":[{"position":[1,0],"direction":"east"}]}},
+                "script-only":{}
+            },
             "boiler":{"steam-boiler":{}},
             "offshore-pump":{"intake":{}},
             "mining-drill":{"drill":{}},
@@ -1627,6 +1626,20 @@ mod tests {
                 "{kind:?} accepted {other}"
             );
         }
+        let inactive = IdWithQuality::from("script-only");
+        let action = MechanicAction::SetMachine(inactive.clone());
+        let reason = validate_mechanic_site(&store, Kind::Reactor, &action).unwrap_err();
+        assert!(reason.to_string().contains("无法向热网供热"));
+        let saved: LocalActivity = serde_json::from_value(serde_json::json!({
+            "type":"reactor","reactor":inactive,
+        }))
+        .unwrap();
+        assert!(
+            configured_machine(&store, MechanicId(9), &saved)
+                .unwrap_err()
+                .to_string()
+                .contains("无法向热网供热")
+        );
         let cell = |name| MechanicAction::SetAccumulator(IdWithQuality::new(name, "normal"));
         validate_mechanic_site(&store, Kind::Solar, &cell("cell")).unwrap();
         assert!(validate_mechanic_site(&store, Kind::Solar, &cell("nuclear-reactor")).is_err());

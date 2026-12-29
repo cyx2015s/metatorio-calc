@@ -41,7 +41,7 @@ pub(super) fn pack<'a>(
     equipment::constraints(opt)?;
     let thermal = d
         .activities()
-        .filter(|r| super::thermal(r.mechanic))
+        .filter(|r| super::thermal(r.mechanic.kind))
         .map(|r| r.sol.mechanic);
     let mut plan = d
         .equipment_plan_for(None, thermal)

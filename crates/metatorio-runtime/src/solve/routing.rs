@@ -4,7 +4,7 @@
 //! Nothing in this file changes the production LP or teaches it about a game.
 use super::{MechanicId, RuntimeError, combustion, rockets};
 use crate::flow::FlowKey as Key;
-use metatorio_core::{DualVar, Mechanic};
+use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::{BalanceModel, ProductionSolution, TargetSpec};
 use metatorio_solver::{IndexKey, Sparse};
@@ -158,7 +158,7 @@ pub(crate) fn lower<K: Key, R: IndexKey + Copy>(
 /// the same conservation law, even when the latter contains just two rows.
 pub(crate) fn candidates(
     store: &PrototypeStore,
-    entries: &[Mechanic],
+    entries: &[LocalActivity],
     price_emissions: bool,
     problem: &mut BalanceModel<DualVar, super::ExpandedVarId>,
 ) -> Result<Routing<DualVar, super::ExpandedVarId>, RuntimeError> {
@@ -168,8 +168,8 @@ pub(crate) fn candidates(
         for (i, mechanism) in entries.iter().enumerate() {
             let id = ExpandedVarId::Mechanic(MechanicId(i as u64));
             if matches!(
-                mechanism,
-                Mechanic::ItemFuel(_) | Mechanic::FusionReactor(_)
+                mechanism.kind(),
+                crate::MechanicKind::ItemFuel | crate::MechanicKind::FusionReactor
             ) && problem.flows.contains_key(&id)
             {
                 fuel.note(store, id, mechanism);

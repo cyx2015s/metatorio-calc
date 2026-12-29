@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use metatorio_core::{DualVar, Mechanic};
+use metatorio_core::{DualVar, LocalActivity};
 #[cfg(test)]
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::column_gen::{HighsColumnGenMaster, MasterSolveState, Phase1State};
@@ -23,7 +23,6 @@ use metatorio_solver::{AIndexMap, IndexKey, LpSolver, matrix::Phase};
 
 use crate::analysis::Budget;
 use crate::analysis::metrics::Origin;
-pub use crate::auto_plan::families::Activity;
 use crate::id::MechanicId;
 use crate::solve::{ExpandedVarId, planning::PlanSource};
 
@@ -309,7 +308,7 @@ where
 fn defer_single_factory_back_edges(
     seed_problem: &mut BalanceModel<DualVar, ExpandedVarId>,
     groups: &mut Vec<PricingGroup>,
-    active_mechanics: &[Mechanic],
+    active_mechanics: &[LocalActivity],
     recipe_seed_links: &[(usize, usize)],
 ) {
     if !seed_problem.strict_source {
@@ -334,7 +333,9 @@ fn defer_single_factory_back_edges(
     // 农作物种植（Plant）在无外部种子源时形成自繁殖生物源，把其产出视为根以识别农产物回收回边。
     for (var_id, spec) in &seed_problem.flows {
         if let ExpandedVarId::Mechanic(mid) = var_id
-            && let Some(Mechanic::Plant(_)) = active_mechanics.get(mid.0 as usize)
+            && active_mechanics
+                .get(mid.0 as usize)
+                .is_some_and(|m| m.kind() == crate::MechanicKind::Plant)
         {
             for (item, &coef) in &spec.coefficients {
                 if coef > 0.0
@@ -540,15 +541,15 @@ fn columns_only<M, I>(
 /// A seed-only builder could discount the seed and its replay, leaving
 /// every delayed price undiscounted. Such a mixed LP cannot be submitted.
 /// ```compile_fail,E0061
-/// use metatorio_core::{Accessibility, Context, DualVar, Mechanic};
+/// use metatorio_core::{Accessibility, Context, DualVar, LocalActivity};
 /// use metatorio_data::store::PrototypeStore;
 /// use metatorio_production::BalanceModel;
 /// use metatorio_runtime::{ExpandedVarId, auto_plan::EnumerateOptions,
 ///     column_gen::solve_autoplan_column_gen, document::OrbitalTransportCosts};
 /// fn mixed(store: &PrototypeStore, ctx: &Context<'_>, options: &EnumerateOptions,
 ///     costs: &OrbitalTransportCosts, access: &Accessibility,
-///     build: impl Fn(&[Mechanic]) -> BalanceModel<DualVar, ExpandedVarId>) {
-///     let discount = |rows: &[Mechanic]| {
+///     build: impl Fn(&[LocalActivity]) -> BalanceModel<DualVar, ExpandedVarId>) {
+///     let discount = |rows: &[LocalActivity]| {
 ///         let mut seed = build(rows);
 ///         for column in seed.flows.values_mut() { column.cost *= 0.25; }
 ///         seed
@@ -559,7 +560,7 @@ fn columns_only<M, I>(
 pub fn solve_autoplan_column_gen(
     snapshot: &crate::solve::SolveSnapshot,
     on_solving: impl FnMut(usize, usize),
-) -> ColumnPlan<Mechanic, DualVar> {
+) -> ColumnPlan<LocalActivity, DualVar> {
     let pricing = required(PlanSource::Factory(snapshot))?;
     let plan = crate::solve::FactoryPlan::new(snapshot).map_err(|e| (e.to_string(), Vec::new()))?;
     columns_only(solve_factory_columns(&plan, pricing, on_solving), |rows| {
@@ -571,7 +572,7 @@ pub(crate) fn solve_factory_columns(
     plan: &crate::solve::FactoryPlan<'_>,
     pricing: &dyn Algorithm,
     mut on_solving: impl FnMut(usize, usize),
-) -> ColumnAttempt<Mechanic, DualVar> {
+) -> ColumnAttempt<LocalActivity, DualVar> {
     let snapshot = plan.snapshot;
     let store = snapshot.store.as_ref();
     let ctx = &plan.context();
@@ -616,7 +617,7 @@ pub(crate) fn solve_factory_columns(
     active_mechanics.extend(missing.into_iter().cloned());
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
-    let columns = |rows: &[Mechanic]| {
+    let columns = |rows: &[LocalActivity]| {
         let mut problem = plan.problem(rows);
         let routing = crate::solve::routing::candidates(store, rows, price_emissions, &mut problem)
             .map_err(Failure::invalid)?;
@@ -699,7 +700,7 @@ pub(crate) fn solve_factory_columns(
 
     let add_winners = |winners: Vec<(usize, usize, f64)>,
                        groups: &mut [PricingGroup],
-                       active_mechanics: &mut Vec<Mechanic>,
+                       active_mechanics: &mut Vec<LocalActivity>,
                        master: &mut HighsColumnGenMaster<DualVar, ExpandedVarId>,
                        quote: limits::Quote<'_, DualVar>|
      -> Result<usize, Failure<DualVar>> {
@@ -898,41 +899,38 @@ fn select_local_columns<'a>(
     let mut mines = HashSet::new();
     for mechanic in used {
         if let metatorio_core::LocatedMechanic::Local(local) = mechanic {
-            match &local.mechanic {
-                Mechanic::Recipe(r) => {
-                    exact_recipes.insert((
-                        &local.location,
-                        r.recipe.id.as_str(),
-                        r.recipe.quality.as_str(),
-                    ));
-                    recipes.insert((&local.location, r.recipe.id.as_str()));
-                }
-                Mechanic::Mining(m) => {
-                    mines.insert((&local.location, m.resource.as_str()));
-                }
-                _ => {}
+            let fields = local.mechanic.components();
+            if let Some(recipe) = fields.recipe {
+                exact_recipes.insert((
+                    &local.location,
+                    recipe.id.as_str(),
+                    recipe.quality.as_str(),
+                ));
+                recipes.insert((&local.location, recipe.id.as_str()));
+            }
+            if let Some(resource) = fields.resource {
+                mines.insert((&local.location, resource.as_str()));
             }
         }
     }
     let priority = |&(location, group, _, _): &(usize, usize, usize, f64)| -> u8 {
         let local = &locations[location];
-        match &local.groups[group].activity {
-            Activity::Recipe(r) => {
-                if exact_recipes.contains(&(&local.location, r.id.as_str(), r.quality.as_str())) {
-                    2
-                } else if recipes.contains(&(&local.location, r.id.as_str())) {
-                    1
-                } else {
-                    0
-                }
+        let fields = local.groups[group].template.components();
+        if let Some(r) = fields.recipe {
+            if exact_recipes.contains(&(&local.location, r.id.as_str(), r.quality.as_str())) {
+                2
+            } else if recipes.contains(&(&local.location, r.id.as_str())) {
+                1
+            } else {
+                0
             }
-            Activity::Mining(m) => {
-                if mines.contains(&(&local.location, m.as_str())) {
-                    2
-                } else {
-                    0
-                }
-            }
+        } else if fields
+            .resource
+            .is_some_and(|m| mines.contains(&(&local.location, m.as_str())))
+        {
+            2
+        } else {
+            0
         }
     };
     // 保留约 3/4 名额优先改进当前活跃生产链，同时预留 1/4 名额给全局归一化检验数最负的替代路线
@@ -1007,7 +1005,7 @@ fn defer_universe_back_edges(
     for (var_id, spec) in &seed_problem.flows {
         if let Some(mid) = var_to_mechanic.get(var_id)
             && let Some(LocatedMechanic::Local(local)) = mech_by_id.get(mid)
-            && matches!(local.mechanic, Mechanic::Plant(_))
+            && local.mechanic.kind() == crate::MechanicKind::Plant
         {
             for (located, &coef) in &spec.coefficients {
                 if coef > 0.0

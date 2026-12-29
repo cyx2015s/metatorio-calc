@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_core::{BeaconConfig, DualVar, ModuleConfig};
+use metatorio_core::{BeaconConfig, DualVar, LocalActivity, ModuleConfig, expand::expand};
 
 fn module() -> IdWithQuality {
     IdWithQuality::from("gain")
@@ -172,8 +172,7 @@ fn capacities_are_quality_aware_and_towers_cannot_borrow_slots_from_neighbours()
     let store = rt.context_arc(P).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    let m = &first_row(&rt).to_mechanic().unwrap();
-    let expansion = expand([((), m)], &ctx);
+    let expansion = expand_components([((), first_row(&rt))], &ctx);
     let flow = &expansion.variables[0].flow;
     assert_eq!(flow[&DualVar::Item(IdWithQuality::from("part"))], 1.);
     assert_eq!(flow[&DualVar::Electricity], -6000.);
@@ -203,7 +202,7 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
     {
         let store = rt.context_arc(P).unwrap();
         let picker = |machine, name, tower| {
-            let mut row: Mechanic = serde_json::from_value(recipe(machine, name)).unwrap();
+            let mut row: LocalActivity = serde_json::from_value(recipe(machine, name)).unwrap();
             row.components_mut().modules.unwrap().beacons = vec![beacon("tower", 0)];
             validate::module_options(&store, row.components(), tower)
                 .unwrap()
@@ -218,15 +217,15 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let (mut bare, mut legal, mut tower) = (false, false, false);
     for candidate in &candidates {
-        let Mechanic::Recipe(r) = candidate else {
-            continue;
-        };
-        if r.machine.id == "restricted" || r.recipe.id != "plain" {
-            assert!(r.module_config.modules.is_empty());
+        let r = candidate.components();
+        let Some(recipe) = r.recipe else { continue };
+        let modules = r.modules.unwrap();
+        if r.machine.unwrap().id == "restricted" || recipe.id != "plain" {
+            assert!(modules.modules.is_empty());
             bare = true;
         }
-        legal |= !r.module_config.modules.is_empty();
-        for b in &r.module_config.beacons {
+        legal |= !modules.modules.is_empty();
+        for b in &modules.beacons {
             assert_eq!(b.beacon.id, "tower");
             tower = true;
         }
@@ -259,7 +258,7 @@ fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
 /// speed module. A check of positive effects alone cannot tell them apart.
 pub(super) fn check_core_miner(store: &PrototypeStore) {
     let drill = "se-core-miner-drill";
-    let host = Mechanic::Mining(metatorio_core::MiningMechanic {
+    let host = LocalActivity::mining(metatorio_core::MiningMechanic {
         machine: drill.into(),
         resource: "se-core-fragment-omni".into(),
         ..Default::default()
@@ -272,7 +271,7 @@ pub(super) fn check_core_miner(store: &PrototypeStore) {
     let ctx = Context::new(store, &game);
     for (module, valid) in [("speed-module", false), ("core-miner-module-1", true)] {
         assert_eq!(choices.iter().any(|name| name == module), valid);
-        let row = Mechanic::Mining(metatorio_core::MiningMechanic {
+        let row = LocalActivity::mining(metatorio_core::MiningMechanic {
             machine: drill.into(),
             resource: "se-core-fragment-omni".into(),
             module_config: ModuleConfig {
@@ -358,7 +357,7 @@ fn invalid_legacy_tower_types_are_reported_without_removing_bare_candidates() {
         }
     });
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(candidates.iter().any(|m| matches!(m, Mechanic::Recipe(_))));
+    assert!(candidates.iter().any(|m| m.kind() == MechanicKind::Recipe));
     assert!(
         candidates
             .iter()
@@ -427,12 +426,12 @@ fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
         }
     }
 
-    let blank = MechanicKind::Recipe.default_mechanic().unwrap();
+    let blank = MechanicKind::Recipe.default_activity().unwrap();
     assert_eq!(
         Pick::Module.options(store, blank.components()).unwrap(),
         None
     );
-    let other: Mechanic = serde_json::from_value(recipe("restricted", "plain")).unwrap();
+    let other: LocalActivity = serde_json::from_value(recipe("restricted", "plain")).unwrap();
     assert_eq!(
         Pick::Module.options(store, other.components()).unwrap(),
         Some(Choices::Module(ModuleOptions {
@@ -441,7 +440,7 @@ fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
             names: vec![]
         }))
     );
-    let drill = Mechanic::Mining(metatorio_core::MiningMechanic {
+    let drill = LocalActivity::mining(metatorio_core::MiningMechanic {
         machine: "drill".into(),
         ..Default::default()
     });
@@ -473,7 +472,7 @@ fn world_picker_keeps_a_boilers_working_fluid_separate_from_its_fuel() {
         ),
         ("empty", None, vec![]),
     ] {
-        let boiler = Mechanic::Boiler(metatorio_core::BoilerMechanic {
+        let boiler = LocalActivity::boiler(metatorio_core::BoilerMechanic {
             boiler: machine.into(),
             ..Default::default()
         });

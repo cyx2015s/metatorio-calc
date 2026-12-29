@@ -36,23 +36,19 @@ fn incumbents(cheap_wood: bool, dirty: bool) -> FactoryDocument {
     }
     let mut incumbent = f.mechanics[0].clone();
     incumbent.id = MechanicId(997);
-    let Mechanic::Recipe(r) = &mut incumbent.mechanic else {
-        unreachable!()
-    };
-    r.machine = if cheap_wood || dirty {
+    assert_eq!(incumbent.mechanic.kind(), MechanicKind::Recipe);
+    *incumbent.mechanic.components_mut().machine.unwrap() = if cheap_wood || dirty {
         "efficient"
     } else {
         "ordinary"
     }
     .into();
-    r.fuel = Some(Fuel::Item {
+    *incumbent.mechanic.fuel_mut().unwrap() = Some(Fuel::Item {
         item: if cheap_wood { "wood" } else { CARBON }.into(),
     });
     f.mechanics.push(incumbent);
-    let Mechanic::Recipe(r) = &mut f.mechanics[0].mechanic else {
-        unreachable!()
-    };
-    r.machine = "slow".into();
+    assert_eq!(f.mechanics[0].mechanic.kind(), MechanicKind::Recipe);
+    *f.mechanics[0].mechanic.components_mut().machine.unwrap() = "slow".into();
     f.mechanics[1].id = MechanicId(100_003);
     f
 }
@@ -124,10 +120,8 @@ fn additional_burner_prices_actual_suppliers_even_before_the_first_sensitive_loa
 
         let mut proposal = f.mechanics[0].clone();
         proposal.id = MechanicId(341);
-        let Mechanic::Recipe(r) = &mut proposal.mechanic else {
-            unreachable!()
-        };
-        r.machine = MACHINE.into();
+        assert_eq!(proposal.mechanic.kind(), MechanicKind::Recipe);
+        *proposal.mechanic.components_mut().machine.unwrap() = MACHINE.into();
         f.mechanics.push(proposal);
         let rt = run(f);
         let result = rt.solve_factory(P, FACTORY).unwrap();
@@ -331,10 +325,8 @@ fn sensitive_load_already_activates_grade() {
         // activates the private grade, already priced by the base LP.
         let mut shade = f.mechanics[2].clone();
         shade.id = MechanicId(9042);
-        let Mechanic::Recipe(r) = &mut shade.mechanic else {
-            unreachable!()
-        };
-        r.fuel = None;
+        assert_eq!(shade.mechanic.kind(), MechanicKind::Recipe);
+        *shade.mechanic.fuel_mut().unwrap() = None;
         f.mechanics.push(shade);
         let rt = runtime(PrototypeStore::load(&data(m)).unwrap(), vec![f]);
         let report = offers(&rt, AnalysisScope::Factory(FACTORY));

@@ -3,7 +3,7 @@
 use super::{
     CandidateCoverage, EnumerateOptions, OmittedMachine, SurfaceEnvironment, quality_name,
 };
-use metatorio_core::{Context, IdWithQuality, Mechanic};
+use metatorio_core::{Context, IdWithQuality, LocalActivity};
 use metatorio_data::{AccumulatorComponent, SolarPanelComponent, store::PrototypeRecord};
 
 #[derive(Default)]
@@ -29,7 +29,7 @@ impl<'a> Devices<'a> {
         ctx: &Context,
         options: &EnumerateOptions,
         environment: &SurfaceEnvironment,
-        out: &mut Vec<Mechanic>,
+        out: &mut Vec<LocalActivity>,
     ) -> Result<CandidateCoverage, String> {
         let Self {
             mut panels,
@@ -133,7 +133,7 @@ impl<'a> Devices<'a> {
                     continue;
                 }
                 for (id, cell) in pairs {
-                    out.push(Mechanic::Solar(metatorio_core::SolarMechanic {
+                    out.push(LocalActivity::solar(metatorio_core::SolarMechanic {
                         solar_panel: id.clone(),
                         accumulator: cell.clone(),
                     }));

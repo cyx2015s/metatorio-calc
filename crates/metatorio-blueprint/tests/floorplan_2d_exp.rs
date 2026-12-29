@@ -255,8 +255,8 @@ fn six_sciences_keep_the_solved_recipe_mix_and_minimal_boundary() {
             .iter()
             .find(|m| m.id == sol.mechanic)
             .unwrap();
-        if let metatorio_core::Mechanic::Recipe(r) = &m.mechanic {
-            *expected.entry(r.recipe.id.as_str()).or_insert(0.) += sol.amount;
+        if let Some(recipe) = m.mechanic.components().recipe {
+            *expected.entry(recipe.id.as_str()).or_insert(0.) += sol.amount;
         }
     }
     for ((recipe, _, _, _, _), value) in work {

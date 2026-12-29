@@ -2,9 +2,9 @@
 //! Over budget, the caller must revisit the physical sequence, never solve on
 //! the partial table. Both enumerated LPs and delayed pricing use this rule.
 
-use super::{Activity, Family, Load, Unranked, Walk};
+use super::{Family, Load, Unranked, Walk};
 use metatorio_core::mechanic::{ModuleEffectKey, ModuleEffects};
-use metatorio_core::{BeaconConfig, Fuel, IdWithQuality, Mechanic};
+use metatorio_core::{BeaconConfig, Fuel, IdWithQuality, LocalActivity};
 use metatorio_data::types::Effect;
 use metatorio_tasks as control;
 use std::collections::HashSet;
@@ -19,9 +19,8 @@ pub(crate) const CACHE_ROWS: usize = CACHE_BYTES / size_of::<(usize, Effect)>();
 /// Compare physical configurations before effect deduplication. A different
 /// module producing exactly the same effect may still be allowed.
 pub(crate) fn exclusions<'a>(
-    disabled: impl IntoIterator<Item = &'a Mechanic>,
-    activity: &Activity,
-    machine: &IdWithQuality,
+    disabled: impl IntoIterator<Item = &'a LocalActivity>,
+    activity: &LocalActivity,
     beacons: &[BeaconConfig],
     fuel: Option<&Fuel>,
 ) -> Vec<Vec<IdWithQuality>> {
@@ -30,14 +29,10 @@ pub(crate) fn exclusions<'a>(
         .filter_map(|m| {
             let refs = m.references();
             let config = refs.modules?;
-            if refs.machine != Some(machine) || refs.fuel != fuel || config.beacons != beacons {
+            if refs.fuel != fuel || config.beacons != beacons {
                 return None;
             }
-            let probe =
-                activity
-                    .clone()
-                    .materialize(machine.clone(), config.clone(), fuel.cloned());
-            (&probe == m).then(|| config.modules.clone())
+            m.same_selection(activity).then(|| config.modules.clone())
         })
         .collect()
 }

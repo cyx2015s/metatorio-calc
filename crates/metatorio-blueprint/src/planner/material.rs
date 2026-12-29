@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use metatorio_core::{DualVar, Mechanic};
+use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_runtime::MechanicId;
 use metatorio_solver::CompensatedSum;
 
@@ -54,7 +54,9 @@ struct Load {
 
 struct Slice<'a> {
     row: &'a ProductionRow<'a>,
-    recipe: &'a metatorio_core::RecipeMechanic,
+    recipe: &'a IdWithQuality,
+    machine: &'a IdWithQuality,
+    modules: &'a ModuleConfig,
     drain: f64,
     field: Option<BranchBeaconSpec>,
     groups: usize,
@@ -73,14 +75,18 @@ pub(crate) fn audit(
     let mut by_id = HashMap::new();
     let mut base = 0usize;
     for row in demand.activities() {
-        if let Mechanic::Recipe(r) = row.mechanic {
+        if let Some(recipe) = row.mechanic.recipe {
+            let machine = row.mechanic.machine.ok_or("缺少生产设备")?;
+            let modules = row.mechanic.modules.ok_or("缺少生产设备的插件配置")?;
             by_id.insert(
                 row.sol.mechanic,
                 Slice {
                     row,
-                    recipe: r,
-                    drain: energy.reference(&ctx, r, row.remaining())?,
-                    field: recipe_beacon(r, demand.store)
+                    recipe,
+                    machine,
+                    modules,
+                    drain: energy.reference(&ctx, row.mechanic, row.remaining())?,
+                    field: recipe_beacon(recipe, machine, modules, demand.store)
                         .map_err(|e| e.to_string())?
                         .map(|(_, field)| field),
                     groups: 0,
@@ -138,15 +144,14 @@ pub(crate) fn audit(
             let id = id.ok_or_else(invalid)?;
             let task = by_id.get_mut(&id).ok_or_else(invalid)?;
             let row = task.row;
-            let recipe = task.recipe;
-            if name != recipe.recipe.id
-                || b.recipe_quality != recipe.recipe.quality
-                || b.machine != recipe.machine.id
-                || b.machine_quality != recipe.machine.quality
+            if name != task.recipe.id
+                || b.recipe_quality != task.recipe.quality
+                || b.machine != task.machine.id
+                || b.machine_quality != task.machine.quality
                 || !duty.is_finite()
                 || duty <= 0.
-                || recipe
-                    .module_config
+                || task
+                    .modules
                     .placed_modules(demand.store, &b.machine)
                     .iter()
                     .map(|m| (&m.id, &m.quality))
@@ -247,8 +252,8 @@ pub(crate) fn audit(
             }
             recipes.push(RecipeAllocation {
                 mechanic: id,
-                recipe: task.recipe.recipe.clone(),
-                machine: task.recipe.machine.clone(),
+                recipe: task.recipe.clone(),
+                machine: task.machine.clone(),
                 solved: row.remaining(),
                 duty: task.duty.value(),
                 groups: task.groups,

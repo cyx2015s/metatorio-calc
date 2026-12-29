@@ -1,7 +1,7 @@
 //! A solved negative fuel balance can represent a real external source that
 //! has no ItemFuel mechanic. Materialize only those watts, never a shortfall
 //! inferred from rounding a burner count or a failed allocation.
-use metatorio_core::{Context, DualVar, IdWithQuality, Mechanic, NORMAL_QUALITY};
+use metatorio_core::{Context, DualVar, IdWithQuality, NORMAL_QUALITY};
 use metatorio_data::{ItemComponent, PrototypeBaseComponent, store::PrototypeGroup};
 use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
 
@@ -59,9 +59,16 @@ pub(super) fn resolve<'a>(
         .external_inputs
         .iter()
         .any(|i| i.flow == balance.flow);
-    if !explicit && (factory.strict_source || !exact || factory.mechanics.iter().any(|m| {
-        m.enabled && matches!(&m.mechanic, Mechanic::ItemFuel(f) if prototype(&f.item.id).is_some_and(compatible))
-    })) {
+    if !explicit
+        && (factory.strict_source
+            || !exact
+            || factory.mechanics.iter().any(|m| {
+                m.enabled
+                    && super::converter_item(m.mechanic.components())
+                        .and_then(|item| prototype(&item.id))
+                        .is_some_and(compatible)
+            }))
+    {
         return None;
     }
 

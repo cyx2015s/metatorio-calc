@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use metatorio_core::Temperature;
 #[cfg(test)]
-use metatorio_core::{DualVar, GameState, Mechanic};
+use metatorio_core::{DualVar, GameState, LocalActivity};
 use metatorio_data::{
     CraftingMachineComponent, RecipeComponent,
     store::{PrototypeGroup, PrototypeStore},
@@ -269,7 +269,7 @@ pub(in crate::dense) mod tests {
         for &(recipe, count) in recipes {
             let mut entry = MechanicEntry::default();
             entry.id.0 = mechanics.len() as u64 + 1;
-            entry.mechanic = Mechanic::Recipe(RecipeMechanic {
+            entry.mechanic = LocalActivity::recipe(RecipeMechanic {
                 machine: IdWithQuality::new(machine, "normal"),
                 recipe: IdWithQuality::new(recipe, "normal"),
                 ..Default::default()

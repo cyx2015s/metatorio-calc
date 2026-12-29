@@ -1,11 +1,11 @@
-use super::{FluidCircuit, FluidContact};
+use super::{FluidCircuit, FluidContact, thermal};
 use crate::{
     Blueprint, FactoryPlan, FluidPortKind, FluidPortRegistry, LayoutOptions,
     fluid_ports::rotate_offset,
     schema::Direction,
     topology::{Geometry, Tile, contact, dir},
 };
-use metatorio_core::{DualVar, mechanic::MechanicKind};
+use metatorio_core::DualVar;
 use metatorio_solver::CompensatedSum;
 use std::collections::{HashMap, HashSet};
 
@@ -39,7 +39,6 @@ pub(crate) fn circuits(
     opts: &LayoutOptions,
     registry: &FluidPortRegistry,
 ) -> Result<Vec<FluidCircuit>, String> {
-    let thermal = |kind| matches!(kind, MechanicKind::Boiler | MechanicKind::Generator);
     if !plan.installations.iter().any(|a| thermal(a.kind)) {
         return Ok(vec![]);
     }

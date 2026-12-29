@@ -95,15 +95,15 @@ fn fuel() -> Fuel {
     }
 }
 
-fn witness(generator: bool) -> Mechanic {
+fn witness(generator: bool) -> LocalActivity {
     if generator {
-        Mechanic::Generator(GeneratorMechanic {
+        LocalActivity::generator(GeneratorMechanic {
             generator: "engine".into(),
             fluid: "oil".into(),
             temperature: Some(at(LOCK)),
         })
     } else {
-        Mechanic::Recipe(RecipeMechanic {
+        LocalActivity::recipe(RecipeMechanic {
             recipe: "make".into(),
             machine: "plant".into(),
             fuel: Some(fuel()),
@@ -434,7 +434,7 @@ fn a_metered_standalone_extractor_can_use_a_proven_hotter_source() {
     check_column(
         &d,
         p,
-        Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
+        LocalActivity::fluid_heat(metatorio_core::FluidHeatMechanic {
             fluid: "oil".into(),
             temperature: Some(at(LOCK)),
         }),

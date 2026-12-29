@@ -21,8 +21,8 @@ fn cycle(returned: f64) -> Value {
     })
 }
 
-fn press() -> Mechanic {
-    Mechanic::Recipe(metatorio_core::RecipeMechanic {
+fn press() -> LocalActivity {
+    LocalActivity::recipe(metatorio_core::RecipeMechanic {
         recipe: "cycle".into(),
         machine: "press".into(),
         ..Default::default()
@@ -118,7 +118,7 @@ fn explicit_burn_grade_and_automatic_interval_have_distinct_feasible_supplies() 
     s["minimum_input_temperature"] = json!(34.2);
     s["maximum_input_temperature"] = json!(35.9);
     let setup = |temperature| {
-        Mechanic::Recipe(metatorio_core::RecipeMechanic {
+        LocalActivity::recipe(metatorio_core::RecipeMechanic {
             recipe: "make".into(),
             machine: "plant".into(),
             fuel: Some(Fuel::Fluid {

@@ -1,6 +1,6 @@
 use super::*;
 use metatorio_core::{
-    DualVar, IdWithQuality, Mechanic,
+    DualVar, IdWithQuality, LocalActivity,
     mechanic::{SolarMechanic, SpoilMechanic},
 };
 use metatorio_games::{Preference, Source};
@@ -22,7 +22,7 @@ pub(super) fn mixed() -> String {
             MechanicEntry {
                 id: MechanicId(3),
                 enabled: true,
-                mechanic: Mechanic::Solar(SolarMechanic {
+                mechanic: LocalActivity::solar(SolarMechanic {
                     solar_panel: IdWithQuality::new("solar-panel", "normal"),
                     accumulator: IdWithQuality::new("accumulator", "normal"),
                 }),
@@ -30,7 +30,7 @@ pub(super) fn mixed() -> String {
             MechanicEntry {
                 id: MechanicId(4),
                 enabled: true,
-                mechanic: Mechanic::Spoil(SpoilMechanic {
+                mechanic: LocalActivity::spoil(SpoilMechanic {
                     item: bacteria.clone(),
                 }),
             },
@@ -168,7 +168,7 @@ fn detached_command_keeps_the_solved_transfer_chain_outside_the_installed_pipe()
     f.mechanics = vec![MechanicEntry {
         id: MechanicId(3),
         enabled: true,
-        mechanic: Mechanic::Generator(metatorio_core::mechanic::GeneratorMechanic {
+        mechanic: LocalActivity::generator(metatorio_core::mechanic::GeneratorMechanic {
             generator: IdWithQuality::new("steam-engine", "normal"),
             fluid: "steam".into(),
             temperature: Some(165.into()),

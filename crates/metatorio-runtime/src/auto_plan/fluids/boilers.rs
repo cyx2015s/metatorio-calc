@@ -56,17 +56,13 @@ fn window(
 pub(super) fn working_limit(
     store: &PrototypeStore,
     b: &BoilerComponent,
-    selected: Option<&Mechanic>,
+    selected: Option<&LocalActivity>,
 ) -> Option<String> {
-    let row = match selected {
-        Some(Mechanic::Boiler(row)) => Some(row),
-        _ => None,
-    };
-    let filter = b
-        .fluid_box
-        .filter
-        .as_deref()
-        .or_else(|| row.map(|m| m.fluid.as_str()));
+    let filter = b.fluid_box.filter.as_deref().or_else(|| {
+        selected
+            .and_then(|m| m.components().fluid)
+            .map(String::as_str)
+    });
     let mut examples = store.matching_fluids(filter).filter_map(|(name, f)| {
         let [lo, hi] = f.input_bounds(b.minimum_input_temperature, b.maximum_input_temperature);
         if lo > hi || (lo == hi && b.mode() == BoilerMode::HeatFluidInside) {
@@ -93,7 +89,7 @@ impl LocalInputs<'_> {
         id: IdWithQuality,
         b: &BoilerComponent,
         catalog: &AIndexMap<String, Vec<Temperature>>,
-        out: &mut Vec<Mechanic>,
+        out: &mut Vec<LocalActivity>,
     ) {
         let mut unit = BoilerMechanic {
             boiler: id,
@@ -125,7 +121,7 @@ impl LocalInputs<'_> {
                 for t in points.into_iter().take_while(|&t| t < target) {
                     // Preserve the identity used by existing and excluded rows.
                     unit.temperature = (f64::from(t) != f.default_temperature).then_some(t);
-                    out.push(Mechanic::Boiler(unit.clone()));
+                    out.push(LocalActivity::boiler(unit.clone()));
                 }
             } else {
                 // A 15→200 step and 15→100→200 use the same total heat
@@ -138,7 +134,7 @@ impl LocalInputs<'_> {
                     unit.temperature = Some(t);
                     for &to in &points[i + 1..] {
                         unit.output_temperature = Some(to);
-                        out.push(Mechanic::Boiler(unit.clone()));
+                        out.push(LocalActivity::boiler(unit.clone()));
                     }
                 }
             }

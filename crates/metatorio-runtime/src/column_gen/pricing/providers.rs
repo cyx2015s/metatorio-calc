@@ -3,9 +3,8 @@
 //! invent machine states or omit the price of an independent constraint.
 
 use super::{Prices, PricingGroup, price_expanded, scan_expanded_prices, scan_prices};
-use crate::auto_plan::families::Activity;
 use crate::document::OrbitalTransportCosts;
-use metatorio_core::{Context, DualVar, IdWithQuality, Mechanic};
+use metatorio_core::{Context, DualVar, IdWithQuality, LocalActivity};
 use metatorio_data::types::Effect;
 use metatorio_games::Capability;
 use metatorio_solver::{AIndexMap, matrix::Phase};
@@ -37,13 +36,22 @@ pub struct Proposal<'a> {
 }
 
 impl Proposal<'_> {
-    pub fn activity(&self) -> &Activity {
-        &self.family.activity
+    /// Only expose fields that are constant across the family. The actual
+    /// modules are recovered from this proposal's physical ordinal on demand.
+    pub fn recipe(&self) -> Option<&IdWithQuality> {
+        self.family.recipe()
+    }
+    pub fn resource(&self) -> Option<&str> {
+        self.family
+            .template
+            .components()
+            .resource
+            .map(String::as_str)
     }
     pub fn machine(&self) -> &IdWithQuality {
-        &self.family.machine
+        self.family.machine()
     }
-    pub fn mechanic(&self) -> Mechanic {
+    pub fn mechanic(&self) -> LocalActivity {
         self.family.materialize(self.candidate)
     }
 }
@@ -84,7 +92,7 @@ impl Offer<'_> {
         self.group
     }
     /// Recreate the physical proposal only if a custom policy needs it.
-    pub fn mechanic(self) -> Mechanic {
+    pub fn mechanic(self) -> LocalActivity {
         self.owner.groups[self.group].materialize(self.candidate)
     }
 }

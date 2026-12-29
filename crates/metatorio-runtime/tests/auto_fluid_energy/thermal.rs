@@ -35,11 +35,9 @@ fn recipe_quotes_keep_the_same_boiler_grades_as_full_candidates() {
         let points: Vec<_> = all
             .mechanics
             .iter()
-            .filter_map(|m| match m {
-                Mechanic::Recipe(r) => match &r.fuel {
-                    Some(Fuel::Fluid { temperature, .. }) => *temperature,
-                    _ => None,
-                },
+            .filter(|m| m.kind() == MechanicKind::Recipe)
+            .filter_map(|m| match m.references().fuel {
+                Some(Fuel::Fluid { temperature, .. }) => *temperature,
                 _ => None,
             })
             .collect();
@@ -52,10 +50,17 @@ fn recipe_quotes_keep_the_same_boiler_grades_as_full_candidates() {
             assert!(
                 all.mechanics
                     .iter()
-                    .all(|m| matches!(m, Mechanic::Recipe(_)))
+                    .all(|m| m.kind() == MechanicKind::Recipe)
             );
         }
     }
+}
+
+fn steam_converter(row: &LocalActivity) -> bool {
+    let m = row.components();
+    m.kind == MechanicKind::FluidHeat
+        && m.fluid.unwrap() == "steam"
+        && m.input == Some(&Some(165.into()))
 }
 
 #[test]
@@ -89,9 +94,7 @@ fn a_local_supply_can_also_feed_a_standalone_heat_converter() {
         )],
     );
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(candidates.iter().any(
-        |m| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165.into()))
-    ));
+    assert!(candidates.iter().any(steam_converter));
     assert!(matches!(
         rt.auto_plan(P, F).unwrap().status,
         SolveStatus::Solved { .. }
@@ -183,7 +186,7 @@ fn a_productivity_module_can_be_the_only_source_of_a_thermal_grade() {
     close(cost, 2.);
 }
 
-fn disable_first(rt: &mut Runtime, rows: Vec<Mechanic>) -> Vec<MechanicId> {
+fn disable_first(rt: &mut Runtime, rows: Vec<LocalActivity>) -> Vec<MechanicId> {
     // Seed both copies before enabling preservation. In append mode
     // equal requests deliberately collapse to one new configuration.
     let count = rows.len();
@@ -323,13 +326,11 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
     let candidate = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()
         .into_iter()
-        .find(|m| matches!(m,Mechanic::Recipe(r) if r.recipe.id=="heat"))
+        .find(|m| m.components().recipe.is_some_and(|r| r.id == "heat"))
         .unwrap();
     disable_first(&mut rt, vec![candidate]);
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(!candidates.iter().any(
-        |m| matches!(m,Mechanic::FluidHeat(h) if h.fluid=="steam"&&h.temperature==Some(165.into()))
-    ));
+    assert!(!candidates.iter().any(steam_converter));
     // The declared [120,200] receiver and hot external supply already
     // span the requested heat. The disabled recipe never runs.
     let result = rt.auto_plan(P, F).unwrap();
@@ -359,16 +360,14 @@ fn a_disabled_duplicate_does_not_hide_the_enabled_rows_steam_grade() {
     let hot = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
         .unwrap()
         .into_iter()
-        .find(|m| matches!(m, Mechanic::Recipe(r) if r.recipe.id == "heat"))
+        .find(|m| m.components().recipe.is_some_and(|r| r.id == "heat"))
         .unwrap();
     let ids = disable_first(&mut rt, vec![hot.clone(), hot.clone()]);
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
     let candidates = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(candidates.iter().filter(|m| **m == hot).count(), 1);
-    assert!(candidates.iter().any(
-        |m| matches!(m, Mechanic::FluidHeat(h) if h.fluid == "steam" && h.temperature == Some(165.into()))
-    ));
+    assert!(candidates.iter().any(steam_converter));
     let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
         panic!("an enabled warmer can provide all 150 W")
     };

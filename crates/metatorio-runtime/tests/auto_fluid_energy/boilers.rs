@@ -1,8 +1,8 @@
 use super::*;
 use metatorio_core::BoilerMechanic;
 
-fn boiler(id: &str, name: &str, input: Option<i32>, output: Option<i32>) -> Mechanic {
-    Mechanic::Boiler(BoilerMechanic {
+fn boiler(id: &str, name: &str, input: Option<i32>, output: Option<i32>) -> LocalActivity {
+    LocalActivity::boiler(BoilerMechanic {
         boiler: id.into(),
         fluid: name.into(),
         temperature: input.map(Into::into),
@@ -66,12 +66,18 @@ fn inside_heaters_use_local_points_and_respect_the_working_window() {
     let p = signed_project(fluid("water", 50), 1., (fluid("water", 150), 1.));
     let rt = install(&d, p.clone());
     let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
-    assert!(cs.iter().any(|m| matches!(m,Mechanic::Boiler(b) if b.temperature==Some(at(15.1)) && b.output_temperature==Some(at(170.9)))));
-    assert!(cs.iter().all(|m| match m {
-        Mechanic::Boiler(b) =>
-            b.temperature.is_some_and(|lo| lo >= at(15.1))
-                && b.output_temperature.is_some_and(|hi| hi <= at(170.9)),
-        _ => true,
+    let mut boilers = cs
+        .iter()
+        .map(LocalActivity::components)
+        .filter(|m| m.kind == MechanicKind::Boiler);
+    assert!(
+        boilers
+            .clone()
+            .any(|b| b.input == Some(&Some(at(15.1))) && b.output == Some(&Some(at(170.9))))
+    );
+    assert!(boilers.all(|b| {
+        b.input.unwrap().is_some_and(|lo| lo >= at(15.1))
+            && b.output.unwrap().is_some_and(|hi| hi <= at(170.9))
     }));
     check_column(&d, p, boiler("unit", "water", Some(50), Some(150)), 1.);
 }
@@ -168,7 +174,7 @@ fn narrow_inlets_and_fractional_outlets_replay_the_same_physical_grade() {
         check_column(
             &d,
             p,
-            Mechanic::Boiler(BoilerMechanic {
+            LocalActivity::boiler(BoilerMechanic {
                 boiler: "unit".into(),
                 fluid: "water".into(),
                 temperature: (lo != 15.).then(|| at(lo)),
@@ -265,7 +271,7 @@ fn real_py_hot_water_and_custom_salt_grade_reach_the_same_cost_after_writeback()
             let fuel = DualVar::Item("coal".into());
             let ash = DualVar::Item("ash".into());
             let here = Location::planet("nauvis");
-            let converter = Mechanic::ItemFuel(metatorio_core::ItemFuelMechanic {
+            let converter = LocalActivity::item_fuel(metatorio_core::ItemFuelMechanic {
                 item: "coal".into(),
             });
             p.factories[0].mechanics.push(MechanicEntry {

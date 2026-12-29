@@ -8,7 +8,7 @@ mod planner;
 
 use ecs_app::App;
 use metatorio_core::{
-    Context, DualVar, GameState, LocatedDualVar, Location, Mechanic, Process, ProcessKey,
+    Context, DualVar, GameState, LocalActivity, LocatedDualVar, Location, Process, ProcessKey,
     Processes,
     expand::{expand, port_flows},
 };
@@ -358,7 +358,7 @@ fn editor_and_delivery_share_equipment_and_gross_returns() {
     let selected = Processes::choices(store)
         .find(|m| m.process.id == "fast")
         .unwrap();
-    let row = Mechanic::Process(selected);
+    let row = LocalActivity::process(selected);
     let game = GameState {
         entities_require_heating: true,
         ..Default::default()
@@ -406,6 +406,49 @@ fn invalid_or_incomplete_declarations_never_publish_a_partial_catalog() {
             .unwrap_err()
             .to_string();
         assert!(error.contains("sorter"), "{fault} {error}");
+    }
+}
+
+#[test]
+fn standalone_plan_and_committed_rows_publish_the_same_selections() {
+    let games = installed(Default::default(), 3);
+    let data = serde_json::to_vec(&raw()).unwrap();
+    let mut doc = document();
+    doc["projects"][0]["context_id"] = json!(metatorio_data::dump::Source::new(&data).id());
+    let doc = doc.to_string();
+    let mut rt = setup(document(), games.clone(), raw());
+    rt.auto_plan(P, F).unwrap();
+    rt.auto_plan_universe(P, U).unwrap();
+    for (selection, scope) in [("{}", F.into()), (r#"{"scope":{"universe":3}}"#, U.into())] {
+        let source = Source {
+            document: &doc,
+            data: Some(&data),
+        };
+        let open = games.open("factorio", source, selection).unwrap();
+        let result = open.run(Some("plan"), None, "{}").unwrap().result;
+        let published = result["result"]["mechanics"].as_array().unwrap();
+        let rows = rt.state().read_scope(P, scope).unwrap();
+        assert_eq!(published.len(), 3);
+        for row in rows.rows() {
+            let mut expected = serde_json::to_value(row.editor_row()).unwrap();
+            let fields = expected.as_object_mut().unwrap();
+            fields.remove("id");
+            fields.remove("enabled");
+            assert!(
+                published.contains(&expected),
+                "{expected} missing from {published:?}"
+            );
+        }
+        let press = published
+            .iter()
+            .find(|v| v["mechanic"]["type"] == "recipe")
+            .unwrap();
+        assert!(
+            !press["mechanic"]["modules"]["modules"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 
@@ -541,8 +584,11 @@ fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
     let games = app.try_finish(Games::assemble).unwrap();
     let sees_grade = |rt: &Runtime| {
         solve::factory_candidates(&rt.solve_snapshot_inputs(P,F).unwrap()).unwrap().iter()
-            .any(|row|matches!(row,Mechanic::Recipe(r) if r.machine.id=="press" &&
-                matches!(&r.fuel,Some(metatorio_core::Fuel::Fluid{fluid,temperature:Some(t)}) if fluid=="steam" && f64::from(*t)==165.)))
+            .any(|row| {
+                let r=row.references();
+                r.recipe.is_some() && r.machine.unwrap().id == "press"
+                  && matches!(r.fuel,Some(metatorio_core::Fuel::Fluid{fluid,temperature:Some(t)}) if fluid=="steam" && f64::from(*t)==165.)
+            })
     };
     assert!(!sees_grade(&setup(
         document(),
@@ -614,7 +660,7 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
     selected.machine = "press".into();
     let mut doc = document();
     doc["projects"][0]["factories"][0]["mechanics"] =
-        json!([{"id":11,"enabled":true,"mechanic":Mechanic::Process(selected)}]);
+        json!([{"id":11,"enabled":true,"mechanic":LocalActivity::process(selected)}]);
     let mut forged = setup(doc, games.clone(), data.clone());
     assert!(forged.solve_factory(P, F).is_err());
     assert!(forged.auto_plan(P, F).is_err());
@@ -624,7 +670,7 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
         solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
             .unwrap()
             .iter()
-            .any(|row| matches!(row, Mechanic::Process(_)))
+            .any(|row| row.kind() == MechanicKind::Process)
     };
     assert!(includes(&rt));
     assert!(!includes(&restricted));

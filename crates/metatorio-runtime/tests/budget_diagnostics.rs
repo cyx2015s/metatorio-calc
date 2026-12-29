@@ -3,8 +3,8 @@
 #![cfg(feature = "highs")]
 
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-    Mechanic, RecipeMechanic,
+    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
+    Location, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -51,7 +51,7 @@ fn runtime(supply: bool, keep_waste: bool, cap: Option<f64>, cargo: bool) -> Run
             "ingredients":[{"type":"item","name":"ore","amount":1}],
             "results":[{"type":"item","name":"part","amount":1},{"type":"fluid","name":"waste","amount":2}]}}
     })).unwrap();
-    let mechanic = Mechanic::Recipe(RecipeMechanic {
+    let mechanic = LocalActivity::recipe(RecipeMechanic {
         recipe: IdWithQuality::new("stamp", "normal"),
         machine: IdWithQuality::new("press", "normal"),
         module_config: Default::default(),

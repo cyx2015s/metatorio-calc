@@ -525,7 +525,7 @@ mod tests {
         topology::verify_item_transport,
         verify_generated,
     };
-    use metatorio_core::{IdWithQuality, ItemFuelMechanic, Mechanic};
+    use metatorio_core::{IdWithQuality, ItemFuelMechanic, LocalActivity};
     use metatorio_runtime::{
         document::MechanicEntry,
         solve::{MechanicSolution, SolveStatus},
@@ -542,7 +542,7 @@ mod tests {
         let (mut factory, mut status) = scenario("biochamber", &rows);
         let mut fuel = MechanicEntry::default();
         fuel.id.0 = 3;
-        fuel.mechanic = Mechanic::ItemFuel(ItemFuelMechanic {
+        fuel.mechanic = LocalActivity::item_fuel(ItemFuelMechanic {
             item: IdWithQuality::new("nutrients", "normal"),
         });
         let SolveStatus::Solved { mechanics, .. } = &mut status else {

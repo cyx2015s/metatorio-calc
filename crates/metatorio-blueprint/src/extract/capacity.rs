@@ -1,6 +1,9 @@
 //! Per-receiver throughput in units of the original solved machine.
 //! Only material-equivalent operating points can enter the floor search.
-use metatorio_core::{Context, DualVar, Flow, RecipeMechanic, expand::recipe_port_flows};
+use metatorio_core::{
+    Context, DualVar, Flow, ModuleConfig, expand::recipe_port_flows_components,
+    mechanic::MechanicComponents,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Curve {
@@ -61,7 +64,7 @@ impl Exposure {
     }
 
     pub(super) fn new(
-        rm: &RecipeMechanic,
+        fields: MechanicComponents<'_>,
         flows: &[Flow],
         ctx: &Context<'_>,
         field: &metatorio_core::mechanic::BeaconConfig,
@@ -69,22 +72,24 @@ impl Exposure {
         let [inputs, outputs] = flows else {
             return None;
         };
-        if rm.fuel.is_some()
+        if fields.fuel?.is_some()
             || field.count == 0
             || field.modules.iter().any(|(_, n)| n % field.count != 0)
         {
             return None;
         }
-        let nominal = rm
-            .module_config
-            .placed_beacons(ctx.prototype, &rm.machine.id)
+        let installed = fields.modules?;
+        let nominal = installed
+            .placed_beacons(ctx.prototype, &fields.machine?.id)
             .map(|c| c.count)
             .sum::<usize>();
         if nominal > 64 {
             return None;
         }
-        let mut variant = rm.clone();
-        variant.module_config.beacons = vec![field.clone()];
+        let mut variant = ModuleConfig {
+            modules: installed.modules.clone(),
+            beacons: vec![field.clone()],
+        };
         let mut modules = Vec::new();
         for (id, total) in &field.modules {
             let n = total / field.count;
@@ -98,12 +103,16 @@ impl Exposure {
         let limit = (nominal + field.count.max(8)).min(64);
         let mut ratios = vec![None; limit + 1];
         for (hits, out) in ratios.iter_mut().enumerate() {
-            let cfg = &mut variant.module_config.beacons[0];
+            let cfg = &mut variant.beacons[0];
             cfg.count = hits;
             for ((_, count), (_, total)) in cfg.modules.iter_mut().zip(&field.modules) {
                 *count = total / field.count * hits;
             }
-            if let Some((a, b)) = recipe_port_flows(&variant, ctx) {
+            let candidate = MechanicComponents {
+                modules: Some(&variant),
+                ..fields
+            };
+            if let Some((a, b)) = recipe_port_flows_components(candidate, ctx) {
                 *out = material_ratios([inputs, outputs], [&a, &b]);
             }
         }
@@ -168,7 +177,7 @@ mod tests {
     }
     #[test]
     fn a_modded_profile_can_fall_then_rise_but_must_not_change_yields() {
-        use metatorio_core::{GameState, mechanic::BeaconConfig};
+        use metatorio_core::{GameState, RecipeMechanic, mechanic::BeaconConfig};
         use metatorio_data::store::PrototypeStore;
         let dump = serde_json::json!({
             "recipe":{"loop":{
@@ -213,8 +222,9 @@ mod tests {
                 share: 2.,
                 modules: vec![(id(module), count)],
             });
-            let (a, b) = recipe_port_flows(&rm, &ctx).unwrap();
-            Exposure::new(&rm, &[a, b], &ctx, &rm.module_config.beacons[0]).map(|e| e.curve())
+            let fields = MechanicComponents::recipe(&rm);
+            let (a, b) = recipe_port_flows_components(fields, &ctx).unwrap();
+            Exposure::new(fields, &[a, b], &ctx, &rm.module_config.beacons[0]).map(|e| e.curve())
         };
         let c = curve("boost", 8).unwrap();
         for (i, expected) in [1., 2., 1.4, 2.8, 2.2].into_iter().enumerate() {
@@ -233,7 +243,8 @@ mod tests {
             recipe: id("loop"),
             ..Default::default()
         };
-        let (a, b) = recipe_port_flows(&bare, &ctx).unwrap();
+        let fields = MechanicComponents::recipe(&bare);
+        let (a, b) = recipe_port_flows_components(fields, &ctx).unwrap();
         let field = |module| BeaconConfig {
             beacon: id("field"),
             count: 1,
@@ -241,14 +252,14 @@ mod tests {
             modules: vec![(id(module), 2)],
         };
         let ports = [a, b];
-        let p = Exposure::new(&bare, &ports, &ctx, &field("boost")).unwrap();
+        let p = Exposure::new(fields, &ports, &ctx, &field("boost")).unwrap();
         assert!((p.ratios[3].unwrap() - 2.8).abs() < 1e-6);
         let original = p.curve();
         let mut restricted = p;
         restricted.limit_receivers(1);
         assert_eq!(restricted.ratios[..2], original.ratios[..2]);
         assert!(restricted.curve().ratios[2..].iter().all(Option::is_none));
-        assert!(Exposure::new(&bare, &ports, &ctx, &field("yield")).is_none());
+        assert!(Exposure::new(fields, &ports, &ctx, &field("yield")).is_none());
     }
     #[test]
     fn compare_gross_ports_and_the_full_quality_distribution() {

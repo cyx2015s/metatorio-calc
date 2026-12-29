@@ -15,7 +15,7 @@ fn measure_projected_expansion() {
         sources.insert(0, ("base", base.into(), 1.0));
     }
     let game = GameState::default();
-    let machine = Mechanic::Recipe(recipe("data-array", SAMPLE));
+    let machine = LocalActivity::recipe(recipe("data-array", SAMPLE));
     let target = item(SAMPLE);
     for (name, path, factor) in sources {
         let store =

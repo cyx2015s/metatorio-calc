@@ -7,8 +7,8 @@ mod planner;
 
 use ecs_app::App;
 use metatorio_core::{
-    DualVar, IdWithQuality, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-    Mechanic, TileDisposeMechanic,
+    DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
+    Location, TileDisposeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
@@ -85,7 +85,7 @@ fn runtime(disabled: &[&str]) -> Runtime {
     }
 
     let slag = |name: &str| {
-        Mechanic::TileDispose(TileDisposeMechanic {
+        LocalActivity::tile_dispose(TileDisposeMechanic {
             tile: name.into(),
             item: IdWithQuality::new("slag", "legendary"),
         })
@@ -200,7 +200,7 @@ impl Planner for LavaHotOnly {
     fn plan<'a>(&self, mut job: Job<'a>) -> Result<Verified<'a>, RuntimeError> {
         job.select(|available| {
             let keep =
-                |m: &Mechanic| !matches!(m, Mechanic::TileDispose(d) if d.tile != "lava-hot");
+                |m: &LocalActivity| m.components().tile.is_none_or(|tile| tile == "lava-hot");
             Ok(match available {
                 Candidates::Factory(rows) => rows
                     .iter()
@@ -234,15 +234,13 @@ fn physical_catalog_and_column_counts_include_all_eligible_sinks() {
             6 - blocked.len()
         );
         let mut tiles = physical
-            .into_iter()
-            .filter_map(|m| match m {
-                Mechanic::TileDispose(d)
-                    if d.item.id == "slag" && d.item.quality == "legendary" =>
-                {
-                    Some(d.tile)
-                }
-                _ => None,
+            .iter()
+            .map(LocalActivity::components)
+            .filter(|m| {
+                m.item
+                    .is_some_and(|i| i.id == "slag" && i.quality == "legendary")
             })
+            .filter_map(|m| m.tile.map(String::as_str))
             .collect::<Vec<_>>();
         tiles.sort();
         let expected = ["lava", "lava-hot"]

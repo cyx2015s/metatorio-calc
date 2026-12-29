@@ -1,6 +1,6 @@
 #[cfg(feature = "highs")]
 use metatorio_core::{Accessibility, BeaconConfig, IdWithQuality, ModuleConfig};
-use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, Mechanic};
+use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, LocalActivity};
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
 use metatorio_runtime::analysis::AnalysisScope;
@@ -77,9 +77,20 @@ fn options(planet: Option<&str>, surface: Option<&str>) -> EnumerateOptions {
     }
 }
 
-fn enumerate(store: &PrototypeStore, options: &EnumerateOptions) -> Vec<Mechanic> {
+fn enumerate(store: &PrototypeStore, options: &EnumerateOptions) -> Vec<LocalActivity> {
     let game = GameState::default();
     enumerate_all(store, &Context::new(store, &game), options)
+}
+
+fn uses_machine(kind: MechanicKind, id: &str) -> impl Fn(&LocalActivity) -> bool + '_ {
+    move |row| row.kind() == kind && row.components().machine.is_some_and(|m| m.id == id)
+}
+
+#[cfg(feature = "highs")]
+fn offshore(row: &LocalActivity) -> bool {
+    row.components()
+        .process
+        .is_some_and(|key| key.provider == metatorio_core::process::offshore::ID)
 }
 
 #[cfg(feature = "highs")]
@@ -103,10 +114,8 @@ fn script_only_heat_buffers_never_supply_the_network_even_with_surface_checks_of
         opts.ignore_surface_conditions = ignore;
         let reactors: Vec<_> = enumerate(&store, &opts)
             .into_iter()
-            .filter_map(|mechanic| match mechanic {
-                Mechanic::Reactor(r) => Some(r.reactor.id),
-                _ => None,
-            })
+            .filter(|m| m.kind() == MechanicKind::Reactor)
+            .map(|m| m.components().machine.unwrap().id.clone())
             .collect();
         assert_eq!(reactors, ["connected"]);
     }
@@ -118,42 +127,37 @@ fn platform_does_not_inherit_ground_tiles_mines_plants_or_silos() {
     let store = PrototypeStore::load(&fixture()).unwrap();
     let ground = enumerate(&store, &options(Some("nauvis"), None));
     for predicate in [
-        (|m: &Mechanic| matches!(m, Mechanic::Process(r) if r.process.provider==metatorio_core::process::offshore::ID))
-            as fn(&Mechanic) -> bool,
-        |m| matches!(m, Mechanic::TileDispose(_)),
-        |m| matches!(m, Mechanic::Mining(_)),
-        |m| matches!(m, Mechanic::Plant(_)),
-        |m| matches!(m, Mechanic::ItemLaunch(_)),
+        offshore as fn(&LocalActivity) -> bool,
+        |m| m.kind() == MechanicKind::TileDispose,
+        |m| m.kind() == MechanicKind::Mining,
+        |m| m.kind() == MechanicKind::Plant,
+        |m| m.kind() == MechanicKind::ItemLaunch,
     ] {
         assert!(ground.iter().any(predicate));
     }
     for planet in [Some("nauvis"), None] {
         let space = enumerate(&store, &options(planet, Some("space-platform")));
         assert!(!space.iter().any(|m| matches!(
-            m,
-            Mechanic::Process(_)
-                | Mechanic::TileDispose(_)
-                | Mechanic::Mining(_)
-                | Mechanic::Plant(_)
-                | Mechanic::ItemLaunch(_)
+            m.kind(),
+            MechanicKind::Process
+                | MechanicKind::TileDispose
+                | MechanicKind::Mining
+                | MechanicKind::Plant
+                | MechanicKind::ItemLaunch
         )));
-        assert!(space.iter().any(|m| matches!(m, Mechanic::Spoil(_))));
-        assert!(space.iter().any(|m| matches!(m, Mechanic::ItemFuel(_))));
+        assert!(space.iter().any(|m| m.kind() == MechanicKind::Spoil));
+        assert!(space.iter().any(|m| m.kind() == MechanicKind::ItemFuel));
         assert!(
             space
                 .iter()
-                .any(|m| matches!(m, Mechanic::VirtualScience(_)))
+                .any(|m| m.kind() == MechanicKind::VirtualScience)
         );
     }
     // 零重力的普通星球仍有地面，不能用 gravity/pressure=0 一刀切。
     let airless = enumerate(&store, &options(Some("airless"), None));
-    assert!(
-        airless
-            .iter()
-            .any(|m| matches!(m, Mechanic::Process(r) if r.process.provider==metatorio_core::process::offshore::ID))
-    );
-    assert!(airless.iter().any(|m| matches!(m, Mechanic::Mining(_))));
-    assert!(!airless.iter().any(|m| matches!(m, Mechanic::Plant(_))));
+    assert!(airless.iter().any(offshore));
+    assert!(airless.iter().any(|m| m.kind() == MechanicKind::Mining));
+    assert!(!airless.iter().any(|m| m.kind() == MechanicKind::Plant));
 }
 
 #[cfg(feature = "highs")]
@@ -172,41 +176,42 @@ fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
     let mut opts = options(Some("nauvis"), Some("space-platform"));
     let strict = enumerate(&store, &opts);
     assert!(!strict.iter().any(|m| matches!(
-        m,
-        Mechanic::Recipe(_)
-            | Mechanic::Mining(_)
-            | Mechanic::Plant(_)
-            | Mechanic::ItemLaunch(_)
-            | Mechanic::Process(_)
+        m.kind(),
+        MechanicKind::Recipe
+            | MechanicKind::Mining
+            | MechanicKind::Plant
+            | MechanicKind::ItemLaunch
+            | MechanicKind::Process
     )));
     opts.ignore_surface_conditions = true;
     let pooled = enumerate(&store, &opts);
     assert!(
         pooled
             .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "fast"))
+            .any(uses_machine(MechanicKind::Recipe, "fast"))
     );
-    assert!(pooled.iter().any(|m| matches!(m, Mechanic::Mining(_))));
-    assert!(pooled.iter().any(|m| matches!(m, Mechanic::Plant(_))));
-    assert!(pooled.iter().any(|m| matches!(m, Mechanic::ItemLaunch(_))));
+    assert!(pooled.iter().any(|m| m.kind() == MechanicKind::Mining));
+    assert!(pooled.iter().any(|m| m.kind() == MechanicKind::Plant));
+    assert!(pooled.iter().any(|m| m.kind() == MechanicKind::ItemLaunch));
+    assert!(pooled.iter().any(|m| {
+        m.components()
+            .process
+            .and_then(metatorio_core::process::offshore::Choice::from_key)
+            .is_some_and(|c| c.tile == "unobtainable-water")
+    }));
     assert!(
         pooled
             .iter()
-            .any(|m| matches!(m, Mechanic::Process(r) if metatorio_core::process::offshore::Choice::from_key(&r.process).is_some_and(|c| c.tile=="unobtainable-water")))
-    );
-    assert!(
-        pooled
-            .iter()
-            .any(|m| matches!(m, Mechanic::Generator(m) if m.generator.id == "ground-generator"))
+            .any(uses_machine(MechanicKind::Generator, "ground-generator"))
     );
     opts.accessibility = Some(Accessibility::default());
     assert!(!enumerate(&store, &opts).iter().any(|m| matches!(
-        m,
-        Mechanic::Recipe(_)
-            | Mechanic::Mining(_)
-            | Mechanic::Process(_)
-            | Mechanic::ItemLaunch(_)
-            | Mechanic::Generator(_)
+        m.kind(),
+        MechanicKind::Recipe
+            | MechanicKind::Mining
+            | MechanicKind::Process
+            | MechanicKind::ItemLaunch
+            | MechanicKind::Generator
     )));
 }
 
@@ -242,26 +247,24 @@ fn accessible_machines_are_selected_before_truncation_and_locked_fallback_is_rem
     let candidates = enumerate(&store, &opts);
     let recipes: Vec<_> = candidates
         .iter()
-        .filter_map(|m| match m {
-            Mechanic::Recipe(m) => Some(m),
-            _ => None,
-        })
+        .filter(|m| m.kind() == MechanicKind::Recipe)
+        .map(LocalActivity::components)
         .collect();
     assert_eq!(recipes.len(), 1);
-    assert_eq!(recipes[0].machine.id, "slow");
+    assert_eq!(recipes[0].machine.unwrap().id, "slow");
     assert!(
-        recipes[0].module_config.beacons.is_empty(),
+        recipes[0].modules.unwrap().beacons.is_empty(),
         "未解锁的塔不应绕过可达性"
     );
     assert!(
         candidates
             .iter()
-            .any(|m| matches!(m, Mechanic::Mining(m) if m.machine.id == "slow-drill"))
+            .any(uses_machine(MechanicKind::Mining, "slow-drill"))
     );
     opts.accessibility = Some(Accessibility::default());
     assert!(!enumerate(&store, &opts).iter().any(|m| matches!(
-        m,
-        Mechanic::Recipe(_) | Mechanic::Mining(_) | Mechanic::Process(_)
+        m.kind(),
+        MechanicKind::Recipe | MechanicKind::Mining | MechanicKind::Process
     )));
 }
 
@@ -273,21 +276,23 @@ fn energy_equipment_and_launch_infrastructure_obey_surface_and_accessibility() {
     let candidates = enumerate(&store, &opts);
     let mut checked = std::collections::BTreeSet::new();
     for candidate in candidates {
-        let (kind, names) = match candidate {
-            Mechanic::Generator(m) => ("generator", vec![m.generator.id]),
-            Mechanic::Boiler(m) => ("boiler", vec![m.boiler.id]),
-            Mechanic::Reactor(m) => ("reactor", vec![m.reactor.id]),
-            Mechanic::Solar(m) => {
-                assert!(m.accumulator.id.is_empty(), "轨道不应要求蓄电器");
-                ("solar", vec![m.solar_panel.id])
+        let fields = candidate.components();
+        let kind = match fields.kind {
+            MechanicKind::Generator => "generator",
+            MechanicKind::Boiler => "boiler",
+            MechanicKind::Reactor => "reactor",
+            MechanicKind::Solar => {
+                assert!(
+                    fields.accumulator.unwrap().id.is_empty(),
+                    "轨道不应要求蓄电器"
+                );
+                "solar"
             }
             _ => continue,
         };
         checked.insert(kind);
-        assert!(
-            names.iter().all(|name| name.starts_with("space-")),
-            "{names:?}"
-        );
+        let name = &fields.machine.unwrap().id;
+        assert!(name.starts_with("space-"), "{name}");
     }
     assert_eq!(
         checked,
@@ -301,18 +306,18 @@ fn energy_equipment_and_launch_infrastructure_obey_surface_and_accessibility() {
     assert!(
         enumerate(&modded, &opts)
             .iter()
-            .any(|m| matches!(m, Mechanic::ItemLaunch(_))),
+            .any(|m| m.kind() == MechanicKind::ItemLaunch),
         "发射井原型允许时保留模组平台发射能力"
     );
     let mut locked = opts;
     locked.accessibility = Some(Accessibility::default());
     assert!(!enumerate(&modded, &locked).iter().any(|m| matches!(
-        m,
-        Mechanic::ItemLaunch(_)
-            | Mechanic::Generator(_)
-            | Mechanic::Boiler(_)
-            | Mechanic::Reactor(_)
-            | Mechanic::Solar(_)
+        m.kind(),
+        MechanicKind::ItemLaunch
+            | MechanicKind::Generator
+            | MechanicKind::Boiler
+            | MechanicKind::Reactor
+            | MechanicKind::Solar
     )));
 }
 
@@ -324,7 +329,7 @@ fn mining_candidates_are_not_duplicated_by_product_quality_limit() {
     let count = |opts: &EnumerateOptions| {
         enumerate(&store, opts)
             .iter()
-            .filter(|m| matches!(m, Mechanic::Mining(_)))
+            .filter(|m| m.kind() == MechanicKind::Mining)
             .count()
     };
     assert_eq!(count(&opts), 1);
@@ -343,9 +348,12 @@ fn disposal_covers_the_quality_range_without_duplicating_equivalent_tiles() {
     let qualities = |opts: &EnumerateOptions| {
         enumerate(&store, opts)
             .into_iter()
-            .filter_map(|m| match m {
-                Mechanic::TileDispose(d) if d.item.id == "gear" => Some(d.item.quality),
-                _ => None,
+            .filter(|m| m.kind() == MechanicKind::TileDispose)
+            .filter_map(|m| {
+                m.components()
+                    .item
+                    .filter(|i| i.id == "gear")
+                    .map(|i| i.quality.clone())
             })
             .collect::<Vec<_>>()
     };
@@ -439,11 +447,11 @@ fn resources_and_plants_obey_their_own_surface_conditions() {
     assert!(
         !airless
             .iter()
-            .any(|m| matches!(m, Mechanic::Mining(_) | Mechanic::Plant(_)))
+            .any(|m| matches!(m.kind(), MechanicKind::Mining | MechanicKind::Plant))
     );
     let ground = enumerate(&store, &options(Some("nauvis"), None));
-    assert!(ground.iter().any(|m| matches!(m, Mechanic::Mining(_))));
-    assert!(ground.iter().any(|m| matches!(m, Mechanic::Plant(_))));
+    assert!(ground.iter().any(|m| m.kind() == MechanicKind::Mining));
+    assert!(ground.iter().any(|m| m.kind() == MechanicKind::Plant));
 }
 
 #[cfg(feature = "highs")]
@@ -455,30 +463,30 @@ fn vanilla_planets_keep_their_ground_resources_out_of_orbit_candidates() {
         let space = enumerate(&store, &options(Some(planet), Some("space-platform")));
         assert!(
             !space.iter().any(|m| matches!(
-                m,
-                Mechanic::Process(_)
-                    | Mechanic::Mining(_)
-                    | Mechanic::Plant(_)
-                    | Mechanic::ItemLaunch(_)
+                m.kind(),
+                MechanicKind::Process
+                    | MechanicKind::Mining
+                    | MechanicKind::Plant
+                    | MechanicKind::ItemLaunch
             )),
             "{planet}"
         );
         assert!(
             space
                 .iter()
-                .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "crusher"))
+                .any(uses_machine(MechanicKind::Recipe, "crusher"))
         );
         assert!(
             space
                 .iter()
-                .any(|m| matches!(m, Mechanic::TileDispose(m) if m.tile == "empty-space"))
+                .any(|m| m.components().tile.is_some_and(|t| t == "empty-space"))
         );
         assert!(
             !space
                 .iter()
-                .any(|m| matches!(m, Mechanic::TileDispose(m) if m.tile != "empty-space"))
+                .any(|m| m.components().tile.is_some_and(|t| t != "empty-space"))
         );
-        assert!(space.iter().any(|m| matches!(m, Mechanic::Solar(_))));
+        assert!(space.iter().any(|m| m.kind() == MechanicKind::Solar));
     }
 }
 
@@ -554,11 +562,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         .unwrap();
     let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
     let (mechanics, _) = snapshot.plan(|_| {}).unwrap();
-    assert!(
-        mechanics
-            .iter()
-            .any(|m| matches!(m, Mechanic::Process(r) if r.process.provider==metatorio_core::process::offshore::ID))
-    );
+    assert!(mechanics.iter().any(offshore));
     runtime
         .dispatch(AppMessage::History(HistoryAction::Undo))
         .unwrap();
@@ -601,9 +605,11 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
             opts.ignore_surface_conditions = ignore;
             let generated = enumerate(&store, &opts);
             assert_eq!(
-                generated.iter().any(|m| matches!(m,
-                    Mechanic::TileDispose(d) if d.tile == "empty-space" && d.item.id == "gear"
-                )),
+                generated.iter().any(|m| {
+                    let fields = m.components();
+                    fields.tile.is_some_and(|t| t == "empty-space")
+                        && fields.item.is_some_and(|i| i.id == "gear")
+                }),
                 surface.is_some(),
                 "ignore={ignore}, surface={surface:?}"
             );
@@ -617,7 +623,7 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
             enabled: true,
             mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                 location: location.clone(),
-                mechanic: Mechanic::TileDispose(TileDisposeMechanic {
+                mechanic: LocalActivity::tile_dispose(TileDisposeMechanic {
                     tile: "empty-space".into(),
                     item: item.clone(),
                 }),
@@ -647,9 +653,12 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
     let store = PrototypeStore::load(&dump).unwrap();
     let node = Accessible::Fluid("untyped-water".into());
     let has_pump = |store: &PrototypeStore, opts: &EnumerateOptions| {
-        enumerate(store, opts)
-            .iter()
-            .any(|m| matches!(m, Mechanic::Process(r) if metatorio_core::process::offshore::Choice::from_key(&r.process).is_some_and(|c| c.tile=="water")))
+        enumerate(store, opts).iter().any(|m| {
+            m.components()
+                .process
+                .and_then(metatorio_core::process::offshore::Choice::from_key)
+                .is_some_and(|c| c.tile == "water")
+        })
     };
     for ignore in [false, true] {
         let mut opts = options(Some("nauvis"), None);
@@ -670,7 +679,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
         assert!(!has_pump(&store, &opts));
     }
     // A saved hypothesis keeps its physical binding, ready for a complete dump.
-    let pump = Mechanic::from(metatorio_core::process::offshore::Choice {
+    let pump = LocalActivity::from(metatorio_core::process::offshore::Choice {
         tile: "water".into(),
         machine: "pump".into(),
     });
@@ -730,15 +739,16 @@ fn tile_reachability_recurses_on_ground_and_platform_without_crossing_environmen
                 .collect()
         );
         let mechanics = enumerate(&store, &options(planet, Some("space-platform")));
+        assert!(mechanics.iter().any(|m| {
+            m.components()
+                .process
+                .and_then(metatorio_core::process::offshore::Choice::from_key)
+                .is_some_and(|c| c.tile == "pool")
+        }));
         assert!(
             mechanics
                 .iter()
-                .any(|m| matches!(m, Mechanic::Process(r) if metatorio_core::process::offshore::Choice::from_key(&r.process).is_some_and(|c| c.tile=="pool")))
-        );
-        assert!(
-            mechanics
-                .iter()
-                .any(|m| matches!(m, Mechanic::TileDispose(m) if m.tile == "empty-space"))
+                .any(|m| m.components().tile.is_some_and(|t| t == "empty-space"))
         );
     }
     assert_eq!(
@@ -784,7 +794,7 @@ fn platform_starter_tiles_are_roots_and_do_not_require_an_orbit_planet() {
     assert!(
         enumerate(&store, &options(None, Some("space-platform")))
             .iter()
-            .any(|m| matches!(m, Mechanic::TileDispose(d) if d.tile == "lava"))
+            .any(|m| m.components().tile.is_some_and(|t| t == "lava"))
     );
 }
 
@@ -836,22 +846,22 @@ fn tile_constraints_filter_preferred_machines_before_ranking_and_allow_paved_til
     assert!(
         candidates
             .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "slow"))
+            .any(uses_machine(MechanicKind::Recipe, "slow"))
     );
     assert!(
         candidates
             .iter()
-            .any(|m| matches!(m, Mechanic::Mining(m) if m.machine.id == "slow-drill"))
+            .any(uses_machine(MechanicKind::Mining, "slow-drill"))
     );
     assert!(
         !candidates
             .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "fast"))
+            .any(uses_machine(MechanicKind::Recipe, "fast"))
     );
     assert!(
         !candidates
             .iter()
-            .any(|m| matches!(m, Mechanic::Mining(m) if m.machine.id == "fast-drill"))
+            .any(uses_machine(MechanicKind::Mining, "fast-drill"))
     );
     // A recursively reachable floor makes the default collision masks buildable.
     dump["tile"]["floor"] = json!({"collision_mask": {"layers": {"ground_tile": true}}});
@@ -861,18 +871,18 @@ fn tile_constraints_filter_preferred_machines_before_ranking_and_allow_paved_til
     assert!(
         candidates
             .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "fast"))
+            .any(uses_machine(MechanicKind::Recipe, "fast"))
     );
     assert!(
         candidates
             .iter()
-            .any(|m| matches!(m, Mechanic::Mining(m) if m.machine.id == "fast-drill"))
+            .any(uses_machine(MechanicKind::Mining, "fast-drill"))
     );
     // Without an environment the existing unrestricted enumeration is retained.
     assert!(
         enumerate(&store, &options(None, None))
             .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "fast"))
+            .any(uses_machine(MechanicKind::Recipe, "fast"))
     );
 }
 
@@ -890,7 +900,7 @@ fn buildability_regions_require_compatible_tiles_in_each_region() {
     assert!(
         enumerate(&store, &opts)
             .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "fast")),
+            .any(uses_machine(MechanicKind::Recipe, "fast")),
         "distinct regions can use distinct tiles"
     );
     dump["assembling-machine"]["fast"]["tile_buildability_rules"][0]["colliding_tiles"] =
@@ -899,7 +909,7 @@ fn buildability_regions_require_compatible_tiles_in_each_region() {
     assert!(
         enumerate(&blocked, &opts)
             .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "slow")),
+            .any(uses_machine(MechanicKind::Recipe, "slow")),
         "required and colliding masks must hold on the same tile within a region"
     );
     dump["assembling-machine"]["fast"]["tile_buildability_rules"][0]["colliding_tiles"] =
@@ -909,7 +919,7 @@ fn buildability_regions_require_compatible_tiles_in_each_region() {
     assert!(
         enumerate(&missing_layer, &opts)
             .iter()
-            .any(|m| matches!(m, Mechanic::Recipe(m) if m.machine.id == "slow")),
+            .any(uses_machine(MechanicKind::Recipe, "slow")),
         "all required layers must exist on a matching tile"
     );
 }
@@ -946,15 +956,17 @@ fn tile_constraints_apply_to_beacons_energy_and_launch_infrastructure() {
         },
     }];
     let candidates = enumerate(&store, &opts);
-    assert!(candidates.iter().any(|m| matches!(m, Mechanic::Recipe(_))));
+    assert!(candidates.iter().any(|m| m.kind() == MechanicKind::Recipe));
     for candidate in candidates {
-        match candidate {
-            Mechanic::Recipe(m) => assert!(m.module_config.beacons.is_empty()),
-            Mechanic::Generator(_)
-            | Mechanic::Boiler(_)
-            | Mechanic::Reactor(_)
-            | Mechanic::Solar(_)
-            | Mechanic::ItemLaunch(_) => {
+        match candidate.kind() {
+            MechanicKind::Recipe => {
+                assert!(candidate.components().modules.unwrap().beacons.is_empty())
+            }
+            MechanicKind::Generator
+            | MechanicKind::Boiler
+            | MechanicKind::Reactor
+            | MechanicKind::Solar
+            | MechanicKind::ItemLaunch => {
                 panic!("unbuildable equipment was enumerated: {candidate:?}")
             }
             _ => {}
@@ -1049,14 +1061,10 @@ fn machine_shortlist_counts_available_types_even_with_an_unbounded_request() {
         let rows = enumerate(&store, &opts);
         let mut machines = [0; 3];
         for row in rows {
-            match row {
-                Mechanic::Recipe(_) => machines[0] += 1,
-                Mechanic::Mining(_) => machines[1] += 1,
-                Mechanic::Process(r)
-                    if r.process.provider == metatorio_core::process::offshore::ID =>
-                {
-                    machines[2] += 1
-                }
+            match row.kind() {
+                MechanicKind::Recipe => machines[0] += 1,
+                MechanicKind::Mining => machines[1] += 1,
+                MechanicKind::Process if offshore(&row) => machines[2] += 1,
                 _ => {}
             }
         }
@@ -1158,16 +1166,15 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
         let machines: Vec<_> = set
             .mechanics
             .iter()
-            .filter_map(|row| match row {
-                Mechanic::Recipe(r) if r.recipe.quality == "normal" => Some(&r.machine),
-                Mechanic::Mining(r) => Some(&r.machine),
-                Mechanic::Process(r)
-                    if r.process.provider == metatorio_core::process::offshore::ID =>
-                {
-                    Some(&r.machine)
-                }
-                _ => None,
+            .filter(|row| {
+                row.kind() == MechanicKind::Mining
+                    || offshore(row)
+                    || row
+                        .components()
+                        .recipe
+                        .is_some_and(|recipe| recipe.quality == "normal")
             })
+            .map(|row| row.components().machine.unwrap())
             .collect();
         for id in preferred {
             let chosen: Vec<_> = machines

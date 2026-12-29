@@ -4,7 +4,7 @@
 //! the way to a hot-water inlet just because both labels say "water".
 
 use super::{FactoryGraph, FlowEdge, FlowKind, MechanicNode, format_dual_key, mechanic_display};
-use metatorio_core::{Context, DualVar, GameState, Mechanic};
+use metatorio_core::{Context, DualVar, GameState, expand::expand_one, mechanic::MechanicKind};
 use metatorio_runtime::{
     boundary::FactoryBoundary,
     solve::{SolveResult, SolveSnapshot, SolveStatus},
@@ -34,7 +34,7 @@ fn material(flow: &DualVar) -> bool {
 /// amounts use the same enabled row IDs and active transfers as the LP.
 /// Edges estimate transfers between distinct activities. Internal returns
 /// such as a recirculating catalyst are netted at their own device. Delivery
-/// planners must use metatorio_core::expand::port_flows for gross loads.
+/// planners must use metatorio_core::expand::port_flows_components for gross loads.
 /// Energy, emissions and rocket capacity are not belt or pipe shipments.
 ///
 /// Purchases, explicit disposals and transfers come from the solved columns.
@@ -82,37 +82,38 @@ pub fn extract_factory_graph(
         let id = graph.nodes.len();
         let mut outputs = 0;
         let mut material_port = false;
-        for variable in metatorio_core::expand::expand([(id, mech)], &ctx).variables {
-            for (flow, coefficient) in variable.flow {
-                if !material(&flow) || coefficient == 0. {
-                    continue;
-                }
-                let rate = coefficient * row.amount;
-                if !rate.is_finite() || rate == 0. {
-                    return Err(format!("机制 #{} 物流量超出可表示范围", row.mechanic.0));
-                }
-                material_port = true;
-                let port = ports.entry(flow).or_default();
-                if rate > 0. {
-                    outputs += 1;
-                    *port.supply.entry(id).or_default() += rate;
-                } else {
-                    port.demand.push((id, -rate));
-                }
+        let fields = mech.components();
+        let variable = expand_one(id, fields, &ctx)
+            .ok_or_else(|| format!("工厂解中机制 #{} 无法展开为有效生产列", row.mechanic.0))?;
+        for (flow, coefficient) in variable.flow {
+            if !material(&flow) || coefficient == 0. {
+                continue;
+            }
+            let rate = coefficient * row.amount;
+            if !rate.is_finite() || rate == 0. {
+                return Err(format!("机制 #{} 物流量超出可表示范围", row.mechanic.0));
+            }
+            material_port = true;
+            let port = ports.entry(flow).or_default();
+            if rate > 0. {
+                outputs += 1;
+                *port.supply.entry(id).or_default() += rate;
+            } else {
+                port.demand.push((id, -rate));
             }
         }
         if !material_port {
             continue;
         }
-        let (name, machine, is_external_source, setup_complexity) = mechanic_display(mech, &ctx);
+        let (name, machine, is_external_source, setup_complexity) = mechanic_display(fields, &ctx);
         // Anonymous fuel conversion, heat extraction and disposal end or
         // start a material route. Their rates are not numbers of machines.
         let boundary = matches!(
-            mech,
-            Mechanic::ItemFuel(_)
-                | Mechanic::FluidFuel(_)
-                | Mechanic::FluidHeat(_)
-                | Mechanic::TileDispose(_)
+            fields.kind,
+            MechanicKind::ItemFuel
+                | MechanicKind::FluidFuel
+                | MechanicKind::FluidHeat
+                | MechanicKind::TileDispose
         );
         graph.nodes.push(MechanicNode {
             id,

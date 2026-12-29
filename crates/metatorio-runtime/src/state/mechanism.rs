@@ -7,7 +7,7 @@
 use super::ChildOf;
 use crate::{FactoryId, MechanicId, ProjectId, UniverseId, analysis::AnalysisScope};
 #[cfg(test)]
-use metatorio_core::Mechanic;
+use metatorio_core::LocalActivity;
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use metatorio_core::{Fuel, IdWithQuality, ModuleConfig, Temperature};
 use metatorio_ecs::{Entity, World};
@@ -146,7 +146,7 @@ macro_rules! columns {
 }
 
 #[cfg(test)]
-fn write(world: &mut World, entity: Entity, value: &Mechanic) {
+fn write(world: &mut World, entity: Entity, value: &LocalActivity) {
     write_components(world, entity, value.components());
 }
 

@@ -13,8 +13,8 @@
 mod planner;
 
 use metatorio_core::{
-    DualVar, ItemLaunchMechanic, LaunchChoice, LocalLocatedMechanic, LocatedDualVar,
-    LocatedMechanic, Location, Mechanic, RecipeMechanic,
+    DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, LocalLocatedMechanic, LocatedDualVar,
+    LocatedMechanic, Location, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -98,12 +98,12 @@ fn order(planning: Value, manual: Option<&str>) -> Runtime {
         });
     }
     if let Some(machine) = manual {
-        let parts = Mechanic::Recipe(RecipeMechanic {
+        let parts = LocalActivity::recipe(RecipeMechanic {
             machine: machine.into(),
             recipe: "rocket-part".into(),
             ..Default::default()
         });
-        let launch = Mechanic::ItemLaunch(ItemLaunchMechanic {
+        let launch = LocalActivity::item_launch(ItemLaunchMechanic {
             item: "payload".into(),
             launch: LaunchChoice::Silo("heavy".into()),
         });
@@ -230,7 +230,7 @@ fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
     use metatorio_core::{IdWithQuality, SolarMechanic};
     use metatorio_runtime::solve::factory_candidates_with_coverage;
     let panel = |name: &str| {
-        Mechanic::Solar(SolarMechanic {
+        LocalActivity::solar(SolarMechanic {
             solar_panel: name.into(),
             accumulator: IdWithQuality::new("", "normal"),
         })
@@ -267,7 +267,7 @@ fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
         let actual = candidates
             .mechanics
             .into_iter()
-            .filter(|m| matches!(m, Mechanic::Solar(_)))
+            .filter(|m| m.kind() == MechanicKind::Solar)
             .collect::<Vec<_>>();
         assert_eq!(actual, [panel(if preserve { "small" } else { "large" })]);
         assert_eq!(candidates.coverage.notices().is_empty(), preserve);
@@ -294,12 +294,12 @@ fn solar_ranking_counts_usable_pairs_and_ignores_dormant_storage() {
     }))
     .unwrap();
     let pair = |panel: &str, storage: &str| {
-        Mechanic::Solar(SolarMechanic {
+        LocalActivity::solar(SolarMechanic {
             solar_panel: IdWithQuality::new(panel, "normal"),
             accumulator: IdWithQuality::new(storage, "normal"),
         })
     };
-    let choices = |disabled: Vec<Mechanic>, limit: Option<usize>| {
+    let choices = |disabled: Vec<LocalActivity>, limit: Option<usize>| {
         let mut p: ProjectDocument = serde_json::from_value(json!({
             "id":P,"context_id":"solar","settings":{"all_accessible":true},
             "planning":{"alternative_count":limit,"preserve_existing_mechanics":true},
@@ -325,7 +325,7 @@ fn solar_ranking_counts_usable_pairs_and_ignores_dormant_storage() {
         let rows: Vec<_> = c
             .mechanics
             .into_iter()
-            .filter(|m| matches!(m, Mechanic::Solar(_)))
+            .filter(|m| m.kind() == MechanicKind::Solar)
             .collect();
         (rows, c.coverage.notices().join(" / "))
     };

@@ -8,7 +8,7 @@ pub(crate) fn planning_notices<'a>(
     ignore_surface: bool,
     factory: Option<&crate::FactoryFrame>,
     balances: impl Iterator<Item = (Option<&'a Location>, &'a DualVar)>,
-    selected: impl Iterator<Item = &'a Mechanic>,
+    selected: impl Iterator<Item = &'a LocalActivity>,
 ) -> Vec<String> {
     let mut notes = Vec::new();
     inlet_limits::candidate_limits(store, access, ignore_surface, factory, &mut notes);

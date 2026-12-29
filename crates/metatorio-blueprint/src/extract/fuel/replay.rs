@@ -1,6 +1,6 @@
 //! Reserve emission-sensitive fuel draws before allocating interchangeable
 //! watts. All capacities below are totals from the unscaled solved amounts.
-use super::{ActiveRow, Context, ExtractError, Mechanic, Port, Source};
+use super::{ActiveRow, Context, ExtractError, Port, Source, converter_item};
 use metatorio_data::ItemComponent;
 use std::collections::BTreeMap;
 
@@ -34,7 +34,7 @@ pub(super) fn reserve(
         // Categories and the burnt-product flag have already been expanded
         // from this very item. Reuse the same compatibility test as allocate.
         let source = &rows[index];
-        let Mechanic::ItemFuel(converter) = source.mechanic else {
+        let Some(converter) = converter_item(source.mechanic) else {
             return Err(ExtractError::Fuel(format!(
                 "机制 #{} 不是物品燃料转换器",
                 source.sol.mechanic.0
@@ -42,11 +42,11 @@ pub(super) fn reserve(
         };
         let item = ctx
             .prototype
-            .item(&converter.item.id)
+            .item(&converter.id)
             .and_then(|r| r.component::<ItemComponent>())
             .filter(|p| p.fuel_emissions_multiplier.is_finite())
             .ok_or_else(|| {
-                ExtractError::Fuel(format!("无法确定燃料 {} 的排放倍率", converter.item.id))
+                ExtractError::Fuel(format!("无法确定燃料 {} 的排放倍率", converter.id))
             })?;
         if item.fuel_emissions_multiplier != 1. {
             supply.reserved = Some(0.);

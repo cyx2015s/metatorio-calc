@@ -72,12 +72,13 @@ fn scripted_beacon_precedes_deduplication_and_prices_both_phases() {
         ..Default::default()
     };
     let mut visited = [false; 2];
-    for mut group in set.groups.into_iter().filter(
-        |g| matches!(&g.activity, Activity::Recipe(r) if r.id == "grid" && r.quality == "normal"),
-    ) {
+    for mut group in set.groups.into_iter().filter(|g| {
+        g.recipe()
+            .is_some_and(|r| r.id == "grid" && r.quality == "normal")
+    }) {
         assert!(group.scalable_recipe().is_some());
         assert!(pricing_group_io(&group, &ctx).1.contains(&rare));
-        let towers = group.beacons.len();
+        let towers = group.template.references().modules.unwrap().beacons.len();
         visited[towers] = true;
         // +0.5 from the force and a cap of +0.75. The second physical
         // module has no effect even with an extra explicit tower.

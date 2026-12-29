@@ -1,7 +1,8 @@
 //! Physical requirements independent of the compact material router.
 
 use metatorio_core::{
-    DualVar, IdWithQuality, Mechanic, NORMAL_QUALITY, mechanic::MechanicKind, solar_balance,
+    DualVar, IdWithQuality, NORMAL_QUALITY, expand::solar_balance_components,
+    mechanic::MechanicKind,
 };
 use metatorio_data::{ContainerComponent, ItemComponent, types::InventoryType};
 use metatorio_runtime::id::MechanicId;
@@ -71,8 +72,8 @@ impl BlueprintActivity {
     ) -> Result<Self, ExtractError> {
         let mut activity = Self {
             mechanic: row.sol.mechanic,
-            kind: MechanicKind::of(row.mechanic),
-            process: row.mechanic.components().process.cloned(),
+            kind: row.mechanic.kind,
+            process: row.mechanic.process.cloned(),
             contract: None,
             amount: row.remaining(),
             ports: row
@@ -84,16 +85,16 @@ impl BlueprintActivity {
                 .collect(),
             devices: vec![],
         };
-        if let Some(machine) = row.mechanic.references().machine {
+        if let Some(machine) = row.mechanic.machine {
             activity.add_device(demand, machine, row.sol.amount)?;
         }
-        if let Mechanic::Solar(solar) = row.mechanic {
-            let balance = solar_balance(&demand.context(), solar)
+        if let Some(accumulator) = row.mechanic.accumulator {
+            let balance = solar_balance_components(&demand.context(), row.mechanic)
                 .ok_or_else(|| ExtractError::Mechanic("无法还原太阳能昼夜配平".into()))?;
             if balance.recommended_accumulators != 0. {
                 activity.add_device(
                     demand,
-                    &solar.accumulator,
+                    accumulator,
                     row.sol.amount * balance.recommended_accumulators,
                 )?;
             }
@@ -167,10 +168,10 @@ impl ProductionDemand<'_> {
                 plan.offsite.push(activity);
                 continue;
             }
-            match row.mechanic {
-                Mechanic::Spoil(sp) => {
+            match (row.mechanic.kind, row.mechanic.item) {
+                (MechanicKind::Spoil, Some(item)) => {
                     inventory = true;
-                    check_quality(self.store, &sp.item.quality).map_err(ExtractError::Mechanic)?;
+                    check_quality(self.store, &item.quality).map_err(ExtractError::Mechanic)?;
                     let name = container.ok_or_else(|| {
                         ExtractError::Mechanic(
                             "没有可用于存放待腐物品的容器，请检查物流科技与设备。".into(),
@@ -198,12 +199,12 @@ impl ProductionDemand<'_> {
                         })?;
                     let stack = self
                         .store
-                        .item(&sp.item.id)
+                        .item(&item.id)
                         .and_then(|r| r.component::<ItemComponent>())
                         .map(|i| i.stack_size)
                         .filter(|n| *n > 0)
                         .ok_or_else(|| {
-                            ExtractError::Mechanic(format!("无法确认「{}」的堆叠上限", sp.item.id))
+                            ExtractError::Mechanic(format!("无法确认「{}」的堆叠上限", item.id))
                         })?;
                     activity.add_device(
                         self,
@@ -211,7 +212,7 @@ impl ProductionDemand<'_> {
                         row.sol.amount / (slots as f64 * f64::from(stack)),
                     )?;
                 }
-                Mechanic::Generator(_) | Mechanic::Boiler(_) => {
+                (MechanicKind::Generator | MechanicKind::Boiler, _) => {
                     if activity.devices.len() != 1
                         || self
                             .registry
@@ -230,7 +231,7 @@ impl ProductionDemand<'_> {
                 .required_check(self.store)
                 .map_err(ExtractError::Mechanic)?
             {
-                let original = row.mechanic.references();
+                let original = row.mechanic;
                 if original.machine.is_none()
                     || original.recipe.is_some()
                     || original

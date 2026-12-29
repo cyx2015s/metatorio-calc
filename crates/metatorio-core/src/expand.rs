@@ -10,8 +10,8 @@ use crate::dual_var::DualVar;
 use crate::energy::{FluidFuelSpec, FuelSpec, ItemFuelSpec, checked_energy_flow, fluid_inlet};
 use crate::id::IdWithQuality;
 use crate::mechanic::{
-    BoilerMechanic, Fuel, LaunchChoice, Mechanic, MechanicComponents, MechanicKind, ModuleConfig,
-    ModuleEffects, RecipeMechanic, SolarMechanic, quality_by_level,
+    BoilerMechanic, Fuel, LaunchChoice, LocalActivity, MechanicComponents, MechanicKind,
+    ModuleConfig, ModuleEffects, RecipeMechanic, SolarMechanic, quality_by_level,
 };
 use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
@@ -31,7 +31,7 @@ use metatorio_data::{
 
 /// Compatibility entry point for the file representation.
 pub fn expand<'a, C>(
-    mechanics: impl IntoIterator<Item = (C, &'a Mechanic)>,
+    mechanics: impl IntoIterator<Item = (C, &'a LocalActivity)>,
     ctx: &Context,
 ) -> Expansion<C> {
     expand_components(
@@ -164,7 +164,7 @@ fn equipment_load(
 
 /// 每单位机制实际占用实体的持续供暖功率（W）。独立于工作速度、插件能耗
 /// 和品质；在机制展开后叠加，避免被产出倍率缩放或覆盖已有热流。
-pub fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
+pub fn mechanic_heating(ctx: &Context, mechanic: &LocalActivity) -> f64 {
     mechanic_heating_components(ctx, mechanic.components()).expect("complete mechanic")
 }
 
@@ -216,7 +216,7 @@ pub(crate) fn entity_area(
 }
 
 /// 单台实例成本，不含依赖表面环境的蓄电器配置。
-pub fn instance_cost(store: &PrototypeStore, mechanic: &Mechanic) -> f64 {
+pub fn instance_cost(store: &PrototypeStore, mechanic: &LocalActivity) -> f64 {
     unit_cost(store, &mechanic.components(), 0.)
 }
 
@@ -564,7 +564,7 @@ fn expand_recipe(fields: &MechanicComponents<'_>, ctx: &Context) -> Option<Flow>
     Some(net.into_flow())
 }
 
-pub fn port_flows(mechanic: &Mechanic, ctx: &Context) -> Option<Vec<Flow>> {
+pub fn port_flows(mechanic: &LocalActivity, ctx: &Context) -> Option<Vec<Flow>> {
     port_flows_components(mechanic.components(), ctx)
 }
 
@@ -1406,7 +1406,7 @@ mod tests {
             ..Default::default()
         };
         let ctx = Context::new(&store, &game);
-        let mechanic = Mechanic::Solar(SolarMechanic {
+        let mechanic = LocalActivity::solar(SolarMechanic {
             solar_panel: IdWithQuality::new("solar-panel", "normal"),
             accumulator: IdWithQuality::new("accumulator", "normal"),
         });
@@ -1452,7 +1452,7 @@ mod tests {
             ..Default::default()
         };
         let ctx = Context::new(&store, &game);
-        let mechanic = Mechanic::Solar(SolarMechanic {
+        let mechanic = LocalActivity::solar(SolarMechanic {
             solar_panel: IdWithQuality::new("solar-panel", "normal"),
             accumulator: IdWithQuality::new("accumulator", "normal"),
         });
@@ -1496,7 +1496,7 @@ mod tests {
             solar_panel: IdWithQuality::new("solar-panel", "normal"),
             accumulator: IdWithQuality::new("accumulator", "normal"),
         };
-        let mechanic = Mechanic::Solar(sm.clone());
+        let mechanic = LocalActivity::solar(sm.clone());
         let cost_at = |coefficient: f64| {
             let game = crate::context::GameState {
                 qualities: vec!["normal".to_string()],
@@ -1685,7 +1685,7 @@ mod tests {
             ..Default::default()
         };
         let ctx = Context::new(&store, &game);
-        let mechanic = Mechanic::Solar(SolarMechanic {
+        let mechanic = LocalActivity::solar(SolarMechanic {
             solar_panel: IdWithQuality::new("custom-solar-panel", "normal"),
             accumulator: IdWithQuality::new("accumulator", "normal"),
         });

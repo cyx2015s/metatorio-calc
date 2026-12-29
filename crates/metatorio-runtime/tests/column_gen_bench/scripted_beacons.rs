@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_core::{AccessibilityOptions, Mechanic, compute_accessibility};
+use metatorio_core::{AccessibilityOptions, LocalActivity, compute_accessibility};
 use metatorio_data::profile;
 use metatorio_runtime::{
     MechanicKind, auto_plan::best_modules, settings::fields::EnumerateBeacons,
@@ -85,13 +85,11 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
                 let candidates = factory_candidates(&snapshot).unwrap();
                 let matching = candidates
                     .iter()
-                    .filter_map(|m| match m {
-                        Mechanic::Recipe(r) if r.recipe.id == target => Some(r),
-                        _ => None,
-                    })
+                    .map(LocalActivity::components)
+                    .filter(|m| m.recipe.is_some_and(|r| r.id == target))
                     .collect::<Vec<_>>();
                 assert_eq!(matching.len(), 1 + slots);
-                assert!(matching.iter().all(|r| r.machine.id == expected));
+                assert!(matching.iter().all(|r| r.machine.unwrap().id == expected));
                 let reply = rt.auto_plan(project, factory).unwrap();
                 let SolveStatus::Solved { cost, .. } = reply.status else {
                     panic!("unexpected plan: {:?}", reply.status);
@@ -257,7 +255,7 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
                 "invalid partial tower at cost {cost}"
             );
             let candidates = factory_candidates(&rt.solve_snapshot_inputs(p, f).unwrap()).unwrap();
-            assert!(candidates.iter().any(|m| matches!(m, Mechanic::Recipe(_))));
+            assert!(candidates.iter().any(|m| m.kind() == MechanicKind::Recipe));
             assert!(
                 candidates
                     .iter()
@@ -343,7 +341,7 @@ fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
                 let recipes = factory_candidates(&snap)
                     .unwrap()
                     .into_iter()
-                    .filter(|m| matches!(m, Mechanic::Recipe(_)))
+                    .filter(|m| m.kind() == MechanicKind::Recipe)
                     .count();
                 assert_eq!(recipes, count, "lock={lock}, bypass={bypass}");
                 let reply = rt.auto_plan(p, f).unwrap();

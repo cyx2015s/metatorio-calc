@@ -2,7 +2,7 @@
 //! operation, machine and qualities. Purchases and generators are seed
 //! columns. Charge signed flow measurements at each site.
 
-use super::{Activity, BalanceModel, Failure, HighsColumnGenMaster, PricingGroup};
+use super::{BalanceModel, Failure, HighsColumnGenMaster, PricingGroup};
 use crate::analysis::{
     Budget, Indicator,
     metrics::{Evaluator, Origin},
@@ -200,11 +200,8 @@ impl<'b> GroupRows<'b> {
                         }
                     }
                 }
-                let recipe = match &group.activity {
-                    Activity::Recipe(id) => Some(id),
-                    Activity::Mining(_) => None,
-                };
-                chunk[i] = evaluator.equipment(location, Some(&group.machine), recipe);
+                let fields = group.template.references();
+                chunk[i] = evaluator.equipment(location, fields.machine, fields.recipe);
             }
             let scale = metric_scale(
                 activities

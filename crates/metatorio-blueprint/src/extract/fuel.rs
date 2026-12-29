@@ -7,7 +7,10 @@ pub(super) use fluid::restore_fluid_inputs;
 
 use std::collections::{BTreeMap, VecDeque};
 
-use metatorio_core::{Context, DualVar, Flow, Mechanic};
+use metatorio_core::{
+    Context, DualVar, Flow, Fuel, IdWithQuality,
+    mechanic::{MechanicComponents, MechanicKind},
+};
 use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
 
 use super::ExtractError;
@@ -120,28 +123,37 @@ fn allocate(
     Ok(draw)
 }
 
+// An item role alone could also describe a launch, a seed or a sink.
+fn converter_item(fields: MechanicComponents<'_>) -> Option<&IdWithQuality> {
+    fields
+        .item
+        .filter(|_| fields.kind == MechanicKind::ItemFuel)
+}
+
 /// The planner already accounts for an explicitly chosen fuel inside the
 /// recipe flow. Keep it out of the allocator, but check the physical burner
 /// (including old documents whose mod or machine may have changed).
 pub(super) fn check_recipe(
-    recipe: &metatorio_core::RecipeMechanic,
+    recipe: &IdWithQuality,
+    machine: &IdWithQuality,
+    fuel: Option<&Fuel>,
     ctx: &Context<'_>,
 ) -> Result<(), ExtractError> {
     use metatorio_data::{
         CraftingMachineComponent, ItemComponent, store::PrototypeGroup, types::EnergySource,
     };
-    let Some(fuel) = &recipe.fuel else {
+    let Some(fuel) = fuel else {
         return Ok(());
     };
     let Some(EnergySource::Burner(source)) = ctx
         .prototype
-        .entity(&recipe.machine.id)
+        .entity(&machine.id)
         .and_then(|p| p.component::<CraftingMachineComponent>())
         .map(|m| &m.energy_source)
     else {
         return Ok(());
     };
-    if let metatorio_core::Fuel::Item { item } = fuel
+    if let Fuel::Item { item } = fuel
         && let Some(p) = ctx
             .prototype
             .get(PrototypeGroup::Item, &item.id)
@@ -157,8 +169,8 @@ pub(super) fn check_recipe(
     }
     Err(ExtractError::Fuel(format!(
         "{}（{}）不能使用所选燃料。请改选兼容的物品燃料（{}）后重新求解。",
-        recipe.recipe.id,
-        recipe.machine.id,
+        recipe.id,
+        machine.id,
         source.fuel_categories.join(" / ")
     )))
 }
@@ -231,8 +243,8 @@ pub(super) fn assign(
     }).map_err(|(sink, need)| {
         let d = &demands[sink];
         let row = &rows[d.row];
-        let name = match row.mechanic {
-            Mechanic::Recipe(r) => format!("{}（{}）", r.recipe.id, r.machine.id),
+        let name = match (row.mechanic.recipe, row.mechanic.machine) {
+            (Some(recipe), Some(machine)) => format!("{}（{}）", recipe.id, machine.id),
             _ => format!("机制 #{}", row.sol.mechanic.0),
         };
         let slot = if d.burnt { "" } else { "，不能使用有燃尽产物的燃料" };
@@ -288,7 +300,7 @@ pub(super) fn assign(
                     continue;
                 }
             };
-            let Mechanic::ItemFuel(fuel) = source.mechanic else {
+            let Some(item) = converter_item(source.mechanic) else {
                 return Err(ExtractError::Fuel(format!(
                     "无法还原燃料来源 #{}",
                     source.sol.mechanic.0
@@ -298,7 +310,7 @@ pub(super) fn assign(
             assignments.push(FuelAssignment {
                 source: Some(source.sol.mechanic),
                 consumer,
-                fuel: DualVar::Item(fuel.item.clone()),
+                fuel: DualVar::Item(item.clone()),
                 watts,
                 rate,
             });

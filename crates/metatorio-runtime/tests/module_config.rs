@@ -589,7 +589,7 @@ fn recipe_permissions_and_receivers_belong_to_the_current_target() {
 
 #[test]
 fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
-    use metatorio_core::{Context, GameState, Mechanic};
+    use metatorio_core::{Context, GameState};
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     let source: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -606,11 +606,11 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
     }
     drop(source);
     let mut document = initial_document();
-    let Mechanic::Recipe(row) = &mut document.projects[0].factories[0].mechanics[0].mechanic else {
-        unreachable!()
-    };
-    row.machine = normal("assembling-machine-2");
-    row.recipe = normal("iron-gear-wheel");
+    let row = document.projects[0].factories[0].mechanics[0]
+        .mechanic
+        .components_mut();
+    *row.machine.unwrap() = normal("assembling-machine-2");
+    *row.recipe.unwrap() = normal("iron-gear-wheel");
     let mut rt = Runtime::from_document(document).unwrap();
     rt.install_context("game".into(), PrototypeStore::load(&selected).unwrap())
         .unwrap();

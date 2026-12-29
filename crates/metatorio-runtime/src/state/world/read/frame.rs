@@ -16,7 +16,7 @@ impl ReadRow<'_> {
             enabled: self.enabled,
             mechanic: self
                 .local()
-                .and_then(MechanicComponents::to_mechanic)
+                .and_then(MechanicComponents::to_activity)
                 .expect("committed factory activity"),
         }
     }
@@ -30,7 +30,7 @@ impl ReadRow<'_> {
         let mechanic = match self.content {
             ReadContent::Local(c) => LocatedMechanic::Local(LocalLocatedMechanic {
                 location: location.clone(),
-                mechanic: c.to_mechanic().expect("committed local activity"),
+                mechanic: c.to_activity().expect("committed local activity"),
             }),
             ReadContent::RocketExport(item) => LocatedMechanic::RocketExport(cargo(item)),
             ReadContent::OrbitalDrop(item) => LocatedMechanic::OrbitalDrop(cargo(item)),

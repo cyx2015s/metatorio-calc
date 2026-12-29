@@ -364,7 +364,7 @@ fn default_template_matches_every_wire_default_after_reopen() {
             let row = rows.row(index);
             assert_eq!(row.id, receipt.created.mechanics[index]);
             assert!(row.enabled && row.location.is_none());
-            let wire = kind.default_mechanic().unwrap();
+            let wire = kind.default_activity().unwrap();
             assert_eq!(row.local(), Some(wire.components()));
         }
     }
@@ -420,7 +420,7 @@ fn every_kind_accepts_exactly_its_independently_editable_roles_without_a_catalog
     use MechanicAction::*;
     let base = session();
     for kind in MechanicKind::ALL {
-        let template = kind.default_mechanic().unwrap();
+        let template = kind.default_activity().unwrap();
         let row = template.components();
         // An empty but present slot is editable even when clearing the value is a no-op.
         for (action, accepts) in [
@@ -468,7 +468,7 @@ fn every_kind_accepts_exactly_its_independently_editable_roles_without_a_catalog
                 let current = scope.row(0).local().unwrap();
                 assert_eq!(current.kind, kind);
                 assert!(
-                    current.to_mechanic().is_some(),
+                    current.to_activity().is_some(),
                     "leaked role from previous kind"
                 );
                 assert_eq!(

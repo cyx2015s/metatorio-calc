@@ -8,8 +8,8 @@ use planner::PlanMode;
 
 use metatorio_core::LaunchChoice;
 use metatorio_core::{
-    Accessible, DualVar, IdWithQuality, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic,
-    Location, Mechanic,
+    Accessible, DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar,
+    LocatedMechanic, Location,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -80,7 +80,7 @@ fn row(project: &mut ProjectDocument, mode: bool, silo: Option<&str>, enabled: b
         launch.as_object_mut().unwrap().remove("weight_mode");
         launch["launch"] = json!({"silo":id});
     }
-    let mechanic: Mechanic = serde_json::from_value(launch).unwrap();
+    let mechanic: LocalActivity = serde_json::from_value(launch).unwrap();
     project.factories[0].mechanics.push(MechanicEntry {
         id: MechanicId(11),
         enabled,
@@ -181,7 +181,7 @@ fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity
             let chosen = active.next().unwrap();
             assert!(active.next().is_none());
             let json =
-                serde_json::to_value(chosen.local().unwrap().to_mechanic().unwrap()).unwrap();
+                serde_json::to_value(chosen.local().unwrap().to_activity().unwrap()).unwrap();
             assert_eq!(json["type"], "item-launch");
             assert_eq!(json["launch"], json!({"silo":site}));
             assert!(json.get("weight_mode").is_none());
@@ -278,7 +278,7 @@ fn exclusions_precede_alias_selection_and_legacy_rows_block_the_whole_mode() {
     let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     assert_eq!(
         rows.iter()
-            .filter(|m| matches!(m, Mechanic::ItemLaunch(_)))
+            .filter(|m| m.kind() == MechanicKind::ItemLaunch)
             .count(),
         3
     );
@@ -323,13 +323,9 @@ fn mode_changes_unbind_only_the_selected_row_and_undo_restores_it() {
                 .unwrap()
                 .row(0)
                 .local()
-                .unwrap()
-                .to_mechanic()
                 .unwrap();
-            let Mechanic::ItemLaunch(row) = saved else {
-                panic!("wrong row")
-            };
-            row.launch
+            assert_eq!(saved.kind, MechanicKind::ItemLaunch);
+            saved.launch.unwrap().clone()
         };
         assert!(
             !rt.dispatch(edit(LaunchChoice::Silo("heavy".into())))
@@ -358,7 +354,7 @@ fn a_rocket_cannot_lift_half_an_item_or_rebind_an_incompatible_pin() {
         assert!(
             !offers
                 .iter()
-                .any(|m| matches!(m,Mechanic::ItemLaunch(launch) if launch.launch == LaunchChoice::Silo("too-small".into())))
+                .any(|m| m.components().launch.and_then(LaunchChoice::silo) == Some("too-small"))
         );
         assert!(rt.auto_plan(P, F).is_err());
         assert!(rt.auto_plan_universe(P, U).is_err());
@@ -368,7 +364,7 @@ fn a_rocket_cannot_lift_half_an_item_or_rebind_an_incompatible_pin() {
     let game = metatorio_core::GameState::default();
     let ctx = metatorio_core::Context::new(&catalog, &game);
     for id in ["missing", "too-small"] {
-        let m = Mechanic::ItemLaunch(metatorio_core::ItemLaunchMechanic {
+        let m = LocalActivity::item_launch(metatorio_core::ItemLaunchMechanic {
             item: "payload".into(),
             launch: LaunchChoice::Silo(id.into()),
         });

@@ -55,7 +55,7 @@ struct Extra {
     id: MechanicId,
     column: usize,
     site: Option<Location>,
-    recipe: RecipeMechanic,
+    recipe: LocalActivity,
 }
 
 pub(super) struct Plan {
@@ -67,7 +67,7 @@ pub(super) struct Plan {
     pending: usize,
     // Used only while building; a retained mining row that was already
     // generated does not occupy a second ID in the physical order.
-    retained_mines: Vec<(Option<Location>, Mechanic)>,
+    retained_mines: Vec<(Option<Location>, LocalActivity)>,
     values: RecipeValues,
 }
 
@@ -77,23 +77,27 @@ impl Plan {
         filter: Option<&str>,
         mut skip: usize,
         mut take: usize,
-        mut emit: impl FnMut(MechanicId, Option<&Location>, Mechanic) -> Result<(), RuntimeError>,
+        mut emit: impl FnMut(MechanicId, Option<&Location>, LocalActivity) -> Result<(), RuntimeError>,
     ) -> Result<usize, RuntimeError> {
         let mut total = 0;
         for extra in &self.manual {
             check_solve_cancelled()?;
-            if filter.is_some_and(|s| !extra.recipe.recipe.id.contains(s)) {
+            if filter.is_some_and(|s| {
+                !extra
+                    .recipe
+                    .references()
+                    .recipe
+                    .expect("manual recipe")
+                    .id
+                    .contains(s)
+            }) {
                 continue;
             }
             total += 1;
             if skip > 0 {
                 skip -= 1;
             } else if take > 0 {
-                emit(
-                    extra.id,
-                    extra.site.as_ref(),
-                    Mechanic::Recipe(extra.recipe.clone()),
-                )?;
+                emit(extra.id, extra.site.as_ref(), extra.recipe.clone())?;
                 take -= 1;
             }
         }
@@ -105,7 +109,9 @@ impl Plan {
             .iter()
             .map(|r| {
                 r.recipe
-                    .module_config
+                    .references()
+                    .modules
+                    .expect("manual loadout")
                     .modules
                     .iter()
                     .map(|id| size_of::<IdWithQuality>() + id.id.len() + id.quality.len())
@@ -138,7 +144,7 @@ impl PackedFamily {
     fn new(
         product: &Product,
         ctx: &Context,
-        pending: &[(Option<Location>, Mechanic, Witnesses)],
+        pending: &[(Option<Location>, LocalActivity, Witnesses)],
         mut offset: usize,
     ) -> Result<Self, RuntimeError> {
         let modules: Vec<_> = product
@@ -150,10 +156,7 @@ impl PackedFamily {
         let mut groups: Vec<Vec<Segment>> = (0..variants).map(|_| Vec::new()).collect();
         for (_, template, witnesses) in pending {
             check_solve_cancelled()?;
-            let Mechanic::Recipe(row) = template else {
-                return Err(mismatch());
-            };
-            let v = product.variant(row).ok_or_else(mismatch)?;
+            let v = product.variant(template).ok_or_else(mismatch)?;
             let mapping = match &witnesses.ordinals {
                 Ordinals::All(span) => Mapping::All(span.clone()),
                 Ordinals::Unranked(_) => return Err(overflow()),
@@ -203,19 +206,19 @@ impl PackedFamily {
 }
 
 impl Product {
-    fn variant(&self, r: &RecipeMechanic) -> Option<usize> {
-        if r.machine != self.machine {
+    fn variant(&self, row: &LocalActivity) -> Option<usize> {
+        let fields = row.references();
+        let recipe = fields.recipe?;
+        let modules = fields.modules?;
+        if fields.machine? != &self.machine {
             return None;
         }
-        let q = self.qualities.iter().position(|id| *id == r.recipe)?;
-        let b = self
-            .beacons
-            .iter()
-            .position(|t| *t == r.module_config.beacons)?;
+        let q = self.qualities.iter().position(|id| id == recipe)?;
+        let b = self.beacons.iter().position(|t| *t == modules.beacons)?;
         let f = self
             .fuels
             .iter()
-            .position(|e| e.as_deref() == r.fuel.as_ref())?;
+            .position(|e| e.as_deref() == fields.fuel)?;
         Some((q * self.beacons.len() + b) * self.fuels.len() + f)
     }
 }
@@ -241,7 +244,7 @@ impl RecipeIndex {
         family: &Family,
         site: Option<&Location>,
         inputs: &LocalInputs,
-        pending: Option<&[(Option<Location>, Mechanic, Witnesses)]>,
+        pending: Option<&[(Option<Location>, LocalActivity, Witnesses)]>,
     ) -> Result<(), RuntimeError> {
         if matches!(family.operation, Operation::Mining(_)) {
             if pending.is_some() {
@@ -291,25 +294,24 @@ impl RecipeIndex {
         }
         let mut excluded = HashSet::new();
         for &m in inputs.disabled().iter().chain(inputs.retained()) {
-            let Mechanic::Mining(row) = m else { continue };
-            if row.resource != family.name || row.machine != family.machine {
+            let row = m.components();
+            if row.resource.map(String::as_str) != Some(family.name)
+                || row.machine != Some(&family.machine)
+            {
                 continue;
             }
-            let Some(b) = family
-                .beacons
-                .iter()
-                .position(|t| *t == row.module_config.beacons)
-            else {
+            let config = row.modules.expect("drill loadout");
+            let Some(b) = family.beacons.iter().position(|t| *t == config.beacons) else {
                 continue;
             };
             let Some(f) = family
                 .fuels
                 .iter()
-                .position(|e| e.as_deref() == row.fuel.as_ref())
+                .position(|e| e.as_deref() == row.references().fuel)
             else {
                 continue;
             };
-            let load = &row.module_config.modules;
+            let load = &config.modules;
             if family.slots.rank(&family.allowed_modules, load).is_none() {
                 continue;
             }
@@ -342,20 +344,20 @@ impl RecipeIndex {
 
     pub(crate) fn record_manual(
         &mut self,
-        row: Option<(Option<&Location>, &Mechanic)>,
+        row: Option<(Option<&Location>, &LocalActivity)>,
     ) -> Result<(), RuntimeError> {
         check_solve_cancelled()?;
         let plan = self.plan.as_mut().unwrap();
         let column = plan.next;
         plan.next += 1;
         if let Some((site, m)) = row {
-            if let Mechanic::Recipe(r) = m {
+            if let Some(recipe) = m.references().recipe {
                 // An enabled copy of a disabled configuration was explicitly
                 // re-added at the end, rather than generated at its usual rank.
-                let disabled = self.claims.get(&r.recipe.id).is_some_and(|claims| {
+                let disabled = self.claims.get(&recipe.id).is_some_and(|claims| {
                     claims
                         .iter()
-                        .any(|c| c.disabled && c.site.as_ref() == site && c.recipe == *r)
+                        .any(|c| c.disabled && c.site.as_ref() == site && c.recipe == *m)
                 });
                 if !disabled {
                     for (&i, held) in &mut plan.held {
@@ -363,14 +365,14 @@ impl RecipeIndex {
                         if product.site.as_ref() != site {
                             continue;
                         }
-                        let Some(v) = product.variant(r) else {
+                        let Some(v) = product.variant(m) else {
                             continue;
                         };
                         let mut first = true;
                         matching_ranks(
                             product.slots,
                             &product.allowed,
-                            &r.module_config.modules,
+                            &m.references().modules.ok_or_else(mismatch)?.modules,
                             |rank| {
                                 held.installed
                                     .insert(rank * held.variants.len() + v, (column, first));
@@ -389,9 +391,9 @@ impl RecipeIndex {
                     id: MechanicId(self.next as u64),
                     column,
                     site: site.cloned(),
-                    recipe: r.clone(),
+                    recipe: m.clone(),
                 });
-            } else if matches!(m, Mechanic::Mining(_))
+            } else if m.components().resource.is_some()
                 && plan
                     .retained_mines
                     .iter()

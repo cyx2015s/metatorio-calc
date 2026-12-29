@@ -7,7 +7,7 @@ mod planner;
 use planner::PlanMode;
 
 use metatorio_core::{
-    DualVar, Fuel, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic,
+    DualVar, Fuel, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -150,7 +150,7 @@ fn expect_cost(f: SolveStatus, u: UniverseSolveStatus, expected: f64) {
 
 /// Require a manual witness, one matching candidate, and matching solved
 /// and replayed costs in both locations under either planning strategy.
-fn check_column(dump: &Value, project: ProjectDocument, expected: Mechanic, cost: f64) {
+fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity, cost: f64) {
     use metatorio_core::LocalLocatedMechanic;
     let mut manual = project.clone();
     manual.factories[0].mechanics.push(MechanicEntry {

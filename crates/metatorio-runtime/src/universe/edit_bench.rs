@@ -102,7 +102,7 @@ fn smelter(disabled: u64) -> AppDocument {
             enabled: i == 0,
             mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                 location: Location::planet(if i == 0 { "nauvis" } else { "vulcanus" }),
-                mechanic: Mechanic::Recipe(RecipeMechanic {
+                mechanic: LocalActivity::recipe(RecipeMechanic {
                     recipe: item("iron-plate"),
                     machine: item("electric-furnace"),
                     module_config: Default::default(),

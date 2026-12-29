@@ -10,14 +10,11 @@ pub(super) use providers::price_using;
 pub use providers::{Algorithm, Decision, Expanded, Fast, Offer, Pricing, Proposal, Round, Scan};
 
 use metatorio_core::expand::{
-    RecipeProduct, RecipeTerms, instance_cost, mechanic_heating, mining_effects, quality_count,
-    quality_limit, recipe_effects,
+    RecipeProduct, RecipeTerms, mining_effects, quality_count, quality_limit, recipe_effects,
 };
-use metatorio_core::mechanic::{BeaconConfig, module_effect};
+use metatorio_core::mechanic::module_effect;
 use metatorio_core::quality::calc_quality_distribution;
-use metatorio_core::{
-    Accessibility, Context, DualVar, Fuel, IdWithQuality, Mechanic, ModuleConfig, RecipeMechanic,
-};
+use metatorio_core::{Accessibility, Context, DualVar, IdWithQuality, LocalActivity, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::{Effect, EnergySource};
 use metatorio_solver::{AIndexMap, AIndexSet};
@@ -25,10 +22,10 @@ use metatorio_tasks as control;
 
 mod loadouts;
 use crate::auto_plan::families::effects::exclusions;
-use crate::auto_plan::families::{Activity, Load, Operation, Slots, Unranked, visit_families};
+use crate::auto_plan::families::{Load, Operation, Slots, Unranked, visit_families};
 #[cfg(test)]
 use crate::auto_plan::fluids::LocalInputs;
-use crate::auto_plan::{EnumerateOptions, candidates::Source, prepare_candidates, quality_name};
+use crate::auto_plan::{EnumerateOptions, candidates::Source, prepare_candidates};
 pub(super) use loadouts::EffectCache;
 use loadouts::Replay;
 
@@ -91,10 +88,9 @@ enum PricingKernel {
 
 #[derive(Debug, Clone)]
 pub(super) struct PricingGroup {
-    pub(super) activity: Activity,
-    pub(super) machine: IdWithQuality,
-    fuel: Option<Arc<Fuel>>,
-    beacons: Vec<BeaconConfig>,
+    /// Only the physical modules vary within this group. The empty module
+    /// vector on a template must never be presented as a priced candidate.
+    pub(super) template: LocalActivity,
     allowed_modules: Vec<IdWithQuality>,
     slots: Slots,
     replay: Option<Box<Replay>>,
@@ -108,6 +104,19 @@ pub(super) struct PricingGroup {
 }
 
 impl PricingGroup {
+    #[inline]
+    pub(super) fn machine(&self) -> &IdWithQuality {
+        self.template
+            .references()
+            .machine
+            .expect("family equipment")
+    }
+
+    #[inline]
+    pub(super) fn recipe(&self) -> Option<&IdWithQuality> {
+        self.template.references().recipe
+    }
+
     pub(super) fn has_pending_combos(&self) -> bool {
         self.replay.is_some() || self.added.contains(&false)
     }
@@ -147,7 +156,7 @@ impl PricingGroup {
             DualVar::Electricity => {
                 return Err(format!(
                     "{} 的延迟列无法确认用电方向，需要完整候选模型",
-                    self.machine.id
+                    self.machine().id
                 ));
             }
             DualVar::Pollution { .. } => match &self.kernel {
@@ -169,16 +178,16 @@ impl PricingGroup {
             (false, true) => Ok(Some(output)),
             (true, true) => Err(format!(
                 "{} 的 {key:?} 可正可负，分向计量需要完整候选模型",
-                self.machine.id
+                self.machine().id
             )),
         }
     }
 
-    pub(super) fn materialize(&self, combo_idx: usize) -> Mechanic {
+    pub(super) fn materialize(&self, combo_idx: usize) -> LocalActivity {
         self.materialize_loadout(combo_idx, None)
     }
 
-    fn materialize_loadout(&self, idx: usize, load: Option<Load<'_>>) -> Mechanic {
+    fn materialize_loadout(&self, idx: usize, load: Option<Load<'_>>) -> LocalActivity {
         let modules = match load {
             Some(load) => load.materialize(&self.allowed_modules),
             None => {
@@ -190,15 +199,9 @@ impl PricingGroup {
                 }
             }
         };
-        let module_config = ModuleConfig {
-            modules,
-            beacons: self.beacons.clone(),
-        };
-        self.activity.clone().materialize(
-            self.machine.clone(),
-            module_config,
-            self.fuel.as_deref().cloned(),
-        )
+        let mut row = self.template.clone();
+        row.modules_mut().expect("priced loadout").modules = modules;
+        row
     }
 
     pub(super) fn mark_added(&mut self, idx: usize) -> bool {
@@ -220,7 +223,7 @@ impl PricingGroup {
         idx: usize,
         ctx: &Context,
         costs: &crate::document::OrbitalTransportCosts,
-    ) -> Result<(Mechanic, metatorio_core::Flow, f64), String> {
+    ) -> Result<(LocalActivity, metatorio_core::Flow, f64), String> {
         control::check_cancelled()?;
         if !self.mark_added(idx) {
             return Err("定价未完成：重复提交已进入主问题的配置".into());
@@ -252,7 +255,7 @@ impl PricingGroup {
     fn prepare_support(
         &mut self,
         ctx: &Context,
-        seeds: &mut Vec<Mechanic>,
+        seeds: &mut Vec<LocalActivity>,
         seen: &mut HashSet<DualVar>,
     ) {
         if let PricingKernel::Scalable(fast) = &self.kernel {
@@ -274,9 +277,7 @@ impl PricingGroup {
             || control::check_cancelled().is_err(),
             |idx, added, _, load| {
                 let mechanic = self.materialize_loadout(idx, load);
-                let Some(var) = metatorio_core::expand::expand([(0, &mechanic)], ctx)
-                    .variables
-                    .pop()
+                let Some(var) = metatorio_core::expand::expand_one((), mechanic.components(), ctx)
                 else {
                     return;
                 };
@@ -330,21 +331,10 @@ fn effect_key(e: &Effect) -> (u64, u64, u64, u64, u64) {
 /// machine energy terms take the ordinary expansion path until supported.
 fn compile_recipe(
     ctx: &Context,
-    recipe_id: &str,
+    template: &LocalActivity,
     recipe_quality: usize,
-    machine: &IdWithQuality,
-    beacons: &[BeaconConfig],
 ) -> Option<ScalableRecipe> {
-    let recipe = RecipeMechanic {
-        recipe: IdWithQuality::new(recipe_id, quality_name(ctx, recipe_quality)),
-        machine: machine.clone(),
-        module_config: ModuleConfig {
-            modules: Vec::new(),
-            beacons: beacons.to_vec(),
-        },
-        fuel: None,
-    };
-    let terms = RecipeTerms::new(&recipe, ctx)?;
+    let terms = RecipeTerms::from_components(template.components(), ctx)?;
     let energy = terms.scalable_energy_flows()?;
     if energy.keys().any(|v| {
         !matches!(
@@ -392,13 +382,12 @@ fn compile_recipe(
         .any(|(v, _, _)| ingredients.iter().any(|(i, _)| i == v));
     let base_rate = terms.base_rate;
     let fixed_watts = terms.fixed_watts;
-    let base = Mechanic::Recipe(recipe);
     Some(ScalableRecipe {
         recipe_quality,
         returned_items,
         returned_fixed,
-        fixed_cost: instance_cost(ctx.prototype, &base),
-        heating_watts: mechanic_heating(ctx, &base).max(0.0),
+        fixed_cost: metatorio_core::instance_cost(ctx.prototype, template),
+        heating_watts: metatorio_core::expand::mechanic_heating(ctx, template).max(0.0),
         fixed_watts,
         energy: energy.into_iter().collect(),
         base_rate,
@@ -409,7 +398,7 @@ fn compile_recipe(
 }
 
 pub(super) struct SeedSet {
-    pub seeds: Vec<Mechanic>,
+    pub seeds: Vec<LocalActivity>,
     pub unavailable: Option<String>,
     pub groups: Vec<PricingGroup>,
     pub recipe_seed_links: Vec<(usize, usize)>,
@@ -447,13 +436,14 @@ pub(super) fn enumerate_cached(
     let mut fuels = HashSet::new();
     if price_emissions {
         for row in seeds.iter().chain(local.retained().iter().copied()) {
-            if let Mechanic::ItemFuel(f) = row
+            if row.kind() == crate::MechanicKind::ItemFuel
+                && let Some(fuel) = row.references().item
                 && let Some(item) = store
-                    .item(&f.item.id)
+                    .item(&fuel.id)
                     .and_then(|r| r.component::<metatorio_data::ItemComponent>())
                 && item.fuel_emissions_multiplier != 1.
             {
-                fuels.insert(f.item.id.clone());
+                fuels.insert(fuel.id.clone());
             }
         }
     }
@@ -509,11 +499,16 @@ pub(super) fn enumerate_cached(
             };
             // Recompute only affected families. Exclude *before* deduplication:
             // another physical module with identical effects can still be used.
-            let affected = disabled.iter().any(|mechanic| match mechanic {
-                Mechanic::Recipe(r) => r.recipe.id == family.name && r.machine == family.machine,
-                Mechanic::Mining(m) => m.resource == family.name && m.machine == family.machine,
-                _ => false,
+            let affected = disabled.iter().any(|mechanic| {
+                let row = mechanic.components();
+                row.machine == Some(&family.machine)
+                    && row
+                        .recipe
+                        .map(|r| r.id.as_str())
+                        .or(row.resource.map(String::as_str))
+                        == Some(family.name)
             });
+            let selections = family.selections(ctx);
             let mut seeded = vec![false; family.qualities * family.fuels.len()];
             for beacons in &family.beacons {
                 if control::check_cancelled().is_err() {
@@ -545,12 +540,11 @@ pub(super) fn enumerate_cached(
                     }
                     let q = i / family.fuels.len();
                     let fuel = &family.fuels[i % family.fuels.len()];
-                    let activity = family.activity(ctx, q);
+                    let activity = &selections[q];
                     let table = common.clone().unwrap_or_else(|| {
                         compile(exclusions(
                             disabled.iter().copied(),
-                            &activity,
-                            &family.machine,
+                            activity,
                             beacons,
                             fuel.as_deref(),
                         ))
@@ -575,23 +569,27 @@ pub(super) fn enumerate_cached(
                         } else {
                             combos.len()
                         });
-                    let fast = match activity {
-                        Activity::Recipe(_) if !pin && fuel.is_none() => {
-                            compile_recipe(ctx, family.name, q, &family.machine, beacons)
-                        }
-                        // The fuel draw may cap throughput and change pollution
-                        // and spent outputs. Price the exact physical column.
-                        _ => None,
-                    };
-                    let kernel = fast
-                        .map(PricingKernel::Scalable)
-                        .unwrap_or_else(|| PricingKernel::Expanded(Default::default()));
+                    let template = activity
+                        .with_loadout(
+                            ModuleConfig {
+                                modules: Vec::new(),
+                                beacons: beacons.clone(),
+                            },
+                            fuel.as_deref().cloned(),
+                        )
+                        .expect("loadout family");
+                    // Explicit fuel can change throughput, pollution and spent
+                    // outputs. Price that column by physical expansion.
+                    let kernel = if !pin && fuel.is_none() {
+                        compile_recipe(ctx, &template, q)
+                    } else {
+                        None
+                    }
+                    .map(PricingKernel::Scalable)
+                    .unwrap_or_else(|| PricingKernel::Expanded(Default::default()));
                     let mut group = PricingGroup {
-                        activity,
-                        fuel: fuel.clone(),
+                        template,
                         kernel,
-                        machine: family.machine.clone(),
-                        beacons: beacons.clone(),
                         allowed_modules: family.allowed_modules.clone(),
                         expanded: Vec::new(),
                         added: vec![false; combos.len()],
@@ -613,7 +611,7 @@ pub(super) fn enumerate_cached(
                         );
                         continue;
                     }
-                    let recipe = matches!(group.activity, Activity::Recipe(_));
+                    let recipe = group.recipe().is_some();
                     if !*seeded {
                         *seeded = true;
                         group.mark_added(0);
@@ -952,12 +950,11 @@ fn scan_expanded_prices(
 }
 
 fn physical_column(
-    mechanic: &Mechanic,
+    mechanic: &LocalActivity,
     ctx: &Context,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Option<(metatorio_core::Flow, f64)> {
-    let exp = metatorio_core::expand::expand([(0usize, mechanic)], ctx);
-    let var = exp.variables.into_iter().next()?;
+    let var = metatorio_core::expand::expand_one((), mechanic.components(), ctx)?;
     let cost = var.cost + crate::solve::recipe_item_flow_penalty(mechanic, &var.flow, costs);
     Some((var.flow, cost))
 }

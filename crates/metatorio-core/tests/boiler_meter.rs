@@ -1,6 +1,6 @@
 //! Physical inlet and product temperatures apply independently of heat-network grades.
 use metatorio_core::{
-    BoilerMechanic, Context, DualVar, GameState, IdWithQuality, Mechanic, Temperature,
+    BoilerMechanic, Context, DualVar, GameState, IdWithQuality, LocalActivity, Temperature,
     expand::expand,
 };
 use metatorio_data::store::PrototypeStore;
@@ -43,7 +43,7 @@ fn inside_heating_stops_at_the_lower_of_the_fluid_and_working_limits() {
         let game = GameState::default();
         let ctx = Context::new(&store, &game);
         for end in [None, Some(ceiling)] {
-            let m = Mechanic::Boiler(boiler("heater", "water", 50, end));
+            let m = LocalActivity::boiler(boiler("heater", "water", 50, end));
             let e = expand([((), &m)], &ctx);
             let [v] = e.variables.as_slice() else {
                 panic!("{end:?}")
@@ -53,7 +53,7 @@ fn inside_heating_stops_at_the_lower_of_the_fluid_and_working_limits() {
             assert_eq!(v.flow[&key("water", 50)], -rate);
         }
         for (start, end) in [(14, Some(50)), (ceiling, None), (50, Some(ceiling + 1))] {
-            let m = Mechanic::Boiler(boiler("heater", "water", start, end));
+            let m = LocalActivity::boiler(boiler("heater", "water", start, end));
             assert!(
                 expand([((), &m)], &ctx).variables.is_empty(),
                 "{start} {end:?}"
@@ -83,7 +83,7 @@ fn separate_pipe_uses_the_actual_outlet_limits_and_heat_capacity() {
         }
         let store = PrototypeStore::load(&d).unwrap();
         let ctx = Context::new(&store, &game);
-        let m = Mechanic::Boiler(boiler("boiler", "water", 125, None));
+        let m = LocalActivity::boiler(boiler("boiler", "water", 125, None));
         let e = expand([((), &m)], &ctx);
         if fixed_output == Some("steam") {
             // 100 kW / 125 K / 1 kJ = 0.8 in, twice as much out.
@@ -126,7 +126,7 @@ fn verify_inlets_and_outputs_against_the_factorio_meters() {
         let t = Temperature::new(r["start"].as_f64().unwrap()).unwrap();
         let mut m = boiler(&id, &name, t, None);
         m.boiler = IdWithQuality::new(&id, quality);
-        let out = expand([((), &Mechanic::Boiler(m))], &ctx);
+        let out = expand([((), &LocalActivity::boiler(m))], &ctx);
         let first = &r["steps"][0];
         let last = r["steps"].as_array().unwrap().last().unwrap();
         let inside = r["inside"] == true;

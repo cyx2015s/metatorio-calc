@@ -152,6 +152,14 @@ pub(super) fn check(
     id: MechanicId,
     row: MechanicComponents<'_>,
 ) -> Result<(), RuntimeError> {
+    if let Some(machine) = row.machine.filter(|m| !m.id.is_empty())
+        && let Some(family) = crate::prototype::equipment(row.kind)
+        && let Some(record) = store.entity(&machine.id)
+    {
+        family
+            .check(record)
+            .map_err(|reason| RuntimeError::InvalidValue(format!("机制 {}：{reason}", id.0)))?;
+    }
     match row.kind {
         MechanicKind::Recipe | MechanicKind::Mining => {
             let host = row.machine.expect("machine role");

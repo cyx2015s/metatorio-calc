@@ -190,19 +190,18 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
             key,
         );
         let edit = |row: &Value| {
-            let metatorio_core::Mechanic::Recipe(recipe) =
-                serde_json::from_value(row.clone()).unwrap()
-            else {
-                unreachable!()
-            };
+            let activity: metatorio_core::LocalActivity =
+                serde_json::from_value(row.clone()).unwrap();
+            let recipe = activity.components();
+            assert_eq!(recipe.kind, MechanicKind::Recipe);
             universe(ScopeAction::ReplaceMechanic(MechanicReplacement {
                 mechanic: LOCAL,
                 kind: MechanicKind::Recipe,
                 fields: vec![
-                    MechanicAction::SetRecipe(recipe.recipe),
-                    MechanicAction::SetMachine(recipe.machine),
+                    MechanicAction::SetRecipe(recipe.recipe.unwrap().clone()),
+                    MechanicAction::SetMachine(recipe.machine.unwrap().clone()),
                     MechanicAction::Module(ModuleAction::ReplaceConfig {
-                        config: recipe.module_config.into(),
+                        config: recipe.modules.unwrap().clone().into(),
                     }),
                 ],
             }))

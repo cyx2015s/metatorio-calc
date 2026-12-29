@@ -1,6 +1,8 @@
 use metatorio_core::expand::expand;
+#[cfg(feature = "highs")]
+use metatorio_core::expand::solar_balance_components;
 use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, Mechanic, SolarMechanic, solar_balance,
+    Context, DualVar, GameState, IdWithQuality, LocalActivity, SolarMechanic, solar_balance,
 };
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
@@ -62,7 +64,7 @@ fn orbit_uses_location_percentage_and_does_not_require_storage() {
             near(balance.cycle_seconds, 0.0);
             near(balance.surplus_per_cycle, 0.0);
             near(balance.recommended_accumulators, 0.0);
-            let expansion = expand([(0u32, &Mechanic::Solar(mechanic))], &ctx);
+            let expansion = expand([(0u32, &LocalActivity::solar(mechanic))], &ctx);
             assert_eq!(expansion.variables.len(), 1);
             near(expansion.variables[0].flow[&DualVar::Electricity], power);
             near(expansion.variables[0].cost, 9.0);
@@ -94,7 +96,7 @@ fn ground_keeps_ticks_and_uses_storage_quality_and_property_defaults() {
             rare_balance.recommended_accumulators,
             balance.recommended_accumulators / 3.0,
         );
-        let expansion = expand([(0u32, &Mechanic::Solar(rare))], &ctx);
+        let expansion = expand([(0u32, &LocalActivity::solar(rare))], &ctx);
         near(expansion.variables[0].flow[&DualVar::Electricity], power);
         near(
             expansion.variables[0].cost,
@@ -102,7 +104,7 @@ fn ground_keeps_ticks_and_uses_storage_quality_and_property_defaults() {
         );
         assert!(solar_balance(&ctx, &panel("")).is_none());
         assert!(
-            expand([(0u32, &Mechanic::Solar(panel("missing")))], &ctx)
+            expand([(0u32, &LocalActivity::solar(panel("missing")))], &ctx)
                 .variables
                 .is_empty()
         );
@@ -160,18 +162,15 @@ fn orbit_enumeration_works_without_any_accumulator_prototype() {
     let candidates = enumerate_all(&store, &ctx, &options);
     let solar: Vec<_> = candidates
         .iter()
-        .filter_map(|m| {
-            if let Mechanic::Solar(s) = m {
-                Some(s)
-            } else {
-                None
-            }
-        })
+        .map(LocalActivity::components)
+        .filter(|s| s.accumulator.is_some())
         .collect();
     assert_eq!(solar.len(), 1);
-    assert!(solar[0].accumulator.id.is_empty());
+    assert!(solar[0].accumulator.unwrap().id.is_empty());
     near(
-        solar_balance(&ctx, solar[0]).unwrap().average_power,
+        solar_balance_components(&ctx, solar[0])
+            .unwrap()
+            .average_power,
         180_000.0,
     );
 }
@@ -246,12 +245,10 @@ fn unusable_panels_dont_displace_working_choices_before_the_user_limit() {
         let names: Vec<_> = enumerate_all(&store, &ctx, &options)
             .into_iter()
             .filter_map(|m| {
-                let Mechanic::Solar(panel) = m else {
-                    return None;
-                };
-                assert!(panel.accumulator.id.is_empty());
-                assert!(solar_balance(&ctx, &panel).unwrap().average_power > 0.);
-                Some(panel.solar_panel.id)
+                let panel = m.components();
+                assert!(panel.accumulator?.id.is_empty());
+                assert!(solar_balance_components(&ctx, panel).unwrap().average_power > 0.);
+                Some(panel.machine.unwrap().id.clone())
             })
             .collect();
         assert_eq!(names, ["steady", "small"][..alternative_count]);

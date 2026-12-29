@@ -2,9 +2,9 @@
 //! (including one-way conversion edges) and report any extra conditions.
 use super::*;
 use metatorio_core::{
-    BoilerMechanic, FusionGeneratorMechanic, GeneratorMechanic, Mechanic, ReactorMechanic,
-    Temperature,
-    expand::{expand, recipe_fluid_outlet},
+    BoilerMechanic, FusionGeneratorMechanic, GeneratorMechanic, ReactorMechanic, Temperature,
+    expand::{expand_one, recipe_fluid_outlet},
+    mechanic::MechanicComponents,
 };
 use metatorio_data::{
     BoilerComponent, FluidComponent, FusionGeneratorComponent, FusionReactorComponent,
@@ -59,8 +59,8 @@ impl Ports {
     // Check actual positive/negative coefficients. A turbine's rated
     // temperature is not its inlet limit. A cold inlet may discard fluid
     // without generating power or producing a spent fluid.
-    fn probe(&mut self, ctx: &Context, wanted: &DualVar, row: Mechanic, setup: &str) {
-        for column in expand([((), &row)], ctx).variables {
+    fn probe(&mut self, ctx: &Context, wanted: &DualVar, row: MechanicComponents<'_>, setup: &str) {
+        if let Some(column) = expand_one((), row, ctx) {
             for (key, amount) in column.flow {
                 self.flow(&key, amount, wanted, setup);
             }
@@ -184,12 +184,18 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
             if let Some((input, _)) = pair(store, inlet, outlet) {
                 let bounds =
                     input.input_bounds(g.minimum_input_temperature, g.maximum_input_temperature);
+                let mut row = FusionGeneratorMechanic {
+                    generator: id.into(),
+                    temperature: None,
+                };
                 for t in points(bounds, fluid) {
-                    let row = Mechanic::FusionGenerator(FusionGeneratorMechanic {
-                        generator: id.into(),
-                        temperature: t,
-                    });
-                    ports.probe(&ctx, wanted, row, &setup(None, t));
+                    row.temperature = t;
+                    ports.probe(
+                        &ctx,
+                        wanted,
+                        MechanicComponents::fusion_generator(&row),
+                        &setup(None, t),
+                    );
                 }
             } else {
                 missing(&mut ports, fluid, inlet, outlet);
@@ -208,12 +214,17 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
                 } else {
                     (DEFAULT_REACTOR_NEIGHBOURS, String::new())
                 };
-                let row = Mechanic::FusionReactor(ReactorMechanic {
+                let row = ReactorMechanic {
                     reactor: id.into(),
                     neighbours: Some(n),
                     ..Default::default()
-                });
-                ports.probe(&ctx, wanted, row, &note);
+                };
+                ports.probe(
+                    &ctx,
+                    wanted,
+                    MechanicComponents::fusion_reactor(&row),
+                    &note,
+                );
             } else {
                 missing(&mut ports, fluid, inlet, outlet);
             }
@@ -238,16 +249,17 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
                 }
                 let bounds =
                     f.input_bounds(g.minimum_input_temperature, g.maximum_input_temperature);
+                let mut row = GeneratorMechanic {
+                    generator: id.into(),
+                    fluid: name.into(),
+                    temperature: None,
+                };
                 for t in points(bounds, fluid) {
-                    let row = Mechanic::Generator(GeneratorMechanic {
-                        generator: id.into(),
-                        fluid: name.into(),
-                        temperature: t,
-                    });
+                    row.temperature = t;
                     ports.probe(
                         &ctx,
                         wanted,
-                        row,
+                        MechanicComponents::generator(&row),
                         &setup(filter.is_none().then_some(name), t),
                     );
                 }
@@ -260,7 +272,7 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
             ports.probe(
                 &ctx,
                 wanted,
-                Mechanic::Generator(GeneratorMechanic {
+                MechanicComponents::generator(&GeneratorMechanic {
                     generator: id.into(),
                     ..Default::default()
                 }),
@@ -388,19 +400,19 @@ fn boiler(
         };
         // Producer: heat the coldest admissible inlet to an outlet in the
         // requested interval. Consumer: test the named inlet at full heat.
+        let mut row = BoilerMechanic {
+            boiler: id.into(),
+            fluid: name.into(),
+            ..Default::default()
+        };
         let mut probe = |t, to| {
             let mut note = setup(filter.is_none().then_some(name), t);
             if let Some(to) = to {
                 note.push_str(&format!("需将出口设为 {to} ℃。"));
             }
-            let row = Mechanic::Boiler(BoilerMechanic {
-                boiler: id.into(),
-                fluid: name.into(),
-                temperature: t,
-                output_temperature: to,
-                ..Default::default()
-            });
-            ports.probe(ctx, wanted, row, &note);
+            row.temperature = t;
+            row.output_temperature = to;
+            ports.probe(ctx, wanted, MechanicComponents::boiler(&row), &note);
         };
         probe(None, None);
         probe(Some(lo), inside.then_some(range[1].min(hi)));

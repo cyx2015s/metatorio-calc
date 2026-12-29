@@ -20,36 +20,6 @@ pub(crate) enum Operation<'a> {
     Mining(&'a MiningDrillComponent),
 }
 
-#[derive(Clone, Debug)]
-pub enum Activity {
-    Recipe(IdWithQuality),
-    Mining(String),
-}
-
-impl Activity {
-    pub(crate) fn materialize(
-        self,
-        machine: IdWithQuality,
-        module_config: ModuleConfig,
-        fuel: Option<Fuel>,
-    ) -> Mechanic {
-        match self {
-            Self::Recipe(recipe) => Mechanic::Recipe(RecipeMechanic {
-                recipe,
-                machine,
-                module_config,
-                fuel,
-            }),
-            Self::Mining(resource) => Mechanic::Mining(MiningMechanic {
-                resource,
-                machine,
-                module_config,
-                fuel,
-            }),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct Family<'a> {
     pub name: &'a str,
@@ -64,20 +34,32 @@ pub(crate) struct Family<'a> {
 }
 
 impl Family<'_> {
-    pub fn activity(&self, ctx: &Context, q: usize) -> Activity {
+    /// Recipe quality is outside the loadout axes. A materialized candidate
+    /// retains this selection by reference, including under exhaustive replay.
+    pub fn activity(&self, ctx: &Context, q: usize) -> LocalActivity {
         match self.operation {
-            Operation::Recipe { .. } => {
-                Activity::Recipe(IdWithQuality::new(self.name, quality_name(ctx, q)))
-            }
-            Operation::Mining(_) => Activity::Mining(self.name.to_owned()),
+            Operation::Recipe { .. } => LocalActivity::recipe(RecipeMechanic {
+                recipe: IdWithQuality::new(self.name, quality_name(ctx, q)),
+                machine: self.machine.clone(),
+                ..Default::default()
+            }),
+            Operation::Mining(_) => LocalActivity::mining(MiningMechanic {
+                resource: self.name.to_owned(),
+                machine: self.machine.clone(),
+                ..Default::default()
+            }),
         }
+    }
+
+    pub fn selections(&self, ctx: &Context) -> Vec<LocalActivity> {
+        (0..self.qualities).map(|q| self.activity(ctx, q)).collect()
     }
 
     pub fn record_machines(&self, machines: &mut CandidateCoverage) {
         machines.record(self.name, self.omitted);
     }
 
-    pub fn enumerate(&self, ctx: &Context, out: &mut Vec<Mechanic>) {
+    pub fn enumerate(&self, ctx: &Context, out: &mut Vec<LocalActivity>) {
         self.visit_candidates(ctx, |mechanic| {
             out.push(mechanic);
             true
@@ -85,7 +67,7 @@ impl Family<'_> {
     }
 
     /// Stop early once all the requested thermal outputs are witnessed.
-    pub(crate) fn visit_candidates(&self, ctx: &Context, next: impl FnMut(Mechanic) -> bool) {
+    pub(crate) fn visit_candidates(&self, ctx: &Context, next: impl FnMut(LocalActivity) -> bool) {
         self.walk_candidates(ctx, false, next);
     }
 
@@ -101,8 +83,14 @@ impl Family<'_> {
         found
     }
 
-    fn walk_candidates(&self, ctx: &Context, unique: bool, mut next: impl FnMut(Mechanic) -> bool) {
+    fn walk_candidates(
+        &self,
+        ctx: &Context,
+        unique: bool,
+        mut next: impl FnMut(LocalActivity) -> bool,
+    ) {
         // Keep enumeration order stable: modules, quality, beacons.
+        let selections = self.selections(ctx);
         let mut visited = 0usize;
         self.slots.walk(&[], |_, choice| {
             if visited.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
@@ -113,7 +101,7 @@ impl Family<'_> {
                 return Walk::SkipExtensions;
             }
             let modules = choice.materialize(&self.allowed_modules);
-            for q in 0..self.qualities {
+            for selection in &selections {
                 for beacons in &self.beacons {
                     for (i, fuel) in self.fuels.iter().enumerate() {
                         if i > 0 && i % 256 == 0 && metatorio_tasks::check_cancelled().is_err() {
@@ -123,11 +111,9 @@ impl Family<'_> {
                             modules: modules.clone(),
                             beacons: beacons.clone(),
                         };
-                        let mechanic = self.activity(ctx, q).materialize(
-                            self.machine.clone(),
-                            module_config,
-                            fuel.as_deref().cloned(),
-                        );
+                        let mechanic = selection
+                            .with_loadout(module_config, fuel.as_deref().cloned())
+                            .expect("loadout family");
                         if !next(mechanic) {
                             return Walk::Stop;
                         }

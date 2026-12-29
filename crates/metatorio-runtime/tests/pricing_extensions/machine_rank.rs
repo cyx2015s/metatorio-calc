@@ -13,7 +13,7 @@ fn ranked(blocked: &str, pinned: bool, modules: bool) -> Runtime {
     if !modules {
         p.planning.enumerate_modules.clear();
     }
-    let mechanic = Mechanic::Recipe(RecipeMechanic {
+    let mechanic = LocalActivity::recipe(RecipeMechanic {
         machine: blocked.into(),
         recipe: "press".into(),
         ..Default::default()
@@ -122,10 +122,11 @@ fn disabled_empty_layout_does_not_admit_an_extra_machine_when_slots_remain() {
         let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let count = rows
             .iter()
-            .filter_map(|m| {
-                let Mechanic::Recipe(r) = m else { return None };
-                assert_eq!(r.machine.id, "compact");
-                Some(r.module_config.modules.len())
+            .map(LocalActivity::components)
+            .filter(|m| m.kind == MechanicKind::Recipe)
+            .map(|r| {
+                assert_eq!(r.machine.unwrap().id, "compact");
+                r.modules.unwrap().modules.len()
             })
             .collect::<Vec<_>>();
         assert_eq!(count, [1, 2]);
@@ -182,12 +183,12 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
                 .extend([drill.clone(), pump.clone()]);
             if disabled.contains(&quality) {
                 for mechanic in [
-                    Mechanic::Mining(MiningMechanic {
+                    LocalActivity::mining(MiningMechanic {
                         resource: "vein".into(),
                         machine: drill,
                         ..Default::default()
                     }),
-                    Mechanic::from(metatorio_core::process::offshore::Choice {
+                    LocalActivity::from(metatorio_core::process::offshore::Choice {
                         tile: "water".into(),
                         machine: pump,
                     }),
@@ -212,14 +213,19 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
         let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let mut seen = rows
             .iter()
-            .filter_map(|row| match row {
-                Mechanic::Mining(m) => Some((&m.machine, "drill")),
-                Mechanic::Process(t)
-                    if t.process.provider == metatorio_core::process::offshore::ID =>
-                {
-                    Some((&t.machine, "pump"))
-                }
-                _ => None,
+            .map(LocalActivity::components)
+            .filter_map(|row| {
+                let role = match row.kind {
+                    MechanicKind::Mining => "drill",
+                    MechanicKind::Process
+                        if row.process.unwrap().provider
+                            == metatorio_core::process::offshore::ID =>
+                    {
+                        "pump"
+                    }
+                    _ => return None,
+                };
+                Some((row.machine.unwrap(), role))
             })
             .collect::<Vec<_>>();
         seen.sort_unstable_by_key(|&(_, kind)| kind);

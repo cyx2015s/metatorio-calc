@@ -8,8 +8,9 @@ use crate::{
     extract::{BranchSpec, capacity::material_ratios},
 };
 use metatorio_core::{
-    BeaconConfig, Context, DualVar, Flow, IdWithQuality, ModuleConfig, RecipeMechanic,
-    expand::{RecipeTerms, recipe_port_flows},
+    BeaconConfig, Context, DualVar, Flow, IdWithQuality, ModuleConfig,
+    expand::{RecipeTerms, recipe_port_flows_components},
+    mechanic::MechanicComponents,
 };
 use metatorio_data::{BeaconComponent, CraftingMachineComponent, types::EnergySource};
 use metatorio_runtime::{
@@ -56,20 +57,22 @@ impl Energy {
     pub(super) fn reference(
         &mut self,
         ctx: &Context<'_>,
-        r: &RecipeMechanic,
+        fields: MechanicComponents<'_>,
         amount: f64,
     ) -> Result<f64, String> {
-        let fixed = RecipeTerms::new(r, ctx)
+        let fixed = RecipeTerms::from_components(fields, ctx)
             .ok_or("无法还原设备固定功率")?
             .fixed_watts;
         let m = ctx
             .prototype
-            .entity(&r.machine.id)
+            .entity(&fields.machine.ok_or("缺少生产设备")?.id)
             .and_then(|e| e.component::<CraftingMachineComponent>())
             .ok_or("无法还原设备供能")?;
         self.watts.add(fixed * amount);
         Ok(fixed
-            - r.module_config
+            - fields
+                .modules
+                .ok_or("缺少生产设备的插件配置")?
                 .get_consumption_for(ctx, m.effect_receiver.as_ref())
                 .max(0.))
     }
@@ -95,14 +98,16 @@ impl Energy {
                 source.sol.mechanic.0
             )
         };
-        let metatorio_core::Mechanic::Recipe(r) = source.mechanic else {
+        let Some(config) = source.mechanic.modules else {
             return Err(err());
         };
         let [inputs, outputs] = source.flows.as_slice() else {
             return Err(err());
         };
-        let mut tuned = r.clone();
-        tuned.module_config.beacons.clear();
+        let mut installed = ModuleConfig {
+            modules: config.modules.clone(),
+            beacons: Vec::new(),
+        };
         if hits > 0 {
             let field = b.beacon.as_ref().ok_or_else(err)?;
             let mut modules: Vec<(IdWithQuality, usize)> = Vec::new();
@@ -116,14 +121,18 @@ impl Energy {
                     modules.push((IdWithQuality::new(id, quality), hits));
                 }
             }
-            tuned.module_config.beacons.push(BeaconConfig {
+            installed.beacons.push(BeaconConfig {
                 beacon: IdWithQuality::new(&field.beacon, &field.quality),
                 modules,
                 count: hits,
                 share: 1.,
             });
         }
-        let (a, z) = recipe_port_flows(&tuned, ctx).ok_or_else(err)?;
+        let tuned = MechanicComponents {
+            modules: Some(&installed),
+            ..source.mechanic
+        };
+        let (a, z) = recipe_port_flows_components(tuned, ctx).ok_or_else(err)?;
         let ratio = material_ratios([inputs, outputs], [&a, &z]).ok_or_else(err)?;
         if !(ratio > 0. && duty > 0.) || (ratio - claimed).abs() > 1e-8 * ratio {
             return Err(err());
@@ -131,9 +140,13 @@ impl Energy {
         let quantity = duty * claimed;
         // The fixed terms on both sides have their own installed-count
         // accounting above. Here compare working power and pollution only.
-        for (variant, ports, scale) in [(r, [inputs, outputs], -quantity), (&tuned, [&a, &z], duty)]
-        {
-            let fixed = RecipeTerms::new(variant, ctx).ok_or_else(err)?.fixed_watts;
+        for (variant, ports, scale) in [
+            (source.mechanic, [inputs, outputs], -quantity),
+            (tuned, [&a, &z], duty),
+        ] {
+            let fixed = RecipeTerms::from_components(variant, ctx)
+                .ok_or_else(err)?
+                .fixed_watts;
             self.operating(ports, fixed, scale);
         }
         Ok(())

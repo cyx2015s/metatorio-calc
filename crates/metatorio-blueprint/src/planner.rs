@@ -13,7 +13,6 @@ mod utility;
 
 use std::sync::Arc;
 
-use metatorio_core::Mechanic;
 use metatorio_runtime::{MechanicId, analysis::SolvedLoads};
 use serde::Serialize;
 
@@ -193,10 +192,7 @@ impl Planner for Dense {
         demand: &'a ProductionDemand<'_>,
         options: &LayoutOptions,
     ) -> Result<Option<Proposal<'a>>, String> {
-        if !demand
-            .activities()
-            .any(|row| matches!(row.mechanic, Mechanic::Recipe(_)))
-        {
+        if !demand.activities().any(|row| row.mechanic.recipe.is_some()) {
             return Ok(None);
         }
         dense::search(demand, options).map(Some)

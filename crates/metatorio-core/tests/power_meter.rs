@@ -1,7 +1,7 @@
 //! Cross-check the exact prototypes from the offline game harness. Independent
 //! network isolation, idle load and every metered tick are checked by power.py.
 use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, Mechanic, MiningMechanic, ModuleConfig,
+    Context, DualVar, GameState, IdWithQuality, LocalActivity, MiningMechanic, ModuleConfig,
     RecipeMechanic,
     expand::{RecipeTerms, expand},
 };
@@ -44,7 +44,7 @@ fn expanded_work_per_second_and_electricity_match_the_same_game_run() {
         let (mechanic, material, units) = if matches!(name, "electric-mining-drill" | "melec-miner")
         {
             (
-                Mechanic::Mining(MiningMechanic {
+                LocalActivity::mining(MiningMechanic {
                     resource: "iron-ore".into(),
                     machine,
                     module_config,
@@ -71,7 +71,7 @@ fn expanded_work_per_second_and_electricity_match_the_same_game_run() {
                 (terms.fixed_watts - idle).abs() < 1e-7,
                 "{name}/{phase} idle"
             );
-            (Mechanic::Recipe(recipe), material, units)
+            (LocalActivity::recipe(recipe), material, units)
         };
         let expanded = expand([(0, &mechanic)], &ctx);
         let flow = &expanded.variables[0].flow;

@@ -123,7 +123,7 @@ impl<'a> Batches<'a> {
         store: &'a PrototypeStore,
         options: &EnumerateOptions,
         env: &SurfaceEnvironment<'_>,
-        disabled: &[&'a Mechanic],
+        disabled: &[&'a LocalActivity],
         exhaustive: bool,
     ) -> Self {
         let mut batches = Self {
@@ -134,14 +134,15 @@ impl<'a> Batches<'a> {
         };
         if !batches.groups.is_empty() {
             for &m in disabled {
-                if let Mechanic::ItemLaunch(r) = m
-                    && let Some(weight) = uses_weight(store, &r.launch)
+                let fields = m.components();
+                if let (Some(item), Some(launch)) = (fields.item, fields.launch)
+                    && let Some(weight) = uses_weight(store, launch)
                 {
                     batches
                         .denied
-                        .entry((&r.item, weight))
+                        .entry((item, weight))
                         .or_default()
-                        .insert(r.launch.silo());
+                        .insert(launch.silo());
                 }
             }
         }
@@ -152,7 +153,7 @@ impl<'a> Batches<'a> {
         &mut self,
         store: &PrototypeStore,
         item: &IdWithQuality,
-        out: &mut Vec<Mechanic>,
+        out: &mut Vec<LocalActivity>,
     ) {
         for group in &self.groups {
             let weight_mode = group.silo.launch_to_space_platforms;
@@ -172,10 +173,12 @@ impl<'a> Batches<'a> {
                     continue;
                 }
                 admitted = true;
-                out.push(Mechanic::ItemLaunch(metatorio_core::ItemLaunchMechanic {
-                    item: item.clone(),
-                    launch: LaunchChoice::Silo(name.into()),
-                }));
+                out.push(LocalActivity::item_launch(
+                    metatorio_core::ItemLaunchMechanic {
+                        item: item.clone(),
+                        launch: LaunchChoice::Silo(name.into()),
+                    },
+                ));
             }
         }
     }

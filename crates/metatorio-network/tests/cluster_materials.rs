@@ -696,6 +696,47 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
 }
 
 #[test]
+fn unconfigured_row_cannot_hide_a_positive_load() {
+    let mut rt = runtime(
+        json!({"press":recipe(json!([]),one_wire())}),
+        json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
+    );
+    let mut doc = rt.state().read_snapshot().export_document();
+    doc.projects[0].factories[0].mechanics.push(
+        serde_json::from_value(json!({"id":4,"enabled":true,"mechanic":{"type":"recipe"}}))
+            .unwrap(),
+    );
+    rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
+        .unwrap();
+    let capture = snapshot(&rt);
+    let (solved, game) = capture.solve_with_environment().unwrap();
+
+    // The installed recipe still supplies the entire target. A balance
+    // check alone cannot see an invented load on the unfinished card.
+    let graph_with = |amount| {
+        let mut result = solved.clone();
+        let SolveStatus::Solved { mechanics, .. } = &mut result.status else {
+            panic!("{solved:?}")
+        };
+        mechanics.retain(|row| row.mechanic != MechanicId(4));
+        mechanics.push(metatorio_runtime::solve::MechanicSolution {
+            mechanic: MechanicId(4),
+            amount,
+            cost: 0.,
+            fuel_draws: None,
+        });
+        extract_factory_graph(&capture, &result, &game, 45.)
+    };
+    assert_eq!(graph_with(0.).unwrap().edges.len(), 1);
+    let error = graph_with(1e-12).unwrap_err();
+    assert!(
+        error.contains("#4") && error.contains("无法展开"),
+        "{error}"
+    );
+    assert!(graph_with(-1.).unwrap_err().contains("用量无效"));
+}
+
+#[test]
 fn disabled_alias_cannot_relabel_the_active_graph_node() {
     let mut rt = runtime(
         json!({"cheap":recipe(json!([]),one_wire()),"expensive":recipe(json!([]),one_wire())}),
@@ -705,8 +746,11 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
     let rows = &mut doc.projects[0].factories[0].mechanics;
     for row in rows.iter_mut() {
         row.id = MechanicId(0);
-        row.enabled =
-            matches!(&row.mechanic,metatorio_core::Mechanic::Recipe(r) if r.recipe.id=="cheap");
+        row.enabled = row
+            .mechanic
+            .components()
+            .recipe
+            .is_some_and(|recipe| recipe.id == "cheap");
     }
     rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
         .unwrap();

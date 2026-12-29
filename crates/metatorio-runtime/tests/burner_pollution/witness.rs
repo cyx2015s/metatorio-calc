@@ -57,10 +57,8 @@ fn configured(multiplier: f64, product: f64, cleanup: bool) -> Runtime {
         f.budgets.clear();
         let mut spare = f.mechanics[0].clone();
         spare.id = MechanicId(27);
-        let Mechanic::Recipe(row) = &mut spare.mechanic else {
-            unreachable!()
-        };
-        row.machine = STANDBY.into();
+        assert_eq!(spare.mechanic.kind(), MechanicKind::Recipe);
+        *spare.mechanic.components_mut().machine.unwrap() = STANDBY.into();
         f.mechanics.push(spare);
     } else {
         f.budgets = vec![soil(None)];
@@ -367,7 +365,8 @@ fn candidate_frontier_exposes_the_outlet_and_its_point_replays() {
                 }
                 _ => panic!("wrong site or mechanism"),
             };
-            assert!(matches!(row, Mechanic::Recipe(r) if r.machine.id == STANDBY));
+            assert_eq!(row.kind(), MechanicKind::Recipe);
+            assert_eq!(row.components().machine.unwrap().id, STANDBY);
             assert!(run.apply(&mut rt, 0).unwrap().changed);
             let effect = rt
                 .run_command(&RuntimeCommand::Recompute { project: P, target })

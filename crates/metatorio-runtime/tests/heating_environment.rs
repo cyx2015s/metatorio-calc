@@ -54,7 +54,7 @@ fn environment(store: &PrototypeStore, planet: Option<&str>, surface: Option<&st
     state
 }
 
-fn heat(store: &PrototypeStore, state: &GameState, mechanic: &Mechanic) -> f64 {
+fn heat(store: &PrototypeStore, state: &GameState, mechanic: &LocalActivity) -> f64 {
     let expansion = expand([(0, mechanic)], &Context::new(store, state));
     assert!(!expansion.is_empty(), "{mechanic:?} must actually expand");
     let first = expansion.variables[0]
@@ -75,8 +75,8 @@ fn near(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
 }
 
-fn recipe(machine: &str) -> Mechanic {
-    Mechanic::Recipe(RecipeMechanic {
+fn recipe(machine: &str) -> LocalActivity {
+    LocalActivity::recipe(RecipeMechanic {
         recipe: "product".into(),
         machine: machine.into(),
         ..Default::default()
@@ -114,7 +114,7 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
     let cases = [
         (recipe("machine"), 120_000.),
         (
-            Mechanic::Mining(MiningMechanic {
+            LocalActivity::mining(MiningMechanic {
                 resource: "node".into(),
                 machine: "drill".into(),
                 ..Default::default()
@@ -122,20 +122,20 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
             200_000.,
         ),
         (
-            Mechanic::from(metatorio_core::process::offshore::Choice {
+            LocalActivity::from(metatorio_core::process::offshore::Choice {
                 tile: "liquid".into(),
                 machine: "pump".into(),
             }),
             300_000.,
         ),
         (
-            Mechanic::Plant(PlantMechanic {
+            LocalActivity::plant(PlantMechanic {
                 seed: "seed".into(),
             }),
             400_000.,
         ),
         (
-            Mechanic::Generator(GeneratorMechanic {
+            LocalActivity::generator(GeneratorMechanic {
                 generator: "generator".into(),
                 fluid: "water".into(),
                 temperature: Some(165.into()),
@@ -143,7 +143,7 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
             500_000.,
         ),
         (
-            Mechanic::Boiler(BoilerMechanic {
+            LocalActivity::boiler(BoilerMechanic {
                 boiler: "boiler".into(),
                 fluid: "water".into(),
                 output_temperature: Some(165.into()),
@@ -152,7 +152,7 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
             600_000.,
         ),
         (
-            Mechanic::Reactor(ReactorMechanic {
+            LocalActivity::reactor(ReactorMechanic {
                 reactor: "reactor".into(),
                 ..Default::default()
             }),
@@ -188,8 +188,8 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
     near(output + heating, 9_300_000.);
 }
 
-fn cases_reactor() -> Mechanic {
-    Mechanic::Reactor(ReactorMechanic {
+fn cases_reactor() -> LocalActivity {
+    LocalActivity::reactor(ReactorMechanic {
         reactor: "reactor".into(),
         ..Default::default()
     })
@@ -199,32 +199,28 @@ fn cases_reactor() -> Mechanic {
 fn heating_counts_shared_beacons_but_ignores_speed_efficiency_and_quality_bonuses() {
     let store = fixture();
     let state = environment(&store, Some("cold"), None);
-    let Mechanic::Recipe(mut r) = recipe("machine") else {
-        unreachable!()
-    };
-    r.machine.quality = "rare".into();
-    r.module_config.modules = vec!["module".into()];
-    r.module_config.beacons = vec![BeaconConfig {
+    let mut r = recipe("machine");
+    assert_eq!(r.kind(), metatorio_runtime::MechanicKind::Recipe);
+    r.components_mut().machine.unwrap().quality = "rare".into();
+    let modules = r.modules_mut().unwrap();
+    modules.modules = vec!["module".into()];
+    modules.beacons = vec![BeaconConfig {
         beacon: IdWithQuality::new("beacon", "rare"),
         count: 8,
         share: 8.,
         modules: vec![],
     }];
     // 机器供暖120kW + 8/8座信标100kW；工作热耗另受节能插件影响。
-    let cold = heat(&store, &state, &Mechanic::Recipe(r.clone()));
+    let cold = heat(&store, &state, &r);
     let mut warm = state.clone();
     warm.entities_require_heating = false;
+    near(cold - heat(&store, &warm, &r), -220_000.);
+    r.modules_mut().unwrap().beacons[0].count = 0;
     near(
-        cold - heat(&store, &warm, &Mechanic::Recipe(r.clone())),
-        -220_000.,
-    );
-    r.module_config.beacons[0].count = 0;
-    near(
-        heat(&store, &state, &Mechanic::Recipe(r.clone()))
-            - heat(&store, &warm, &Mechanic::Recipe(r)),
+        heat(&store, &state, &r) - heat(&store, &warm, &r),
         -120_000.,
     );
-    let mining = Mechanic::Mining(MiningMechanic {
+    let mining = LocalActivity::mining(MiningMechanic {
         resource: "node".into(),
         machine: IdWithQuality::new("drill", "rare"),
         module_config: ModuleConfig {
@@ -252,14 +248,14 @@ fn solar_heats_the_actual_fractional_bank_and_respects_storage_quality() {
         };
         let balance = solar_balance(&Context::new(&store, &state), &solar).unwrap();
         let expected = -800_000. - 900_000. * balance.recommended_accumulators;
-        near(heat(&store, &state, &Mechanic::Solar(solar)), expected);
+        near(heat(&store, &state, &LocalActivity::solar(solar)), expected);
     }
     let orbit = environment(&store, Some("cold"), Some("space-platform"));
     near(
         heat(
             &store,
             &orbit,
-            &Mechanic::Solar(SolarMechanic {
+            &LocalActivity::solar(SolarMechanic {
                 solar_panel: "panel".into(),
                 accumulator: "missing".into(),
             }),
@@ -274,28 +270,28 @@ fn conversions_and_entities_without_heating_do_not_invent_buildings() {
     let state = environment(&store, Some("cold"), None);
     for mechanic in [
         recipe("unheated"),
-        Mechanic::ItemLaunch(ItemLaunchMechanic {
+        LocalActivity::item_launch(ItemLaunchMechanic {
             item: "satellite".into(),
             launch: metatorio_core::LaunchChoice::Slots,
         }),
-        Mechanic::ItemFuel(ItemFuelMechanic {
+        LocalActivity::item_fuel(ItemFuelMechanic {
             item: "fuel".into(),
         }),
-        Mechanic::FluidFuel(FluidFuelMechanic {
+        LocalActivity::fluid_fuel(FluidFuelMechanic {
             fluid: "water".into(),
         }),
-        Mechanic::FluidHeat(FluidHeatMechanic {
+        LocalActivity::fluid_heat(FluidHeatMechanic {
             fluid: "water".into(),
             temperature: Some(165.into()),
         }),
-        Mechanic::Spoil(SpoilMechanic {
+        LocalActivity::spoil(SpoilMechanic {
             item: "food".into(),
         }),
-        Mechanic::TileDispose(TileDisposeMechanic {
+        LocalActivity::tile_dispose(TileDisposeMechanic {
             tile: "sink".into(),
             item: "ore".into(),
         }),
-        Mechanic::VirtualScience(VirtualScienceMechanic {
+        LocalActivity::virtual_science(VirtualScienceMechanic {
             item: "science".into(),
         }),
     ] {
@@ -317,7 +313,7 @@ fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
         .unwrap(),
     )
     .unwrap();
-    let mechanic = Mechanic::Recipe(RecipeMechanic {
+    let mechanic = LocalActivity::recipe(RecipeMechanic {
         recipe: "iron-gear-wheel".into(),
         machine: "assembling-machine-2".into(),
         ..Default::default()

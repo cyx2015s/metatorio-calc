@@ -12,8 +12,8 @@
 mod planner;
 
 use metatorio_core::{
-    DualVar, ItemLaunchMechanic, LaunchChoice, LocalLocatedMechanic, LocatedDualVar,
-    LocatedMechanic, Location, Mechanic, OrbitalCargoMechanic, RecipeMechanic,
+    DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, LocalLocatedMechanic, LocatedDualVar,
+    LocatedMechanic, Location, OrbitalCargoMechanic, RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -88,23 +88,23 @@ fn row<M>(id: u64, mechanic: M) -> MechanicEntry<M> {
     }
 }
 
-fn on(site: &str, mechanic: Mechanic) -> LocatedMechanic {
+fn on(site: &str, mechanic: LocalActivity) -> LocatedMechanic {
     LocatedMechanic::Local(LocalLocatedMechanic {
         location: Location::planet(site),
         mechanic,
     })
 }
 
-fn parts(machine: &str) -> Mechanic {
-    Mechanic::Recipe(RecipeMechanic {
+fn parts(machine: &str) -> LocalActivity {
+    LocalActivity::recipe(RecipeMechanic {
         machine: machine.into(),
         recipe: "rocket-part".into(),
         ..Default::default()
     })
 }
 
-fn launch(name: &str) -> Mechanic {
-    Mechanic::ItemLaunch(ItemLaunchMechanic {
+fn launch(name: &str) -> LocalActivity {
+    LocalActivity::item_launch(ItemLaunchMechanic {
         item: "payload".into(),
         launch: LaunchChoice::Silo(name.into()),
     })
@@ -131,7 +131,7 @@ fn runtime(data: &Value, p: ProjectDocument) -> Runtime {
     rt
 }
 
-fn local(rows: impl IntoIterator<Item = Mechanic>) -> ProjectDocument {
+fn local(rows: impl IntoIterator<Item = LocalActivity>) -> ProjectDocument {
     let mut p = order();
     let mut f = FactoryDocument {
         id: F,

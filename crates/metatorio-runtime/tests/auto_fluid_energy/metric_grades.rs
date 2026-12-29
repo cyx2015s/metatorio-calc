@@ -64,8 +64,8 @@ fn project(point: i32) -> ProjectDocument {
     p
 }
 
-fn step(lo: i32, hi: i32) -> Mechanic {
-    Mechanic::Boiler(BoilerMechanic {
+fn step(lo: i32, hi: i32) -> LocalActivity {
+    LocalActivity::boiler(BoilerMechanic {
         boiler: "unit".into(),
         fluid: "water".into(),
         temperature: Some(lo.into()),
@@ -264,7 +264,7 @@ fn a_metered_thermal_inlet_can_use_a_hotter_supply_via_cooling() {
         fluid: "water".into(),
         temperature: Some(115.into()),
     };
-    let plant = Mechanic::Recipe(metatorio_core::RecipeMechanic {
+    let plant = LocalActivity::recipe(metatorio_core::RecipeMechanic {
         recipe: "make".into(),
         machine: "plant".into(),
         fuel: Some(fuel.clone()),
