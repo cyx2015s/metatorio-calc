@@ -1,0 +1,10 @@
+{
+  "targets": [{ "item": 1101, "per_second": 3 }],
+  "sites": [
+    { "id": "北矿", "deposit": { "kind": "ore", "vein": 1, "coverage": [{ "machine": 2301, "nodes": 6 }, { "machine": 2316, "nodes": 6 }] }, "positions": 1 }
+  ],
+  "lines": [
+    { "kind": "extract", "choice": { "site": "北矿", "machine": 2301 } },
+    { "kind": "make", "choice": { "recipe": 1, "machine": 2302 } }
+  ]
+}

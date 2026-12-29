@@ -61,6 +61,16 @@ impl LpSolver {
         }
     }
 
+    /// For interactive requests only. File schemas must still accept a
+    /// project referring to a backend unavailable on the current machine.
+    pub fn available_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let choices: Vec<_> = Self::ALL.into_iter().filter(|s| s.is_available()).collect();
+        if choices.is_empty() {
+            return false.into();
+        }
+        schemars::json_schema!({"type":"string","enum":choices})
+    }
+
     pub fn unavailable_reason(self) -> String {
         format!(
             "LP backend {} is unavailable in this build (missing Cargo feature)",

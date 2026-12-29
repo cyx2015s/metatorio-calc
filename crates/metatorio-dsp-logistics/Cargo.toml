@@ -1,0 +1,29 @@
+[package]
+name = "metatorio-dsp-logistics"
+version = "0.1.0"
+edition = "2024"
+description = "Belt-driven return loops and gross delivery requirements for Metatorio DSP"
+license = "MIT"
+publish = false
+
+[features]
+default = ["highs"]
+highs = ["metatorio-dsp/highs"]
+microlp = ["metatorio-dsp/microlp"]
+installation = ["metatorio-dsp/installation"]
+cli = ["metatorio-games/cli"]
+
+[dependencies]
+metatorio-dsp = { path = "../metatorio-dsp", default-features = false }
+metatorio-games.workspace = true
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+ecs-app.workspace = true
+serde = { version = "1", features = ["derive"] }
+schemars = "1"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[[example]]
+name = "dsp-logistics"
+required-features = ["cli"]

@@ -1,0 +1,435 @@
+//! The only projection from gross physical processes to net LP activities.
+//! Site scarcity, external trade, machine caps and rated power are real
+//! rows in every solve and both pricing phases.
+use crate::{
+    Document,
+    catalog::Catalog,
+    mechanism::{Candidate, Direction},
+    order::{Project, Site, Supply, Target},
+};
+use metatorio_solver::{
+    CompensatedSum as Sum, LpSolver,
+    activities::{Builder, Plan, Program, Row},
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Resource {
+    Material(i32),
+    Site(String),
+    RatedPower,
+    PurchaseLimit(i32),
+    LineLimit(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Activity {
+    Run(usize),
+    Purchase(i32),
+}
+
+#[derive(Default, Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// Use column generation for automatic planning with HiGHS when available.
+    #[default]
+    Default,
+    Full,
+    Columns,
+}
+
+#[derive(Default, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Solve {
+    /// Enlarge the available production lines with installed mechanisms.
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
+    #[schemars(schema_with = "LpSolver::available_schema")]
+    pub solver: LpSolver,
+    #[serde(default)]
+    #[cfg_attr(not(feature = "highs"), schemars(schema_with = "without_columns"))]
+    pub method: Method,
+    /// Explicitly select a game pricing provider for column generation.
+    pub pricing: Option<String>,
+    /// Authorize probabilistic or estimated rates in the candidate set.
+    #[serde(default)]
+    pub allow_approximate: bool,
+}
+
+#[cfg(not(feature = "highs"))]
+fn without_columns(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type":"string","enum":["default","full"],"default":"default"})
+}
+
+fn compile(
+    project: &Project,
+    candidates: &[Candidate],
+    relevant: bool,
+) -> Result<Program<Resource, Activity>, String> {
+    let mut input = Builder::new();
+    let rules = project.rules();
+    let w = project.world();
+    let mut balances = BTreeSet::new();
+    let mut targets = BTreeMap::new();
+    for (_, t) in w.iter::<Target>() {
+        balances.insert(t.item);
+        targets.insert(t.item, t.per_second);
+    }
+    for (_, s) in w.iter::<Supply>() {
+        balances.insert(s.item);
+    }
+    for candidate in candidates {
+        balances.extend(candidate.process.ports.iter().map(|p| p.item));
+    }
+    for id in balances {
+        let rate = targets.get(&id).copied().unwrap_or(0.);
+        let bound = if rules.allow_surplus.contains(&id) {
+            Row::AtLeast(rate)
+        } else {
+            Row::Equal(rate)
+        };
+        input.row(Resource::Material(id), bound)?;
+    }
+    for (_, site) in w.iter::<Site>() {
+        input.row(
+            Resource::Site(site.id.clone()),
+            Row::AtMost(f64::from(site.positions)),
+        )?;
+    }
+    if let Some(cap) = rules.max_rated_kw {
+        input.row(Resource::RatedPower, Row::AtMost(cap))?;
+    }
+    for (_, s) in w.iter::<Supply>() {
+        let mut terms = vec![(Resource::Material(s.item), 1.)];
+        if let Some(cap) = s.max_per_second {
+            let key = Resource::PurchaseLimit(s.item);
+            input.row(key.clone(), Row::AtMost(cap))?;
+            terms.push((key, 1.));
+        }
+        input.activity(Activity::Purchase(s.item), s.cost, terms)?;
+    }
+    for (i, c) in candidates.iter().enumerate() {
+        let mut terms: Vec<_> = c
+            .process
+            .contributions()
+            .map(|(i, n)| (Resource::Material(i), n))
+            .collect();
+        let seconds = c.process.machine_seconds;
+        if let Some(site) = &c.process.site {
+            terms.push((Resource::Site(site.clone()), seconds));
+        }
+        if rules.max_rated_kw.is_some() {
+            terms.push((Resource::RatedPower, c.rated_kw * seconds));
+        }
+        if let Some(cap) = c.line.max_machines {
+            let key = Resource::LineLimit(i);
+            input.row(key.clone(), Row::AtMost(cap))?;
+            terms.push((key, seconds));
+        }
+        let cost = seconds * (1.0 + rules.cost_per_kw * c.rated_kw);
+        input.activity(Activity::Run(i), cost, terms)?;
+    }
+    if relevant {
+        input.finish_relevant().map_err(|e| e.to_string())
+    } else {
+        input.finish()
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Running {
+    pub candidate: Candidate,
+    pub machine_name: String,
+    pub activity_per_second: f64,
+    pub machines: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Balance {
+    pub item: i32,
+    pub name: String,
+    pub feed: f64,
+    pub product: f64,
+    pub returned: f64,
+    pub purchase: f64,
+    pub target: f64,
+    pub surplus: f64,
+}
+
+/// Necessary positions for a fixed installation. Identical machines at one
+/// site share load before rounding. Meeting the bound does not certify layout.
+#[derive(Debug, Serialize)]
+pub struct SiteLoad {
+    pub site: String,
+    pub positions: u32,
+    pub active: f64,
+    pub minimum_installed: u64,
+    pub shortfall: u64,
+}
+
+fn site_loads(project: &Project, lines: &[Running]) -> Result<Vec<SiteLoad>, String> {
+    let mut usage = BTreeMap::<&str, BTreeMap<i32, Sum>>::new();
+    for run in lines {
+        let process = &run.candidate.process;
+        if let Some(id) = &process.site {
+            usage
+                .entry(id)
+                .or_default()
+                .entry(process.machine)
+                .or_default()
+                .add(run.machines);
+        }
+    }
+    usage
+        .into_iter()
+        .map(|(id, equipment)| {
+            let positions = project.site(id)?.positions;
+            let mut total = Sum::default();
+            let mut minimum = 0u64;
+            for amount in equipment.values() {
+                total.add(amount.value());
+                let units = amount.value().ceil();
+                if !units.is_finite() || units < 0. || units > f64::from(u32::MAX) + 1. {
+                    return Err(format!("{id} 安装位置无法表示"));
+                }
+                minimum = minimum.checked_add(units as u64).ok_or("安装位置溢出")?;
+            }
+            Ok(SiteLoad {
+                site: id.into(),
+                positions,
+                active: total.value(),
+                minimum_installed: minimum,
+                shortfall: minimum.saturating_sub(u64::from(positions)),
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+pub struct Answer {
+    pub solver: LpSolver,
+    pub automatic: bool,
+    pub column_generation: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<String>,
+    pub candidates: usize,
+    pub retained_activities: usize,
+    pub submitted: usize,
+    pub pricing_passes: usize,
+    pub max_violation: f64,
+    pub objective: f64,
+    pub active_machines: f64,
+    pub rated_kw: f64,
+    pub lines: Vec<Running>,
+    pub balances: Vec<Balance>,
+    pub sites: Vec<SiteLoad>,
+    pub installation_warnings: Vec<String>,
+    pub approximation: Vec<String>,
+    /// These items occur on both sides of the same running process. Their
+    /// steady-state balance says nothing about how to prime it.
+    pub recirculated: Vec<i32>,
+}
+
+#[derive(Default)]
+struct Flows {
+    feed: Sum,
+    product: Sum,
+    returned: Sum,
+    purchase: f64,
+    target: f64,
+}
+
+fn summarize(
+    catalog: &Catalog,
+    project: &Project,
+    candidates: Vec<Candidate>,
+    plan: Plan<Resource, Activity>,
+    automatic: bool,
+    pricing: Option<String>,
+    retained_activities: usize,
+) -> Result<Answer, String> {
+    let count = candidates.len();
+    let mut lines = Vec::new();
+    let mut flows = BTreeMap::<i32, Flows>::new();
+    let mut active = Sum::default();
+    let mut power = Sum::default();
+    let mut approximation = BTreeSet::new();
+    let mut recirculated = BTreeSet::new();
+    for (_, target) in project.world().iter::<Target>() {
+        flows.entry(target.item).or_default().target = target.per_second;
+    }
+    for (&activity, &rate) in &plan.amounts {
+        if let Activity::Purchase(item) = activity {
+            flows.entry(item).or_default().purchase = rate;
+        }
+    }
+    for (i, candidate) in candidates.into_iter().enumerate() {
+        let Some(&activity_per_second) = plan.amounts.get(&Activity::Run(i)) else {
+            continue;
+        };
+        let machines = candidate.process.machine_seconds * activity_per_second;
+        if !machines.is_finite() || machines <= 0. {
+            return Err(format!("产线 {} 无法表示设备占用", i + 1));
+        }
+        active.add(machines);
+        power.add(candidate.rated_kw * machines);
+        if let Some(message) = &candidate.process.approximation {
+            approximation.insert(message.clone());
+        }
+        for port in &candidate.process.ports {
+            let flow = flows.entry(port.item).or_default();
+            let amount = port.units * activity_per_second;
+            if !amount.is_finite() || amount <= 0. {
+                return Err(format!("产线 {} 无法表示端口通量", i + 1));
+            }
+            match port.direction {
+                Direction::Feed => flow.feed.add(amount),
+                Direction::Product => flow.product.add(amount),
+                Direction::Return => flow.returned.add(amount),
+            }
+            if port.direction != Direction::Feed
+                && candidate
+                    .process
+                    .ports
+                    .iter()
+                    .any(|p| p.item == port.item && p.direction == Direction::Feed)
+            {
+                recirculated.insert(port.item);
+            }
+        }
+        let machine_name = catalog.item(candidate.process.machine)?.name.clone();
+        lines.push(Running {
+            candidate,
+            machine_name,
+            activity_per_second,
+            machines,
+        });
+    }
+    let mut balances = Vec::new();
+    for (item, f) in flows {
+        let delivered = plan.totals[&Resource::Material(item)];
+        let amounts = [f.feed.value(), f.product.value(), f.returned.value()];
+        if amounts.iter().any(|x| !x.is_finite()) {
+            return Err(format!("物品 {item} 总流量溢出"));
+        }
+        balances.push(Balance {
+            item,
+            name: catalog.item(item)?.name.clone(),
+            feed: amounts[0],
+            product: amounts[1],
+            returned: amounts[2],
+            purchase: f.purchase,
+            target: f.target,
+            surplus: if project.rules().allow_surplus.contains(&item) {
+                (delivered - f.target).max(0.)
+            } else {
+                0.
+            },
+        });
+    }
+    if !power.value().is_finite() || !active.value().is_finite() {
+        return Err("设备总量或额定功率溢出".into());
+    }
+    let sites = site_loads(project, &lines)?;
+    let mut installation_warnings = Vec::new();
+    for load in &sites {
+        if load.shortfall > 0 {
+            installation_warnings.push(format!(
+                "{} 的连续解按机型取整后至少需要 {} 个位置，现有 {} 个。此方案无法直接安装。",
+                load.site, load.minimum_installed, load.positions
+            ));
+        }
+    }
+    if !recirculated.is_empty() {
+        installation_warnings
+            .push("有物料同时流入和流出同一设备，请核对启动库存与回流优先级。".into());
+    }
+    Ok(Answer {
+        sites,
+        installation_warnings,
+        solver: plan.solver,
+        automatic,
+        column_generation: plan.column_generation,
+        pricing,
+        candidates: count,
+        retained_activities,
+        submitted: plan.submitted,
+        pricing_passes: plan.pricing_passes,
+        max_violation: plan.max_violation,
+        objective: plan.cost,
+        active_machines: active.value(),
+        rated_kw: power.value(),
+        lines,
+        balances,
+        approximation: approximation.into_iter().collect(),
+        recirculated: recirculated.into_iter().collect(),
+    })
+}
+
+impl Document {
+    /// Optional analyses and exporters consume the same validated physical
+    /// decisions as a headless or GUI solve.
+    pub fn evaluate(&self, input: Solve) -> Result<Answer, String> {
+        let generate = match input.method {
+            Method::Default => {
+                input.pricing.is_some()
+                    || (input.automatic
+                        && input.solver == LpSolver::Highs
+                        && cfg!(feature = "highs"))
+            }
+            Method::Full => false,
+            Method::Columns => true,
+        };
+        if generate && input.solver != LpSolver::Highs {
+            return Err("列生成需要 HiGHS".into());
+        }
+        if !generate && input.pricing.is_some() {
+            return Err("全量 LP 不接受定价提供者".into());
+        }
+        let candidates = self.candidates(input.automatic)?;
+        if !input.allow_approximate
+            && let Some(message) = candidates
+                .iter()
+                .find_map(|c| c.process.approximation.as_ref())
+        {
+            return Err(format!(
+                "{message}。如接受估算，请显式设置 allow_approximate"
+            ));
+        }
+        // Full is the independent unpruned reference. A reduced program
+        // retains original activity keys, so it can borrow the same ports.
+        let model = compile(&self.project, &candidates, generate)?;
+        let retained = model.activities().len();
+        let (plan, pricing) = if generate {
+            #[cfg(feature = "highs")]
+            {
+                let provider = self
+                    .games
+                    .select::<crate::pricing::Pricing>(input.pricing.as_deref())?;
+                let search = provider.shared();
+                let plan = model
+                    .solve_generated_by(Default::default(), |r| search(&candidates, r))
+                    .map_err(|e| e.to_string())?;
+                (plan, Some(provider.id().to_owned()))
+            }
+            #[cfg(not(feature = "highs"))]
+            {
+                return Err("当前戴森球计划插件未编译 HiGHS 定价".into());
+            }
+        } else {
+            (model.solve(input.solver).map_err(|e| e.to_string())?, None)
+        };
+        summarize(
+            &self.catalog,
+            &self.project,
+            candidates,
+            plan,
+            input.automatic,
+            pricing,
+            retained,
+        )
+    }
+}

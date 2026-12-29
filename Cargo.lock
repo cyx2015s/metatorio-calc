@@ -3563,6 +3563,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-dsp"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-ecs",
+ "metatorio-games",
+ "metatorio-json",
+ "metatorio-solver",
+ "metatorio-tasks",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "metatorio-dsp-logistics"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-dsp",
+ "metatorio-games",
+ "metatorio-solver",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "metatorio-ecs"
 version = "0.1.0"
 

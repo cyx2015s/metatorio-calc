@@ -1,0 +1,367 @@
+//! A native DSP extension point. A family owns its typed choices and
+//! generation settings. Both handwritten lines and generated choices pass
+//! through the same physical expansion before any matrix is built.
+use crate::{
+    GAME,
+    catalog::{BuiltBy, Catalog, Item, Power, TICKS_PER_SECOND, UnlockedBy},
+    order::{Line, Project, positive},
+};
+use metatorio_games::{Capability, Games, Provider};
+use schemars::JsonSchema;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub catalog: &'a Catalog,
+    pub project: &'a Project,
+}
+
+impl Context<'_> {
+    /// Explicit grants apply to methods, never to all ways of making an item.
+    pub fn researched(self, method: i32) -> bool {
+        if !self.catalog.has_process(method) {
+            return false;
+        }
+        let Some(ids) = &self.project.rules().researched else {
+            return true;
+        };
+        self.catalog
+            .process::<UnlockedBy>(method)
+            .is_none_or(|g| g.0.iter().any(|id| ids.contains(id)))
+    }
+
+    pub fn permits_process(self, method: i32) -> bool {
+        self.researched(method) && !self.project.rules().exclude.contains(&method)
+    }
+
+    /// Construction access is independent of whether the planner should
+    /// *produce* buildings. Non-machine infrastructure uses this too.
+    pub fn equipment_unlocked(self, item: i32) -> bool {
+        self.catalog.equipment::<BuiltBy>(item).is_some_and(|b| {
+            self.project.rules().researched.is_none()
+                || b.0.iter().any(|&method| self.researched(method))
+        })
+    }
+
+    pub fn permits_machine(self, item: i32) -> bool {
+        self.project.rules().permits(item) && self.equipment_unlocked(item)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Feed,
+    Product,
+    Return,
+}
+
+/// Amount per native activity, in items. The activity can be a craft,
+/// an extracted item, a conversion group or any other conserved batch.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Port {
+    pub item: i32,
+    pub direction: Direction,
+    pub units: f64,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Process {
+    /// Optional native process identity for exclusions and progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<i32>,
+    pub title: String,
+    pub machine: i32,
+    /// Label for one unit of native work. A solution is expressed in
+    /// these units per second. All ports use the same basis.
+    pub unit: String,
+    /// Machine time required for one unit of activity. Multiplying by
+    /// units/second gives the equivalent working machine count.
+    pub machine_seconds: f64,
+    /// All choices that use this site compete for the same positions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// Gross ports in physical order. Never reconstructed from LP balances.
+    pub ports: Vec<Port>,
+    /// Explicit opt-in before admitting a stochastic or estimated process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approximation: Option<String>,
+}
+
+impl Process {
+    /// LP aggregation is deliberately downstream of the physical record.
+    /// A 100-in, 99-return, 1-out loop contributes -1 and +1. Reducing
+    /// the ports first would lose the transport and startup obligations.
+    pub(crate) fn contributions(&self) -> impl Iterator<Item = (i32, f64)> + '_ {
+        self.ports.iter().map(|p| {
+            (
+                p.item,
+                if p.direction == Direction::Feed {
+                    -p.units
+                } else {
+                    p.units
+                },
+            )
+        })
+    }
+}
+
+/// A plugin can declare its own selection keys and settings without
+/// modifying any project, solver, frontend, or host enum.
+pub trait Mechanism: Send + Sync + 'static {
+    type Choice: Serialize + DeserializeOwned + JsonSchema + PartialEq;
+    type Settings: DeserializeOwned + JsonSchema;
+
+    fn check_settings(&self, _: Context<'_>, _: &Self::Settings) -> Result<(), String> {
+        Ok(())
+    }
+    fn generate(
+        &self,
+        context: Context<'_>,
+        settings: Option<Self::Settings>,
+    ) -> Result<Vec<Self::Choice>, String>;
+    fn expand(&self, context: Context<'_>, choice: &Self::Choice) -> Result<Process, String>;
+}
+
+pub struct Mechanisms;
+impl Capability for Mechanisms {
+    const GAME: &'static str = GAME;
+    const ID: &'static str = "mechanisms";
+    const COMPOSE: bool = true;
+    type Provider = Family;
+}
+
+pub fn provider(id: &str, label: &str, description: &str, family: impl Mechanism) -> Provider {
+    Provider::new::<Mechanisms>(id, label, description, Arc::new(Family(Box::new(family))))
+}
+
+pub struct Family(Box<dyn Methods>);
+trait Methods: Send + Sync {
+    fn choice_schema(&self) -> Value;
+    fn settings_schema(&self) -> Value;
+    fn validate(&self, ctx: Context<'_>, data: &Value) -> Result<(), String>;
+    fn expand_line(&self, ctx: Context<'_>, choice: &Value) -> Result<(Value, Process), String>;
+    fn generate_all(
+        &self,
+        ctx: Context<'_>,
+        settings: Option<&Value>,
+    ) -> Result<Vec<(Value, Process)>, String>;
+}
+fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
+}
+fn encode<T: Serialize>(value: &T) -> Result<Value, String> {
+    let mut value = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    value.sort_all_objects();
+    Ok(value)
+}
+fn resolve<M: Mechanism>(
+    family: &M,
+    ctx: Context<'_>,
+    choice: M::Choice,
+) -> Result<(Value, Process), String> {
+    let key = encode(&choice)?;
+    let persisted = decode::<M::Choice>(&key)?;
+    if persisted != choice || encode(&persisted)? != key {
+        return Err("生产选择不能无损写回工程".into());
+    }
+    Ok((key, family.expand(ctx, &persisted)?))
+}
+
+impl<M: Mechanism> Methods for M {
+    fn choice_schema(&self) -> Value {
+        schemars::schema_for!(M::Choice).to_value()
+    }
+    fn settings_schema(&self) -> Value {
+        schemars::schema_for!(M::Settings).to_value()
+    }
+    fn validate(&self, ctx: Context<'_>, data: &Value) -> Result<(), String> {
+        self.check_settings(ctx, &decode::<M::Settings>(data)?)
+    }
+    fn expand_line(&self, ctx: Context<'_>, choice: &Value) -> Result<(Value, Process), String> {
+        resolve(self, ctx, decode::<M::Choice>(choice)?)
+    }
+    fn generate_all(
+        &self,
+        ctx: Context<'_>,
+        settings: Option<&Value>,
+    ) -> Result<Vec<(Value, Process)>, String> {
+        let settings = settings.map(decode).transpose()?;
+        self.generate(ctx, settings)?
+            .into_iter()
+            .map(|choice| {
+                metatorio_tasks::check_cancelled()?;
+                resolve(self, ctx, choice)
+            })
+            .collect()
+    }
+}
+
+/// A validated decision in the immutable planning problem.
+#[derive(Debug, Serialize)]
+pub struct Candidate {
+    pub configured: bool,
+    pub line: Line,
+    pub process: Process,
+    pub rated_kw: f64,
+    pub idle_kw: f64,
+}
+
+impl Candidate {
+    fn checked(
+        ctx: Context<'_>,
+        line: Line,
+        process: Process,
+        configured: bool,
+    ) -> Result<Self, String> {
+        let machine = process.machine;
+        if !ctx.permits_machine(machine) {
+            return Err(format!("设备 {machine} 未解锁或被工程规则禁用"));
+        }
+        if let Some(id) = process.method
+            && !ctx.permits_process(id)
+        {
+            return Err(format!("工艺 {id} 不存在、未解锁或被工程规则禁用"));
+        }
+        let power = ctx
+            .catalog
+            .equipment::<Power>(machine)
+            .ok_or_else(|| format!("设备 {machine} 缺少额定功耗"))?;
+        if let Some(id) = &process.site {
+            ctx.project.site(id)?;
+        }
+        if process.title.trim().is_empty()
+            || process.unit.trim().is_empty()
+            || !positive(process.machine_seconds)
+            || process.ports.is_empty()
+            || process
+                .approximation
+                .as_ref()
+                .is_some_and(|x| x.trim().is_empty())
+        {
+            return Err(format!("{} 没有有效的物理定义", line.kind));
+        }
+        for port in &process.ports {
+            ctx.catalog.item(port.item)?;
+            if !positive(port.units) {
+                return Err(format!("{} 物品 {} 端口速率无效", line.kind, port.item));
+            }
+        }
+        let kw = |v: i64| v as f64 * TICKS_PER_SECOND / 1000.;
+        Ok(Self {
+            configured,
+            line,
+            process,
+            rated_kw: kw(power.work_j_per_tick),
+            idle_kw: kw(power.idle_j_per_tick),
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct FamilyInfo {
+    pub kind: String,
+    pub choice: Value,
+    pub parameters: Value,
+}
+
+pub(crate) struct Families(BTreeMap<String, Arc<Family>>);
+
+impl Families {
+    pub fn load(games: &Games) -> Result<Self, String> {
+        Ok(Self(
+            games
+                .contributors::<Mechanisms>()?
+                .into_iter()
+                .map(|s| (s.id().to_string(), s.shared()))
+                .collect(),
+        ))
+    }
+    fn resolve(&self, kind: &str) -> Result<&dyn Methods, String> {
+        self.0
+            .get(kind)
+            .map(|p| p.0.as_ref())
+            .ok_or_else(|| format!("未安装或未启用生产机制 {kind}"))
+    }
+    pub fn describe(&self) -> Vec<FamilyInfo> {
+        self.0
+            .iter()
+            .map(|(kind, f)| FamilyInfo {
+                kind: kind.clone(),
+                choice: f.0.choice_schema(),
+                parameters: f.0.settings_schema(),
+            })
+            .collect()
+    }
+    pub fn collect(&self, ctx: Context<'_>, automatic: bool) -> Result<Vec<Candidate>, String> {
+        let settings = &ctx.project.rules().parameters;
+        for (kind, value) in settings {
+            self.resolve(kind)?
+                .validate(ctx, value)
+                .map_err(|e| format!("{kind} 生成参数无效，{e}"))?;
+        }
+        let mut result: Vec<Candidate> = Vec::new();
+        let mut seen = BTreeMap::new();
+        for (_, line) in ctx.project.world().iter::<Line>() {
+            let kind = &line.kind;
+            let (choice, process) = self
+                .resolve(kind)?
+                .expand_line(ctx, &line.choice)
+                .map_err(|e| format!("{kind} 产线无效，{e}"))?;
+            if seen
+                .insert((kind.clone(), choice.to_string()), result.len())
+                .is_some()
+            {
+                return Err(format!("重复产线 {kind} {choice}"));
+            }
+            let line = Line {
+                choice,
+                ..line.clone()
+            };
+            result.push(Candidate::checked(ctx, line, process, true)?);
+        }
+        if automatic {
+            for (kind, f) in &self.0 {
+                let candidates =
+                    f.0.generate_all(ctx, settings.get(kind))
+                        .map_err(|e| format!("{kind} 候选生成失败，{e}"))?;
+                for (choice, process) in candidates {
+                    // A generated copy may not bypass a user's installed limit.
+                    let key = (kind.clone(), choice.to_string());
+                    if let Some(&index) = seen.get(&key) {
+                        if result[index].process != process {
+                            return Err(format!("{kind} 对同一选择 {choice} 给出不同物理过程"));
+                        }
+                        continue;
+                    }
+                    if !ctx.permits_machine(process.machine)
+                        || process.method.is_some_and(|id| !ctx.permits_process(id))
+                    {
+                        continue;
+                    }
+                    seen.insert(key, result.len());
+                    let line = Line {
+                        kind: kind.clone(),
+                        choice,
+                        max_machines: None,
+                    };
+                    result.push(Candidate::checked(ctx, line, process, false)?);
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+/// Each native device descriptor is attached to its item entity.
+pub fn machines<T: Send + Sync + 'static>(ctx: Context<'_>) -> impl Iterator<Item = (i32, &T)> {
+    ctx.catalog
+        .world()
+        .iter::<T>()
+        .filter_map(move |(entity, machine)| {
+            let item = ctx.catalog.world().get::<Item>(entity)?;
+            ctx.permits_machine(item.id).then_some((item.id, machine))
+        })
+}

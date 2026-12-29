@@ -1,0 +1,31 @@
+[package]
+name = "metatorio-dsp"
+version = "0.1.0"
+edition = "2024"
+description = "Native Dyson Sphere Program catalog, production model and planning plugin"
+license = "MIT"
+publish = false
+
+[features]
+default = ["highs", "installation"]
+installation = []
+microlp = ["metatorio-solver/microlp"]
+highs = ["metatorio-solver/highs"]
+soplex = ["metatorio-solver/soplex"]
+clarabel = ["metatorio-solver/clarabel"]
+cli = ["metatorio-games/cli"]
+
+[dependencies]
+metatorio-games.workspace = true
+metatorio-ecs.workspace = true
+ecs-app.workspace = true
+metatorio-tasks.workspace = true
+metatorio-json.workspace = true
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+schemars = "1"
+
+[[example]]
+name = "dsp"
+required-features = ["cli"]

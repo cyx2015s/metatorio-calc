@@ -1,0 +1,456 @@
+//! Project entities live in a separate World from the immutable item catalog.
+//! A field omitted by a patch is left alone. Replacing a collection only
+//! changes entities of that type, and a rejected draft is simply discarded.
+use crate::catalog::{Catalog, Extraction, Miner, Power};
+use metatorio_ecs::{Entity, World};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub item: i32,
+    pub per_second: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Supply {
+    pub item: i32,
+    /// Objective units for one item/s purchased.
+    pub cost: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_per_second: Option<f64>,
+}
+
+/// A placement with the declared coverage must exist for each machine.
+/// Two drills need not reach the same number of nodes at the same site.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Coverage {
+    pub machine: i32,
+    pub nodes: u32,
+}
+
+/// Drills cover a number of veins, pumps draw a particular ocean, and a
+/// well has a current observed yield. None consumes an imaginary ore input.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
+pub enum Deposit {
+    Ore { vein: i32, coverage: Vec<Coverage> },
+    Ocean { item: i32 },
+    Oil { base_per_second: f64 },
+}
+
+impl Deposit {
+    pub fn source(&self) -> Extraction {
+        match self {
+            Self::Ore { .. } => Extraction::Vein,
+            Self::Ocean { .. } => Extraction::Water,
+            Self::Oil { .. } => Extraction::Oil,
+        }
+    }
+
+    pub fn accepts(&self, machine: i32) -> bool {
+        match self {
+            Self::Ore { coverage, .. } => coverage.iter().any(|c| c.machine == machine),
+            _ => true,
+        }
+    }
+
+    fn check(&self, catalog: &Catalog) -> Result<(), String> {
+        if let Self::Ore { vein, coverage } = self {
+            if catalog.vein(*vein)?.product == 1007 || coverage.is_empty() {
+                return Err("矿机需要固体矿脉和每种机型的覆盖数，原油请指定油井产量".into());
+            }
+            let mut seen = BTreeSet::new();
+            for c in coverage {
+                if !seen.insert(c.machine)
+                    || c.nodes == 0
+                    || !catalog
+                        .equipment::<Miner>(c.machine)
+                        .is_some_and(|m| m.source == Extraction::Vein)
+                {
+                    return Err(format!("矿区机型 {} 重复、不匹配或覆盖数无效", c.machine));
+                }
+            }
+        } else {
+            self.pump(catalog)?;
+        }
+        Ok(())
+    }
+
+    /// Units at a one-second drill period and baseline mining technology.
+    pub fn yield_at_one_second(
+        &self,
+        catalog: &Catalog,
+        machine: i32,
+    ) -> Result<(i32, f64), String> {
+        if let Self::Ore { vein, coverage } = self {
+            let c = coverage
+                .iter()
+                .find(|c| c.machine == machine)
+                .ok_or_else(|| format!("矿区没有机型 {machine} 的覆盖数"))?;
+            Ok((catalog.vein(*vein)?.product, f64::from(c.nodes)))
+        } else {
+            self.pump(catalog)
+        }
+    }
+
+    fn pump(&self, catalog: &Catalog) -> Result<(i32, f64), String> {
+        match *self {
+            Self::Ore { .. } => Err("矿脉不能使用泵".into()),
+            Self::Ocean { item } => {
+                // Water and sulfuric acid are the two pumpable vanilla oceans.
+                if !matches!(item, 1000 | 1116) || !catalog.item(item)?.fluid {
+                    return Err("原版水泵只支持水或硫酸海".into());
+                }
+                Ok((item, 1.0))
+            }
+            Self::Oil { base_per_second } => {
+                if !positive(base_per_second) || !catalog.item(1007)?.fluid {
+                    return Err("油井需要正的基础原油产量".into());
+                }
+                Ok((1007, base_per_second))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Site {
+    pub id: String,
+    pub deposit: Deposit,
+    /// Number of independent positions with this yield, shared by all choices.
+    pub positions: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    /// Registered process family. The family validates its own native choice.
+    pub kind: String,
+    pub choice: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_machines: Option<f64>,
+}
+
+fn one() -> f64 {
+    1.
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    /// By default every item balances exactly, including coproducts.
+    #[serde(default)]
+    pub allow_surplus: Vec<i32>,
+    /// A whitelist. An explicit empty list forbids every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machines: Option<Vec<i32>>,
+    #[serde(default)]
+    pub exclude: Vec<i32>,
+    /// IDs active at this instant. Omission means an unrestricted sandbox.
+    /// A present empty list only opens methods with no research gate.
+    /// Research grants methods, it does not infer bonuses, inventories or
+    /// trigger additional research via the prerequisite graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub researched: Option<Vec<i32>>,
+    /// Mining technology speed multiplier at the current planning epoch.
+    #[serde(default = "one")]
+    pub mining_speed: f64,
+    /// Rated working power of active machine equivalents, excluding idle
+    /// power, inserters, belts and logistics. Not the built grid's peak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rated_kw: Option<f64>,
+    /// Added to the unit machine cost per rated kW.
+    #[serde(default)]
+    pub cost_per_kw: f64,
+    /// Per-family generation options. Unknown or unavailable families fail.
+    #[serde(default)]
+    pub parameters: BTreeMap<String, Value>,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            allow_surplus: Vec::new(),
+            machines: None,
+            exclude: Vec::new(),
+            researched: None,
+            mining_speed: 1.,
+            max_rated_kw: None,
+            cost_per_kw: 0.,
+            parameters: BTreeMap::new(),
+        }
+    }
+}
+
+impl Rules {
+    pub(crate) fn permits(&self, machine: i32) -> bool {
+        self.machines
+            .as_ref()
+            .is_none_or(|ids| ids.contains(&machine))
+    }
+}
+
+/// File boundary only. Runtime queries and edits operate on entities.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Order {
+    pub targets: Vec<Target>,
+    #[serde(default)]
+    pub supplies: Vec<Supply>,
+    #[serde(default)]
+    pub sites: Vec<Site>,
+    #[serde(default)]
+    pub lines: Vec<Line>,
+    #[serde(default)]
+    pub rules: Rules,
+}
+
+#[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub targets: Option<Vec<Target>>,
+    pub supplies: Option<Vec<Supply>>,
+    pub sites: Option<Vec<Site>>,
+    pub lines: Option<Vec<Line>>,
+    pub rules: Option<Rules>,
+}
+
+pub(crate) fn positive(x: f64) -> bool {
+    x.is_finite() && x > 0.
+}
+pub(crate) fn nonnegative(x: f64) -> bool {
+    x.is_finite() && x >= 0.
+}
+
+fn collect<T: Clone + Send + Sync + 'static>(world: &World) -> Vec<T> {
+    world.iter::<T>().map(|(_, v)| v.clone()).collect()
+}
+
+fn add<T: Clone + Send + Sync + 'static>(world: &mut World, values: Vec<T>) {
+    for value in values {
+        let e = world.spawn();
+        world.insert(e, value);
+    }
+}
+
+#[derive(Clone)]
+pub struct Project {
+    world: World,
+    root: Entity,
+}
+
+impl Project {
+    pub fn new(file: Order) -> Self {
+        let mut world = World::default();
+        let root = world.spawn();
+        world.insert(root, file.rules);
+        add(&mut world, file.targets);
+        add(&mut world, file.supplies);
+        add(&mut world, file.sites);
+        add(&mut world, file.lines);
+        Self { world, root }
+    }
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+    pub fn rules(&self) -> &Rules {
+        self.world.get(self.root).expect("project rules")
+    }
+    pub fn site(&self, id: &str) -> Result<&Site, String> {
+        self.world
+            .iter::<Site>()
+            .find_map(|(_, s)| (s.id == id).then_some(s))
+            .ok_or_else(|| format!("未知采集地点 {id}"))
+    }
+    pub fn save(&self) -> Order {
+        Order {
+            targets: collect(&self.world),
+            supplies: collect(&self.world),
+            sites: collect(&self.world),
+            lines: collect(&self.world),
+            rules: self.rules().clone(),
+        }
+    }
+    pub fn check(&self, c: &Catalog) -> Result<(), String> {
+        let mut goals = BTreeSet::new();
+        for (_, t) in self.world.iter::<Target>() {
+            c.item(t.item)?;
+            if !positive(t.per_second) || !goals.insert(t.item) {
+                return Err(format!("目标物品 {} 重复或需求率无效", t.item));
+            }
+        }
+        if goals.is_empty() {
+            return Err("请指定每秒生产目标".into());
+        }
+        let mut supplies = BTreeSet::new();
+        for (_, s) in self.world.iter::<Supply>() {
+            c.item(s.item)?;
+            if !nonnegative(s.cost)
+                || s.max_per_second.is_some_and(|x| !nonnegative(x))
+                || !supplies.insert(s.item)
+            {
+                return Err(format!("外供物品 {} 重复或价格、上限无效", s.item));
+            }
+        }
+        let mut sites = BTreeSet::new();
+        for (_, s) in self.world.iter::<Site>() {
+            if s.id.trim().is_empty() || !sites.insert(&s.id) || s.positions == 0 {
+                return Err(format!("采集地点 {:?} 重复或位置数无效", s.id));
+            }
+            s.deposit.check(c)?;
+        }
+        for (_, l) in self.world.iter::<Line>() {
+            if l.max_machines.is_some_and(|x| !nonnegative(x)) {
+                return Err(format!("{} 设备数上限无效", l.kind));
+            }
+        }
+        let rules = self.rules();
+        if !positive(rules.mining_speed)
+            || !nonnegative(rules.cost_per_kw)
+            || rules.max_rated_kw.is_some_and(|x| !nonnegative(x))
+        {
+            return Err("采集倍率、额定功率上限或功率成本无效".into());
+        }
+        for list in [
+            &rules.allow_surplus,
+            rules.machines.as_deref().unwrap_or_default(),
+        ] {
+            let mut seen = BTreeSet::new();
+            for &id in list {
+                c.item(id)?;
+                if !seen.insert(id) {
+                    return Err(format!("规则中的物品 {id} 重复"));
+                }
+            }
+        }
+        if let Some(ids) = &rules.machines
+            && let Some(id) = ids.iter().find(|&&id| c.equipment::<Power>(id).is_none())
+        {
+            return Err(format!("设备白名单中 {id} 没有可用的生产设备参数"));
+        }
+        if let Some(ids) = &rules.researched {
+            let mut seen = BTreeSet::new();
+            for &id in ids {
+                let t = c.technology(id)?;
+                if !t.published || t.obsolete || !seen.insert(id) {
+                    return Err(format!("科技 {id} 重复或不可用"));
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for &id in &rules.exclude {
+            if !seen.insert(id) || !c.has_process(id) {
+                return Err(format!("被排除的工艺 {id} 重复或不存在"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A private working snapshot. A provider cannot remove the rules entity or
+/// mutate the published catalog. Rollback and history share untouched pages.
+pub struct Draft {
+    project: Project,
+    changed: bool,
+}
+
+impl Draft {
+    pub(crate) fn new(project: &Project) -> Self {
+        Self {
+            project: project.clone(),
+            changed: false,
+        }
+    }
+    pub(crate) fn finish(self) -> Option<Project> {
+        self.changed.then_some(self.project)
+    }
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    fn replace<T: Clone + PartialEq + Send + Sync + 'static>(&mut self, values: Option<Vec<T>>) {
+        let Some(values) = values else {
+            return;
+        };
+        let w = &mut self.project.world;
+        if w.iter::<T>().map(|(_, v)| v).eq(&values) {
+            return;
+        }
+        let old: Vec<_> = w.iter::<T>().map(|(e, _)| e).collect();
+        for e in old {
+            w.despawn(e);
+        }
+        add(w, values);
+        self.changed = true;
+    }
+
+    /// Preserve the entity (and any attached components) when changing a
+    /// single boundary. Unrelated inputs and decisions stay untouched.
+    fn upsert<T: Clone + PartialEq + Send + Sync + 'static>(
+        &mut self,
+        matches: impl Fn(&T) -> bool,
+        value: Option<T>,
+    ) {
+        let world = &mut self.project.world;
+        let old = world.iter::<T>().find_map(|(e, v)| matches(v).then_some(e));
+        match (old, value) {
+            (Some(e), Some(v)) if world.get::<T>(e) == Some(&v) => return,
+            (Some(e), Some(v)) => {
+                world.insert(e, v);
+            }
+            (Some(e), None) => {
+                world.despawn(e);
+            }
+            (None, Some(v)) => {
+                let e = world.spawn();
+                world.insert(e, v);
+            }
+            (None, None) => return,
+        }
+        self.changed = true;
+    }
+
+    pub fn target(&mut self, item: i32, rate: Option<f64>) {
+        self.upsert(
+            |t: &Target| t.item == item,
+            rate.map(|per_second| Target { item, per_second }),
+        );
+    }
+
+    pub fn supply(&mut self, item: i32, terms: Option<(f64, Option<f64>)>) {
+        self.upsert(
+            |s: &Supply| s.item == item,
+            terms.map(|(cost, max_per_second)| Supply {
+                item,
+                cost,
+                max_per_second,
+            }),
+        );
+    }
+
+    pub fn append_line(&mut self, line: Line) {
+        let e = self.project.world.spawn();
+        self.project.world.insert(e, line);
+        self.changed = true;
+    }
+
+    pub fn apply(&mut self, patch: Change) {
+        self.replace(patch.targets);
+        self.replace(patch.supplies);
+        self.replace(patch.sites);
+        self.replace(patch.lines);
+        if let Some(r) = patch.rules
+            && self.project.rules() != &r
+        {
+            self.project.world.insert(self.project.root, r);
+            self.changed = true;
+        }
+    }
+}

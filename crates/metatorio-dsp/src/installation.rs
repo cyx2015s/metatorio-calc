@@ -1,0 +1,259 @@
+//! Optional offline reader for the Windows vanilla installation. Reads
+//! only the prototype tables and equipment descriptors from serialized
+//! data, and optionally the game's Simplified Chinese display names.
+mod equipment;
+mod resources;
+mod serialized;
+
+use crate::catalog::*;
+use equipment::equipment_for;
+use metatorio_games::{DataRoot, DirectoryImport};
+use resources::Resources;
+use serialized::{Cursor, MAX_RECORD, Result, invalid};
+use std::{
+    collections::HashMap,
+    io::{ErrorKind, Read},
+};
+
+pub const DIRECTORY: DirectoryImport = DirectoryImport::new("戴森球计划游戏根目录", import);
+
+fn import(root: &DataRoot) -> std::result::Result<Vec<u8>, String> {
+    let data = read(root).map_err(|e| format!("无法读取原版戴森球计划数据，{e}"))?;
+    let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+    Catalog::from_data(data)?;
+    Ok(bytes)
+}
+
+fn names(root: &DataRoot) -> Result<HashMap<String, String>> {
+    let file = match root.open("Locale/2052/prototype.txt") {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD || bytes.len() % 2 != 0 || !bytes.starts_with(&[0xff, 0xfe])
+    {
+        return Err(invalid("无法识别简体中文原型名称文件"));
+    }
+    let words: Vec<_> = bytes[2..]
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect();
+    let text = String::from_utf16(&words).map_err(|_| invalid("原型名称文件编码无效"))?;
+    Ok(text
+        .lines()
+        .filter_map(|line| line.split_once("\t\t5\t"))
+        .filter(|(_, v)| !v.trim().is_empty())
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect())
+}
+
+fn department(id: i32) -> Result<Department> {
+    match id {
+        1 => Ok(Department::Smelt),
+        2 => Ok(Department::Chemical),
+        3 => Ok(Department::Refine),
+        4 => Ok(Department::Assemble),
+        5 => Ok(Department::Particle),
+        15 => Ok(Department::Matrix),
+        _ => Err(invalid(format!("不支持的工艺类别 {id}"))),
+    }
+}
+
+fn stacks(c: &mut Cursor<'_>) -> Result<Vec<Stack>> {
+    let items = c.integers()?;
+    let units = c.integers()?;
+    if items.len() != units.len() {
+        return Err(invalid("物品和数量数组长度不同"));
+    }
+    Ok(items
+        .into_iter()
+        .zip(units)
+        .map(|(item, units)| Stack { item, units })
+        .collect())
+}
+
+fn read(root: &DataRoot) -> Result<Data> {
+    let mut info = String::new();
+    root.open("DSPGAME_Data/app.info")?
+        .take(512)
+        .read_to_string(&mut info)?;
+    if info.lines().nth(1) != Some("Dyson Sphere Program") {
+        return Err(invalid("请选择包含 DSPGAME_Data 的游戏根目录"));
+    }
+    let mut assets = Resources::load(root)?;
+    let labels = names(root)?;
+    let label = |n: &str| labels.get(n).cloned().unwrap_or_else(|| n.into());
+    let mut items = Vec::new();
+    let mut prefabs = Vec::new();
+    assets.table("Item", |c, name, id| {
+        c.skip(8)?; // type and sub-ID
+        c.string()?;
+        c.string()?;
+        let stack = c.i32()?;
+        c.skip(4)?;
+        c.skip_integers()?;
+        let fluid = c.flag()?;
+        let entity = c.flag()?;
+        c.skip(8)?;
+        c.string()?;
+        c.string()?;
+        let model = c.i32()?;
+        // Ammunition and water have effects/projectile models too.
+        // Only entity items represent placeable prefabs.
+        if entity && model != 0 {
+            prefabs.push((id, model));
+        }
+        c.skip(12 + 8 + 8 + 4 + 10 * 4)?; // hp, heat, potential, fuel, build fields
+        let productive = c.flag()?;
+        c.skip(8 * 4)?;
+        c.skip_integers()?;
+        c.string()?;
+        c.string()?;
+        c.string()?;
+        items.push(Item {
+            id,
+            name: label(name),
+            stack,
+            fluid,
+            productive,
+        });
+        Ok(())
+    })?;
+    let mut models = HashMap::new();
+    assets.table("Model", |c, _, id| {
+        c.string()?;
+        c.skip(11 * 4)?;
+        if models.insert(id, c.string()?.to_string()).is_some() {
+            return Err(invalid("模型编号重复"));
+        }
+        Ok(())
+    })?;
+    let mut equipment = Vec::new();
+    for (item, model) in prefabs {
+        let path = models
+            .get(&model)
+            .ok_or_else(|| invalid(format!("物品 {item} 缺少模型 {model}")))?;
+        if let Some(parts) = equipment_for(&mut assets, item, path)? {
+            equipment.push(parts);
+        }
+    }
+    let mut recipes = Vec::new();
+    let mut fractionation = Vec::new();
+    assets.table("Recipe", |c, name, id| {
+        let name = label(name);
+        let kind = c.i32()?;
+        c.skip(8)?; // handcraft and UI visibility
+        let ticks = c.i32()?;
+        let inputs = stacks(c)?;
+        let outputs = stacks(c)?;
+        c.skip(4)?;
+        c.string()?;
+        c.string()?;
+        c.string()?;
+        let non_productive = c.flag()?;
+        c.string()?;
+        c.string()?;
+        if kind == 8 {
+            let ([feed], [product]) = (inputs.as_slice(), outputs.as_slice()) else {
+                return Err(invalid("不支持的多物料分馏"));
+            };
+            if ticks != 1 || non_productive {
+                return Err(invalid("不支持的分馏参数"));
+            }
+            fractionation.push(Fractionation {
+                id,
+                name,
+                feed: feed.item,
+                product: product.item,
+                successes: product.units,
+                trials: feed.units,
+            });
+        } else {
+            recipes.push(Recipe {
+                id,
+                name,
+                department: department(kind)?,
+                ticks,
+                inputs,
+                outputs,
+                non_productive,
+            });
+        }
+        Ok(())
+    })?;
+    let mut veins = Vec::new();
+    assets.table("Vein", |c, name, id| {
+        c.string()?;
+        c.string()?;
+        c.string()?;
+        c.skip(12)?;
+        let product = c.i32()?;
+        let mining_ticks = c.i32()?;
+        c.skip(16)?;
+        c.string()?;
+        c.string()?;
+        veins.push(Vein {
+            id,
+            name: label(name),
+            product,
+            mining_ticks,
+        });
+        Ok(())
+    })?;
+    let mut technologies = Vec::new();
+    assets.table("Tech", |c, name, id| {
+        c.string()?;
+        c.string()?; // description, conclusion
+        let published = c.flag()?;
+        let hidden = c.flag()?;
+        let obsolete = c.flag()?;
+        let discovery_items = c.integers()?;
+        let level = c.i32()?;
+        let max_level = c.i32()?;
+        c.skip(8)?; // level coefficients
+        c.string()?;
+        c.string()?;
+        c.flag()?; // lab research
+        let prerequisites = c.integers()?;
+        let implicit = c.integers()?;
+        c.flag()?; // require maximum prerequisite level
+        for _ in 0..4 {
+            c.skip_integers()?;
+        } // costs and property overrides
+        c.skip(8)?; // hashes
+        let unlocks = c.integers()?;
+        c.skip_integers()?; // other effects, not recipe IDs
+        let values = c.count(8)?;
+        c.skip(8 * values)?;
+        c.skip_integers()?;
+        c.skip_integers()?; // one-time grants
+        c.skip(8)?; // position
+        c.string()?;
+        c.string()?;
+        technologies.push(Technology {
+            id,
+            name: label(name),
+            published,
+            hidden,
+            obsolete,
+            level,
+            max_level,
+            prerequisites,
+            implicit,
+            discovery_items,
+            unlocks,
+        });
+        Ok(())
+    })?;
+    Ok(Data {
+        format: FORMAT.into(),
+        items,
+        equipment,
+        recipes,
+        fractionation,
+        veins,
+        technologies,
+    })
+}

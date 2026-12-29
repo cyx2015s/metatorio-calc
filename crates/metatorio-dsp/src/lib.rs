@@ -1,0 +1,164 @@
+//! Independent, data-driven Dyson Sphere Program game. The catalog is native
+//! to this game and the solver sees only sparse linear activities.
+pub mod catalog;
+#[cfg(feature = "installation")]
+pub mod installation;
+
+pub mod mechanism;
+pub mod model;
+pub mod order;
+#[cfg(feature = "highs")]
+pub mod pricing;
+pub mod report;
+pub mod tools;
+pub mod vanilla;
+
+use catalog::Catalog;
+use ecs_app::App;
+use mechanism::{Candidate, Context, Families, Mechanisms};
+use metatorio_games::{Editable, Empty, Game, Games, Service, Slots, Source, Writable};
+use order::{Draft, Project};
+use std::sync::Arc;
+
+pub const GAME: &str = "dsp";
+
+/// Load, edit and solve are independent of every optional user tool.
+pub fn contracts(app: &mut App) {
+    app.provide::<Game>(Game::writable::<Document>(
+        "戴森球计划",
+        "原版制造、矿区和供需规划",
+    ));
+    app.provide::<Service>(Service::new::<Mechanisms>(
+        "生产机制",
+        "每类独立生成候选并展开设备和端口",
+    ));
+    #[cfg(feature = "highs")]
+    pricing::contract(app);
+}
+
+pub fn install_core(app: &mut App) {
+    contracts(app);
+    vanilla::install(app);
+    #[cfg(feature = "highs")]
+    pricing::install(app);
+}
+
+pub fn install(app: &mut App) {
+    install_core(app);
+    tools::install(app);
+}
+
+pub struct Document {
+    #[cfg(feature = "highs")]
+    games: Games,
+    families: Arc<Families>,
+    catalog: Arc<Catalog>,
+    project: Project,
+}
+
+impl Document {
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+    pub fn context(&self) -> Context<'_> {
+        Context {
+            catalog: &self.catalog,
+            project: &self.project,
+        }
+    }
+    pub fn candidates(&self, automatic: bool) -> Result<Vec<Candidate>, String> {
+        self.families.collect(self.context(), automatic)
+    }
+    pub fn mechanisms(&self) -> Vec<mechanism::FamilyInfo> {
+        self.families.describe()
+    }
+
+    fn checked(self) -> Result<Self, String> {
+        self.project.check(&self.catalog)?;
+        self.candidates(false)?;
+        Ok(self)
+    }
+}
+
+impl metatorio_games::Document for Document {
+    const GAME: &'static str = GAME;
+    const DATA: Option<&'static str> = Some("戴森球计划原型数据 JSON");
+    #[cfg(feature = "installation")]
+    const DIRECTORY: Option<metatorio_games::DirectoryImport> = Some(installation::DIRECTORY);
+    const EXAMPLE: Option<&'static str> = Some(include_str!("../examples/iron.json"));
+    type Selection = Empty;
+    type Solve = model::Solve;
+
+    fn open(
+        games: &Games,
+        _: &mut Slots<'_>,
+        source: Source<'_>,
+        _: Empty,
+    ) -> Result<Self, String> {
+        let file = metatorio_json::parse_native(source.document)
+            .and_then(serde_json::from_value)
+            .map_err(|e| format!("戴森球计划工程无效，{e}"))?;
+        let catalog = Catalog::read(source.data.ok_or("缺少戴森球计划原型数据")?)?;
+        Self {
+            #[cfg(feature = "highs")]
+            games: games.clone(),
+            families: Arc::new(Families::load(games)?),
+            catalog: Arc::new(catalog),
+            project: Project::new(file),
+        }
+        .checked()
+    }
+
+    fn solve(&self, input: Self::Solve) -> Result<impl metatorio_games::Response, String> {
+        Ok(metatorio_games::present(
+            self.evaluate(input)?,
+            model::Answer::view,
+        ))
+    }
+    fn warnings(&self) -> Vec<String> {
+        vec![
+            "连续稳态，台数和采集位置允许分数负荷。额定功率不含待机和物流。初装、启停和整机占位需单独检查。".into(),
+            if let Some(ids)=&self.project.rules().researched {
+                format!("采用 {} 条科技授权，按已解锁工艺和可制造设备筛选。未自动补齐前置、推算矿速或考虑库存设备。",ids.len())
+            } else {
+                "未限定科技进度，工艺与设备默认全部解锁。".into()
+            },
+            "按无积压、矿机基础档位和指定覆盖计算。未计喷涂、科研哈希、矿脉耗竭和跨星物流。".into()
+        ]
+    }
+}
+
+impl Writable for Document {
+    fn save(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(&self.project.save()).map_err(|e| e.to_string())
+    }
+    fn selection(&self) -> Empty {
+        Empty {}
+    }
+}
+
+impl Editable for Document {
+    type Draft<'a> = Draft;
+    fn propose(
+        &self,
+        apply: impl FnOnce(&mut Draft) -> Result<(), String>,
+    ) -> Result<Option<Self>, String> {
+        let mut draft = Draft::new(&self.project);
+        apply(&mut draft)?;
+        let Some(project) = draft.finish() else {
+            return Ok(None);
+        };
+        Self {
+            #[cfg(feature = "highs")]
+            games: self.games.clone(),
+            families: self.families.clone(),
+            catalog: self.catalog.clone(),
+            project,
+        }
+        .checked()
+        .map(Some)
+    }
+}

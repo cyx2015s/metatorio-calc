@@ -1,0 +1,313 @@
+//! Lower bounds before physical routing. The service computes demand once.
+//! Algorithms can share a trunk between compatible ports, but cannot submit
+//! their own solve, alter the rates, change capacity or omit any port.
+use crate::Transport;
+use ecs_app::App;
+use metatorio_dsp::{
+    Document, GAME,
+    mechanism::Direction,
+    model::{Answer, Solve},
+};
+use metatorio_games::{Capability, Operation, Provider, Selected, Service};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    #[serde(default)]
+    pub solve: Solve,
+    /// Reference trunk, independent of the devices' internal belt settings.
+    pub transport: Transport,
+    /// Reject this continuous solution when even its minimum set of fixed
+    /// extraction devices cannot fit. Does not claim global infeasibility.
+    #[serde(default)]
+    pub require_site_capacity: bool,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Cut {
+    pub line: usize,
+    pub port: usize,
+    pub item: i32,
+    pub direction: Direction,
+    pub per_second: f64,
+    pub minimum_lanes: u64,
+    pub independent: bool,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Exchange {
+    Purchase,
+    Target,
+    Surplus,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Boundary {
+    pub exchange: Exchange,
+    pub item: i32,
+    pub per_second: f64,
+    pub minimum_lanes: u64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Trunk {
+    pub cuts: Vec<usize>,
+    pub per_second: f64,
+    pub minimum_lanes: u64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Delivery {
+    pub plan: Answer,
+    pub reference: Transport,
+    pub capacity: f64,
+    pub cuts: Vec<Cut>,
+    pub boundary: Vec<Boundary>,
+    pub trunks: Vec<Trunk>,
+    pub scope: String,
+}
+
+/// A partition of the ordered physical cuts. The reference belt has
+/// already been validated when a strategy is called.
+pub struct DeliveryAnalysis;
+impl Capability for DeliveryAnalysis {
+    const GAME: &'static str = GAME;
+    const ID: &'static str = "transport";
+    type Provider = dyn Fn(&[Cut], f64) -> Result<Vec<Vec<usize>>, String> + Send + Sync;
+}
+
+impl Operation for DeliveryAnalysis {
+    type Document = Document;
+    type Input = Request;
+    fn invoke<'a>(
+        doc: &'a Document,
+        provider: Selected<'a, Self>,
+        input: Request,
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
+        let delivery = requirements(doc, input, provider.provider)?;
+        Ok(metatorio_games::present(delivery, move |d| {
+            use metatorio_dsp::report::number;
+            let mut view = d.plan.view();
+            view.notes.push(d.scope.clone());
+            view.fact("单带运力", format!("{} /s", number(d.capacity)));
+            view.table(
+                "设备输送截面",
+                ["物品", "方向", "件/秒", "最少带数"],
+                &d.cuts,
+                |c| {
+                    let item = doc.catalog().item(c.item).expect("validated port");
+                    [
+                        item.name.clone(),
+                        match c.direction {
+                            Direction::Feed => "进料",
+                            Direction::Return => "回流",
+                            Direction::Product => "产出",
+                        }
+                        .into(),
+                        number(c.per_second),
+                        c.minimum_lanes.to_string(),
+                    ]
+                },
+            );
+            view.table(
+                "厂界输送截面",
+                ["物品", "用途", "件/秒", "最少带数"],
+                &d.boundary,
+                |c| {
+                    let item = doc.catalog().item(c.item).expect("validated balance");
+                    [
+                        item.name.clone(),
+                        match c.exchange {
+                            Exchange::Purchase => "外购",
+                            Exchange::Target => "交付",
+                            Exchange::Surplus => "余量",
+                        }
+                        .into(),
+                        number(c.per_second),
+                        c.minimum_lanes.to_string(),
+                    ]
+                },
+            );
+            view
+        }))
+    }
+}
+
+fn lanes(flow: f64, capacity: f64) -> Result<u64, String> {
+    let whole = (flow / capacity).floor();
+    if !(0.0..9_007_199_254_740_992.).contains(&whole) || flow <= 0. {
+        return Err("无法可靠表示带数".into());
+    }
+    // A quotient rounded onto an integer can still require another lane.
+    // FMA compares the product with the actual demand with one rounding.
+    Ok(whole as u64 + u64::from(whole.mul_add(capacity, -flow) < 0.))
+}
+
+fn verify(cuts: &[Cut], capacity: f64, groups: Vec<Vec<usize>>) -> Result<Vec<Trunk>, String> {
+    let mut seen = vec![false; cuts.len()];
+    let mut trunks = Vec::new();
+    for indices in groups {
+        let Some(first) = indices.first().and_then(|&i| cuts.get(i)) else {
+            return Err("干线为空或端口索引无效".into());
+        };
+        let mut total = metatorio_solver::CompensatedSum::default();
+        for &i in &indices {
+            let cut = cuts.get(i).ok_or("干线端口索引无效")?;
+            if std::mem::replace(&mut seen[i], true) {
+                return Err("重复分配端口".into());
+            }
+            if cut.direction != first.direction
+                || cut.item != first.item
+                || (cut.independent && indices.len() != 1)
+            {
+                return Err("不能合并不同物品、相反方向或独立回路的端口".into());
+            }
+            total.add(cut.per_second);
+        }
+        let per_second = total.value();
+        trunks.push(Trunk {
+            cuts: indices,
+            per_second,
+            minimum_lanes: lanes(per_second, capacity)?,
+        });
+    }
+    if !seen.into_iter().all(|s| s) {
+        return Err("输送方案缺少设备端口".into());
+    }
+    Ok(trunks)
+}
+
+pub fn requirements(
+    doc: &Document,
+    input: Request,
+    route: &<DeliveryAnalysis as Capability>::Provider,
+) -> Result<Delivery, String> {
+    let capacity = input.transport.capacity(doc.context())?;
+    let plan = doc.evaluate(input.solve)?;
+    if input.require_site_capacity && plan.sites.iter().any(|s| s.shortfall > 0) {
+        return Err(
+            "当前连续方案按机型取整后采集位置不足，请调整设备或约束。未搜索其他整数方案。".into(),
+        );
+    }
+    let mut cuts = Vec::new();
+    for (line, running) in plan.lines.iter().enumerate() {
+        let ports = &running.candidate.process.ports;
+        for (port, p) in ports.iter().enumerate() {
+            let per_second = p.units * running.activity_per_second;
+            let independent = ports
+                .iter()
+                .any(|q| q.item == p.item && q.direction == Direction::Return);
+            cuts.push(Cut {
+                line,
+                port,
+                item: p.item,
+                direction: p.direction,
+                per_second,
+                minimum_lanes: lanes(per_second, capacity)?,
+                independent,
+            });
+        }
+    }
+    let mut boundary = Vec::new();
+    for b in &plan.balances {
+        for (exchange, per_second) in [
+            (Exchange::Purchase, b.purchase),
+            (Exchange::Target, b.target),
+            (Exchange::Surplus, b.surplus),
+        ] {
+            if per_second > 0. {
+                boundary.push(Boundary {
+                    exchange,
+                    item: b.item,
+                    per_second,
+                    minimum_lanes: lanes(per_second, capacity)?,
+                });
+            }
+        }
+    }
+    let trunks = verify(&cuts, capacity, route(&cuts, capacity)?)?;
+    Ok(Delivery{plan,reference:input.transport,capacity,cuts,boundary,trunks,
+        scope:"设备端口、参考干线和厂界为不同截面的满带下界，不能相加。回路需单独接回和补料，未排布分拣器、合流和空间位置。".into()})
+}
+
+fn shared(cuts: &[Cut], _: f64) -> Result<Vec<Vec<usize>>, String> {
+    let mut groups = BTreeMap::<_, Vec<usize>>::new();
+    for (i, c) in cuts.iter().enumerate() {
+        groups
+            .entry((c.item, c.direction, c.independent.then_some(i)))
+            .or_default()
+            .push(i);
+    }
+    Ok(groups.into_values().collect())
+}
+
+pub fn contract(app: &mut App) {
+    app.provide::<Service>(Service::command::<DeliveryAnalysis>(
+        "输送需求",
+        "按物理端口检查输入、产出与回流通量",
+    ));
+}
+pub fn install(app: &mut App) {
+    contract(app);
+    app.provide::<Provider>(
+        Provider::new::<DeliveryAnalysis>(
+            "belts",
+            "独立传送带",
+            "每个端口单独折算最低带数",
+            Arc::new(|cuts, _| Ok((0..cuts.len()).map(|i| vec![i]).collect())),
+        )
+        .preferred(),
+    );
+    app.provide::<Provider>(Provider::new::<DeliveryAnalysis>(
+        "trunks",
+        "共享干线",
+        "按物品和方向合并独立回路以外的端口",
+        Arc::new(shared),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_real_one_ulp_overload_is_not_epsilon_clipped() {
+        assert_eq!(lanes(360., 30.).unwrap(), 12);
+        assert_eq!(lanes(360_f64.next_up(), 30.).unwrap(), 13);
+        assert_eq!(lanes(360_f64.next_down(), 30.).unwrap(), 12);
+    }
+    #[test]
+    fn strategies_cannot_erase_duplicate_or_net_return_ports() {
+        let cut = |direction, independent| Cut {
+            line: 0,
+            port: 0,
+            item: 1,
+            direction,
+            per_second: 6.,
+            minimum_lanes: 1,
+            independent,
+        };
+        let cuts = [
+            cut(Direction::Feed, true),
+            cut(Direction::Return, true),
+            cut(Direction::Feed, false),
+        ];
+        for proposal in [
+            vec![],
+            vec![vec![0], vec![1]],
+            vec![vec![0, 1], vec![2]],
+            vec![vec![0, 2], vec![1]],
+            vec![vec![]],
+            vec![vec![1, 1], vec![2], vec![0]],
+            vec![vec![7]],
+        ] {
+            assert!(verify(&cuts, 10., proposal).is_err());
+        }
+        let normal = [cut(Direction::Feed, false), cut(Direction::Feed, false)];
+        let plan = verify(&normal, 10., shared(&normal, 10.).unwrap()).unwrap();
+        assert_eq!(plan[0].minimum_lanes, 2);
+    }
+}

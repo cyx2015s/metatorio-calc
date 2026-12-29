@@ -14,6 +14,8 @@ members = [
     "crates/metatorio-lua",
     "crates/metatorio-foundry",
     "crates/metatorio-foundry-layout",
+    "crates/metatorio-dsp",
+    "crates/metatorio-dsp-logistics",
     "crates/metatorio-data",
     "crates/metatorio-data-codegen", 
     "crates/metatorio-core",
