@@ -6,7 +6,6 @@ use crate::{
     document::{FrozenRows, MechanicRows, UniverseMechanicEntry},
     solve::{FactoryFrame, ProductionFrame, Requirements, UniverseEnvironment, UniverseFrame},
 };
-use metatorio_core::OrbitalCargoMechanic;
 use std::sync::Arc;
 
 impl ReadRow<'_> {
@@ -23,17 +22,14 @@ impl ReadRow<'_> {
 
     pub(in crate::state::world) fn universe_entry(self) -> UniverseMechanicEntry {
         let location = self.location.expect("committed location");
-        let cargo = |item: &IdWithQuality| OrbitalCargoMechanic {
-            location: location.clone(),
-            item: item.clone(),
-        };
         let mechanic = match self.content {
             ReadContent::Local(c) => LocatedMechanic::Local(LocalLocatedMechanic {
                 location: location.clone(),
                 mechanic: c.to_activity().expect("committed local activity"),
             }),
-            ReadContent::RocketExport(item) => LocatedMechanic::RocketExport(cargo(item)),
-            ReadContent::OrbitalDrop(item) => LocatedMechanic::OrbitalDrop(cargo(item)),
+            ReadContent::Cargo(transport, item) => {
+                LocatedMechanic::Cargo(transport.at(location, item.clone()))
+            }
         };
         UniverseMechanicEntry {
             id: self.id,

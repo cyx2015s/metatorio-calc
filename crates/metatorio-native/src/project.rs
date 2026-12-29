@@ -231,7 +231,7 @@ fn label(content: Content<'_>) -> &'static str {
 impl<'a> RowText<'a> for Row<'a> {
     fn title(self) -> &'a str {
         let name = match self.content {
-            Content::RocketExport(c) | Content::OrbitalDrop(c) => Some(&c.id),
+            Content::Cargo(_, c) => Some(&c.id),
             Content::Local(m) => m
                 .recipe
                 .map(|v| &v.id)
@@ -250,7 +250,7 @@ impl<'a> RowText<'a> for Row<'a> {
             parts.push(location.to_string());
         }
         match self.content {
-            Content::RocketExport(c) | Content::OrbitalDrop(c) => {
+            Content::Cargo(_, c) => {
                 parts.push(label(self.content).to_owned());
                 if c.quality != "normal" {
                     parts.push(c.quality.clone());
@@ -349,7 +349,7 @@ impl<'a> RowText<'a> for Row<'a> {
             return true;
         }
         match self.content {
-            Content::RocketExport(c) | Content::OrbitalDrop(c) => contains(&c.quality),
+            Content::Cargo(_, c) => contains(&c.quality),
             Content::Local(m) => {
                 [m.tile, m.resource, m.fluid]
                     .into_iter()

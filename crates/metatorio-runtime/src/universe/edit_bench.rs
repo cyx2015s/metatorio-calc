@@ -7,7 +7,7 @@ use crate::{
     AppDocument, AppMessage, ExternalInputId, LocatedExternalInput, LocatedTarget, ProjectSettings,
     Runtime, TableAction, TargetAction, TargetId, UniverseAction, UniverseMechanicEntry,
 };
-use metatorio_core::{LocalLocatedMechanic, RecipeMechanic};
+use metatorio_core::{LocalActivity, LocalLocatedMechanic, RecipeMechanic};
 use metatorio_solver::{EditSession, LpSolver};
 use std::time::{Duration, Instant};
 
@@ -77,14 +77,22 @@ fn planned(store: &PrototypeStore) -> AppDocument {
     assert!(matches!(plan.status, UniverseSolveStatus::Solved { .. }));
     let doc = rt.state().read_snapshot().export_document();
     let rows = &doc.projects[0].universes[0].mechanics;
-    assert!(
-        rows.iter()
-            .any(|r| r.enabled && matches!(r.mechanic, LocatedMechanic::RocketExport(_)))
-    );
-    assert!(
-        rows.iter()
-            .any(|r| r.enabled && matches!(r.mechanic, LocatedMechanic::OrbitalDrop(_)))
-    );
+    assert!(rows.iter().any(|r| r.enabled
+        && matches!(
+            r.mechanic,
+            LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                transport: metatorio_core::Transport::RocketExport,
+                ..
+            })
+        )));
+    assert!(rows.iter().any(|r| r.enabled
+        && matches!(
+            r.mechanic,
+            LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                transport: metatorio_core::Transport::OrbitalDrop,
+                ..
+            })
+        )));
     doc
 }
 

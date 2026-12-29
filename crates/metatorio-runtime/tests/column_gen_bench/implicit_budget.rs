@@ -89,7 +89,7 @@ fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
                 assert!(mechanics.iter().any(|m| {
                     let row = rows.row(rows.index(m.mechanic).unwrap());
                     row.location == Some(&Location::planet(destination))
-                        && matches!(row.content, ReadContent::OrbitalDrop(item) if item == &gear)
+                        && matches!(row.content, ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item) if item == &gear)
                         && (m.amount - 1.).abs() < 1e-9
                 }), "remote_source={remote_source}, plan={mechanics:?}");
                 cost

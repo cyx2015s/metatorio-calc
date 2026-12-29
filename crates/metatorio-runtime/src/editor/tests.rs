@@ -82,8 +82,7 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
     for form in forms() {
         let content = match form.kind {
             ActivityKind::Local(kind) => ReadContent::Local(kind.defaults().unwrap()),
-            ActivityKind::Cargo(Transport::RocketExport) => ReadContent::RocketExport(&item),
-            ActivityKind::Cargo(Transport::OrbitalDrop) => ReadContent::OrbitalDrop(&item),
+            ActivityKind::Cargo(transport) => ReadContent::Cargo(transport, &item),
         };
         let row = ReadRow {
             id: MechanicId(2),

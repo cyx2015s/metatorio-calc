@@ -445,7 +445,8 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
     p.universes[0].mechanics.push(UniverseMechanicEntry {
         id: MechanicId(13),
         enabled: true,
-        mechanic: LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+        mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+            transport: metatorio_core::Transport::OrbitalDrop,
             location: Location::planet("nauvis"),
             item: "payload".into(),
         }),

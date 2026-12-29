@@ -75,17 +75,18 @@ fn located(flow: DualVar) -> LocatedDualVar {
 
 fn transport(id: u64, export: bool, name: &str) -> UniverseMechanicEntry {
     let cargo = OrbitalCargoMechanic {
+        transport: if export {
+            Transport::RocketExport
+        } else {
+            Transport::OrbitalDrop
+        },
         item: item(name),
         location: Location::planet("planet"),
     };
     UniverseMechanicEntry {
         id: MechanicId(id),
         enabled: false,
-        mechanic: if export {
-            LocatedMechanic::RocketExport(cargo)
-        } else {
-            LocatedMechanic::OrbitalDrop(cargo)
-        },
+        mechanic: LocatedMechanic::Cargo(cargo),
     }
 }
 

@@ -592,8 +592,14 @@ fn pinned_rows_keep_order_and_input_versions_for_both_kinds_of_factory() {
     assert_eq!(away.target_count(), 2);
     assert_eq!(away.target(0).0, away.row(3).location);
     assert_eq!(away.target(1).0, away.row(2).location);
-    assert!(matches!(away.row(2).content, ReadContent::RocketExport(_)));
-    assert!(matches!(away.row(3).content, ReadContent::OrbitalDrop(_)));
+    assert!(matches!(
+        away.row(2).content,
+        ReadContent::Cargo(metatorio_core::Transport::RocketExport, _)
+    ));
+    assert!(matches!(
+        away.row(3).content,
+        ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, _)
+    ));
     let id = MechanicId(10);
     runtime.dispatch(scope.toggle(id, false)).unwrap();
     runtime

@@ -64,31 +64,22 @@ impl<'a> ReadRow<'a> {
                 }
                 crate::validate::proposed_components(store, self.id, row)
             }
-            ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item) => {
+            ReadContent::Cargo(_, item) => {
                 crate::validate::cargo(Some(store), self.location.expect("cargo site"), item)
             }
         }
     }
 
     pub(super) fn matches_located(self, m: &LocatedMechanic) -> bool {
-        match (m, self.content) {
-            (LocatedMechanic::Local(m), ReadContent::Local(row)) => {
-                self.location == Some(&m.location) && row == m.mechanic.components()
-            }
-            (LocatedMechanic::RocketExport(m), ReadContent::RocketExport(row))
-            | (LocatedMechanic::OrbitalDrop(m), ReadContent::OrbitalDrop(row)) => {
-                self.location == Some(&m.location) && row == &m.item
-            }
-            _ => false,
-        }
+        let (location, content) = ReadContent::from_located(m);
+        self.location == Some(location) && self.content == content
     }
 
     fn bucket(self) -> Bucket<'a> {
         match self.content {
             ReadContent::Local(local) => existing::local(local, self.location),
-            ReadContent::RocketExport(item) => Bucket::Export(self.location.expect("origin"), item),
-            ReadContent::OrbitalDrop(item) => {
-                Bucket::Drop(self.location.expect("destination"), item)
+            ReadContent::Cargo(transport, item) => {
+                Bucket::Cargo(transport, self.location.expect("cargo site"), item)
             }
         }
     }

@@ -217,15 +217,35 @@ pub(crate) fn cargo(
     location: &metatorio_core::Location,
     item: &IdWithQuality,
 ) -> Result<(), RuntimeError> {
-    validate_location(store, location)?;
+    physical_cargo(store, location, item)?;
+    if let Some(store) = store {
+        validate_location(Some(store), location)?;
+    }
+    Ok(())
+}
+
+/// Standalone physical previews can use explicit planetary coordinates
+/// without loading a planet catalog. The payload still needs a real item
+/// and quality: default weight is for an *existing* item without a value.
+pub(crate) fn physical_cargo(
+    store: Option<&PrototypeStore>,
+    location: &metatorio_core::Location,
+    item: &IdWithQuality,
+) -> Result<(), RuntimeError> {
+    cargo_site(location)?;
+    cargo_item(item)?;
+    if let Some(store) = store {
+        require_id(store, PrototypeGroup::Item, "物品", item)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cargo_site(location: &metatorio_core::Location) -> Result<(), RuntimeError> {
+    validate_location(None, location)?;
     if !matches!(location, metatorio_core::Location::Planet(_)) {
         return Err(RuntimeError::InvalidValue(
             "轨道货运的地点必须是星球".into(),
         ));
-    }
-    cargo_item(item)?;
-    if let Some(store) = store {
-        require_id(store, PrototypeGroup::Item, "物品", item)?;
     }
     Ok(())
 }

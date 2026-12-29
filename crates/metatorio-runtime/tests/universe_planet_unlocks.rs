@@ -131,7 +131,7 @@ fn unlock_effect_and_all_accessible_allow_the_planet() {
             .unwrap();
         assert!(universe.rows().any(|row| match row.content {
             ReadContent::Local(_) if local => row.location == Some(&Location::planet("fulgora")),
-            ReadContent::OrbitalDrop(_) => !local,
+            ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, _) => !local,
             _ => false,
         }));
     }

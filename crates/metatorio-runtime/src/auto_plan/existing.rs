@@ -138,8 +138,7 @@ pub(crate) enum Bucket<'a> {
         modules: &'a [IdWithQuality],
     },
     Process(Option<&'a Location>, &'a metatorio_core::ProcessKey),
-    Export(&'a Location, &'a IdWithQuality),
-    Drop(&'a Location, &'a IdWithQuality),
+    Cargo(metatorio_core::Transport, &'a Location, &'a IdWithQuality),
 }
 
 pub(crate) fn local<'a>(
@@ -213,8 +212,7 @@ impl Configuration for LocatedMechanic {
     fn bucket(&self) -> Bucket<'_> {
         match self {
             Self::Local(m) => local(m.mechanic.components(), Some(&m.location)),
-            Self::RocketExport(m) => Bucket::Export(&m.location, &m.item),
-            Self::OrbitalDrop(m) => Bucket::Drop(&m.location, &m.item),
+            Self::Cargo(m) => Bucket::Cargo(m.transport, &m.location, &m.item),
         }
     }
 }

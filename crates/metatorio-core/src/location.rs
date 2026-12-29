@@ -94,33 +94,45 @@ impl Default for LocalLocatedMechanic {
     }
 }
 
-/// 行星与太空之间的货运机制。
-///
-/// `location` 为所属行星：`RocketExport` 的起点，或 `OrbitalDrop` 的终点；
-/// 两个方向均保留包含品质在内的完整物品身份。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OrbitalCargoMechanic {
-    pub location: Location,
-    pub item: IdWithQuality,
+/// Direction is shared by the document component, pricing and the public wire tag.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Transport {
+    RocketExport,
+    OrbitalDrop,
 }
 
-impl Default for OrbitalCargoMechanic {
-    fn default() -> Self {
-        Self {
-            location: Location::Space,
-            item: IdWithQuality::default(),
+impl Transport {
+    pub fn at(self, planet: &Location, item: IdWithQuality) -> OrbitalCargoMechanic {
+        OrbitalCargoMechanic {
+            transport: self,
+            location: planet.clone(),
+            item,
         }
     }
 }
 
-/// 本地生产与双向星际货运机制的统一枚举。
+/// The planet is the origin for an export and the destination for a drop.
+/// Pricing needs only this payload, including the full item quality.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OrbitalCargoMechanic {
+    #[serde(rename = "type")]
+    pub transport: Transport,
+    #[serde(default = "Location::space")]
+    pub location: Location,
+    #[serde(default)]
+    pub item: IdWithQuality,
+}
+
+/// Only local activities have a machine configuration. The final variant
+/// takes its existing file tag directly from the transport component.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum LocatedMechanic {
     Local(LocalLocatedMechanic),
-    RocketExport(OrbitalCargoMechanic),
-    OrbitalDrop(OrbitalCargoMechanic),
+    #[serde(untagged)]
+    Cargo(OrbitalCargoMechanic),
 }
 
 impl Default for LocatedMechanic {
@@ -133,7 +145,7 @@ impl LocatedMechanic {
     pub fn location(&self) -> &Location {
         match self {
             Self::Local(mechanic) => &mechanic.location,
-            Self::RocketExport(mechanic) | Self::OrbitalDrop(mechanic) => &mechanic.location,
+            Self::Cargo(mechanic) => &mechanic.location,
         }
     }
 }
@@ -152,5 +164,43 @@ mod tests {
             serde_json::to_value(Location::Space).unwrap(),
             serde_json::json!({"kind": "space"})
         );
+    }
+
+    #[test]
+    fn a_location_has_one_tag_and_a_cargo_always_has_a_direction() {
+        for (tag, transport) in [
+            ("rocket-export", Transport::RocketExport),
+            ("orbital-drop", Transport::OrbitalDrop),
+        ] {
+            let job = transport.at(&Location::planet("a"), IdWithQuality::new("rock", "rare"));
+            let row = LocatedMechanic::Cargo(job.clone());
+            let wire = serde_json::json!({
+                "type":tag, "location":{"kind":"planet","name":"a"}, "item":{"id":"rock","quality":"rare"}
+            });
+            assert_eq!(serde_json::to_value(&row).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<LocatedMechanic>(wire).unwrap(),
+                row
+            );
+            let draft = serde_json::json!({"type":tag});
+            assert_eq!(
+                serde_json::from_value::<LocatedMechanic>(draft).unwrap(),
+                LocatedMechanic::Cargo(transport.at(&Location::Space, IdWithQuality::default()))
+            );
+        }
+        let local = LocatedMechanic::default();
+        let wire = serde_json::to_value(&local).unwrap();
+        assert_eq!(wire["type"], "local");
+        assert_eq!(
+            serde_json::from_value::<LocatedMechanic>(wire).unwrap(),
+            local
+        );
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({"type":"cargo"}),
+            serde_json::json!({"type":"rocket"}),
+        ] {
+            assert!(serde_json::from_value::<LocatedMechanic>(bad).is_err());
+        }
     }
 }

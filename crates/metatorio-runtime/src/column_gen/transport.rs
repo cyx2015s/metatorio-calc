@@ -4,12 +4,14 @@
 //! even an item absent from all rows could improve the objective.
 
 use crate::solve::rockets::freight_capacity;
-use crate::universe::cargo::{CargoRoutes, Route};
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location};
+use crate::universe::cargo::CargoRoutes;
+use metatorio_core::{
+    DualVar, IdWithQuality, LocatedDualVar, Location, OrbitalCargoMechanic, Transport,
+};
 use metatorio_solver::AIndexMap;
 
 impl CargoRoutes {
-    pub fn can_offer(&self, route: Route, planet: &Location, item: &IdWithQuality) -> bool {
+    pub fn can_offer(&self, route: Transport, planet: &Location, item: &IdWithQuality) -> bool {
         self.planets.contains(planet)
             && self.qualities.contains_key(&item.quality)
             && self
@@ -25,7 +27,7 @@ impl CargoRoutes {
     pub fn can_export_item_name(&self, name: &str) -> bool {
         self.items
             .get(name)
-            .is_some_and(|item| Route::Export.eligible(*item))
+            .is_some_and(|item| item.eligible(Transport::RocketExport))
     }
 
     pub(crate) fn freight_class(&self, item: &IdWithQuality) -> Option<f64> {
@@ -38,17 +40,25 @@ impl CargoRoutes {
         &self,
         trigger: &LocatedDualVar,
         supplies: bool,
-        mut offer: impl FnMut(&Location, &IdWithQuality, Route) -> Result<(), String>,
+        mut offer: impl FnMut(&Location, &IdWithQuality, Transport) -> Result<(), String>,
     ) -> Result<(), String> {
         match (&trigger.location, &trigger.flow) {
             (Location::Space, DualVar::Item(item)) => {
-                let route = if supplies { Route::Export } else { Route::Drop };
+                let route = if supplies {
+                    Transport::RocketExport
+                } else {
+                    Transport::OrbitalDrop
+                };
                 for planet in &self.planets {
                     offer(planet, item, route)?;
                 }
             }
             (planet, DualVar::Item(item)) if self.planets.contains(planet) => {
-                let route = if supplies { Route::Drop } else { Route::Export };
+                let route = if supplies {
+                    Transport::OrbitalDrop
+                } else {
+                    Transport::RocketExport
+                };
                 offer(planet, item, route)?;
             }
             (planet, flow) if !supplies => {
@@ -65,7 +75,7 @@ impl CargoRoutes {
                         for item in items {
                             crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
                             if class == self.freight_class(item) {
-                                offer(planet, item, Route::Export)?;
+                                offer(planet, item, Transport::RocketExport)?;
                             }
                         }
                     }
@@ -77,7 +87,11 @@ impl CargoRoutes {
                         continue;
                     }
                     for quality in self.qualities.keys() {
-                        offer(planet, &IdWithQuality::new(name, quality), Route::Export)?;
+                        offer(
+                            planet,
+                            &IdWithQuality::new(name, quality),
+                            Transport::RocketExport,
+                        )?;
                     }
                 }
             }
@@ -91,11 +105,11 @@ impl CargoRoutes {
         &self,
         duals: &AIndexMap<LocatedDualVar, f64>,
         objective: super::limits::Objective,
-    ) -> Result<Vec<(LocatedMechanic, f64)>, String> {
+    ) -> Result<Vec<(OrbitalCargoMechanic, f64)>, String> {
         let quote = |trigger: Option<&LocatedDualVar>,
                      planet: &Location,
                      item: &IdWithQuality,
-                     route: Route|
+                     route: Transport|
          -> Result<Option<f64>, String> {
             let Some(&data) = self.items.get(&item.id) else {
                 return Ok(None);
@@ -147,9 +161,9 @@ impl CargoRoutes {
                     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
                     for quality in self.qualities.keys() {
                         let item = IdWithQuality::new(name, quality);
-                        for route in [Route::Drop, Route::Export] {
+                        for route in [Transport::OrbitalDrop, Transport::RocketExport] {
                             if let Some(rc) = quote(None, planet, &item, route)? {
-                                winners.push((route.mechanic(planet, item.clone()), rc));
+                                winners.push((route.at(planet, item.clone()), rc));
                                 if winners.len() >= super::MIN_ROUTE_BATCH {
                                     return Ok(winners);
                                 }
@@ -166,7 +180,7 @@ impl CargoRoutes {
                 }
                 self.visit_direction(trigger, pi > 0., |planet, item, route| {
                     if let Some(rc) = quote(Some(trigger), planet, item, route)? {
-                        winners.push((route.mechanic(planet, item.clone()), rc));
+                        winners.push((route.at(planet, item.clone()), rc));
                     }
                     Ok(())
                 })?;
@@ -179,11 +193,10 @@ impl CargoRoutes {
 #[test]
 fn signed_sparse_pricing_matches_every_route_exactly_once() {
     use crate::document::OrbitalTransportCosts;
-    use metatorio_core::OrbitalCargoMechanic;
     use metatorio_data::store::PrototypeStore;
     let store = PrototypeStore::load(&serde_json::json!({
         "item":{"sample":{"weight":1000,"stack_size":50,"spoil_ticks":100}},
-        "quality":{"normal":{"level":0},"rare":{"level":2,"spoil_ticks_multiplier":2}}
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2,"spoil_ticks_multiplier":2}}
     }))
     .unwrap();
     let costs = OrbitalTransportCosts {
@@ -199,19 +212,10 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     let mut columns = Vec::new();
     for location in &planets {
         for quality in &qualities {
-            let cargo = OrbitalCargoMechanic {
-                location: location.clone(),
-                item: IdWithQuality::new("sample", quality),
-            };
-            for mechanic in [
-                LocatedMechanic::OrbitalDrop(cargo.clone()),
-                LocatedMechanic::RocketExport(cargo),
-            ] {
+            for direction in [Transport::OrbitalDrop, Transport::RocketExport] {
+                let mechanic = direction.at(location, IdWithQuality::new("sample", quality));
                 let (flow, cost) =
-                    crate::universe::expand_model_cargo(&store, &mechanic, &costs, &lifts)
-                        .unwrap()
-                        .pop()
-                        .unwrap();
+                    crate::universe::expand_model_cargo(&store, &mechanic, &costs, &lifts).unwrap();
                 columns.push((mechanic, flow, cost));
             }
         }
@@ -236,7 +240,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
     use metatorio_data::store::PrototypeStore;
     let count = super::MIN_ROUTE_BATCH + 1;
     let mut data = serde_json::json!({
-        "quality":{"normal":{"level":0},"rare":{"level":2}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
         "item":{}
     });
     for i in 0..count {
@@ -256,7 +260,7 @@ fn negative_cost_reprices_every_pending_quality_across_batches() {
         },
         &lifts,
     );
-    let disabled = Route::Drop.mechanic(&site, IdWithQuality::new("part-0", "rare"));
+    let disabled = Transport::OrbitalDrop.at(&site, IdWithQuality::new("part-0", "rare"));
     assert!(pool.remove(&disabled));
     let mut objective = super::limits::Objective::uncapped(true);
     objective.factor = -1.;
@@ -292,7 +296,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
             "heavy":{"weight":1250,"stack_size":50},
             "oversize":{"weight":3000,"stack_size":50}
         },
-        "quality":{"normal":{"level":0},"rare":{"level":2}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
         "rocket-silo":{
             "big":{"launch_to_space_platforms":true,"lift_weight":2500,
                    "surface_conditions":[{"property":"pressure","min":8000}]},
@@ -318,7 +322,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
         &lifts,
     );
     let heavy = IdWithQuality::new("heavy", "normal");
-    let disabled = Route::Export.mechanic(&a, IdWithQuality::new("heavy", "rare"));
+    let disabled = Transport::RocketExport.at(&a, IdWithQuality::new("heavy", "rare"));
     assert!(pool.remove(&disabled));
 
     // Independently check the accounting rows, including the public-only
@@ -334,19 +338,17 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
             for quality in &qualities {
                 let item = IdWithQuality::new(name, quality);
                 assert_eq!(pool.freight_class(&item), class);
-                for route in [Route::Export, Route::Drop] {
-                    let mechanic = route.mechanic(planet, item.clone());
+                for route in [Transport::RocketExport, Transport::OrbitalDrop] {
+                    let mechanic = route.at(planet, item.clone());
                     if mechanic == disabled {
                         continue;
                     }
                     let (flow, cost) =
                         crate::universe::expand_model_cargo(&store, &mechanic, &costs, &lifts)
-                            .unwrap()
-                            .pop()
                             .unwrap();
                     match route {
-                        Route::Drop => assert_eq!(flow.len(), 2),
-                        Route::Export => {
+                        Transport::OrbitalDrop => assert_eq!(flow.len(), 2),
+                        Transport::RocketExport => {
                             assert_eq!(flow.len(), 3);
                             let entry = class.map_or(DualVar::RocketWeightCapacity, freight);
                             assert_eq!(flow[&key(entry)], -weight);
@@ -366,7 +368,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
             .price_candidates(&prices, super::limits::Objective::uncapped(phase_one))
             .unwrap();
         assert_eq!(winners.len(), 1);
-        assert_eq!(winners[0].0, Route::Export.mechanic(&a, heavy.clone()));
+        assert_eq!(winners[0].0, Transport::RocketExport.at(&a, heavy.clone()));
     }
     // 3^6 assignments exercise combined favorable triggers, exact
     // cancellation, both weight coordinates and the other planet.
@@ -385,7 +387,7 @@ fn private_lift_prices_match_physical_exports_across_sites_and_classes() {
 fn check_sparse_prices(
     pool: &CargoRoutes,
     columns: &[(
-        LocatedMechanic,
+        OrbitalCargoMechanic,
         metatorio_solver::Sparse<LocatedDualVar>,
         f64,
     )],

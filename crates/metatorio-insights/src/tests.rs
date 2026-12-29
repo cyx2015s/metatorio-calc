@@ -53,7 +53,8 @@ fn report() -> AnalysisReport {
             PlanUsage {
                 id: MechanicId(7),
                 amount: 100.,
-                column: PlanColumn::Universe(LocatedMechanic::RocketExport(OrbitalCargoMechanic {
+                column: PlanColumn::Universe(LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                    transport: metatorio_core::Transport::RocketExport,
                     location: Location::planet("nauvis"),
                     item: IdWithQuality::new("solar-panel", "rare"),
                 })),

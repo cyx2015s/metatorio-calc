@@ -109,7 +109,8 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
                 }),
             })
         };
-        let cargo = |site: &str, item: &str| OrbitalCargoMechanic {
+        let cargo = |transport, site: &str, item: &str| OrbitalCargoMechanic {
+            transport,
             location: Location::planet(site),
             item: id(item),
         };
@@ -117,10 +118,26 @@ fn limited_imports_force_two_priced_cargoes_and_both_local_loadouts() {
         let expected = [
             (press("a"), 2., 1.),
             (press("b"), 1., 1.),
-            (LocatedMechanic::RocketExport(cargo("a", "gear")), 4., 1.),
-            (LocatedMechanic::OrbitalDrop(cargo("b", "gear")), 4., 1.),
-            (LocatedMechanic::RocketExport(cargo("a", "ore")), 1., 2.),
-            (LocatedMechanic::OrbitalDrop(cargo("b", "ore")), 1., 1.),
+            (
+                LocatedMechanic::Cargo(cargo(metatorio_core::Transport::RocketExport, "a", "gear")),
+                4.,
+                1.,
+            ),
+            (
+                LocatedMechanic::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, "b", "gear")),
+                4.,
+                1.,
+            ),
+            (
+                LocatedMechanic::Cargo(cargo(metatorio_core::Transport::RocketExport, "a", "ore")),
+                1.,
+                2.,
+            ),
+            (
+                LocatedMechanic::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, "b", "ore")),
+                1.,
+                1.,
+            ),
         ];
 
         let run = |mode: PlanMode| {
@@ -400,7 +417,8 @@ fn strict_sink_verification_cannot_replace_a_required_drop_with_a_free_local_sou
             max: None,
             penalty: None,
         }];
-        let drop = LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+        let drop = LocatedMechanic::Cargo(OrbitalCargoMechanic {
+            transport: metatorio_core::Transport::OrbitalDrop,
             location: home,
             item: id("gear"),
         });

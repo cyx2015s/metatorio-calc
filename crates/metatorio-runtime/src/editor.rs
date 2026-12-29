@@ -47,15 +47,14 @@ impl ReadContent<'_> {
     pub fn activity_kind(self) -> ActivityKind {
         match self {
             Self::Local(fields) => fields.kind.into(),
-            Self::RocketExport(_) => ActivityKind::Cargo(Transport::RocketExport),
-            Self::OrbitalDrop(_) => ActivityKind::Cargo(Transport::OrbitalDrop),
+            Self::Cargo(direction, _) => ActivityKind::Cargo(direction),
         }
     }
 
     pub fn editor_components(self) -> ComponentValues<ActivityKind> {
         match self {
             Self::Local(fields) => fields.values(),
-            Self::RocketExport(item) | Self::OrbitalDrop(item) => ComponentValues {
+            Self::Cargo(_, item) => ComponentValues {
                 item: Some(item.clone()),
                 ..ComponentValues::empty(self.activity_kind())
             },
@@ -114,7 +113,7 @@ macro_rules! selector_roles {
                         $( $named => Name(m.$n?, |v| Edit::Select(SelectionEdit::$named(v))), )+
                         Process => return None,
                     },
-                    ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item)
+                    ReadContent::Cargo(_, item)
                         if self.role == Item => Graded(item, |v| Edit::Select(SelectionEdit::Item(v))),
                     _ => return None,
                 })

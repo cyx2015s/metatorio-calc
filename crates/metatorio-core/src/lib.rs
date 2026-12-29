@@ -35,6 +35,7 @@ pub use expand::{SolarBalance, instance_cost, solar_balance};
 pub use id::{IdWithQuality, NORMAL_QUALITY};
 pub use location::{
     LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic,
+    Transport,
 };
 pub use mechanic::{
     BeaconConfig, BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel,

@@ -20,7 +20,7 @@ impl ProjectDocument {
             u.table_data()
                 .check_storage(true, |m| match &m.mechanic {
                     LocatedMechanic::Local(local) => Some(&local.mechanic),
-                    LocatedMechanic::RocketExport(_) | LocatedMechanic::OrbitalDrop(_) => None,
+                    LocatedMechanic::Cargo(_) => None,
                 })
                 .map_err(|e| {
                     RuntimeError::InvalidValue(format!(

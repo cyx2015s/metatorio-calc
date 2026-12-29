@@ -51,7 +51,8 @@ pub fn demo() -> AppDocument {
     }
     let origin = Location::planet("nauvis");
     let destination = Location::planet("fulgora");
-    let cargo = |location: Location| OrbitalCargoMechanic {
+    let cargo = |transport, location: Location| OrbitalCargoMechanic {
+        transport,
         location,
         item: item("iron-plate"),
     };
@@ -68,8 +69,14 @@ pub fn demo() -> AppDocument {
         mechanics: [
             local(0),
             local(1),
-            LocatedMechanic::RocketExport(cargo(origin.clone())),
-            LocatedMechanic::OrbitalDrop(cargo(destination.clone())),
+            LocatedMechanic::Cargo(cargo(
+                metatorio_core::Transport::RocketExport,
+                origin.clone(),
+            )),
+            LocatedMechanic::Cargo(cargo(
+                metatorio_core::Transport::OrbitalDrop,
+                destination.clone(),
+            )),
         ]
         .into_iter()
         .enumerate()

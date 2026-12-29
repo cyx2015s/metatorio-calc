@@ -17,7 +17,8 @@ use metatorio_core::mechanic::MechanicComponents;
 use std::collections::HashMap;
 
 use metatorio_core::{
-    Context, DualVar, Flow, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
+    Context, DualVar, Flow, IdWithQuality, LocatedDualVar, LocatedMechanic, Location,
+    OrbitalCargoMechanic, Transport,
 };
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
@@ -135,20 +136,46 @@ pub fn expand_located_mechanic_with_costs(
     mechanic: &LocatedMechanic,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
-    let game = entry_game(store, base, mechanic);
-    expand_prepared(store, &game, mechanic, costs)
+    costs.validate()?;
+    let column = match mechanic {
+        LocatedMechanic::Local(local) => {
+            crate::validate::check_located_profile_row(store, None, mechanic)
+                .map_err(|e| e.to_string())?;
+            let game = inputs::game_at(store, base, &local.location);
+            local_column(
+                &Context::new(store, &game),
+                &local.location,
+                local.mechanic.components(),
+                costs,
+            )
+        }
+        LocatedMechanic::Cargo(cargo) => Some(transport_column(
+            store,
+            &cargo.location,
+            cargo.transport,
+            &cargo.item,
+            costs,
+            None,
+        )?),
+    };
+    Ok(column.into_iter().collect())
 }
 
-#[cfg(feature = "highs")]
+/// The same single column for physical enumeration and accepted prices.
 pub(crate) fn expand_model_cargo(
     store: &PrototypeStore,
-    mechanic: &LocatedMechanic,
+    cargo: &OrbitalCargoMechanic,
     costs: &crate::document::OrbitalTransportCosts,
     lifts: &crate::solve::rockets::Lifts,
-) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
-    costs.validate()?;
-    crate::validate::check_located_profile_row(store, None, mechanic).map_err(|e| e.to_string())?;
-    cargo_column(store, mechanic, costs, Some(lifts))
+) -> Result<LocatedColumn, String> {
+    transport_column(
+        store,
+        &cargo.location,
+        cargo.transport,
+        &cargo.item,
+        costs,
+        Some(lifts),
+    )
 }
 
 /// A standalone call prepares one environment. Batch callers reuse it across rows.
@@ -165,17 +192,6 @@ fn entry_game<'a>(
     }
 }
 
-fn expand_local(
-    context: Context<'_>,
-    location: &Location,
-    mechanic: &LocalActivity,
-    costs: &crate::document::OrbitalTransportCosts,
-) -> Vec<(SolverFlow<LocatedDualVar>, f64)> {
-    local_column(&context, location, mechanic.components(), costs)
-        .into_iter()
-        .collect()
-}
-
 type LocatedColumn = (SolverFlow<LocatedDualVar>, f64);
 
 fn local_column(
@@ -189,53 +205,19 @@ fn local_column(
     Some((locate_flow(location, v.flow), cost))
 }
 
-fn expand_prepared(
-    store: &PrototypeStore,
-    game: &metatorio_core::GameState,
-    mechanic: &LocatedMechanic,
-    costs: &crate::document::OrbitalTransportCosts,
-) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
-    costs.validate()?;
-    crate::validate::check_located_profile_row(store, None, mechanic).map_err(|e| e.to_string())?;
-    match mechanic {
-        LocatedMechanic::Local(local) => Ok(expand_local(
-            Context::new(store, game),
-            &local.location,
-            &local.mechanic,
-            costs,
-        )),
-        _ => cargo_column(store, mechanic, costs, None),
-    }
-}
-
-// Preview callers expose only public physical flows. Model
-// builders prepare the ladder once for all rows, including quotation pages.
-fn cargo_column(
-    store: &PrototypeStore,
-    mechanic: &LocatedMechanic,
-    costs: &crate::document::OrbitalTransportCosts,
-    lifts: Option<&crate::solve::rockets::Lifts>,
-) -> Result<Vec<(SolverFlow<LocatedDualVar>, f64)>, String> {
-    let (location, content) = ReadContent::from_located(mechanic);
-    Ok(vec![transport_column(
-        store, location, content, costs, lifts,
-    )?])
-}
-
+// Public previews expose physical debits. A prepared model reuses its lift ladder.
+// Costs are validated once per batch, outside the pricing loop.
 fn transport_column(
     store: &PrototypeStore,
     location: &Location,
-    content: ReadContent<'_>,
+    transport: Transport,
+    item: &IdWithQuality,
     costs: &crate::document::OrbitalTransportCosts,
     lifts: Option<&crate::solve::rockets::Lifts>,
 ) -> Result<LocatedColumn, String> {
-    let (route, item) = match content {
-        ReadContent::Local(_) => return Err("只有轨道货运可以展开为航线列".into()),
-        ReadContent::RocketExport(item) => (cargo::Route::Export, item),
-        ReadContent::OrbitalDrop(item) => (cargo::Route::Drop, item),
-    };
+    crate::validate::physical_cargo(Some(store), location, item).map_err(|e| e.to_string())?;
     let (coefficients, cost) = cargo::CargoItem::with_lifts(store, &item.id, lifts).column(
-        route,
+        transport,
         location,
         item,
         cargo::spoil_multiplier(store, &item.quality),
@@ -280,15 +262,17 @@ fn expand_entry_at(
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Result<Option<LocatedColumn>, String> {
     let location = row.location.ok_or("宇宙工厂的机制缺少地点")?;
-    if let ReadContent::Local(fields) = row.content {
-        crate::validate::configured_components(ctx.prototype, row.id, fields)
-            .map_err(|e| e.to_string())?;
-        costs.validate()?;
-        return Ok(local_column(ctx, location, fields, costs));
-    }
     costs.validate()?;
-    crate::validate::check_profile_content(ctx.prototype, row).map_err(|e| e.to_string())?;
-    transport_column(ctx.prototype, location, row.content, costs, None).map(Some)
+    match row.content {
+        ReadContent::Local(fields) => {
+            crate::validate::configured_components(ctx.prototype, row.id, fields)
+                .map_err(|e| e.to_string())?;
+            Ok(local_column(ctx, location, fields, costs))
+        }
+        ReadContent::Cargo(direction, item) => {
+            transport_column(ctx.prototype, location, direction, item, costs, None).map(Some)
+        }
+    }
 }
 
 /// A page and a full preview share the same expansion, including the
@@ -430,15 +414,19 @@ pub(crate) fn visit_universe_columns(
                 let actual = enumeration.physical(entry.id, &local.mechanic);
                 crate::validate::configured_machine(store, entry.id, &actual)?;
                 let game = inputs.cached(&mut env_games, &local.location);
-                expand_local(lifts.context(store, game), &local.location, &actual, costs)
+                local_column(
+                    &lifts.context(store, game),
+                    &local.location,
+                    actual.components(),
+                    costs,
+                )
             }
-            _ => {
-                crate::validate::check_located_profile_row(store, None, &entry.mechanic)?;
-                cargo_column(store, &entry.mechanic, costs, Some(lifts))
-                    .map_err(crate::RuntimeError::InvalidValue)?
-            }
+            LocatedMechanic::Cargo(cargo) => Some(
+                expand_model_cargo(store, cargo, costs, lifts)
+                    .map_err(crate::RuntimeError::InvalidValue)?,
+            ),
         };
-        for (flow, cost) in expanded {
+        if let Some((flow, cost)) = expanded {
             emit(entry.id, &entry.mechanic, flow, cost)?;
         }
     }
@@ -869,7 +857,8 @@ pub(crate) mod tests {
                 UniverseMechanicEntry {
                     id: MechanicId(5),
                     enabled: true,
-                    mechanic: LocatedMechanic::OrbitalDrop(metatorio_core::OrbitalCargoMechanic {
+                    mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                        transport: metatorio_core::Transport::OrbitalDrop,
                         location: Location::planet("nauvis"),
                         item: item("iron-ore"),
                     }),
@@ -1027,7 +1016,8 @@ pub(crate) mod tests {
                 UniverseMechanicEntry {
                     id: MechanicId(4),
                     enabled: true,
-                    mechanic: LocatedMechanic::RocketExport(metatorio_core::OrbitalCargoMechanic {
+                    mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                        transport: metatorio_core::Transport::RocketExport,
                         location: Location::planet("nauvis"),
                         item: item("iron-ore"),
                     }),
@@ -1126,7 +1116,8 @@ pub(crate) mod tests {
         universe.mechanics.push(UniverseMechanicEntry {
             id: MechanicId(6),
             enabled: true,
-            mechanic: LocatedMechanic::OrbitalDrop(metatorio_core::OrbitalCargoMechanic {
+            mechanic: LocatedMechanic::Cargo(metatorio_core::OrbitalCargoMechanic {
+                transport: metatorio_core::Transport::OrbitalDrop,
                 location: Location::planet("nauvis"),
                 item: item("iron-chunk"),
             }),

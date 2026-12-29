@@ -633,8 +633,8 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
         let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
         assert_eq!(row.location, Some(&Location::Planet("vulcanus".into())));
         assert!(
-            matches!((kind, row.content), ("rocket-export",ReadContent::RocketExport(item))|
-            ("orbital-drop",ReadContent::OrbitalDrop(item)) if item == &next)
+            matches!((kind, row.content), ("rocket-export",ReadContent::Cargo(metatorio_core::Transport::RocketExport, item))|
+            ("orbital-drop",ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item)) if item == &next)
         );
     }
 }

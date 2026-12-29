@@ -459,8 +459,12 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
             assert_eq!(row.location, Some(&planet));
             assert!(row.local().is_none());
             let cargo = match row.content {
-                ReadContent::RocketExport(cargo) if export => cargo,
-                ReadContent::OrbitalDrop(cargo) if !export => cargo,
+                ReadContent::Cargo(metatorio_core::Transport::RocketExport, cargo) if export => {
+                    cargo
+                }
+                ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, cargo) if !export => {
+                    cargo
+                }
                 _ => panic!("direction changed"),
             };
             assert_eq!(cargo, &item);

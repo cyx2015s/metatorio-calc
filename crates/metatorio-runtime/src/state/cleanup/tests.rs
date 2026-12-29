@@ -28,7 +28,8 @@ fn state() -> RuntimeState {
         universe.mechanics.push(UniverseMechanicEntry {
             id,
             enabled: true,
-            mechanic: LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+            mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                transport: metatorio_core::Transport::OrbitalDrop,
                 location: Location::planet("nauvis"),
                 item: "sample".into(),
             }),

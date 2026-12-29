@@ -867,7 +867,7 @@ const MIN_ROUTE_BATCH: usize = 128;
 /// selected columns, reprices the others and eventually removes both caps.
 fn select_feasibility_columns(
     local: &mut Vec<(usize, usize, usize, f64)>,
-    routes: &mut Vec<(metatorio_core::LocatedMechanic, f64)>,
+    routes: &mut Vec<(metatorio_core::OrbitalCargoMechanic, f64)>,
     rows: usize,
 ) {
     let batch = (rows / 8).max(MIN_ROUTE_BATCH);
@@ -1336,7 +1336,9 @@ pub(crate) fn plan_universe_selected(
         let ctx = metatorio_core::Context::new(store, inputs.base());
         for mechanic in crate::auto_plan::existing::additional_located(&ctx, universe_doc, &entries)
         {
-            transport_pool.remove(mechanic);
+            if let LocatedMechanic::Cargo(cargo) = mechanic {
+                transport_pool.remove(cargo);
+            }
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
             entries.push(UniverseMechanicEntry {
@@ -1589,7 +1591,7 @@ pub(crate) fn plan_universe_selected(
     // The master projects any cost ceilings from the route's true cost.
     let transport_side = vec![0.; budgets.len()];
     let add_transport_winners =
-        |transports: Vec<(LocatedMechanic, f64)>,
+        |transports: Vec<(metatorio_core::OrbitalCargoMechanic, f64)>,
          transport_pool: &mut CargoRoutes,
          active_entries: &mut Vec<UniverseMechanicEntry>,
          var_to_mechanic: &mut std::collections::HashMap<UniverseVarId, MechanicId>,
@@ -1598,23 +1600,18 @@ pub(crate) fn plan_universe_selected(
          next_var_id: &mut u64|
          -> Result<usize, Failure<LocatedDualVar>> {
             let mut added = 0usize;
-            for (located, _) in transports {
+            for (cargo, _) in transports {
                 crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
-                if !transport_pool.remove(&located) {
-                    return Err(Failure::Pricing(
-                        "定价未完成：重复提交已进入主问题的航线".into(),
-                    ));
-                }
-                let variants = crate::universe::expand_model_cargo(
+                let (flow, cost) = crate::universe::expand_model_cargo(
                     store,
-                    &located,
+                    &cargo,
                     &effective.settings.orbital_transport_costs,
                     lifts,
                 )
                 .map_err(Failure::invalid)?;
-                if variants.is_empty() {
+                if !transport_pool.remove(&cargo) {
                     return Err(Failure::Pricing(
-                        "定价未完成：改善航线未能展开为运输列".into(),
+                        "定价未完成：重复提交已进入主问题的航线".into(),
                     ));
                 }
                 let mech_id = MechanicId(*next_mechanic);
@@ -1622,17 +1619,15 @@ pub(crate) fn plan_universe_selected(
                 active_entries.push(UniverseMechanicEntry {
                     id: mech_id,
                     enabled: true,
-                    mechanic: located,
+                    mechanic: LocatedMechanic::Cargo(cargo),
                 });
-                for (flow, cost) in variants {
-                    let var_id = UniverseVarId(*next_var_id);
-                    *next_var_id += 1;
-                    var_to_mechanic.insert(var_id, mech_id);
-                    master
-                        .add_flow_with_side_rows(var_id, flow, cost, &transport_side)
-                        .map_err(|e| Failure::assembly("追加生产列失败", e))?;
-                    added += 1;
-                }
+                let var_id = UniverseVarId(*next_var_id);
+                *next_var_id += 1;
+                var_to_mechanic.insert(var_id, mech_id);
+                master
+                    .add_flow_with_side_rows(var_id, flow, cost, &transport_side)
+                    .map_err(|e| Failure::assembly("追加运输列失败", e))?;
+                added += 1;
             }
             Ok(added)
         };
@@ -1989,11 +1984,10 @@ mod tests {
 
     #[test]
     fn feasibility_batches_defer_without_marking_or_starving_routes() {
-        use metatorio_core::{LocatedMechanic, OrbitalCargoMechanic};
-        let route = LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
-            location: Location::planet("nauvis"),
-            item: IdWithQuality::new("ore", "normal"),
-        });
+        let route = metatorio_core::Transport::OrbitalDrop.at(
+            &Location::planet("nauvis"),
+            IdWithQuality::new("ore", "normal"),
+        );
         let mut local = (0..130).map(|i| (0, i, 0, -1.)).collect::<Vec<_>>();
         local[0].3 = -1e-30;
         local[129].3 = -10.;
@@ -2037,7 +2031,8 @@ mod tests {
             strict_sink: true,
             ..Default::default()
         };
-        let drop = LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+        let drop = LocatedMechanic::Cargo(OrbitalCargoMechanic {
+            transport: metatorio_core::Transport::OrbitalDrop,
             location: Location::planet("nauvis"),
             item: IdWithQuality::new("iron-chunk", "normal"),
         });

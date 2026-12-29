@@ -1076,14 +1076,14 @@ pub(crate) fn enumerate_universe_rows(
         if let Some(routes) = &cargo
             && let Location::Planet(_) = location
         {
-            for mechanic in routes.at(location) {
+            for cargo in routes.at(location) {
                 if next_mechanic % 1024 == 0 {
                     check_solve_cancelled()?;
                 }
                 entries.push(UniverseMechanicEntry {
                     id: MechanicId(next_mechanic),
                     enabled: true,
-                    mechanic,
+                    mechanic: LocatedMechanic::Cargo(cargo),
                 });
                 next_mechanic += 1;
             }

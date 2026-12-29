@@ -16,16 +16,7 @@ use std::sync::{Arc, LazyLock};
 mod edit;
 pub(super) use edit::apply;
 
-/// Direction of an orbital cargo row, independent of its item and location.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum Transport {
-    RocketExport,
-    OrbitalDrop,
-}
+pub use metatorio_core::Transport;
 
 /// A template identifies which components to attach when inserting a
 /// local activity or transport. Committed rows are read from the World.
@@ -59,8 +50,7 @@ impl ActivityKind {
         static ITEM: LazyLock<IdWithQuality> = LazyLock::new(IdWithQuality::default);
         Some(match self {
             Self::Local(kind) => ReadContent::Local(kind.defaults()?),
-            Self::Cargo(Transport::RocketExport) => ReadContent::RocketExport(&ITEM),
-            Self::Cargo(Transport::OrbitalDrop) => ReadContent::OrbitalDrop(&ITEM),
+            Self::Cargo(transport) => ReadContent::Cargo(transport, &ITEM),
         })
     }
 }

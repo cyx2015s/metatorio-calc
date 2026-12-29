@@ -179,8 +179,9 @@ fn universe_manual_space_input_overrides_free_asteroids_with_explicit_delivery()
         .push(metatorio_runtime::document::UniverseMechanicEntry {
             id: metatorio_runtime::MechanicId(3),
             enabled: true,
-            mechanic: metatorio_core::LocatedMechanic::OrbitalDrop(
+            mechanic: metatorio_core::LocatedMechanic::Cargo(
                 metatorio_core::OrbitalCargoMechanic {
+                    transport: metatorio_core::Transport::OrbitalDrop,
                     location: Location::planet("nauvis"),
                     item: IdWithQuality::new("chunk", "normal"),
                 },
@@ -251,8 +252,10 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     assert_eq!(entries.len(), 2);
     let (first, second) = (entries.row(0), entries.row(1));
     assert_ne!(first.id, second.id);
-    let (ReadContent::RocketExport(a), ReadContent::RocketExport(b)) =
-        (first.content, second.content)
+    let (
+        ReadContent::Cargo(metatorio_core::Transport::RocketExport, a),
+        ReadContent::Cargo(metatorio_core::Transport::RocketExport, b),
+    ) = (first.content, second.content)
     else {
         panic!("both rows must be exports");
     };
@@ -357,7 +360,8 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
             UniverseMechanicEntry {
                 id: MechanicId(2),
                 enabled: true,
-                mechanic: LocatedMechanic::RocketExport(OrbitalCargoMechanic {
+                mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                    transport: metatorio_core::Transport::RocketExport,
                     location: Location::planet("nauvis"),
                     item,
                 }),
@@ -365,7 +369,8 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
             UniverseMechanicEntry {
                 id: MechanicId(3),
                 enabled: true,
-                mechanic: LocatedMechanic::RocketExport(OrbitalCargoMechanic {
+                mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                    transport: metatorio_core::Transport::RocketExport,
                     location: Location::Space,
                     item: IdWithQuality::new("coal", "normal"),
                 }),

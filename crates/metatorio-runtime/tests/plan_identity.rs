@@ -1,14 +1,14 @@
 //! Verify row identity across a real, settled two-site cargo plan.
 #![cfg(feature = "highs")]
 
-use metatorio_core::{IdWithQuality, LocatedMechanic, Location, OrbitalCargoMechanic};
+use metatorio_core::{IdWithQuality, LocatedMechanic, Location, Transport};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, MechanicAction, MechanicId, MechanicListAction, NewMechanic, ProjectId, Runtime,
-    ScopeAction, SelectionEdit, Transport, UniverseId,
+    ScopeAction, SelectionEdit, UniverseId,
     analysis::AnalysisScope,
     document::AppDocument,
-    state::{DisplayAnnotation, RowAnnotation, SessionComponent},
+    state::{DisplayAnnotation, RowAnnotation, SessionComponent, read::ReadContent},
     universe::UniverseSolveStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -126,13 +126,110 @@ fn add_drop(location: Location, item: IdWithQuality) -> AppMessage {
 }
 
 #[test]
+fn an_active_reverse_route_cannot_steal_a_disabled_delivery_or_its_notes() {
+    let mut runtime = freight();
+    let planet = Location::planet("b");
+    let ore = IdWithQuality::new("ore", "rare");
+    // Reservations prefer active twins. Neither an active export of the
+    // exact item nor an active drop of a different grade is a twin of #7.
+    let reverse = NewMechanic::new(Transport::RocketExport)
+        .with(MechanicAction::Select(SelectionEdit::Item(ore.clone())));
+    let reverse_id = runtime
+        .dispatch(AppMessage::edit(P, U, reverse.at(Some(planet.clone()))))
+        .unwrap()
+        .created
+        .mechanics[0];
+    let normal_id = runtime
+        .dispatch(add_drop(planet.clone(), IdWithQuality::from("ore")))
+        .unwrap()
+        .created
+        .mechanics[0];
+    let initial = runtime.state().read_snapshot();
+    let rows = initial.scope(P, SCOPE).unwrap();
+    let delivery = rows.row_entity(rows.index(MechanicId(7)).unwrap()).unwrap();
+    let launch = rows.row_entity(rows.index(MechanicId(8)).unwrap()).unwrap();
+    let reverse = rows.row_entity(rows.index(reverse_id).unwrap()).unwrap();
+    let note = RowAnnotation {
+        value: Destination("b".into()),
+        links: vec![Some(launch)],
+    };
+    runtime
+        .set_row_annotation(&initial, delivery, Some(note.clone()))
+        .unwrap();
+    let other_note = RowAnnotation {
+        value: Destination("space".into()),
+        links: vec![],
+    };
+    runtime
+        .set_row_annotation(
+            &runtime.state().read_snapshot(),
+            reverse,
+            Some(other_note.clone()),
+        )
+        .unwrap();
+    let before = runtime.state().read_snapshot();
+    let result = runtime.auto_plan_universe(P, U).unwrap();
+    let UniverseSolveStatus::Solved { mechanics, .. } = result.status else {
+        panic!("a -> space -> b must deliver rare ore")
+    };
+    assert!(
+        mechanics
+            .iter()
+            .any(|m| m.mechanic == MechanicId(7) && (m.amount - 100.).abs() < 1e-8)
+    );
+    let check = |runtime: &Runtime| {
+        let view = runtime.state().read_snapshot();
+        let rows = view.scope(P, SCOPE).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.index(reverse_id).is_none());
+        assert!(rows.index(normal_id).is_none());
+        let i = rows.index(MechanicId(7)).unwrap();
+        assert_eq!(rows.row_entity(i), Some(delivery));
+        assert!(rows.row(i).enabled);
+        assert_eq!(rows.row(i).location, Some(&planet));
+        assert!(matches!(rows.row(i).content,
+            ReadContent::Cargo(Transport::OrbitalDrop, item) if item == &ore));
+        assert_eq!(
+            view.row_annotation::<Destination>(delivery)
+                .unwrap()
+                .as_ref(),
+            Some(&note)
+        );
+    };
+    check(&runtime);
+    runtime.undo().unwrap();
+    let restored = runtime.state().read_snapshot();
+    assert_eq!(
+        restored.document_for_save(P).unwrap(),
+        before.document_for_save(P).unwrap()
+    );
+    // Undo restores the document ID. A resurrected row must not revive
+    // a stale ECS handle, while surviving linked rows retain their identity.
+    let rows = restored.scope(P, SCOPE).unwrap();
+    let revived = rows.row_entity(rows.index(reverse_id).unwrap()).unwrap();
+    assert_ne!(revived, reverse);
+    assert!(restored.row_annotation::<Destination>(reverse).is_err());
+    assert_eq!(
+        restored.row_annotation::<Destination>(revived).unwrap(),
+        Some(other_note)
+    );
+    assert_eq!(
+        rows.row_entity(rows.index(MechanicId(7)).unwrap()),
+        Some(delivery)
+    );
+    assert_eq!(
+        restored.row_annotation::<Destination>(delivery).unwrap(),
+        Some(note.clone())
+    );
+    runtime.redo().unwrap();
+    check(&runtime);
+}
+
+#[test]
 fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
     let mut runtime = freight();
     let before = runtime.state().read_snapshot();
-    let delivery = OrbitalCargoMechanic {
-        location: Location::Space,
-        item: IdWithQuality::new("ore", "rare"),
-    };
+    let delivery = Transport::OrbitalDrop.at(&Location::Space, IdWithQuality::new("ore", "rare"));
     assert!(
         runtime
             .dispatch(add_drop(delivery.location.clone(), delivery.item.clone()))
@@ -141,7 +238,7 @@ fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
     let input = runtime.universe_snapshot_inputs(P, U).unwrap();
     assert!(
         input
-            .publish(&mut runtime, vec![LocatedMechanic::OrbitalDrop(delivery)])
+            .publish(&mut runtime, vec![LocatedMechanic::Cargo(delivery)])
             .is_err()
     );
     assert!(before.is_current(runtime.state()));

@@ -4,15 +4,9 @@
 
 mod routes;
 use crate::{document::OrbitalTransportCosts, solve::rockets};
-use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location, Transport};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 pub(crate) use routes::CargoRoutes;
-
-#[derive(Clone, Copy)]
-pub(crate) enum Route {
-    Drop,
-    Export,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct CargoItem {
@@ -33,6 +27,13 @@ pub(crate) fn spoil_multiplier(store: &PrototypeStore, quality: &str) -> f64 {
 }
 
 impl CargoItem {
+    pub(crate) fn eligible(self, transport: Transport) -> bool {
+        match transport {
+            Transport::OrbitalDrop => true,
+            Transport::RocketExport => self.weight > 0.0 && self.debit != rockets::Debit::Blocked,
+        }
+    }
+
     pub fn with_lifts(store: &PrototypeStore, name: &str, lifts: Option<&rockets::Lifts>) -> Self {
         let item = store
             .get(PrototypeGroup::Item, name)
@@ -77,18 +78,17 @@ impl CargoItem {
 
     pub fn column(
         self,
-        route: Route,
+        route: Transport,
         planet: &Location,
         item: &IdWithQuality,
         quality_multiplier: f64,
         costs: &OrbitalTransportCosts,
     ) -> Result<(impl Iterator<Item = (LocatedDualVar, f64)>, f64), String> {
+        // A detached shipment or the whole site pool has already passed cargo_site.
+        debug_assert!(matches!(planet, Location::Planet(name) if !name.is_empty()));
         let (from, to, capacity, cost) = match route {
-            Route::Export => {
-                if !matches!(planet, Location::Planet(_)) {
-                    return Err("火箭发运的起点必须是星球".into());
-                }
-                if self.weight <= 0.0 {
+            Transport::RocketExport => {
+                if !self.weight.is_finite() || self.weight <= 0.0 {
                     return Err(format!("火箭发运物品 {} 的重量必须大于 0", item.id));
                 }
                 // The model charges each gram once. The preview always
@@ -101,10 +101,7 @@ impl CargoItem {
                     self.export_cost(costs),
                 )
             }
-            Route::Drop => {
-                if !matches!(planet, Location::Planet(_)) {
-                    return Err("轨道投送的终点必须是星球".into());
-                }
+            Transport::OrbitalDrop => {
                 let cost = self.drop_cost(&item.id, quality_multiplier, costs)?;
                 (Location::Space, planet.clone(), None, cost)
             }

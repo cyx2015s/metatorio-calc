@@ -144,10 +144,18 @@ pub(crate) fn check_located_profile_row(
 ) -> Result<(), RuntimeError> {
     match row {
         LocatedMechanic::Local(local) => check_profile_row(store, id, &local.mechanic),
-        LocatedMechanic::RocketExport(m) | LocatedMechanic::OrbitalDrop(m) => {
-            row_result(id, retired(store, PrototypeGroup::Item, &m.item.id))
-        }
+        LocatedMechanic::Cargo(m) => row_result(id, cargo_issue(store, &m.location, &m.item)),
     }
+}
+
+fn cargo_issue(
+    store: &PrototypeStore,
+    location: &metatorio_core::Location,
+    item: &metatorio_core::IdWithQuality,
+) -> Option<String> {
+    super::physical_cargo(Some(store), location, item)
+        .err()
+        .map(|e| e.to_string())
 }
 
 pub(crate) fn check_profile_content(
@@ -157,8 +165,8 @@ pub(crate) fn check_profile_content(
     use crate::state::read::ReadContent;
     let issue = match row.content {
         ReadContent::Local(local) => row_issue(store, local.references()),
-        ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item) => {
-            retired(store, PrototypeGroup::Item, &item.id)
+        ReadContent::Cargo(_, item) => {
+            cargo_issue(store, row.location.expect("cargo location"), item)
         }
     };
     row_result(row.id, issue)

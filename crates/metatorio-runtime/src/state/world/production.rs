@@ -24,12 +24,8 @@ impl<'a> ReadRow<'a> {
         }
         match self.content {
             ReadContent::Local(fields) => mechanism::write_components(w, entity, fields),
-            ReadContent::RocketExport(item) => {
-                w.insert(entity, Transport::RocketExport);
-                w.insert(entity, mechanism::Item::new(item.clone()));
-            }
-            ReadContent::OrbitalDrop(item) => {
-                w.insert(entity, Transport::OrbitalDrop);
+            ReadContent::Cargo(transport, item) => {
+                w.insert(entity, transport);
                 w.insert(entity, mechanism::Item::new(item.clone()));
             }
         }

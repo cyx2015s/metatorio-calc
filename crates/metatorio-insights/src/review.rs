@@ -87,8 +87,12 @@ fn summary(row: ReadRow<'_>) -> String {
             }
             text
         }
-        ReadContent::RocketExport(item) => format!("火箭发射 {} [{}]", item.id, item.quality),
-        ReadContent::OrbitalDrop(item) => format!("轨道投送 {} [{}]", item.id, item.quality),
+        ReadContent::Cargo(direction, item) => {
+            let label = metatorio_runtime::editor::form(direction.into())
+                .expect("cargo form")
+                .label;
+            format!("{label} {} [{}]", item.id, item.quality)
+        }
     }
 }
 

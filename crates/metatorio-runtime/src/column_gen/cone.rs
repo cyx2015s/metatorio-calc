@@ -17,7 +17,7 @@ use super::pricing::{PricingGroup, pricing_group_io};
 use super::{CargoRoutes, LocationPricing};
 use crate::solve::ExpandedVarId;
 use crate::universe::UniverseVarId;
-use crate::universe::cargo::Route;
+use metatorio_core::Transport;
 
 pub(super) fn prune_single_factory_backward_cone(
     problem: &mut BalanceModel<DualVar, ExpandedVarId>,
@@ -89,16 +89,16 @@ pub(super) fn prune_universe_backward_cone(
         };
         match &row.location {
             Location::Planet(_) => {
-                if transport.can_offer(Route::Drop, &row.location, item) {
+                if transport.can_offer(Transport::OrbitalDrop, &row.location, item) {
                     push(LocatedDualVar::new(Location::Space, row.flow.clone()));
                 }
-                if target && transport.can_offer(Route::Export, &row.location, item) {
+                if target && transport.can_offer(Transport::RocketExport, &row.location, item) {
                     capacity(&row.location, push);
                 }
             }
             Location::Space => {
                 for planet in &transport.planets {
-                    if !transport.can_offer(Route::Export, planet, item) {
+                    if !transport.can_offer(Transport::RocketExport, planet, item) {
                         continue;
                     }
                     push(LocatedDualVar::new(planet.clone(), row.flow.clone()));

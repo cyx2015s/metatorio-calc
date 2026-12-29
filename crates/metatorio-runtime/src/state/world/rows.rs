@@ -35,12 +35,10 @@ impl<'a> ReadContent<'a> {
                 &local.location,
                 ReadContent::Local(local.mechanic.components()),
             ),
-            LocatedMechanic::RocketExport(cargo) => {
-                (&cargo.location, ReadContent::RocketExport(&cargo.item))
-            }
-            LocatedMechanic::OrbitalDrop(cargo) => {
-                (&cargo.location, ReadContent::OrbitalDrop(&cargo.item))
-            }
+            LocatedMechanic::Cargo(cargo) => (
+                &cargo.location,
+                ReadContent::Cargo(cargo.transport, &cargo.item),
+            ),
         }
     }
 }

@@ -304,8 +304,10 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
         assert_eq!(row.id, id);
         assert_eq!(row.location, Some(&Location::Planet("vulcanus".into())));
         let item = match (direction, row.content) {
-            ("火箭发运", ReadContent::RocketExport(item))
-            | ("轨道投送", ReadContent::OrbitalDrop(item)) => item,
+            ("火箭发运", ReadContent::Cargo(metatorio_core::Transport::RocketExport, item))
+            | ("轨道投送", ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item)) => {
+                item
+            }
             _ => panic!("wrong cargo direction"),
         };
         assert_eq!(item, &IdWithQuality::new("payload", "rare"));

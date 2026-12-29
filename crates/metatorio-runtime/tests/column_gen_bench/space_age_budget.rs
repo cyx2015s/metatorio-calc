@@ -180,12 +180,12 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
                 assert!(modules.beacons.is_empty());
                 (0, plants, 16.)
             }
-            ReadContent::RocketExport(item) => {
+            ReadContent::Cargo(metatorio_core::Transport::RocketExport, item) => {
                 assert_eq!(used.location, Location::planet("fulgora"));
                 assert_eq!(item, &id(PACK));
                 (1, export, 1.)
             }
-            ReadContent::OrbitalDrop(item) => {
+            ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item) => {
                 assert_eq!(used.location, Location::planet("nauvis"));
                 assert_eq!(item, &id(PACK));
                 (2, dropped, 1.)

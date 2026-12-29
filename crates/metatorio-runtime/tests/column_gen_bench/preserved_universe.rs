@@ -8,13 +8,14 @@ use metatorio_runtime::{MechanicId, UniverseId, UniverseMechanicEntry, UniverseS
 use serde_json::json;
 
 fn route(from: &str, to: &str) -> [LocatedMechanic; 2] {
-    let cargo = |planet| OrbitalCargoMechanic {
+    let cargo = |transport, planet| OrbitalCargoMechanic {
+        transport,
         location: Location::planet(planet),
         item: IdWithQuality::new("ore", "rare"),
     };
     [
-        LocatedMechanic::RocketExport(cargo(from)),
-        LocatedMechanic::OrbitalDrop(cargo(to)),
+        LocatedMechanic::Cargo(cargo(metatorio_core::Transport::RocketExport, from)),
+        LocatedMechanic::Cargo(cargo(metatorio_core::Transport::OrbitalDrop, to)),
     ]
 }
 
@@ -134,14 +135,11 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
                             e.enabled
                                 && match (e.content, leg) {
                                     (
-                                        ReadContent::RocketExport(actual),
-                                        LocatedMechanic::RocketExport(expected),
-                                    )
-                                    | (
-                                        ReadContent::OrbitalDrop(actual),
-                                        LocatedMechanic::OrbitalDrop(expected),
+                                        ReadContent::Cargo(direction, actual),
+                                        LocatedMechanic::Cargo(expected),
                                     ) => {
-                                        e.location == Some(&expected.location)
+                                        direction == expected.transport
+                                            && e.location == Some(&expected.location)
                                             && actual == &expected.item
                                     }
                                     _ => false,
@@ -252,7 +250,8 @@ fn delayed_transport_cannot_conceal_invalid_unpriced_routes() {
                             u.mechanics.push(UniverseMechanicEntry {
                                 id,
                                 enabled: false,
-                                mechanic: LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+                                mechanic: LocatedMechanic::Cargo(OrbitalCargoMechanic {
+                                    transport: metatorio_core::Transport::OrbitalDrop,
                                     location: Location::planet(planet),
                                     item: IdWithQuality::new("broken", quality),
                                 }),
