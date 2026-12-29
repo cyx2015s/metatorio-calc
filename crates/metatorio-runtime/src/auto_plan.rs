@@ -335,8 +335,14 @@ pub(crate) fn prepare_candidates<'a>(
         );
         environment.fixed_aliases = batches.map_or(0, |b| b.aliases);
         let energy_position = fixed.len();
-        enumerate_processes(store, options, &environment, &mut fixed)?;
-        let disposals = enumerate_tiles(store, ctx, options, &mut environment, &mut fixed)?;
+        // Automatic discovery requires an actual unlock. Explicit equipment
+        // preferences can also name grades that have no unlock in this dump.
+        let grades = allowed_qualities(store, options, |a, q| {
+            a.is_accessible(&Accessible::Quality(q.to_owned()))
+        });
+        enumerate_processes(store, options, &environment, &grades, &mut fixed)?;
+        let disposals =
+            enumerate_tiles(store, ctx, options, &mut environment, &grades, &mut fixed)?;
         inputs.observe_materials(ctx, &fixed)?;
 
         // Controllable boilers and turbines must see every local operating
@@ -381,12 +387,9 @@ fn enumerate_processes(
     store: &PrototypeStore,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
+    grades: &[String],
     out: &mut Vec<LocalActivity>,
 ) -> Result<(), String> {
-    // An automatically discovered device is not a hand-picked machine.
-    let grades = allowed_qualities(store, options, |a, q| {
-        a.is_accessible(&Accessible::Quality(q.to_owned()))
-    });
     for (key, mode) in metatorio_core::Processes::modes(store) {
         if mode.intake().is_some() || !mode.grades().all(|q| grades.iter().any(|grade| grade == q))
         {
@@ -414,15 +417,16 @@ fn enumerate_tiles<'a>(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
+    grades: &[String],
     out: &mut Vec<LocalActivity>,
 ) -> Result<metatorio_solver::AIndexSet<&'a str>, String> {
-    let major_quality = quality_name(ctx, options.major_quality);
     // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
     let generated = environment.available_tiles.as_ref();
     if generated.is_some_and(|tiles| tiles.is_empty()) {
         return Ok(Default::default());
     }
     let processes = metatorio_core::Processes::active(store);
+    let preferred = allowed_qualities(store, options, Accessibility::allows_preferred_quality);
     use crate::planet::TileDisposal;
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
@@ -445,23 +449,14 @@ fn enumerate_tiles<'a>(
             _ => {}
         }
         for family in processes.alternatives(name) {
-            let (machines, omitted) = pick_machines(
+            let (machines, omitted) = pick_intake(
                 ctx,
                 record,
                 options,
                 environment,
-                family.machines().filter_map(|id| store.entity(id)),
-                |machine| {
-                    let (_, mode) = family.get(&machine.name, &major_quality)?;
-                    entity_available(store, machine, options, environment)
-                        .then_some(mode.intake()?.rate)
-                },
-                |id, grade| {
-                    family
-                        .get(id, grade)
-                        .is_none_or(|(key, _)| environment.exclusions.blocks_process(key))
-                },
-                |_| false,
+                &family,
+                grades,
+                &preferred,
             )?;
             environment.fixed_search.record(&record.name, omitted);
             for machine in machines {
@@ -476,6 +471,74 @@ fn enumerate_tiles<'a>(
         }
     }
     Ok(disposals)
+}
+
+/// A provider may only declare some grades at a given tile. Resolve the
+/// exact choices before shortlisting a machine name. In particular the
+/// factory's usual grade is not proof that the device exists at that grade.
+fn pick_intake<'a>(
+    ctx: &Context<'a>,
+    tile: PrototypeRecord<'_>,
+    options: &EnumerateOptions,
+    environment: &SurfaceEnvironment,
+    family: &metatorio_core::process::Alternatives<'_>,
+    automatic: &[String],
+    preferred: &[String],
+) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
+    let major = quality_at(ctx, options.major_quality);
+    let rate = |id: &str, grade: &str| {
+        let (key, mode) = family.get(id, grade)?;
+        (!environment.exclusions.blocks_process(key)).then_some(mode.intake()?.rate)
+    };
+    let candidates = family
+        .machines()
+        .filter_map(|id| {
+            let record = ctx.prototype.entity(id)?;
+            if !entity_available(ctx.prototype, record, options, environment) {
+                return None;
+            }
+            Some(candidates::Machine {
+                record,
+                // Prove at least one possible grade before calling variants.
+                // Only the grades actually offered contribute to the score.
+                score: preferred.iter().find_map(|grade| rate(id, grade))?,
+                variants: Vec::new(),
+            })
+        })
+        .collect();
+    let major_allowed = preferred.iter().any(|g| g == major);
+    select_machines(
+        ctx,
+        tile,
+        options,
+        environment,
+        candidates,
+        |id, grade| (grade != major || major_allowed) && rate(id, grade).is_some(),
+        |machine, include_major| {
+            let id = &machine.record.name;
+            // An absent default does not disqualify a sparse family. A
+            // disabled or locked default must not trigger this fallback.
+            // Pinned names have already left the automatic shortlist.
+            if !include_major && family.get(id, major).is_none() {
+                for grade in automatic {
+                    if rate(id, grade).is_some()
+                        && !machine.variants.iter().any(|v| v.quality == *grade)
+                    {
+                        machine.variants.push(IdWithQuality::new(id, grade));
+                    }
+                }
+            }
+            let score = machine
+                .variants
+                .iter()
+                .filter_map(|v| rate(id, &v.quality))
+                .reduce(f64::max)
+                .or_else(|| if include_major { rate(id, major) } else { None });
+            let Some(score) = score else { return false };
+            machine.score = score;
+            true
+        },
+    )
 }
 
 fn enumerate_disposals<'a>(
@@ -809,7 +872,7 @@ fn pick_machines<'a>(
     blocked: impl Fn(&str, &str) -> bool,
     has_other_configuration: impl Fn(IdWithQuality) -> bool,
 ) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
-    let mut candidates: Vec<_> = records
+    let candidates = records
         .filter_map(|record| {
             Some(candidates::Machine {
                 record,
@@ -818,13 +881,35 @@ fn pick_machines<'a>(
             })
         })
         .collect();
+    select_machines(
+        context,
+        operation,
+        options,
+        environment,
+        candidates,
+        |id, grade| !blocked(id, grade) || has_other_configuration(IdWithQuality::new(id, grade)),
+        |m, include_major| include_major || !m.variants.is_empty(),
+    )
+}
+
+/// One machine-name shortlist for manufactured, mined and extracted
+/// products. Preferred names retain only the requested and contributed
+/// grades. Unpinned names are scored after their exclusions are known.
+fn select_machines<'a>(
+    context: &Context,
+    operation: PrototypeRecord<'_>,
+    options: &EnumerateOptions,
+    environment: &SurfaceEnvironment,
+    mut candidates: Vec<candidates::Machine<'a>>,
+    allowed: impl Fn(&str, &str) -> bool,
+    finish: impl Fn(&mut candidates::Machine<'a>, bool) -> bool,
+) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
     // Grades travel with their machine through ranking. Reject disabled
     // configurations before they can displace another device type.
     if let Some(site) = &environment.variants {
         for m in &mut candidates {
             m.variants = site.for_device(context, options, operation, m.record)?;
-            m.variants
-                .retain(|id| !blocked(&id.id, &id.quality) || has_other_configuration(id.clone()));
+            m.variants.retain(|id| allowed(&id.id, &id.quality));
         }
     }
     let mut out: Vec<IdWithQuality> = Vec::new();
@@ -835,7 +920,7 @@ fn pick_machines<'a>(
         if index.is_none() && !out.iter().any(|m| m.id == pref.id) {
             continue;
         }
-        if blocked(&pref.id, &pref.quality) && !has_other_configuration(pref.clone()) {
+        if !allowed(&pref.id, &pref.quality) {
             continue;
         }
         if let Some(index) = index {
@@ -844,22 +929,17 @@ fn pick_machines<'a>(
         out.push(pref.clone());
     }
     let preferred = before - candidates.len();
-    let major = quality_name(context, options.major_quality);
+    let major = quality_at(context, options.major_quality);
     // An excluded physical family cannot occupy a preferred or ranked slot.
     // A rejected preference of a different grade must not disqualify this one.
     candidates.retain_mut(|m| {
         let id = &m.record.name;
-        let include_major = !blocked(id, &major)
-            || (!environment
-                .machine_preferences
-                .iter()
-                .any(|p| p.id == *id && p.quality == major)
-                && has_other_configuration(IdWithQuality::new(id.clone(), major.clone())));
+        let include_major = allowed(id, major);
         if include_major && !m.variants.is_empty() {
             m.variants.retain(|q| q.quality != major);
-            m.variants.insert(0, IdWithQuality::new(id, &major));
+            m.variants.insert(0, IdWithQuality::new(id, major));
         }
-        include_major || !m.variants.is_empty()
+        finish(m, include_major)
     });
     let available = preferred + candidates.len();
     let remaining = options.shortlist(available).saturating_sub(preferred);
@@ -871,7 +951,7 @@ fn pick_machines<'a>(
                 options,
                 preferred: &out,
                 remaining,
-                major: &major,
+                major,
             },
             &mut candidates,
         );
@@ -888,7 +968,7 @@ fn pick_machines<'a>(
     }
     for m in candidates.into_iter().take(remaining) {
         if m.variants.is_empty() {
-            out.push(IdWithQuality::new(&m.record.name, &major));
+            out.push(IdWithQuality::new(&m.record.name, major));
         } else {
             out.extend(m.variants);
         }

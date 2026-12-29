@@ -4,6 +4,8 @@
 
 #[path = "support/planner.rs"]
 mod planner;
+#[path = "pump_supply/sparse.rs"]
+mod sparse;
 use metatorio_runtime::SelectionEdit;
 use planner::PlanMode;
 
