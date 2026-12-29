@@ -3,13 +3,23 @@
 //! a physical loadout ordinal and reconstruct winning modules on demand.
 
 pub(crate) mod effects;
+#[cfg(all(test, feature = "highs"))]
+mod selection_tests;
 mod slots;
 
 use super::*;
 use metatorio_core::{BeaconConfig, Fuel, MiningMechanic, RecipeMechanic};
 pub(crate) use slots::Slots;
 pub(crate) use slots::{Load, Unranked, Walk};
-use std::sync::Arc;
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
+
+/// One universe traversal. The same machine and work can be admitted at
+/// several sites, each with independent fuels, modules, towers and exclusions.
+/// Keep only the unconfigured selections, never a decision about admission.
+#[derive(Default)]
+pub(crate) struct SelectionPool {
+    machines: HashMap<IdWithQuality, HashMap<Box<str>, Vec<LocalActivity>>>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Operation<'a> {
@@ -41,34 +51,73 @@ impl Family<'_> {
             Operation::Recipe { .. } => LocalActivity::recipe(RecipeMechanic {
                 recipe: IdWithQuality::new(self.name, quality_name(ctx, q)),
                 machine: self.machine.clone(),
-                ..Default::default()
+                module_config: ModuleConfig::default(),
+                fuel: None,
             }),
             Operation::Mining(_) => LocalActivity::mining(MiningMechanic {
                 resource: self.name.to_owned(),
                 machine: self.machine.clone(),
-                ..Default::default()
+                module_config: ModuleConfig::default(),
+                fuel: None,
             }),
         }
     }
 
-    pub fn selections(&self, ctx: &Context) -> Vec<LocalActivity> {
+    fn build_selections(&self, ctx: &Context) -> Vec<LocalActivity> {
         (0..self.qualities).map(|q| self.activity(ctx, q)).collect()
+    }
+
+    pub(crate) fn selections<'p>(
+        &self,
+        ctx: &Context,
+        pool: Option<&'p mut SelectionPool>,
+    ) -> Cow<'p, [LocalActivity]> {
+        let Some(pool) = pool else {
+            return Cow::Owned(self.build_selections(ctx));
+        };
+        // Borrow both keys. A hit needs neither owned identifiers nor a
+        // temporary quality list. Check the actual sequence, not just its
+        // length: a grade ordinal has meaning only within a given order.
+        let cached = pool
+            .machines
+            .get(&self.machine)
+            .and_then(|m| m.get(self.name));
+        if !cached.is_some_and(|rows| {
+            rows.len() == self.qualities
+                && rows
+                    .iter()
+                    .enumerate()
+                    .all(|(q, row)| match self.operation {
+                        Operation::Recipe { .. } => row
+                            .components()
+                            .recipe
+                            .is_some_and(|work| work.quality == quality_at(ctx, q)),
+                        Operation::Mining(_) => row.components().resource.is_some(),
+                    })
+        }) {
+            pool.machines
+                .entry(self.machine.clone())
+                .or_default()
+                .insert(self.name.into(), self.build_selections(ctx));
+        }
+        Cow::Borrowed(&pool.machines[&self.machine][self.name])
     }
 
     pub fn record_machines(&self, machines: &mut CandidateCoverage) {
         machines.record(self.name, self.omitted);
     }
 
-    pub fn enumerate(&self, ctx: &Context, out: &mut Vec<LocalActivity>) {
-        self.visit_candidates(ctx, |mechanic| {
-            out.push(mechanic);
-            true
-        });
-    }
-
     /// Stop early once all the requested thermal outputs are witnessed.
     pub(crate) fn visit_candidates(&self, ctx: &Context, next: impl FnMut(LocalActivity) -> bool) {
-        self.walk_candidates(ctx, false, next);
+        self.visit_selected(&self.build_selections(ctx), next);
+    }
+
+    pub(super) fn visit_selected(
+        &self,
+        selections: &[LocalActivity],
+        next: impl FnMut(LocalActivity) -> bool,
+    ) {
+        self.walk_candidates(selections, false, next);
     }
 
     /// Inspect at most the matching disabled physical rows and one witness,
@@ -76,7 +125,7 @@ impl Family<'_> {
     /// equality of effects is sufficient here: the actual module IDs matter.
     fn available(&self, ctx: &Context, exclusions: &existing::Exclusions<'_>) -> bool {
         let mut found = false;
-        self.walk_candidates(ctx, true, |row| {
+        self.walk_candidates(&self.build_selections(ctx), true, |row| {
             found = exclusions.find(&row).is_none();
             !found
         });
@@ -85,12 +134,11 @@ impl Family<'_> {
 
     fn walk_candidates(
         &self,
-        ctx: &Context,
+        selections: &[LocalActivity],
         unique: bool,
         mut next: impl FnMut(LocalActivity) -> bool,
     ) {
         // Keep enumeration order stable: modules, quality, beacons.
-        let selections = self.selections(ctx);
         let mut visited = 0usize;
         self.slots.walk(&[], |_, choice| {
             if visited.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
@@ -101,7 +149,7 @@ impl Family<'_> {
                 return Walk::SkipExtensions;
             }
             let modules = choice.materialize(&self.allowed_modules);
-            for selection in &selections {
+            for selection in selections {
                 for beacons in &self.beacons {
                     for (i, fuel) in self.fuels.iter().enumerate() {
                         if i > 0 && i % 256 == 0 && metatorio_tasks::check_cancelled().is_err() {

@@ -419,7 +419,7 @@ pub(super) fn enumerate_cached(
     price_emissions: bool,
 ) -> Result<SeedSet, String> {
     let mut probe = crate::auto_plan::Enumeration::for_solve();
-    let (environment, mut seeds, mut local) =
+    let (environment, mut seeds, mut local, mut pool) =
         prepare_candidates(store, ctx, options, Some(accessibility), &mut probe, source)?;
     let mut groups = Vec::new();
     let mut recipe_seed_links = Vec::new();
@@ -508,7 +508,7 @@ pub(super) fn enumerate_cached(
                         .or(row.resource.map(String::as_str))
                         == Some(family.name)
             });
-            let selections = family.selections(ctx);
+            let selections = family.selections(ctx, pool.as_deref_mut());
             let mut seeded = vec![false; family.qualities * family.fuels.len()];
             for beacons in &family.beacons {
                 if control::check_cancelled().is_err() {

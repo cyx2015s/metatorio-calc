@@ -4,7 +4,9 @@
 //! Neither candidate rows nor temporary LP documents are settings sources.
 use super::*;
 use crate::analysis::metrics::MeasuredGrades;
-use crate::auto_plan::{EnumerateOptions, candidates, fluids::LocalInputs};
+use crate::auto_plan::{
+    EnumerateOptions, candidates, families::SelectionPool, fluids::LocalInputs,
+};
 use metatorio_core::{Accessibility, Accessible, GameState};
 use std::cell::OnceCell;
 
@@ -95,6 +97,7 @@ impl<'a> UniverseInputs<'a> {
             inputs: self,
             measured,
             options: crate::solve::planning_options(self.snapshot, self.base()),
+            selections: SelectionPool::default(),
         })
     }
 
@@ -123,6 +126,7 @@ pub(crate) struct CandidateSites<'a> {
     providers: candidates::Providers<'a>,
     options: EnumerateOptions,
     measured: MeasuredGrades<'a>,
+    selections: SelectionPool,
 }
 
 impl CandidateSites<'_> {
@@ -156,6 +160,7 @@ impl CandidateSites<'_> {
             candidates::Source {
                 providers: self.providers.clone(),
                 inputs: local,
+                selections: Some(&mut self.selections),
             },
         )
     }

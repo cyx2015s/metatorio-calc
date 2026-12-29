@@ -86,12 +86,14 @@ pub(crate) struct Providers<'a> {
 pub(crate) struct Source<'a> {
     pub(crate) inputs: super::fluids::LocalInputs<'a>,
     pub(crate) providers: Providers<'a>,
+    pub(crate) selections: Option<&'a mut super::families::SelectionPool>,
 }
 
 impl<'a> Source<'a> {
     pub(crate) fn standalone(inputs: super::fluids::LocalInputs<'a>) -> Self {
         Self {
             inputs,
+            selections: None,
             providers: Providers {
                 generator: &Ranked,
                 variants: Vec::new(),
@@ -110,6 +112,7 @@ impl<'a> Source<'a> {
         .requesting(measured.at(None));
         Ok(Self {
             inputs,
+            selections: None,
             providers: selected(&snapshot.games)?,
         })
     }

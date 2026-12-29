@@ -260,7 +260,7 @@ pub(crate) fn enumerate_with_inputs(
     location: Option<&metatorio_core::Location>,
 ) -> Result<CandidateSet, String> {
     let recipes_only = enumeration.recipes_only();
-    let (environment, fixed, mut local) =
+    let (environment, fixed, mut local, mut pool) =
         prepare_candidates(store, ctx, options, accessibility, enumeration, source)?;
     let mut set = CandidateSet::default();
     enumeration.exclude_recipes(local.disabled(), location);
@@ -271,10 +271,16 @@ pub(crate) fn enumerate_with_inputs(
                 if let Enumeration::Index(index) = enumeration {
                     index.collect(ctx, family, location);
                 } else if !enumeration.defer(ctx, &family, &mut local, location) {
+                    let selections = family.selections(ctx, pool.as_deref_mut());
                     if !recipes_only {
-                        local.observe(ctx, &family, |check| family.visit_candidates(ctx, check));
+                        local.observe(ctx, &family, |check| {
+                            family.visit_selected(&selections, check)
+                        });
                     }
-                    family.enumerate(ctx, &mut set.mechanics);
+                    family.visit_selected(&selections, |row| {
+                        set.mechanics.push(row);
+                        true
+                    });
                 }
             }
         })?;
@@ -291,6 +297,7 @@ type Prepared<'a> = (
     SurfaceEnvironment<'a>,
     Vec<LocalActivity>,
     fluids::LocalInputs<'a>,
+    Option<&'a mut families::SelectionPool>,
 );
 
 /// Prepare the local fixed columns and each machine's admissible fuels once,
@@ -306,6 +313,7 @@ pub(crate) fn prepare_candidates<'a>(
     let candidates::Source {
         providers,
         mut inputs,
+        selections,
     } = source;
     let mut environment = SurfaceEnvironment::new(store, options, providers);
     environment.exclusions = inputs.exclusions.clone();
@@ -375,7 +383,7 @@ pub(crate) fn prepare_candidates<'a>(
     } else {
         fuels.compile(store, &inputs, &mut environment.fuels);
     }
-    Ok((environment, fixed, inputs))
+    Ok((environment, fixed, inputs, selections))
 }
 
 /// Finite, scripted device modes. Bind before computing temperature
@@ -780,12 +788,15 @@ pub(crate) fn buildable_beacon_plans<'a>(
 // ── 通用工具 ──────────────────────────────────────────────────────
 
 pub(crate) fn quality_name(ctx: &Context, level: usize) -> String {
+    quality_at(ctx, level).to_owned()
+}
+
+fn quality_at<'a>(ctx: &'a Context<'_>, level: usize) -> &'a str {
     ctx.game
         .qualities
         .get(level)
-        .cloned()
-        .or_else(|| ctx.prototype.quality_order().get(level).cloned())
-        .unwrap_or_else(|| NORMAL_QUALITY.to_string())
+        .or_else(|| ctx.prototype.quality_order().get(level))
+        .map_or(NORMAL_QUALITY, String::as_str)
 }
 
 fn fluid_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a FluidComponent> {
