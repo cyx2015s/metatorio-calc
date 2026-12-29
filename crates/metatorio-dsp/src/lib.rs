@@ -71,10 +71,7 @@ impl Document {
         &self.catalog
     }
     pub fn context(&self) -> Context<'_> {
-        Context {
-            catalog: &self.catalog,
-            project: &self.project,
-        }
+        self.families.context(&self.catalog, &self.project)
     }
     pub fn candidates(&self, automatic: bool) -> Result<Choices, String> {
         let ctx = self.context();

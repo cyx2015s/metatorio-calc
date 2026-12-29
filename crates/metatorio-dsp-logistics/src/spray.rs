@@ -6,7 +6,7 @@ use ecs_app::App;
 use metatorio_dsp::{
     catalog::{Coater, Item, Proliferator, Recipe},
     mechanism::{Capacity, Context, Direction, Material, Mechanism, Port, Process, provider},
-    vanilla::{Make, Manufacture},
+    vanilla::Make,
 };
 use metatorio_games::Provider;
 use schemars::JsonSchema;
@@ -132,6 +132,7 @@ impl Mechanism for Spray {
     type Settings = Settings;
 
     fn configure(&self, ctx: Context<'_>, s: &Settings) -> Result<Vec<Capacity>, String> {
+        ctx.basis::<Make>(Make::KIND)?;
         s.transport.capacity(ctx)?;
         if s.agents.is_empty()
             || s.modes.is_empty()
@@ -166,11 +167,11 @@ impl Mechanism for Spray {
                 });
             }
         }
-        for Make { machine, recipe } in Manufacture.generate(ctx, None)? {
+        for Make { machine, recipe } in ctx.basis::<Make>(Make::KIND)?.choices()? {
             let spec = ctx
                 .catalog
                 .process::<Recipe>(recipe)
-                .expect("manufacture recipe");
+                .ok_or_else(|| format!("工艺 {recipe} 不是定时制造工艺"))?;
             let productive = can_gain(ctx, spec)?;
             for &mode in &s.modes {
                 if mode == Mode::Extra && !productive {
@@ -237,11 +238,9 @@ impl Mechanism for Spray {
                 mode,
             } => {
                 let effect = effect(points)?;
-                let mut work = Manufacture.expand(ctx, &Make { recipe, machine })?;
-                let spec = ctx
-                    .catalog
-                    .process::<Recipe>(recipe)
-                    .expect("validated recipe");
+                let make = Make { recipe, machine };
+                let mut work = ctx.basis::<Make>(Make::KIND)?.expand(&make)?;
+                let spec = make.batch(ctx, &work)?;
                 let label = match mode {
                     Mode::Speed => {
                         work.machine_seconds =
@@ -266,7 +265,7 @@ impl Mechanism for Spray {
                     }
                 }
                 work.title = format!("{} · {points} 点{label}", work.title);
-                work.work_multiplier = f64::from(effect.work_percent) / 100.;
+                work.work_multiplier *= f64::from(effect.work_percent) / 100.;
                 Ok(work)
             }
         }

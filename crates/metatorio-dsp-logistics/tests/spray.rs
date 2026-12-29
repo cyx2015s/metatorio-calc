@@ -7,7 +7,15 @@ fn order() -> Session {
     order_with(App::new().add(metatorio_dsp::install))
 }
 
+#[cfg(feature = "highs")]
+#[path = "spray/basis.rs"]
+mod basis;
+
 fn order_with(app: App) -> Session {
+    configured(app, json!({}))
+}
+
+fn configured(app: App, parameters: Value) -> Session {
     let items = (1..=7)
         .map(|id| json!({"id":id,"name":format!("item {id}"),"stack":20,"fluid":false,"productive":id == 1}))
         .collect::<Vec<_>>();
@@ -23,7 +31,7 @@ fn order_with(app: App) -> Session {
             "inputs":[{"item":1,"units":1}],"outputs":[{"item":2,"units":1}],"non_productive":false}],
         "fractionation":[]
     })).unwrap();
-    let file = json!({"targets":[{"item":2,"per_second":5}],"supplies":[{"item":1,"cost":10},{"item":5,"cost":6}]});
+    let file = json!({"rules":{"parameters":parameters},"targets":[{"item":2,"per_second":5}],"supplies":[{"item":1,"cost":10},{"item":5,"cost":6}]});
     app.add(metatorio_dsp_logistics::install)
         .try_finish(Games::assemble)
         .unwrap()

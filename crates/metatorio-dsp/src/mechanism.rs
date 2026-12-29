@@ -12,10 +12,17 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 
+mod composition;
+pub use composition::Basis;
+use composition::Batches;
+
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub catalog: &'a Catalog,
     pub project: &'a Project,
+    families: &'a Families,
+    chain: &'a [&'a str],
+    batches: Option<&'a Batches<'a>>,
 }
 
 impl Context<'_> {
@@ -136,7 +143,7 @@ impl Capacity {
     }
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Draw {
     pub key: String,
     pub unit: String,
@@ -150,7 +157,7 @@ pub struct Choices {
     pub capacities: BTreeMap<String, Capacity>,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Process {
     /// Optional native process identity for exclusions and progress.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,7 +206,7 @@ impl Process {
 /// A plugin can declare its own selection keys and settings without
 /// modifying any project, solver, frontend, or host enum.
 pub trait Mechanism: Send + Sync + 'static {
-    type Choice: Serialize + DeserializeOwned + JsonSchema + PartialEq;
+    type Choice: Serialize + DeserializeOwned + JsonSchema + PartialEq + 'static;
     type Settings: DeserializeOwned + JsonSchema;
 
     /// Validate an explicitly configured family even on manual solves.
@@ -230,6 +237,7 @@ pub fn provider(id: &str, label: &str, description: &str, family: impl Mechanism
 
 pub struct Family(Box<dyn Methods>);
 trait Methods: Send + Sync {
+    fn choice_type(&self) -> std::any::TypeId;
     fn choice_schema(&self) -> Value;
     fn settings_schema(&self) -> Value;
     fn configure(&self, ctx: Context<'_>, data: &Value) -> Result<Vec<Capacity>, String>;
@@ -262,6 +270,10 @@ fn resolve<M: Mechanism>(
 }
 
 impl<M: Mechanism> Methods for M {
+    fn choice_type(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<M::Choice>()
+    }
+
     fn choice_schema(&self) -> Value {
         schemars::schema_for!(M::Choice).to_value()
     }
@@ -372,6 +384,16 @@ pub struct FamilyInfo {
 pub(crate) struct Families(BTreeMap<String, Arc<Family>>);
 
 impl Families {
+    pub(crate) fn context<'a>(&'a self, catalog: &'a Catalog, project: &'a Project) -> Context<'a> {
+        Context {
+            catalog,
+            project,
+            families: self,
+            chain: &[],
+            batches: None,
+        }
+    }
+
     pub fn load(games: &Games) -> Result<Self, String> {
         Ok(Self(
             games
@@ -413,9 +435,10 @@ impl Families {
         let mut seen = BTreeMap::new();
         for (_, line) in ctx.project.world().iter::<Line>() {
             let kind = &line.kind;
-            let (choice, process) = self
-                .resolve(kind)?
-                .expand_line(ctx, &line.choice)
+            let (choice, process) = ctx
+                .visit(kind, |ctx| {
+                    self.resolve(kind)?.expand_line(ctx, &line.choice)
+                })
                 .map_err(|e| format!("{kind} 产线无效，{e}"))?;
             if seen
                 .insert((kind.clone(), choice.to_string()), result.len())
@@ -430,13 +453,12 @@ impl Families {
             result.push(Candidate::checked(ctx, line, process, true)?);
         }
         if automatic {
-            for (kind, f) in &self.0 {
-                let candidates =
-                    f.0.generate_all(ctx, settings.get(kind))
-                        .map_err(|e| format!("{kind} 候选生成失败，{e}"))?;
+            let batches = Batches::new(self);
+            batches.prepare(ctx)?;
+            for (kind, candidates) in batches.into_rows() {
                 for (choice, process) in candidates {
                     // A generated copy may not bypass a user's installed limit.
-                    let key = (kind.clone(), choice.to_string());
+                    let key = (kind.to_owned(), choice.to_string());
                     if let Some(&index) = seen.get(&key) {
                         if result[index].process != process {
                             return Err(format!("{kind} 对同一选择 {choice} 给出不同物理过程"));
@@ -450,7 +472,7 @@ impl Families {
                     }
                     seen.insert(key, result.len());
                     let line = Line {
-                        kind: kind.clone(),
+                        kind: kind.to_owned(),
                         choice,
                         max_machines: None,
                     };

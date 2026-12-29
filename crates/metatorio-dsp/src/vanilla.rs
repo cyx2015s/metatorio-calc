@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub fn install(app: &mut App) {
     app.provide::<Provider>(provider(
-        "make",
+        Make::KIND,
         "制造与矩阵生产",
         "按工艺类别、设备倍率和制造周期展开",
         Manufacture,
@@ -26,11 +26,50 @@ pub fn install(app: &mut App) {
 
 pub struct Manufacture;
 
+/// Contract for a raw timed batch. A compatible producer may change its
+/// eligibility, duration, power, site and additional capacity requirements.
 #[derive(Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Make {
     pub recipe: i32,
     pub machine: i32,
+}
+
+fn batch_ports(recipe: &Recipe) -> impl Iterator<Item = Port> {
+    let ports = |s: &Stack, d| Port::plain(s.item, d, f64::from(s.units));
+    recipe
+        .inputs
+        .iter()
+        .map(move |s| ports(s, Direction::Feed))
+        .chain(
+            recipe
+                .outputs
+                .iter()
+                .map(move |s| ports(s, Direction::Product)),
+        )
+}
+
+impl Make {
+    pub const KIND: &str = "make";
+
+    /// Never apply a recipe's spray rules to unrecognized extra ports or a
+    /// different unit of work, even if the provider accepts the same choice.
+    pub fn batch<'a>(&self, ctx: Context<'a>, process: &Process) -> Result<&'a Recipe, String> {
+        let recipe = ctx
+            .catalog
+            .process::<Recipe>(self.recipe)
+            .ok_or_else(|| format!("{} 不是定时制造工艺", self.recipe))?;
+        if self.machine != process.machine
+            || process.method != Some(self.recipe)
+            || batch_ports(recipe).ne(process.ports.iter().cloned())
+        {
+            return Err(format!(
+                "工艺 {} 的设备或端口不符合原始批次，不能直接派生",
+                self.recipe
+            ));
+        }
+        Ok(recipe)
+    }
 }
 
 impl Mechanism for Manufacture {
@@ -66,16 +105,6 @@ impl Mechanism for Manufacture {
         if a.department != r.department {
             return Err(format!("设备 {machine} 不允许执行工艺 {recipe}"));
         }
-        let mut ports = Vec::new();
-        let mut append = |stacks: &[Stack], direction| {
-            ports.extend(
-                stacks
-                    .iter()
-                    .map(|s| Port::plain(s.item, direction, f64::from(s.units))),
-            );
-        };
-        append(&r.inputs, Direction::Feed);
-        append(&r.outputs, Direction::Product);
         Ok(Process {
             work_multiplier: 1.,
             method: Some(recipe),
@@ -84,7 +113,7 @@ impl Mechanism for Manufacture {
             unit: "批次".into(),
             machine_seconds: f64::from(r.ticks) / (TICKS_PER_SECOND * a.speed),
             site: None,
-            ports,
+            ports: batch_ports(r).collect(),
             draws: Vec::new(),
             approximation: None,
         })

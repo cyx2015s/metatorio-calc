@@ -7,6 +7,7 @@ use metatorio_dsp::{
     catalog::{Belt, Coater, Item, Proliferator},
     mechanism::{Mechanisms, machines},
     order::{Draft, RuleChange, Update},
+    vanilla::Make,
 };
 use metatorio_games::{Capability, Editor, Provider, Selected, Service};
 use schemars::JsonSchema;
@@ -62,6 +63,8 @@ impl Editor for SpraySettings {
     type Change = Adjustment;
 
     fn schema(doc: &Document, _: Selected<'_, Self>) -> Result<Value, String> {
+        let ctx = doc.context();
+        ctx.basis::<Make>(Make::KIND)?;
         let mut schema = schemars::schema_for!(Adjustment).to_value();
         let properties = &mut schema["properties"];
         let old = current(doc)?;
@@ -82,7 +85,6 @@ impl Editor for SpraySettings {
             ],
             Some(mode.into()),
         );
-        let ctx = doc.context();
         let mut coaters = vec![];
         let mut agents = std::collections::BTreeSet::new();
         for (id, spec) in machines::<Coater>(ctx) {
@@ -256,7 +258,8 @@ fn change(doc: &Document, draft: &mut Draft, a: Adjustment) -> Result<(), String
 pub fn install(app: &mut App) {
     app.provide::<Service>(Service::editor::<SpraySettings>(
         "自动喷涂","选择可用增产剂、设备和运行模式。自动规划仍可使用普通产线，耗材需自产或外供。关闭不会删除已采纳的产线。")
-        .requires_provider::<Mechanisms>(ID));
+        .requires_provider::<Mechanisms>(ID)
+        .requires_provider::<Mechanisms>(Make::KIND));
     app.provide::<Provider>(
         Provider::new::<SpraySettings>(
             "belt",
