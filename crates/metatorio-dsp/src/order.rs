@@ -1,7 +1,10 @@
 //! Project entities live in a separate World from the immutable item catalog.
 //! A field omitted by a patch is left alone. Replacing a collection only
 //! changes entities of that type, and a rejected draft is simply discarded.
-use crate::catalog::{Catalog, Extraction, Miner, Power};
+use crate::{
+    catalog::{Catalog, Extraction, Miner, Power},
+    constraint::{Constraint, Definition},
+};
 use metatorio_ecs::{Entity, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -210,6 +213,9 @@ pub struct Order {
     pub lines: Vec<Line>,
     #[serde(default)]
     pub rules: Rules,
+    /// Frozen constraints by stable instance ID. Older orders have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub constraints: BTreeMap<String, Definition>,
 }
 
 /// A missing key keeps the current value. For an explicit key, both
@@ -319,6 +325,9 @@ pub struct Change {
     /// 按字段修改规则。
     #[serde(skip_serializing_if = "Update::unchanged")]
     pub rules: Update<RuleChange>,
+    /// 按编号替换冻结约束。某项为 null 时仅删除该项，其余约束不变。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub constraints: BTreeMap<String, Option<Definition>>,
 }
 
 pub(crate) fn positive(x: f64) -> bool {
@@ -354,6 +363,10 @@ impl Project {
         add(&mut world, file.supplies);
         add(&mut world, file.sites);
         add(&mut world, file.lines);
+        for (id, definition) in file.constraints {
+            let entity = world.spawn();
+            world.insert(entity, Constraint { id, definition });
+        }
         Self { world, root }
     }
     pub fn world(&self) -> &World {
@@ -361,6 +374,11 @@ impl Project {
     }
     pub fn rules(&self) -> &Rules {
         self.world.get(self.root).expect("project rules")
+    }
+    pub fn constraint(&self, id: &str) -> Option<&Definition> {
+        self.world
+            .iter::<Constraint>()
+            .find_map(|(_, c)| (c.id == id).then_some(&c.definition))
     }
     pub fn site(&self, id: &str) -> Result<&Site, String> {
         self.world
@@ -375,6 +393,11 @@ impl Project {
             sites: collect(&self.world),
             lines: collect(&self.world),
             rules: self.rules().clone(),
+            constraints: self
+                .world
+                .iter::<Constraint>()
+                .map(|(_, c)| (c.id.clone(), c.definition.clone()))
+                .collect(),
         }
     }
     pub fn check(&self, c: &Catalog) -> Result<(), String> {
@@ -430,7 +453,9 @@ impl Project {
             }
         }
         if let Some(ids) = &rules.machines
-            && let Some(id) = ids.iter().find(|&&id| c.item_component::<Power>(id).is_none())
+            && let Some(id) = ids
+                .iter()
+                .find(|&&id| c.item_component::<Power>(id).is_none())
         {
             return Err(format!("设备白名单中 {id} 没有可用的生产设备参数"));
         }
@@ -545,6 +570,15 @@ impl Draft {
         self.replace(patch.supplies);
         self.replace(patch.sites);
         self.replace(patch.lines);
+        for (id, definition) in patch.constraints {
+            self.upsert(
+                |c: &Constraint| c.id == id,
+                definition.map(|definition| Constraint {
+                    id: id.clone(),
+                    definition,
+                }),
+            );
+        }
         if let Update::Set(change) = patch.rules {
             self.update_rules(change);
         }

@@ -1,6 +1,7 @@
 //! Independent, data-driven Dyson Sphere Program game. The catalog is native
 //! to this game and the solver sees only sparse linear activities.
 pub mod catalog;
+pub mod constraint;
 #[cfg(feature = "installation")]
 pub mod installation;
 
@@ -27,6 +28,10 @@ pub fn contracts(app: &mut App) {
     app.provide::<Game>(Game::writable::<Document>(
         "戴森球计划",
         "原版制造、矿区和供需规划",
+    ));
+    app.provide::<Service>(Service::new::<constraint::Constraints>(
+        "生产约束",
+        "按工程显式选择的冻结规则，核算跨机制共享用量",
     ));
     app.provide::<Service>(Service::new::<Mechanisms>(
         "生产机制",
@@ -75,7 +80,10 @@ impl Document {
         }
     }
     pub fn candidates(&self, automatic: bool) -> Result<Choices, String> {
-        self.families.collect(self.context(), automatic)
+        let ctx = self.context();
+        let mut choices = self.families.collect(ctx, automatic)?;
+        constraint::apply(&self.games, ctx, &mut choices)?;
+        Ok(choices)
     }
     pub fn mechanisms(&self) -> Vec<mechanism::FamilyInfo> {
         self.families.describe()

@@ -3598,11 +3598,15 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-dsp",
+ "metatorio-forms",
  "metatorio-games",
+ "metatorio-json",
+ "metatorio-lua",
  "metatorio-solver",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

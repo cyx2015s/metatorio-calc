@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod delivery;
 pub mod energy;
+pub mod policy;
 pub mod spray;
 
 fn single() -> u8 {
@@ -146,5 +147,6 @@ pub fn install(app: &mut App) {
     energy::install(app);
     spray::install(app);
     spray::controls::install(app);
+    policy::install(app);
     delivery::install(app);
 }

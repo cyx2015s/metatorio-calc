@@ -22,6 +22,17 @@ serde = { version = "1", features = ["derive"] }
 schemars = "1"
 serde_json.workspace = true
 
+[dev-dependencies]
+metatorio-games = { workspace = true, features = ["host"] }
+tokio = { version = "1", features = ["rt", "macros"] }
+metatorio-json.workspace = true
+metatorio-forms = { workspace = true, features = ["linked"] }
+metatorio-lua = { path = "../metatorio-lua", default-features = false, features = ["linked"] }
+
 [[example]]
 name = "dsp-logistics"
+required-features = ["cli"]
+
+[[example]]
+name = "feeder"
 required-features = ["cli"]
