@@ -224,9 +224,14 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
             json!({"scope":"edit","action":{"project":p,"target": scope,"action":action}}),
         )
     };
-    dispatch(
+    send(
         &mut runtime,
-        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"add-rocket-export":{"location":{"kind":"planet","name":"nauvis"},"item":{"id":"iron","quality":"normal"}}}}}),
+        json!({"add-mechanic":{
+            "location":{"kind":"planet","name":"nauvis"},
+            "mechanic":{"kind":"rocket-export","fields":[
+                {"select":{"role":"item","value":{"id":"iron","quality":"normal"}}}
+            ]}
+        }}),
     );
     let m = runtime
         .state()

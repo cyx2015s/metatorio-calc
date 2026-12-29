@@ -8,6 +8,10 @@ function selector(role) {
   return PRODUCTION_FORMS.flatMap(form => form.selectors).find(field => field.role === role);
 }
 
+const recipePreset = () => ({
+  kind:'recipe', fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}],
+});
+
 function fixture() {
   const first = {mechanics: [
     {id: 1, mechanic: {type: 'recipe'}},
@@ -103,10 +107,10 @@ test('accepting a suggestion uses its typed selection and original location in t
   assert.equal(await commands.addMechanic({kind: 'mining', fields:[initial]}), 42);
   assert.equal(await universe.addMechanic({kind: 'mining', fields:[initial]}, location), 42);
   assert.deepEqual(messages, [
-    {scope: 'factory', action: {project: 10, factory: 20, action: {
-      'add-mechanic': {kind: 'mining', fields:[initial]},
+    {scope: 'edit', action: {project: 10, target: {factory: 20}, action: {
+      'add-mechanic': {mechanic: {kind: 'mining', fields:[initial]}},
     }}},
-    {scope: 'universe', action: {project: 10, universe: 20, action: {
+    {scope: 'edit', action: {project: 10, target: {universe: 20}, action: {
       'add-mechanic': {location, mechanic: {kind: 'mining', fields:[initial]}},
     }}},
   ]);
@@ -116,7 +120,7 @@ test('deleted factory cannot redirect an old editor callback to another factory'
   const {commands, factories, messages} = fixture();
   factories.delete('10:20');
   await assert.rejects(commands.cloneMechanic(1), /目标工厂已不存在/);
-  await assert.rejects(commands.addMechanic({kind: 'recipe'}), /目标工厂已不存在/);
+  await assert.rejects(commands.addMechanic(recipePreset()), /目标工厂已不存在/);
   assert.equal(messages.length, 0);
 });
 
@@ -224,7 +228,8 @@ test('universe lists retain their operations while local and orbital cargo share
   });
   host.universeAddLocation = () => ({kind: 'space'});
   const commands = new MechanicCommands(host, {...scope, kind: 'universe'});
-  assert.equal(await commands.addMechanic({kind: 'generator'}), 42);
+  const field = {select:{role:'machine',value:{id:'steam-engine',quality:'rare'}}};
+  assert.equal(await commands.addMechanic({kind: 'generator', fields:[field]}), 42);
   await commands.cloneMechanic(1);
   await commands.reorderMechanic(1, 1);
   await commands.setMechanicEnabled(1, false);
@@ -232,7 +237,7 @@ test('universe lists retain their operations while local and orbital cargo share
   await commands.prototypeEdit(1, selector('item'), 'steel-plate').apply();
   await commands.removeMechanic(1);
   assert.deepEqual(messages.map(m => m.action.action), [
-    {'add-mechanic': {location: {kind:'space'}, mechanic: {kind:'generator'}}},
+    {'add-mechanic': {location: {kind:'space'}, mechanic: {kind:'generator', fields:[field]}}},
     {'mechanic-list': {clone: {mechanic:1}}},
     {'mechanic-list': {reorder: {mechanic:1, position:1}}},
     {'mechanic-list': {'set-enabled': {mechanic:1, enabled:false}}},
@@ -240,9 +245,7 @@ test('universe lists retain their operations while local and orbital cargo share
     {mechanic: {mechanic:1, action:{select:{role:'item',value:{id:'steel-plate', quality:'normal'}}}}},
     {'mechanic-list': {remove: {mechanic:1}}},
   ]);
-  assert.equal(messages[0].scope, 'universe');
-  assert.equal(messages[0].action.universe, 20);
-  assert.ok(messages.slice(1).every(m => m.scope === 'edit' && m.action.target.universe === 20));
+  assert.ok(messages.every(m => m.scope === 'edit' && m.action.target.universe === 20));
 });
 
 test('new mechanism selection uses the receipt even when the list grows again', async () => {
@@ -251,9 +254,9 @@ test('new mechanism selection uses the receipt even when the list grows again', 
     first.mechanics.push({id: 21, mechanic: {type:'recipe'}}, {id: 22, mechanic: {type:'recipe'}});
     return {created:{mechanics:[21]}};
   };
-  assert.equal(await commands.addMechanic({kind: 'recipe'}), 21);
+  assert.equal(await commands.addMechanic(recipePreset()), 21);
   host.send = async () => ({created:{mechanics:[]}});
-  assert.equal(await commands.addMechanic({kind: 'recipe'}), undefined);
+  assert.equal(await commands.addMechanic(recipePreset()), undefined);
 });
 
 test('a process selection is one keyed edit, with no separately supplied device or rates', async () => {
@@ -265,8 +268,10 @@ test('a process selection is one keyed edit, with no separately supplied device 
     const commands = new MechanicCommands(host, {...scope, kind});
     const id = await commands.addMechanic({kind: 'process', fields:[initial]}, location);
     const mechanic = {kind:'process', fields:[initial]};
-    assert.deepEqual(messages[0].action.action['add-mechanic'],
-      kind === 'universe' ? { location, mechanic } : mechanic);
+    assert.deepEqual(messages[0], {scope:'edit', action:{
+      project:10, target:{[kind]:20},
+      action:{'add-mechanic':kind === 'universe' ? { location, mechanic } : {mechanic}},
+    }});
     const second = { ...selected, id:'{"serial":18446744073709551615,"literal":"}"}' };
     await commands.setProcess(id, second);
     assert.deepEqual(messages[1].action.action.mechanic, {mechanic:id, action:{select:{role:'process',value:second}}});

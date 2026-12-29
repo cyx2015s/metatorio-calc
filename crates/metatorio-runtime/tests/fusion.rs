@@ -276,7 +276,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     for kind in ["fusion-reactor", "fusion-generator"] {
         send(
             &mut rt,
-            json!({"scope":"factory","action":{"project":p,"factory":f,"action":{"add-mechanic":{"kind":kind}}}}),
+            json!({"scope":"edit","action":{"project":p,"target":{"factory":f},"action":{"add-mechanic":{"mechanic":{"kind":kind}}}}}),
         );
     }
     let frame = rt.state().read_snapshot();
@@ -298,7 +298,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     let u = first_universe(&rt, p);
     send(
         &mut rt,
-        json!({"scope":"universe","action":{"project":p,"universe":u,"action":{"add-mechanic":{"location":{"kind":"space"},"mechanic":{"kind":"fusion-reactor"}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target":{"universe":u},"action":{"add-mechanic":{"location":{"kind":"space"},"mechanic":{"kind":"fusion-reactor"}}}}}),
     );
     let frame = rt.state().read_snapshot();
     let row = frame.scope(p, AnalysisScope::Universe(u)).unwrap().row(0);

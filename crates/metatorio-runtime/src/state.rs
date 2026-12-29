@@ -250,9 +250,9 @@ impl RuntimeState {
 
         // Settings validate against the mounted catalog in apply_setting.
         // Runtime has already checked other mounted edits.
-        // An offline edit still needs a structurally usable flow key.
+        // Even offline, insertions need valid locations and flow keys.
         if store.is_none() {
-            crate::validate::offline_tables(&message)?;
+            crate::validate::offline(&message)?;
         }
         let mut edit = self.transaction();
         let label = message_label(&message);
@@ -284,12 +284,12 @@ impl RuntimeState {
                 project,
                 factory,
                 action,
-            } => edit.apply_factory(project, factory, action, store)?,
+            } => edit.apply_factory(project, factory, action)?,
             AppMessage::Universe {
                 project,
                 universe,
                 action,
-            } => edit.apply_universe(project, universe, action, store)?,
+            } => edit.apply_universe(project, universe, action)?,
             AppMessage::History(_) => unreachable!("history handled above"),
         };
 
@@ -753,6 +753,9 @@ impl Edit<'_> {
                 })?;
                 Ok(Outcome::solve_if(changed, project_id, scope))
             }
+            ScopeAction::AddMechanic { location, mechanic } => {
+                self.insert_mechanic(project_id, scope, location.as_ref(), mechanic, store)
+            }
             ScopeAction::MechanicList(action) => {
                 self.apply_mechanic_list(project_id, scope, action, store)
             }
@@ -791,10 +794,8 @@ impl Edit<'_> {
         project: ProjectId,
         universe: crate::UniverseId,
         action: crate::UniverseAction,
-        store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         use crate::UniverseAction::*;
-        use read::ReadContent;
         let scope = AnalysisScope::Universe(universe);
         match action {
             Table(edit) => self.edit_table(project, universe, edit),
@@ -802,25 +803,6 @@ impl Edit<'_> {
                 let changed = self.set_location((project, scope, mechanic), location)?;
                 Ok(Outcome::solve_if(changed, project, scope))
             }
-            AddMechanic { location, mechanic } => {
-                self.add_local(project, scope, Some(&location), mechanic, store)
-            }
-            AddRocketExport { location, item } => self.insert_mechanic(
-                project,
-                scope,
-                Some(&location),
-                ReadContent::RocketExport(&item),
-                Vec::new(),
-                store,
-            ),
-            AddOrbitalDrop { location, item } => self.insert_mechanic(
-                project,
-                scope,
-                Some(&location),
-                ReadContent::OrbitalDrop(&item),
-                Vec::new(),
-                store,
-            ),
         }
     }
 
@@ -844,7 +826,6 @@ impl Edit<'_> {
         project_id: ProjectId,
         factory_id: FactoryId,
         action: FactoryAction,
-        store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
         let scope = AnalysisScope::Factory(factory_id);
         match action {
@@ -853,7 +834,6 @@ impl Edit<'_> {
                 let changed = self.change_context(project_id, factory_id, action)?;
                 Ok(Outcome::solve_if(changed, project_id, scope))
             }
-            FactoryAction::AddMechanic(new) => self.add_local(project_id, scope, None, new, store),
         }
     }
 
@@ -980,6 +960,14 @@ fn message_label(message: &AppMessage) -> &'static str {
             ProjectAction::SetContext { .. } => "切换项目原型",
         },
         AppMessage::Edit {
+            action: ScopeAction::AddMechanic { mechanic, .. },
+            ..
+        } => match mechanic.kind {
+            crate::ActivityKind::Cargo(crate::Transport::RocketExport) => "添加火箭发运",
+            crate::ActivityKind::Cargo(crate::Transport::OrbitalDrop) => "添加轨道投送",
+            crate::ActivityKind::Local(_) => "添加生产机制",
+        },
+        AppMessage::Edit {
             action: ScopeAction::SetBudgets(_),
             ..
         } => "应用工厂预算与前沿方案",
@@ -993,12 +981,7 @@ fn message_label(message: &AppMessage) -> &'static str {
             ..
         } => "宇宙工厂操作",
         AppMessage::Edit { .. } | AppMessage::Factory { .. } => "工厂操作",
-        AppMessage::Universe { action, .. } => match action {
-            crate::message::UniverseAction::AddMechanic { .. } => "添加宇宙机制",
-            crate::message::UniverseAction::AddRocketExport { .. } => "添加火箭发运",
-            crate::message::UniverseAction::AddOrbitalDrop { .. } => "添加轨道投送",
-            _ => "宇宙工厂操作",
-        },
+        AppMessage::Universe { .. } => "宇宙工厂操作",
         AppMessage::History(_) => "撤销/重做",
     }
 }
@@ -1942,13 +1925,11 @@ mod tests {
         // 准备可排序的对象：2 个机制 / 2 个目标 / 2 个外部输入。
         for _ in 0..2 {
             state
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::AddMechanic(crate::NewMechanic::new(
-                        MechanicKind::Recipe,
-                    )),
-                })
+                    crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                ))
                 .unwrap();
         }
         for name in ["iron-plate", "copper-plate"] {
@@ -2289,13 +2270,11 @@ mod tests {
         let (mut state, project, factory) = state_with_factory();
         for _ in 0..4 {
             state
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::AddMechanic(crate::NewMechanic::new(
-                        MechanicKind::Recipe,
-                    )),
-                })
+                    crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+                ))
                 .unwrap();
         }
         let ids = row_ids(factory_rows(&state, project, factory));
@@ -2370,11 +2349,11 @@ mod tests {
         let (mut state, project, factory) = state_with_factory();
 
         let outcome = state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         assert_eq!(outcome.created.mechanics.len(), 1);
         let mechanic = outcome.created.mechanics[0];
@@ -2451,11 +2430,11 @@ mod tests {
     fn document_message_changes_state_and_schedules_side_effects() {
         let (mut state, project, factory) = state_with_factory();
         let result = state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         assert!(result.changed);
         assert!(result.commands.contains(&RuntimeCommand::Persist {
@@ -2583,11 +2562,11 @@ mod tests {
     fn wrong_mechanic_action_is_rejected_without_mutating_the_document() {
         let (mut state, project, factory) = state_with_factory();
         state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Mining)),
-            })
+                crate::NewMechanic::new(MechanicKind::Mining).at(None),
+            ))
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
         let before = state.read_snapshot();
@@ -2640,11 +2619,11 @@ mod tests {
         assert_eq!(edited.target(0), (None, &DualVar::Electricity, 200.0));
 
         state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
         state
@@ -2679,11 +2658,11 @@ mod tests {
     fn beacon_groups_are_addressed_individually_even_with_the_same_model_and_grade() {
         let (mut state, project, factory) = state_with_factory();
         state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
         let module = |action: ModuleAction| {
@@ -2763,11 +2742,11 @@ mod tests {
         let (mut state, project, factory) = state_with_factory();
         let add_mechanic = |state: &mut RuntimeState, kind: MechanicKind| {
             state
-                .dispatch(AppMessage::Factory {
+                .dispatch(AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::AddMechanic(crate::NewMechanic::new(kind)),
-                })
+                    crate::NewMechanic::new(kind).at(None),
+                ))
                 .unwrap();
             let rows = factory_rows(state, project, factory);
             rows.row(rows.len() - 1).id
@@ -2822,11 +2801,11 @@ mod tests {
     fn solar_actions_set_panel_and_accumulator() {
         let (mut state, project, factory) = state_with_factory();
         state
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Solar)),
-            })
+                crate::NewMechanic::new(MechanicKind::Solar).at(None),
+            ))
             .unwrap();
         let mechanic = factory_rows(&state, project, factory).row(0).id;
         let act = |state: &mut RuntimeState, action: MechanicAction| {

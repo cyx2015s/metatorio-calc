@@ -411,6 +411,14 @@ pub enum ScopeAction {
     SetStrictSink {
         strict: bool,
     },
+    /// 新建行并在同一事务中应用初始组件。宇宙工厂必须指定地点。
+    AddMechanic {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<Location>,
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = NewMechanic))]
+        mechanic: NewMechanic,
+    },
     MechanicList(MechanicListAction),
     ReplaceMechanic(
         #[serde(deserialize_with = "named_input")]
@@ -459,7 +467,7 @@ pub enum TableAction<F = DualVar> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct NewMechanic {
-    pub kind: MechanicKind,
+    pub kind: crate::ActivityKind,
     /// Empty for a draft. An explicit device or provider choice owns the
     /// machine. Otherwise selecting work may use the factory preference.
     #[serde(default)]
@@ -467,9 +475,9 @@ pub struct NewMechanic {
 }
 
 impl NewMechanic {
-    pub fn new(kind: MechanicKind) -> Self {
+    pub fn new(kind: impl Into<crate::ActivityKind>) -> Self {
         Self {
-            kind,
+            kind: kind.into(),
             fields: Vec::new(),
         }
     }
@@ -477,6 +485,13 @@ impl NewMechanic {
     pub fn with(mut self, field: MechanicAction) -> Self {
         self.fields.push(field);
         self
+    }
+
+    pub fn at(self, location: Option<Location>) -> ScopeAction {
+        ScopeAction::AddMechanic {
+            location,
+            mechanic: self,
+        }
     }
 }
 
@@ -486,11 +501,6 @@ impl NewMechanic {
 pub enum FactoryAction {
     Context(FactoryContextAction),
     Table(TableAction<DualVar>),
-    AddMechanic(
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = NewMechanic))]
-        NewMechanic,
-    ),
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -498,22 +508,6 @@ pub enum FactoryAction {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum UniverseAction {
     Table(TableAction<LocatedDualVar>),
-    AddMechanic {
-        location: Location,
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = NewMechanic))]
-        mechanic: NewMechanic,
-    },
-    /// 在行星发运到轨道。
-    AddRocketExport {
-        location: Location,
-        item: IdWithQuality,
-    },
-    /// 太空 -> 星球的显式轨道投送，按物品堆叠计价。
-    AddOrbitalDrop {
-        location: Location,
-        item: IdWithQuality,
-    },
     SetMechanicLocation {
         mechanic: MechanicId,
         location: Location,
@@ -986,21 +980,28 @@ mod tests {
         let local = |a| scope("factory", "factory", a);
         let located = |a| scope("universe", "universe", a);
         let draft = json!({"kind":"recipe", "fields":[]});
-        let add = json!({"add-mechanic": draft});
+        let edit = |target: serde_json::Value, action: serde_json::Value| json!({"scope":"edit","action":{"project":1,"target":target,"action":action}});
+        let add = json!({"add-mechanic": {"mechanic":draft}});
         let orbit = json!({"add-mechanic":{"location":{"kind":"space"},"mechanic": draft}});
         // Requests may omit the preset. Published drafts always enumerate
         // their component edits, including the empty list.
-        let short: AppMessage = serde_json::from_value(local(json!({
-            "add-mechanic":{"kind":"recipe"}
-        })))
+        let short: AppMessage = serde_json::from_value(edit(
+            json!({"factory":2}),
+            json!({
+                "add-mechanic":{"mechanic":{"kind":"recipe"}}
+            }),
+        ))
         .unwrap();
-        assert_eq!(serde_json::to_value(short).unwrap(), local(add.clone()));
+        assert_eq!(
+            serde_json::to_value(short).unwrap(),
+            edit(json!({"factory":2}), add.clone())
+        );
         let set = |flow| json!({"table":{"target":{"set-flow":{"target":3,"flow":flow}}}});
         let item = serde_json::to_value(DualVar::Heat).unwrap();
         let at = serde_json::to_value(LocatedDualVar::new(Location::Space, DualVar::Heat)).unwrap();
         for value in [
-            local(add.clone()),
-            located(orbit.clone()),
+            edit(json!({"factory":2}), add.clone()),
+            edit(json!({"universe":2}), orbit.clone()),
             local(set(item.clone())),
             located(set(at.clone())),
         ] {

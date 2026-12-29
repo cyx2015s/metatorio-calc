@@ -212,7 +212,7 @@ async fn preview_local_edit(
 async fn mechanic_options(
     host: HostState<'_>,
     request: metatorio_shell::app::PreviewRequest,
-    mechanic: MechanicId,
+    mechanic: metatorio_shell::app::PickerTarget,
     field: metatorio_runtime::validate::MechanicPicker,
 ) -> Result<Option<metatorio_runtime::validate::MechanicOptions>, String> {
     metatorio_shell::app::mechanic_options(&host_of(&host), request, mechanic, field).await

@@ -278,7 +278,7 @@ fn two_same_grade_outlets_share_a_balance_but_require_separate_pipes() {
         )))
         .with(MechanicAction::Select(SelectionEdit::Machine("m".into())));
     let row = runtime
-        .dispatch(add(FactoryAction::AddMechanic(mechanism)))
+        .dispatch(AppMessage::edit(project, factory, mechanism.at(None)))
         .unwrap()
         .created
         .mechanics[0];

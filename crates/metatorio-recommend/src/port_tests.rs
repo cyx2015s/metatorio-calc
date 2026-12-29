@@ -5,7 +5,7 @@ use metatorio_core::{
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    AppMessage, FactoryAction, FactoryId, ProjectId, TemperatureEdit, UniverseAction, UniverseId,
+    ActivityKind, AppMessage, FactoryId, ProjectId, TemperatureEdit, UniverseId,
     analysis::AnalysisScope, solve::add_conversion_flows,
 };
 use serde_json::json;
@@ -46,29 +46,15 @@ fn replay(
     let universe = UniverseId(3);
     let site = Location::planet("nauvis");
     for &suggestion in suggestions {
-        for (scope, location, command) in [
-            (
-                AnalysisScope::Factory(factory),
-                None,
-                AppMessage::Factory {
-                    project,
-                    factory,
-                    action: FactoryAction::AddMechanic(suggestion.preset.clone()),
-                },
-            ),
-            (
-                AnalysisScope::Universe(universe),
-                Some(&site),
-                AppMessage::Universe {
-                    project,
-                    universe,
-                    action: UniverseAction::AddMechanic {
-                        location: site.clone(),
-                        mechanic: suggestion.preset.clone(),
-                    },
-                },
-            ),
+        for (scope, location) in [
+            (AnalysisScope::Factory(factory), None),
+            (AnalysisScope::Universe(universe), Some(&site)),
         ] {
+            let command = AppMessage::edit(
+                project,
+                scope,
+                suggestion.preset.clone().at(location.cloned()),
+            );
             let id = rt.dispatch(command).unwrap().created.mechanics[0];
             let rows = rt.state().read_scope(project, scope).unwrap();
             assert_eq!(rows.len(), 1);
@@ -77,7 +63,7 @@ fn replay(
             assert_eq!(row.location, location);
             assert!(row.enabled);
             let fields = row.local().unwrap();
-            assert_eq!(fields.kind, suggestion.preset.kind);
+            assert_eq!(ActivityKind::from(fields.kind), suggestion.preset.kind);
             assert_eq!(fields.machine.unwrap().id, suggestion.name);
             let store = rt.context_store_by_id("catalog").unwrap();
             let mut game = catalog_game(store);
@@ -263,7 +249,7 @@ fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
     let high = suggest_for_flow(&store, steam(500));
     assert!(pick(&low, "separate", "producer").unwrap().note.is_none());
     let inside = pick(&low, "inside", "producer").unwrap();
-    assert_eq!(inside.preset.kind, Kind::Boiler);
+    assert_eq!(inside.preset.kind, ActivityKind::from(Kind::Boiler));
     assert!(inside.note.as_ref().unwrap().contains("165"));
     for name in ["inside", "separate"] {
         assert!(pick(&high, name, "producer").is_none());
@@ -359,7 +345,7 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
     // three would require cooling 400 down to 200.
     let two = at(200);
     let hit = pick(&two, "core", "producer").unwrap();
-    assert_eq!(hit.preset.kind, Kind::FusionReactor);
+    assert_eq!(hit.preset.kind, ActivityKind::from(Kind::FusionReactor));
     let note = hit.note.as_ref().unwrap();
     assert!(
         note.contains("相邻数 1") && !note.contains("降温"),

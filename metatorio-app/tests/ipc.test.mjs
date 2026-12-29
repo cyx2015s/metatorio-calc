@@ -34,7 +34,8 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   } } };
   await client.dispatch(rename, expected);
   const universe = {...request, scope:{universe: 3}};
-  await client.mechanicOptions(universe, 19, 'machine');
+  await client.mechanicOptions(universe, 19, {prototype:'machine'});
+  await client.mechanicOptions(universe, {create:'plant'}, {prototype:'item'});
   assert.deepEqual(calls, [
     ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate', provider: 'detail-plugin' }],
     ['suggest', { contextId: 'ctx', flow, provider: 'recipe-plugin' }],
@@ -44,7 +45,8 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
     ['dispatch', { message, expected: null }],
     ['dispatch', { message: edit, expected }],
     ['dispatch', { message: rename, expected }],
-    ['mechanic_options', {request: universe, mechanic: 19, field: 'machine'}],
+    ['mechanic_options', {request: universe, mechanic: 19, field: {prototype:'machine'}}],
+    ['mechanic_options', {request: universe, mechanic: {create:'plant'}, field: {prototype:'item'}}],
   ]);
   // The legacy one-argument JS call omits undefined on Tauri's JSON boundary.
   assert.deepEqual(JSON.parse(JSON.stringify(calls[4][1])), {message});

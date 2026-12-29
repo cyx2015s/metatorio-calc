@@ -7,7 +7,7 @@ use crate::editor::catalog::Search;
 use metatorio_data::store::PrototypeRecord;
 use metatorio_runtime::{
     editor::{PrototypeRole as Role, Reference, Selector, form},
-    state::read::LocalEditPreview,
+    state::read::{LocalEditPreview, ReadContent},
 };
 
 mod modes;
@@ -28,7 +28,7 @@ fn selectors<'a>(
         })
 }
 
-struct Names {
+pub(in crate::editor) struct Names {
     selector: &'static Selector,
     results: Search,
     allowed: Result<Option<Vec<String>>, String>,
@@ -39,8 +39,12 @@ struct Names {
 }
 
 impl Names {
-    fn new(store: &PrototypeStore, selector: &'static Selector, row: Row<'_>) -> Option<Self> {
-        let current = selector.reference(row)?;
+    fn new(
+        store: &PrototypeStore,
+        selector: &'static Selector,
+        content: ReadContent<'_>,
+    ) -> Option<Self> {
+        let current = selector.reference(content)?;
         let (name, quality, qualities) = match current {
             Reference::Name(name, _) => (name.to_owned(), None, vec![]),
             Reference::Graded(v, _) => (
@@ -52,10 +56,7 @@ impl Names {
         let mut inherited = None;
         let allowed = selector.picker.map_or(Ok(None), |p| {
             use metatorio_runtime::validate::MechanicOptions;
-            match p
-                .for_content(store, row.content)
-                .map_err(|e| e.to_string())?
-            {
+            match p.for_content(store, content).map_err(|e| e.to_string())? {
                 None => Ok(None),
                 Some(MechanicOptions::Prototype {
                     role,
@@ -81,6 +82,79 @@ impl Names {
         })
     }
 
+    pub(in crate::editor) fn fresh(
+        store: &PrototypeStore,
+        selector: &'static Selector,
+        content: ReadContent<'_>,
+    ) -> Option<Self> {
+        let mut names = Self::new(store, selector, content)?;
+        // A catalogue with grades need not define "normal".
+        names.quality = names.qualities.first().cloned();
+        Some(names)
+    }
+
+    fn grade(&mut self, ui: &mut Ui) -> bool {
+        let Some(q) = &mut self.quality else {
+            return false;
+        };
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("品质");
+            for name in &self.qualities {
+                if ui.selectable_label(q == name, name).clicked() {
+                    q.clone_from(name);
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
+
+    fn pick(&mut self, ui: &mut Ui, store: &PrototypeStore) -> Option<String> {
+        let selector = self.selector;
+        let allowed = self.allowed.as_ref().ok()?.as_deref();
+        let mut picked = None;
+        self.results.input(ui);
+        self.results.show(
+            ui,
+            store,
+            |r| accepts(selector, allowed, r),
+            |ui, r| {
+                let button = egui::Button::new(&r.name)
+                    .selected(self.name == r.name)
+                    .truncate();
+                if ui
+                    .add_sized([ui.available_width(), 25.], button)
+                    .on_hover_text(&r.name)
+                    .clicked()
+                {
+                    picked = Some(r.name.clone());
+                }
+            },
+        );
+        picked
+    }
+
+    /// The first selection is the only edit. There is no existing row
+    /// whose modules, inlets or other choices would require a trial.
+    pub(in crate::editor) fn create(
+        &mut self,
+        ui: &mut Ui,
+        store: &PrototypeStore,
+        content: ReadContent<'_>,
+    ) -> Option<Edit> {
+        if let Err(e) = &self.allowed {
+            ui.colored_label(WARN, e);
+            return None;
+        }
+        self.grade(ui);
+        let name = self.pick(ui, store)?;
+        Some(match self.selector.reference(content)? {
+            Reference::Name(_, edit) => edit(name),
+            Reference::Graded(_, edit) => edit(IdWithQuality::new(name, self.quality.as_ref()?)),
+        })
+    }
+
     fn show(
         &mut self,
         ui: &mut Ui,
@@ -90,21 +164,15 @@ impl Names {
         trial: &mut Trial,
     ) -> Option<Edit> {
         let allowed = match &self.allowed {
-            Ok(names) => names,
+            Ok(names) => names.as_deref(),
             Err(e) => {
                 ui.colored_label(WARN, e);
                 return None;
             }
         };
-        let include = |record: PrototypeRecord<'_>| {
-            self.selector.accepts(record)
-                && allowed
-                    .as_ref()
-                    .is_none_or(|names| names.binary_search(&record.name).is_ok())
-        };
         let known = store
             .get(self.results.group, &self.name)
-            .is_some_and(include);
+            .is_some_and(|r| accepts(self.selector, allowed, r));
         if let Some(default) = &self.inherited
             && ui
                 .selectable_label(self.name.is_empty(), format!("跟随设备 · {default}"))
@@ -122,22 +190,16 @@ impl Names {
             ui.colored_label(WARN, "当前原型不可用，请重选。");
         }
         let mut valid = known;
-        if let Some(q) = &mut self.quality {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("品质");
-                for name in &self.qualities {
-                    if ui.selectable_label(q == name, name).clicked() {
-                        q.clone_from(name);
-                        trial.0 = None;
-                    }
-                }
-            });
+        if self.grade(ui) {
+            trial.0 = None;
+        }
+        if let Some(q) = &self.quality {
             if !self.qualities.contains(q) {
                 valid = false;
                 ui.colored_label(WARN, format!("品质 {q} 不可用，请重选。"));
             }
         }
-        let current = self.selector.reference(row)?;
+        let current = self.selector.reference(row.content)?;
         let edit = match current {
             Reference::Name(_, _) if self.name.is_empty() && self.inherited.is_some() => trial
                 .apply(ui, store, rows, row, true, || {
@@ -159,22 +221,17 @@ impl Names {
         if edit.is_some() {
             return edit;
         }
-        self.results.input(ui);
-        self.results.show(ui, store, include, |ui, r| {
-            let button = egui::Button::new(&r.name)
-                .selected(self.name == r.name)
-                .truncate();
-            if ui
-                .add_sized([ui.available_width(), 25.], button)
-                .on_hover_text(&r.name)
-                .clicked()
-            {
-                self.name.clone_from(&r.name);
-                trial.0 = None;
-            }
-        });
+        if let Some(name) = self.pick(ui, store) {
+            self.name = name;
+            trial.0 = None;
+        }
         None
     }
+}
+
+fn accepts(selector: &Selector, allowed: Option<&[String]>, record: PrototypeRecord<'_>) -> bool {
+    selector.accepts(record)
+        && allowed.is_none_or(|names| names.binary_search(&record.name).is_ok())
 }
 
 enum Choices {
@@ -206,7 +263,7 @@ impl Picker {
         let choices = if field.role == Role::Process {
             Choices::Modes(Modes::new(store, Some(row.local()?.process?)))
         } else {
-            Choices::Names(Names::new(store, field, row)?, Trial::default())
+            Choices::Names(Names::new(store, field, row.content)?, Trial::default())
         };
         Some(Self { choices })
     }

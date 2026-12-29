@@ -20,7 +20,12 @@ test('primary icons, picker slots and new row menus share the generated registry
   for (const form of PRODUCTION_FORMS) {
     const row = {type: form.kind};
     assert.equal(isCargoKind(row.type), form.cargo);
-    assert.equal(menu.includes(row.type), !form.cargo && !!form.group);
+    assert.equal(menu.includes(row.type), !form.cargo);
+    if (!form.cargo) {
+      const entry = mechKindGroups.flatMap(g => g.items).find(i => i.kind === row.type);
+      assert.ok(entry.primary);
+      assert.deepEqual(entry.primary, form.selectors[0]);
+    }
     assert.equal(controls(row, null, false).pickers.length, 0);
     for (const selector of form.selectors) {
       if (selector.role === 'process') {
@@ -109,9 +114,11 @@ test('a primary machine is displayed once, and a secondary machine is still name
 });
 
 test('device selectors share their prototype namespace, accessibility, quality and caption', () => {
-  for (const {selectors} of PRODUCTION_FORMS) {
+  for (const {cargo, selectors} of PRODUCTION_FORMS) {
     for (const {catalog, label, role, picker, selects_work} of selectors) {
-      assert.deepEqual(picker, ['machine','fluid','item','resource','tile'].includes(role) ? {prototype:role} : null);
+      if (cargo) assert.equal(role, 'item', 'cargo takes any item in the catalogue');
+      const restricted = !cargo && ['machine','fluid','item','resource','tile'].includes(role);
+      assert.deepEqual(picker, restricted ? {prototype:role} : null);
       assert.equal(selects_work, ['recipe','resource'].includes(role));
       assert.equal(acceptsQuality(catalog), !['fluid', 'resource', 'tile'].includes(role));
       if (role !== 'machine') continue;

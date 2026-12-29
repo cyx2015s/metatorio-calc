@@ -99,8 +99,10 @@ pub(super) fn configure(
     for field in fields {
         mechanism::apply(w, id, mechanic, field, store)?;
     }
-    if let Some(store) = store {
-        let row = mechanism::query(w, id).expect("configured production row");
+    // The required cargo item and location were checked before insertion.
+    if let Some(store) = store
+        && let Some(row) = mechanism::query(w, id)
+    {
         crate::validate::configured_components(store, mechanic, row)?;
     }
     Ok(())

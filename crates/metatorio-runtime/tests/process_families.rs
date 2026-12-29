@@ -286,14 +286,9 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         id: id.into(),
         revision: 3,
     };
-    let add = AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::AddMechanic(NewMechanic {
-            kind: MechanicKind::Process,
-            fields: vec![MechanicAction::Select(SelectionEdit::Process(key("quiet")))],
-        }),
-    };
+    let quiet = NewMechanic::new(MechanicKind::Process)
+        .with(MechanicAction::Select(SelectionEdit::Process(key("quiet"))));
+    let add = AppMessage::edit(P, F, quiet.at(None));
     let id = rt.dispatch(add).unwrap().created.mechanics[0];
     let edit = |action| {
         AppMessage::edit(

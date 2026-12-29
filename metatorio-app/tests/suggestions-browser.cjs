@@ -48,8 +48,8 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
       if (cmd === 'suggest') return structuredClone(items);
       if (cmd === 'dispatch' && args.message.action?.action?.['add-mechanic']) {
         const {message, expected} = JSON.parse(JSON.stringify(args));
-        const add = message.action.action['add-mechanic'];
-        window.picks.push({add, revision:expected?.revision});
+        const {mechanic:add} = message.action.action['add-mechanic'];
+        window.picks.push({message, revision:expected?.revision});
         if (!revision) await new Promise(resolve => { window.finishPick = resolve; });
         const id = 100 + revision;
         const mechanic = add.kind === 'generator' ? {...engine(add.fields[0].select.value.quality),fluid:add.fields[1].select.value,input:add.fields[2]['set-temperature'].input}
@@ -120,11 +120,14 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   assert.doesNotMatch(await rows.textContent(),/9007199254740993/);
   await add('循环抽取 · 盐湖').click();
   await row('循环抽取 · 盐湖').getByText('✓ 已添加',{exact:true}).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.picks),[
+  const expected = [
     {revision:0,add:{kind:'generator',fields:[{select:{role:'machine',value:{id:'steam-engine',quality:'rare'}}},{select:{role:'fluid',value:'steam'}},{'set-temperature':{input:165}}]}},
     {revision:1,add:{kind:'reactor',fields:[{'set-neighbours':0}]}},
     {revision:2,add:{kind:'process',fields:[{select:{role:'process',value:{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}}}]}},
-  ]);
+  ].map(({revision, add}) => ({revision, message:{scope:'edit',action:{
+    project:1, target:{factory:2}, action:{'add-mechanic':{mechanic:add}},
+  }}}));
+  assert.deepEqual(await page.evaluate(() => window.picks),expected);
   assert.deepEqual(errors,[]);
   await page.close();
 });

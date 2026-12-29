@@ -271,7 +271,7 @@ impl Edit<'_> {
         Ok(next)
     }
 
-    pub(in crate::state) fn add_local(
+    pub(in crate::state) fn insert_mechanic(
         &mut self,
         p: ProjectId,
         s: AnalysisScope,
@@ -279,35 +279,10 @@ impl Edit<'_> {
         new: crate::NewMechanic,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        let fields = new
+        let content = new
             .kind
-            .defaults()
+            .initial()
             .ok_or(RuntimeError::UnsupportedMechanic)?;
-        self.insert_mechanic(
-            p,
-            s,
-            location,
-            ReadContent::Local(fields),
-            new.fields,
-            store,
-        )
-    }
-
-    pub(in crate::state) fn insert_mechanic(
-        &mut self,
-        p: ProjectId,
-        s: AnalysisScope,
-        location: Option<&Location>,
-        content: ReadContent<'_>,
-        fields: Vec<MechanicAction>,
-        store: Option<&PrototypeStore>,
-    ) -> Result<Outcome, RuntimeError> {
-        debug_assert_eq!(location.is_some(), matches!(s, AnalysisScope::Universe(_)));
-        if store.is_none()
-            && let ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item) = content
-        {
-            crate::validate::cargo(None, location.expect("cargo site"), item)?;
-        }
         let owner = self.world.owner(p, Some(s))?;
         let row = ReadRow {
             id: self.allocate_id(),
@@ -317,8 +292,8 @@ impl Edit<'_> {
         };
         let w = &mut self.world.w;
         let id = row.spawn(w, owner, self.rev);
-        if !fields.is_empty() {
-            consistency::configure(w, id, owner, row.id, fields, store)?;
+        if !new.fields.is_empty() {
+            consistency::configure(w, id, owner, row.id, new.fields, store)?;
         }
         // Freeze and index only the final configuration. This is a structural
         // change, never a single-row patch against a nonexistent prior row.

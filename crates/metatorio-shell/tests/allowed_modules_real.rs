@@ -1,8 +1,8 @@
 //! Exercise a real context load and the same World picker as the desktop.
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    AppMessage, ApplicationAction, FactoryAction, MechanicAction, MechanicKind, ModuleAction,
-    NewMechanic, ProjectAction, ScopeAction,
+    AppMessage, ApplicationAction, MechanicAction, MechanicKind, ModuleAction, NewMechanic,
+    ProjectAction, ScopeAction,
     validate::{MechanicOptions, MechanicPicker as Pick, ModuleOptions},
 };
 use std::path::PathBuf;
@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use metatorio_shell::app::{
-    AppState, PreviewRequest, dispatch, load_dump, mechanic_options, restore_contexts,
-    sync_document,
+    AppState, PickerTarget, PreviewRequest, dispatch, load_dump, mechanic_options,
+    restore_contexts, sync_document,
 };
 use metatorio_shell::host::Host;
 use serde_json::json;
@@ -163,16 +163,15 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
     .factories[0];
     let mechanic = dispatch(
         &host,
-        AppMessage::Factory {
+        AppMessage::edit(
             project,
             factory,
-            action: FactoryAction::AddMechanic(NewMechanic {
-                kind: MechanicKind::Recipe,
-                fields: vec![MechanicAction::Select(SelectionEdit::Recipe(
+            NewMechanic::new(MechanicKind::Recipe)
+                .with(MechanicAction::Select(SelectionEdit::Recipe(
                     "electronic-circuit".into(),
-                ))],
-            }),
-        },
+                )))
+                .at(None),
+        ),
     )
     .await
     .unwrap()
@@ -203,7 +202,7 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
         context_generation: Some(version),
     };
     for (field, slots) in [(Pick::Module, 2), (Pick::BeaconModule { beacon: 0 }, 4)] {
-        let options = mechanic_options(&host, request.clone(), mechanic, field)
+        let options = mechanic_options(&host, request.clone(), PickerTarget::Row(mechanic), field)
             .await
             .unwrap();
         assert_eq!(
@@ -230,7 +229,7 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
         },
     ] {
         assert!(
-            mechanic_options(&host, stale, mechanic, Pick::Module)
+            mechanic_options(&host, stale, PickerTarget::Row(mechanic), Pick::Module)
                 .await
                 .is_err()
         );
@@ -248,9 +247,14 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
     .await
     .unwrap();
     assert!(
-        mechanic_options(&host, request.clone(), mechanic, Pick::Module)
-            .await
-            .is_ok()
+        mechanic_options(
+            &host,
+            request.clone(),
+            PickerTarget::Row(mechanic),
+            Pick::Module
+        )
+        .await
+        .is_ok()
     );
     dispatch(
         &host,
@@ -261,7 +265,7 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
     .await
     .unwrap();
     assert!(
-        mechanic_options(&host, request, mechanic, Pick::Module)
+        mechanic_options(&host, request, PickerTarget::Row(mechanic), Pick::Module)
             .await
             .is_err()
     );

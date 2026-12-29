@@ -17,11 +17,11 @@ export const mechanicKindLabels: Record<string, string> =
   Object.fromEntries(PRODUCTION_FORMS.map(f => [f.kind, f.label]));
 
 function menus() {
-  const groups = new Map<string, {kind: MechanicKind; label: string}[]>();
+  const groups = new Map<string, {kind: MechanicKind; label: string; primary: Selector}[]>();
   for (const form of PRODUCTION_FORMS) {
-    if (form.cargo || !form.group) continue;
+    if (form.cargo) continue;
     const items = groups.get(form.group) ?? [];
-    items.push({kind: form.kind, label: form.label});
+    items.push({kind: form.kind, label: form.label, primary: form.selectors[0]});
     groups.set(form.group, items);
   }
   return Array.from(groups, ([label, items]) => ({label, items}));

@@ -74,21 +74,18 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      const owner=args.message.scope==='edit'?args.message.action.target.universe:args.message.action.universe;
      if(owner!==u.id || args.message.action.project!==1)throw Error('wrong universe');
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;window.__universeWrites.push(message);const created=[];
-     for(const type of ['rocket-export','orbital-drop']) if(a[`add-${type}`]){
-      const {location,item}=a[`add-${type}`];
-      const entry={id:next++,enabled:true,location,mechanic:{type,item}};
-      created.push(entry.id);u.mechanics.push(entry);
-     }
      const list=a['mechanic-list'], table=a.table;
      const external=table?.['external-input']??{}, target=table?.target??{}, expr=table?.['target-expression']??{};
      if(list && args.message.scope!=='edit')throw Error('unscoped mechanism list edit');
-     if((table || a['add-mechanic']) && args.message.scope!=='universe')throw Error('missing located edit');
+     if(table && args.message.scope!=='universe')throw Error('missing located edit');
      if ((external.reorder || external['set-order'] || target.reorder || expr['reorder-term']) && args.expected?.revision !== revision)
        throw Error('stale table drag');
      if(a['add-mechanic']){
-      const {location,mechanic:{fields}}=a['add-mechanic'], entry=local(next++,location);
-      const work=fields?.find(a=>a.select?.role==='recipe');
-      if(work)entry.mechanic.recipe=work.select.value;
+      const {location,mechanic:{kind,fields}}=a['add-mechanic'];
+      if(message.scope!=='edit' || !location || args.expected?.revision!==revision)
+       throw Error('missing location or stale insertion');
+      const entry=kind==='recipe'?local(next++,location):{id:next++,enabled:true,location,mechanic:{type:kind}};
+      for(const {select} of fields)entry.mechanic[select.role]=select.value;
       created.push(entry.id);u.mechanics.push(entry);
      }
      if(external.reorder){const v=external.reorder,i=u.external_inputs.findIndex(e=>e.id===v.input);u.external_inputs.splice(v.position,0,...u.external_inputs.splice(i,1));}
@@ -487,8 +484,11 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['add-mechanic']?.mechanic.fields?.length)));
   assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.at(-1).location.kind),'space');
   await page.getByRole('button',{name:'✓ 已添加',exact:true}).waitFor();
-  assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n).map(w=>w.action.action),beforeSuggestion),
-    [{'add-mechanic':{location:{kind:'space'},mechanic:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}}]);
+  const insertion=(location,kind,role,quality)=>({scope:'edit',action:{project:1,target:{universe:7},action:{
+    'add-mechanic':{location,mechanic:{kind,fields:[{select:{role,value:{id:'iron-plate',quality}}}]}},
+  }}});
+  assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n),beforeSuggestion),
+    [insertion({kind:'space'},'recipe','recipe','normal')]);
   await page.getByRole('button',{name:'关闭',exact:true}).click();
   assert.equal(await scopeStrip.getByRole('button',{name:/^全部/}).getAttribute('aria-pressed'),'true',
     'a space-target recommendation must be visible even when editing a planet');
@@ -577,12 +577,18 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.deepEqual(await page.evaluate(()=>window.__publishedUniverse().targets.at(-1).flow.location),
     {kind:'planet',name:'fulgora'});
   assert.match(await defaults.getAttribute('title'),/太空/);
+  const beforeCargo=await page.evaluate(()=>window.__universeWrites.length);
   await page.getByRole('button',{name:'+ 轨道投送',exact:true}).click();
   await picker.getByLabel('搜索原型').fill('iron-plate');
-  await picker.getByRole('button',{name:'铁板',exact:true}).dblclick();
+  await picker.locator('.q-chip[aria-label="稀有"]').click();
+  assert.equal(await page.evaluate(()=>window.__universeWrites.length),beforeCargo);
+  await picker.getByRole('button',{name:'铁板',exact:true}).click();
   await waitFor(async()=>(await rows())?.length===table.length+1);
   const cargo=(await rows()).at(-1);
   assert.deepEqual(cargo.location,{kind:'planet',name:'fulgora'});
+  assert.deepEqual(cargo.mechanic,{type:'orbital-drop',item:{id:'iron-plate',quality:'rare'}});
+  assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n),beforeCargo),
+    [insertion(cargo.location,'orbital-drop','item','rare')]);
   await page.locator('[data-mechanic-id="'+cargo.id+'"]').waitFor();
   assert.equal(await scopeStrip.getByRole('button',{name:/fulgora/}).getAttribute('aria-pressed'),'true');
   await page.getByRole('button',{name:'65 机制 · 混合品质',exact:true}).click();await page.getByRole('button',{name:'列表',exact:true}).click();await page.locator('.mech-card').first().waitFor();

@@ -4,8 +4,8 @@
 use metatorio_core::{IdWithQuality, LocatedMechanic, Location, OrbitalCargoMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppMessage, MechanicId, MechanicListAction, ProjectId, Runtime, ScopeAction, UniverseAction,
-    UniverseId,
+    AppMessage, MechanicAction, MechanicId, MechanicListAction, NewMechanic, ProjectId, Runtime,
+    ScopeAction, SelectionEdit, Transport, UniverseId,
     analysis::AnalysisScope,
     document::AppDocument,
     state::{DisplayAnnotation, RowAnnotation, SessionComponent},
@@ -119,6 +119,12 @@ fn exact_cargo_replacement_keeps_order_ids_and_both_kinds_of_metadata() {
     check(&runtime, true);
 }
 
+fn add_drop(location: Location, item: IdWithQuality) -> AppMessage {
+    let delivery = NewMechanic::new(Transport::OrbitalDrop)
+        .with(MechanicAction::Select(SelectionEdit::Item(item)));
+    AppMessage::edit(P, U, delivery.at(Some(location)))
+}
+
 #[test]
 fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
     let mut runtime = freight();
@@ -129,14 +135,7 @@ fn a_fresh_plan_snapshot_cannot_insert_a_delivery_to_space() {
     };
     assert!(
         runtime
-            .dispatch(AppMessage::Universe {
-                project: P,
-                universe: U,
-                action: UniverseAction::AddOrbitalDrop {
-                    location: delivery.location.clone(),
-                    item: delivery.item.clone(),
-                },
-            })
+            .dispatch(add_drop(delivery.location.clone(), delivery.item.clone()))
             .is_err()
     );
     let input = runtime.universe_snapshot_inputs(P, U).unwrap();
@@ -157,14 +156,10 @@ fn dropping_an_unrelated_route_keeps_the_selected_destination_and_expires_its_ed
     let mut runtime = freight();
     // Same item and role as the disabled delivery, but the wrong planet.
     let extra = runtime
-        .dispatch(AppMessage::Universe {
-            project: P,
-            universe: U,
-            action: UniverseAction::AddOrbitalDrop {
-                location: Location::planet("a"),
-                item: IdWithQuality::new("ore", "rare"),
-            },
-        })
+        .dispatch(add_drop(
+            Location::planet("a"),
+            IdWithQuality::new("ore", "rare"),
+        ))
         .unwrap()
         .created
         .mechanics[0];

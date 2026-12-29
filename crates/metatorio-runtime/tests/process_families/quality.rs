@@ -30,21 +30,8 @@ fn scenario(unlocked: bool) -> (Runtime, ProcessKey) {
 }
 
 fn add(rt: &mut Runtime, scope: Scope, row: NewMechanic) -> MechanicId {
-    let message = match scope {
-        Scope::Factory(factory) => AppMessage::Factory {
-            project: P,
-            factory,
-            action: FactoryAction::AddMechanic(row),
-        },
-        Scope::Universe(universe) => AppMessage::Universe {
-            project: P,
-            universe,
-            action: UniverseAction::AddMechanic {
-                location: Location::planet("nauvis"),
-                mechanic: row,
-            },
-        },
-    };
+    let location = matches!(scope, Scope::Universe(_)).then(|| Location::planet("nauvis"));
+    let message = AppMessage::edit(P, scope, row.at(location));
     rt.dispatch(message).unwrap().created.mechanics[0]
 }
 

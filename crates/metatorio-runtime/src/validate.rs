@@ -55,6 +55,9 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
                 &edit.budgets,
                 matches!(target, AnalysisScope::Universe(_)),
             ),
+            ScopeAction::AddMechanic { location, mechanic } => {
+                validate_initial(Some(store), *target, location.as_ref(), mechanic)
+            }
             ScopeAction::Mechanic { action, .. } => validate_mechanic(store, action),
             ScopeAction::ReplaceMechanic(row) => row
                 .fields
@@ -74,16 +77,21 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
     }
 }
 
+/// Empty names are invalid even without a catalog. A nonempty name
+/// may be an unavailable mod planet and is preserved offline.
 pub(crate) fn validate_location(
-    store: &PrototypeStore,
+    store: Option<&PrototypeStore>,
     location: &metatorio_core::Location,
 ) -> Result<(), RuntimeError> {
-    match location {
-        metatorio_core::Location::Planet(name) => {
-            require(store, PrototypeGroup::Planet, "星球", name)
+    if let metatorio_core::Location::Planet(name) = location {
+        if name.is_empty() {
+            return Err(RuntimeError::InvalidValue("星球名称不能为空".into()));
         }
-        metatorio_core::Location::Space => Ok(()),
+        if let Some(store) = store {
+            require(store, PrototypeGroup::Planet, "星球", name)?;
+        }
     }
+    Ok(())
 }
 
 pub(crate) fn validate_budgets(
@@ -130,7 +138,7 @@ pub(crate) fn indicators<'a>(
                     ));
                 }
                 if let Some(location) = &resource.location {
-                    validate_location(store, location)?;
+                    validate_location(Some(store), location)?;
                 }
                 require_flow(store, &resource.flow)?;
                 continue;
@@ -151,7 +159,7 @@ pub(crate) fn indicators<'a>(
         };
         for term in &definition.terms {
             if let Some(location) = &term.location {
-                validate_location(store, location)?;
+                validate_location(Some(store), location)?;
             }
             match &term.measure {
                 Measure::Machine(id) => check(PrototypeGroup::Entity, "机器", id)?,
@@ -195,16 +203,12 @@ fn validate_universe(
 ) -> Result<(), RuntimeError> {
     use crate::message::UniverseAction;
     match action {
-        UniverseAction::AddMechanic { location, mechanic } => {
-            validate_location(store, location)?;
-            validate_initial(store, mechanic)
-        }
         UniverseAction::Table(action) => {
             check_table(action, |flow| located_flow(Some(store), flow))
         }
-        UniverseAction::SetMechanicLocation { location, .. } => validate_location(store, location),
-        UniverseAction::AddRocketExport { location, item }
-        | UniverseAction::AddOrbitalDrop { location, item } => cargo(Some(store), location, item),
+        UniverseAction::SetMechanicLocation { location, .. } => {
+            validate_location(Some(store), location)
+        }
     }
 }
 
@@ -213,17 +217,24 @@ pub(crate) fn cargo(
     location: &metatorio_core::Location,
     item: &IdWithQuality,
 ) -> Result<(), RuntimeError> {
-    if item.id.is_empty() {
-        return Err(RuntimeError::InvalidValue("物品不能为空".into()));
-    }
+    validate_location(store, location)?;
     if !matches!(location, metatorio_core::Location::Planet(_)) {
         return Err(RuntimeError::InvalidValue(
             "轨道货运的地点必须是星球".into(),
         ));
     }
+    cargo_item(item)?;
     if let Some(store) = store {
-        validate_location(store, location)?;
         require_id(store, PrototypeGroup::Item, "物品", item)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cargo_item(item: &IdWithQuality) -> Result<(), RuntimeError> {
+    if item.id.is_empty() || item.quality.is_empty() {
+        return Err(RuntimeError::InvalidValue(
+            "轨道货运的物品和品质不能为空".into(),
+        ));
     }
     Ok(())
 }
@@ -664,7 +675,6 @@ pub(crate) fn validate_beacon_plan(
 
 fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<(), RuntimeError> {
     match action {
-        FactoryAction::AddMechanic(new) => validate_initial(store, new),
         FactoryAction::Table(action) => check_table(action, |flow| require_flow(store, flow)),
         FactoryAction::Context(context) => match context {
             FactoryContextAction::SetPlanet { planet } => match planet {
@@ -682,8 +692,17 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
 /// Only inspect the keys carried by this edit. Old placeholders can still
 /// be removed, replaced, or restored by undo. No catalog is needed to
 /// distinguish those placeholders from a not-yet-installed mod name.
-pub(crate) fn offline_tables(message: &AppMessage) -> Result<(), RuntimeError> {
+pub(crate) fn offline(message: &AppMessage) -> Result<(), RuntimeError> {
     match message {
+        AppMessage::Edit {
+            target,
+            action: ScopeAction::AddMechanic { location, mechanic },
+            ..
+        } => validate_initial(None, *target, location.as_ref(), mechanic),
+        AppMessage::Universe {
+            action: crate::UniverseAction::SetMechanicLocation { location, .. },
+            ..
+        } => validate_location(None, location),
         AppMessage::Factory {
             action: FactoryAction::Table(action),
             ..
@@ -700,12 +719,7 @@ fn located_flow(
     store: Option<&PrototypeStore>,
     flow: &metatorio_core::LocatedDualVar,
 ) -> Result<(), RuntimeError> {
-    if matches!(&flow.location, metatorio_core::Location::Planet(name) if name.is_empty()) {
-        return Err(RuntimeError::InvalidValue("星球名称不能为空".into()));
-    }
-    if let Some(store) = store {
-        validate_location(store, &flow.location)?;
-    }
+    validate_location(store, &flow.location)?;
     check_flow(store, &flow.flow)
 }
 
@@ -892,9 +906,42 @@ pub(crate) fn validate_heat_temperature(
     Ok(())
 }
 
-fn validate_initial(store: &PrototypeStore, new: &crate::NewMechanic) -> Result<(), RuntimeError> {
-    for field in &new.fields {
-        validate_mechanic(store, field)?;
+/// Check the scope before reserving a World ID. The cargo item is
+/// mandatory even offline. Local templates may start with no values.
+fn validate_initial(
+    store: Option<&PrototypeStore>,
+    target: AnalysisScope,
+    location: Option<&metatorio_core::Location>,
+    new: &crate::NewMechanic,
+) -> Result<(), RuntimeError> {
+    match (target, location) {
+        (AnalysisScope::Factory(_), Some(_)) => {
+            return Err(RuntimeError::InvalidOperation(
+                "普通工厂的机制不能单独指定地点",
+            ));
+        }
+        (AnalysisScope::Universe(_), None) => {
+            return Err(RuntimeError::InvalidOperation("宇宙工厂的机制需要指定地点"));
+        }
+        _ => {}
+    }
+    if let crate::ActivityKind::Cargo(_) = new.kind {
+        let location =
+            location.ok_or(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"))?;
+        let [MechanicAction::Select(SelectionEdit::Item(item))] = new.fields.as_slice() else {
+            return Err(RuntimeError::InvalidOperation(
+                "轨道货运必须且只能选择一件物品及其品质",
+            ));
+        };
+        return cargo(store, location, item);
+    }
+    if let Some(site) = location {
+        validate_location(store, site)?;
+    }
+    if let Some(store) = store {
+        for field in &new.fields {
+            validate_mechanic(store, field)?;
+        }
     }
     Ok(())
 }

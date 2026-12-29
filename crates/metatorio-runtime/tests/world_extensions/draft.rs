@@ -45,9 +45,11 @@ fn draft(rt: &Runtime) -> PreparedProject {
                     target: None,
                     action: SettingAction::replace::<fields::TimeScale>(TimeScale::Hours),
                 },
-                row(FactoryAction::AddMechanic(NewMechanic::new(
-                    MechanicKind::Boiler,
-                ))),
+                AppMessage::edit(
+                    project,
+                    factory,
+                    NewMechanic::new(MechanicKind::Boiler).at(None),
+                ),
                 row(FactoryAction::Table(TableAction::Target(
                     TargetAction::add(DualVar::Heat, 3.),
                 ))),
@@ -188,11 +190,11 @@ fn new_project_commands_cannot_escape_the_draft_or_schedule_host_work() {
             "staged".into(),
             |project, factory| {
                 // Allocate one valid provisional row before the failing message.
-                let add = AppMessage::Factory {
+                let add = AppMessage::edit(
                     project,
                     factory,
-                    action: FactoryAction::AddMechanic(NewMechanic::new(MechanicKind::Boiler)),
-                };
+                    NewMechanic::new(MechanicKind::Boiler).at(None),
+                );
                 let message = bad(project, factory);
                 attempted = Some(message.clone());
                 vec![add, message]

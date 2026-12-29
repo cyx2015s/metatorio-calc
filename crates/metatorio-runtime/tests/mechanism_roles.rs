@@ -287,21 +287,14 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
         let mut runtime = Runtime::new();
         runtime.replace_workspace(session()).unwrap();
         let submit = |field| {
-            let mechanic = NewMechanic {
-                kind: MechanicKind::Boiler,
-                fields: vec![field],
-            };
-            match scope {
-                AnalysisScope::Factory(factory) => AppMessage::Factory {
-                    project: PROJECT,
-                    factory,
-                    action: FactoryAction::AddMechanic(mechanic),
-                },
-                AnalysisScope::Universe(_) => universe(UniverseAction::AddMechanic {
-                    location: Location::Space,
-                    mechanic,
-                }),
-            }
+            let location = matches!(scope, AnalysisScope::Universe(_)).then_some(Location::Space);
+            AppMessage::edit(
+                PROJECT,
+                scope,
+                NewMechanic::new(MechanicKind::Boiler)
+                    .with(field)
+                    .at(location),
+            )
         };
         let before = runtime.state().checkpoint();
         let guard = runtime.edit_guard(PROJECT).unwrap();
@@ -363,14 +356,11 @@ fn new_factories_are_empty_and_explicit_drafts_round_trip_all_roles() {
     let mut drafts = Vec::new();
     for kind in MechanicKind::ALL {
         let created = state
-            .dispatch(AppMessage::Factory {
-                project: PROJECT,
+            .dispatch(AppMessage::edit(
+                PROJECT,
                 factory,
-                action: FactoryAction::AddMechanic(NewMechanic {
-                    kind,
-                    fields: vec![],
-                }),
-            })
+                NewMechanic::new(kind).at(None),
+            ))
             .unwrap()
             .created;
         assert_eq!(created.mechanics.len(), 1);
@@ -400,23 +390,63 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
     let scope = AnalysisScope::Universe(UNIVERSE);
     let planet = Location::Planet("coast".into());
     let item = IdWithQuality::new("cargo", "rare");
-    for export in [true, false] {
-        let add = |location, item| {
-            universe(if export {
-                UniverseAction::AddRocketExport { location, item }
-            } else {
-                UniverseAction::AddOrbitalDrop { location, item }
-            })
-        };
+    for direction in [Transport::RocketExport, Transport::OrbitalDrop] {
+        let select = |item| MechanicAction::Select(SelectionEdit::Item(item));
+        let draft = NewMechanic::new(direction);
+        let shipment = draft.clone().with(select(item.clone()));
+        let add = |row: NewMechanic| AppMessage::edit(PROJECT, scope, row.at(Some(planet.clone())));
         let before = state.checkpoint();
         for bad in [
-            add(Location::Space, item.clone()),
-            add(planet.clone(), IdWithQuality::default()),
+            AppMessage::edit(PROJECT, scope, shipment.clone().at(Some(Location::Space))),
+            AppMessage::edit(
+                PROJECT,
+                scope,
+                shipment.clone().at(Some(Location::planet(""))),
+            ),
+            AppMessage::edit(PROJECT, scope, shipment.clone().at(None)),
+            AppMessage::edit(PROJECT, FACTORY, shipment.clone().at(None)),
+            add(draft.clone().with(select(IdWithQuality::default()))),
+            add(draft.clone().with(select(IdWithQuality::new("cargo", "")))),
+            add(draft),
+            add(shipment.clone().with(select("other".into()))),
+            add(shipment
+                .clone()
+                .with(MechanicAction::Select(SelectionEdit::Machine(
+                    "silo".into(),
+                )))),
         ] {
             assert!(state.dispatch(bad).is_err());
             assert_eq!(state.checkpoint(), before);
         }
-        state.dispatch(add(planet.clone(), item.clone())).unwrap();
+        let id = state.dispatch(add(shipment)).unwrap().created.mechanics[0];
+        let move_to = |location| {
+            universe(UniverseAction::SetMechanicLocation {
+                mechanic: id,
+                location,
+            })
+        };
+        let change = |item| {
+            AppMessage::edit(
+                PROJECT,
+                scope,
+                ScopeAction::Mechanic {
+                    mechanic: id,
+                    action: select(item),
+                },
+            )
+        };
+        let inserted = state.checkpoint();
+        for bad in [
+            move_to(Location::planet("")),
+            move_to(Location::Space),
+            change(IdWithQuality::new("", "rare")),
+            change(IdWithQuality::new("cargo", "")),
+        ] {
+            assert!(state.dispatch(bad).is_err());
+            assert_eq!(state.checkpoint(), inserted);
+        }
+        assert!(state.dispatch(change("other".into())).unwrap().changed);
+        assert!(state.dispatch(change(item.clone())).unwrap().changed);
     }
     let project = state.read_snapshot().export_project(PROJECT).unwrap();
     let reopened =
@@ -434,6 +464,35 @@ fn offline_shipments_preserve_direction_without_acquiring_local_roles() {
                 _ => panic!("direction changed"),
             };
             assert_eq!(cargo, &item);
+        }
+    }
+}
+
+#[test]
+fn offline_item_drafts_can_still_select_and_clear_the_same_role_as_cargo() {
+    let mut state = session();
+    for scope in BOTH {
+        let site = matches!(scope, AnalysisScope::Universe(_)).then_some(Location::Space);
+        let draft = NewMechanic::new(MechanicKind::ItemFuel).at(site);
+        let id = state
+            .dispatch(AppMessage::edit(PROJECT, scope, draft))
+            .unwrap()
+            .created
+            .mechanics[0];
+        for item in [IdWithQuality::new("fuel", "rare"), IdWithQuality::default()] {
+            let edit = ScopeAction::Mechanic {
+                mechanic: id,
+                action: MechanicAction::Select(SelectionEdit::Item(item.clone())),
+            };
+            assert!(
+                state
+                    .dispatch(AppMessage::edit(PROJECT, scope, edit))
+                    .unwrap()
+                    .changed
+            );
+            let inserted = state.read_scope(PROJECT, scope).unwrap().row(1);
+            assert_eq!(inserted.id, id);
+            assert_eq!(inserted.local().unwrap().item, Some(&item));
         }
     }
 }

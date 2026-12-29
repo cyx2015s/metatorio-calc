@@ -125,35 +125,18 @@ fn disabling_fast_at_the_lake_does_not_remove_the_quiet_mode() {
         doc["projects"][0]["planning"]["preserve_existing_mechanics"] = json!(true);
         let mut rt = setup(doc, with_tile(), data(true, true));
         mode.install(&mut rt);
-        let fast = || NewMechanic {
-            kind: MechanicKind::Process,
-            fields: vec![MechanicAction::Select(SelectionEdit::Process(ProcessKey {
+        let fast = NewMechanic::new(MechanicKind::Process).with(MechanicAction::Select(
+            SelectionEdit::Process(ProcessKey {
                 provider: "sorter".into(),
                 revision: 4,
                 id: "fast".into(),
-            }))],
-        };
-        for (scope, action) in [
-            (
-                metatorio_runtime::analysis::AnalysisScope::from(F),
-                AppMessage::Factory {
-                    project: P,
-                    factory: F,
-                    action: FactoryAction::AddMechanic(fast()),
-                },
-            ),
-            (
-                U.into(),
-                AppMessage::Universe {
-                    project: P,
-                    universe: U,
-                    action: UniverseAction::AddMechanic {
-                        location: Location::planet("nauvis"),
-                        mechanic: fast(),
-                    },
-                },
-            ),
+            }),
+        ));
+        for (scope, location) in [
+            (metatorio_runtime::analysis::AnalysisScope::from(F), None),
+            (U.into(), Some(Location::planet("nauvis"))),
         ] {
+            let action = AppMessage::edit(P, scope, fast.clone().at(location));
             let id = rt.dispatch(action).unwrap().created.mechanics[0];
             rt.dispatch(AppMessage::edit(
                 P,

@@ -623,10 +623,12 @@ mod tests {
         use crate::{MechanicKind, MechanicListAction, analysis::AnalysisScope};
         let mut rt = runtime();
         compare(&mut rt, 29.);
-        edit(
-            &mut rt,
-            FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-        );
+        rt.dispatch(AppMessage::edit(
+            P,
+            F,
+            crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+        ))
+        .unwrap();
         let mechanic = rt
             .state
             .read_scope(P, AnalysisScope::Factory(F))

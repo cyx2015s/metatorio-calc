@@ -24,6 +24,26 @@ fn create(f: &mut Frame, rt: &mut Runtime) -> MechanicId {
     *id
 }
 
+fn assert_insert(
+    f: &Frame,
+    scope: Scope,
+    location: Option<Location>,
+    kind: ActivityKind,
+    choice: SelectionEdit,
+) {
+    let Some(Intent::Adjust { message, .. }) = &f.action else {
+        panic!("selecting a primary component must submit the complete new row")
+    };
+    let new = NewMechanic {
+        kind,
+        fields: vec![MechanicAction::Select(choice)],
+    };
+    assert_eq!(
+        message,
+        &AppMessage::edit(scope.project, scope.target, new.at(location))
+    );
+}
+
 const LAST: &str = "batch-18446744073709551615";
 
 fn empty() -> (Runtime, [Scope; 2]) {
@@ -151,6 +171,83 @@ fn catalog_reinstall_invalidates_a_staged_first_row_even_if_the_same_key_returns
 }
 
 #[test]
+fn first_selection_is_one_guarded_insert_and_one_history_step() {
+    for (scope, location) in [
+        (Scope::new(P, FactoryId(2)), None),
+        (
+            Scope::new(P, UniverseId(2)),
+            Some(Location::Planet("nauvis".into())),
+        ),
+    ] {
+        let mut rt = press();
+        let before = rt.state().read_snapshot();
+        let mut f = open(&rt, scope);
+        f.click("种植");
+        f.events(vec![]);
+        assert!(!visible(&mut f, "plain"));
+        assert!(visible(&mut f, "匹配 2 项"));
+        f.click("rare");
+        f.type_in("搜索原型名", "SECOND");
+        assert!(visible(&mut f, "匹配 1 项"));
+        assert!(f.action.is_none() && before.is_current(rt.state()));
+        f.click("second-seed");
+        let seed = IdWithQuality::new("second-seed", "rare");
+        assert_insert(
+            &f,
+            scope,
+            location.clone(),
+            MechanicKind::Plant.into(),
+            SelectionEdit::Item(seed.clone()),
+        );
+        let id = create(&mut f, &mut rt);
+        let check = |rt: &Runtime| {
+            let rows = rt.state().read_scope(P, scope.target).unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.row(1).id, id);
+            assert_eq!(rows.row(1).location, location.as_ref());
+            assert_eq!(rows.row(1).local().unwrap().item, Some(&seed));
+        };
+        check(&rt);
+        rt.undo().unwrap();
+        assert_eq!(rt.state().read_scope(P, scope.target).unwrap().len(), 1);
+        rt.redo().unwrap();
+        check(&rt);
+    }
+}
+
+#[test]
+fn back_and_cancel_discard_only_the_picker_and_an_empty_list_never_means_all() {
+    let mut rt = press();
+    let scope = Scope::new(P, FactoryId(2));
+    let before = rt.state().read_snapshot();
+    let mut f = open(&rt, scope);
+    f.click("种植");
+    f.events(vec![]);
+    f.click("rare");
+    f.type_in("搜索原型名", "first");
+    f.click("返回类型");
+    f.events(vec![]);
+    f.click("流体燃料");
+    f.events(vec![]);
+    assert!(visible(&mut f, "oil"));
+    assert!(!visible(&mut f, "water"));
+    assert!(!visible(&mut f, "rare"));
+    f.click("取消添加");
+    assert!(f.action.is_none() && before.is_current(rt.state()));
+
+    let mut f = open(&rt, scope);
+    f.click("变质");
+    f.events(vec![]);
+    assert!(visible(&mut f, "匹配 0 项"));
+    assert!(!visible(&mut f, "plain"));
+    assert!(f.action.is_none());
+    f.click("添加空白草稿");
+    create(&mut f, &mut rt);
+    let row = rt.state().read_scope(P, scope.target).unwrap().row(1);
+    assert_eq!(row.local(), MechanicKind::Spoil.defaults());
+}
+
+#[test]
 fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
     let factory = Scope::new(P, FactoryId(2));
     let universe = Scope::new(P, UniverseId(2));
@@ -166,13 +263,23 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
         assert!(!visible(&mut f, absent));
     }
     f.click("采矿");
+    f.events(vec![]);
+    assert!(f.action.is_none());
+    assert!(!visible(&mut f, "panel"));
+    f.click("petroleum");
     let id = create(&mut f, &mut rt);
     let rows = rt.state().read_scope(P, factory.target).unwrap();
     assert_eq!(rows.row(1).id, id);
     assert_eq!(rows.row(1).local().unwrap().kind, MechanicKind::Mining);
+    let mining = rows.row(1).local().unwrap();
+    assert_eq!(mining.resource.map(String::as_str), Some("petroleum"));
+    assert_eq!(mining.machine, Some(&IdWithQuality::from("pump")));
     assert_eq!(rt.state().read_scope(P, universe.target).unwrap().len(), 0);
 
-    for direction in ["火箭发运", "轨道投送"] {
+    for (direction, transport) in [
+        ("火箭发运", Transport::RocketExport),
+        ("轨道投送", Transport::OrbitalDrop),
+    ] {
         let mut f = open(&rt, universe);
         f.click("地点 · nauvis");
         f.click("太空");
@@ -185,6 +292,13 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
         f.events(vec![]);
         f.click("rare");
         f.click("payload");
+        assert_insert(
+            &f,
+            universe,
+            Some(Location::Planet("vulcanus".into())),
+            ActivityKind::Cargo(transport),
+            SelectionEdit::Item(IdWithQuality::new("payload", "rare")),
+        );
         let id = create(&mut f, &mut rt);
         let row = rt.state().read_scope(P, universe.target).unwrap().row(0);
         assert_eq!(row.id, id);
@@ -201,10 +315,18 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
     f.click("地点 · nauvis");
     f.click("太空");
     f.click("太阳能");
+    f.events(vec![]);
+    assert!(!visible(&mut f, "engine"));
+    f.click("rare");
+    f.click("panel");
     create(&mut f, &mut rt);
     let row = rt.state().read_scope(P, universe.target).unwrap().row(0);
     assert_eq!(row.location, Some(&Location::Space));
     assert_eq!(row.local().unwrap().kind, MechanicKind::Solar);
+    assert_eq!(
+        row.local().unwrap().machine,
+        Some(&IdWithQuality::new("panel", "rare"))
+    );
 }
 
 #[test]
@@ -222,6 +344,10 @@ fn command_receipt_selects_the_created_draft_even_after_an_external_reorder() {
     click(&mut frame, "添加机制…");
     frame(vec![]);
     click(&mut frame, "采矿");
+    frame(vec![]);
+    assert_eq!(session.pending(), 0);
+    let mut frame = |events| ctx.run(input(events), |ctx| assert!(session.frame(ctx).is_none()));
+    click(&mut frame, "添加空白草稿");
     assert_eq!(session.pending(), 1);
     run_worker(&workers);
 

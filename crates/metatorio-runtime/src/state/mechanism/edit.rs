@@ -236,7 +236,12 @@ impl Production<'_> {
             }
             MechanicAction::SetFuel(fuel) => self.set_fuel(fuel),
             MechanicAction::Module(action) => self.modules(action),
-            MechanicAction::Select(SelectionEdit::Item(item)) => self.set(Item(item)),
+            MechanicAction::Select(SelectionEdit::Item(item)) => {
+                if self.world.get::<Transport>(self.entity).is_some() {
+                    crate::validate::cargo_item(&item)?;
+                }
+                self.set(Item(item))
+            }
             MechanicAction::Select(SelectionEdit::Fluid(fluid)) => self.fluid(fluid),
             MechanicAction::Select(SelectionEdit::Tile(tile)) => self.set(Tile(tile)),
             MechanicAction::Select(SelectionEdit::Accumulator(value)) => {

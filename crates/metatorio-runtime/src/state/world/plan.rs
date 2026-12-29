@@ -60,7 +60,7 @@ impl<'a> ReadRow<'a> {
             ReadContent::Local(row) => {
                 rows::check_numbers(row)?;
                 if let Some(location) = self.location {
-                    crate::validate::validate_location(store, location)?;
+                    crate::validate::validate_location(Some(store), location)?;
                 }
                 crate::validate::proposed_components(store, self.id, row)
             }

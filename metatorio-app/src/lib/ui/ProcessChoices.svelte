@@ -1,14 +1,17 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
+  import { locationKey } from "$lib/mechanics/located";
   import { processMenu } from "$lib/mechanics/process-picker";
   import type { MechanicScope } from "$lib/runtime/mechanic-commands";
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import type { MechanicEntry } from "$lib/runtime/types";
+  import type { MechanicEntry, MechanicKind } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
   import ProcessPreview from "./ProcessPreview.svelte";
 
-  let { scope, entry, close }: { scope: MechanicScope; entry?: MechanicEntry; close: () => void } = $props();
+  let { scope, entry, create, close }: { scope: MechanicScope; close: () => void } & (
+    {entry: MechanicEntry; create?: never} | {entry?: never; create: MechanicKind}
+  ) = $props();
 
   // A choice is one guarded edit. Filters only inspect complete catalog rows.
   const session = untrack(() => ({
@@ -16,9 +19,11 @@
     request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, generation: runtime.prototypeKey,
     owner: runtime.settingsOwner,
     location: scope.kind === "universe" ? entry?.location ?? runtime.universeAddLocation : undefined,
-    id: entry?.id, key: entry?.mechanic.process, machine: entry?.mechanic.machine,
+    id: entry?.id, create, key: entry?.mechanic.process, machine: entry?.mechanic.machine,
   }));
   const active = $derived(runtime.settingsOwner === session.owner && entry?.id === session.id
+    && create === session.create
+    && (scope.kind !== "universe" || locationKey(entry ? entry.location : runtime.universeAddLocation) === locationKey(session.location))
     && runtime.prototypeKey === session.generation && runtime.catalogIndex === session.catalog);
   $effect(() => {
     if (!active) close();
@@ -57,10 +62,12 @@
     if (!active) return;
     close();
     const { commands, id, location } = session;
-    const result = id == null
-      ? commands.addMechanic({ kind: "process", fields: [{ select: { role: "process", value: process } }] }, location)
-      : commands.setProcess(id, process);
-    void result.catch(() => {}); // runtime.lastError
+    if (session.create) {
+      void commands.addMechanic({ kind: session.create, fields: [{ select: { role: "process", value: process } }] }, location)
+        .catch(() => {}); // runtime.lastError
+    } else if (id != null) {
+      void commands.setProcess(id, process).catch(() => {});
+    }
   }
 </script>
 

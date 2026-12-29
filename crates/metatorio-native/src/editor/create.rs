@@ -2,34 +2,38 @@
 //! choices live here. The runtime initializes components and owns the ID.
 use super::{
     Intent, Scope, View, WARN,
-    catalog::Search,
-    fields::{editor_qualities, production::Modes, routes::choose_location},
+    fields::{
+        production::{Modes, Names},
+        routes::choose_location,
+    },
 };
 use egui::{Button, Context, Label, ScrollArea, Ui};
-use metatorio_core::{IdWithQuality, Location, Processes};
+use metatorio_core::{Location, Processes};
 use metatorio_data::store::{PrototypeGroup as Group, PrototypeStore};
 use metatorio_runtime::{
-    AppMessage, EditGuard, FactoryAction, NewMechanic, UniverseAction,
+    AppMessage, EditGuard, NewMechanic,
     analysis::AnalysisScope,
-    editor::{ActivityKind, Form, PrototypeRole, forms},
-    state::mechanism::Transport,
+    editor::{Form, PrototypeRole, forms},
 };
+
+enum Choices {
+    DraftOnly,
+    Names(Names),
+    Modes(Modes),
+}
 
 pub(super) struct Panel {
     pub scope: Scope,
     pub base: EditGuard,
     title: String,
     location: Option<Location>,
-    selected: Option<&'static Form>,
-    modes: Option<Modes>,
-    items: Option<Search>,
-    quality: String,
+    selected: Option<(&'static Form, Choices)>,
     pub error: Option<String>,
 }
 
 impl Panel {
     pub(super) fn browsing_processes(&self) -> bool {
-        self.modes.is_some()
+        matches!(self.selected, Some((_, Choices::Modes(_))))
     }
 
     pub(super) fn open(state: &View, scope: Scope) -> Option<Self> {
@@ -47,9 +51,6 @@ impl Panel {
             title: super::scope_title(state, scope)?,
             location,
             selected: None,
-            modes: None,
-            items: None,
-            quality: String::new(),
             error: None,
         })
     }
@@ -97,7 +98,7 @@ impl Panel {
                 let labels = state.labels(self.scope.project);
                 if let Some(at) = &mut self.location {
                     if let Some(store) = store {
-                        let local = self.selected.is_none_or(|f| !f.cargo);
+                        let local = self.selected.as_ref().is_none_or(|(f, _)| !f.cargo);
                         if let Some(chosen) = choose_location(ui, store, at, local) {
                             *at = chosen;
                         }
@@ -126,31 +127,16 @@ impl Panel {
             });
         let close = !submitting && action.is_none() && (close || modal.should_close());
         (
-            action.map(|message| Intent::Adjust {
-                message,
+            action.map(|mechanic| Intent::Adjust {
+                message: AppMessage::edit(
+                    self.scope.project,
+                    self.scope.target,
+                    mechanic.at(self.location.clone()),
+                ),
                 base: self.base.clone(),
             }),
             close,
         )
-    }
-
-    fn local(&self, mechanic: NewMechanic) -> Option<AppMessage> {
-        let project = self.scope.project;
-        Some(match self.scope.target {
-            AnalysisScope::Factory(factory) => AppMessage::Factory {
-                project,
-                factory,
-                action: FactoryAction::AddMechanic(mechanic),
-            },
-            AnalysisScope::Universe(universe) => AppMessage::Universe {
-                project,
-                universe,
-                action: UniverseAction::AddMechanic {
-                    location: self.location.clone()?,
-                    mechanic,
-                },
-            },
-        })
     }
 
     fn choose(
@@ -159,28 +145,24 @@ impl Panel {
         rows: crate::project::Rows<'_>,
         store: Option<&PrototypeStore>,
         labels: Option<&metatorio_shell::app::CatalogLabels>,
-    ) -> Option<AppMessage> {
-        let Some(form) = self.selected else {
+    ) -> Option<NewMechanic> {
+        let Some((form, choices)) = &mut self.selected else {
             let form = menu(ui, store, self.location.as_ref())?;
             self.error = None;
             ui.ctx().request_repaint();
-            if form
-                .selectors
-                .iter()
-                .any(|s| s.role == PrototypeRole::Process)
-            {
-                self.modes = Some(Modes::new(store?, None));
-            } else if let ActivityKind::Local(kind) = form.kind {
-                return self.local(NewMechanic::new(kind));
-            } else {
-                let mut items = Search::new(form.selectors.first()?.group());
-                items.bind(store?);
-                self.items = Some(items);
-                self.quality = editor_qualities(store).into_iter().next()?;
-            }
-            self.selected = Some(form);
+            let choices = match (store, form.selectors.first()) {
+                (Some(store), Some(field)) if field.role == PrototypeRole::Process => {
+                    Choices::Modes(Modes::new(store, None))
+                }
+                (Some(store), Some(field)) => {
+                    Choices::Names(Names::fresh(store, field, form.kind.initial()?)?)
+                }
+                _ => Choices::DraftOnly,
+            };
+            self.selected = Some((form, choices));
             return None;
         };
+        let form = *form;
         if ui
             .horizontal(|ui| {
                 let back = ui.button("返回类型").clicked();
@@ -190,72 +172,30 @@ impl Panel {
             .inner
         {
             self.selected = None;
-            self.modes = None;
-            self.items = None;
             self.error = None;
             return None;
         }
-        let store = store?;
-        match form.kind {
-            ActivityKind::Local(kind) => {
-                let edit = self.modes.as_mut()?.show(
-                    ui,
-                    store,
-                    rows,
-                    self.location.as_ref(),
-                    None,
-                    labels,
-                )?;
-                self.local(NewMechanic::new(kind).with(edit))
-            }
-            ActivityKind::Cargo(direction) => {
-                let AnalysisScope::Universe(universe) = self.scope.target else {
-                    return None;
-                };
-                let location @ Location::Planet(_) = self.location.as_ref()? else {
-                    return None;
-                };
-                let selector = form.selectors.first()?;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("品质");
-                    for q in editor_qualities(Some(store)) {
-                        ui.selectable_value(&mut self.quality, q.clone(), q);
-                    }
-                });
-                ui.weak("选择物品后添加货运。");
-                let mut picked = None;
-                let items = self.items.as_mut()?;
-                items.input(ui);
-                items.show(
-                    ui,
-                    store,
-                    |record| selector.accepts(record),
-                    |ui, record| {
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 25.],
-                                Button::new(&record.name).truncate(),
-                            )
-                            .on_hover_text(&record.name)
-                            .clicked()
-                        {
-                            picked = Some(IdWithQuality::new(&record.name, &self.quality));
-                        }
-                    },
-                );
-                let item = picked?;
-                let location = location.clone();
-                let action = match direction {
-                    Transport::RocketExport => UniverseAction::AddRocketExport { location, item },
-                    Transport::OrbitalDrop => UniverseAction::AddOrbitalDrop { location, item },
-                };
-                Some(AppMessage::Universe {
-                    project: self.scope.project,
-                    universe,
-                    action,
-                })
-            }
+        if !form.cargo
+            && !matches!(choices, Choices::Modes(_))
+            && ui.button("添加空白草稿").clicked()
+        {
+            return Some(NewMechanic::new(form.kind));
         }
+        let edit = match choices {
+            Choices::DraftOnly => return None,
+            Choices::Modes(modes) => {
+                modes.show(ui, store?, rows, self.location.as_ref(), None, labels)?
+            }
+            Choices::Names(names) => {
+                if form.cargo {
+                    ui.weak("选择物品后添加货运。");
+                } else {
+                    ui.weak(format!("{}后添加机制。", form.selectors.first()?.title));
+                }
+                names.create(ui, store?, form.kind.initial()?)?
+            }
+        };
+        Some(NewMechanic::new(form.kind).with(edit))
     }
 }
 
@@ -266,7 +206,11 @@ fn menu(
 ) -> Option<&'static Form> {
     let has_modes = store.is_some_and(|s| Processes::modes(s).next().is_some());
     let mut picked = None;
-    ui.weak("选择类型后可在右侧配置新机制。生产方式和货运需先选定工作点或物品。");
+    ui.weak(if store.is_some() {
+        "选择类型和首个组件后添加。其他设置可在右侧继续编辑。"
+    } else {
+        "未加载游戏目录。选择类型后可添加空白草稿。"
+    });
     let all = forms();
     for (i, first) in all.iter().enumerate() {
         if all[..i].iter().any(|f| f.group == first.group) {
@@ -277,7 +221,10 @@ fn menu(
             .filter(|f| {
                 f.group == first.group
                     && (!f.cargo || location.is_some())
-                    && (has_modes || !f.selectors.iter().any(|s| s.role == PrototypeRole::Process))
+                    && (has_modes
+                        || f.selectors
+                            .first()
+                            .is_none_or(|s| s.role != PrototypeRole::Process))
             })
             .peekable();
         if group.peek().is_none() {

@@ -8,6 +8,16 @@ import type {
 
 type MechanicDocument = FactoryDocument | UniverseDocument;
 
+type ReferenceField = Exclude<Selector, {role: "process"}>;
+
+/** First choices and later edits use the same value representation. */
+export function prototypeSelection(field: ReferenceField, id: string, quality = "normal"): MechanicAction {
+  const select = field.graded
+    ? { role: field.role, value: { id, quality } }
+    : { role: field.role, value: id };
+  return { select };
+}
+
 export interface MechanicScope { readonly project: ProjectId; readonly factory: FactoryId; readonly kind?: "universe" }
 
 export function scopeTarget({ factory, kind }: MechanicScope): AnalysisScope {
@@ -57,12 +67,9 @@ export class MechanicCommands {
   }
 
   async addMechanic(mechanic: NewMechanic, location?: Location): Promise<MechanicId | undefined> {
-    const { project, factory } = this.scope;
-    const result = await this.dispatch(this.scope.kind === "universe"
-      ? { scope: "universe", action: { project, universe: factory, action: {
-          "add-mechanic": { location: location ?? this.host.universeAddLocation(), mechanic },
-        } } }
-      : { scope: "factory", action: { project, factory, action: { "add-mechanic": mechanic } } });
+    const destination = this.scope.kind === "universe"
+      ? { location: location ?? this.host.universeAddLocation() } : {};
+    const result = await this.send({ "add-mechanic": { ...destination, mechanic } });
     return result.created.mechanics[0];
   }
 
@@ -110,12 +117,9 @@ export class MechanicCommands {
 
   /** The same typed action is used for a trial and for its guarded commit.
    * A selector binds a component, never a particular kind of production. */
-  prototypeEdit(mechanic: MechanicId, field: Exclude<Selector, {role: "process"}>,
+  prototypeEdit(mechanic: MechanicId, field: ReferenceField,
     id: string, quality = "normal"): FieldChange {
-    const select = field.graded
-      ? { role: field.role, value: { id, quality } }
-      : { role: field.role, value: id };
-    return this.proposal(mechanic, { select });
+    return this.proposal(mechanic, prototypeSelection(field, id, quality));
   }
 
   inheritPrototype(mechanic: MechanicId, role: Selector["role"]): FieldChange {

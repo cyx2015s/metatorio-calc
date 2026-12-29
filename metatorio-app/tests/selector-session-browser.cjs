@@ -219,10 +219,62 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     await modal.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);
     await page.close();
+    await checkInitialChoices(browser, url);
     await checkMechanicEdits(browser, url);
     await checkProcessEdits(browser, url);
     console.log('Selector sessions passed: draft lifecycle, scoped callbacks, keyboard loop, disposal, complete process choices and stale requests.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
+
+async function checkInitialChoices(browser, url) {
+  const page = await browser.newPage({viewport:{width:1540,height:960}});
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await seed(page, 1);
+  await page.addInitScript(() => {
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    const game = window.first = {requests:[], writes:[]};
+    ipc.invoke = async (command,args) => {
+      if (command === 'mechanic_options' && args.mechanic?.create) {
+        game.requests.push(structuredClone(args));
+        if (args.mechanic.create === 'plant' && game.requests.length === 1)
+          return {kind:'prototype',role:'item',names:[]};
+        await new Promise(resolve => game.release = resolve);
+        return {kind:'prototype',role:'item',names:['iron-plate']};
+      }
+      if (command === 'dispatch' && args.message.action?.action?.['add-mechanic']) {
+        game.writes.push(structuredClone(args));
+        return {revision:1,history:{},changed:true,commands:[],created:{mechanics:[50]}};
+      }
+      return invoke(command,args);
+    };
+  });
+  await page.goto(url);
+  await page.locator('.mech-card').first().waitFor();
+  const add = page.locator('[data-guide="manual"]');
+  const plant = page.locator('.mech-add-menu').getByRole('button',{name:'种植',exact:true});
+  const open = async () => { await add.click(); await plant.click(); };
+  await open();
+  await page.getByText('当前配置下没有可用的物品',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(() => first.requests.map(c => [c.mechanic,c.field])),
+    [[{create:'plant'},{prototype:'item'}]]);
+  await open();
+  await page.waitForFunction(() => !!first.release);
+  await add.click();
+  await page.getByLabel('添加空白草稿').check();
+  await page.evaluate(() => first.release());
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await page.getByRole('dialog',{name:'选择种子'}).count(),0,'a superseded lookup must not steal focus');
+  assert.equal(await page.evaluate(() => first.writes.length),0);
+  await plant.click();
+  await page.waitForFunction(() => first.writes.length === 1);
+  const {writes,requests} = await page.evaluate(() => ({writes:first.writes,requests:first.requests}));
+  assert.equal(requests.length,2, 'an explicit empty draft needs no catalog query');
+  assert.deepEqual(writes[0].message,{scope:'edit',action:{project:1,target:{factory:2},action:{
+    'add-mechanic':{mechanic:{kind:'plant'}},
+  }}});
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
 
 async function checkProcessEdits(browser, url) {
   const page = await browser.newPage({viewport: {width: 1600, height: 1000}});
@@ -365,15 +417,22 @@ async function checkProcessEdits(browser, url) {
     process:{provider:'external',revision:4,id:'closed'}});
   assert.equal((await writes()).length,2,'a preview does not add a row');
   await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'space'}}));
+  await page.locator('.picker').waitFor({state:'detached'});
+  assert.equal((await writes()).length, 2, 'changing the site cancels an uncommitted operating point');
+  await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'planet',name:'fulgora'}}));
+  await add.click();
+  await chooseProcess.click();
+  await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
   await page.locator('.picker .choice').click();
   await committed(3);
-  assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'universe',action:{
-    project:1,universe:7,action:{'add-mechanic':{
+  assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'edit',action:{
+    project:1,target:{universe:7},action:{'add-mechanic':{
       location:{kind:'planet',name:'fulgora'},mechanic:{kind:'process',fields:[{
         select:{role:'process',value:{provider:'external',revision:4,id:'closed'}},
       }]},
     }},
   }}});
+  await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'space'}}));
   await open(101);
   await dialog.getByLabel('品质').selectOption('rare');
   await inspect.click();
@@ -557,8 +616,13 @@ async function checkMechanicEdits(browser, url) {
         game.waiting = true;
         await game.hold;
       }
-      if (command === 'dispatch' && args.message.scope === 'factory' && args.message.action.action['add-mechanic']) {
-        game.rows.push({...structuredClone(game.rows[0]), id:901});
+      if (command === 'dispatch' && args.message.action?.action?.['add-mechanic']) {
+        const {expected, message} = JSON.parse(JSON.stringify(args));
+        game.writes.push({expected, message});
+        const {kind, fields} = message.action.action['add-mechanic'].mechanic;
+        const recipe = fields.find(f => f.select?.role === 'recipe').select.value;
+        game.rows.push({id:901, enabled:true, mechanic:{type:kind, recipe,
+          machine:{id:'assembling-machine-2',quality:'normal'}, modules:{modules:[],beacons:[]}, fuel:null}});
         game.revision++;
         await new Promise(resolve => game.releaseAdd = resolve);
         return {revision:game.revision, changed:true, history:{}, commands:[], created:{mechanics:[901]}};
@@ -738,24 +802,31 @@ async function checkMechanicEdits(browser, url) {
   assert.deepEqual((await writes())[5].edit.action, {'set-fuel': null});
   await page.keyboard.press('Escape');
 
-  // The first dispatch receipt can arrive after the next writer's change
-  // notification. The new-row picker must still belong to our own addition.
+  // Pick before inserting. The receipt can arrive after another writer's
+  // notification, but neither row should require a follow-up field edit.
   await page.getByTitle('选择机制类型并添加到当前工厂').click();
   await page.locator('.mech-add-menu').getByRole('button', {name:'配方', exact:true}).click();
+  await modal.getByLabel('搜索原型').fill('steel-plate');
+  assert.equal((await writes()).length, 6);
+  await modal.getByRole('button', {name:'钢材', exact:true}).dblclick();
   await page.waitForFunction(() => !!window.game.releaseAdd);
+  assert.deepEqual((await writes())[6], {expected:guard(7),message:{scope:'edit',action:{
+    project:1, target:{factory:2}, action:{'add-mechanic':{mechanic:{kind:'recipe',fields:[
+      {select:{role:'recipe',value:{id:'steel-plate',quality:'normal'}}},
+    ]}}},
+  }}});
   await page.evaluate(async () => {
     const game = window.game;
-    game.rows.push({...structuredClone(game.rows.at(-1)), id:902});
+    game.rows.push({...structuredClone(game.rows[0]), id:902});
     game.revision++;
     await game.runtime.refresh();
     game.releaseAdd();
   });
-  await modal.getByLabel('搜索原型').fill('steel-plate');
-  await modal.getByRole('button', {name:'钢材', exact:true}).dblclick();
   await committed(7);
-  assert.equal((await writes())[6].edit.mechanic, 901);
-  assert.deepEqual(await page.evaluate(() => window.game.rows.slice(-2).map(r => r.mechanic.recipe.id)),
-    ['steel-plate', 'iron-plate']);
+  assert.equal((await writes()).length, 7);
+  await modal.waitFor({state:'detached'});
+  assert.deepEqual(await page.evaluate(() => window.game.rows.slice(-2).map(r => [r.id, r.mechanic.recipe.id])),
+    [[901,'steel-plate'], [902,'iron-plate']]);
 
   // The saved machine still carries rare, but only normal is available.
   // Opening or cancelling repair must not silently change its quality.

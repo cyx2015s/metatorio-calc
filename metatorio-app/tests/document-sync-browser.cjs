@@ -312,7 +312,7 @@ function installServer({fixture, games}) {
         const u = project.universes.find(u => u.id === universe);
         const move = action.table?.['external-input']?.reorder;
         const price = action.table?.['external-input']?.['set-penalty'];
-        const cargo = action['add-rocket-export'] ?? action['add-orbital-drop'];
+        const cargo = action['add-mechanic'];
         const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
         if (action.solve === 'auto-plan') {
           if (message.scope !== 'edit' || args.expected?.revision !== revision ||
@@ -345,11 +345,16 @@ function installServer({fixture, games}) {
           if (strict === u.strict_source) return receipt;
           u.strict_source = strict;
         } else if (cargo) {
-          transports.push({universe:u.id, expected:args.expected, cargo});
+          transports.push(JSON.parse(JSON.stringify({message, expected:args.expected})));
+          if (args.expected.revision !== revision) {
+            await reply(command, null);
+            throw {code:'stale-edit', message:'文档已更新'};
+          }
+          const {location, mechanic:{kind:type, fields}} = cargo;
+          const item = fields.find(f => f.select?.role === 'item').select.value;
           const id = 700 + transports.length;
           receipt.created.mechanics.push(id);
-          const type = action['add-rocket-export'] ? 'rocket-export' : 'orbital-drop';
-          u.mechanics.push({id, enabled:true, location:cargo.location, mechanic:{type, item:cargo.item}});
+          u.mechanics.push({id, enabled:true, location, mechanic:{type, item}});
         } else throw Error('unexpected edit ' + JSON.stringify(message));
         receipt.revision = ++revision;
         receipt.changed = true;
@@ -1215,11 +1220,19 @@ async function universeEdits(browser, url) {
     runtime.catalogIndex = {...catalog, entries: [...catalog.entries,
       {kind:'planet', name:'fulgora', localized_name:'fulgora', categories:[]}]};
   });
-  for (const label of ['火箭发运', '轨道投送']) {
+  for (const [label, kind] of [['火箭发运','rocket-export'], ['轨道投送','orbital-drop']]) {
     await page.evaluate(() => window.__syncProbe.runtime.selectUniverse(7));
     const before = await page.evaluate(() => window.__syncProbe.runtime.captureEdit(1));
-    await page.getByRole('button',{name:'+ ' + label, exact:true}).click();
+    const count = await page.evaluate(() => window.__server.transports.length);
+    const add = page.getByRole('button',{name:'+ ' + label, exact:true});
     const picker = page.getByRole('dialog',{name:'选择' + label + '物品',exact:true});
+    await add.click();
+    await picker.waitFor();
+    await page.keyboard.press('Escape');
+    await picker.waitFor({state:'detached'});
+    assert.equal(await page.evaluate(() => window.__server.transports.length), count);
+    assert.deepEqual(await page.evaluate(() => window.__syncProbe.runtime.captureEdit(1)), before);
+    await add.click();
     await picker.waitFor();
     await page.evaluate(async () => {
       const {runtime:r} = window.__syncProbe, s = window.__server;
@@ -1231,12 +1244,27 @@ async function universeEdits(browser, url) {
     await picker.getByLabel('搜索原型').fill('iron-plate');
     await picker.getByRole('button',{name:'铁板',exact:true}).dblclick();
     await picker.waitFor({state:'detached'});
-    await page.waitForFunction(() => !window.__syncProbe.runtime.busy);
-    const write = await page.evaluate(() => window.__server.transports.at(-1));
-    assert.equal(write.universe, 7);
-    assert.deepEqual(write.cargo.location, {kind:'planet', name:'fulgora'});
-    assert.equal(write.cargo.item.id, 'iron-plate');
-    assert.deepEqual(write.expected, before);
+    assert.equal(await page.evaluate(() => window.__server.transports.length), count,
+      'switching destination cancels the old menu without dispatch');
+    // Independently replay the same late choice at its *original* destination.
+    // Even a caller outside the menu cannot silently upgrade its stale guard.
+    const rejected = await page.evaluate(async ({kind,before}) => {
+      const r = window.__syncProbe.runtime;
+      const commands = r.mechanicCommands({project:1, factory:7, kind:'universe'}, before);
+      return commands.addMechanic({ kind, fields:[{select:{role:'item',value:{id:'iron-plate',quality:'normal'}}}] },
+        {kind:'planet',name:'fulgora'}).then(() => false, () => true);
+    }, {kind,before});
+    assert.equal(rejected, true);
+    await page.waitForFunction(n => window.__server.transports.length > n && !window.__syncProbe.runtime.busy, count);
+    const writes = await page.evaluate(n => window.__server.transports.slice(n), count);
+    assert.deepEqual(writes, [{expected:before, message:{scope:'edit',action:{
+      project:1, target:{universe:7}, action:{'add-mechanic':{
+        location:{kind:'planet',name:'fulgora'},
+        mechanic:{kind,fields:[{select:{role:'item',value:{id:'iron-plate',quality:'normal'}}}]},
+      }},
+    }}}]);
+    assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].universes.map(u => u.mechanics.length)),
+      [0,0], 'a stale addition must not leave an empty row in either universe');
     assert.equal(await page.evaluate(() => window.__syncProbe.runtime.selectedUniverse.mechanics.length), 0);
     assert.deepEqual(await page.evaluate(() => window.__syncProbe.runtime.universeLocations.filter), {kind:'space'});
   }

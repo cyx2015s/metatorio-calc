@@ -97,7 +97,7 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
         for field in forms().iter().flat_map(|f| &f.selectors) {
             let offered = form.selectors.iter().any(|s| field.role == s.role);
             assert_eq!(
-                field.reference(row).is_some(),
+                field.reference(row.content).is_some(),
                 offered && field.role != PrototypeRole::Process,
                 "{:?} {:?}",
                 form.kind,
@@ -108,7 +108,7 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
             let role = serde_json::to_value(field.role).unwrap();
             let name = role.as_str().unwrap();
             let expected = &actual["mechanic"][name];
-            let (before, after) = match field.reference(row) {
+            let (before, after) = match field.reference(row.content) {
                 None => {
                     assert_eq!(field.role, PrototypeRole::Process);
                     continue;

@@ -170,7 +170,8 @@ async function seed(page, count, withHeat = false) {
      const {project,scope}=args.request;
      const p=doc.projects.find(p=>p.id===project);
      const table='universe' in scope?p?.universes?.find(u=>u.id===scope.universe):p?.factories?.find(f=>f.id===scope.factory);
-     const row=table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
+     const template=args.mechanic?.create;
+     const row=table && template ? {type:template} : table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
      if(!row) throw Error('missing picker row');
      if(args.field?.prototype==='item'&&row.type==='item-fuel') return {kind:'prototype',role:'item',names:['coal']};
      if(args.field?.prototype==='item'&&['tile-dispose','rocket-export','orbital-drop'].includes(row.type)) return null;

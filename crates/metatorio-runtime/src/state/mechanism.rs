@@ -18,11 +18,51 @@ pub(super) use edit::apply;
 
 /// Direction of an orbital cargo row, independent of its item and location.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Transport {
     RocketExport,
     OrbitalDrop,
+}
+
+/// A template identifies which components to attach when inserting a
+/// local activity or transport. Committed rows are read from the World.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(
+    Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema, PartialEq, Eq,
+)]
+#[serde(untagged)]
+pub enum ActivityKind {
+    Local(MechanicKind),
+    Cargo(Transport),
+}
+
+impl From<MechanicKind> for ActivityKind {
+    fn from(kind: MechanicKind) -> Self {
+        Self::Local(kind)
+    }
+}
+
+impl From<Transport> for ActivityKind {
+    fn from(direction: Transport) -> Self {
+        Self::Cargo(direction)
+    }
+}
+
+impl ActivityKind {
+    /// Share the exact initial roles between a first picker and insertion.
+    /// A cargo's placeholder is never committed without a concrete item.
+    pub fn initial(self) -> Option<super::read::ReadContent<'static>> {
+        use super::read::ReadContent;
+        static ITEM: LazyLock<IdWithQuality> = LazyLock::new(IdWithQuality::default);
+        Some(match self {
+            Self::Local(kind) => ReadContent::Local(kind.defaults()?),
+            Self::Cargo(Transport::RocketExport) => ReadContent::RocketExport(&ITEM),
+            Self::Cargo(Transport::OrbitalDrop) => ReadContent::OrbitalDrop(&ITEM),
+        })
+    }
 }
 
 /// Borrow one sparse column together with each row's stable address.

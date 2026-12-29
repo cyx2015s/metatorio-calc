@@ -33,7 +33,8 @@ fn edit_row(w: &World, scope: Entity, action: &ScopeAction) -> Option<Entity> {
         ScopeAction::Mechanic { mechanic, .. }
         | ScopeAction::ReplaceMechanic(crate::MechanicReplacement { mechanic, .. }) => *mechanic,
         ScopeAction::MechanicList(action) => action.row()?,
-        ScopeAction::SetName { .. }
+        ScopeAction::AddMechanic { .. }
+        | ScopeAction::SetName { .. }
         | ScopeAction::LocalizeSettings { .. }
         | ScopeAction::InheritSettings { .. }
         | ScopeAction::SetStrictSource { .. }
@@ -136,7 +137,7 @@ impl DocumentWorld {
                 let scope = lookup(w, project, *factory)?.1;
                 let row = match action {
                     FactoryAction::Table(edit) => table_row(w, scope, edit),
-                    FactoryAction::AddMechanic(_) | FactoryAction::Context(_) => None,
+                    FactoryAction::Context(_) => None,
                 };
                 (scope, row)
             }
@@ -149,9 +150,6 @@ impl DocumentWorld {
                     UniverseAction::SetMechanicLocation { mechanic, .. } => {
                         lookup(w, scope, *mechanic).map(|(_, row)| row)
                     }
-                    UniverseAction::AddMechanic { .. }
-                    | UniverseAction::AddRocketExport { .. }
-                    | UniverseAction::AddOrbitalDrop { .. } => None,
                 };
                 (scope, row)
             }

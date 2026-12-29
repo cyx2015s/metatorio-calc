@@ -38,7 +38,7 @@ export const commands = {
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey, location: Location | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
-	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
+	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: PickerTarget, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
@@ -104,7 +104,7 @@ export const events = {
 /* Constants */
 export const MECHANIC_FLOW_BATCH_LIMIT = 512 as const;
 
-export const PRODUCTION_FORMS = [{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"recipe","label":"配方","selectors":[{"catalog":"recipe","graded":true,"label":"配方","picker":null,"role":"recipe","selects_work":true,"title":"选择配方"},{"catalog":"machine","graded":true,"label":"制造机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择机器"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"mining","label":"采矿","selectors":[{"catalog":"resource","graded":false,"label":"资源","picker":{"prototype":"resource"},"role":"resource","selects_work":true,"title":"选择资源"},{"catalog":"mining-machine","graded":true,"label":"采矿机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择采矿机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"spoil","label":"变质","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择会变质的物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"plant","label":"种植","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择种子"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"item-fuel","label":"物品燃料","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择燃料"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"太空物流","kind":"item-launch","label":"火箭发射","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择发射物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"generator","label":"发电机","selectors":[{"catalog":"generator","graded":true,"label":"发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择发电机"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"boiler","label":"锅炉","selectors":[{"catalog":"boiler","graded":true,"label":"锅炉","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择锅炉"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"reactor","label":"反应堆","selectors":[{"catalog":"reactor","graded":true,"label":"反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"fusion-reactor","label":"聚变反应堆","selectors":[{"catalog":"fusion-reactor","graded":true,"label":"聚变反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fusion-generator","label":"聚变发电机","selectors":[{"catalog":"fusion-generator","graded":true,"label":"聚变发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变发电机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"solar","label":"太阳能","selectors":[{"catalog":"solar-panel","graded":true,"label":"太阳能板","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择太阳能板"},{"catalog":"accumulator","graded":true,"label":"蓄电器","picker":null,"role":"accumulator","selects_work":false,"title":"选择蓄电器"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-fuel","label":"流体燃料","selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择热值流体（燃料）"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-heat","label":"流体热","selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择提热流体"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"地格处理","kind":"tile-dispose","label":"地格销毁","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择物品"},{"catalog":"tile","graded":false,"label":"地格","picker":{"prototype":"tile"},"role":"tile","selects_work":false,"title":"选择可销毁物品的地格"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"virtual-science","label":"虚拟科研","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择科研包"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"","kind":"process","label":"生产方式","selectors":[{"catalog":"entity","graded":false,"label":"生产方式","picker":null,"role":"process","selects_work":false,"title":"选择生产方式"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"rocket-export","label":"火箭发运","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择火箭发运物品"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"orbital-drop","label":"轨道投送","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择轨道投送物品"}]}] as const;
+export const PRODUCTION_FORMS = [{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"recipe","label":"配方","selectors":[{"catalog":"recipe","graded":true,"label":"配方","picker":null,"role":"recipe","selects_work":true,"title":"选择配方"},{"catalog":"machine","graded":true,"label":"制造机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择机器"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"mining","label":"采矿","selectors":[{"catalog":"resource","graded":false,"label":"资源","picker":{"prototype":"resource"},"role":"resource","selects_work":true,"title":"选择资源"},{"catalog":"mining-machine","graded":true,"label":"采矿机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择采矿机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"spoil","label":"变质","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择会变质的物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"plant","label":"种植","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择种子"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"item-fuel","label":"物品燃料","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择燃料"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"太空物流","kind":"item-launch","label":"火箭发射","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择发射物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"generator","label":"发电机","selectors":[{"catalog":"generator","graded":true,"label":"发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择发电机"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"boiler","label":"锅炉","selectors":[{"catalog":"boiler","graded":true,"label":"锅炉","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择锅炉"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"reactor","label":"反应堆","selectors":[{"catalog":"reactor","graded":true,"label":"反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"fusion-reactor","label":"聚变反应堆","selectors":[{"catalog":"fusion-reactor","graded":true,"label":"聚变反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fusion-generator","label":"聚变发电机","selectors":[{"catalog":"fusion-generator","graded":true,"label":"聚变发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变发电机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"solar","label":"太阳能","selectors":[{"catalog":"solar-panel","graded":true,"label":"太阳能板","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择太阳能板"},{"catalog":"accumulator","graded":true,"label":"蓄电器","picker":null,"role":"accumulator","selects_work":false,"title":"选择蓄电器"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-fuel","label":"流体燃料","selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择热值流体（燃料）"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-heat","label":"流体热","selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择提热流体"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"地格处理","kind":"tile-dispose","label":"地格销毁","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择物品"},{"catalog":"tile","graded":false,"label":"地格","picker":{"prototype":"tile"},"role":"tile","selects_work":false,"title":"选择可销毁物品的地格"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"virtual-science","label":"虚拟科研","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择科研包"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"process","label":"生产方式","selectors":[{"catalog":"entity","graded":false,"label":"生产方式","picker":null,"role":"process","selects_work":false,"title":"选择生产方式"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"rocket-export","label":"火箭发运","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":null,"role":"item","selects_work":false,"title":"选择火箭发运物品"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"orbital-drop","label":"轨道投送","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":null,"role":"item","selects_work":false,"title":"选择轨道投送物品"}]}] as const;
 
 export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
 
@@ -215,8 +215,8 @@ export type ActivityFidelity = "exact" | "approximate" | "unsupported";
 export type ActivityFile = "catalog" | "project";
 
 /**
- *  Identity for captions, group headings and constructing a *new* row.
- *  Existing controls bind to components, not a file-format variant.
+ *  A template identifies which components to attach when inserting a
+ *  local activity or transport. Committed rows are read from the World.
  */
 export type ActivityKind = MechanicKind | Transport;
 
@@ -2452,9 +2452,9 @@ export type Facet = {
 
 export type FactoryAction = FactoryAction_Serialize | FactoryAction_Deserialize;
 
-export type FactoryAction_Deserialize = ({ context: FactoryContextAction_Deserialize }) & { "add-mechanic"?: never; table?: never } | ({ table: TableAction_Deserialize<DualVar_Deserialize> }) & { "add-mechanic"?: never; context?: never } | ({ "add-mechanic": NewMechanic_Deserialize }) & { context?: never; table?: never };
+export type FactoryAction_Deserialize = ({ context: FactoryContextAction_Deserialize }) & { table?: never } | ({ table: TableAction_Deserialize<DualVar_Deserialize> }) & { context?: never };
 
-export type FactoryAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { "add-mechanic"?: never; table?: never } | ({ table: TableAction_Serialize<DualVar_Serialize> }) & { "add-mechanic"?: never; context?: never } | ({ "add-mechanic": NewMechanic_Serialize }) & { context?: never; table?: never };
+export type FactoryAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { table?: never } | ({ table: TableAction_Serialize<DualVar_Serialize> }) & { context?: never };
 
 export type FactoryClusterAnalysis = {
 	provider: string,
@@ -3854,7 +3854,7 @@ export type NewMechanic = NewMechanic_Serialize | NewMechanic_Deserialize;
 
 /**  新增与首次配置共享一次事务。地点由所属工厂的类型决定。 */
 export type NewMechanic_Deserialize = {
-	kind: MechanicKind,
+	kind: ActivityKind,
 	/**
 	 *  Empty for a draft. An explicit device or provider choice owns the
 	 *  machine. Otherwise selecting work may use the factory preference.
@@ -3864,7 +3864,7 @@ export type NewMechanic_Deserialize = {
 
 /**  新增与首次配置共享一次事务。地点由所属工厂的类型决定。 */
 export type NewMechanic_Serialize = {
-	kind: MechanicKind,
+	kind: ActivityKind,
 	/**
 	 *  Empty for a draft. An explicit device or provider choice owns the
 	 *  machine. Otherwise selecting work may use the factory preference.
@@ -3906,6 +3906,12 @@ export type OrbitalTransportCosts_Serialize = {
 	 */
 	item_flow_penalty_per_sec: number | null,
 };
+
+/**
+ *  An existing row or the exact initial layout used by World insertion.
+ *  Looking up a first choice never allocates a row or consumes an ID.
+ */
+export type PickerTarget = MechanicId | { create: ActivityKind };
 
 export type PlanInspection = {
 	id: string,
@@ -5168,40 +5174,50 @@ export type ScopeAction_Deserialize =
 /**  一次性复制仍在继承的可见值。已有本地值保持不变。 */
 ({ "localize-settings": {
 	fields: SettingKey[],
-} }) & { "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  放弃本地值（包括显式 null 和空列表），重新跟随项目。 */
 ({ "inherit-settings": {
 	fields: SettingKey[],
-} }) & { "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-budgets": BudgetEdit_Deserialize }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-name": {
+} }) & { "add-mechanic"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-budgets": BudgetEdit_Deserialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-name": {
 	name: string,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "mechanic-list": MechanicListAction }) & { "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "replace-mechanic": MechanicReplacement_Deserialize }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ mechanic: {
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
+/**  新建行并在同一事务中应用初始组件。宇宙工厂必须指定地点。 */
+({ "add-mechanic": {
+	location?: Location | null,
+	mechanic: NewMechanic_Deserialize,
+} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "replace-mechanic": MechanicReplacement_Deserialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Deserialize,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; solve?: never } | ({ cleanup: CleanupAction }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never };
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; solve?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never };
 
 /**  直接寻址同一作用域内的组件。位置专属的动作由各自入口处理。 */
 export type ScopeAction_Serialize =
 /**  一次性复制仍在继承的可见值。已有本地值保持不变。 */
 ({ "localize-settings": {
 	fields: SettingKey[],
-} }) & { "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  放弃本地值（包括显式 null 和空列表），重新跟随项目。 */
 ({ "inherit-settings": {
 	fields: SettingKey[],
-} }) & { "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-budgets": BudgetEdit_Serialize }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-name": {
+} }) & { "add-mechanic"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-budgets": BudgetEdit_Serialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-name": {
 	name: string,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "mechanic-list": MechanicListAction }) & { "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "replace-mechanic": MechanicReplacement_Serialize }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ mechanic: {
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } |
+/**  新建行并在同一事务中应用初始组件。宇宙工厂必须指定地点。 */
+({ "add-mechanic": {
+	location?: Location,
+	mechanic: NewMechanic_Serialize,
+} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "mechanic-list": MechanicListAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "replace-mechanic": MechanicReplacement_Serialize }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Serialize,
-} }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; solve?: never } | ({ cleanup: CleanupAction }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never };
+} }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; solve?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never };
 
 export type SelectionEdit = SelectionEdit_Serialize | SelectionEdit_Deserialize;
 
@@ -5774,41 +5790,15 @@ export type Transport = "rocket-export" | "orbital-drop";
 
 export type UniverseAction = UniverseAction_Serialize | UniverseAction_Deserialize;
 
-export type UniverseAction_Deserialize = ({ table: TableAction_Deserialize<LocatedDualVar_Deserialize> }) & { "add-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "set-mechanic-location"?: never } | ({ "add-mechanic": {
-	location: Location,
-	mechanic: NewMechanic_Deserialize,
-} }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "set-mechanic-location"?: never; table?: never } |
-/**  在行星发运到轨道。 */
-({ "add-rocket-export": {
-	location: Location,
-	item: IdWithQuality,
-} }) & { "add-mechanic"?: never; "add-orbital-drop"?: never; "set-mechanic-location"?: never; table?: never } |
-/**  太空 -> 星球的显式轨道投送，按物品堆叠计价。 */
-({ "add-orbital-drop": {
-	location: Location,
-	item: IdWithQuality,
-} }) & { "add-mechanic"?: never; "add-rocket-export"?: never; "set-mechanic-location"?: never; table?: never } | ({ "set-mechanic-location": {
+export type UniverseAction_Deserialize = ({ table: TableAction_Deserialize<LocatedDualVar_Deserialize> }) & { "set-mechanic-location"?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
 	location: Location,
-} }) & { "add-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; table?: never };
+} }) & { table?: never };
 
-export type UniverseAction_Serialize = ({ table: TableAction_Serialize<LocatedDualVar_Serialize> }) & { "add-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "set-mechanic-location"?: never } | ({ "add-mechanic": {
-	location: Location,
-	mechanic: NewMechanic_Serialize,
-} }) & { "add-orbital-drop"?: never; "add-rocket-export"?: never; "set-mechanic-location"?: never; table?: never } |
-/**  在行星发运到轨道。 */
-({ "add-rocket-export": {
-	location: Location,
-	item: IdWithQuality,
-} }) & { "add-mechanic"?: never; "add-orbital-drop"?: never; "set-mechanic-location"?: never; table?: never } |
-/**  太空 -> 星球的显式轨道投送，按物品堆叠计价。 */
-({ "add-orbital-drop": {
-	location: Location,
-	item: IdWithQuality,
-} }) & { "add-mechanic"?: never; "add-rocket-export"?: never; "set-mechanic-location"?: never; table?: never } | ({ "set-mechanic-location": {
+export type UniverseAction_Serialize = ({ table: TableAction_Serialize<LocatedDualVar_Serialize> }) & { "set-mechanic-location"?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
 	location: Location,
-} }) & { "add-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; table?: never };
+} }) & { table?: never };
 
 /**  跨地点联合规划的宇宙工厂。 */
 export type UniverseContent<R> = UniverseContent_Serialize<R> | UniverseContent_Deserialize<R>;

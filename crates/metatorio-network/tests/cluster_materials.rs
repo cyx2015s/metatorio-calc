@@ -855,7 +855,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     .map(|key| {
         let row = NewMechanic::new(MechanicKind::Process)
             .with(MechanicAction::Select(SelectionEdit::Process(key)));
-        rt.dispatch(add(FactoryAction::AddMechanic(row)))
+        rt.dispatch(AppMessage::edit(project, factory, row.at(None)))
             .unwrap()
             .created
             .mechanics[0]

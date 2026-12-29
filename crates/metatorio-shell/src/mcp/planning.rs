@@ -209,9 +209,10 @@ pub(super) async fn picker(
         )
     )
     .then(|| row.task.store().clone());
-    let mut options = crate::app::read_options(row.task, row.id, field)
-        .await
-        .map_err(|e| McpError::invalid_params(e, None))?;
+    let mut options =
+        crate::app::read_options(row.task, crate::app::PickerTarget::Row(row.id), field)
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
     let mut report = PageReport::default();
     let options = if let Some(store) = processes {
         let iter = metatorio_core::Processes::options(&store);

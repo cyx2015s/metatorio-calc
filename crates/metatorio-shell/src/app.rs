@@ -1886,8 +1886,8 @@ use flow::mechanic_flow_from_snapshot;
 #[cfg(test)]
 pub(crate) use flow::request as preview_request;
 pub use flow::{
-    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PreviewRequest, ProcessPreview,
-    mechanic_columns, mechanic_options, mechanic_preview_batch, preview_local_edit,
+    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PickerTarget, PreviewRequest,
+    ProcessPreview, mechanic_columns, mechanic_options, mechanic_preview_batch, preview_local_edit,
     process_preview, universe_sources,
 };
 pub(crate) use flow::{factory_row_preview, read_options, universe_row_preview};
@@ -5020,37 +5020,50 @@ mod tests {
                     })
                     .unwrap();
                 let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.universes[0];
-                let recipe = serde_json::json!({"kind":"recipe","fields":[]});
-                let (target, add) = if universe_mode {
-                    (
-                        AnalysisScope::Universe(universe),
-                        serde_json::json!({
-                            "scope":"universe", "action":{
-                                "project":project, "universe":universe,
-                                "action":{"add-mechanic":{
-                                    "location":{"kind":"planet","name":"nauvis"}, "mechanic":recipe
-                                }}
-                            }
-                        }),
-                    )
+                let target = if universe_mode {
+                    AnalysisScope::Universe(universe)
                 } else {
-                    (
-                        AnalysisScope::Factory(factory),
-                        serde_json::json!({
-                            "scope":"factory", "action":{
-                                "project":project, "factory":factory, "action":{"add-mechanic":recipe}
-                            }
-                        }),
-                    )
+                    AnalysisScope::Factory(factory)
                 };
+                let location = universe_mode.then(|| metatorio_core::Location::planet("nauvis"));
                 let mechanic = runtime
-                    .dispatch(serde_json::from_value(add).unwrap())
+                    .dispatch(AppMessage::edit(
+                        project,
+                        target,
+                        NewMechanic::new(metatorio_runtime::MechanicKind::Recipe).at(location),
+                    ))
                     .unwrap()
                     .created
                     .mechanics[0];
                 (project, target, mechanic)
             };
             let empty = preview_request(app.state(), project, target);
+            let role = metatorio_runtime::PrototypeRole::Machine;
+            let field = metatorio_runtime::validate::MechanicPicker::Prototype(role);
+            let draft = serde_json::from_value(serde_json::json!({"create":"recipe"})).unwrap();
+            let available = mechanic_options(&app, empty.clone(), draft, field)
+                .await
+                .unwrap();
+            assert_eq!(
+                available,
+                mechanic_options(&app, empty.clone(), PickerTarget::Row(mechanic), field)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                mechanic_options(
+                    &app,
+                    empty.clone(),
+                    PickerTarget::New {
+                        create: metatorio_runtime::MechanicKind::Plant.into()
+                    },
+                    field
+                )
+                .await
+                .is_err()
+            );
+            let now = preview_request(app.state(), project, target);
+            assert_eq!(empty.revision, now.revision);
             for (edit, valid) in [
                 (
                     serde_json::json!({"select":{"role":"recipe","value":{"id":"reduce-iron-chloride","quality":"normal"}}}),
@@ -5072,14 +5085,15 @@ mod tests {
                     let machine =
                         MechanicPicker::Prototype(metatorio_runtime::PrototypeRole::Machine);
                     assert!(
-                        mechanic_options(&app, empty.clone(), mechanic, machine)
+                        mechanic_options(&app, empty.clone(), PickerTarget::Row(mechanic), machine)
                             .await
                             .is_err()
                     );
                     let current = preview_request(app.state(), project, target);
-                    let offered = mechanic_options(&app, current, mechanic, machine)
-                        .await
-                        .unwrap();
+                    let offered =
+                        mechanic_options(&app, current, PickerTarget::Row(mechanic), machine)
+                            .await
+                            .unwrap();
                     assert_eq!(
                         offered,
                         Some(MechanicOptions::Prototype {
@@ -5200,13 +5214,11 @@ mod tests {
             .next()
             .unwrap();
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(NewMechanic::new(
-                    metatorio_runtime::document::MechanicKind::Recipe,
-                )),
-            })
+                NewMechanic::new(metatorio_runtime::document::MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         let mechanic = runtime
             .state()
@@ -6695,7 +6707,7 @@ mod fusion_tests {
                 .unwrap()
                 .iter()
                 .any(
-                    |s| s.preset.kind == metatorio_runtime::MechanicKind::FusionGenerator
+                    |s| s.preset.kind == metatorio_runtime::MechanicKind::FusionGenerator.into()
                         && s.preset
                             .fields
                             .contains(&metatorio_runtime::MechanicAction::Select(

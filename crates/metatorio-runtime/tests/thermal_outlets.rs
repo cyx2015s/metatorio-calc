@@ -138,14 +138,9 @@ fn add_bath(rt: &mut Runtime, enabled: bool) {
         .next()
         .unwrap()
         .process;
-    let edit = AppMessage::Factory {
-        project: P,
-        factory: F,
-        action: FactoryAction::AddMechanic(NewMechanic {
-            kind: MechanicKind::Process,
-            fields: vec![MechanicAction::Select(SelectionEdit::Process(key))],
-        }),
-    };
+    let bath = NewMechanic::new(MechanicKind::Process)
+        .with(MechanicAction::Select(SelectionEdit::Process(key)));
+    let edit = AppMessage::edit(P, F, bath.at(None));
     let id = rt.dispatch(edit).unwrap().created.mechanics[0];
     if !enabled {
         rt.dispatch(AppMessage::edit(

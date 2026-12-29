@@ -3890,11 +3890,11 @@ mod tests {
             .unwrap();
         let factory_id = first_factory(&runtime, project_id);
         runtime
-            .dispatch(AppMessage::Factory {
-                project: project_id,
-                factory: factory_id,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+            .dispatch(AppMessage::edit(
+                project_id,
+                factory_id,
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         let mechanic_id = factory_rows(&runtime, project_id, factory_id).row(0).id;
         runtime
@@ -3978,13 +3978,11 @@ mod tests {
             .unwrap();
         let factory = first_factory(&runtime, project);
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(
-                    crate::document::MechanicKind::Recipe,
-                )),
-            })
+                crate::NewMechanic::new(crate::document::MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         runtime
@@ -4079,11 +4077,11 @@ mod tests {
         // 工厂里放一条现有机制，这样普通重解有东西可解（自动规划不看现有机制，
         // 它按枚举偏好从仓库重新生成候选）。
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [
@@ -4358,11 +4356,11 @@ mod tests {
             .unwrap();
         let factory = first_factory(&runtime, project);
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [
@@ -4567,11 +4565,11 @@ mod tests {
         // 目标工厂自身变化 → 不匹配。
         let snapshot = runtime.solve_snapshot_inputs(project, planned).unwrap();
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
-                factory: planned,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+                planned,
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         assert!(!snapshot.current(&runtime), "目标工厂变化应使快照失效");
     }
@@ -4590,11 +4588,11 @@ mod tests {
             .unwrap();
         let factory = first_factory(&runtime, project);
         runtime
-            .dispatch(AppMessage::Factory {
+            .dispatch(AppMessage::edit(
                 project,
                 factory,
-                action: FactoryAction::AddMechanic(crate::NewMechanic::new(MechanicKind::Recipe)),
-            })
+                crate::NewMechanic::new(MechanicKind::Recipe).at(None),
+            ))
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [

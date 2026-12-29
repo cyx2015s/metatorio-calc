@@ -243,28 +243,54 @@ pub async fn preview_local_edit(
     .map_err(|e| Diagnostic::new("preview-failed", e.to_string()))?
 }
 
+/// An existing row or the exact initial layout used by World insertion.
+/// Looking up a first choice never allocates a row or consumes an ID.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PickerTarget {
+    Row(MechanicId),
+    New {
+        create: metatorio_runtime::ActivityKind,
+    },
+}
+
 /// The client supplies an address, never a second description of the
 /// machine/recipe pair. A physical picker works even on unfinished rows.
 pub async fn mechanic_options(
     host: &Arc<dyn Host>,
     request: PreviewRequest,
-    mechanic: MechanicId,
+    mechanic: PickerTarget,
     field: validate::MechanicPicker,
 ) -> Result<Option<validate::MechanicOptions>, String> {
-    let task = request.pin_rows(host.state(), [mechanic]).await?;
+    let row = match mechanic {
+        PickerTarget::Row(id) => Some(id),
+        PickerTarget::New { .. } => None,
+    };
+    let task = request.pin_rows(host.state(), row).await?;
     read_options(task, mechanic, field).await
 }
 
 pub(crate) async fn read_options(
     task: SnapshotTask<ProjectSnapshot>,
-    mechanic: MechanicId,
+    mechanic: PickerTarget,
     field: validate::MechanicPicker,
 ) -> Result<Option<validate::MechanicOptions>, String> {
     tokio::task::spawn_blocking(move || {
         let scope = task.scope().ok_or(STALE_VIEW)?;
-        let index = scope.index(mechanic).ok_or("机制不存在")?;
+        let content = match mechanic {
+            PickerTarget::Row(id) => scope.row(scope.index(id).ok_or("机制不存在")?).content,
+            PickerTarget::New { create } => {
+                if matches!(create, metatorio_runtime::ActivityKind::Cargo(_))
+                    && scope.factory_environment().is_some()
+                {
+                    return Err("普通工厂不能添加轨道货运".into());
+                }
+                create.initial().ok_or("该类型不能新建机制")?
+            }
+        };
         field
-            .for_content(task.store(), scope.row(index).content)
+            .for_content(task.store(), content)
             .map_err(|error| error.to_string())
     })
     .await

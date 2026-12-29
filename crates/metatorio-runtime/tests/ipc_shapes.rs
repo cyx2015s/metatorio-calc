@@ -95,11 +95,11 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     let added = dispatch(
         &mut runtime,
         json!({
-            "scope": "factory",
+            "scope": "edit",
             "action": {
                 "project": project,
-                "factory": factory,
-                "action": { "add-mechanic": { "kind": "recipe" } }
+                "target": {"factory":factory},
+                "action": { "add-mechanic": { "mechanic": { "kind": "recipe" } } }
             }
         }),
     );

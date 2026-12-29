@@ -685,22 +685,10 @@
       .catch(() => {});
   }
 
-  // ── 添加机制并尝试自动打开主原型选择器 ──────────────────────────
-  let latestAdd = 0;
-  let choosingProcess = $state(false);
-  async function addMechanicAndPick(kind: MechanicKind) {
-    const currentActions = actions;
-    if (!currentActions) return;
-    const request = ++latestAdd, source = runtime.prototypeKey;
-    const id = await currentActions.commands.addMechanic({ kind });
-    // A refresh may also contain another window's additions to the same list.
-    if (id == null || request !== latestAdd || currentActions !== actions ||
-        source !== runtime.prototypeKey || selector || flowSelector) return;
-    const added = currentActions.commands.getEntry(id);
-    if (!added) return;
-    const primary = mechanicPrimary(added.mechanic);
-    await currentActions.pick(added.id, primary.role);
-  }
+  // Local and located insertions begin with the template's first
+  // selector. Only explicitly requested drafts skip the picker.
+  let choosingProcess = $state<MechanicKind>();
+  let addDraft = $state(false);
 
   function showFactoryInputs() {
     pane = "inputs";
@@ -1381,7 +1369,11 @@
             {#if universe}
               <LocationPicker forNew="entries" label="新增机制与目标地点" />
             {/if}
-            <SecondaryMenu title="选择要添加的机制" onOpenChange={open => { if (!open) choosingProcess = false; }}>
+            <SecondaryMenu title="选择要添加的机制" onOpenChange={open => {
+              if (open) actions?.cancelPending();
+              choosingProcess = undefined;
+              addDraft = false;
+            }}>
               {#snippet trigger(toggle, open)}
                 <button class="btn" data-guide="manual" title="选择机制类型并添加到当前工厂" aria-haspopup="dialog"
                   aria-expanded={open} onclick={toggle}>
@@ -1390,27 +1382,37 @@
               {/snippet}
               {#snippet children(close)}
                 <div class="mech-add-menu">
-                  {#if actions && runtime.processes.size}
-                    <div class="mech-add-group">
-                      <button aria-expanded={choosingProcess} onclick={() => choosingProcess = !choosingProcess}>
-                        {mechanicKindLabels.process} · {runtime.processes.size} 项 {choosingProcess ? "▴" : "▾"}
-                      </button>
-                      {#if choosingProcess}
-                        <ProcessChoices scope={actions.commands.scope} {close} />
-                      {/if}
-                    </div>
+                  {#if runtime.catalogIndex}
+                    <label class="menu-label"><input type="checkbox" bind:checked={addDraft}
+                      onchange={() => choosingProcess = undefined} /> 添加空白草稿</label>
+                  {:else}
+                    <span class="menu-label">没有加载游戏数据。选择类型可添加空白草稿。</span>
                   {/if}
                   {#each mechKindGroups as group (group.label)}
                     <div class="mech-add-group">
                       <div class="menu-label">{group.label}</div>
                       <div class="mech-add-grid">
                         {#each group.items as option (option.kind)}
-                          <button onclick={() => {
-                            close();
-                            addMechanicAndPick(option.kind).catch(() => {});
-                          }}>{option.label}</button>
+                          {#if option.primary.role === "process"}
+                            {#if actions && runtime.processes.size && !addDraft}
+                              {@const expanded = choosingProcess === option.kind}
+                              <button aria-expanded={expanded}
+                                onclick={() => choosingProcess = expanded ? undefined : option.kind}>
+                                {option.label} · {runtime.processes.size} 项 {expanded ? "▴" : "▾"}
+                              </button>
+                            {/if}
+                          {:else}
+                            <button onclick={() => {
+                              const draft = addDraft || !runtime.catalogIndex;
+                              close();
+                              void actions?.create(option.kind, draft);
+                            }}>{option.label}</button>
+                          {/if}
                         {/each}
                       </div>
+                      {#if actions && choosingProcess && group.items.some(option => option.kind === choosingProcess)}
+                        <ProcessChoices scope={actions.commands.scope} create={choosingProcess} {close} />
+                      {/if}
                     </div>
                   {/each}
                 </div>
@@ -1428,7 +1430,7 @@
                     : direction === "rocket-export"
                       ? `从当前所选星球发往太空；消耗物品与火箭载荷；每件成本：重量（kg）× ${project?.settings.orbital_transport_costs?.rocket_export_per_kg ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.rocket_export_per_kg}`
                       : `从太空投送到当前所选星球；每件成本：${project?.settings.orbital_transport_costs?.orbital_drop_per_stack ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_per_stack} ÷ 堆叠数量；变质物品额外成本：${project?.settings.orbital_transport_costs?.orbital_drop_spoil_penalty ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_spoil_penalty} ÷ 有效变质时间（tick）`}
-                  onclick={() => actions?.pickTransport(direction)}
+                  onclick={() => actions?.create(direction)}
                 >
                   + {mechanicKindLabels[direction]}
                 </button>

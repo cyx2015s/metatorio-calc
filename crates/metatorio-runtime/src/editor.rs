@@ -1,7 +1,7 @@
 //! Read-only, component-shaped publication for production editors.
 //! This boundary has no deserializer. Edits must use checked commands,
 //! including edits initiated by a host with an older component snapshot.
-pub use crate::PrototypeRole;
+pub use crate::{ActivityKind, PrototypeRole};
 use crate::{
     MechanicAction as Edit, MechanicId, MechanicKind, SelectionEdit,
     document::Workspace,
@@ -19,22 +19,6 @@ mod site;
 pub use site::ProcessSite;
 
 pub type EditorDocument = Workspace<ProductionRow, ProductionRow>;
-
-/// Identity for captions, group headings and constructing a *new* row.
-/// Existing controls bind to components, not a file-format variant.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum ActivityKind {
-    Local(MechanicKind),
-    Cargo(Transport),
-}
-
-impl From<MechanicKind> for ActivityKind {
-    fn from(kind: MechanicKind) -> Self {
-        Self::Local(kind)
-    }
-}
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -121,10 +105,10 @@ macro_rules! selector_roles {
         }
 
         impl Selector {
-            pub fn reference<'a>(&self, row: ReadRow<'a>) -> Option<Reference<'a>> {
+            pub fn reference<'a>(&self, content: ReadContent<'a>) -> Option<Reference<'a>> {
                 use Reference::*;
                 use PrototypeRole::*;
-                Some(match row.content {
+                Some(match content {
                     ReadContent::Local(m) if self.role.offered(m) => match self.role {
                         $( $graded => Graded(m.$g?, |v| Edit::Select(SelectionEdit::$graded(v))), )+
                         $( $named => Name(m.$n?, |v| Edit::Select(SelectionEdit::$named(v))), )+
@@ -226,7 +210,12 @@ impl Form {
             Process => ("生产方式", caption, "entity", None),
             Recipe => ("配方", caption, "recipe", None),
             Resource => ("资源", caption, "resource", query),
-            Item => ("物品", caption, "item", query),
+            Item => (
+                "物品",
+                caption,
+                "item",
+                if self.cargo { None } else { query },
+            ),
             Fluid => {
                 let title = if self.selectors.is_empty() {
                     caption
@@ -275,7 +264,7 @@ impl Form {
             FluidHeat => (POWER, "流体热", "选择提热流体"),
             TileDispose => ("地格处理", "地格销毁", "选择物品"),
             VirtualScience => (MAKE, "虚拟科研", "选择科研包"),
-            Process => ("", "生产方式", "选择生产方式"),
+            Process => (MAKE, "生产方式", "选择生产方式"),
             _ => (POWER, machine?.label, machine?.title),
         };
         let mut f = Form {

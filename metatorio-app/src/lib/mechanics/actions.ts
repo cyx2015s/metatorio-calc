@@ -1,14 +1,14 @@
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
-import { mechanicKindLabels } from './presentation';
-import { selectors, isCargoKind, type PrototypeField } from './editor';
+import { selectors, isCargoKind, type PrototypeField, type Selector } from './editor';
 import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
-import type { CargoKind, CatalogKind, DualVar, Location, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
-import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
+import type { CatalogKind, Mechanic, DualVar, Location, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
+import { prototypeSelection, type FieldChange, type MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
-export type MechanicPickKind = PrototypeField | 'module' | 'beacon' | 'beacon-module';
+type ReferenceField = Exclude<Selector, {role: "process"}>;
+export type MechanicPickKind = Exclude<PrototypeField, "process"> | 'module' | 'beacon' | 'beacon-module';
 type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'allowedChoices' | 'inherit' | 'initialName' | 'initialQuality'>>;
 const preset = (value?: IdWithQuality) => ({ initialName: value?.id, initialQuality: value?.quality });
 
@@ -56,13 +56,20 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   // tab is selected before the user confirms it.
   function beginSelection(mechanic?: MechanicId) {
     const ticket = pending = { mechanic };
+    const target = runtime.selectedTarget;
+    const location = mechanic == null && scope.kind === "universe" ? runtime.universeAddLocation : undefined;
     const session = ++selection;
     const source = runtime.prototypeKey;
     const expected = runtime.captureEdit(scope.project);
     const commands = runtime.mechanicCommands(scope, expected);
     const sameProject = () => scope.project === runtime.selectedProjectId && source === runtime.prototypeKey;
+    // No row owns a new choice yet. Switching its destination cancels
+    // the intent, including a late reply from an earlier lookup.
+    const destination = () => mechanic != null || (session === selection &&
+      isCurrent() && target === runtime.selectedTarget &&
+      (location === undefined || location === runtime.universeAddLocation));
     function ready() {
-      if (pending !== ticket || !isCurrent() || !sameProject()) return false;
+      if (pending !== ticket || !isCurrent() || !sameProject() || !destination()) return false;
       const latest = runtime.captureEdit(scope.project);
       return latest.session === expected.session && latest.revision === expected.revision
         && latest.context_generation === expected.context_generation;
@@ -73,6 +80,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
       if (!ready()) return;
       pending = null;
       const guarded = async (apply: () => void) => {
+        if (!destination()) return showNotice("新增地点或工厂已更换，请重新选择");
         if (!sameProject()) return showNotice("项目或游戏数据已更换，请重新选择");
         try {
           await apply();
@@ -116,65 +124,76 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         },
       });
     }
-    return { commands, openSelector, ready, expected, review };
+    return { commands, openSelector, ready, expected, review, location };
   }
 
-  const cargoTitle = (kind: CargoKind) => `选择${mechanicKindLabels[kind]}物品`;
-  function pickTransport(direction: CargoKind) {
-    const location = { ...runtime.universeAddLocation };
-    if (scope.kind !== "universe" || location.kind !== "planet") return;
-    const {expected, openSelector} = beginSelection();
-    const launch = direction === "rocket-export";
-    openSelector("item", cargoTitle(direction), (id, quality) => {
-      const cargo = {location, item: {id, quality}};
-      return runtime.dispatchUniverse(scope.project, scope.factory,
-        launch ? {"add-rocket-export": cargo} : {"add-orbital-drop": cargo}, expected);
-    });
+  /** All reference controls use the same picker, including the first field
+   * of an unsaved local or cargo row. Provider controls bind a whole tuple. */
+  async function reference(source: MechanicEntry | {create: Mechanic["type"]}, field: ReferenceField) {
+    const entry = "id" in source ? source : undefined;
+    const target = "id" in source ? source.id : source;
+    const m = entry?.mechanic;
+    const {role, catalog, title, label, picker} = field;
+    const value = m?.[role];
+    if (m && value === undefined) return;
+    const {commands, ready, openSelector, review, location} = beginSelection(entry?.id);
+    try {
+      const options = picker === null ? null
+        : await mechanicOptions(runtime.previewRequest(scope), target, picker);
+      if (!ready()) return;
+      if (options && (options.kind !== "prototype" || options.role !== role))
+        return showNotice("选择条件已改变，请刷新后重试");
+      if (options && !options.names.length) return showNotice("当前配置下没有可用的" + label);
+      const inherited = options?.inherited_name;
+      const inherit = entry && inherited ? {
+        label: runtime.localizedName(catalog, inherited), active: !value,
+        apply: () => review(commands.inheritPrototype(entry.id, role)),
+      } : undefined;
+      const changeTitle = !field.selects_work || !m?.machine?.id ? title :
+        title + (m.modules?.modules.length ? " · 必要时会换机并移除超出槽位的插件" : " · 必要时会自动换机");
+      openSelector(catalog, changeTitle, async (name, quality) => {
+        if ("create" in source) {
+          const choice = prototypeSelection(field, name, quality);
+          await commands.addMechanic({kind: source.create, fields: [choice]}, location);
+        } else {
+          const change = commands.prototypeEdit(source.id, field, name, quality);
+          if (isCargoKind(source.mechanic.type)) await change.apply();
+          else await review(change);
+        }
+      }, {
+        ...(typeof value === "string" ? {initialName: value || undefined} : preset(value)),
+        allowedNames: options?.names, inherit,
+        kinds: [{kind: catalog, label}],
+      });
+    } catch (error) {
+      if (ready()) showNotice(diagnosticFrom(error).message);
+    }
   }
-  /** One handler per component. Never infer the edited slot from its
-   * catalog: e.g. fuel and working fluid may use the very same picker. */
+
+  async function create(kind: Mechanic["type"], draft = false) {
+    const [first] = selectors(kind);
+    if (!first || first.role === "process") return;
+    if (isCargoKind(kind)) {
+      if (scope.kind !== "universe" || runtime.universeAddLocation.kind !== "planet") return;
+    } else if (draft) {
+      const { commands, location } = beginSelection();
+      await commands.addMechanic({kind}, location).catch(error => showNotice(diagnosticFrom(error).message));
+      return;
+    }
+    return reference({create: kind}, first);
+  }
+
   async function pick(mechanic: MechanicId, role: MechanicPickKind, a?: number, b?: number) {
     const entry = getEntry(mechanic);
     if (!entry) return;
     const m = entry.mechanic;
-    const { commands, openSelector, ready, review } = beginSelection(mechanic);
-    const workTitle = (label: string) => {
-      if (!m.machine?.id) return label;
-      return m.modules?.modules.length
-        ? label + " · 必要时会换机并移除超出槽位的插件"
-        : label + " · 必要时会自动换机";
-    };
+    if (role !== "module" && role !== "beacon" && role !== "beacon-module") {
+      const field = selectors(m.type).find(f => f.role === role);
+      if (field && field.role !== "process") return reference(entry, field);
+      return;
+    }
+    const { commands, openSelector, ready } = beginSelection(mechanic);
     try {
-      if (role !== "module" && role !== "beacon" && role !== "beacon-module") {
-        // The provider chooses a complete mode, including its machine.
-        if (role === "process") return;
-        const field = selectors(m.type).find(f => f.role === role);
-        const value = m[role];
-        if (!field || field.role === "process" || value === undefined) return;
-        const { catalog, title, label, picker } = field;
-        const options = picker === null ? null
-          : await mechanicOptions(runtime.previewRequest(scope), mechanic, picker);
-        if (!ready()) return;
-        if (options && (options.kind !== "prototype" || options.role !== role))
-          return showNotice("选择条件已改变，请刷新后重试");
-        if (options && !options.names.length) return showNotice("当前配置下没有可用的" + label);
-        const inherited = options?.inherited_name;
-        // A prototype marked as inherited has no stored name. Choosing
-        // that same name in the grid pins it rather than clearing the slot.
-        const inherit = inherited ? {
-          label: runtime.localizedName(catalog, inherited), active: !value,
-          apply: () => review(commands.inheritPrototype(mechanic, field.role)),
-        } : undefined;
-        return openSelector(catalog, field.selects_work ? workTitle(title) : title, async (name, quality) => {
-          const change = commands.prototypeEdit(mechanic, field, name, quality);
-          if (isCargoKind(m.type)) await change.apply();
-          else await review(change);
-        }, {
-          ...(typeof value === "string" ? {initialName: value || undefined} : preset(value)),
-          allowedNames: options?.names, inherit,
-          kinds: [{kind: catalog, label}],
-        });
-      }
       switch (role) {
         case "module": {
           const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "module");
@@ -301,6 +320,6 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   }
   const setLocation = (id: MechanicId, location: Location, expected: EditGuard) =>
     runtime.dispatchUniverse(scope.project, scope.factory, {'set-mechanic-location': {mechanic: id, location}}, expected);
-  return {commands, pick, pickTransport, pickFuel, launchSilos, loadFlow, setLocation, cancelPending};
+  return {commands, pick, create, pickFuel, launchSilos, loadFlow, setLocation, cancelPending};
 }
 export type MechanicActions = ReturnType<typeof createMechanicActions>;

@@ -3,7 +3,8 @@ use metatorio_core::{
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppMessage, MechanicId, ProjectId, Runtime, UniverseAction, UniverseId,
+    AppMessage, MechanicAction, MechanicId, NewMechanic, ProjectId, Runtime, SelectionEdit,
+    Transport, UniverseId,
     analysis::AnalysisScope,
     document::AppDocument,
     state::read::ReadScope,
@@ -86,6 +87,39 @@ fn opposite_directions_preserve_quality_and_charge_weight_or_stacks() {
     );
 }
 #[test]
+fn bound_shipments_require_one_item_and_a_planet_before_publication() {
+    let mut runtime = runtime();
+    let before = runtime.state().checkpoint();
+    let guard = runtime.edit_guard(ProjectId(1)).unwrap();
+    for direction in [Transport::RocketExport, Transport::OrbitalDrop] {
+        let blank = NewMechanic::new(direction);
+        let item = MechanicAction::Select(SelectionEdit::Item(cargo().item));
+        let one = blank.clone().with(item.clone());
+        let planet = Some(Location::planet("b"));
+        for bad in [
+            blank
+                .clone()
+                .with(MechanicAction::Select(SelectionEdit::Item(
+                    IdWithQuality::new("ore", ""),
+                )))
+                .at(planet.clone()),
+            blank.at(planet.clone()),
+            one.clone().with(item).at(planet.clone()),
+            one.clone()
+                .with(MechanicAction::Select(SelectionEdit::Machine("ore".into())))
+                .at(planet),
+            one.clone().at(None),
+            one.clone().at(Some(Location::Space)),
+            one.at(Some(Location::planet(""))),
+        ] {
+            let message = AppMessage::edit(ProjectId(1), UniverseId(3), bad);
+            assert!(runtime.dispatch_checked(&guard, message).is_err());
+            assert_eq!(runtime.state().checkpoint(), before);
+        }
+    }
+}
+
+#[test]
 fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
     let mut r = with_universe(|u| {
         u.mechanics
@@ -101,16 +135,14 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
             .status,
         UniverseSolveStatus::NotSolved { .. }
     ));
-    let action = |action| AppMessage::Universe {
-        project: ProjectId(1),
-        universe: UniverseId(3),
-        action,
-    };
+    let drop = NewMechanic::new(Transport::OrbitalDrop)
+        .with(MechanicAction::Select(SelectionEdit::Item(cargo().item)));
     let added = r
-        .dispatch(action(UniverseAction::AddOrbitalDrop {
-            location: Location::planet("b"),
-            item: cargo().item,
-        }))
+        .dispatch(AppMessage::edit(
+            ProjectId(1),
+            UniverseId(3),
+            drop.at(Some(Location::planet("b"))),
+        ))
         .unwrap();
     let [drop_id] = added.created.mechanics.as_slice() else {
         panic!("{added:?}")
@@ -193,7 +225,18 @@ fn joint_planning_writes_both_directions_with_actual_delivery_cost() {
 fn transport_commands_are_editable_clonable_and_undoable() {
     let mut r = runtime();
     let before = r.state().read_snapshot().export_document();
-    let reply=r.dispatch(serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"add-orbital-drop":{"location":{"kind":"planet","name":"b"},"item":{"id":"ore","quality":"normal"}}}}})).unwrap()).unwrap();
+    let message = json!({"scope":"edit","action":{
+        "project":1, "target":{"universe":3},
+        "action":{"add-mechanic":{
+            "location":{"kind":"planet","name":"b"},
+            "mechanic":{"kind":"orbital-drop","fields":[
+                {"select":{"role":"item","value":{"id":"ore","quality":"normal"}}}
+            ]}
+        }}
+    }});
+    let reply = r
+        .dispatch(serde_json::from_value(message).unwrap())
+        .unwrap();
     let id = reply.created.mechanics[0];
     for action in [
         json!({"mechanic":{"mechanic":id,"action":{"select":{"role":"item","value":{"id":"ore","quality":"rare"}}}}}),
