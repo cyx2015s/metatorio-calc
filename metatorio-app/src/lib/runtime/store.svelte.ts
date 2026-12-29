@@ -938,7 +938,10 @@ class RuntimeStore {
     try {
       // 先载入 store（catalog_index 后端会 ensure_context_loaded），
       // 再刷新列表：列表里的 loaded 才会反映真实载入状态。
-      if (ctxId && !await this.loadCatalogIndex() && this.syncedContextId === ctxId) this.syncedContextId = "";
+      // refreshContexts requests the catalog too. Retry a failed load on
+      // context refresh, not on every unrelated edit or solve receipt.
+      if (ctxId && !await this.loadCatalogIndex()) return;
+      if (this.catalogContextId !== ctxId) return;
       await this.refreshContexts();
     } catch {
       /* 刷新失败不阻塞界面 */
@@ -1151,24 +1154,43 @@ class RuntimeStore {
 
   async loadCatalogIndex(): Promise<CatalogIndex | null> {
     const contextId = this.catalogContextId;
-    if (this.catalogIndex?.context_id === contextId && contextId) {
+    const awaitingInstall = () => {
+      const project = this.selectedProjectId;
+      return contextId && project != null && this.offlineGenerations.has(project)
+        && !this.contextGenerations.has(project) ? project : null;
+    };
+    if (this.catalogIndex?.context_id === contextId && contextId && awaitingInstall() == null) {
       return this.catalogIndex;
     }
     // 合并并发加载（init 的 await 与上下文切换的 fire-and-forget 可能同时触发）。
     const pending = this.catalogLoads.get(contextId);
     if (pending) return pending;
     const generation = this.catalogGeneration;
-    const isCurrent = () => generation === this.catalogGeneration
+    const workspace = this.workspace;
+    const isCurrent = () => generation === this.catalogGeneration && workspace === this.workspace
       && this.catalogContextId === contextId;
     const request = (async () => {
       try {
         const index = await catalogIndex(contextId);
+        if (!isCurrent()) return null;
+        const project = awaitingInstall();
+        if (project != null) {
+          // A cold catalog read can install the project store without a
+          // document event. Obtain the edit/preview stamp with an incremental
+          // sync. Never attach that later stamp to this unstamped index.
+          await this.refresh();
+          if (workspace !== this.workspace || contextId !== this.catalogContextId
+              || project !== this.selectedProjectId || !this.contextGenerations.has(project)
+              || generation === this.catalogGeneration) return null;
+          // updateGameVersions invalidates this request and schedules a
+          // fresh read under the published generation. Join it, never retry.
+          return this.catalogLoads.get(contextId)
+            ?? (this.catalogIndex?.context_id === contextId ? this.catalogIndex : null);
+        }
         // 目录（含该上下文图标）就绪后，让已渲染的 <Icon> 重新拉取，
         // 修复"首屏/上下文未就绪时图标被瞬时 null 缓存"导致的占位。
-        if (isCurrent()) {
-          this.catalogIndex = index;
-          this.iconRevision++;
-        }
+        this.catalogIndex = index;
+        this.iconRevision++;
         return index;
       } catch (error) {
         if (isCurrent()) this.setOperationError(error);

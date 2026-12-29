@@ -74,8 +74,131 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5226)}, async (browser, ur
   await checkModuleContext(page);
   await checkPinnedContext(page);
   assert.deepEqual(errors, []);
+  await checkColdInstall(browser, url);
   console.log('Catalog cache passed: pending requests, context-bound equipment and safe module paste.');
 }).catch(error => {console.error(error); process.exitCode = 1;});
+
+async function checkColdInstall(browser, url) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await seed(page, 1);
+  await page.addInitScript(() => {
+    const projects = window.__layoutDocument.projects;
+    for (const [id, context_id] of [[3,'slow'],[5,'missing'],[7,'live'],[9,'removed'],[11,'race']]) {
+      const p = structuredClone(projects[0]);
+      Object.assign(p, {id, context_id, name:context_id});
+      p.factories[0].id = id + 1;
+      projects.push(p);
+    }
+    const game = window.cold = {installed:{live:70}, loads:{}, bases:[], guards:[], solves:Promise.withResolvers()};
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    ipc.invoke = async (cmd,args) => {
+      // The shared layout fixture otherwise injects an unrelated timed solve.
+      if (cmd === 'plugin:event|listen' && args.event === 'solve-result') return args.handler;
+      if (cmd === 'sync_document') {
+        game.bases.push(args.base);
+        const reply = await invoke(cmd,args);
+        if (args.base === reply.revision) reply.update = {kind:'current',base:args.base};
+        reply.context_generations = [];
+        reply.offline_generations = [];
+        for (const {id,context_id} of projects) {
+          const stamp = game.installed[context_id];
+          if (stamp != null) reply.context_generations.push([id,stamp]);
+          else reply.offline_generations.push([id,100+id]);
+        }
+        return reply;
+      }
+      if (cmd === 'catalog_index') {
+        const id = args.contextId;
+        const n = game.loads[id] = (game.loads[id] ?? 0) + 1;
+        if (id === 'missing') throw Error('目录不可用');
+        if (id === 'test' && n === 1) game.installed.test = 11;
+        if (id === 'slow') game.installed.slow = 30;
+        if (id === 'race') game.installed.race = 110;
+        const index = {...await invoke(cmd,args),context_id:id,names:{marker:id+'-'+game.installed[id]+'-'+n}};
+        // Simulate replacement after the cold read, before the publication.
+        if (id === 'test' && n === 1) game.installed.test = 12;
+        if (id === 'slow' && n === 1) await new Promise(resolve => game.release = resolve);
+        if (id === 'race' && n === 1) await new Promise(resolve => game.race = resolve);
+        // The 'removed' store disappeared before the sync. No generation for it.
+        return index;
+      }
+      if (cmd === 'dispatch') {
+        // Selecting another project starts a recompute. Control whether
+        // the resulting document refresh arrives before or after the index.
+        if (args.message.action?.action?.solve) await game.solves.promise;
+        else game.guards.push(args.expected);
+        return {revision:0,changed:false,commands:[],created:{},history:{}};
+      }
+      return invoke(cmd,args);
+    };
+  });
+  await page.goto(url);
+  await page.evaluate(async () => { cold.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime; });
+  await page.waitForFunction(() => cold.runtime.ready);
+  const first = await page.evaluate(async () => {
+    const r = cold.runtime;
+    await Promise.all([r.loadCatalogIndex(),r.loadCatalogIndex(),r.refreshContexts()]);
+    const scope = {project:1,factory:2};
+    const observed = {marker:r.catalogIndex?.names.marker, reads:cold.loads.test,
+      bases:cold.bases.slice(), preview:r.previewRequest(scope).context_generation};
+    await r.setFactoryName('同一目录',scope);
+    return {...observed,edit:cold.guards.at(-1).context_generation};
+  });
+  assert.deepEqual(first, {marker:'test-12-2',reads:2,bases:[null,0],preview:12,edit:12},
+    'obtain the new generation with one incremental sync and never certify the first index under it');
+
+  const switched = await page.evaluate(async () => {
+    const r = cold.runtime, before = cold.bases.length;
+    await r.selectProject(3);
+    const old = r.loadCatalogIndex();
+    await r.selectProject(7);
+    await r.loadCatalogIndex();
+    cold.release();
+    await old;
+    const marker = r.catalogIndex?.names.marker, unrelated = cold.bases.length - before;
+    await r.selectProject(3);
+    const index = await r.loadCatalogIndex();
+    return {marker,unrelated,selected:index?.names.marker,guard:r.captureEdit(3).context_generation,
+      bases:cold.bases.slice(before),reads:cold.loads.slow};
+  });
+  assert.deepEqual(switched, {marker:'live-70-1',unrelated:0,selected:'slow-30-3',guard:30,bases:[0],reads:3});
+
+  const offline = await page.evaluate(async () => {
+    const r = cold.runtime, before = cold.bases.length;
+    await r.selectProject(5);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const failed = cold.bases.length - before;
+    const scope = {project:5,factory:6};
+    const preview = r.previewRequest(scope).context_generation;
+    await r.setFactoryName('仍可编辑',scope);
+    const guard = cold.guards.at(-1).context_generation;
+    const start = cold.bases.length;
+    await r.selectProject(9);
+    const index = await r.loadCatalogIndex();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return {failed,preview,guard,installed:index != null || r.catalogIndex != null,
+      bases:cold.bases.slice(start),reads:cold.loads.removed};
+  });
+  assert.deepEqual(offline,{failed:0,preview:null,guard:105,installed:false,bases:[0],reads:1},
+    'missing and removed stores retain offline guards and cannot drive a refresh loop');
+  await page.evaluate(() => cold.solves.resolve());
+  await page.waitForFunction(() => !cold.runtime.busy);
+  assert.equal(await page.evaluate(() => cold.loads.removed),1,'unrelated solver replies do not retry a failed read');
+  await page.evaluate(() => cold.runtime.selectProject(11));
+  await page.waitForFunction(() => cold.race && cold.runtime.catalogIndex?.names.marker === 'race-110-2');
+  const race = await page.evaluate(async () => {
+    const before = cold.bases.length;
+    cold.race();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return [cold.loads.race,cold.bases.length - before,cold.runtime.catalogIndex.names.marker,
+      cold.runtime.captureEdit(11).context_generation];
+  });
+  assert.deepEqual(race,[2,0,'race-110-2',110], 'the recompute already published the generation while the first read was pending');
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
 
 async function checkModuleContext(page) {
   const initial = await page.evaluate(async () => {
