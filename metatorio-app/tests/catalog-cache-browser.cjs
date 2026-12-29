@@ -14,7 +14,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5226)}, async (browser, ur
     const invoke = window.__TAURI_INTERNALS__.invoke, pending = [];
     window.__TAURI_INTERNALS__.invoke = (command, args) => command === 'catalog_index'
       ? new Promise((resolve, reject) => pending.push({resolve, reject})) : invoke(command, args);
-    const index = marker => ({context_id: 'test', qualities: ['normal'], names: {marker}, entries: []});
+    const index = marker => ({context_id: 'test', session:'browser', stamp:{installation:1,locale:0},
+      qualities: ['normal'], names: {marker}, entries: []});
     runtime.clearCatalogCache();
     const old = runtime.loadCatalogIndex();
     runtime.clearCatalogCache();
@@ -75,6 +76,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5226)}, async (browser, ur
   await checkPinnedContext(page);
   assert.deepEqual(errors, []);
   await checkColdInstall(browser, url);
+  await checkColdStartup(browser, url);
+  await checkActiveCatalog(browser, url);
   console.log('Catalog cache passed: pending requests, context-bound equipment and safe module paste.');
 }).catch(error => {console.error(error); process.exitCode = 1;});
 
@@ -85,7 +88,7 @@ async function checkColdInstall(browser, url) {
   await seed(page, 1);
   await page.addInitScript(() => {
     const projects = window.__layoutDocument.projects;
-    for (const [id, context_id] of [[3,'slow'],[5,'missing'],[7,'live'],[9,'removed'],[11,'race']]) {
+    for (const [id, context_id] of [[3,'slow'],[5,'missing'],[7,'live'],[9,'removed'],[11,'race'],[13,'rejected']]) {
       const p = structuredClone(projects[0]);
       Object.assign(p, {id, context_id, name:context_id});
       p.factories[0].id = id + 1;
@@ -102,6 +105,7 @@ async function checkColdInstall(browser, url) {
         if (args.base === reply.revision) reply.update = {kind:'current',base:args.base};
         reply.context_generations = [];
         reply.offline_generations = [];
+        reply.catalog_stamps = Object.entries(game.installed).map(([id,installation]) => [id,{installation,locale:0}]);
         for (const {id,context_id} of projects) {
           const stamp = game.installed[context_id];
           if (stamp != null) reply.context_generations.push([id,stamp]);
@@ -116,11 +120,14 @@ async function checkColdInstall(browser, url) {
         if (id === 'test' && n === 1) game.installed.test = 11;
         if (id === 'slow') game.installed.slow = 30;
         if (id === 'race') game.installed.race = 110;
-        const index = {...await invoke(cmd,args),context_id:id,names:{marker:id+'-'+game.installed[id]+'-'+n}};
+        if (id === 'rejected') game.installed.rejected = 130;
+        const index = {...await invoke(cmd,args),context_id:id,stamp:{installation:game.installed[id] ?? 90,locale:0},
+          names:{marker:id+'-'+game.installed[id]+'-'+n}};
         // Simulate replacement after the cold read, before the publication.
         if (id === 'test' && n === 1) game.installed.test = 12;
         if (id === 'slow' && n === 1) await new Promise(resolve => game.release = resolve);
         if (id === 'race' && n === 1) await new Promise(resolve => game.race = resolve);
+        if (id === 'rejected' && n === 1) await new Promise((_,reject) => game.reject = reject);
         // The 'removed' store disappeared before the sync. No generation for it.
         return index;
       }
@@ -163,7 +170,7 @@ async function checkColdInstall(browser, url) {
     return {marker,unrelated,selected:index?.names.marker,guard:r.captureEdit(3).context_generation,
       bases:cold.bases.slice(before),reads:cold.loads.slow};
   });
-  assert.deepEqual(switched, {marker:'live-70-1',unrelated:0,selected:'slow-30-3',guard:30,bases:[0],reads:3});
+  assert.deepEqual(switched, {marker:'live-70-1',unrelated:0,selected:'slow-30-2',guard:30,bases:[0],reads:2});
 
   const offline = await page.evaluate(async () => {
     const r = cold.runtime, before = cold.bases.length;
@@ -187,15 +194,26 @@ async function checkColdInstall(browser, url) {
   await page.waitForFunction(() => !cold.runtime.busy);
   assert.equal(await page.evaluate(() => cold.loads.removed),1,'unrelated solver replies do not retry a failed read');
   await page.evaluate(() => cold.runtime.selectProject(11));
-  await page.waitForFunction(() => cold.race && cold.runtime.catalogIndex?.names.marker === 'race-110-2');
+  await page.waitForFunction(() => cold.race && cold.runtime.captureEdit(11).context_generation === 110);
   const race = await page.evaluate(async () => {
     const before = cold.bases.length;
+    const waiting = cold.runtime.catalogIndex === null;
+    const first = cold.runtime.loadCatalogIndex();
     cold.race();
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    return [cold.loads.race,cold.bases.length - before,cold.runtime.catalogIndex.names.marker,
+    await first;
+    return [waiting,cold.loads.race,cold.bases.length - before,cold.runtime.catalogIndex.names.marker,
       cold.runtime.captureEdit(11).context_generation];
   });
-  assert.deepEqual(race,[2,0,'race-110-2',110], 'the recompute already published the generation while the first read was pending');
+  assert.deepEqual(race,[true,1,0,'race-110-1',110], 'the recompute already published the generation while the first read was pending');
+  await page.evaluate(() => cold.runtime.selectProject(13));
+  await page.waitForFunction(() => cold.reject && cold.runtime.captureEdit(13).context_generation === 130);
+  const recovered = await page.evaluate(async () => {
+    const read = cold.runtime.loadCatalogIndex();
+    cold.reject(Error('retired installation'));
+    const index = await read;
+    return [cold.loads.rejected,index?.names.marker,cold.runtime.lastError];
+  });
+  assert.deepEqual(recovered,[2,'rejected-130-2',null],'a new install can retire the old worker before it serializes');
   assert.deepEqual(errors,[]);
   await page.close();
 }
@@ -205,7 +223,8 @@ async function checkModuleContext(page) {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
     const {createMechanicActions} = await import('/src/lib/mechanics/actions.ts');
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
-    const game = window.__equipment = {runtime, slots:4, generation:1, opened:[], writes:0};
+    const game = window.__equipment = {runtime, slots:4, generation:1, active:'test', opened:[], writes:0};
+    window.__catalogSource = () => ({active:game.active,installation:game.generation});
     window.__layoutDocument.projects[0].context_id = null;
     ipc.invoke = async (command, args) => {
       if (command === 'editor_facts' && args.kind.device === 'recipe') {
@@ -232,6 +251,7 @@ async function checkModuleContext(page) {
     runtime.clearCatalogCache();
     await runtime.refresh();
     await runtime.refreshContexts();
+    await runtime.loadCatalogIndex();
     game.actions = createMechanicActions(runtime, {project:1, factory:2}, {
       select: request => game.opened.push(request), notice: () => {},
     });
@@ -303,7 +323,7 @@ async function checkPinnedContext(page) {
     const game = window.__equipment, runtime = game.runtime;
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     const sample = (await invoke('list_contexts')).contexts[0];
-    game.list = active => ({active, contexts: [active, ...(game.generation == null ? [] : ['test'])]
+    game.list = active => ({active, contexts: [...(active ? [active] : []), ...(game.generation == null ? [] : ['test'])]
       .map(id => ({...sample, id, name:id, active:id === active}))});
     game.active = 'B';
     game.generation = null;
@@ -347,7 +367,7 @@ async function checkPinnedContext(page) {
     const second = runtime.refreshContexts();
     game.pendingList = null;
     game.active = 'C';
-    await runtime.refreshContexts();
+    await Promise.all([runtime.refresh(), runtime.refreshContexts()]);
     delayed.resolve(game.list('B'));
     failed.reject(Error('stale game list'));
     await Promise.all([first, second]);
@@ -356,4 +376,153 @@ async function checkPinnedContext(page) {
       game.machineRequests - requests, game.writes - writes];
   });
   assert.deepEqual(latest, ['C', 'test', true, 0, 1], 'unrelated active context changes keep pinned editors live');
+}
+
+async function checkColdStartup(browser, url) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await seed(page, 1);
+  await page.addInitScript(() => {
+    const game = window.pinned = {installed:null,reads:0,bases:[]};
+    // A pinned project can use its data even when no global default exists.
+    window.__catalogSource = () => ({active:null,installation:game.installed});
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    ipc.invoke = async (cmd,args) => {
+      if (cmd === 'plugin:event|listen' && args.event === 'solve-result') return args.handler;
+      if (cmd === 'catalog_index') {
+        game.reads++;
+        game.installed = 88;
+      }
+      const result = await invoke(cmd,args);
+      if (cmd === 'list_contexts') return {active:null, contexts:game.detached ? [] : result.contexts};
+      if (cmd === 'sync_document') {
+        game.bases.push(args.base);
+        if (game.installed) result.context_generations = [[1,game.installed]];
+        else result.offline_generations = [[1,0]];
+        if (args.base === result.revision) result.update = {kind:'current',base:args.base};
+      }
+      return result;
+    };
+  });
+  await page.goto(url);
+  const custom = page.getByRole('button', {name:'+ 添加外部输入', exact:true});
+  await custom.click();
+  await page.getByRole('dialog', {name:'添加外部输入流'}).waitFor();
+  const cold = await page.evaluate(async () => {
+    const {runtime:r} = await import('/src/lib/runtime/store.svelte.ts');
+    await Promise.all([r.loadCatalogIndex(),r.loadCatalogIndex(),r.refreshContexts()]);
+    return {active:r.activeContext, selected:r.effectiveContextId, loaded:r.contexts[0].loaded,
+      reads:pinned.reads, bases:pinned.bases, installed:r.catalogIndex?.stamp.installation,
+      edit:r.captureEdit(1).context_generation, preview:r.previewRequest({project:1,factory:2}).context_generation};
+  });
+  assert.deepEqual(cold, {active:null, selected:'test', loaded:true, reads:1, bases:[null,0],
+    installed:88, edit:88, preview:88});
+  assert.equal(await page.getByText('未载入游戏数据',{exact:true}).count(), 0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => {
+    const {runtime:r} = await import('/src/lib/runtime/store.svelte.ts');
+    pinned.detached = true;
+    await r.refreshContexts();
+  });
+  await page.locator('.status-pill .status-text').filter({hasText:/^test$/}).waitFor({timeout:5000});
+  assert.equal(await custom.isEnabled(),true);
+  assert.equal(await page.getByRole('button',{name:'选择游戏数据',exact:true}).count(),0);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+async function checkActiveCatalog(browser, url) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await seed(page, 1);
+  await page.addInitScript(() => {
+    window.__layoutDocument.projects[0].context_id = null;
+    const state = window.activeGame = {active:'A', epoch:20, installs:{A:7,B:8}, locale:0, reads:[]};
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    const stamp = id => ({installation:state.installs[id],locale:state.locale});
+    ipc.invoke = async (cmd,args) => {
+      if (cmd === 'plugin:event|listen' && args.event === 'solve-result') return args.handler;
+      if (cmd === 'sync_document') {
+        const result = await invoke(cmd,args);
+        if (args.base === result.revision) result.update = {kind:'current',base:args.base};
+        return {...result,active_context:state.active,context_generations:[[1,state.epoch]],
+          catalog_stamps:Object.keys(state.installs).map(id => [id,stamp(id)])};
+      }
+      if (cmd === 'list_contexts') {
+        const active = state.active;
+        const sample = (await invoke(cmd,args)).contexts[0];
+        if (state.list) await state.list.promise;
+        return {active,contexts:['A','B'].map(id => ({...sample,id,name:id,active:id===active}))};
+      }
+      if (cmd === 'catalog_index') {
+        const id = args.contextId, version = stamp(id);
+        const marker = id + '-' + version.installation + '-' + version.locale;
+        state.reads.push(marker);
+        const result = await invoke(cmd,{contextId:'test'});
+        const first = {...result.entries[0],localized_name:marker};
+        if (state.hold) await state.hold.promise;
+        return {...result,context_id:id,stamp:version,names:{marker},entries:[first,...result.entries.slice(1)]};
+      }
+      return invoke(cmd,args);
+    };
+  });
+  await page.goto(url);
+  await page.locator('.mech-card').waitFor();
+  const observed = await page.evaluate(async () => {
+    const {runtime:r} = await import('/src/lib/runtime/store.svelte.ts');
+    const g = activeGame;
+    const read = () => {
+      const {kind,name} = r.catalogIndex.entries[0];
+      return [r.activeContext?.id,r.effectiveContextId,r.catalogIndex.names.marker,r.localizedName(kind,name),
+        r.captureEdit(1).context_generation,r.previewRequest({project:1,factory:2}).context_generation];
+    };
+    await r.loadCatalogIndex();
+    const initial = read();
+    const slow = g.list = Promise.withResolvers();
+    const listing = r.refreshContexts();
+    g.active = 'B';
+    g.epoch = 30;
+    await r.refresh();
+    await r.loadCatalogIndex();
+    const beforeList = read();
+    slow.resolve();
+    await listing;
+    const afterList = read();
+    g.list = null;
+    // B → A → B between receipts. Same physical B, different edit guard.
+    const key = r.prototypeKey, cached = r.catalogIndex;
+    g.epoch = 32;
+    await r.refresh();
+    await r.loadCatalogIndex();
+    const aba = [key !== r.prototypeKey,cached === r.catalogIndex,...read()];
+    const old = g.hold = Promise.withResolvers();
+    r.clearCatalogCache();
+    const readOld = r.loadCatalogIndex();
+    await new Promise(resolve => queueMicrotask(resolve));
+    g.hold = null;
+    g.epoch = g.installs.B = 41;
+    await r.refresh();
+    await r.loadCatalogIndex();
+    old.resolve();
+    await readOld;
+    const reinstalled = read();
+    const preview = r.mechanicEnvironmentKey({project:1,factory:2});
+    g.locale++;
+    await r.refresh();
+    await r.loadCatalogIndex();
+    const translated = [preview === r.mechanicEnvironmentKey({project:1,factory:2}),...read()];
+    return {initial,beforeList,afterList,aba,reinstalled,translated,reads:g.reads};
+  });
+  const B = ['B','B','B-8-0','B-8-0',30,30];
+  assert.deepEqual(observed, {
+    initial:['A','A','A-7-0','A-7-0',20,20],beforeList:B,afterList:B,
+    aba:[true,true,'B','B','B-8-0','B-8-0',32,32],
+    reinstalled:['B','B','B-41-0','B-41-0',41,41],
+    translated:[true,'B','B','B-41-1','B-41-1',41,41],
+    reads:['A-7-0','B-8-0','B-8-0','B-41-0','B-41-1'],
+  });
+  assert.deepEqual(errors, []);
+  await page.close();
 }

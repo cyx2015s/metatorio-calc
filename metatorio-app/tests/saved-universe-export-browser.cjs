@@ -43,6 +43,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
     doc.projects=doc.projects.filter(p=>p.id===entry.project);
     for(const p of doc.projects){p.factories=[];p.universes=p.universes.filter(u=>u.id===entry.universe);}
     const raw=window.__TAURI_INTERNALS__.invoke;
+    window.__catalogSource = () => ({active:doc.projects[0].context_id ?? 'test', installation:entry.solved.report.context_generation ?? null});
     window.__realFixtureExports=[];
     window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
      if(command==='sync_document') {

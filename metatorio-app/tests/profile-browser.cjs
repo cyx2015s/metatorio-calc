@@ -25,6 +25,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
     const state = window.profileFixture = {
       imports:[], writes:[], revision:11, active:base, picked:null, picks:0, dumps:[],
     };
+    window.__catalogSource = () => ({session:'profile-ui', active:state.active, installation:project.context_id === base ? 7 : 9});
     const source = {
       id:base, name:'原始炼油上下文', active:true, loaded:true, created_at:0,
       game_version:'2.1.22', mods:[], groups:[], icon_root:null,

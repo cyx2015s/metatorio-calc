@@ -304,7 +304,7 @@
         <div class="muted" role="status">{importNotice}</div>
       {/if}
 
-      {#if project && project.context_id && !runtime.contexts.some((c) => c.id === project.context_id)}
+      {#if runtime.missingProjectContext}
         <div class="warn-strip">当前项目引用的游戏上下文已删除或不存在，请从下方列表选一个并点「应用」重新绑定。</div>
       {/if}
 
@@ -319,7 +319,7 @@
           {#each runtime.contexts as context (context.id)}
             <div
               class="ctx-row data-row"
-              class:active={(project?.context_id ?? runtime.activeContext?.id) === context.id}
+              class:active={runtime.effectiveContextId === context.id}
             >
               <div class="ctx-main">
                 <div class="ctx-name">
@@ -420,7 +420,7 @@
           {/each}
         </div>
         {#if project}
-          {@const projCtx = runtime.contexts.find((c) => c.id === project.context_id)}
+          {@const projCtx = runtime.effectiveContext}
           {#if projCtx && projCtx.icon_root}
             <div class="kv"><span>图标目录</span><span class="mono small" title={projCtx.icon_root}>{projCtx.icon_root}</span></div>
           {/if}

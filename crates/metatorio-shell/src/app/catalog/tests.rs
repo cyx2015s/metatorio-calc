@@ -52,7 +52,7 @@ async fn details_and_mcp_pages_share_reads_and_agree_with_the_desktop() {
         let again = Slot::for_store(&state, &id, &store).unwrap();
         assert!(std::ptr::eq(again.locale(&state).unwrap(), labels));
     }
-    let desktop = desktop(&state, &id).await.unwrap();
+    let desktop = desktop(&state, &id).await.unwrap().index;
     assert!(first.index.get().is_none());
     let (a, b) = tokio::join!(
         catalog_index_for(&state, &id),
@@ -85,6 +85,7 @@ async fn supplementing_a_locale_retires_untranslated_pages_even_without_a_store_
     let id = register(&state, dir.path(), None);
     let store = context_store_arc(&state, &id).await.unwrap();
     let in_flight = Slot::for_store(&state, &id, &store).unwrap();
+    let before = desktop(&state, &id).await.unwrap();
     let untranslated = catalog_index_for(&state, &id).await.unwrap();
     assert_eq!(gear(&untranslated), "");
     assert_eq!(
@@ -96,6 +97,16 @@ async fn supplementing_a_locale_retires_untranslated_pages_even_without_a_store_
         id
     );
     assert!(in_flight.locale(&state).is_err());
+    assert!(in_flight.publish(&state, before.index).is_err());
+    let after = desktop(&state, &id).await.unwrap();
+    assert_eq!(before.session, after.session);
+    assert_eq!(before.stamp.installation, after.stamp.installation);
+    assert_ne!(before.stamp.locale, after.stamp.locale);
+    assert_eq!(gear(&after.index), "gear A");
+    assert_eq!(
+        stamps(&state, &state.runtime.lock().unwrap()).unwrap(),
+        vec![(id.clone(), after.stamp)]
+    );
     let a = catalog_for_store(&state, &id, store).await.unwrap();
     assert_eq!(gear(&a), "gear A");
     assert_eq!(gear(&untranslated), "");
@@ -136,7 +147,21 @@ async fn replacement_rejects_old_store_handles_and_the_cache_retains_at_most_one
     let store = context_store_arc(&state, "id").await.unwrap();
     let old = Arc::downgrade(&store);
     let original = catalog_index_for(&state, "id").await.unwrap();
+    let worker = Slot::for_store(&state, "id", &store).unwrap();
+    let before = desktop(&state, "id").await.unwrap();
+    assert_eq!(before.stamp.locale, None);
     install("id", "two");
+    // Complete the first worker *after* the replacement. Even its locale
+    // and ID still agree. Only the installation can disambiguate them.
+    assert!(worker.publish(&state, before.index).is_err());
+    let after = desktop(&state, "id").await.unwrap();
+    assert_eq!(before.session, after.session);
+    assert_ne!(before.stamp.installation, after.stamp.installation);
+    assert_eq!(before.stamp.locale, after.stamp.locale);
+    assert_eq!(
+        stamps(&state, &state.runtime.lock().unwrap()).unwrap(),
+        vec![("id".to_owned(), after.stamp)]
+    );
     assert!(catalog_for_store(&state, "id", store).await.is_err());
     assert!(old.upgrade().is_none());
     let replacement = catalog_index_for(&state, "id").await.unwrap();

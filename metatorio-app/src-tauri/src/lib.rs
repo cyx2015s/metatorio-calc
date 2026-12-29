@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use metatorio_shell::app::{
-    AppState, CatalogIndex, ContextInfo, ContextList, PrototypeDetail, Suggestion,
+    AppState, ContextInfo, ContextList, PrototypeDetail, PublishedCatalog, Suggestion,
 };
 use metatorio_shell::host::Host;
 
@@ -141,7 +141,7 @@ fn icon(host: HostState<'_>, ty: String, name: String, context_id: String) -> Op
 
 #[tauri::command]
 #[specta::specta]
-async fn catalog_index(host: HostState<'_>, context_id: String) -> Result<CatalogIndex, String> {
+async fn catalog_index(host: HostState<'_>, context_id: String) -> Result<PublishedCatalog, String> {
     metatorio_shell::app::catalog_index(&host_of(&host), context_id).await
 }
 

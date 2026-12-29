@@ -496,12 +496,13 @@
     class:busy={runtime.contextBusy}
     title={projectContext
       ? `游戏数据：${projectContext.name}（${contextSummary(projectContext)}）\n点击管理数据上下文`
+      : runtime.hasGameData ? "游戏数据 " + runtime.effectiveContextId
       : "尚未加载游戏数据 · 点击载入或选择上下文"}
     onclick={() => { closeMenus(); onOpenData(); }}
   >
     <span class="status-dot"></span>
     <span class="status-text">
-      {runtime.contextBusy ? "正在加载数据…" : projectContext?.name ?? "未加载游戏数据"}
+      {runtime.contextBusy ? "正在加载数据…" : projectContext?.name ?? (runtime.hasGameData ? runtime.effectiveContextId : "未加载游戏数据")}
     </span>
     <span class="status-action">数据</span>
   </button>

@@ -24,6 +24,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     window.edits = [];
     let revision = 1, history = { can_undo: true, can_redo: false };
     let noteBase, session = 'browser';
+    window.__catalogSource = () => ({session});
     window.mountPeers = () => {
       // A direct World mount may reuse scope IDs across projects. File import
       // normally rekeys them, so attach the snapshot directly.
@@ -47,7 +48,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
     };
     api.invoke = async (command, args) => {
       if (command === 'sync_document')
-        return { revision, history, session, context_generations: [], dirty_projects: [], project_paths: [], offline_generations: [],
+        return { revision, history, ...window.__catalogFrame(), context_generations: [], dirty_projects: [], project_paths: [], offline_generations: [],
           solve_generations: window.__scopeVersions(doc, noteBase ?? revision),
           update: noteBase != null && args.base === revision - 1
             ? { kind: 'revision-only', base: args.base }

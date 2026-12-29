@@ -84,6 +84,7 @@ async function editor(browser, url, work, dump, base, plugin, previewOnly) {
       async writeText(text) { state.copied = text; },
     }});
     const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__catalogSource = () => ({active:base});
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
       if (command === 'list_contexts') return {active:base, contexts:structuredClone(contexts),
         profile_compilers:state.offline ? [] : [[id, title], ['test-extra','附加扩展']]};

@@ -10,7 +10,7 @@ pub(super) struct Slot {
     path: Option<PathBuf>,
     #[cfg(feature = "blueprint")]
     source: Option<String>,
-    instance: Option<Arc<()>>,
+    instance: Option<Arc<u64>>,
     labels: OnceLock<Labels>,
     // The desktop keeps its own index. Only MCP populates this cell.
     index: OnceLock<Arc<CatalogIndex>>,
@@ -56,6 +56,32 @@ impl ContextRegistry {
     pub(super) fn discard_catalog(&mut self, id: &str) -> Option<Arc<Slot>> {
         self.catalog.take_if(|slot| slot.id == id)
     }
+}
+
+pub(super) fn stamps(
+    state: &AppState,
+    runtime: &Runtime,
+) -> Result<Vec<(String, CatalogStamp)>, String> {
+    let registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
+    let mut stamps: Vec<_> = runtime
+        .context_ids()
+        .filter_map(|id| {
+            let installation = runtime.installation_generation(id)?;
+            let locale = registry
+                .meta
+                .contains_key(id)
+                .then(|| registry.instances.get(id).map_or(0, |i| *i.locale));
+            Some((
+                id.to_owned(),
+                CatalogStamp {
+                    installation,
+                    locale,
+                },
+            ))
+        })
+        .collect();
+    stamps.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(stamps)
 }
 
 fn check_store(runtime: &Runtime, id: &str, store: &Arc<PrototypeStore>) -> Result<(), String> {
@@ -156,6 +182,33 @@ impl Slot {
         Ok(names)
     }
 
+    // Validate the exact store used by the worker before attesting to its
+    // generation. The same context ID may have been reinstalled during IO.
+    fn publish(&self, state: &AppState, index: CatalogIndex) -> Result<PublishedCatalog, String> {
+        // Leave the large index outside this closure. On failure it must
+        // be dropped after releasing the runtime lock too.
+        let (session, stamp) = with_runtime(state, |runtime| {
+            let store = self
+                .store
+                .upgrade()
+                .ok_or("读取目录期间上下文已被移除或替换")?;
+            check_store(runtime, &self.id, &store)?;
+            self.check(state)?;
+            let stamp = CatalogStamp {
+                installation: runtime
+                    .installation_generation(&self.id)
+                    .ok_or("上下文已移除")?,
+                locale: self.instance.as_deref().copied(),
+            };
+            Ok((runtime.workspace_id().wire_session(), stamp))
+        })?;
+        Ok(PublishedCatalog {
+            session,
+            stamp,
+            index,
+        })
+    }
+
     fn build(&self, store: &PrototypeStore) -> CatalogIndex {
         let locale = self.labels();
         CatalogIndex {
@@ -200,18 +253,17 @@ pub(super) fn blueprint_ports(
     Ok(ports)
 }
 
-pub(super) async fn desktop(state: &AppState, context_id: &str) -> Result<CatalogIndex, String> {
-    if context_id.is_empty() {
-        return Ok(CatalogIndex::default());
-    }
+pub(super) async fn desktop(
+    state: &AppState,
+    context_id: &str,
+) -> Result<PublishedCatalog, String> {
     let store = context_store_arc(state, context_id).await?;
     let slot = Slot::for_store(state, context_id, &store)?;
     let worker = slot.clone();
     let index = tokio::task::spawn_blocking(move || worker.build(&store))
         .await
         .map_err(|error| error.to_string())?;
-    slot.check(state)?;
-    Ok(index)
+    slot.publish(state, index)
 }
 
 pub(crate) async fn catalog_index_for(

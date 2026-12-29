@@ -11,6 +11,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
   await seed(page, 1);
   await page.addInitScript(() => {
     const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+    window.__catalogSource = () => ({installation:6});
     const doc = window.__layoutDocument, plans = doc.projects[0].planning.enumerate_beacons;
     const tower = (quality, count) => ({
       beacon: { id: 'beacon', quality }, count, share: 1.5,
@@ -26,7 +27,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
     window.probe = { plans, writes: [], stale: 0, advance() { revision++; } };
     api.invoke = async (command, args) => {
       if (command === 'sync_document') return {
-        session: 'browser', revision, history, context_generations: [[1, 6]],
+        ...window.__catalogFrame(), revision, history, context_generations: [[1, 6]],
         dirty_projects: [], project_paths: [], offline_generations: [],
         solve_generations: window.__scopeVersions(doc),
         update: { kind: 'full', document: structuredClone(doc) },

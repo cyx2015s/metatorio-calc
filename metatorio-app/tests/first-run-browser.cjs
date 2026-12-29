@@ -21,6 +21,7 @@ async function exercise(page, url) {
     api.metadata = { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } };
     const raw = api.invoke;
     let loaded = false;
+    window.__catalogSource = () => ({active:loaded ? 'test' : null});
     api.invoke = async (command, args) => {
       if (command === 'plugin:webview|set_webview_zoom') {
         window.testZoom = args.value;

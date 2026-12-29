@@ -20,9 +20,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
         if (command === 'plugin:event|listen' && args.event === 'project-open-requested') listener = args.handler;
         if (command === 'take_project_open_requests') return pending.splice(0);
         if (command === 'pick_project_file') return window.__pickedFile ?? null;
-        if (command === 'sync_document') return {
-          ...await raw(command, args), project_paths: [...opened].map(([path, [project]]) => [project, path]),
-        };
+        if (command === 'sync_document') {
+          const reply = await raw(command, args);
+          reply.catalog_stamps = reply.catalog_stamps.filter(([id]) => id !== 'missing-context');
+          reply.offline_generations = doc.projects.filter(p => p.context_id === 'missing-context').map(p => [p.id,0]);
+          return {...reply, project_paths: [...opened].map(([path, [project]]) => [project, path])};
+        }
         if (command === 'open_project_file') {
           const file = args.path;
           window.__fileCalls.push(file);

@@ -26,7 +26,7 @@ export const commands = {
 	/**  打开系统目录对话框，选择 Factorio 模组目录。 */
 	pickModDir: () => __TAURI_INVOKE<string | null>("pick_mod_dir"),
 	icon: (ty: string, name: string, contextId: string) => __TAURI_INVOKE<number[] | null>("icon", { ty, name, contextId }),
-	catalogIndex: (contextId: string) => __TAURI_INVOKE<CatalogIndex_Serialize>("catalog_index", { contextId }),
+	catalogIndex: (contextId: string) => __TAURI_INVOKE<PublishedCatalog_Serialize>("catalog_index", { contextId }),
 	editorFacts: (contextId: string, kind: EditorTarget, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
 	prototypeDetail: (contextId: string, kind: string, name: string, provider: string | null) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name, provider }),
 	suggest: (contextId: string, flow: DualVar_Deserialize, provider: string | null) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow, provider }),
@@ -1542,6 +1542,30 @@ export type CatalogIndex_Serialize = {
 	entries: IndexEntry_Serialize[],
 	/**  仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。 */
 	processes?: ProcessOption_Serialize[],
+};
+
+/**
+ *  Physical identity of a desktop catalog. An installation may acquire a
+ *  locale without replacing the prototype store. Detached stores have no locale.
+ */
+export type CatalogStamp = CatalogStamp_Serialize | CatalogStamp_Deserialize;
+
+/**
+ *  Physical identity of a desktop catalog. An installation may acquire a
+ *  locale without replacing the prototype store. Detached stores have no locale.
+ */
+export type CatalogStamp_Deserialize = {
+	installation: number,
+	locale?: number | null,
+};
+
+/**
+ *  Physical identity of a desktop catalog. An installation may acquire a
+ *  locale without replacing the prototype store. Detached stores have no locale.
+ */
+export type CatalogStamp_Serialize = {
+	installation: number,
+	locale: number | null,
 };
 
 export type CleanupAction =
@@ -4676,6 +4700,18 @@ export type ProviderDescriptor = {
 	description: string,
 };
 
+export type PublishedCatalog = PublishedCatalog_Serialize | PublishedCatalog_Deserialize;
+
+export type PublishedCatalog_Deserialize = {
+	session: string,
+	stamp: CatalogStamp_Deserialize,
+} & CatalogIndex_Deserialize;
+
+export type PublishedCatalog_Serialize = {
+	session: string,
+	stamp: CatalogStamp_Serialize,
+} & CatalogIndex_Serialize;
+
 export type QualityCalculation = {
 	quality: string,
 	stats: CalculationStat[],
@@ -5782,6 +5818,9 @@ export type WorkspaceSync = WorkspaceSync_Serialize | WorkspaceSync_Deserialize;
  *  the portable runtime. Paths change independently of document revision.
  */
 export type WorkspaceSync_Deserialize = {
+	/**  Read with project bindings, not from the independent context list. */
+	active_context?: string | null,
+	catalog_stamps: ([string, CatalogStamp_Deserialize])[],
 	project_paths: ([ProjectId, string])[],
 } & DocumentSync_Deserialize;
 
@@ -5790,6 +5829,9 @@ export type WorkspaceSync_Deserialize = {
  *  the portable runtime. Paths change independently of document revision.
  */
 export type WorkspaceSync_Serialize = {
+	/**  Read with project bindings, not from the independent context list. */
+	active_context: string | null,
+	catalog_stamps: ([string, CatalogStamp_Serialize])[],
 	project_paths: ([ProjectId, string])[],
 } & DocumentSync_Serialize;
 

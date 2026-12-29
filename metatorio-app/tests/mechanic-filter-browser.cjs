@@ -151,6 +151,7 @@ async function checkCardDiagnostics(browser, url) {
     row.enabled = false; // No solve failure to explain this invalid saved configuration.
     const game = window.cards = {revision: 0, row};
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    window.__catalogSource = () => ({installation:game.offline ? null : 3});
     ipc.invoke = async (command, args) => {
       if (command === 'sync_document') {
         const reply = await invoke(command, args);

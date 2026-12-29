@@ -77,7 +77,7 @@
     {:else}
       <p class="muted">所有反应堆使用默认估算。</p>
     {/each}
-    <button class="btn block" disabled={!runtime.contexts.some(c => c.id === runtime.effectiveContextId)}
+    <button class="btn block" disabled={!runtime.hasGameData}
       onclick={() => (picking = runtime.captureEdit(project.id))}>添加反应堆估算…</button>
     {#if Object.keys(project.settings.reactor_neighbours ?? {}).length}
       <button class="btn block" onclick={() => save({ field: "reactor_neighbours", value: {} })}>恢复全部默认邻接数量</button>

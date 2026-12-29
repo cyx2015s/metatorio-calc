@@ -12,7 +12,7 @@
       class="btn"
       class:ready={inputs.hasFreeEnergy}
       data-guide={compact ? undefined : "energy"}
-      disabled={inputs.addingEnergy || inputs.hasFreeEnergy || !runtime.activeContext}
+      disabled={inputs.addingEnergy || inputs.hasFreeEnergy || !runtime.hasGameData}
       title={inputs.hasFreeEnergy ? "电力和热量已配置为零成本外部输入" : "跳过发电与供热，将这两项外部输入设为无限、零成本"}
       onclick={inputs.addFreeEnergy}
     >
@@ -29,7 +29,7 @@
   <button
     class="btn"
     data-guide={compact ? undefined : "custom"}
-    disabled={!runtime.activeContext}
+    disabled={!runtime.hasGameData}
     onclick={inputs.addInput}
   >{compact ? "自定义外部输入" : "+ 添加外部输入"}</button>
 </div>

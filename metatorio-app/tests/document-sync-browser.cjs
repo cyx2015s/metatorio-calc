@@ -104,6 +104,7 @@ function installServer({fixture, games}) {
   const listeners = new Map();
   let session = fixture?.session ?? 'sync-browser';
   let versions = fixture?.context_generations ?? [[project.id, 1]];
+  window.__catalogSource = () => ({session, active:project.context_id ?? 'test', installation:versions.find(([id]) => id === project.id)?.[1] ?? null});
   let inputs = fixture?.solve_generations, scalarFactoryStamp;
   let revision = fixture?.revision ?? 0;
   let history = fixture?.history ?? { can_undo: false, can_redo: false };
@@ -256,7 +257,7 @@ function installServer({fixture, games}) {
           patch?.kind === 'scalar' ? scalarFactoryStamp : revision]),
         universes: (project.universes ?? []).map(u => [project.id, u.id, universeVersions.get(u.id) ?? 0]),
       };
-      const value = {session, revision, history, dirty_projects: [], project_paths: [], offline_generations:fixture?.offline_generations
+      const value = {...window.__catalogFrame(), revision, history, dirty_projects: [], project_paths: [], offline_generations:fixture?.offline_generations
           ?? (games && !versions.length ? [[project.id,44],[8,89]] : []),
         context_generations: versions, solve_generations, update,
         implicit_factory_quality: implicit() ? [[project.id, factory.id, 1]] : undefined};

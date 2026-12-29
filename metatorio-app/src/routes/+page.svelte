@@ -125,7 +125,6 @@
     leftWidth = loadStoredRailWidth(LEFT_WIDTH_KEY, LEFT_RAIL_DEFAULT);
     rightWidth = loadStoredRailWidth(RIGHT_WIDTH_KEY, RIGHT_RAIL_DEFAULT);
     initialize().catch(() => {});
-    runtime.clearCatalogCache();
   });
 
   // ── 弹窗与菜单状态 ──────────────────────────────────────────────
@@ -245,13 +244,6 @@
   let planning = $derived(project?.planning ?? null);
   const universe = $derived(runtime.selectedUniverse);
   let factory = $derived(universe ? universeView(universe) : runtime.selectedFactory);
-  /** 当前项目绑定的游戏上下文（未绑定时回退到全局激活上下文）。 */
-  let projectContext = $derived(
-    project?.context_id
-      ? runtime.contexts.find((context) => context.id === project?.context_id) ?? null
-      : runtime.activeContext,
-  );
-  const missingProjectContext = $derived(!!project?.context_id && !projectContext);
 
   function closeMenus() {
     mechMenuOpen = false;
@@ -266,7 +258,7 @@
   const hasGoals = $derived(targets.length + targetExpressions.length + (factory?.budgets?.length ?? 0) > 0);
   const solveError = $derived(universe ? runtime.universeSolveError : runtime.solveError);
   const autoPlanning = $derived(runtime.autoPlanning);
-  const canPlan = $derived(factorioEnabled("plan") && !!factory && !!projectContext && hasGoals && !autoPlanning);
+  const canPlan = $derived(factorioEnabled("plan") && !!factory && runtime.hasGameData && hasGoals && !autoPlanning);
   let targetsOpen = $state(true);
   let inputsOpen = $state(true);
   let actions = $derived(
@@ -1179,7 +1171,7 @@
     class="btn"
     class:primary={hasGoals}
     data-guide="plan"
-    title={!hasGoals ? "先添加生产目标、目标表达式或预算" : !projectContext ? "请先载入游戏数据" :
+    title={!hasGoals ? "先添加生产目标、目标表达式或预算" : !runtime.hasGameData ? "请先载入游戏数据" :
       "按规划偏好挑选配方与机器，规划成功后启用严格供给"}
     onclick={runPlan}
     disabled={!canPlan}
@@ -1192,7 +1184,7 @@
   <AppTopBar
     {project}
     {factory}
-    {projectContext}
+    projectContext={runtime.effectiveContext}
     {projectUnsaved}
     onGuide={() => { replay = true; setGuide(true); }}
     {leftCollapsed}
@@ -1225,7 +1217,7 @@
   <ErrorBanner
     {notice}
     {noticeTone}
-    {missingProjectContext}
+    missingProjectContext={runtime.missingProjectContext}
     solveError={planHint ?? solveError}
     resultsHidden={hideRight}
     onShowResults={() => { resetResultsScroll = true; showResults(); }}
@@ -1488,7 +1480,7 @@
             {#if universe && !startVisible}<label class="check toolbar-check"><input type="checkbox" bind:checked={groupLocations} />按地点聚类</label>{/if}
           </div>
 
-          {#if !runtime.activeContext}
+          {#if !runtime.hasGameData}
             <span class="chip warn">未载入游戏数据</span>
           {/if}
           <span class="spacer"></span>
@@ -1615,7 +1607,7 @@
             budgets={factory?.budgets?.length ?? 0}
             ready={hasGoals}
             supplyCount={factory?.external_inputs?.length ?? 0}
-            hasData={!!projectContext}
+            hasData={runtime.hasGameData}
             onData={() => runtime.contexts.length ? (dataOpen = true) : (loadGameOpen = true)}
             onCreate={() => project ? promptNewFactory("factory") : (newProjectOpen = true)}
             onAddTarget={() => addTarget(true)}
@@ -1688,7 +1680,7 @@
         phase={solvePhase}
         {targets}
         onEditTarget={planningInputs?.editTarget}
-        onStartTarget={factory && projectContext && (compact.current || !startVisible)
+        onStartTarget={factory && runtime.hasGameData && (compact.current || !startVisible)
           ? () => { showFactoryInputs(); addTarget(false); } : undefined}
         onPlan={compact.current && canPlan ? runPlan : undefined}
         {mechanics}
@@ -1742,7 +1734,7 @@
 {#if guiding}
   <FirstRunGuide
     {replay}
-    hasData={!!runtime.activeContext}
+    hasData={runtime.hasGameData}
     hasFactory={!!factory}
     dataDialog={dataOpen || loadGameOpen}
     projectDialog={newProjectOpen}

@@ -79,7 +79,6 @@ import type {
   BlueprintLogisticsCatalog,
   AppDocument,
   AppMessage,
-  CatalogIndex,
   ContextInfo,
   ContextList,
   DispatchResult,
@@ -120,6 +119,14 @@ function projectReadKeys(project: ProjectDocument | null, target: AnalysisScope 
 }
 
 export type EditGuard = import("./bindings").EditGuard;
+
+type PublishedCatalog = Awaited<ReturnType<typeof catalogIndex>>;
+type CatalogStamp = PublishedCatalog["stamp"];
+type CatalogSource = { session: string; id: string; stamp?: CatalogStamp };
+
+function sameStamp(a?: CatalogStamp, b?: CatalogStamp): boolean {
+  return a === b || (!!a && !!b && a.installation === b.installation && a.locale === b.locale);
+}
 
 function planKey(project: ProjectId | null, factory: FactoryId | null, universe?: UniverseId | null) {
   return `${universe != null ? "universe:" : ""}${project}:${universe ?? factory}`;
@@ -323,9 +330,17 @@ class RuntimeStore {
     applyFontsToDocument(this.uiFont, this.monoFont);
   }
 
-  contexts = $state<ContextInfo[]>([]);
+  private registeredContexts = $state.raw<ContextInfo[]>([]);
   profileCompilers = $state<ContextList["profile_compilers"]>([]);
-  activeContext = $state<ContextInfo | null>(null);
+  private activeContextId = $state<string | null>(null);
+  private catalogStamps = $state.raw<ReadonlyMap<string, CatalogStamp>>(new Map());
+  readonly contexts = $derived(this.registeredContexts.map(entry => ({
+    ...entry, active: entry.id === this.activeContextId, loaded: this.catalogStamps.has(entry.id),
+  })));
+  readonly activeContext = $derived(this.contexts.find(entry => entry.id === this.activeContextId) ?? null);
+  readonly effectiveContext = $derived(this.contexts.find(entry => entry.id === this.effectiveContextId) ?? null);
+  readonly hasGameData = $derived(this.catalogStamps.has(this.effectiveContextId));
+  readonly missingProjectContext = $derived(!!this.selectedProject?.context_id && !this.hasGameData && !this.effectiveContext);
   contextBusy = $state(false);
   contextError = $state<string | null>(null);
 
@@ -335,9 +350,6 @@ class RuntimeStore {
    *  修复"总流平衡等面板偶发首字母占位"（瞬时 null 被缓存后不再刷新）。 */
   iconRevision = $state(0);
   private contextListRequest = 0;
-  /** 上次同步过的"项目有效上下文"id：项目上下文切换后用它驱动目录/上下文列表
-   *  刷新，使后端 store 载入后"未载入"徽标消失。 */
-  private syncedContextId = "";
   private details = prototypeReads(prototypeDetail);
   private editing = prototypeReads(editorFacts);
   private detailGeneration = $state(0);
@@ -354,7 +366,7 @@ class RuntimeStore {
   flowRevision = $state(0);
 
   /** 匹配本地化缓存的生命周期。整份替换，避免为每个目录与工序选项建立深层代理。 */
-  catalogIndex = $state.raw<CatalogIndex | null>(null);
+  catalogIndex = $state.raw<PublishedCatalog | null>(null);
   readonly processes = $derived(indexProcesses(this.catalogIndex?.processes ?? [],
     (kind, name) => this.localizedName(kind, name), this.catalogIndex?.entries));
 
@@ -453,10 +465,8 @@ class RuntimeStore {
     await discoverGames().catch(error => this.setOperationError(error));
     try {
       await this.refresh();
-      await this.refreshContexts();
-      // 及早拉取目录索引（含本地化显示名），保证产能/机制等面板在
-      // 首个渲染就能用上译名，而不是回退到内部 id。
-      await this.loadCatalogIndex();
+      // Context metadata can arrive later than the directory itself.
+      await Promise.all([this.refreshContexts(), this.loadCatalogIndex()]);
     } catch (error) {
       this.setOperationError(error);
     }
@@ -466,9 +476,6 @@ class RuntimeStore {
     // 否则重新打开应用后「环境自带」外部输入与产能视图会直到第一次编辑才出现。
     this.refreshProductivity().catch(() => {});
     this.refreshImplicitSources().catch(() => {});
-    // 首屏目录/上下文刷新后同步一次：目录索引会触发后端载入 store，
-    // 再刷新上下文列表以清除「未载入」徽标（初始化时序里列表先于 store 载入）。
-    await this.syncEffectiveContext();
     await this.consumeProjectOpenRequests();
   }
 
@@ -531,6 +538,8 @@ class RuntimeStore {
     // A full copy from a new runtime can restart at a lower revision.
     // Never splice the other session's row or versions into this one.
     const merge = () => {
+      if (!Array.isArray(reply.catalog_stamps)
+          || !(reply.active_context === null || typeof reply.active_context === "string")) return;
       if (reply.inspection_catalog !== undefined &&
           (reply.update?.kind !== 'full' || !Array.isArray(reply.inspection_catalog))) return;
       const newSession = !!this.session && this.session !== reply.session;
@@ -560,8 +569,14 @@ class RuntimeStore {
         || reply.offline_generations?.some(([key, version]) => this.offlineGenerations.get(key) !== version)) {
       this.publication++;
     }
+    const previousCatalog = this.catalogSource();
     this.publishedRevision = reply.revision;
     this.session = reply.session;
+    this.activeContextId = reply.active_context;
+    if (reply.catalog_stamps.length !== this.catalogStamps.size
+        || reply.catalog_stamps.some(([id, stamp]) => !sameStamp(stamp, this.catalogStamps.get(id)))) {
+      this.catalogStamps = new Map(reply.catalog_stamps);
+    }
     this.projectPaths = publication.files.paths;
     this.dirtyProjects = publication.files.dirty;
     // The catalog belongs to the accepted session. Only a full frame
@@ -587,8 +602,10 @@ class RuntimeStore {
       this.pruneSelection();
       return;
     }
-    if (shared === this.document && beforeFactory === afterFactory && beforeUniverse === afterUniverse) return;
-    const previousContext = this.catalogContextId;
+    if (shared === this.document && beforeFactory === afterFactory && beforeUniverse === afterUniverse) {
+      this.updateCatalog(previousCatalog);
+      return;
+    }
     const {update} = reply;
     // mergeDocument only accepts setting or owner changes in a full frame.
     // Partial replies keep the same fields, even when a row lifts an implicit
@@ -640,9 +657,7 @@ class RuntimeStore {
         && !sameImplicitSources(previousDefaults, this.projectDefaults, this.selectedFactoryId))) {
       this.refreshImplicitSources().catch(() => {});
     }
-    if (projectChanged || previousContext !== this.catalogContextId) {
-      this.syncEffectiveContext().catch(() => {});
-    }
+    this.updateCatalog(previousCatalog);
   }
 
   /** Capture at open/focus time. Never synthesize from the latest dispatch
@@ -717,9 +732,6 @@ class RuntimeStore {
     } finally {
       this.busy = --this.pendingSends > 0;
     }
-    // 项目上下文切换（设置上下文/换绑等）后同步目录与上下文列表，
-    // 使后端 store 载入后「未载入」徽标消失。幂等：上下文未变时不处理。
-    this.syncEffectiveContext().catch(() => {});
     return result;
   }
 
@@ -827,10 +839,6 @@ class RuntimeStore {
 
   // ── 游戏上下文 ──────────────────────────────────────────────────
 
-  private get catalogContextId(): string {
-    return this.selectedProject ? this.effectiveContextId : this.activeContext?.id ?? "";
-  }
-
   private currentGame(result: SolveResult | UniverseSolveResult): boolean {
     return (result.report?.context_generation ?? undefined) === this.contextGenerations.get(result.project);
   }
@@ -877,8 +885,9 @@ class RuntimeStore {
       this.accessibility = null;
       this.accessibilityGeneration++;
       this.clearMechanicFlowCache();
-      this.clearCatalogCache();
-      this.clearIconCache();
+      // A → B → A can advance the project's edit guard without changing
+      // A's installation. Retire open pickers, keep the large index.
+      this.detailGeneration++;
       this.orderedMilestones = this.productivityInfo = null;
       this.implicitSourcesCache = [];
       this.milestonesGeneration++;
@@ -890,12 +899,11 @@ class RuntimeStore {
         void this.refreshOrderedMilestones();
         void this.refreshProductivity();
         if (implicit === this.implicitGeneration) void this.refreshImplicitSources();
-        this.loadCatalogIndex().catch(() => {});
       });
     }
   }
 
-  /** 仅有效数据源变化时重载。固定项目不会因其他数据源被激活而丢失编辑状态。 */
+  /** Listing names and paths never changes a project binding or an edit guard. */
   async refreshContexts(): Promise<void> {
     const request = ++this.contextListRequest;
     let list: Awaited<ReturnType<typeof listContexts>>;
@@ -906,51 +914,37 @@ class RuntimeStore {
       throw error;
     }
     if (request !== this.contextListRequest) return;
-    const previous = this.catalogContextId;
-    this.contexts = list.contexts;
+    this.registeredContexts = list.contexts;
     this.profileCompilers = list.profile_compilers;
-    this.activeContext = list.contexts.find((entry) => entry.id === list.active) ?? null;
-    if (previous !== this.catalogContextId) {
-      this.clearIconCache();
-      this.clearCatalogCache();
-      this.clearMechanicFlowCache();
-    }
-    // 激活上下文就绪后立即加载目录索引（含本地化显示名），
-    // 使产能/机制等面板的译名尽早生效。
-    this.loadCatalogIndex().catch(() => {});
   }
 
-  /**
-   * 项目上下文变化后同步前端状态：重载目录索引（会触发后端载入该上下文的
-   * store）并刷新上下文列表，使「未载入」徽标在 store 实际载入后消失。
-   * 项目上下文未变时无操作（幂等；可按当前项目切换/新建触发）。
-   */
-  private async syncEffectiveContext(): Promise<void> {
-    const ctxId = this.catalogContextId;
-    if (ctxId === this.syncedContextId) return;
-    // An installation may have changed while another project was selected.
-    if (this.syncedContextId && this.catalogIndex?.context_id !== ctxId) {
-      this.clearIconCache();
-      this.clearCatalogCache();
-      this.clearMechanicFlowCache();
-    }
-    this.syncedContextId = ctxId;
-    try {
-      // 先载入 store（catalog_index 后端会 ensure_context_loaded），
-      // 再刷新列表：列表里的 loaded 才会反映真实载入状态。
-      // refreshContexts requests the catalog too. Retry a failed load on
-      // context refresh, not on every unrelated edit or solve receipt.
-      if (ctxId && !await this.loadCatalogIndex()) return;
-      if (this.catalogContextId !== ctxId) return;
-      await this.refreshContexts();
-    } catch {
-      /* 刷新失败不阻塞界面 */
-    }
+  private catalogSource(): CatalogSource {
+    const id = this.effectiveContextId;
+    return {session: this.session, id, stamp: this.catalogStamps.get(id)};
   }
+
+  private updateCatalog(previous: CatalogSource): void {
+    const next = this.catalogSource();
+    const sameSource = previous.session === next.session && previous.id === next.id;
+    if (sameSource && sameStamp(previous.stamp, next.stamp)) return;
+    this.clearIconCache();
+    if (sameSource && !previous.stamp) {
+      // A cold load can install the store itself. Keep that read in flight
+      // until its own stamp can be compared with the new publication.
+      this.clearCatalogDetails();
+    } else {
+      this.clearCatalogCache();
+      if (!sameSource) this.clearMechanicFlowCache();
+    }
+    // Only an explicit selection or a newly installed store starts IO.
+    // An unrelated receipt must never loop on a missing installation.
+    if (next.id && (!sameSource || next.stamp)) void this.loadCatalogIndex();
+  }
+
   async loadDemoData(): Promise<void> {
     await this.runContext(async () => {
       await loadBundledDump();
-      await this.refreshContexts();
+      await Promise.all([this.refresh(), this.refreshContexts()]);
     });
   }
 
@@ -958,14 +952,14 @@ class RuntimeStore {
     await this.runContext(async () => {
       await loadDump(path);
       this.clearIconCache();
-      await this.refreshContexts();
+      await Promise.all([this.refresh(), this.refreshContexts()]);
     });
   }
 
   async addProfile(base: string, rules: string): Promise<void> {
     await this.runContext(async () => {
       await installProfile(base, rules);
-      await this.refreshContexts();
+      await Promise.all([this.refresh(), this.refreshContexts()]);
     });
   }
 
@@ -973,7 +967,7 @@ class RuntimeStore {
     await this.runContext(async () => {
       await loadGameContext(exe, modDir);
       this.clearIconCache();
-      await this.refreshContexts();
+      await Promise.all([this.refresh(), this.refreshContexts()]);
     });
   }
 
@@ -1149,57 +1143,54 @@ class RuntimeStore {
   }
 
   /** 目录索引：一次拉取当前上下文的全量目录（前端本地筛选/分组）。 */
-  private catalogLoads = new Map<string, Promise<CatalogIndex | null>>();
+  private catalogLoad?: Promise<PublishedCatalog | null>;
   private catalogGeneration = 0;
 
-  async loadCatalogIndex(): Promise<CatalogIndex | null> {
-    const contextId = this.catalogContextId;
-    const awaitingInstall = () => {
-      const project = this.selectedProjectId;
-      return contextId && project != null && this.offlineGenerations.has(project)
-        && !this.contextGenerations.has(project) ? project : null;
-    };
-    if (this.catalogIndex?.context_id === contextId && contextId && awaitingInstall() == null) {
-      return this.catalogIndex;
-    }
-    // 合并并发加载（init 的 await 与上下文切换的 fire-and-forget 可能同时触发）。
-    const pending = this.catalogLoads.get(contextId);
-    if (pending) return pending;
+  async loadCatalogIndex(): Promise<PublishedCatalog | null> {
+    const contextId = this.effectiveContextId;
+    if (!contextId) return null;
+    if (this.catalogIndex) return this.catalogIndex;
+    if (this.catalogLoad) return this.catalogLoad;
+    const cold = !this.catalogStamps.has(contextId);
     const generation = this.catalogGeneration;
-    const workspace = this.workspace;
-    const isCurrent = () => generation === this.catalogGeneration && workspace === this.workspace
-      && this.catalogContextId === contextId;
+    const session = this.session;
+    const isCurrent = () => generation === this.catalogGeneration && session === this.session
+      && this.effectiveContextId === contextId;
     const request = (async () => {
       try {
-        const index = await catalogIndex(contextId);
-        if (!isCurrent()) return null;
-        const project = awaitingInstall();
-        if (project != null) {
-          // A cold catalog read can install the project store without a
-          // document event. Obtain the edit/preview stamp with an incremental
-          // sync. Never attach that later stamp to this unstamped index.
-          await this.refresh();
-          if (workspace !== this.workspace || contextId !== this.catalogContextId
-              || project !== this.selectedProjectId || !this.contextGenerations.has(project)
-              || generation === this.catalogGeneration) return null;
-          // updateGameVersions invalidates this request and schedules a
-          // fresh read under the published generation. Join it, never retry.
-          return this.catalogLoads.get(contextId)
-            ?? (this.catalogIndex?.context_id === contextId ? this.catalogIndex : null);
+        // One retry only if a different installation was observed while
+        // reading. Never poll for a missing or unconfirmed catalog.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          let index: PublishedCatalog;
+          try {
+            index = await catalogIndex(contextId);
+          } catch (error) {
+            // Rust can reject the old worker before it reaches serialization.
+            if (!attempt && cold && isCurrent() && this.catalogStamps.has(contextId)) continue;
+            throw error;
+          }
+          if (!isCurrent() || index.session !== session || index.context_id !== contextId || !index.stamp) return null;
+          if (!attempt && !sameStamp(index.stamp, this.catalogStamps.get(contextId))) {
+            // Cold loads install without a document event. A cheap receipt
+            // confirms the index's own stamp and supplies the edit guard.
+            await this.refresh();
+          }
+          const stamp = this.catalogStamps.get(contextId);
+          if (!isCurrent() || !stamp) return null;
+          if (!sameStamp(index.stamp, stamp)) continue;
+          this.catalogIndex = index;
+          this.iconRevision++;
+          return index;
         }
-        // 目录（含该上下文图标）就绪后，让已渲染的 <Icon> 重新拉取，
-        // 修复"首屏/上下文未就绪时图标被瞬时 null 缓存"导致的占位。
-        this.catalogIndex = index;
-        this.iconRevision++;
-        return index;
+        return null;
       } catch (error) {
         if (isCurrent()) this.setOperationError(error);
         return null;
       }
     })().finally(() => {
-      if (this.catalogLoads.get(contextId) === request) this.catalogLoads.delete(contextId);
+      if (this.catalogLoad === request) this.catalogLoad = undefined;
     });
-    this.catalogLoads.set(contextId, request);
+    this.catalogLoad = request;
     return request;
   }
 
@@ -1235,7 +1226,7 @@ class RuntimeStore {
     }
     // A legacy save can inherit a higher ceiling from equipment in a sibling.
     const grade = (universe ? this.implicitUniverseQuality : this.implicitFactoryQuality)?.get(pid + ':' + id);
-    const game = project.context_id ?? this.activeContext?.id;
+    const game = project.context_id ?? this.activeContextId;
     const stamp = JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(pid), game, grade]);
     const cached = settings.get(key);
     if (cached?.stamp === stamp) return cached.value;
@@ -1345,8 +1336,12 @@ class RuntimeStore {
   /** 换上下文后清空索引/详情缓存。 */
   clearCatalogCache(): void {
     this.catalogGeneration++;
-    this.catalogLoads.clear();
+    this.catalogLoad = undefined;
     this.catalogIndex = null;
+    this.clearCatalogDetails();
+  }
+
+  private clearCatalogDetails(): void {
     this.catalogNames.clear();
     this.details.clear();
     this.detailGeneration++;
@@ -1531,12 +1526,13 @@ class RuntimeStore {
   }
 
   async selectProject(project: ProjectId | null): Promise<void> {
+    const previousCatalog = this.catalogSource();
     if (!this.pruneSelection(project)) return;
+    this.updateCatalog(previousCatalog);
     this.clearUniverseSolve();
     this.selectionChanged(true);
     this.restoreSolveForSelection();
     this.refreshImplicitSources().catch(() => {});
-    this.syncEffectiveContext().catch(() => {});
   }
 
   private clearUniverseSolve(): void {
@@ -2047,8 +2043,7 @@ class RuntimeStore {
   /** 与 Runtime::installed 一致。只有未绑定项目跟随激活上下文，
    *  固定 ID 即使缺失也不能改用另一套原型。 */
   get effectiveContextId(): string {
-    const project = this.selectedProject;
-    return project ? project.context_id ?? this.activeContext?.id ?? "" : "";
+    return this.selectedProject?.context_id ?? this.activeContextId ?? "";
   }
 
   /** 补全有效选择，返回所属项目是否改变。工厂 ID 只在同一项目内有意义。 */

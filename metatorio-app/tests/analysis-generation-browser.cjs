@@ -15,6 +15,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     project.factories.push({...structuredClone(factory), id:3, name:'另一座工厂'});
     const state = window.originTest = {game:1, rev:1, generation:1, jobs:[], cancelled:[], edits:[], applied:[]};
     const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__catalogSource = () => ({session:'analysis', installation:state.game});
     const reply = {revision:1, changed:true, created:{}, commands:[], history:{can_undo:true, can_redo:false}};
     window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
       if (cmd === 'sync_document') return {

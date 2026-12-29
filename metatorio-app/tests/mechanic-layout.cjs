@@ -67,6 +67,14 @@ async function seed(page, count, withHeat = false) {
   for(const entry of index.entries) if(entry.kind==='tile') {entry.tile={fluid:entry.name==='water'?'water':null,destroys_dropped_items:entry.name==='lava'}; if(entry.name==='water') entry.localized_name='湖面';}
   const history={can_undo:false,can_redo:false};
   let creationRevision=0;
+  // Both sides of the desktop catalog contract read the same installation.
+  // A scenario can supply a different session, active context or installation.
+  window.__catalogFrame=()=>{
+    const {session='browser', active='test', installation=1}=window.__catalogSource?.() ?? {};
+    const ids=new Set([active,...doc.projects.map(p=>p.context_id)].filter(Boolean));
+    const catalog_stamps=installation==null ? [] : [...ids].map(id=>[id,{installation,locale:0}]);
+    return {session, active_context:active, catalog_stamps};
+  };
   // A static fixture has one initial stamp. Scenarios that mutate numerical
   // inputs publish their own advancing generations.
   window.__scopeVersions=(document,stamp=0)=>({
@@ -114,11 +122,16 @@ async function seed(page, count, withHeat = false) {
     if(command==='sync_document') {
      // One publication owns both the history cursor and the displayed rows.
      const document=structuredClone(doc);
-     return {session:'browser',revision:creationRevision,history,dirty_projects: [], project_paths: [], offline_generations:[],context_generations:[],
+     return {...window.__catalogFrame(),revision:creationRevision,history,dirty_projects: [], project_paths: [], offline_generations:[],context_generations:[],
        solve_generations:window.__scopeVersions(document),update:{kind:'full',document}};
     }
     if(command==='list_contexts') return {active:'test',contexts:[ctx]};
-    if(command==='catalog_index') return index;
+    if(command==='catalog_index') {
+     const {session,catalog_stamps}=window.__catalogFrame();
+     const stamp=new Map(catalog_stamps).get(args.contextId);
+     if(!stamp) throw Error('未载入目录 '+args.contextId);
+     return {...index,session,stamp,context_id:args.contextId};
+    }
     if(command==='icon') return null;
     if(command==='project_save_path') return null;
     if(command==='milestones_ordered' || command==='implicit_sources' || command==='accessibility') return [];

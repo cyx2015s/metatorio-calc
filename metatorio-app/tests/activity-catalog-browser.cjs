@@ -99,6 +99,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5260) }, async (browser, 
   await page.addInitScript(loaders => {
     localStorage.setItem('metatorio.firstRunGuide', 'done');
     const active = location.search === '?active';
+    window.__catalogSource = () => ({active:active ? 'test' : null});
     // Set up before the app mounts, even if Vite reloads a cold dev page.
     window.holdLoaders = !active;
     if (!active) window.__layoutDocument.projects = [];

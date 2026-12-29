@@ -383,7 +383,7 @@ pub(crate) struct ContextRegistry {
 #[derive(Default)]
 struct ContextInstance {
     registration: Arc<()>,
-    locale: Arc<()>,
+    locale: Arc<u64>,
     // Content identity of the installed store, even for older, non-hash aliases.
     source: Option<(std::sync::Weak<PrototypeStore>, String)>,
 }
@@ -492,6 +492,24 @@ pub struct CatalogIndex {
     /// 仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<metatorio_core::process::ProcessOption>,
+}
+
+/// Physical identity of a desktop catalog. An installation may acquire a
+/// locale without replacing the prototype store. Detached stores have no locale.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CatalogStamp {
+    pub installation: u64,
+    pub locale: Option<u64>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct PublishedCatalog {
+    pub session: String,
+    pub stamp: CatalogStamp,
+    #[serde(flatten)]
+    pub index: CatalogIndex,
 }
 
 /// 一次「名字 ↔ 本地化名」查询命中的条目。
@@ -1827,8 +1845,8 @@ use flow::mechanic_flow_from_snapshot;
 pub(crate) use flow::request as preview_request;
 pub use flow::{
     MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PreviewRequest, ProcessPreview,
-    mechanic_columns, mechanic_options, mechanic_preview_batch, preview_local_edit, process_preview,
-    universe_sources,
+    mechanic_columns, mechanic_options, mechanic_preview_batch, preview_local_edit,
+    process_preview, universe_sources,
 };
 pub(crate) use flow::{factory_row_preview, read_options, universe_row_preview};
 
@@ -2942,7 +2960,7 @@ pub fn icon(state: &AppState, ty: String, name: String, context_id: String) -> O
 pub async fn catalog_index(
     host: &Arc<dyn Host>,
     context_id: String,
-) -> Result<CatalogIndex, String> {
+) -> Result<PublishedCatalog, String> {
     catalog::desktop(host.state(), &context_id).await
 }
 
@@ -3298,6 +3316,9 @@ async fn finish_dispatch(
 pub struct WorkspaceSync {
     #[serde(flatten)]
     pub snapshot: metatorio_runtime::DocumentSync,
+    /// Read with project bindings, not from the independent context list.
+    pub active_context: Option<String>,
+    pub catalog_stamps: Vec<(String, CatalogStamp)>,
     pub project_paths: Vec<(ProjectId, String)>,
 }
 
@@ -3308,14 +3329,18 @@ pub async fn sync_document(
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let state = host.state();
-        let (task, project_paths) = with_runtime(state, |runtime| {
+        let (task, project_paths, active_context, catalog_stamps) = with_runtime(state, |runtime| {
             Ok((
                 runtime.sync_task(base),
                 project_io::project_paths(state, runtime)?,
+                runtime.active_context().map(str::to_owned),
+                catalog::stamps(state, runtime)?,
             ))
         })?;
         Ok(WorkspaceSync {
             snapshot: task(),
+            active_context,
+            catalog_stamps,
             project_paths,
         })
     })

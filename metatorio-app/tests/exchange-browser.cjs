@@ -91,6 +91,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
       revision:11, generation:9, game:7, sibling:5, calls:[], canceled:[], parsed:[], dispatches:[],
     };
     const base = window.__TAURI_INTERNALS__.invoke;
+    window.__catalogSource = () => ({session:'exchange-ui', active:context, installation:state.game});
     window.__TAURI_INTERNALS__.invoke = async (cmd, a = {}) => {
       if (cmd === 'activity_loaders') return loaders;
       if (cmd === 'list_contexts') return {active:context,

@@ -26,6 +26,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
     // The menu reads the prototype display stats. The selector requests
     // effective slot counts from the pinned World. Both see the same catalog.
     const machineSlots = game.machineSlots = { module_slots: 2, module_slots_by_quality: { rare: 5 } };
+    window.__catalogSource = () => ({installation:game.offline ? null : game.generation});
     const towerSlots = { module_slots: 2, module_slots_by_quality: { rare: 3 } };
     ipc.invoke = async (command, args) => {
       if (command === 'sync_document') {

@@ -34,6 +34,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       limits: [], quality: 'legendary', game: 5 };
     const history = { can_undo: false, can_redo: false };
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
+    window.__catalogSource = () => ({session:probe.session ?? 'scope', installation:probe.game});
     const technologies = [
       ['mining-productivity-3', '采矿产能 III', null],
       ['lab-productivity-3', '实验室产能 III', 5],
@@ -58,7 +59,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         return { ...index, entries: [...index.entries, ...entries] };
       }
       if (cmd === 'sync_document') return {
-        session: probe.session ?? 'scope', revision: probe.revision, history: { ...history },
+        ...window.__catalogFrame(), revision: probe.revision, history: { ...history },
         inspection_catalog: probe.controls, context_generations: document.projects.map(p => [p.id, probe.game]),
         dirty_projects: [], project_paths: [], offline_generations: [],
         solve_generations: versions(),

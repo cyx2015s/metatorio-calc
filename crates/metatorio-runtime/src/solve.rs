@@ -610,6 +610,12 @@ impl Runtime {
         self.contexts.keys().map(String::as_str)
     }
 
+    /// Identity of the installed prototype store. Unlike a project's edit
+    /// generation, this does not change when the active context switches.
+    pub fn installation_generation(&self, id: &str) -> Option<u64> {
+        self.contexts.get(id).map(|installed| installed.generation)
+    }
+
     /// 获取指定上下文 ID 在内存中的原型仓库（若已加载）。
     pub fn context_store_by_id(&self, id: &str) -> Option<&PrototypeStore> {
         self.contexts

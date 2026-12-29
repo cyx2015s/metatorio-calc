@@ -40,11 +40,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await probe.runtime.refresh();
     };
     const base = window.__TAURI_INTERNALS__.invoke;
+    window.__catalogSource = () => ({session:'targets', installation:5});
     const history = { can_undo: false, can_redo: false };
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
       const result = changed => ({ changed, revision: probe.rev, history, created: {}, commands: [] });
       if (cmd === 'sync_document') return {
-        session: 'targets', revision: probe.rev, history, context_generations: [[1, 5]],
+        ...window.__catalogFrame(), revision: probe.rev, history, context_generations: [[1, 5]],
         solve_generations: { factories: [[1, 2, solves.factory]], universes: [[1, 9, solves.universe]] },
         dirty_projects: [], project_paths: [], offline_generations: [],
         update: { kind: 'full', document: structuredClone(doc) },

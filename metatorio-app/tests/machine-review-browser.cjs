@@ -26,6 +26,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
     const guard = () => ({ session: 'review', project: p.id, revision: probe.revision, context_generation: probe.game });
     const diagnostic = message => ({ code: 'incompatible-machine', message, no_provider: [], no_consumer: [], flows: [] });
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
+    window.__catalogSource = () => ({session:'review', installation:probe.game});
     // Solver stamps advance per scope, independently of the global
     // publication. In particular, renaming a sibling does not invalidate
     // the checked rows or the draft's original guard.
@@ -48,7 +49,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'project_save_path') return probe.path;
       if (cmd === 'sync_document') return {
-        session: 'review', revision: probe.revision, history: history(), context_generations: [[1, probe.game]],
+        ...window.__catalogFrame(), revision: probe.revision, history: history(), context_generations: [[1, probe.game]],
         dirty_projects: [], project_paths: probe.path ? [[p.id, probe.path]] : [], offline_generations: [],
         solve_generations: versions(),
         update: { kind: 'full', document: structuredClone(doc) },

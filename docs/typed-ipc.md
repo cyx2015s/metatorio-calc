@@ -47,7 +47,9 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 [快照合并](../metatorio-app/src/lib/runtime/snapshot.ts) 接收服务端已经提交的值。`full` 提供完整文档。其余更新都要求同一会话和相同的 `base`。
 
-`syncDocument` 返回的 `WorkspaceSync` 在 `DocumentSync` 的同一层增加 `project_paths`。`dirty_projects` 和 `[项目 ID, 路径]` 列表来自一次读取。保存或绑定路径可以只改变元数据，`document-changed` 的 `null` 载荷也要触发同步。收到 `current` 仍须更新红点和路径。分页数据或项目文档指针是否改变不能用来推断磁盘状态。
+`syncDocument` 返回的 `WorkspaceSync` 同时带回 `project_paths`、`active_context` 和已安装目录的 `catalog_stamps`。`dirty_projects` 和 `[项目 ID, 路径]` 列表来自一次读取。保存或绑定路径可以只改变元数据，`document-changed` 的 `null` 载荷也要触发同步。收到 `current` 仍须更新红点和路径。分页数据或项目文档指针是否改变不能用来推断磁盘状态。
+
+工作区决定项目使用的目录。固定项目优先取自己的绑定，未固定的项目使用同步帧中的 `active_context`。`listContexts` 只补充路径和名称。`catalog_index` 返回 `PublishedCatalog`，前端核对会话、目录 ID、安装代次和语言版本才发布。首次加载会触发安装，此时用原修订号同步一次以取得编辑凭据，同一安装可直接使用刚读到的索引。编辑凭据另有项目代次，所以即使 A → B → A 沿用同一份 A 目录，第一次打开的选择器也不能提交。
 
 | `update.kind` | 核对与应用 |
 | --- | --- |

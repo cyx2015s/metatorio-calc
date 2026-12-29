@@ -36,6 +36,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
       }};
     let fail = true;
     const original = window.__TAURI_INTERNALS__.invoke;
+    window.__catalogSource = () => ({session:s.session, installation:s.game});
     window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
       if (cmd === 'sync_document') {
         const sync = await original(cmd,args);

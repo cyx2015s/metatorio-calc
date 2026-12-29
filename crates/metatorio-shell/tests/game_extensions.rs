@@ -65,14 +65,17 @@ async fn check_editor(host: &Arc<dyn Host>) {
     let facts = app::editor_facts(
         host.state(),
         "press".into(),
-        "machine".into(),
+        metatorio_runtime::prototype::EditorTarget::Device(metatorio_runtime::MechanicKind::Recipe),
         "mill".into(),
     )
     .await
     .unwrap()
     .unwrap();
     assert_eq!(facts.module_slots, Some(3));
-    let index = app::catalog_index(host, "press".into()).await.unwrap();
+    let index = app::catalog_index(host, "press".into())
+        .await
+        .unwrap()
+        .index;
     assert!(
         index
             .entries

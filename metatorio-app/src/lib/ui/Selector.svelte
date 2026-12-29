@@ -302,10 +302,10 @@
 
   // 上下文变化时重新拉取索引。
   $effect(() => {
-    const ctxId = runtime.activeContext?.id;
+    void runtime.prototypeKey;
     loading = true;
     let alive = true;
-    runtime.loadCatalogIndex().then(() => {
+    untrack(() => runtime.loadCatalogIndex()).then(() => {
       if (alive) loading = false;
     });
     return () => {
@@ -320,6 +320,7 @@
       return;
     }
     const { kind: entryKind, name: entryName } = hover;
+    void runtime.prototypeKey;
     let alive = true;
     hoverDetail = null;
     runtime.getDetail(entryKind, entryName).then((detail) => {
