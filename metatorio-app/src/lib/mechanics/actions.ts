@@ -151,18 +151,13 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
             return openSelector(catalog, workTitle(title),
               (name, quality) => review(commands.recipeEdit(mechanic, name, quality)), preset(m.recipe));
           case "machine": {
-            const options: PickerOptions = preset(m.machine);
-            if (m.recipe || m.resource !== undefined) {
-              const result = await mechanicOptions(runtime.previewRequest(scope), mechanic, "machine");
-              if (!ready()) return;
-              if (!result || result.kind !== catalog) return showNotice("机制类型已改变，请刷新后重试");
-              const label = m.recipe ? "制造机" : "采矿机";
-              if (!result.names.length) return showNotice("当前目录没有符合条件的" + label);
-              options.allowedNames = result.names;
-              options.kinds = [{kind: catalog, label}];
-            }
-            return openSelector(catalog, title,
-              (name, quality) => review(commands.machineEdit(mechanic, name, quality)), options);
+            const result = await mechanicOptions(runtime.previewRequest(scope), mechanic, "machine");
+            if (!ready()) return;
+            if (!result || result.kind !== "machine") return showNotice("机制类型已改变，请刷新后重试");
+            const label = field.label;
+            if (!result.names.length) return showNotice("当前目录没有符合条件的" + label);
+            return openSelector(catalog, title, (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
+              { ...preset(m.machine), allowedNames: result.names, kinds: [{kind: catalog, label}] });
           }
           case "tile":
             return openSelector(catalog, title, name => commands.setTile(mechanic, name),

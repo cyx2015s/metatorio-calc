@@ -146,7 +146,7 @@ function projectFiles(document: AppDocument, reply: Awaited<ReturnType<typeof sy
 
 // A successful read may be shared across quality changes. Missing data and
 // failed requests can be retried. A late failure cannot evict a new request.
-function prototypeReads<Args extends string[], T>(load: (...args: Args) => Promise<T | null>) {
+function prototypeReads<Args extends unknown[], T>(load: (...args: Args) => Promise<T | null>) {
   const cache = new Map<string, Promise<T | null>>();
   return {
     read(...args: Args) {
@@ -1186,7 +1186,12 @@ class RuntimeStore {
     return this.details.read(this.effectiveContextId, kind, name, provider.id);
   }
 
-  getEditorFacts(kind: string, name: string) {
+  getDeviceFacts(kind: MechanicEntry['mechanic']['type'], name: string) {
+    if (isCargoKind(kind)) return Promise.resolve(null);
+    return this.editing.read(this.effectiveContextId, {device: kind}, name);
+  }
+
+  getEditorFacts(kind: "beacon" | "fluid", name: string) {
     return this.editing.read(this.effectiveContextId, kind, name);
   }
 

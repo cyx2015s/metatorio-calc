@@ -23,8 +23,8 @@ use metatorio_data::locale::{self as rich_text, localized_name, normalize_for_ma
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
-    CraftingMachineComponent, MiningDrillComponent, ModuleComponent, ReactorComponent,
-    RecipeComponent, ResourceEntityComponent, TechnologyComponent,
+    CraftingMachineComponent, MiningDrillComponent, ModuleComponent, RecipeComponent,
+    ResourceEntityComponent, TechnologyComponent,
 };
 use metatorio_runtime::factorio::browse::{Browser, Prototype};
 use metatorio_runtime::{
@@ -1926,26 +1926,20 @@ pub(crate) fn catalog_index_from_store(
         }
     }
 
-    // 实体类：Entity 的 order_info（含 fallback）里按组件过滤
-    let entity_kinds = [
-        ("machine", &["CraftingMachineComponent"][..], true),
-        ("mining-machine", &["MiningDrillComponent"][..], true),
-        ("offshore-pump", &["OffshorePumpComponent"][..], false),
-        (
-            "generator",
-            &["GeneratorComponent", "BurnerGeneratorComponent"][..],
-            true,
-        ),
-        ("boiler", &["BoilerComponent"][..], true),
-        ("reactor", &["ReactorComponent"][..], true),
-        ("fusion-reactor", &["FusionReactorComponent"][..], false),
-        ("fusion-generator", &["FusionGeneratorComponent"][..], false),
-        ("solar-panel", &["SolarPanelComponent"][..], false),
-        ("accumulator", &["AccumulatorComponent"][..], false),
-        ("beacon", &["BeaconComponent"][..], true),
-        ("entity", &["EntityComponent"][..], false),
+    // Equipment membership is shared with validation and manual pickers.
+    // Remaining categories have no stand-alone machine selector.
+    let extra = [
+        ("offshore-pump", "OffshorePumpComponent"),
+        ("accumulator", "AccumulatorComponent"),
+        ("beacon", "BeaconComponent"),
+        ("entity", "EntityComponent"),
     ];
-    for (kind, components, want_slots) in entity_kinds {
+    let devices = metatorio_runtime::prototype::EQUIPMENT
+        .iter()
+        .map(|family| (family.catalog, Some(family), ""));
+    for (kind, device, component) in
+        devices.chain(extra.map(|(kind, component)| (kind, None, component)))
+    {
         let Some(order) = store.order_info().get(&PrototypeGroup::Entity) else {
             continue;
         };
@@ -1955,17 +1949,12 @@ pub(crate) fn catalog_index_from_store(
                     let Some(record) = store.get(PrototypeGroup::Entity, name) else {
                         continue;
                     };
-                    if !components.iter().any(|component| record.has(component)) {
-                        continue;
-                    }
-                    if kind == "reactor"
-                        && !record
-                            .component::<ReactorComponent>()
-                            .is_some_and(ReactorComponent::can_supply_heat)
+                    if !device
+                        .map_or_else(|| record.has(component), |family| family.accepts(record))
                     {
                         continue;
                     }
-                    let slots = if want_slots {
+                    let slots = if device.is_some() {
                         record
                             .component::<CraftingMachineComponent>()
                             .and_then(|machine| machine.module_slots)
@@ -2989,21 +2978,14 @@ pub(crate) use metatorio_runtime::prototype::fluid_temperature_range;
 pub async fn editor_facts(
     state: &AppState,
     context_id: String,
-    kind: String,
+    kind: metatorio_runtime::prototype::EditorTarget,
     name: String,
 ) -> Result<Option<EditorFacts>, String> {
     if context_id.is_empty() {
         return Ok(None);
     }
     let store = context_store_arc(state, &context_id).await?;
-    let group = if kind == "fluid" {
-        PrototypeGroup::Fluid
-    } else {
-        PrototypeGroup::Entity
-    };
-    Ok(store
-        .get(group, &name)
-        .map(|r| EditorFacts::for_selection(&store, &kind, r)))
+    Ok(kind.facts(&store, &name))
 }
 
 #[cfg(test)]

@@ -77,10 +77,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     assert.equal(await selectedName(), '组装机 2 型');
     // The same editor policy can be used outside cards. A delayed picker must
     // not open in a different factory; an existing callback retains its target.
-    const shared = await page.evaluate(async () => {
+    const deviceCatalogs = [
+      [1,'machine'],[3,'mining-machine'],[4,'boiler'],[5,'reactor'],
+      [6,'solar-panel'],[7,'generator'],[17,'fusion-reactor'],[18,'fusion-generator'],
+    ];
+    const shared = await page.evaluate(async devices => {
       const {createMechanicActions} = await import('/src/lib/mechanics/actions.ts');
       const {MechanicCommands} = await import('/src/lib/runtime/mechanic-commands.ts');
-      const document = structuredClone(window.__layoutDocument), requests = [], messages = [];
+      const document = structuredClone(window.__layoutDocument), requests = [], messages = [], notices = [];
+      const machine = {id:'fusion',quality:'rare'};
+      document.projects[0].factories[0].mechanics.push(
+        {id:17,enabled:true,mechanic:{type:'fusion-reactor',machine,neighbours:null,fuel:null}},
+        {id:18,enabled:true,mechanic:{type:'fusion-generator',machine,input:null}},
+      );
       const guard = {session: 'browser', revision: 0, context_generation: 0};
       const host = {
         document, selectedProjectId: 1, selectedFactoryId: 2, effectiveContextId: 'test',
@@ -96,9 +105,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
         },
       };
       const actions = createMechanicActions(host, {project: 1, factory: 2}, {
-        select: request => requests.push(request), notice() {},
+        select: request => requests.push(request), notice: text => notices.push(text),
       });
       await actions.pick(15, 'tile');
+      await actions.pick(15, 'machine');
       const processPickers = requests.length;
       await actions.pick(16, 'tile');
       const dispose = requests.at(-1);
@@ -106,31 +116,55 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       await dispose.onSelect('lava', 'normal');
       host.selectedFactoryId = 2;
       const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
-      let release;
-      ipc.invoke = (command, args) => command === 'mechanic_options' && args.field === 'machine'
-        ? new Promise(resolve => { release = resolve; }) : invoke(command, args);
+      let release, reject, addressed;
+      ipc.invoke = (command, args) => {
+        if (command !== 'mechanic_options' || args.field !== 'machine') return invoke(command, args);
+        addressed = args;
+        return new Promise((resolve, fail) => { release = resolve; reject = fail; });
+      };
+      // A device catalog is for display. The World owns the compatible
+      // subset, even for an entity with no recipe, modules or resource.
+      const choose = async (id, invalidate, failure) => {
+        release = undefined;
+        const pending = actions.pick(id, 'machine');
+        if (!release || addressed.mechanic !== id || addressed.request.scope.factory !== 2 ||
+            addressed.request.project !== 1 || addressed.request.revision !== guard.revision ||
+            addressed.request.context_generation !== guard.context_generation ||
+            addressed.request.session !== guard.session)
+          throw Error('missing or unrelated device options for #' + id);
+        invalidate?.();
+        if (failure) reject(new Error(failure));
+        else release({kind:'machine',names:['allowed-' + id]});
+        await pending;
+      };
       try {
-        for (const invalidate of [
+        for (const id of devices) for (const invalidate of [
           () => { host.selectedFactoryId = 999; },
           () => { guard.revision++; },
           () => { guard.context_generation++; }, // Same context ID, new data.
-          () => { guard.session = 'reopened'; },
+          () => { guard.session += '-reopened'; },
         ]) {
           host.selectedFactoryId = 2;
-          release = undefined;
-          const pending = actions.pick(1, 'machine');
-          invalidate();
-          release({kind:'machine',names:['assembling-machine-2']});
-          await pending;
+          await choose(id, invalidate);
         }
+        await choose(7, () => { guard.context_generation++; }, 'retired generator options');
+        const prior = requests.length;
+        for (const id of devices) await choose(id);
+        const machines = requests.slice(prior).map(({kind, allowedNames, kinds}) => {
+          if (kinds.length !== 1 || kinds[0].kind !== kind || !kinds[0].label)
+            throw Error('missing device catalog label: ' + kind);
+          return [kind, allowedNames];
+        });
+        return {processPickers, disposal:dispose.disposalTilesOnly, requests:prior, machines, messages, notices};
       } finally {
         ipc.invoke = invoke;
       }
-      return {processPickers, disposal: dispose.disposalTilesOnly, requests: requests.length, messages};
-    });
-    assert.equal(shared.processPickers, 0, 'a process has no free-standing tile edit');
+    }, deviceCatalogs.map(([id]) => id));
+    assert.equal(shared.processPickers, 0, 'a process has no free-standing tile or machine edit');
     assert.equal(shared.disposal, true);
     assert.equal(shared.requests, 1, 'a stale asynchronous picker must not open');
+    assert.deepEqual(shared.notices, [], 'a retired device query cannot post an error on a new context');
+    assert.deepEqual(shared.machines, deviceCatalogs.map(([id, catalog]) => [catalog, ['allowed-' + id]]));
     assert.ok(shared.messages.every(message => message.scope === 'edit' && message.action.project === 1 && message.action.target.factory === 2));
     assert.deepEqual(shared.messages.map(message => message.action.action.mechanic), [
       {mechanic: 16, action: {'set-tile': 'lava'}},
@@ -328,7 +362,7 @@ async function checkMechanicEdits(browser, url) {
         game.preview = JSON.parse(JSON.stringify(args));
         return {...await invoke(command, args), issues: ['当前插件无法生效']};
       }
-      if (command === 'editor_facts' && args.kind === 'machine') {
+      if (command === 'editor_facts' && args.kind.device === 'recipe') {
         const facts = await invoke(command, args);
         return {...facts, controls: {...facts.controls, fuel: 'item'},
           machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};

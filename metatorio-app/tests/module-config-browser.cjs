@@ -48,7 +48,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
         if (game.offline) return null;
         const detail = await invoke(command, args);
         if (args.kind === 'beacon') return { ...detail, ...towerSlots };
-        if (args.kind === 'machine' || args.kind === 'mining-machine') {
+        if (args.kind.device === 'recipe' || args.kind.device === 'mining') {
           if (game.hold) await game.hold;
           return { ...detail, ...machineSlots,
             uses_beacon_effects: args.name !== 'limited-machine' };

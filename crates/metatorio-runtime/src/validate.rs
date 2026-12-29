@@ -928,30 +928,22 @@ pub(crate) fn validate_mechanic_site(
             .map_err(|e| RuntimeError::InvalidValue(format!("{label} {name} {e}")))
     };
     match (kind, action) {
-        (Kind::Recipe, SetMachine(m)) => {
-            if let Some(issue) = profile::retired_fixed_recipe(store, &m.id) {
+        (kind, SetMachine(m)) => {
+            let family = crate::prototype::equipment(kind)
+                .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
+            if kind == Kind::Recipe
+                && let Some(issue) = profile::retired_fixed_recipe(store, &m.id)
+            {
                 return Err(RuntimeError::InvalidValue(issue));
             }
-            require_component::<metatorio_data::CraftingMachineComponent>(store, m, "制造机")
-        }
-        (Kind::Generator, SetMachine(m)) => category::generator(store, &m.id).map(|_| ()),
-        (Kind::Mining, SetMachine(m)) => {
-            require_component::<metatorio_data::MiningDrillComponent>(store, m, "采矿机")
-        }
-        (Kind::Boiler, SetMachine(m)) => {
-            require_component::<metatorio_data::BoilerComponent>(store, m, "锅炉")
-        }
-        (Kind::Reactor, SetMachine(m)) => {
-            require_component::<metatorio_data::ReactorComponent>(store, m, "反应堆")
-        }
-        (Kind::FusionGenerator, SetMachine(m)) => {
-            require_component::<metatorio_data::FusionGeneratorComponent>(store, m, "聚变发电机")
-        }
-        (Kind::FusionReactor, SetMachine(m)) => {
-            require_component::<metatorio_data::FusionReactorComponent>(store, m, "聚变反应堆")
-        }
-        (Kind::Solar, SetMachine(m)) => {
-            require_component::<metatorio_data::SolarPanelComponent>(store, m, "太阳能板")
+            if store.entity(&m.id).is_some_and(|r| family.accepts(r)) {
+                Ok(())
+            } else {
+                Err(RuntimeError::InvalidValue(format!(
+                    "{} 不支持{}",
+                    m.id, family.label
+                )))
+            }
         }
         (Kind::Solar, SetAccumulator(m)) => {
             require_component::<metatorio_data::AccumulatorComponent>(store, m, "蓄电器")

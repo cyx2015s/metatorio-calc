@@ -6,7 +6,6 @@
 </script>
 
 <script lang="ts">
-  import { machineKind } from "$lib/mechanics/editor";
   // 插件配置编辑器（复刻旧 egui ModuleConfigEditor）：
   // - 机器插件槽：已填槽图标（点击更换，右键 / × 移除）+ 空槽（点击添加），
   //   展示当前品质的实际槽数。整组配置由后端统一校验和提交。
@@ -40,7 +39,7 @@
 
   const machineId = $derived(entry.mechanic.machine?.id);
   const quality = $derived(entry.mechanic.machine?.quality ?? "normal");
-  const detailKind = $derived(machineKind(entry.mechanic.type));
+  const detailKind = $derived(entry.mechanic.type);
   const machineKey = $derived(JSON.stringify([runtime.prototypeKey, actions.commands.scope, entry.id, detailKind, machineId, quality]));
   let mounted = true;
   onDestroy(() => { mounted = false; });
@@ -66,7 +65,7 @@
     machineDetail = null;
     if (!id) return;
     let alive = true;
-    untrack(() => runtime.getEditorFacts(kind, id)).then((detail) => {
+    untrack(() => runtime.getDeviceFacts(kind, id)).then((detail) => {
       if (alive && target === machineKey) machineDetail = detail;
     });
     return () => {
@@ -104,7 +103,7 @@
       }
       const source = mode === "paste" ? copiedConfig : $state.snapshot({ modules, beacons });
       if (!source) return;
-      const detail = machineId ? await runtime.getEditorFacts(detailKind, machineId) : null;
+      const detail = machineId ? await runtime.getDeviceFacts(detailKind, machineId) : null;
       if (!edit.active()) return;
       if (!detail) {
         batchNotice = "设备或游戏数据不可用，已保留当前插件配置";

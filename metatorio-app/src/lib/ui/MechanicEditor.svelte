@@ -117,7 +117,6 @@
 
   // An equipment lookup is shared across visible rows. A fixed process
   // consumes an entire selection and never opens an unrelated machine picker.
-  const deviceKind = $derived(machineKind(kind));
   const needsInlets = $derived(entry.mechanic.fuel !== undefined || entry.mechanic.input !== undefined
     || entry.mechanic.heat !== undefined || entry.mechanic.output !== undefined);
   const prototypeKey = $derived(runtime.prototypeKey);
@@ -145,9 +144,9 @@
       return;
     }
     const source = prototypeKey;
-    const kind = deviceKind, id = machineName;
+    const layout = kind, id = machineName;
     let alive = true;
-    untrack(() => runtime.getEditorFacts(kind, id)).then(result => {
+    untrack(() => runtime.getDeviceFacts(layout, id)).then(result => {
       if (alive && source === prototypeKey) detail = result;
     });
     return () => {

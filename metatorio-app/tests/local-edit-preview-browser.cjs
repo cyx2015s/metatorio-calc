@@ -31,7 +31,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
       strict_source: true, strict_sink: false, mechanics: [{ id: 1, enabled: true,
         location: {kind: 'planet', name: 'nauvis'}, mechanic: local,
       }] }];
-    const g = window.probe = { revision: 3, trials: [], writes: [], ordinary, local, generator, mining };
+    const g = window.probe = { revision: 3, trials: [], writes: [], machines: [], ordinary, local, generator, mining };
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     ipc.invoke = async (command, args = {}) => {
       if (command === 'sync_document') {
@@ -52,9 +52,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
         }
         return result;
       }
-      if (command === 'mechanic_options' && args.field === 'machine')
-        return {kind:'machine', names:['assembling-machine-3','assembling-machine-2']};
-      if (command === 'editor_facts' && args.kind === 'generator') {
+      if (command === 'mechanic_options' && args.field === 'machine') {
+        g.machines.push(structuredClone(args));
+        if (args.mechanic === 1) return {kind:'machine', names:['assembling-machine-3','assembling-machine-2']};
+        if (args.mechanic === 2) return {kind:'machine', names:['steam-engine','burner-generator']};
+        return invoke(command, args);
+      }
+      if (command === 'editor_facts' && args.kind.device === 'generator') {
         const burner = args.name === 'burner-generator';
         return {...await invoke(command, args),
           controls: {fluid: !burner, input: !burner, output: false, heat: null, fuel: null},
@@ -112,6 +116,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   const select = async (id, name, field = '.icon-btn.primary', label) => {
     await card(id).locator(field).click();
     const search = picker.getByLabel('搜索原型');
+    if (id === 2) {
+      await picker.getByRole('button', {name:'燃烧发电机', exact:true}).waitFor();
+      assert.equal(await picker.getByRole('button', {name:'锅炉', exact:true}).count(), 0,
+        'generator catalog entries outside the compatible set must not leak into the picker');
+    }
     await search.fill(name);
     if (label) await picker.getByRole('button', {name:label, exact:true}).dblclick();
     else await search.press('Enter');
@@ -220,6 +229,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   assert.equal(await workingFluid.count(), 1);
   assert.equal(await temperatures.count(), 1);
   await select(2, 'burner-generator');
+  assert.deepEqual((await read()).machines.at(-1), {mechanic:2,field:'machine',request:{
+    session:'browser',project:1,scope:{factory:2},revision:5,context_generation:19,
+  }});
   await apply.waitFor();
   await page.getByText(/工作流体/).first().waitFor();
   await page.getByText(/输入温度/).first().waitFor();

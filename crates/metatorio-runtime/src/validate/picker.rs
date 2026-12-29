@@ -47,7 +47,6 @@ pub struct ModuleOptions {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MechanicOptions {
     Machine { names: Vec<String> },
-    MiningMachine { names: Vec<String> },
     Module(ModuleOptions),
     Resource { names: Vec<String> },
     Item { names: Vec<String> },
@@ -61,7 +60,6 @@ impl MechanicOptions {
     pub fn names_mut(&mut self) -> &mut Vec<String> {
         match self {
             Self::Machine { names }
-            | Self::MiningMachine { names }
             | Self::Resource { names }
             | Self::Fluid { names }
             | Self::Item { names }
@@ -171,15 +169,18 @@ impl MechanicPicker {
             names
         };
         Ok(Some(match self {
-            Self::Machine => match row.kind {
-                MechanicKind::Recipe => Choices::Machine {
-                    names: allowed_machines(store, row.kind, &row.recipe.ok_or_else(missing)?.id)?,
-                },
-                MechanicKind::Mining => Choices::MiningMachine {
-                    names: allowed_machines(store, row.kind, row.resource.ok_or_else(missing)?)?,
-                },
-                _ => return Err(missing()),
-            },
+            Self::Machine => {
+                if !row.valid_shape() {
+                    return Err(missing());
+                }
+                let work = row
+                    .recipe
+                    .map(|r| r.id.as_str())
+                    .or(row.resource.map(String::as_str));
+                Choices::Machine {
+                    names: allowed_machines(store, row.kind, work.unwrap_or(""))?,
+                }
+            }
             Self::Resource => {
                 row.resource.ok_or_else(missing)?;
                 let Some(drill) = store

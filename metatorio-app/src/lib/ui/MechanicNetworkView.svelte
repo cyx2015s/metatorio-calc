@@ -739,7 +739,7 @@
 
   function machineDisplay(entry: MechanicEntry): string {
     const machineId = entry.mechanic.machine?.id;
-    if (!machineId) return '';
+    if (!machineId || mechanicPrimary(entry.mechanic).role === 'machine') return '';
     const name = runtime.localizedName(machineKind(entry.mechanic.type), machineId);
     const quality = entry.mechanic.machine?.quality;
     return quality && quality !== 'normal' ? `${name}（${runtime.localizedName('quality', quality)}）` : name;

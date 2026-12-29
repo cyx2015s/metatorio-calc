@@ -44,7 +44,8 @@ fn recipe<'a>(
     Ok(record.component::<RecipeComponent>())
 }
 
-/// Physical choices for a manual recipe or mining row. An unfinished row
+/// Physical choices for a manual row. Only production with a recipe or
+/// a resource further constrains the family by work. An unfinished row
 /// may select any machine of its role. Missing legacy categories do not
 /// prove a mismatch, unlike automatic planning which requires a positive match.
 pub fn allowed_machines(
@@ -77,9 +78,13 @@ pub fn allowed_machines(
                 .collect()
         }
         _ => {
-            return Err(RuntimeError::InvalidOperation(
-                "只有配方和采矿机制支持此选机查询",
-            ));
+            let family = crate::prototype::equipment(kind)
+                .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
+            store
+                .group(PrototypeGroup::Entity)
+                .filter(|record| family.accepts(*record))
+                .map(|record| record.name.clone())
+                .collect()
         }
     };
     choices.sort_unstable();

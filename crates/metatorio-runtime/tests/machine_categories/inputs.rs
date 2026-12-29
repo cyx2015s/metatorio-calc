@@ -425,7 +425,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
                 .unwrap()
                 .unwrap()
         };
-        let Choices::MiningMachine { names } = choices(Pick::Machine) else {
+        let Choices::Machine { names } = choices(Pick::Machine) else {
             panic!()
         };
         assert!(names.contains(&original.id));

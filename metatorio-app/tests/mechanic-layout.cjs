@@ -124,19 +124,23 @@ async function seed(page, count, withHeat = false) {
     if(command==='milestones_ordered' || command==='implicit_sources' || command==='accessibility') return [];
     if(command==='productivity') return {recipes:[],mining:0,auto_mining:0,infinite_levels:[],ignore:false};
     if(command==='editor_facts') {
-     const machine=args.kind==='machine'||args.kind==='mining-machine';
-     const boiler=args.kind==='boiler', generator=args.kind==='generator';
-     const powered=machine||boiler||args.kind==='reactor';
+     const device=args.kind?.device;
+     if(!device && !['beacon','fluid'].includes(args.kind))
+       throw Error('expected a device role, fluid or beacon: '+JSON.stringify(args.kind));
+     const machine=device==='recipe'||device==='mining';
+     const boiler=device==='boiler', generator=device==='generator';
+     const fusion=device==='fusion-reactor', plasma=device==='fusion-generator';
+     const powered=machine||boiler||fusion||device==='reactor';
      const heat=withHeat&&boiler?5000:null;
      const facts={
        module_slots:machine?3:args.kind==='beacon'?2:null,
        uses_beacon_effects:machine||null,uses_module_effects:machine||null,
        machine_energy_source:heat?'heat':powered?'electric':null,
-       burner_fuel_categories:[],burns_fluid:generator?false:null,
+       burner_fuel_categories:fusion?['fusion']:[],burns_fluid:generator||plasma?false:null,
        heat_working_temperature:heat,boiler_mode:boiler?'heat-fluid-inside':null,
      };
-     if(powered||generator||args.kind==='solar-panel') facts.controls={
-       fluid:boiler||generator,input:boiler||generator,output:boiler,heat,fuel:null,
+     if(device) facts.controls={
+       fluid:boiler||generator,input:boiler||generator||plasma,output:boiler,heat,fuel:fusion?'item':null,
      };
      return facts;
     }
@@ -158,8 +162,9 @@ async function seed(page, count, withHeat = false) {
      if(args.field==='item'&&row.type==='item-fuel') return {kind:'item',names:['coal']};
      if(args.field==='item'&&['tile-dispose','rocket-export','orbital-drop'].includes(row.type)) return null;
      if(args.field==='machine') {
-       const kind=row.type==='mining'?'mining-machine':'machine';
-       return {kind,names:index.entries.filter(entry=>entry.kind===kind).map(entry=>entry.name)};
+       if(!row.machine || row.process) throw Error('not an independently selectable machine');
+       const catalog=({recipe:'machine', mining:'mining-machine', solar:'solar-panel'})[row.type]??row.type;
+       return {kind:'machine',names:index.entries.filter(entry=>entry.kind===catalog).map(entry=>entry.name)};
      }
      if(args.field==='module'||args.field?.['beacon-module']){
        const config=row.modules;
@@ -263,14 +268,14 @@ async function checkFluidFuel(browser, url) {
           }
         }
       }
-      if (command === 'editor_facts' && ['machine','mining-machine','boiler','reactor'].includes(args.kind)) {
+      if (command === 'editor_facts' && ['recipe','mining','boiler','reactor'].includes(args.kind.device)) {
         result.machine_energy_source = 'fluid';
         result.controls.fuel = 'fluid';
-        if (args.kind === 'boiler') {
+        if (args.kind.device === 'boiler') {
           result.boiler_mode = 'output-to-separate-pipe';
           result.controls.output = false;
         }
-        result.burns_fluid = args.kind === 'mining-machine';
+        result.burns_fluid = args.kind.device === 'mining';
         result.fuel_fluid_filter = result.burns_fluid ? 'water' : 'steam';
         result.fluid_filter = 'water';
       }
@@ -327,6 +332,12 @@ async function checkFluidFuel(browser, url) {
   await waitFor(async () => (await stored()).temperature == null);
   assert.deepEqual(await stored(), {kind:'fluid', fluid:'water', temperature:null},
     'clearing the temperature must not clear the explicit fuel');
+  // The same name occurs on both hosts. Their fuel filters differ, so
+  // treating the device request as a string or caching by name is unsafe.
+  const devices = await page.evaluate(() => [...new Set(window.__layoutCalls
+    .filter(({command, args}) => command === 'editor_facts' && args.name === 'assembling-machine-2')
+    .map(({args}) => args.kind.device))].sort());
+  assert.deepEqual(devices, ['mining', 'recipe']);
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -343,7 +354,7 @@ async function checkStoredFuels(browser, url) {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__fuelRequests = 0;
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
-      if (command === 'editor_facts' && args.kind === 'boiler') return null;
+      if (command === 'editor_facts' && args.kind.device === 'boiler') return null;
       if (command === 'mechanic_options' && args.field === 'fuel') window.__fuelRequests++;
       return invoke(command,args);
     };

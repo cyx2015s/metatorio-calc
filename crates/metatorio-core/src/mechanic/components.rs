@@ -287,6 +287,13 @@ impl<'a> MechanicComponents<'a> {
         }
     }
 
+    /// A solid-fuel generator shares a layout with a fluid generator.
+    /// Neither an empty fluid name nor a default temperature proves there
+    /// is a working-fluid inlet on the installed entity.
+    pub fn has_working_fluid(self, store: Option<&PrototypeStore>) -> bool {
+        self.fluid.is_some() && !self.device(store).burner_generator()
+    }
+
     pub fn temperature_fields(self, store: Option<&PrototypeStore>) -> TemperatureView<'a> {
         let fluid = match self.fuel {
             Some(Some(Fuel::Fluid { fluid, temperature })) => Some((fluid.as_str(), temperature)),
@@ -360,6 +367,13 @@ struct Device<'a> {
 }
 
 impl<'a> Device<'a> {
+    fn burner_generator(&self) -> bool {
+        self.kind == MechanicKind::Generator
+            && self
+                .record
+                .is_some_and(|r| r.component::<BurnerGeneratorComponent>().is_some())
+    }
+
     fn source(&self) -> Option<&'a EnergySource> {
         let record = self.record?;
         Some(match self.kind {
@@ -383,12 +397,7 @@ impl<'a> Device<'a> {
         fluid_fuel: Option<(&str, I)>,
     ) -> TemperatureSlots<I, H> {
         let source = self.source();
-        let input = input.filter(|_| {
-            self.kind != MechanicKind::Generator
-                || !self
-                    .record
-                    .is_some_and(|r| r.component::<BurnerGeneratorComponent>().is_some())
-        });
+        let input = input.filter(|_| !self.burner_generator());
         let output = output.filter(|_| {
             self.record
                 .and_then(|r| r.component::<BoilerComponent>())

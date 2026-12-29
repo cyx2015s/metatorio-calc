@@ -2,6 +2,7 @@
 //! components and slot arithmetic used to validate a committed edit.
 //! A presentation plugin is never a source of physical limits.
 
+use crate::MechanicKind;
 use metatorio_core::modules::ModuleHost;
 use metatorio_data::{
     BeaconComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
@@ -11,6 +12,26 @@ use metatorio_data::{
     types::{BoilerMode, EnergySource},
 };
 use std::collections::BTreeMap;
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorTarget {
+    Device(MechanicKind),
+    Beacon,
+    Fluid,
+}
+
+impl EditorTarget {
+    pub fn facts(self, store: &PrototypeStore, name: &str) -> Option<EditorFacts> {
+        let (kind, record) = match self {
+            Self::Device(kind) => (Some(kind), store.entity(name)?),
+            Self::Beacon => (None, store.entity(name)?),
+            Self::Fluid => (None, store.get(PrototypeGroup::Fluid, name)?),
+        };
+        Some(EditorFacts::for_selection(store, kind, record))
+    }
+}
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -63,39 +84,45 @@ pub enum Inlet {
 }
 
 impl DeviceControls {
-    fn read(store: &PrototypeStore, catalog: &str, name: &str) -> Option<Self> {
-        use metatorio_core::mechanic::FuelSource;
-        let kind = crate::editor::device_kind(catalog)?;
+    fn read(store: &PrototypeStore, kind: MechanicKind, name: &str) -> Option<Self> {
         let machine = metatorio_core::IdWithQuality::from(name);
         let mut fields = kind.defaults()?;
         fields.machine = Some(&machine);
+        Some(Self::for_row(store, fields))
+    }
+
+    pub fn for_row(
+        store: &PrototypeStore,
+        fields: metatorio_core::mechanic::MechanicComponents<'_>,
+    ) -> Self {
+        use metatorio_core::mechanic::FuelSource;
         let limits = fields.temperature_fields(Some(store));
-        let fuel =
-            fields
-                .fuel
-                .and_then(|_| kind.fuel_source(store, name))
-                .map(|source| match source {
-                    FuelSource::Item(_) => Inlet::Item,
-                    FuelSource::Fluid(_) => Inlet::Fluid,
-                });
-        Some(Self {
-            fluid: fields.fluid.is_some() && (fields.input.is_none() || limits.input.is_some()),
+        let fuel = fields
+            .fuel
+            .and(fields.machine)
+            .and_then(|machine| fields.kind.fuel_source(store, &machine.id))
+            .map(|source| match source {
+                FuelSource::Item(_) => Inlet::Item,
+                FuelSource::Fluid(_) => Inlet::Fluid,
+            });
+        Self {
+            fluid: fields.has_working_fluid(Some(store)),
             input: limits.input.is_some(),
             output: limits.output.is_some(),
             heat: limits.heat.map(|(_, min)| min),
             fuel,
-        })
+        }
     }
 }
 
 impl EditorFacts {
     pub fn for_selection(
         store: &PrototypeStore,
-        catalog: &str,
+        kind: Option<MechanicKind>,
         record: PrototypeRecord<'_>,
     ) -> Self {
         Self {
-            controls: DeviceControls::read(store, catalog, &record.name),
+            controls: kind.and_then(|kind| DeviceControls::read(store, kind, &record.name)),
             ..Self::read(store, record)
         }
     }

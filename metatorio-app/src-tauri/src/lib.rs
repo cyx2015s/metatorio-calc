@@ -208,7 +208,7 @@ async fn mechanic_options(
 async fn editor_facts(
     host: HostState<'_>,
     context_id: String,
-    kind: String,
+    kind: metatorio_runtime::prototype::EditorTarget,
     name: String,
 ) -> Result<Option<metatorio_runtime::prototype::EditorFacts>, String> {
     metatorio_shell::app::editor_facts(host.state(), context_id, kind, name).await
