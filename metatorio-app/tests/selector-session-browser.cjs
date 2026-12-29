@@ -99,11 +99,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
         select: request => requests.push(request), notice() {},
       });
       await actions.pick(15, 'tile');
-      const extract = requests.at(-1);
+      const processPickers = requests.length;
       await actions.pick(16, 'tile');
       const dispose = requests.at(-1);
       host.selectedFactoryId = 999;
-      await extract.onSelect('water', 'normal');
       await dispose.onSelect('lava', 'normal');
       host.selectedFactoryId = 2;
       const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
@@ -127,13 +126,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       } finally {
         ipc.invoke = invoke;
       }
-      return {purposes: [extract.tilePurpose, dispose.tilePurpose], requests: requests.length, messages};
+      return {processPickers, disposal: dispose.disposalTilesOnly, requests: requests.length, messages};
     });
-    assert.deepEqual(shared.purposes, ['extract', 'dispose']);
-    assert.equal(shared.requests, 2, 'a stale asynchronous picker must not open');
+    assert.equal(shared.processPickers, 0, 'a process has no free-standing tile edit');
+    assert.equal(shared.disposal, true);
+    assert.equal(shared.requests, 1, 'a stale asynchronous picker must not open');
     assert.ok(shared.messages.every(message => message.scope === 'edit' && message.action.project === 1 && message.action.target.factory === 2));
     assert.deepEqual(shared.messages.map(message => message.action.action.mechanic), [
-      {mechanic: 15, action: {'set-tile': 'water'}},
       {mechanic: 16, action: {'set-tile': 'lava'}},
     ]);
     await page.keyboard.press('Escape');
@@ -187,8 +186,127 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     assert.deepEqual(errors, []);
     await page.close();
     await checkMechanicEdits(browser, url);
-    console.log('Selector sessions passed: draft lifecycle, shared editor policies, tile purposes, scoped callbacks, keyboard loop and stale asynchronous requests.');
+    await checkProcessEdits(browser, url);
+    console.log('Selector sessions passed: draft lifecycle, scoped callbacks, keyboard loop, disposal, complete process choices and stale requests.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
+
+async function checkProcessEdits(browser, url) {
+  const page = await browser.newPage({viewport: {width: 1600, height: 1000}});
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await seed(page, 16);
+  await page.addInitScript(() => {
+    const project = window.__layoutDocument.projects[0];
+    const row = project.factories[0].mechanics[14];
+    const placed = {type:'local', location:{kind:'planet',name:'fulgora'}, mechanic:structuredClone(row.mechanic)};
+    project.universes = [{id:7,name:'外星',external_inputs:[],targets:[],target_expressions:[],
+      strict_source:true,strict_sink:false,mechanics:[{id:101,enabled:true,mechanic:placed}]}];
+    const game = window.game = {revision:3, writes:[], row, placed};
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    ipc.invoke = async (command,args) => {
+      if (command === 'sync_document') return {...await invoke(command,args), revision:game.revision, context_generations:[[1,20]]};
+      if (command !== 'dispatch') return invoke(command,args);
+      const {expected,message} = args;
+      game.writes.push({expected,message});
+      if (expected?.revision !== game.revision) throw {code:'stale-edit',message:'文档已更新'};
+      const edit = message.action.action.mechanic;
+      if (edit) {
+        const key = edit.action['set-process'];
+        const mode = game.runtime.catalogIndex.processes.find(({process:p}) =>
+          p.provider === key.provider && p.revision === key.revision && p.id === key.id);
+        if (!mode) throw Error('not a complete catalog choice');
+        const destination = edit.mechanic === row.id ? row : placed;
+        destination.mechanic = {type:'process',process:{...key},machine:{...mode.machine}};
+      }
+      return {revision:++game.revision,changed:true,commands:[],created:{mechanics:edit ? [] : [102]},history:{}};
+    };
+  });
+  await page.goto(url);
+  const card = id => page.locator('[data-mechanic-id="'+id+'"]');
+  const open = id => card(id).getByRole('button',{name:'更换生产方式'}).click();
+  const dialog = page.getByRole('dialog',{name:'选择生产方式'});
+  const writes = () => page.evaluate(() => window.game.writes);
+  const committed = n => page.waitForFunction(n => game.writes.length >= n && !game.runtime.busy,n);
+  const guard = revision => ({session:'browser',project:1,revision,context_generation:20});
+  await card(15).waitFor();
+  await page.evaluate(async () => { game.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime; });
+  assert.match(await card(15).getAttribute('aria-label'), /循环抽取 · 湖面/);
+  assert.equal(await card(15).locator('.machine-button').count(), 0);
+  await open(15);
+  assert.equal(await dialog.getByLabel('品质').inputValue(),'rare');
+  await dialog.getByLabel('设备').selectOption('boiler');
+  assert.match(await dialog.locator('.choice').textContent(),/锅炉 · 稀有/);
+  await dialog.getByLabel('地格').selectOption({label:'盐湖'});
+  assert.equal(await dialog.locator('.choice').count(),0,'incompatible sets have no submission button');
+  await dialog.getByLabel('设备').selectOption('assembling-machine-2');
+  assert.equal((await writes()).length,0,'filtering never creates a partially valid process');
+  await dialog.locator('.choice').click();
+  await committed(1);
+  assert.deepEqual((await writes())[0],{expected:guard(3),message:{scope:'edit',action:{
+    project:1,target:{factory:2},action:{mechanic:{mechanic:15,action:{
+      'set-process':{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'},
+    }}},
+  }}});
+  assert.match(await card(15).getAttribute('aria-label'), /循环抽取 · 盐湖/);
+  await page.evaluate(async () => {
+    game.row.mechanic.machine.quality = 'normal';
+    game.revision++;
+    await game.runtime.refresh();
+  });
+  await open(15);
+  assert.match(await dialog.getByRole('alert').textContent(), /不匹配.*9007199254740993/);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    game.catalog = game.runtime.catalogIndex;
+    game.runtime.catalogIndex = {...game.catalog,processes:[]};
+  });
+  await open(15);
+  assert.match(await dialog.getByRole('alert').textContent(), /不提供.*9007199254740993/);
+  assert.equal(await dialog.locator('.choice').count(),0);
+  await page.keyboard.press('Escape');
+  const add = page.locator('[data-guide="manual"]');
+  const chooseProcess = page.getByRole('button',{name:/^生产方式 ·/});
+  await add.click();
+  assert.equal(await chooseProcess.count(),0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => {
+    game.runtime.catalogIndex = game.catalog;
+    await game.runtime.selectUniverse(7);
+    game.runtime.universeAddLocation = {kind:'planet',name:'fulgora'};
+  });
+  await open(101);
+  await dialog.getByLabel('品质').selectOption('legendary');
+  await dialog.locator('.choice').click();
+  await committed(2);
+  assert.deepEqual((await writes())[1],{expected:guard(5),message:{scope:'edit',action:{
+    project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{
+      'set-process':{provider:'field/test',revision:3,id:'high'},
+    }}},
+  }}});
+  await add.click();
+  await chooseProcess.click();
+  await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
+  await page.evaluate(() => { game.runtime.universeAddLocation = {kind:'space'}; });
+  await page.locator('.picker .choice').click();
+  await committed(3);
+  assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'universe',action:{
+    project:1,universe:7,action:{'add-mechanic':{
+      location:{kind:'planet',name:'fulgora'},mechanic:{kind:'process',initial:{
+        'set-process':{provider:'external',revision:4,id:'closed'},
+      }},
+    }},
+  }}});
+  await open(101);
+  await dialog.getByLabel('品质').selectOption('rare');
+  await page.evaluate(async () => { game.revision++; await game.runtime.refresh(); });
+  await dialog.locator('.choice').click();
+  await committed(4);
+  assert.deepEqual((await writes())[3].expected,guard(7),'a late selection must keep its opening revision');
+  assert.equal(await page.evaluate(() => game.placed.mechanic.machine.quality),'legendary');
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
 
 async function checkMechanicEdits(browser, url) {
   const page = await browser.newPage({viewport: {width: 1600, height: 1000}});

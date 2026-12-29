@@ -54,10 +54,14 @@ export function buildingsFor(entries: readonly ActiveMechanic[], solar: Record<n
   function add(kind: CatalogKind, ref: IdWithQuality | undefined, exact: number, estimated = false) {
     if (!ref?.id || !Number.isFinite(exact) || exact <= 0) return;
     const quality = ref.quality || 'normal';
-    const key = JSON.stringify([kind, ref.id, quality]);
+    // A single entity can run an ordinary recipe and an extension-defined process.
+    // Picker namespaces are only presentation hints, never inventory identity.
+    const key = JSON.stringify([ref.id, quality]);
     const row = buildings.get(key);
     // 即使同型，独立工序仍需各自的整机。
     if (row) {
+      if (row.kind !== kind) row.kind = 'entity';
+      row.estimated ||= estimated;
       row.exact += exact;
       row.ceil += units(exact);
     } else buildings.set(key, {key, id: ref.id, quality, kind, exact, ceil: units(exact), estimated});
@@ -66,7 +70,7 @@ export function buildingsFor(entries: readonly ActiveMechanic[], solar: Record<n
     switch (m.type) {
       case 'recipe': add('machine', m.machine, amount); break;
       case 'mining': add('mining-machine', m.machine, amount); break;
-      case 'tile-extract': add('offshore-pump', m.machine, amount); break;
+      case 'process': add('entity', m.machine, amount); break;
       case 'generator': add('generator', m.generator, amount); break;
       case 'fusion-generator': add('fusion-generator', m.generator, amount); break;
       case 'boiler': add('boiler', m.boiler, amount); break;

@@ -246,7 +246,7 @@ fn format_dual_key(dual: &DualVar) -> Option<Material> {
     }
 }
 
-fn mechanic_display(m: &Mechanic) -> (String, String, bool, f64) {
+fn mechanic_display(m: &Mechanic, ctx: &metatorio_core::Context) -> (String, String, bool, f64) {
     match m {
         Mechanic::Recipe(rm) => {
             let name = if rm.recipe.quality == NORMAL_QUALITY {
@@ -264,16 +264,26 @@ fn mechanic_display(m: &Mechanic) -> (String, String, bool, f64) {
             };
             (name, rm.machine.id.clone(), false, complexity)
         }
-        Mechanic::Process(m) => (m.process.to_string(), m.machine.id.clone(), false, 1.0),
+        Mechanic::Process(m) => {
+            // A named intake remains a source even if its provider or
+            // choice format changes. Never classify by key text.
+            let mode = m.process.get(ctx.prototype).ok();
+            let site = mode.and_then(|def| def.intake());
+            let name = match (mode, site) {
+                (Some(def), Some(site)) => format!("{} · {}", def.title(), site.tile),
+                (Some(def), None) => def.title().into(),
+                _ => m.process.to_string(),
+            };
+            (
+                name,
+                m.machine.id.clone(),
+                site.is_some(),
+                if site.is_some() { 0. } else { 1. },
+            )
+        }
         Mechanic::Mining(mm) => (
             format!("mine:{}", mm.resource),
             mm.machine.id.clone(),
-            true,
-            0.0,
-        ),
-        Mechanic::TileExtract(te) => (
-            format!("extract:{}", te.tile),
-            te.machine.id.clone(),
             true,
             0.0,
         ),

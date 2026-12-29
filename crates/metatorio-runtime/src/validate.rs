@@ -938,9 +938,6 @@ pub(crate) fn validate_mechanic_site(
         (Kind::Mining, SetMachine(m)) => {
             require_component::<metatorio_data::MiningDrillComponent>(store, m, "采矿机")
         }
-        (Kind::TileExtract, SetMachine(m)) => {
-            require_component::<metatorio_data::OffshorePumpComponent>(store, m, "海上泵")
-        }
         (Kind::Boiler, SetMachine(m)) => {
             require_component::<metatorio_data::BoilerComponent>(store, m, "锅炉")
         }
@@ -962,17 +959,6 @@ pub(crate) fn validate_mechanic_site(
         (_, SetItem(item)) => conversion(PrototypeGroup::Item, "物品", &item.id),
         (Kind::FluidFuel | Kind::FluidHeat, SetFluid(fluid)) => {
             conversion(PrototypeGroup::Fluid, "流体", fluid)
-        }
-        (Kind::TileExtract, SetTile(tile)) => {
-            if metatorio_core::planet::tile_capabilities(store, tile)
-                .is_some_and(|tile| tile.fluid.is_some())
-            {
-                Ok(())
-            } else {
-                Err(RuntimeError::InvalidValue(format!(
-                    "地格 {tile} 不能抽取流体（原型没有有效 fluid）"
-                )))
-            }
         }
         (Kind::TileDispose, SetTile(tile)) => require_disposal_tile(store, tile),
         _ => Ok(()),
@@ -1635,7 +1621,6 @@ mod tests {
             (Kind::Solar, "panel"),
             (Kind::Reactor, "nuclear-reactor"),
             (Kind::Boiler, "steam-boiler"),
-            (Kind::TileExtract, "intake"),
             (Kind::Mining, "drill"),
         ] {
             let select = |name| MechanicAction::SetMachine(IdWithQuality::new(name, "normal"));
@@ -1658,6 +1643,7 @@ mod tests {
     #[test]
     fn tile_mechanic_selection_rejects_physically_invalid_capabilities() {
         let data = serde_json::json!({
+            "offshore-pump":{"pump":{"pumping_speed":20,"energy_source":{"type":"void"}}},
             "tile":{"water":{"fluid":"water"},"land":{},"lava":{"destroys_dropped_items":true},"empty-space":{},"bad":{"fluid":"missing"}},
             "fluid":{"water":{}}
         });
@@ -1689,7 +1675,17 @@ mod tests {
                     crate::FactoryId(2),
                     crate::ScopeAction::Mechanic {
                         mechanic: crate::MechanicId(id),
-                        action: MechanicAction::SetTile(tile.into()),
+                        action: if id == 3 {
+                            MechanicAction::SetProcess(
+                                metatorio_core::process::offshore::Choice {
+                                    tile: tile.into(),
+                                    machine: "pump".into(),
+                                }
+                                .key(),
+                            )
+                        } else {
+                            MechanicAction::SetTile(tile.into())
+                        },
                     },
                 ));
                 assert_eq!(result.is_ok(), allowed, "{tile} at row {id}: {result:?}");
@@ -1701,10 +1697,19 @@ mod tests {
                             crate::analysis::AnalysisScope::Factory(crate::FactoryId(2)),
                         )
                         .unwrap();
-                    assert_eq!(
-                        rows.row((id - 3) as usize).local().unwrap().tile.unwrap(),
-                        tile
-                    );
+                    let row = rows.row((id - 3) as usize).local().unwrap();
+                    if id == 3 {
+                        let key = row.process.unwrap();
+                        assert_eq!(row.machine.unwrap().id, "pump");
+                        assert_eq!(
+                            metatorio_core::process::offshore::Choice::from_key(key)
+                                .unwrap()
+                                .tile,
+                            tile
+                        );
+                    } else {
+                        assert_eq!(row.tile.unwrap(), tile);
+                    }
                 } else {
                     assert!(before.is_current(runtime.state()));
                 }

@@ -403,22 +403,6 @@ pub struct VirtualScienceMechanic {
     pub item: IdWithQuality,
 }
 
-/// 地格抽取组件：在指定地格上放抽取机械，产出**该地格对应的流体**。
-///
-/// 地格决定产出什么（`TileComponent.fluid`：water / lava / heavy-oil / …），
-/// 机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
-/// offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
-/// 必须分开配置。原版 offshore-pump 的 `energy_source` 是 `void`（不耗电）。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TileExtractMechanic {
-    /// 地格名（决定产出的流体）。
-    pub tile: String,
-    /// 抽取机械（决定速率）。
-    pub machine: IdWithQuality,
-}
-
 /// 地格销毁组件：把物品扔到可销毁落物的地格或从平台边缘抛入太空。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

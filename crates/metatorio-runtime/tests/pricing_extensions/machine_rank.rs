@@ -138,7 +138,7 @@ fn disabled_empty_layout_does_not_admit_an_extra_machine_when_slots_remain() {
 
 #[test]
 fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_name() {
-    use metatorio_core::{IdWithQuality, MiningMechanic, TileExtractMechanic};
+    use metatorio_core::{IdWithQuality, MiningMechanic};
     let mut data = json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
         "planet":{"nauvis":{"map_gen_settings":{"autoplace_settings":{"tile":{"settings":{"water":{}}}}}}},
@@ -187,7 +187,7 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
                         machine: drill,
                         ..Default::default()
                     }),
-                    Mechanic::TileExtract(TileExtractMechanic {
+                    Mechanic::from(metatorio_core::process::offshore::Choice {
                         tile: "water".into(),
                         machine: pump,
                     }),
@@ -214,7 +214,11 @@ fn extraction_preferences_keep_other_grades_and_only_release_a_fully_blocked_nam
             .iter()
             .filter_map(|row| match row {
                 Mechanic::Mining(m) => Some((&m.machine, "drill")),
-                Mechanic::TileExtract(t) => Some((&t.machine, "pump")),
+                Mechanic::Process(t)
+                    if t.process.provider == metatorio_core::process::offshore::ID =>
+                {
+                    Some((&t.machine, "pump"))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();

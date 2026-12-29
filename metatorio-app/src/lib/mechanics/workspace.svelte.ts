@@ -5,7 +5,8 @@ import { displayIndex } from './rates';
 import type { MechanicSolutionMap } from './workspace';
 import { normalizeSearch } from '../rich-text';
 import { locationKey, locationLabel } from './located';
-import { mechanicKindLabels, mechanicPrimary } from './presentation';
+import { machineKind, mechanicKindLabels, mechanicPrimary } from './presentation';
+import { processKey, processLabel, type ProcessIndex } from './processes';
 
 export interface MechanicWorkspaceSource {
   project: number | null;
@@ -18,28 +19,24 @@ export interface MechanicWorkspaceSource {
   environmentKey: string;
   scopeKey?: string;
   localize?: (kind: string, name: string) => string;
+  readonly processes?: ProcessIndex;
 }
 
-function machineKindForEntry(entry: MechanicEntry): string {
-  const kind = entry.mechanic.type;
-  if (kind === 'mining') return 'mining-machine';
-  if (kind === 'tile-extract') return 'entity';
-  return 'machine';
-}
-
-function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: string) => string): string[] {
+function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: string) => string, processes?: ProcessIndex): string[] {
   const m = entry.mechanic;
   const parts: string[] = [m.type, mechanicKindLabels[m.type] ?? ''];
-  const primary = mechanicPrimary(m);
-  if (primary.mode) parts.push(primary.mode);
+  const primary = mechanicPrimary(m, processes);
+  if (m.process) {
+    parts.push(processLabel(m.process), primary.mode ?? "", processes?.get(processKey(m.process))?.tile ?? "");
+  }
   if (primary.name) {
     parts.push(primary.name, localize(primary.kind, primary.name));
   }
   if (primary.quality && primary.quality !== 'normal') {
     parts.push(primary.quality, localize('quality', primary.quality));
   }
-  if (m.machine?.id) {
-    const mk = machineKindForEntry(entry);
+  if (m.machine?.id && !m.process) {
+    const mk = machineKind(m.type);
     parts.push(m.machine.id, localize(mk, m.machine.id));
     if (m.machine.quality && m.machine.quality !== 'normal') {
       parts.push(m.machine.quality, localize('quality', m.machine.quality));
@@ -149,7 +146,7 @@ export class MechanicWorkspaceState {
   readonly matchingIds = $derived.by(() => {
     const checkFlow = this.flowFilterActive;
     if (checkFlow && !this.index.size) return [];
-    const { entries, localize } = this.source();
+    const { entries, localize, processes } = this.source();
     const resolve = localize ?? ((_kind: string, name: string) => name);
     const tokens = this.textQuery
       .trim()
@@ -158,7 +155,7 @@ export class MechanicWorkspaceState {
       .filter(Boolean);
     return entries.filter(entry => {
       if (tokens.length > 0) {
-        const haystack = normalizeSearch(entrySearchParts(entry, resolve).join(' '));
+        const haystack = normalizeSearch(entrySearchParts(entry, resolve, processes).join(' '));
         if (!tokens.every(token => haystack.includes(token))) return false;
       }
       if (checkFlow) {

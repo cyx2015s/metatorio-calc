@@ -1,8 +1,6 @@
 //! Tile fluid, full-load electricity and surface heating are independent.
 //! The SE example is the normal-quality pump's real size, rate and power.
-use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, Mechanic, TileExtractMechanic, expand::expand,
-};
+use metatorio_core::{Context, DualVar, GameState, IdWithQuality, Mechanic, expand::expand};
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
 
@@ -19,7 +17,7 @@ fn data() -> Value {
 }
 
 fn row(tile: &str, quality: &str) -> Mechanic {
-    Mechanic::TileExtract(TileExtractMechanic {
+    Mechanic::from(metatorio_core::process::offshore::Choice {
         tile: tile.into(),
         machine: IdWithQuality::new("pump", quality),
     })

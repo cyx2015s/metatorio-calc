@@ -1,4 +1,4 @@
-//! Finite scripted activities bound to a passive Factorio entity.
+//! Authored, finite Factorio device modes and their frozen physical evidence.
 //!
 //! A unit is one device at its declared continuous duty. Material and
 //! emissions rates are per second. Working power is in W. Area and ambient
@@ -13,10 +13,59 @@
 use crate::{AIndexMap, DualVar, Flow, IdWithQuality, NORMAL_QUALITY};
 use metatorio_data::{
     EntityComponent, FluidComponent,
-    store::{Annotation, CatalogBuilder, PrototypeCatalog, PrototypeGroup},
+    store::{
+        Annotation, CatalogBuilder, Projection, PrototypeCatalog, PrototypeGroup, PrototypeStore,
+    },
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+pub mod offshore;
+mod registry;
+pub use registry::{Family, standard};
+
+/// Produce a complete finite manifest. Each choice is the author's own type.
+/// Its versioned key is sufficient to replay it on the same installation.
+/// This contract does not imply that every Factorio family is finite.
+pub trait Mechanism: Send + Sync + 'static {
+    type Choice: Serialize + serde::de::DeserializeOwned + PartialEq;
+    type Output: Physical;
+
+    fn generate(&self, catalog: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String>;
+    fn expand(
+        &self,
+        catalog: &PrototypeCatalog,
+        choice: &Self::Choice,
+    ) -> Result<Self::Output, String>;
+
+    /// Short, human-readable mode name. It never participates in identity.
+    fn title(&self, _choice: &Self::Choice) -> Option<String> {
+        None
+    }
+}
+
+/// Checked operating basis. A mod can reuse a real device model with its
+/// own generation policy, or declare an exclusive scripted device.
+/// Unsupported is a deliberate, named exclusion, visible both in automated
+/// coverage and when an existing document requests this precise selection.
+/// Err still invalidates the complete import, including other providers.
+pub enum Support {
+    Ready(FrozenProcess),
+    Unsupported { device: String, reason: String },
+}
+
+pub trait Physical {
+    fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String>;
+}
+
+/// A site constraint and ranking criterion, expressed by the family.
+/// At a given tile all machine alternatives of this family compete for
+/// the equipment shortlist. The rate is measured at the selected quality.
+#[derive(Debug)]
+pub struct Intake {
+    pub tile: String,
+    pub rate: f64,
+}
 
 /// Stable identity owned by one installed family. A revision change
 /// requires an explicit new selection in an existing document.
@@ -131,18 +180,37 @@ fn quality(store: &PrototypeCatalog, q: &str) -> bool {
 /// Read-only physical inputs to recommendations and other extensions.
 /// A returned port occurs once in returns (input negative, output positive).
 /// Both the solver and diagnostics use the per-device net balance.
+#[non_exhaustive]
 pub struct FrozenProcess {
-    pub machine: IdWithQuality,
-    pub net: Flow,
+    pub(crate) title: String,
+    pub(crate) intake: Option<Intake>,
+    pub(crate) machine: IdWithQuality,
+    pub(crate) net: Flow,
     // Net coefficients already encode every single-direction port. Store
     // only the exceptions, with the original rates (never reconstruct a
     // small return by subtracting two almost equal gross quantities).
-    pub returns: Box<[(DualVar, f64, f64)]>,
+    pub(crate) returns: Box<[(DualVar, f64, f64)]>,
 }
 
 impl FrozenProcess {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+    pub fn machine(&self) -> &IdWithQuality {
+        &self.machine
+    }
+    pub fn net(&self) -> &Flow {
+        &self.net
+    }
+    pub fn intake(&self) -> Option<&Intake> {
+        self.intake.as_ref()
+    }
+    pub fn returns(&self) -> &[(DualVar, f64, f64)] {
+        &self.returns
+    }
+
     /// Include item grades that disappear from the balance after netting.
-    pub(crate) fn grades(&self) -> impl Iterator<Item = &str> {
+    pub fn grades(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.machine.quality.as_str()).chain(
             self.net
                 .keys()
@@ -153,13 +221,15 @@ impl FrozenProcess {
                 }),
         )
     }
+}
 
-    fn compile(store: &PrototypeCatalog, declaration: Process) -> Result<Self, String> {
+impl Physical for Process {
+    fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
         let Process {
             machine,
             watts,
             ports,
-        } = declaration;
+        } = self;
         let device = store
             .entity(&machine.id)
             .filter(|_| quality(store, &machine.quality))
@@ -220,27 +290,122 @@ impl FrozenProcess {
         if watts > 0. {
             net.insert(DualVar::Electricity, -watts);
         }
-        Ok(Self {
+        Ok(Support::Ready(FrozenProcess {
             machine,
+            title: String::new(),
+            intake: None,
             net,
             returns: returns.into_boxed_slice(),
-        })
+        }))
     }
 }
 
 /// A single immutable ECS resource. Every advertised mode must have a
 /// physical implementation. No per-candidate callback runs in the LP.
 #[derive(Default)]
-pub struct Processes(AIndexMap<ProcessKey, FrozenProcess>);
+pub struct Processes {
+    modes: AIndexMap<ProcessKey, FrozenProcess>,
+    unavailable: AIndexMap<ProcessKey, (String, String)>,
+    intakes: AIndexMap<String, AIndexMap<String, Equipment>>,
+}
+
+/// Compact offsets into this catalog's modes. No names or rates are ever
+/// re-derived from a choice key during the shortlist or quote pass.
+#[derive(Default)]
+struct Equipment(AIndexMap<String, AIndexMap<String, usize>>);
+pub struct Alternatives<'a> {
+    owner: &'a Processes,
+    devices: &'a Equipment,
+}
+impl<'a> Alternatives<'a> {
+    pub fn machines(&self) -> impl Iterator<Item = &'a str> {
+        self.devices.0.keys().map(String::as_str)
+    }
+    pub fn get(&self, name: &str, quality: &str) -> Option<(&'a ProcessKey, &'a FrozenProcess)> {
+        let i = *self.devices.0.get(name)?.get(quality)?;
+        self.owner.modes.get_index(i)
+    }
+}
+
 impl Annotation for Processes {}
 
+/// The stock composition used by pure core callers of PrototypeStore::load.
+/// Explicit installations (including an empty selection) always win.
+struct Stock(Processes);
+impl Projection for Stock {
+    fn build(store: &PrototypeStore) -> Self {
+        let mut modes = Processes::default();
+        for family in standard() {
+            family
+                .bind(store, &mut modes, || Ok(()))
+                .expect("checked standard mechanism manifest");
+        }
+        Stock(modes)
+    }
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessOption {
+    pub process: ProcessKey,
+    pub machine: IdWithQuality,
+    pub title: String,
+    pub tile: Option<String>,
+}
+
 impl Processes {
-    pub fn insert(
+    pub fn active(store: &PrototypeStore) -> &Self {
+        store
+            .resource::<Self>()
+            .unwrap_or_else(|| &store.projection::<Stock>().0)
+    }
+
+    /// An empty compiled installation and a detached raw catalog can
+    /// interoperate only when neither contributes choices or limitations.
+    pub fn is_empty(&self) -> bool {
+        self.modes.is_empty() && self.unavailable.is_empty()
+    }
+
+    pub fn limitations(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.unavailable
+            .values()
+            .map(|(name, reason)| (name.as_str(), reason.as_str()))
+    }
+
+    pub fn options(store: &PrototypeStore) -> impl Iterator<Item = ProcessOption> + '_ {
+        Self::modes(store).map(|(process, def)| ProcessOption {
+            process: process.clone(),
+            machine: def.machine.clone(),
+            title: def.title.clone(),
+            tile: def.intake.as_ref().map(|p| p.tile.clone()),
+        })
+    }
+
+    fn bind<M: Mechanism>(
         &mut self,
         store: &PrototypeCatalog,
-        key: ProcessKey,
-        process: Process,
+        id: &str,
+        revision: u32,
+        family: &M,
+        check_cancelled: impl Fn() -> Result<(), String>,
     ) -> Result<(), String> {
+        for choice in family.generate(store)? {
+            check_cancelled()?;
+            let key = ProcessKey::new(id, revision, &choice)?;
+            let title = family.title(&choice).unwrap_or_else(|| key.id.clone());
+            if title.trim().is_empty() {
+                return Err(format!("生产方式 {key} 缺少名称"));
+            }
+            let mode = family
+                .expand(store, &choice)
+                .and_then(|declaration| declaration.freeze(store))
+                .map_err(|e| format!("生产方式 {key}：{e}"))?;
+            self.insert(key, title, mode)?;
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, key: ProcessKey, title: String, support: Support) -> Result<(), String> {
         if key.provider.is_empty()
             || key.id.is_empty()
             || key.id.trim() != key.id
@@ -249,31 +414,61 @@ impl Processes {
         {
             return Err(format!("无效的生产方式标识 {key:?}"));
         }
-        if self.0.contains_key(&key) {
+        if self.modes.contains_key(&key) || self.unavailable.contains_key(&key) {
             return Err(format!("生产方式 {key} 重复"));
         }
-        let mode =
-            FrozenProcess::compile(store, process).map_err(|e| format!("生产方式 {key}：{e}"))?;
-        self.0.insert(key, mode);
+        let mut mode = match support {
+            Support::Ready(mode) => mode,
+            Support::Unsupported { device, reason } => {
+                if device.trim().is_empty() || reason.trim().is_empty() {
+                    return Err(format!("生产方式 {key} 缺少不支持设备或原因"));
+                }
+                self.unavailable.insert(key, (device, reason));
+                return Ok(());
+            }
+        };
+        mode.title = title;
+        if let Some(site) = &mode.intake {
+            let slots = &mut self
+                .intakes
+                .entry(site.tile.clone())
+                .or_default()
+                .entry(key.provider.clone())
+                .or_default()
+                .0;
+            let positions = slots.entry(mode.machine.id.clone()).or_default();
+            if positions.contains_key(&mode.machine.quality) {
+                return Err(format!(
+                    "生产方式 {key} 重复声明同一地格、设备和品质的抽取工作点"
+                ));
+            }
+            positions.insert(mode.machine.quality.clone(), self.modes.len());
+        }
+        self.modes.insert(key, mode);
         Ok(())
+    }
+
+    pub fn alternatives(&self, tile: &str) -> impl Iterator<Item = Alternatives<'_>> {
+        self.intakes
+            .get(tile)
+            .into_iter()
+            .flat_map(|m| m.values())
+            .map(|devices| Alternatives {
+                owner: self,
+                devices,
+            })
     }
 
     pub fn publish(self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
         builder.attach_resource(self)
     }
 
-    pub fn modes(store: &PrototypeCatalog) -> impl Iterator<Item = (&ProcessKey, &FrozenProcess)> {
-        store
-            .resource::<Self>()
-            .into_iter()
-            .flat_map(|c| c.0.iter())
+    pub fn modes(store: &PrototypeStore) -> impl Iterator<Item = (&ProcessKey, &FrozenProcess)> {
+        Self::active(store).modes.iter()
     }
 
-    pub fn choices(store: &PrototypeCatalog) -> impl Iterator<Item = ProcessMechanic> + '_ {
-        store
-            .resource::<Self>()
-            .into_iter()
-            .flat_map(|c| c.selectable(|_| true))
+    pub fn choices(store: &PrototypeStore) -> impl Iterator<Item = ProcessMechanic> + '_ {
+        Self::active(store).selectable(|_| true)
     }
 
     /// A fixed declaration has no rule for downgrading a locked product.
@@ -282,7 +477,7 @@ impl Processes {
         &'a self,
         allowed: impl Fn(&str) -> bool + 'a,
     ) -> impl Iterator<Item = ProcessMechanic> + 'a {
-        self.0
+        self.modes
             .iter()
             .filter(move |(_, def)| def.grades().all(&allowed))
             .map(|(process, def)| ProcessMechanic {
@@ -293,18 +488,22 @@ impl Processes {
 }
 
 impl ProcessKey {
-    fn get<'a>(&self, store: &'a PrototypeCatalog) -> Result<&'a FrozenProcess, String> {
-        store
-            .resource::<Processes>()
-            .and_then(|c| c.0.get(self))
-            .ok_or_else(|| format!("找不到生产方式 {self}，请核对已安装的扩展、版本及游戏数据"))
+    pub fn get<'a>(&self, store: &'a PrototypeStore) -> Result<&'a FrozenProcess, String> {
+        let active = Processes::active(store);
+        active
+            .modes
+            .get(self)
+            .ok_or_else(|| match active.unavailable.get(self) {
+                Some((_, reason)) => reason.clone(),
+                None => format!("找不到生产方式 {self}，请核对已安装的扩展、版本及游戏数据"),
+            })
     }
 
-    pub fn machine<'a>(&self, store: &'a PrototypeCatalog) -> Result<&'a IdWithQuality, String> {
+    pub fn machine<'a>(&self, store: &'a PrototypeStore) -> Result<&'a IdWithQuality, String> {
         Ok(&self.get(store)?.machine)
     }
 
-    pub fn check(&self, store: &PrototypeCatalog, machine: &IdWithQuality) -> Result<(), String> {
+    pub fn check(&self, store: &PrototypeStore, machine: &IdWithQuality) -> Result<(), String> {
         let required = self.machine(store)?;
         if required != machine {
             return Err(format!(
@@ -316,16 +515,16 @@ impl ProcessKey {
 }
 
 impl ProcessMechanic {
-    fn resolve<'a>(&self, store: &'a PrototypeCatalog) -> Option<&'a FrozenProcess> {
+    fn resolve<'a>(&self, store: &'a PrototypeStore) -> Option<&'a FrozenProcess> {
         let mode = self.process.get(store).ok()?;
         (mode.machine == self.machine).then_some(mode)
     }
 
-    pub(crate) fn net(&self, store: &PrototypeCatalog) -> Option<Flow> {
+    pub(crate) fn net(&self, store: &PrototypeStore) -> Option<Flow> {
         Some(self.resolve(store)?.net.clone())
     }
 
-    pub(crate) fn ports(&self, store: &PrototypeCatalog) -> Option<(Flow, Flow)> {
+    pub(crate) fn ports(&self, store: &PrototypeStore) -> Option<(Flow, Flow)> {
         let mode = self.resolve(store)?;
         let (mut inputs, mut outputs): (Flow, Flow) = mode
             .net

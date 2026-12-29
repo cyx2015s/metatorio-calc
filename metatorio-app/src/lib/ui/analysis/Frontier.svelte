@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Localize } from "../../display-labels";
+  import { runtime } from "../../runtime/store.svelte";
   import { isEnergyFlow } from "../../dual-var";
   import type {
     Budget_Serialize as Budget, FrontierReport_Serialize as Report,
@@ -39,7 +40,7 @@
   const binding = $derived(differences(other?.binding ?? [], point.binding, supplyKey, () => 1));
   const rows = $derived.by(() => {
     if (view === "machines") return usage.map(row => ({
-      ...row, label: usageLabel(row.entry, name), hint: `#${row.entry.id}`, unit: "",
+      ...row, label: usageLabel(row.entry, name, runtime.processes), hint: `#${row.entry.id}`, unit: "",
     }));
     if (view === "supplies") return supplies.map(row => ({
       ...row, label: resourceLabel(row.entry.resource, name), hint: "", unit: isEnergyFlow(row.entry.resource.flow) ? "W" : "/s",

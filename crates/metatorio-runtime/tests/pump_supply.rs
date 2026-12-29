@@ -8,7 +8,6 @@ use planner::PlanMode;
 
 use metatorio_core::{
     DualVar, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location, Mechanic,
-    TileExtractMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -37,7 +36,7 @@ fn data() -> Value {
     })
 }
 
-fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
+fn document(grid: bool, cap: Option<f64>) -> AppDocument {
     let here = Location::planet("nauvis");
     let water = DualVar::Fluid {
         name: "water".into(),
@@ -59,7 +58,7 @@ fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
         })
         .into_iter()
         .collect::<Vec<_>>();
-    let pump = Mechanic::TileExtract(TileExtractMechanic {
+    let pump = Mechanic::from(metatorio_core::process::offshore::Choice {
         tile: "deepwater".into(),
         machine: "pump".into(),
     });
@@ -67,7 +66,7 @@ fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
         location: here.clone(),
         mechanic: pump.clone(),
     });
-    let doc=serde_json::from_value(json!({"projects":[{
+    serde_json::from_value(json!({"projects":[{
         "id":P,"context_id":"se","settings":{"all_accessible":true,"solver":LpSolver::Highs},
         "planning":{"preserve_existing_mechanics":false,"alternative_count":1},
         "factories":[{"id":F,"settings":{"planet":"nauvis"},"strict_source":true,
@@ -78,8 +77,11 @@ fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
             "mechanics":[{"id":7,"enabled":true,"mechanic":remote}],"budgets":budgets,
             "external_inputs":prices(9,json!(LocatedDualVar::new(here.clone(),DualVar::Electricity))),
             "targets":[{"id":5,"flow":LocatedDualVar::new(here,water),"amount":1200}]}]
-    }]})).unwrap();
-    let mut rt = Runtime::from_document(doc).unwrap();
+    }]})).unwrap()
+}
+
+fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
+    let mut rt = Runtime::from_document(document(grid, cap)).unwrap();
     rt.install_context("se".into(), PrototypeStore::load(d).unwrap())
         .unwrap();
     rt
@@ -232,4 +234,124 @@ fn a_power_limited_pump_competes_at_its_attainable_throughput() {
         paid((f.status, u.status));
         paid(fixed(&mut rt));
     }
+}
+
+/// The host knows neither the provider's ID nor its selection fields.
+#[test]
+fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
+    use ecs_app::App;
+    use metatorio_core::{Processes, process::offshore};
+    use metatorio_data::store::PrototypeCatalog;
+    use metatorio_games::{Games, Preference, Provider};
+    use metatorio_runtime::factorio::{self, processes};
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+    struct Permit {
+        site: String,
+        grant: u64,
+    }
+    struct WaterWorks;
+    impl processes::Mechanism for WaterWorks {
+        type Choice = Permit;
+        type Output = offshore::Choice;
+        fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<Permit>, String> {
+            Ok(vec![Permit {
+                site: "deepwater".into(),
+                grant: 9_007_199_254_740_993,
+            }])
+        }
+        fn expand(&self, _: &PrototypeCatalog, permit: &Permit) -> Result<Self::Output, String> {
+            Ok(offshore::Choice {
+                tile: permit.site.clone(),
+                machine: "pump".into(),
+            })
+        }
+    }
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Provider>(processes::provider(
+        "works",
+        5,
+        "Water",
+        "Licensed intakes",
+        WaterWorks,
+    ));
+    let mut games = app.try_finish(Games::assemble).unwrap();
+    games
+        .set_preference(
+            "factorio",
+            "processes",
+            Preference::Contributors(["works".into()].into()),
+        )
+        .unwrap();
+    let open = |doc| {
+        let mut rt = Runtime::from_document(doc).unwrap();
+        rt.install_games(games.clone()).unwrap();
+        assert!(
+            rt.install_context("se".into(), PrototypeStore::load(&data()).unwrap())
+                .is_err()
+        );
+        let store = PrototypeStore::load_with(&data(), |b| rt.catalog_passes().attach(b)).unwrap();
+        rt.install_context("se".into(), store).unwrap();
+        rt
+    };
+    let mut rt = open(document(true, None));
+    let modes: Vec<_> = Processes::choices(rt.context_store_by_id("se").unwrap()).collect();
+    assert_eq!(modes.len(), 1);
+    let key = &modes[0].process;
+    assert_eq!(key.provider, "works");
+    assert!(key.id.contains("9007199254740993"));
+    // Existing stock selections must not silently change providers.
+    assert!(rt.solve_factory(P, F).is_err());
+    assert!(rt.auto_plan_universe(P, U).is_err());
+    let assert_choices = |rt: &Runtime| {
+        for scope in [F.into(), U.into()] {
+            let rows = rt.state().read_scope(P, scope).unwrap();
+            assert_eq!(rows.len(), 1);
+            let local = rows.row(0).local().unwrap();
+            assert_eq!(local.process, Some(key));
+            assert_eq!(local.machine.unwrap().id, "pump");
+        }
+    };
+    for (scope, mechanic) in [(F.into(), MechanicId(6)), (U.into(), MechanicId(7))] {
+        let scope: analysis::AnalysisScope = scope;
+        rt.dispatch(AppMessage::edit(
+            P,
+            scope,
+            ScopeAction::Mechanic {
+                mechanic,
+                action: MechanicAction::SetProcess(key.clone()),
+            },
+        ))
+        .unwrap();
+    }
+    paid(fixed(&mut rt));
+    rt.undo().unwrap();
+    assert!(rt.solve_universe(P, U).is_err());
+    rt.redo().unwrap();
+    assert_choices(&rt);
+    for plan in [PlanMode::Optimized, PlanMode::Physical] {
+        plan.install(&mut rt);
+        paid((
+            rt.auto_plan(P, F).unwrap().status,
+            rt.auto_plan_universe(P, U).unwrap().status,
+        ));
+        assert_choices(&rt);
+        let saved = serde_json::to_vec(&rt.document_for_save(P).unwrap()).unwrap();
+        rt = open(serde_json::from_slice(&saved).unwrap());
+        assert_choices(&rt);
+        paid(fixed(&mut rt));
+    }
+}
+
+#[test]
+fn old_file_tags_migrate_once_with_their_original_quality_and_tile() {
+    let old =
+        json!({"type":"tile-extract","tile":"deepwater","machine":{"id":"pump","quality":"rare"}});
+    let row: Mechanic = serde_json::from_value(old).unwrap();
+    let saved = serde_json::to_value(&row).unwrap();
+    assert_eq!(saved["type"], "process");
+    let key = row.components().process.unwrap();
+    let choice = metatorio_core::process::offshore::Choice::from_key(key).unwrap();
+    assert_eq!(choice.tile, "deepwater");
+    assert_eq!(choice.machine.quality, "rare");
+    assert_eq!(serde_json::from_value::<Mechanic>(saved).unwrap(), row);
 }

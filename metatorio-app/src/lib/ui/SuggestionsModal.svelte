@@ -18,7 +18,8 @@
   import { suggest } from "$lib/runtime/client";
   import { factorioService } from "$lib/runtime/games.svelte";
   import ReferenceProvider from "./ReferenceProvider.svelte";
-  import { existingSelections, mechanicKindLabels, processLabel, suggestionSelection } from "$lib/mechanics/presentation";
+  import { existingSelections, mechanicKindLabels, suggestionSelection } from "$lib/mechanics/presentation";
+  import { processLabel } from "$lib/mechanics/processes";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
@@ -43,12 +44,14 @@
   let items = $state.raw<Suggestion[]>([]);
   let loading = $state(false);
   let error = $state<string>();
-  const processMachines = $derived(new Map((runtime.catalogIndex?.processes ?? [])
-    .map(({ process, machine }) => [processLabel(process), machine] as const)));
   const rows = $derived(items.map(candidate => {
-    const selection = suggestionSelection(candidate, processMachines);
-    const label = selection ? runtime.localizedName(selection.catalog, selection.name) : candidate.name;
-    return { candidate, selection, label };
+    const selection = suggestionSelection(candidate, runtime.processes);
+    const label = selection
+      ? [selection.mode, runtime.localizedName(selection.catalog, selection.name)].filter(Boolean).join(" · ")
+      : candidate.name;
+    const process = candidate.initial["set-process"];
+    const named = candidate.name !== selection?.name && (!process || candidate.name !== processLabel(process));
+    return { candidate, selection, label, named };
   }));
   const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), suggestions?.location));
   const searchable = $derived(rows.length > 10);
@@ -162,7 +165,8 @@
               <div class="prefs-title">{section.title}</div>
               <div class="prefs-list">
                 {#each section.items as row (row.candidate)}
-                  {@const { candidate, selection, label } = row}
+                  {@const { candidate, selection, label, named } = row}
+                  {@const unavailable = !!candidate.initial["set-process"] && !selection}
                   {@const added = addedItems.has(candidate)}
                   {@const pending = pendingItem === candidate}
                   <div class="prefs-item">
@@ -172,12 +176,12 @@
                     {/if}
                     <div class="prefs-content">
                       <div class="prefs-name" title={candidate.name}>
-                        {candidate.name === selection?.name ? label : candidate.name}
+                        {named ? candidate.name : label}
                         <span class="muted">（{suggestionKindLabel(candidate.kind)}）</span>
                       </div>
                       {#if !selection}
-                        <div class="muted catalog-note">初始设置 · {JSON.stringify(candidate.initial)}</div>
-                      {:else if candidate.name !== selection.name}
+                        <div class="muted catalog-note">{unavailable ? "生产方式不可用" : "初始设置"} · {JSON.stringify(candidate.initial)}</div>
+                      {:else if named}
                         <div class="muted catalog-note">选择 · {label}（{selection.name}）</div>
                       {/if}
                       {#if selection?.quality}
@@ -193,7 +197,7 @@
                     <button
                       class="btn"
                       class:on={added}
-                      disabled={added || !!pendingItem}
+                      disabled={unavailable || added || !!pendingItem}
                       title={added ? "已添加到当前工厂" : "添加该机制"}
                       onclick={() => addCandidate(candidate)}
                     >{pending ? "添加中…" : added ? "✓ 已添加" : "添加"}</button>

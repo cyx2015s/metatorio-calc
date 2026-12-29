@@ -104,7 +104,7 @@ pub fn extract_factory_graph(
         if !material_port {
             continue;
         }
-        let (name, machine, is_external_source, setup_complexity) = mechanic_display(mech);
+        let (name, machine, is_external_source, setup_complexity) = mechanic_display(mech, &ctx);
         // Anonymous fuel conversion, heat extraction and disposal end or
         // start a material route. Their rates are not numbers of machines.
         let boundary = matches!(

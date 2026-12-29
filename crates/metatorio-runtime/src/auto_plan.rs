@@ -6,15 +6,14 @@
 use crate::solve::ExpandedVarId;
 use metatorio_core::{
     Accessibility, Accessible, Context, IdWithQuality, Mechanic, ModuleConfig, NORMAL_QUALITY,
-    Temperature, energy::pump_load,
+    Temperature,
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::EnergySource;
 use metatorio_data::{
     BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent, EntityComponent,
     FluidComponent, GeneratorComponent, ItemComponent, MiningDrillComponent, ModuleComponent,
-    OffshorePumpComponent, ReactorComponent, RecipeComponent, ResourceEntityComponent,
-    RocketSiloComponent, TileComponent,
+    ReactorComponent, RecipeComponent, ResourceEntityComponent, RocketSiloComponent, TileComponent,
 };
 
 /// Keep the nonzero physical support in column order, including arbitrarily
@@ -387,38 +386,32 @@ fn enumerate_processes(
     environment: &SurfaceEnvironment,
     out: &mut Vec<Mechanic>,
 ) -> Result<(), String> {
-    let Some(processes) = store.resource::<metatorio_core::Processes>() else {
-        return Ok(());
-    };
     // An automatically discovered device is not a hand-picked machine.
     let grades = allowed_qualities(store, options, |a, q| {
         a.is_accessible(&Accessible::Quality(q.to_owned()))
     });
-    for mode in processes.selectable(|q| grades.iter().any(|grade| grade == q)) {
+    for (key, mode) in metatorio_core::Processes::modes(store) {
+        if mode.intake().is_some() || !mode.grades().all(|q| grades.iter().any(|grade| grade == q))
+        {
+            continue;
+        }
         metatorio_tasks::check_cancelled()?;
         if store
-            .entity(&mode.machine.id)
+            .entity(&mode.machine().id)
             .is_some_and(|r| entity_available(store, r, options, environment))
         {
-            out.push(Mechanic::Process(mode));
+            out.push(Mechanic::Process(metatorio_core::ProcessMechanic {
+                process: key.clone(),
+                machine: mode.machine().clone(),
+            }));
         }
     }
     Ok(())
 }
 
-/// 地格抽取机制（抽水 / 抽岩浆 / 抽油…）。
-///
-/// 判据全部来自原型数据：**地格**必须有 `TileComponent.fluid`（决定产出哪种流体）、
-/// 且必须是当前环境初始生成或递归铺设可达的（`surface_available_tiles`）；**机械**必须有
-/// `OffshorePumpComponent`（决定速率 `pumping_speed`）。原版 offshore-pump 的
-/// `fluid_box` 没有 filter——抽什么由地格决定——所以两者必须分开配。
-///
-/// 这也**取代**了原来 `planet_autoplaced_flows` 里那条「tile → 流体」的隐式免费流：
-/// 水从此由机制显式产出、出现在机制面板上，并作为真实候选参与成本优化（mod 里可能
-/// 有别的产同种流体的方式，显式更利于解读）。
-///
-/// 当前环境的销毁地格有相同的成本和物理流。求解时为每种物品、品质选一个
-/// 未禁用的地格代表。显式物理枚举和第三方选择器需要区分地格身份。
+/// Materialize the physical intake families registered for reachable tiles.
+/// The family owns the load and throughput score. Users and equipment plugins
+/// still choose which distinct machine names and qualities are explored.
 fn enumerate_tiles<'a>(
     store: &'a PrototypeStore,
     ctx: &Context,
@@ -432,17 +425,7 @@ fn enumerate_tiles<'a>(
     if generated.is_some_and(|tiles| tiles.is_empty()) {
         return Ok(Default::default());
     }
-    // Rank unpinned alternatives at the quality that will actually be used.
-    // An incompatible or unpowered pump must not consume an alternative slot.
-    let multiplier = store
-        .get(PrototypeGroup::Quality, &major_quality)
-        .and_then(|r| r.component::<metatorio_data::QualityComponent>())
-        .map_or(1., |q| q.default_multiplier());
-    let rate = |r: PrototypeRecord<'_>| {
-        pump_load(r.component::<OffshorePumpComponent>()?, multiplier)
-            .ok()
-            .map(|v| v.rate)
-    };
+    let processes = metatorio_core::Processes::active(store);
     use crate::planet::TileDisposal;
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
@@ -464,31 +447,37 @@ fn enumerate_tiles<'a>(
             }
             _ => {}
         }
-        if crate::planet::tile_fluid(store, tile).is_none() {
-            continue;
-        }
-        let (machines, omitted) = pick_machines(
-            ctx,
-            record,
-            options,
-            environment,
-            store.group(PrototypeGroup::Entity),
-            |machine| {
-                let speed = rate(machine)?;
-                entity_available(store, machine, options, environment).then_some(speed)
-            },
-            // A pump has exactly one configuration per tile and grade.
-            |_| false,
-        )?;
-        environment.fixed_search.record(&record.name, omitted);
-        for machine in machines {
-            out.push(Mechanic::TileExtract(metatorio_core::TileExtractMechanic {
-                tile: record.name.clone(),
-                machine,
-            }));
+        for family in processes.alternatives(name) {
+            let (machines, omitted) = pick_machines(
+                ctx,
+                record,
+                options,
+                environment,
+                family.machines().filter_map(|id| store.entity(id)),
+                |machine| {
+                    let (_, mode) = family.get(&machine.name, &major_quality)?;
+                    entity_available(store, machine, options, environment)
+                        .then_some(mode.intake()?.rate)
+                },
+                |id, grade| {
+                    family
+                        .get(id, grade)
+                        .is_none_or(|(key, _)| environment.exclusions.blocks_process(key))
+                },
+                |_| false,
+            )?;
+            environment.fixed_search.record(&record.name, omitted);
+            for machine in machines {
+                let (key, _) = family
+                    .get(&machine.id, &machine.quality)
+                    .ok_or_else(|| format!("抽取设备 {} 没有对应工作点", machine.id))?;
+                out.push(Mechanic::Process(metatorio_core::ProcessMechanic {
+                    process: key.clone(),
+                    machine,
+                }));
+            }
         }
     }
-
     Ok(disposals)
 }
 
@@ -814,6 +803,7 @@ fn pick_machines<'a>(
     environment: &SurfaceEnvironment,
     records: impl Iterator<Item = PrototypeRecord<'a>>,
     score: impl Fn(PrototypeRecord<'a>) -> Option<f64>,
+    blocked: impl Fn(&str, &str) -> bool,
     has_other_configuration: impl Fn(IdWithQuality) -> bool,
 ) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
     let mut candidates: Vec<_> = records
@@ -825,7 +815,6 @@ fn pick_machines<'a>(
             })
         })
         .collect();
-    let blocked = |id: &str, quality: &str| environment.exclusions.affects(operation, id, quality);
     // Grades travel with their machine through ranking. Reject disabled
     // configurations before they can displace another device type.
     if let Some(site) = &environment.variants {

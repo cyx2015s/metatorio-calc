@@ -268,7 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             name: "Stage 5 - Oil Refinery + Cracking + Rocket Fuel (2/s)",
             targets: vec![("rocket-fuel", 2.0), ("sulfur", 2.0)],
             external_items: vec![],
-            // Deliberately let water come from offshore-pump (TileExtract) -> auto-converted!
+            // Deliberately let water come from an offshore intake -> auto-converted!
             external_fluids: vec![("crude-oil", Temperature::from(25).point())],
             modules: vec![],
             beacons: vec![],

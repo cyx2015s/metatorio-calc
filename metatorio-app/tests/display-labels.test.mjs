@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existingSelections, mechanicPrimary, mechanicUnit, processLabel, suggestionSelection } from '../src/lib/mechanics/presentation.ts';
+import { existingSelections, mechanicPrimary, mechanicUnit, suggestionSelection } from '../src/lib/mechanics/presentation.ts';
+import { indexProcesses, processKey, processLabel } from '../src/lib/mechanics/processes.ts';
 import { lookupName, flowName, mechanicPrototype } from '../src/lib/display-labels.ts';
 
 const names = new Map(Object.entries({
@@ -18,7 +19,6 @@ test('suggestions identify the selected slot and quality, independently of the d
     ['recipe','set-recipe','recipe','recipe'],
     ['recipe','set-machine','machine','machine'],
     ['mining','set-machine','machine','mining-machine'],
-    ['tile-extract','set-machine','machine','offshore-pump'],
     ['generator','set-machine','generator','generator'],
     ['fusion-generator','set-machine','generator','fusion-generator'],
     ['reactor','set-machine','reactor','reactor'],
@@ -104,10 +104,10 @@ test('synthetic icon labels are Chinese without changing prototype IDs', () => {
   assert.equal(localize('item','Electricity'),'Electricity');
 });
 
-test('group headings include solar panels and extraction tiles; retain heterogeneous prototype kinds', () => {
+test('headings keep the machine prototype for complete processes, including those with tile roles', () => {
   for (const [mechanic, kind, name] of [
     [{type:'solar',solar_panel:{id:'panel'}},'entity','panel'],
-    [{type:'tile-extract',tile:'water'},'tile','water'],
+    [{type:'process',process:{provider:'custom',id:'water',revision:1},machine:{id:'pump'}},'entity','pump'],
     [{type:'mining',resource:'ore'},'resource','ore'],
     [{type:'plant',seed:{id:'seed'}},'item','seed'],
     [{type:'recipe',recipe:{id:'plate'}},'recipe','plate'],
@@ -127,10 +127,9 @@ test('scripted operating modes on the same device have distinct selections', () 
   const row = { type:'process', process:mode, machine };
   assert.equal(mechanicPrimary(row).mode, 'screen/fast@1');
   assert.equal(mechanicUnit('process'), '台');
-  const machines = new Map();
   const select = process => {
-    machines.set(processLabel(process), machine);
-    const selection = suggestionSelection({kind:'process', initial:{'set-process':process}}, machines);
+    const modes = indexProcesses([{process,machine,title:'筛选',tile:null}], localize);
+    const selection = suggestionSelection({kind:'process', initial:{'set-process':process}}, modes);
     assert.equal(selection.catalog, 'entity');
     assert.equal(selection.quality, 'rare');
     return selection;
@@ -139,4 +138,26 @@ test('scripted operating modes on the same device have distinct selections', () 
   const all = [fast, select({...mode,id:'slow'}), select({...mode,revision:2}), select({...mode,provider:'other'})];
   assert.deepEqual([...existingSelections([{mechanic:row}], all)], [fast.key]);
   assert.equal(suggestionSelection({kind:'process', initial:{'set-machine':machine}}), undefined);
+});
+
+test('process identity uses the opaque key and physical machine, even when both human labels collide', () => {
+  const key = { provider: 'a/b', id: 'c', revision: 7 };
+  const alias = { provider: 'a', id: 'b/c', revision: 7 };
+  const large = { ...key, id: '{"serial":9007199254740993}' };
+  const small = { ...key, id: '{"serial":9007199254740992}' };
+  assert.equal(processLabel(key), processLabel(alias));
+  const machine = {id:'device', quality:'rare'};
+  const keys = [key, alias, large, small];
+  const modes = indexProcesses(keys.map(process => ({process, machine, title:'循环', tile:'sea'})),
+    (kind, name) => kind === 'tile' && name === 'sea' ? '海面' : name);
+  assert.equal(modes.size, 4);
+  const row = {type:'process',process:key,machine};
+  const changed = {...row, machine:{...machine,quality:'normal'}};
+  assert.equal(mechanicPrimary(row,modes).mode, '循环 · 海面');
+  assert.match(mechanicPrimary(row,new Map()).mode, /不可用.*a\/b\/c@7/);
+  assert.match(mechanicPrimary(changed,modes).mode, /不匹配.*a\/b\/c@7/);
+  for (const process of keys) assert.equal(modes.get(processKey(process)).process.id,process.id);
+  const choices = keys.map(process => suggestionSelection({kind:'process',initial:{'set-process':process}}, modes));
+  assert.deepEqual([...existingSelections([{mechanic:row}], choices)], [choices[0].key]);
+  assert.deepEqual([...existingSelections([{mechanic:changed}], choices)], []);
 });

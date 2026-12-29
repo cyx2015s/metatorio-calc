@@ -5,7 +5,7 @@
     kind: CatalogKind;
     title: string;
     kinds: { kind: CatalogKind; label: string }[];
-    tilePurpose?: "extract" | "dispose";
+    disposalTilesOnly?: boolean;
     allowedNames?: string[];
     initialName?: string;
     initialQuality?: string;
@@ -60,7 +60,7 @@
     title,
     kindOptions = [],
     flowMode = false,
-    tilePurpose,
+    disposalTilesOnly,
     allowedNames,
     respectAccessibility = true,
     projectDefaults = false,
@@ -77,7 +77,7 @@
     title: string;
     kindOptions?: { kind: CatalogKind; label: string }[];
     flowMode?: boolean;
-    tilePurpose?: "extract" | "dispose";
+    disposalTilesOnly?: boolean;
     /** 来自当前行的物理选择范围。省略时不过滤，空数组没有候选。 */
     allowedNames?: string[];
     /** 按项目可达性过滤（不可达条目隐藏）；项目"无视可达性"时自动跳过。
@@ -220,9 +220,7 @@
         ? entries.filter((entry) => entry.group === activeGroup)
         : entries
     ).filter((entry) => {
-      if (tilePurpose && entry.kind === "tile") {
-        if (tilePurpose === "extract" ? !entry.tile?.fluid : !entry.tile?.destroys_dropped_items) return false;
-      }
+      if (disposalTilesOnly && entry.kind === "tile" && !entry.tile?.destroys_dropped_items) return false;
       if (allowedNameSet && !allowedNameSet.has(entry.name)) {
         return false;
       }
@@ -679,7 +677,7 @@
     aria-label={title}
     tabindex="-1"
   >
-    {#if tilePurpose}<div class="filter-hint">{tilePurpose === "extract" ? "仅显示能产出流体的地格" : "仅显示允许销毁物品的地格"} · {visible.length} 项</div>{/if}
+    {#if disposalTilesOnly}<div class="filter-hint">仅显示允许销毁物品的地格 · {visible.length} 项</div>{/if}
     <div class="modal-head">
       <div class="modal-title">
         {title}

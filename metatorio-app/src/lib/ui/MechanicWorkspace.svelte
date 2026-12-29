@@ -106,6 +106,7 @@
       needsAllFlows: view === 'network',
       // Read only by the display index, never by the preview loader.
       get solutions() { return solved ? solutions : undefined; },
+      get processes() { return runtime.processes; },
       environmentKey,
       localize: (kind, name) => runtime.localizedName(kind, name),
     };

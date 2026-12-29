@@ -14,7 +14,7 @@
   import type { MechanicViewProps } from '$lib/mechanics/workspace';
   import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
   import { mechanicPrototype } from '$lib/display-labels';
-  import { mechanicKindLabels, mechanicPrimary, mechanicUnit } from '$lib/mechanics/presentation';
+  import { machineKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from '$lib/mechanics/presentation';
   import { presentFlow, isEnergyFlow } from '$lib/dual-var';
   import { compactNumber } from '$lib/format';
   import { normalizeSearch } from '$lib/rich-text';
@@ -116,7 +116,7 @@
     targets: [...(factoryDocument?.targets.map(t => t.flow) ?? []),
       ...(factoryDocument?.target_expressions.flatMap(expression => expression.terms.map(term => term.flow)) ?? [])],
     externalInputs: factoryDocument?.external_inputs ?? [], implicitInputs: universeDocument ? [] : runtime.implicitSourcesCache,
-    localize: (kind, name) => runtime.localizedName(kind, name), timeScale,
+    localize: (kind, name) => runtime.localizedName(kind, name), processes: runtime.processes, timeScale,
     mergeRecipes, collapse, showUtilities, onlyEnabled, isolateLocations: groupLocations, locationFilter}));
   const entryById = $derived(new Map(entries.map(entry => [entry.id, entry])));
   const graphNodeByMechanic = $derived(new Map(
@@ -740,8 +740,7 @@
   function machineDisplay(entry: MechanicEntry): string {
     const machineId = entry.mechanic.machine?.id;
     if (!machineId) return '';
-    const ns = entry.mechanic.type === 'mining' ? 'mining-machine' : entry.mechanic.type === 'tile-extract' ? 'entity' : 'machine';
-    const name = runtime.localizedName(ns, machineId);
+    const name = runtime.localizedName(machineKind(entry.mechanic.type), machineId);
     const quality = entry.mechanic.machine?.quality;
     return quality && quality !== 'normal' ? `${name}（${runtime.localizedName('quality', quality)}）` : name;
   }
@@ -762,10 +761,9 @@
     if (!entry) {
       return { name: '未知机制', kind: '机制', machine: '', quality: 'normal', location: undefined as Location | undefined, role, rate, enabled: true };
     }
-    const ref = mechanicPrototype(entry.mechanic);
-    const primary = mechanicPrimary(entry.mechanic);
+    const primary = mechanicPrimary(entry.mechanic, runtime.processes);
     const kind = mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
-    const name = primary.mode ?? (ref.name ? runtime.localizedName(ref.kind, ref.name) : kind);
+    const name = primary.mode ?? (primary.name ? runtime.localizedName(primary.prototypeKind, primary.name) : kind);
     return {
       name,
       kind,

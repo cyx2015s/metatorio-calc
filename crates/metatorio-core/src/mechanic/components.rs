@@ -26,10 +26,28 @@ macro_rules! define_mechanics {
     ) => {
         #[non_exhaustive]
         #[cfg_attr(feature = "specta", derive(specta::Type))]
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Serialize)]
         #[serde(tag = "type", rename_all = "kebab-case")]
         pub enum Mechanic {
             $( $kind($record), )+
+        }
+
+        // Migrate legacy file records before they can enter the World.
+        // The old tag is never a selectable, exported or matchable kind.
+        impl<'de> Deserialize<'de> for Mechanic {
+            fn deserialize<D:serde::Deserializer<'de>>(deserializer:D)->Result<Self,D::Error>{
+                #[derive(Deserialize)]
+                #[serde(tag="type", rename_all="kebab-case")]
+                enum Record {
+                    $( $kind($record), )+
+                    #[serde(rename="tile-extract")]
+                    OldIntake(crate::process::offshore::Choice),
+                }
+                Ok(match Record::deserialize(deserializer)? {
+                    $( Record::$kind(record)=>Self::$kind(record), )+
+                    Record::OldIntake(choice)=>choice.into(),
+                })
+            }
         }
 
         #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -151,7 +169,6 @@ define_mechanics! {
     Solar(SolarMechanic) { solar_panel: machine, accumulator: accumulator },
     FluidFuel(FluidFuelMechanic) { fluid: fluid },
     FluidHeat(FluidHeatMechanic) { fluid: fluid, temperature: input },
-    TileExtract(TileExtractMechanic) { tile: tile, machine: machine },
     TileDispose(TileDisposeMechanic) { tile: tile, item: item },
     VirtualScience(VirtualScienceMechanic) { item: item },
     Process(ProcessMechanic) { machine: machine, process: process },

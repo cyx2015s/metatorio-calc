@@ -284,6 +284,7 @@ pub(crate) fn visit_families<'a>(
                         .unwrap_or(0.),
                 )
             },
+            |id, grade| environment.exclusions.affects(record, id, grade),
             |id| craft(id).is_some_and(|f| f.available(ctx, &environment.exclusions)),
         )?;
         for id in machines {
@@ -344,6 +345,7 @@ pub(crate) fn visit_families<'a>(
                         .unwrap_or(0.),
                 )
             },
+            |id, grade| environment.exclusions.affects(record, id, grade),
             |id| drill(id).is_some_and(|f| f.available(ctx, &environment.exclusions)),
         )?;
         for id in machines {

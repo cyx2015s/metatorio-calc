@@ -2,7 +2,7 @@
 //! solve loop. A pass only receives a builder for the unpublished catalog.
 use super::processes;
 use ecs_app::{Slot, Slots, order::Node};
-use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeCatalog};
+use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeCatalog, PrototypeStore};
 use std::sync::{Arc, Weak};
 
 pub trait CatalogPass: Send + Sync + 'static {
@@ -31,7 +31,9 @@ impl Annotation for Installed {}
 #[derive(Default)]
 struct Pipeline {
     passes: Vec<NamedPass>,
-    processes: Vec<processes::Registration>,
+    // None is exactly the native composition, shared with detached core
+    // readers. Some([]) is an explicit installation without these modes.
+    processes: Option<Vec<processes::Registration>>,
 }
 
 #[derive(Clone, Default)]
@@ -41,7 +43,7 @@ impl std::fmt::Debug for CatalogPasses {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
             .entries(self.0.passes.iter().map(|(id, _)| id))
-            .entries(self.0.processes.iter().map(|p| &p.id))
+            .entries(self.0.processes.iter().flatten().map(|p| p.0.id()))
             .finish()
     }
 }
@@ -55,9 +57,11 @@ impl CatalogPasses {
         let passes = slots
             .take_ordered_with_ids::<dyn CatalogPass>()
             .map_err(|e| e.to_string())?;
+        let selected = slots.take::<processes::Registration>();
+        let standard = processes::is_standard(&selected);
         Ok(Self(Arc::new(Pipeline {
             passes,
-            processes: slots.take::<processes::Registration>(),
+            processes: (!standard).then_some(selected),
         })))
     }
 
@@ -67,8 +71,8 @@ impl CatalogPasses {
         for (id, pass) in &self.0.passes {
             pass.attach(builder).map_err(|e| format!("{id}: {e}"))?;
         }
-        processes::freeze(&self.0.processes, builder)?;
-        if !self.0.passes.is_empty() || !self.0.processes.is_empty() {
+        processes::freeze(self.0.processes.as_deref(), builder)?;
+        if !self.0.passes.is_empty() || self.0.processes.is_some() {
             builder.attach_resource(Installed(Arc::downgrade(&self.0)))?;
         }
         Ok(())
@@ -77,7 +81,7 @@ impl CatalogPasses {
     pub(crate) fn check_context(
         &self,
         id: &str,
-        catalog: &PrototypeCatalog,
+        catalog: &PrototypeStore,
     ) -> Result<(), crate::RuntimeError> {
         self.check(catalog)
             .map_err(|e| crate::RuntimeError::InvalidValue(format!("上下文 {id}：{e}")))
@@ -85,7 +89,7 @@ impl CatalogPasses {
 
     /// Validate an already loaded catalog at the installation boundary.
     /// Detached analysis runs can also check a store without mounting it.
-    pub fn check(&self, catalog: &PrototypeCatalog) -> Result<(), String> {
+    pub fn check(&self, catalog: &PrototypeStore) -> Result<(), String> {
         if catalog
             .resource::<Installed>()
             .is_some_and(|r| r.0.ptr_eq(&Arc::downgrade(&self.0)))
@@ -94,8 +98,20 @@ impl CatalogPasses {
         }
         // Extra production changes the feasible set even for an otherwise
         // empty installation. Never inherit disabled or replaced providers.
-        if !self.0.processes.is_empty() || catalog.resource::<metatorio_core::Processes>().is_some()
-        {
+        let changed = match (
+            &self.0.processes,
+            catalog.resource::<metatorio_core::Processes>(),
+        ) {
+            (None, None) => false,
+            (Some(providers), None) if providers.is_empty() => {
+                !metatorio_core::Processes::active(catalog).is_empty()
+            }
+            // An explicitly empty, independently assembled installation can
+            // never smuggle in behavior from an old configured provider.
+            (Some(providers), Some(bound)) if providers.is_empty() => !bound.is_empty(),
+            _ => true,
+        };
+        if changed {
             return Err(
                 "生产方式与当前插件组不匹配，请用同一组 CatalogPasses::attach 重新加载".into(),
             );

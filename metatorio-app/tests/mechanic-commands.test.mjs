@@ -6,7 +6,7 @@ function fixture() {
   const first = {mechanics: [
     {id: 1, mechanic: {type: 'recipe'}},
     {id: 2, mechanic: {type: 'mining'}},
-    {id: 3, mechanic: {type: 'tile-extract'}},
+    {id: 3, mechanic: {type: 'tile-dispose'}},
   ]};
   const second = {mechanics: [{id: 1, mechanic: {type: 'boiler'}}]};
   const factories = new Map([['10:20', first], ['11:20', second]]);
@@ -180,7 +180,7 @@ test('field commands do not scan the document or wrap null, zero and launch pres
   await commands.machineEdit(1, 'electric-furnace').apply();
   await commands.setFuel(1, null);
   await commands.resourceEdit(2, 'iron-ore').apply();
-  await commands.setTile(3, 'water');
+  await commands.setTile(3, 'lava');
   await commands.setItem(4, 'yumako-seed');
   await commands.setFluid(5, 'steam');
   await commands.setAccumulator(6, 'accumulator', 'rare');
@@ -195,7 +195,7 @@ test('field commands do not scan the document or wrap null, zero and launch pres
     {'set-machine': {id: 'electric-furnace', quality: 'normal'}},
     {'set-fuel': null},
     {'set-resource': 'iron-ore'},
-    {'set-tile': 'water'},
+    {'set-tile': 'lava'},
     {'set-item': {id: 'yumako-seed', quality: 'normal'}},
     {'set-fluid': 'steam'},
     {'set-accumulator': {id: 'accumulator', quality: 'rare'}},
@@ -262,7 +262,7 @@ test('a process selection is one keyed edit, with no separately supplied device 
     const mechanic = {kind:'process', initial};
     assert.deepEqual(messages[0].action.action['add-mechanic'],
       kind === 'universe' ? { location, mechanic } : mechanic);
-    const second = { ...selected, id:'clean' };
+    const second = { ...selected, id:'{"serial":18446744073709551615,"literal":"}"}' };
     await commands.setProcess(id, second);
     assert.deepEqual(messages[1].action.action.mechanic, {mechanic:id, action:{'set-process':second}});
     assert.equal(messages.length, 2);

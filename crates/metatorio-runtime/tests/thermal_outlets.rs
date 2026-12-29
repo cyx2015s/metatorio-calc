@@ -8,7 +8,7 @@ use ecs_app::App;
 use metatorio_core::{
     Context, DualVar, Fuel, GameState, Mechanic, Process, Processes, Temperature,
 };
-use metatorio_data::store::{CatalogBuilder, PrototypeStore};
+use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_with_coverage},
@@ -45,10 +45,11 @@ fn item() -> DualVar {
 struct Device(Vec<(DualVar, f64)>);
 impl Mechanism for Device {
     type Choice = String;
-    fn generate(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+    type Output = Process;
+    fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
         Ok(vec!["continuous".into()])
     }
-    fn expand(&self, _: &CatalogBuilder<'_>, _: &String) -> Result<Process, String> {
+    fn expand(&self, _: &PrototypeCatalog, _: &String) -> Result<Process, String> {
         Ok(Process {
             machine: "bath".into(),
             watts: 0.,
@@ -300,7 +301,7 @@ fn pumped_default_fluid_can_burn_but_does_not_supply_sensible_heat() {
         for method in MODES {
             let mut rt = runtime(&d, vec![], None, item(), 1.);
             let cs = choices(&rt);
-            assert!(cs.iter().any(|m| matches!(m, Mechanic::TileExtract(_))));
+            assert!(cs.iter().any(|m| matches!(m, Mechanic::Process(r) if r.process.provider==metatorio_core::process::offshore::ID)));
             let expected = if burns {
                 vec![None]
             } else {

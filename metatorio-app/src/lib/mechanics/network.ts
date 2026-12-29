@@ -3,10 +3,11 @@ import type { Location, LocatedDualVar } from "../runtime/types";
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
 import { flowObjectKey, type ExpandedFlow } from '../mechanic-filter.ts';
 import type { MechanicSolutionMap } from './workspace';
-import { mechanicPrototype, type Localize } from '../display-labels.ts';
+import type { Localize } from '../display-labels.ts';
 import { presentFlow, isEnergyFlow, isHeatFlow } from '../dual-var.ts';
 import { compactNumber } from '../format.ts';
-import { isCargoKind, mechanicKindLabels, processLabel } from './presentation.ts';
+import { isCargoKind, mechanicKindLabels, mechanicPrimary } from './presentation.ts';
+import type { ProcessIndex } from './processes.ts';
 
 export interface NetworkNode {
   location?: Location;
@@ -70,6 +71,7 @@ export interface NetworkSource {
   externalInputs: ExternalInput[];
   implicitInputs: DualVar[];
   localize: Localize;
+  processes?: ProcessIndex;
   timeScale: TimeScale;
   mergeRecipes: boolean;
   collapse: boolean;
@@ -175,7 +177,8 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     const id = `m:${group}`;
     let node = nodes.get(id);
     if (!node) {
-      const ref = mechanicPrototype(m), name = m.process ? processLabel(m.process) : source.localize(ref.kind, ref.name) || m.type;
+      const ref = mechanicPrimary(m, source.processes);
+      const name = ref.mode ?? (source.localize(ref.prototypeKind, ref.name) || m.type);
       node = {id, kind: 'mechanic', label: name, search: '', utility: false, entries: [], location:entry.location};
       nodes.set(id, node);
     }
@@ -195,8 +198,6 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     node.unused = source.solved && node.entries.every(entry => !entry.enabled || !source.solutions.get(entry.id)?.amount);
     const type = node.entries[0].mechanic.type;
     const label = mechanicKindLabels[type] ?? type;
-    node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ` ${node.label} ${label}`;
-    if (node.location) node.search += ` ${locationLabel(node.location,source.localize)}`;
     node.label += `\n${label}`;
     if (node.entries.length > 1) node.label += ` · ${node.entries.length} 个机制`;
     const qualities = networkIconQualities(node);
@@ -205,6 +206,8 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     }
     const machine = node.entries[0].mechanic.machine;
     if (machine) node.label += `\n${source.localize('entity', machine.id)}`;
+    node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ' ' + node.label;
+    if (node.location) node.search += ` ${locationLabel(node.location,source.localize)}`;
   }
   // 完整视图保留孤立目标，使缺少供给的生产缺口保持可见。
   if (source.visibleIds === null && filterLocationKey === null) for (const flow of source.targets) {

@@ -10,7 +10,7 @@ use metatorio_blueprint::{
     build_with_planner, decode_blueprint_string, schema::BlueprintEntity, verify_generated,
 };
 use metatorio_core::{Context, DualVar, Mechanic, Process};
-use metatorio_data::store::{CatalogBuilder, PrototypeStore};
+use metatorio_data::store::{CatalogBuilder, PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Provider};
 use metatorio_runtime::{
     factorio::{
@@ -28,11 +28,12 @@ fn item(name: &str) -> DualVar {
 struct Loop;
 impl Mechanism for Loop {
     type Choice = String;
-    fn generate(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+    type Output = Process;
+    fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
         Ok(vec!["recycle".into()])
     }
 
-    fn expand(&self, _: &CatalogBuilder<'_>, id: &Self::Choice) -> Result<Process, String> {
+    fn expand(&self, _: &PrototypeCatalog, id: &Self::Choice) -> Result<Process, String> {
         assert_eq!(id, "recycle");
         Ok(Process {
             machine: "sieve".into(),

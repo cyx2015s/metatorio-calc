@@ -8,7 +8,7 @@ import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
 export type MechanicPickKind = CatalogKind | 'beacon-module';
-type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'tilePurpose' | 'initialName' | 'initialQuality'>>;
+type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'disposalTilesOnly' | 'initialName' | 'initialQuality'>>;
 const preset = (value?: IdWithQuality) => ({ initialName: value?.id, initialQuality: value?.quality });
 
 export interface MechanicFlowSelection {
@@ -191,23 +191,13 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           );
           break;
         }
-        case "offshore-pump": {
-          openSelector(
-            "offshore-pump",
-            "选择抽水机",
-            (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
-            { kinds: [{ kind, label: "抽水机" }], ...preset(entry?.mechanic.machine) },
-          );
-          break;
-        }
         case "tile": {
-          // 地格抽取与销毁的筛选条件不同。
-          const isDispose = entry?.mechanic.type === "tile-dispose";
+          if (entry?.mechanic.type !== "tile-dispose") return;
           openSelector(
             "tile",
-            isDispose ? "选择可销毁物品的地格" : "选择地格（决定产出哪种流体）",
+            "选择可销毁物品的地格",
             (name) => commands.setTile(mechanic, name),
-            { kinds: [{ kind, label: "地格" }], initialName: entry?.mechanic.tile, tilePurpose: isDispose ? "dispose" : "extract" },
+            { kinds: [{ kind, label: "地格" }], initialName: entry.mechanic.tile, disposalTilesOnly: true },
           );
           break;
         }

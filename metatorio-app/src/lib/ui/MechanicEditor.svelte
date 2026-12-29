@@ -11,7 +11,7 @@
   import QuickMenu from "./QuickMenu.svelte";
   import { groupModules } from "./mechanic-layout";
   import ModuleEditor from "./ModuleEditor.svelte";
-  import { isCargoKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
+  import { isCargoKind, machineKind, mechanicKindLabels, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
   import { compactNumber } from "$lib/format";
   import { underflowed } from "./input";
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
@@ -109,7 +109,7 @@
   );
   let solarContinuous = $derived(solarOrbit || !!solarBalanceInfo?.continuous_daylight);
 
-  const primary = $derived(mechanicPrimary(entry.mechanic));
+  const primary = $derived(mechanicPrimary(entry.mechanic, runtime.processes));
   const primaryName = $derived(primary.name);
   const primaryIcon = $derived(iconTypeForKind(primary.kind));
   let machineName = $derived(entry.mechanic.machine?.id ?? "");
@@ -171,14 +171,8 @@
       ? (runtime.projectFor(actions.commands.scope)?.settings.reactor_neighbours?.[primaryName] ?? 3)
       : 3,
   );
-  let machineLabel = $derived(machineName ? runtime.localizedName(machineKind(), machineName) : "");
+  let machineLabel = $derived(machineName ? runtime.localizedName(machineKind(kind), machineName) : "");
   let fluidLabel = $derived(fluidName ? runtime.localizedName("fluid", fluidName) : "");
-  function machineKind(): CatalogKind {
-    if (kind === "mining") return "mining-machine";
-    // 抽水机（offshore pump）不在制造机目录里，按实体名做本地化。
-    if (kind === "tile-extract" || kind === "process") return "entity";
-    return "machine";
-  }
 
   /** 燃料显示名：Fuel::Item → 物品（带品质），Fuel::Fluid → 流体。 */
   function fuelLabel(fuel: import("$lib/runtime/types").Fuel | null | undefined): string {
@@ -214,8 +208,7 @@
   let moduleGroups = $derived(groupModules(entry.mechanic.module_config?.modules ?? []));
   let beacons = $derived(entry.mechanic.module_config?.beacons ?? []);
   let beaconCount = $derived(beacons.reduce((sum, beacon) => sum + beacon.count, 0));
-  let hasMachine = $derived(kind === "recipe" || kind === "mining" || kind === "tile-extract");
-  let hasModules = $derived(kind === "recipe" || kind === "mining");
+  const configurableMachine = $derived(kind === "recipe" || kind === "mining");
   const canPickFuel = $derived(!!deviceId && kind !== "generator" && (kind === "fusion-reactor" ||
     detail?.machine_energy_source === "burner" || detail?.machine_energy_source === "fluid"));
   const hasSettings = $derived(!!fuel || canPickFuel || hasInputTemperature ||
@@ -258,7 +251,7 @@
 <div class="identity" class:off={!entry.enabled} data-mechanic-editor={entry.id} aria-label={`${kindText}：${primaryLabel}`}>
     <div class="title-row">
       <span class="primary-title" title={displayTitle}>{displayTitle}</span>
-      <span class="kind-label" title={kindText}>{(hasMachine || primary.mode) && machineLabel ? machineLabel : kindText}</span>
+      <span class="kind-label" title={kindText}>{(configurableMachine || primary.mode) && machineLabel ? machineLabel : kindText}</span>
     </div>
     <div class="configuration">
       {#if entry.location}
@@ -266,17 +259,14 @@
           onChange={(location, expected) => actions.setLocation(entry.id, location, expected).catch(() => {})} />
       {/if}
       {#if entry.mechanic.process}
-        <SecondaryMenu title="选择脚本生产方式" onOpenChange={(open) => menuChanged("process", open)}>
+        <SecondaryMenu title="选择生产方式" onOpenChange={(open) => menuChanged("process", open)}>
           {#snippet trigger(toggle, open)}
-            <button class="icon-btn primary" aria-label="更换脚本生产方式" aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
-              <HoverIcon type="entity" name={primaryName || "+"} size={24} quality={primaryQuality} hint="点击更换脚本生产方式" />
+            <button class="icon-btn primary" aria-label="更换生产方式" aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
+              <HoverIcon type="entity" name={primaryName || "+"} size={24} quality={primaryQuality} hint="点击更换生产方式" />
             </button>
           {/snippet}
           {#snippet children(close)}
-            <ProcessChoices choose={key => {
-              close();
-              actions.commands.setProcess(entry.id, key).catch(() => {});
-            }} />
+            <ProcessChoices {entry} scope={actions.commands.scope} {close} />
           {/snippet}
         </SecondaryMenu>
       {:else}
@@ -284,10 +274,10 @@
           <HoverIcon type={primaryIcon} name={primaryName || "+"} size={24} detailKind={primaryName ? primary.kind : undefined} quality={primaryQuality} hint={primaryName ? `点击更换${kindText}` : undefined} />
         </button>
       {/if}
-      {#if hasMachine}
+      {#if configurableMachine}
         <button class="icon-btn machine-button" aria-label={`更换机器：${machineLabel || "未选择"}`}
-          onclick={() => onPick(kind === "tile-extract" ? "offshore-pump" : machineKind())}>
-          <HoverIcon type="entity" name={machineName || "+"} size={24} detailKind={machineName ? machineKind() : undefined} quality={machineQuality} hint={machineName ? "点击更换机器" : undefined} />
+          onclick={() => onPick(machineKind(kind))}>
+          <HoverIcon type="entity" name={machineName || "+"} size={24} detailKind={machineName ? machineKind(kind) : undefined} quality={machineQuality} hint={machineName ? "点击更换机器" : undefined} />
         </button>
       {:else if kind === "tile-dispose"}
         <button class="icon-btn" aria-label="选择可销毁物品的地格" onclick={() => onPick("tile")}>
@@ -306,7 +296,7 @@
           <HoverIcon type="entity" name={entry.mechanic.accumulator?.id || "+"} size={24} quality={entry.mechanic.accumulator?.quality} detailKind={entry.mechanic.accumulator ? "accumulator" : undefined} hint={entry.mechanic.accumulator ? "点击更换蓄电器" : undefined} />
         </button>
       {/if}
-      {#if hasModules}
+      {#if configurableMachine}
         <SecondaryMenu title="插件与插件塔" onOpenChange={(open) => menuChanged("modules", open)}>
           {#snippet trigger(toggle, open)}
             {@const previewSummary = `编辑插件与插件塔：${entry.mechanic.module_config?.modules.length ?? 0} 个机器插件，${beaconCount} 座塔（${beacons.length} 组配置）`}
@@ -356,7 +346,7 @@
           {#if detail === null && (hasInputTemperature || readsFuelTemperature)}
             <span class="sub">没有设备原型，温度按草稿编辑。</span>
           {/if}
-            {#if hasInputTemperature || ["tile-extract", "reactor", "fusion-reactor", "solar"].includes(kind)}
+          {#if hasInputTemperature || ["reactor", "fusion-reactor", "solar"].includes(kind)}
             <div class="row2">
               {#if kind === "generator" || kind === "boiler"}
                 <button class="icon-btn" class:empty={!fluidName} aria-label={`流体：${fluidLabel || "未选择"} · 点击更换`} onclick={() => onPick("fluid")}>
@@ -377,12 +367,6 @@
                     "连续加热的输出温度（留空使用设备和流体共同允许的最高温度）",
                     output => ({output}), "最高")}
                 {/if}
-              {:else if kind === "tile-extract"}
-                <button class="icon-btn" class:empty={!machineName} aria-label={`抽水机：${machineLabel || "未选择"} · 点击更换`} onclick={() => onPick("offshore-pump")}>
-                  <HoverIcon type="entity" name={machineName || "offshore-pump"} size={24} quality={machineQuality} />
-                </button>
-                <span class="sub">{machineLabel || "选择抽水机"}</span>
-                <button class="btn ghost" title="更换抽水机" onclick={() => onPick("offshore-pump")}>更换</button>
               {:else if (kind === "reactor" || kind === "fusion-reactor")}
                 <label class="sub temp" title="相邻反应堆数量；留空继承项目估计">
                   相邻

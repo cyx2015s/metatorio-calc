@@ -1,5 +1,6 @@
 import type { CargoKind, CatalogKind, IdWithQuality, Location, Mechanic, MechanicEntry, Suggestion } from "../runtime/types";
 import { locationKey } from "./located.ts";
+import { processCaption, processKey, type ProcessIndex } from "./processes.ts";
 
 const cargoLabels = {
   "rocket-export": "火箭发运",
@@ -12,14 +13,14 @@ export function isCargoKind(kind: Mechanic["type"]): kind is CargoKind {
 
 export function mechanicUnit(kind: Mechanic["type"]) {
   if (isCargoKind(kind)) return "件/s";
-  return ["recipe", "process", "mining", "tile-extract", "generator", "fusion-generator",
+  return ["recipe", "process", "mining", "generator", "fusion-generator",
     "boiler", "reactor", "fusion-reactor", "solar"].includes(kind) ? "台" : "系数";
 }
 
 export const mechanicKindLabels: Record<string, string> = {
     ...cargoLabels,
     recipe: "配方",
-    process: "脚本设备",
+    process: "生产方式",
     mining: "采矿",
     spoil: "变质",
     plant: "种植",
@@ -34,7 +35,6 @@ export const mechanicKindLabels: Record<string, string> = {
     solar: "太阳能",
     "fluid-fuel": "流体燃料",
     "fluid-heat": "流体热",
-    "tile-extract": "地格抽取",
     "tile-dispose": "地格销毁",
 };
 
@@ -58,47 +58,46 @@ const primaryPrototypes = {
   solar: ["solar-panel", "solar_panel", "entity"],
   "fluid-fuel": ["fluid", "fluid"],
   "fluid-heat": ["fluid", "fluid"],
-  "tile-extract": ["tile", "tile"],
   "tile-dispose": ["item", "item"],
 } as const satisfies Record<Mechanic["type"], readonly [CatalogKind, keyof Mechanic, (CatalogKind | "entity")?]>;
 
-export function processLabel(mode: NonNullable<Mechanic["process"]>) {
-  return mode.provider + "/" + mode.id + "@" + mode.revision;
+export function machineKind(kind: Mechanic["type"]): CatalogKind {
+  return kind === "mining" ? "mining-machine" : kind === "process" ? "entity" : "machine";
 }
 
 /** One primary identity for editor selection, icons, quality and group headings. */
-export function mechanicPrimary(mechanic: Mechanic) {
+export function mechanicPrimary(mechanic: Mechanic, processes?: ProcessIndex) {
   const [kind, field, prototypeKind = kind] = primaryPrototypes[mechanic.type];
   const value = mechanic[field];
   return {
     kind, prototypeKind,
-    ...(mechanic.process ? { mode: processLabel(mechanic.process) } : {}),
+    ...(mechanic.process ? { mode: processCaption(mechanic.process, mechanic.machine, processes) } : {}),
     name: typeof value === "string" ? value : value?.id ?? "",
     quality: typeof value === "object" ? value?.quality ?? "normal" : "normal",
   };
 }
 
-type PrototypeField = (typeof primaryPrototypes)[keyof typeof primaryPrototypes][1] | "machine" | "accumulator" | "process";
+type PrototypeField = (typeof primaryPrototypes)[keyof typeof primaryPrototypes][1] | "machine" | "accumulator" | "process" | "tile";
 
-function selectionKey(kind: string, field: PrototypeField, value: string | IdWithQuality) {
-  return JSON.stringify([kind, field, typeof value === "string" ? value : [value.id, value.quality]]);
+function selectionKey(kind: string, field: PrototypeField, value: string | IdWithQuality, mode?: string) {
+  return JSON.stringify([kind, field, typeof value === "string" ? value : [value.id, value.quality], mode]);
 }
 
 /** A recommendation can initialise a secondary slot, and its display name
  * need not be the chosen prototype. Never infer a selection from the name. */
-export function suggestionSelection({ kind, initial }: Suggestion, machines?: ReadonlyMap<string, IdWithQuality>) {
-  function pick(catalog: CatalogKind, field: PrototypeField, value: string | IdWithQuality, label?: string) {
+export function suggestionSelection({ kind, initial }: Suggestion, processes?: ProcessIndex) {
+  function pick(catalog: CatalogKind, field: PrototypeField, value: string | IdWithQuality, label?: string, mode?: string) {
     return {
-      catalog, field, label, kind, key: selectionKey(kind, field, value),
+      catalog, field, label, kind, mode, key: selectionKey(kind, field, value),
       name: typeof value === "string" ? value : value.id,
       quality: typeof value === "string" ? undefined : value.quality,
     };
   }
   if (initial["set-process"]) {
-    const mode = processLabel(initial["set-process"]);
-    const machine = machines?.get(mode);
-    return machine
-      ? { ...pick("entity", "process", machine, "设备"), key: selectionKey(kind, "process", mode) }
+    const mode = processKey(initial["set-process"]);
+    const option = processes?.get(mode);
+    return option
+      ? { ...pick("entity", "process", option.machine, "设备", option.caption), key: selectionKey(kind, "process", option.machine, mode) }
       : undefined;
   }
   if (initial["set-recipe"]) return pick("recipe", "recipe", initial["set-recipe"], "配方");
@@ -107,7 +106,6 @@ export function suggestionSelection({ kind, initial }: Suggestion, machines?: Re
     const machine = initial["set-machine"];
     if (kind === "recipe") return pick("machine", "machine", machine, "设备");
     if (kind === "mining") return pick("mining-machine", "machine", machine, "设备");
-    if (kind === "tile-extract") return pick("offshore-pump", "machine", machine, "设备");
     const [catalog, field, namespace] = primaryPrototypes[kind];
     if (namespace === "entity") return pick(catalog, field, machine, "设备");
   }
@@ -143,9 +141,9 @@ export function existingSelections(entries: readonly MechanicEntry[],
     const fields = slots.get(m.type);
     if (!fields || (target && locationKey(entry.location) !== target)) continue;
     for (const field of fields) {
-      const value = field === "process" ? m.process && processLabel(m.process) : m[field];
-      if (!value || (field !== "process" && !names.has(typeof value === "string" ? value : value.id))) continue;
-      const key = selectionKey(m.type, field, value);
+      const value = field === "process" ? m.machine : m[field];
+      if (!value || !names.has(typeof value === "string" ? value : value.id)) continue;
+      const key = selectionKey(m.type, field, value, field === "process" && m.process ? processKey(m.process) : undefined);
       if (!wanted.delete(key)) continue;
       existing.add(key);
       if (!wanted.size) return existing;

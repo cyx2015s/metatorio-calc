@@ -2,8 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bestRows, chartAxis, differences, fmt, markerOffsets, metricLabel, percent,
-  recipeGroup, resourceLabel, termLabel, validateBudget,
+  recipeGroup, resourceLabel, termLabel, usageLabel, validateBudget,
 } from '../src/lib/ui/analysis/analysis.ts';
+import { indexProcesses } from '../src/lib/mechanics/processes.ts';
+
+test('analysis identifies installed process modes by role and retains unavailable keys across scopes', () => {
+  const process = {provider:'sample',id:'alt',revision:3};
+  const machine = {id:'device',quality:'rare'};
+  const mechanic = {type:'process', process, machine};
+  const name = (kind,id) => ({'entity/device':'设备','tile/ocean':'海面','quality/rare':'稀有'}[kind+'/'+id] ?? id);
+  const options = indexProcesses([{process,machine,title:'潮汐',tile:'ocean'}],name);
+  const local = {column:{factory:mechanic}};
+  const placed = {column:{universe:{type:'local',location:{kind:'planet',name:'nauvis'},mechanic}}};
+  assert.equal(usageLabel(local,name,options),'潮汐 · 海面 · 设备 · 稀有');
+  assert.equal(usageLabel(placed,name,options),'nauvis · 潮汐 · 海面 · 设备 · 稀有');
+  assert.match(usageLabel(placed,name,new Map()),/不可用.*sample\/alt@3/);
+});
 
 const row = (id, status, loss, amount = 0) => ({
   location: null, recipe: {id: 'plate', quality: 'normal'},

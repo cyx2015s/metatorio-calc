@@ -163,7 +163,7 @@ impl Slot {
             qualities: store.quality_order().to_vec(),
             names: auxiliary_names(locale),
             entries: catalog_index_from_store(store, locale),
-            processes: metatorio_core::Processes::choices(store).collect(),
+            processes: metatorio_core::Processes::options(store).collect(),
         }
     }
 }

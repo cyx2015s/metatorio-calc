@@ -14,6 +14,42 @@ const line = (id, amount, location, beacons) => ({
 });
 const counts = rows => rows.map(({id,quality,exact,ceil}) => [id,quality,exact,ceil]);
 
+test('a process consumes its recorded equipment once regardless of provider, preserving grade and per-row rounding', () => {
+  const rows = ['community', 'third-party', 'community'].map((provider, i) => ({
+    id:i+1, amount:0.25, location:i ? a : b, mechanic:{
+      type:'process', process:{provider,id:'mode-'+i,revision:3}, machine:ref('device', i===2 ? 'normal':'rare'),
+    },
+  }));
+  assert.deepEqual(counts(buildingsFor(rows)), [['device','rare',0.5,2],['device','normal',0.25,1]]);
+  const bill = aggregateBomBucket(rows);
+  assert.deepEqual(counts(bill.buildings), counts(buildingsFor(rows)));
+  assert.ok(bill.buildings.every(row => row.kind === 'entity' && !row.estimated));
+  assert.deepEqual(groupEntriesByLocation(rows).map(g => counts(buildingsFor(g.entries))), [
+    [['device','normal',0.25,1],['device','rare',0.25,1]], [['device','rare',0.25,1]],
+  ]);
+});
+
+test('one physical entity used by a recipe and a process is one inventory type in either row order', () => {
+  const furnace = line(1, 0.25, a, []);
+  const custom = {id:2,amount:0.5,location:a,mechanic:{
+    type:'process', process:{provider:'mod',id:'reheat',revision:1}, machine:ref('furnace'),
+  }};
+  const rows = buildingsFor([furnace, custom]);
+  assert.deepEqual(rows, buildingsFor([custom, furnace]));
+  assert.deepEqual(counts(rows), [['furnace','normal',0.75,2]]);
+  furnace.mechanic.module_config.modules = [ref('furnace')]; // separate item namespace
+  const bill = aggregateBomBucket([furnace,custom]);
+  assert.deepEqual(bill.buildings, rows);
+  assert.deepEqual(counts(bill.machineModules), [['furnace','normal',0.25,1]]);
+  const solar = {id:3,amount:1,mechanic:{type:'solar',solar_panel:ref('panel'),accumulator:ref('accumulator')}};
+  const reserve = {id:4,amount:0.5,mechanic:{
+    type:'process', process:{provider:'grid',id:'reserve',revision:1}, machine:ref('accumulator'),
+  }};
+  const mixed = buildingsFor([reserve,solar], {3:{continuous_daylight:false,recommended_accumulators:1.25}});
+  assert.deepEqual(counts(mixed), [['accumulator','normal',1.75,3],['panel','normal',1,1]]);
+  assert.equal(mixed[0].estimated, true);
+});
+
 test('global inventory sums local installation counts, never shares across planets or space', () => {
   const rows = [a,b,space].map((loc,i) => line(i,0.5,loc,[tower()]));
   const global = aggregateBomBucket(rows);

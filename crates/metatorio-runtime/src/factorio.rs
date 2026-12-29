@@ -34,6 +34,7 @@ pub fn install_services(app: &mut App) {
 
 pub fn install_providers(app: &mut App) {
     parameters::install_provider(app);
+    processes::install_providers(app);
     crate::auto_plan::install_providers(app);
     crate::solve::planning::install_providers(app);
 }

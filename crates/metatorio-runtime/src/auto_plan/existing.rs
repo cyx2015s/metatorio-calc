@@ -35,7 +35,6 @@ impl<'a> Exclusions<'a> {
                     Mechanic::Mining(m) if m.module_config == Default::default() => {
                         (PrototypeGroup::Entity, &m.resource, &m.machine)
                     }
-                    Mechanic::TileExtract(t) => (PrototypeGroup::Tile, &t.tile, &t.machine),
                     _ => return None,
                 };
                 Some((
@@ -76,6 +75,15 @@ impl<'a> Exclusions<'a> {
             if row.solar_panel==*panel && storage.is_none_or(|s|row.accumulator==*s))
             })
             .is_some()
+    }
+
+    pub(super) fn blocks_process(&self, key: &metatorio_core::ProcessKey) -> bool {
+        self.0.as_ref().is_some_and(|blocked| {
+            blocked
+                .rows
+                .find_by(Bucket::Process(None, key), |_| true)
+                .is_some()
+        })
     }
 
     pub(super) fn affects(&self, op: PrototypeRecord<'_>, machine: &str, quality: &str) -> bool {

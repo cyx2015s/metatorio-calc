@@ -4,7 +4,7 @@
 //! - 表面条件满足判定（配方/机器 surface_conditions，回退 surface-property 默认值）
 //! - 星球自动生成的 tile 集合（map_gen_settings）
 //! - 星球自动生成的可用流（autoplaced 资源实体）——严格供给下也免费。
-//!   地格流体**不再**走这条隐式路径，改由 `Mechanic::TileExtract` 显式产出。
+//!   地格流体**不再**走这条隐式路径，改由 注册的地格抽取设备 显式产出。
 //! - 种植物要求的地表（tile_buildability_rules.required_tiles 碰撞层 ⊆ tile 碰撞层）
 
 use std::collections::{BTreeMap, HashSet};
@@ -281,7 +281,7 @@ pub fn surface_available_tiles(
 }
 
 /// 星球自动生成的可用流（免费源）：autoplaced 资源实体（供给**实体**流，
-/// 由采矿机制消耗并产出物品）。地格流体由 TileExtract 产出，不在这里返回。
+/// 由采矿机制消耗并产出物品）。地格流体由 地格抽取 产出，不在这里返回。
 ///
 /// 资源实体改为供给 `DualVar::Entity`（而非直接给 minable 产物物品）：
 /// 这样自动规划会选中采矿机制（消耗实体、产出物品），而不是绕过采矿
@@ -343,7 +343,7 @@ pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> Flow {
     // **地格流体不再是隐式免费流。**
     //
     // 原来这里会把「自动生成且带流体的 tile」直接变成一条 free 的 `DualVar::Fluid`
-    // 来源（水就藏在这里）。现在改由 `Mechanic::TileExtract` 显式产出：
+    // 来源（水就藏在这里）。现在改由 注册的地格抽取设备 显式产出：
     // 水会作为一个**机制**出现在机制面板上，并作为真实候选参与成本优化——mod 里
     // 可能有别的产同种流体的方式，摆在明面上更利于解读，也才能比较贵贱。
     // 判据与枚举见 `auto_plan::enumerate_tiles`。
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn tiles_no_longer_supply_fluid_implicitly() {
         // 地格流体曾经是一条**隐式免费流**（水就藏在这里）。现在改由
-        // `Mechanic::TileExtract` 显式产出——见 `auto_plan::enumerate_tiles`，
+        // 注册的地格抽取设备 显式产出——见 `auto_plan::enumerate_tiles`，
         // 这样水会作为机制出现在面板上，并作为真实候选参与成本优化。
         //
         // 钉住两件事：
@@ -555,7 +555,7 @@ mod tests {
         );
         assert!(
             planet_generated_tiles(&store, "aquilo").contains("shallow-water"),
-            "地格仍然要能查到，TileExtract 才有得枚举"
+            "地格仍然要能查到，地格抽取 才有得枚举"
         );
     }
 
@@ -591,7 +591,7 @@ pub fn tile_disposal(name: &str, tile: &TileComponent) -> Option<TileDisposal> {
 
 /// 名称足以构建科技依赖图，实际抽取还需要流体原型提供温度。
 pub fn tile_fluid<'a>(
-    store: &'a PrototypeStore,
+    store: &'a metatorio_data::store::PrototypeCatalog,
     tile: &'a TileComponent,
 ) -> Option<(&'a str, &'a metatorio_data::FluidComponent)> {
     let name = tile.fluid.as_deref()?;

@@ -5,15 +5,13 @@
     summarizeClusterMembers,
     type ActiveClusterZone,
   } from "$lib/cluster";
-  import { mechanicPrototype } from "$lib/display-labels";
   import { compactNumber } from "$lib/format";
-  import { mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
+  import { machineKind, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
   import type { MechanicViewMode } from "$lib/mechanics/workspace";
   import { analyzeFactoryClusters } from "$lib/runtime/client";
   import { factorioService } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
-    CatalogKind,
     FactoryClusterMember,
     FactoryClusterReport,
     MechanicEntry,
@@ -136,24 +134,17 @@
   function memberDisplay(member: FactoryClusterMember) {
     const entry = entryById.get(member.mechanic);
     if (entry) {
-      const ref = mechanicPrototype(entry.mechanic);
-      const primary = mechanicPrimary(entry.mechanic);
-      const label = primary.mode ?? (ref.name ? localize(ref.kind, ref.name) : parseClusterKey(member.name, localize).label);
+      const primary = mechanicPrimary(entry.mechanic, runtime.processes);
+      const label = primary.mode ?? (primary.name ? localize(primary.prototypeKind, primary.name) : parseClusterKey(member.name, localize).label);
       const quality = primary.quality && primary.quality !== "normal" ? primary.quality : null;
       const machineId = entry.mechanic.machine?.id;
-      const machineKind =
-        entry.mechanic.type === "mining"
-          ? "mining-machine"
-          : entry.mechanic.type === "tile-extract"
-            ? "entity"
-            : "machine";
-      const machineLabel = machineId ? localize(machineKind, machineId) : "";
+      const machineLabel = machineId ? localize(machineKind(entry.mechanic.type), machineId) : "";
       return {
         label,
         quality,
-        iconType: iconTypeForKind(ref.kind),
-        iconName: ref.name,
-        detailKind: ref.kind as CatalogKind,
+        iconType: iconTypeForKind(primary.prototypeKind),
+        iconName: primary.name,
+        detailKind: primary.prototypeKind,
         machineLabel,
         unit: mechanicUnit(entry.mechanic.type),
       };

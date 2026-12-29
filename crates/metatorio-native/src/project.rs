@@ -169,10 +169,9 @@ impl<'a> RowText<'a> for Row<'a> {
             Content::Local(m) => m,
         };
         let name = match m.kind {
-            MechanicKind::Process => m.process.map(|p| &p.id),
             MechanicKind::Mining => m.resource,
             MechanicKind::FluidFuel | MechanicKind::FluidHeat => m.fluid,
-            MechanicKind::TileExtract | MechanicKind::TileDispose => m.tile,
+            MechanicKind::TileDispose => m.tile,
             _ => m.recipe.or(m.item).or(m.machine).map(|id| &id.id),
         };
         name.map_or("未配置", String::as_str)
@@ -191,9 +190,6 @@ impl<'a> RowText<'a> for Row<'a> {
                 }
             }
             Content::Local(m) => {
-                if let Some(process) = m.process {
-                    parts.push(format!("{} @{}", process.provider, process.revision));
-                }
                 let refs = m.references();
                 if let Some(machine) = refs.machine {
                     if machine.id != self.title() {
@@ -202,6 +198,9 @@ impl<'a> RowText<'a> for Row<'a> {
                     if machine.quality != "normal" {
                         parts.push(format!("机器 {}", machine.quality));
                     }
+                }
+                if let Some(process) = m.process {
+                    parts.push(process.to_string());
                 }
                 if let Some(product) = refs.recipe.or(refs.item)
                     && product.quality != "normal"
@@ -243,10 +242,39 @@ impl<'a> RowText<'a> for Row<'a> {
             Content::RocketExport(c) | Content::OrbitalDrop(c) => {
                 contains(cargo_direction(self.content)) || contains(&c.quality)
             }
-            Content::Local(m) => m
-                .references()
-                .quality_ids()
-                .any(|key| contains(&key.id) || contains(&key.quality)),
+            Content::Local(m) => {
+                m.process
+                    .is_some_and(|key| contains(&key.provider) || contains(&key.id))
+                    || m.references()
+                        .quality_ids()
+                        .any(|key| contains(&key.id) || contains(&key.quality))
+            }
         }
+    }
+}
+
+#[test]
+fn process_row_keeps_opaque_key_searchable_without_an_installed_catalog() {
+    use metatorio_core::{IdWithQuality, Mechanic, ProcessKey, ProcessMechanic};
+    let process = ProcessKey {
+        provider: "external".into(),
+        id: r#"{"serial":18446744073709551615}"#.into(),
+        revision: 9,
+    };
+    let key = process.to_string();
+    let mechanism = Mechanic::Process(ProcessMechanic {
+        process,
+        machine: IdWithQuality::new("device", "rare"),
+    });
+    let row = Row {
+        id: MechanicId(1),
+        enabled: true,
+        location: None,
+        content: Content::Local(mechanism.components()),
+    };
+    assert_eq!(row.title(), "device");
+    assert!(row.detail().contains(&key));
+    for needle in ["device", "rare", "external", "18446744073709551615"] {
+        assert!(row.matches(needle));
     }
 }

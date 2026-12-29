@@ -13,7 +13,7 @@ use crate::mechanic::{
     BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel, FusionGeneratorMechanic,
     GeneratorMechanic, ItemFuelMechanic, ItemLaunchMechanic, Mechanic, MiningMechanic,
     ModuleConfig, ModuleEffects, PlantMechanic, ReactorMechanic, RecipeMechanic, SolarMechanic,
-    SpoilMechanic, TileDisposeMechanic, TileExtractMechanic, quality_by_level,
+    SpoilMechanic, TileDisposeMechanic, quality_by_level,
 };
 use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
@@ -27,9 +27,8 @@ use metatorio_data::types::{
 use metatorio_data::{
     AccumulatorComponent, BoilerComponent, CraftingMachineComponent, EntityComponent,
     FusionGeneratorComponent, FusionReactorComponent, GeneratorComponent, ItemComponent,
-    MinableProperties, MiningDrillComponent, OffshorePumpComponent, PlantComponent,
-    ReactorComponent, RecipeComponent, ResourceEntityComponent, RocketSiloComponent,
-    SolarPanelComponent, TileComponent,
+    MinableProperties, MiningDrillComponent, PlantComponent, ReactorComponent, RecipeComponent,
+    ResourceEntityComponent, RocketSiloComponent, SolarPanelComponent, TileComponent,
 };
 
 /// 按调用方传入顺序展开全部机制。
@@ -56,7 +55,6 @@ pub fn expand<'a, C>(
             Mechanic::Recipe(mechanic) => expand_recipe(mechanic, ctx),
             Mechanic::Mining(mechanic) => expand_mining(mechanic, ctx),
             Mechanic::Spoil(mechanic) => expand_spoil(mechanic, ctx),
-            Mechanic::TileExtract(mechanic) => expand_tile_extract(mechanic, ctx),
             Mechanic::TileDispose(mechanic) => expand_tile_dispose(mechanic, ctx),
             Mechanic::Plant(mechanic) => expand_plant(mechanic, ctx),
             Mechanic::ItemFuel(mechanic) => expand_item_fuel(mechanic, ctx),
@@ -686,37 +684,6 @@ fn expand_spoil(mechanic: &SpoilMechanic, ctx: &Context) -> Option<Flow> {
         );
     }
     Some(temp.into_flow())
-}
-
-fn expand_tile_extract(mechanic: &TileExtractMechanic, ctx: &Context) -> Option<Flow> {
-    // **地格决定产出什么流体，机械决定速率。** 原版 offshore-pump 的 `fluid_box`
-    // 没有 filter——抽什么由地格决定（`TileComponent.fluid`），所以两者必须分开配。
-    let tile = ctx
-        .prototype
-        .get(PrototypeGroup::Tile, &mechanic.tile)
-        .and_then(|record| record.component::<TileComponent>())?;
-    let (fluid_name, fluid) = crate::planet::tile_fluid(ctx.prototype, tile)?;
-    let pump = ctx
-        .prototype
-        .entity(&mechanic.machine.id)
-        .and_then(|record| record.component::<OffshorePumpComponent>())?;
-
-    let load = crate::energy::pump_load(
-        pump,
-        default_quality_multiplier(ctx, &mechanic.machine.quality),
-    )
-    .ok()?;
-    let mut temp = TempFlow::new();
-    add_fluid_interval(
-        &mut temp,
-        fluid_name,
-        load.rate,
-        fluid.default_temperature,
-        fluid.default_temperature,
-    )?;
-    let mut flow = temp.into_flow();
-    load.add_energy(&mut flow);
-    Some(flow)
 }
 
 fn expand_tile_dispose(mechanic: &TileDisposeMechanic, ctx: &Context) -> Option<Flow> {

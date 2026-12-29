@@ -23,7 +23,7 @@
   function mechanicLabel(id: number) {
     const m = machines.get(id);
     if (!m) return "#" + id;
-    const r = mechanicPrimary(m);
+    const r = mechanicPrimary(m, runtime.processes);
     return ["#" + id, qualityName(r.prototypeKind, { id: r.name, quality: r.quality }, name),
       r.mode || (m.machine && qualityName("machine", m.machine, name))].filter(Boolean).join(" · ");
   }

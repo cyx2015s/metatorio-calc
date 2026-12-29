@@ -8,14 +8,6 @@ fn inspect(
     selected: Option<&Mechanic>,
     mut report: impl FnMut(String),
 ) {
-    if let Some(pump) = record.component::<metatorio_data::OffshorePumpComponent>() {
-        if selected.is_none()
-            && let Err(reason) = metatorio_core::energy::pump_load(pump, 1.)
-        {
-            report(format!("海上泵 {} 未参与自动规划，{reason}。", record.name));
-        }
-        return;
-    }
     if let Some(generator) = record.component::<BurnerGeneratorComponent>() {
         if selected.is_none()
             && let Err(reason) = metatorio_core::energy::validate_burner_generator(generator)
@@ -63,12 +55,18 @@ pub(super) fn candidate_limits(
             notes.push(format!("{reason}，该配方未参与自动规划。"));
         }
     }
+    // A provider can rule out a machine in several terrains or grades.
+    // Emit each distinct restriction once, under the same site checks.
+    let mut restricted = std::collections::HashMap::<_, BTreeSet<_>>::new();
+    for (device, reason) in metatorio_core::Processes::active(store).limitations() {
+        restricted.entry(device).or_default().insert(reason);
+    }
     let mut environments = Vec::new();
     for r in store.group(PrototypeGroup::Entity) {
         if metatorio_tasks::check_cancelled().is_err() {
             return;
         }
-        inspect(store, r, None, |issue| {
+        let mut report = |issue: String| {
             if !access.is_accessible(&Accessible::Entity(r.name.clone())) {
                 return;
             }
@@ -102,7 +100,13 @@ pub(super) fn candidate_limits(
             {
                 notes.push(issue);
             }
-        });
+        };
+        if let Some(reasons) = restricted.get(r.name.as_str()) {
+            for reason in reasons {
+                report((*reason).to_owned());
+            }
+        }
+        inspect(store, r, None, report);
     }
 }
 

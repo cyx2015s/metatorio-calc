@@ -341,22 +341,24 @@ fn an_impossible_catalog_inlet_hides_both_item_and_fluid_suggestions() {
 #[test]
 fn returned_catalysts_never_claim_a_net_source_or_sink() {
     use metatorio_core::Process;
-    use metatorio_data::store::CatalogBuilder;
+    use metatorio_data::store::PrototypeCatalog;
     use metatorio_runtime::{
         Runtime,
         factorio::{
             self,
-            processes::{self, Family},
+            processes::{self, Mechanism},
         },
     };
 
     struct Screen;
-    impl Family for Screen {
-        fn modes(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+    impl Mechanism for Screen {
+        type Choice = String;
+        type Output = Process;
+        fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
             Ok(["neutral", "enrich", "exhaust"].map(String::from).into())
         }
-        fn expand(&self, _: &CatalogBuilder<'_>, id: &str) -> Result<Process, String> {
-            let returns = match id {
+        fn expand(&self, _: &PrototypeCatalog, id: &Self::Choice) -> Result<Process, String> {
+            let returns = match id.as_str() {
                 "neutral" => 2.,
                 "enrich" => 3.,
                 "exhaust" => 1.,

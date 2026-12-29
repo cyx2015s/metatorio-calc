@@ -473,6 +473,10 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<String, Vec<String>
 fn device_outputs(store: &PrototypeStore) -> HashMap<Accessible, Vec<Requirement>> {
     let mut rules = HashMap::<Accessible, Vec<Requirement>>::new();
     for (_, mode) in crate::Processes::modes(store) {
+        // Terrain-bound devices also require the actual location below.
+        if mode.intake.is_some() {
+            continue;
+        }
         let mut needs = AIndexSet::default();
         needs.insert(Accessible::Entity(mode.machine.id.clone()));
         if !store.quality_order().is_empty() {
@@ -544,7 +548,7 @@ fn sources(store: &PrototypeStore) -> Sources {
             }
         }
     }
-    // 地格流体已经从隐式外部输入中移到 TileExtract；可达性直接读取地格，
+    // 地格流体由注册的抽取设备供应；可达性直接读取地格，
     // 与机制自动枚举复用初始生成 + 递归铺设闭包，不再依赖隐式输入的流形状。
     let platform_tiles =
         crate::planet::surface_available_tiles(store, None, Some("space-platform"));

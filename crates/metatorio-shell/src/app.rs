@@ -491,7 +491,7 @@ pub struct CatalogIndex {
     pub entries: Vec<IndexEntry>,
     /// 仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub processes: Vec<metatorio_core::ProcessMechanic>,
+    pub processes: Vec<metatorio_core::process::ProcessOption>,
 }
 
 /// 一次「名字 ↔ 本地化名」查询命中的条目。
@@ -1999,7 +1999,7 @@ pub(crate) fn catalog_index_from_store(
         }
     }
 
-    // tile：地格机制（TileExtract / TileDispose）的选择器用。
+    // 地格的能力供通用设备面板及物品倾倒选择器使用。
     // 能力随索引一起下发；前端按用途过滤，不为每块地格发送详情请求。
     for record in store.group(PrototypeGroup::Tile) {
         out.push(IndexEntry {
@@ -6211,12 +6211,10 @@ mod tests {
 
         // 各机制主设备（含曾被 `_` 吞掉的 Solar）。
         assert_eq!(
-            level(&Mechanic::TileExtract(
-                metatorio_core::TileExtractMechanic {
-                    machine: q("epic"),
-                    ..Default::default()
-                }
-            )),
+            level(&Mechanic::from(metatorio_core::process::offshore::Choice {
+                machine: q("epic"),
+                ..Default::default()
+            })),
             3
         );
         assert_eq!(

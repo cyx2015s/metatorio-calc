@@ -1582,7 +1582,7 @@ export type CatalogIndex_Deserialize = {
 	names: { [key in string]: string },
 	entries: IndexEntry_Deserialize[],
 	/**  仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。 */
-	processes: ProcessMechanic[],
+	processes: ProcessOption_Deserialize[],
 };
 
 export type CatalogIndex_Serialize = {
@@ -1596,7 +1596,7 @@ export type CatalogIndex_Serialize = {
 	names: { [key in string]: string },
 	entries: IndexEntry_Serialize[],
 	/**  仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。 */
-	processes?: ProcessMechanic[],
+	processes?: ProcessOption_Serialize[],
 };
 
 export type CleanupAction =
@@ -3632,7 +3632,7 @@ export type MechanicEntry_Serialize<M = Mechanic_Serialize | Mechanic_Deserializ
 
 export type MechanicId = number;
 
-export type MechanicKind = "recipe" | "mining" | "spoil" | "plant" | "item-fuel" | "item-launch" | "generator" | "boiler" | "reactor" | "fusion-reactor" | "fusion-generator" | "solar" | "fluid-fuel" | "fluid-heat" | "tile-extract" | "tile-dispose" | "virtual-science" | "process" | "unsupported";
+export type MechanicKind = "recipe" | "mining" | "spoil" | "plant" | "item-fuel" | "item-launch" | "generator" | "boiler" | "reactor" | "fusion-reactor" | "fusion-generator" | "solar" | "fluid-fuel" | "fluid-heat" | "tile-dispose" | "virtual-science" | "process" | "unsupported";
 
 export type MechanicListAction =
 /**  One exact permutation, used when dragging a merged group. */
@@ -3763,8 +3763,6 @@ export type Mechanic_Deserialize = {
 } & FluidFuelMechanic_Deserialize | {
 	type: "fluid-heat",
 } & FluidHeatMechanic_Deserialize | {
-	type: "tile-extract",
-} & TileExtractMechanic_Deserialize | {
 	type: "tile-dispose",
 } & TileDisposeMechanic_Deserialize | {
 	type: "virtual-science",
@@ -3801,8 +3799,6 @@ export type Mechanic_Serialize = {
 } & FluidFuelMechanic_Serialize | {
 	type: "fluid-heat",
 } & FluidHeatMechanic_Serialize | {
-	type: "tile-extract",
-} & TileExtractMechanic_Serialize | {
 	type: "tile-dispose",
 } & TileDisposeMechanic_Serialize | {
 	type: "virtual-science",
@@ -4343,6 +4339,22 @@ export type ProcessKey = {
 export type ProcessMechanic = {
 	process: ProcessKey,
 	machine: IdWithQuality,
+};
+
+export type ProcessOption = ProcessOption_Serialize | ProcessOption_Deserialize;
+
+export type ProcessOption_Deserialize = {
+	process: ProcessKey,
+	machine: IdWithQuality,
+	title: string,
+	tile?: string | null,
+};
+
+export type ProcessOption_Serialize = {
+	process: ProcessKey,
+	machine: IdWithQuality,
+	title: string,
+	tile: string | null,
 };
 
 /**
@@ -5874,46 +5886,6 @@ export type TileDisposeMechanic_Serialize = {
 	tile: string,
 	/**  被销毁的物品。 */
 	item: IdWithQuality,
-};
-
-/**
- *  地格抽取组件：在指定地格上放抽取机械，产出**该地格对应的流体**。
- *
- *  地格决定产出什么（`TileComponent.fluid`：water / lava / heavy-oil / …），
- *  机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
- *  offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
- *  必须分开配置。原版 offshore-pump 的 `energy_source` 是 `void`（不耗电）。
- */
-export type TileExtractMechanic = TileExtractMechanic_Serialize | TileExtractMechanic_Deserialize;
-
-/**
- *  地格抽取组件：在指定地格上放抽取机械，产出**该地格对应的流体**。
- *
- *  地格决定产出什么（`TileComponent.fluid`：water / lava / heavy-oil / …），
- *  机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
- *  offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
- *  必须分开配置。原版 offshore-pump 的 `energy_source` 是 `void`（不耗电）。
- */
-export type TileExtractMechanic_Deserialize = {
-	/**  地格名（决定产出的流体）。 */
-	tile?: string,
-	/**  抽取机械（决定速率）。 */
-	machine?: IdWithQuality,
-};
-
-/**
- *  地格抽取组件：在指定地格上放抽取机械，产出**该地格对应的流体**。
- *
- *  地格决定产出什么（`TileComponent.fluid`：water / lava / heavy-oil / …），
- *  机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
- *  offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
- *  必须分开配置。原版 offshore-pump 的 `energy_source` 是 `void`（不耗电）。
- */
-export type TileExtractMechanic_Serialize = {
-	/**  地格名（决定产出的流体）。 */
-	tile: string,
-	/**  抽取机械（决定速率）。 */
-	machine: IdWithQuality,
 };
 
 export type TimeScale = "seconds" | "minutes" | "hours";

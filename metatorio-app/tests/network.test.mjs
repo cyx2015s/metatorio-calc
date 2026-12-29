@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { displayIndex, displayRates, mechanicLoads } from '../src/lib/mechanics/rates.ts';
+import { indexProcesses } from '../src/lib/mechanics/processes.ts';
 import { buildNetwork, networkFlowKey, networkCompatible, networkRate, networkIconQualities } from '../src/lib/mechanics/network.ts';
 
 const item = (id, quality = 'normal') => ({Item: {id, quality}});
@@ -247,5 +248,18 @@ test('scripted modes on the same device stay distinct when merging recipes', () 
     assert.equal(node.entries.length, 1);
     assert.match(node.label, new RegExp('wet/' + node.entries[0].mechanic.process.id + '@1'));
     assert.deepEqual(networkIconQualities(node), ['rare']);
+  }
+  const localize = (kind,id) => ({'tile/sea':'海面','quality/rare':'稀有','entity/screen':'筛网'}[kind+'/'+id] ?? id);
+  const processes = indexProcesses(entries.map(({mechanic},i) => ({
+    process:mechanic.process, machine:mechanic.machine, title:i ? '过滤':'沉淀', tile:i ? null:'sea',
+  })),localize);
+  const named = buildNetwork(base({entries, processes, localize, mergeRecipes:true}));
+  assert.equal(named.nodes.length, 2);
+  assert.match(named.nodes[0].label, /沉淀 · 海面/);
+  assert.match(named.nodes[1].label, /过滤/);
+  for (const node of named.nodes) {
+    assert.match(node.label, /稀有\n筛网/);
+    assert.match(node.search, /筛网/);
+    assert.ok(node.search.includes(node.entries[0].mechanic.process.id));
   }
 });

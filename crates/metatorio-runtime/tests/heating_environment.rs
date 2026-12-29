@@ -122,7 +122,7 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
             200_000.,
         ),
         (
-            Mechanic::TileExtract(TileExtractMechanic {
+            Mechanic::from(metatorio_core::process::offshore::Choice {
                 tile: "liquid".into(),
                 machine: "pump".into(),
             }),

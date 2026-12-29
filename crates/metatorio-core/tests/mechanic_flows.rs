@@ -4,7 +4,7 @@ use metatorio_core::dual_var::DualVar;
 use metatorio_core::expand::expand;
 use metatorio_core::mechanic::{
     BoilerMechanic, Fuel, GeneratorMechanic, ItemFuelMechanic, ItemLaunchMechanic, Mechanic,
-    PlantMechanic, ReactorMechanic, SpoilMechanic, TileDisposeMechanic, TileExtractMechanic,
+    PlantMechanic, ReactorMechanic, SpoilMechanic, TileDisposeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
@@ -142,7 +142,7 @@ fn tile_extract_produces_the_tiles_fluid() {
             "fluid": { "water": { "default_temperature": 15.0, "max_temperature": 100.0 } },
             "offshore-pump": { "offshore-pump": { "pumping_speed": 20.0 } }
         }),
-        Mechanic::TileExtract(TileExtractMechanic {
+        Mechanic::from(metatorio_core::process::offshore::Choice {
             tile: "water".to_string(),
             machine: id("offshore-pump"),
         }),

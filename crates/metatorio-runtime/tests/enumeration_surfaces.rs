@@ -118,7 +118,8 @@ fn platform_does_not_inherit_ground_tiles_mines_plants_or_silos() {
     let store = PrototypeStore::load(&fixture()).unwrap();
     let ground = enumerate(&store, &options(Some("nauvis"), None));
     for predicate in [
-        (|m: &Mechanic| matches!(m, Mechanic::TileExtract(_))) as fn(&Mechanic) -> bool,
+        (|m: &Mechanic| matches!(m, Mechanic::Process(r) if r.process.provider==metatorio_core::process::offshore::ID))
+            as fn(&Mechanic) -> bool,
         |m| matches!(m, Mechanic::TileDispose(_)),
         |m| matches!(m, Mechanic::Mining(_)),
         |m| matches!(m, Mechanic::Plant(_)),
@@ -130,7 +131,7 @@ fn platform_does_not_inherit_ground_tiles_mines_plants_or_silos() {
         let space = enumerate(&store, &options(planet, Some("space-platform")));
         assert!(!space.iter().any(|m| matches!(
             m,
-            Mechanic::TileExtract(_)
+            Mechanic::Process(_)
                 | Mechanic::TileDispose(_)
                 | Mechanic::Mining(_)
                 | Mechanic::Plant(_)
@@ -149,7 +150,7 @@ fn platform_does_not_inherit_ground_tiles_mines_plants_or_silos() {
     assert!(
         airless
             .iter()
-            .any(|m| matches!(m, Mechanic::TileExtract(_)))
+            .any(|m| matches!(m, Mechanic::Process(r) if r.process.provider==metatorio_core::process::offshore::ID))
     );
     assert!(airless.iter().any(|m| matches!(m, Mechanic::Mining(_))));
     assert!(!airless.iter().any(|m| matches!(m, Mechanic::Plant(_))));
@@ -176,7 +177,7 @@ fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
             | Mechanic::Mining(_)
             | Mechanic::Plant(_)
             | Mechanic::ItemLaunch(_)
-            | Mechanic::TileExtract(_)
+            | Mechanic::Process(_)
     )));
     opts.ignore_surface_conditions = true;
     let pooled = enumerate(&store, &opts);
@@ -191,7 +192,7 @@ fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
     assert!(
         pooled
             .iter()
-            .any(|m| matches!(m, Mechanic::TileExtract(m) if m.tile == "unobtainable-water"))
+            .any(|m| matches!(m, Mechanic::Process(r) if metatorio_core::process::offshore::Choice::from_key(&r.process).is_some_and(|c| c.tile=="unobtainable-water")))
     );
     assert!(
         pooled
@@ -203,7 +204,7 @@ fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
         m,
         Mechanic::Recipe(_)
             | Mechanic::Mining(_)
-            | Mechanic::TileExtract(_)
+            | Mechanic::Process(_)
             | Mechanic::ItemLaunch(_)
             | Mechanic::Generator(_)
     )));
@@ -260,7 +261,7 @@ fn accessible_machines_are_selected_before_truncation_and_locked_fallback_is_rem
     opts.accessibility = Some(Accessibility::default());
     assert!(!enumerate(&store, &opts).iter().any(|m| matches!(
         m,
-        Mechanic::Recipe(_) | Mechanic::Mining(_) | Mechanic::TileExtract(_)
+        Mechanic::Recipe(_) | Mechanic::Mining(_) | Mechanic::Process(_)
     )));
 }
 
@@ -455,7 +456,7 @@ fn vanilla_planets_keep_their_ground_resources_out_of_orbit_candidates() {
         assert!(
             !space.iter().any(|m| matches!(
                 m,
-                Mechanic::TileExtract(_)
+                Mechanic::Process(_)
                     | Mechanic::Mining(_)
                     | Mechanic::Plant(_)
                     | Mechanic::ItemLaunch(_)
@@ -556,7 +557,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
     assert!(
         mechanics
             .iter()
-            .any(|m| matches!(m, Mechanic::TileExtract(_)))
+            .any(|m| matches!(m, Mechanic::Process(r) if r.process.provider==metatorio_core::process::offshore::ID))
     );
     runtime
         .dispatch(AppMessage::History(HistoryAction::Undo))
@@ -648,7 +649,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
     let has_pump = |store: &PrototypeStore, opts: &EnumerateOptions| {
         enumerate(store, opts)
             .iter()
-            .any(|m| matches!(m, Mechanic::TileExtract(p) if p.tile == "water"))
+            .any(|m| matches!(m, Mechanic::Process(r) if metatorio_core::process::offshore::Choice::from_key(&r.process).is_some_and(|c| c.tile=="water")))
     };
     for ignore in [false, true] {
         let mut opts = options(Some("nauvis"), None);
@@ -669,7 +670,7 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
         assert!(!has_pump(&store, &opts));
     }
     // A saved hypothesis keeps its physical binding, ready for a complete dump.
-    let pump = Mechanic::TileExtract(metatorio_core::TileExtractMechanic {
+    let pump = Mechanic::from(metatorio_core::process::offshore::Choice {
         tile: "water".into(),
         machine: "pump".into(),
     });
@@ -687,7 +688,12 @@ fn a_named_tile_fluid_remains_reachable_but_needs_physical_data_to_generate_a_pu
         .row(0)
         .local()
         .unwrap();
-    assert!(row.tile.is_some_and(|name| name == "water"));
+    assert_eq!(
+        metatorio_core::process::offshore::Choice::from_key(row.process.unwrap())
+            .unwrap()
+            .tile,
+        "water"
+    );
     assert!(row.machine.is_some_and(|machine| machine.id == "pump"));
 
     dump["fluid"]["untyped-water"] = json!({"default_temperature":42});
@@ -727,7 +733,7 @@ fn tile_reachability_recurses_on_ground_and_platform_without_crossing_environmen
         assert!(
             mechanics
                 .iter()
-                .any(|m| matches!(m, Mechanic::TileExtract(m) if m.tile == "pool"))
+                .any(|m| matches!(m, Mechanic::Process(r) if metatorio_core::process::offshore::Choice::from_key(&r.process).is_some_and(|c| c.tile=="pool")))
         );
         assert!(
             mechanics
@@ -1046,7 +1052,11 @@ fn machine_shortlist_counts_available_types_even_with_an_unbounded_request() {
             match row {
                 Mechanic::Recipe(_) => machines[0] += 1,
                 Mechanic::Mining(_) => machines[1] += 1,
-                Mechanic::TileExtract(_) => machines[2] += 1,
+                Mechanic::Process(r)
+                    if r.process.provider == metatorio_core::process::offshore::ID =>
+                {
+                    machines[2] += 1
+                }
                 _ => {}
             }
         }
@@ -1151,7 +1161,11 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
             .filter_map(|row| match row {
                 Mechanic::Recipe(r) if r.recipe.quality == "normal" => Some(&r.machine),
                 Mechanic::Mining(r) => Some(&r.machine),
-                Mechanic::TileExtract(r) => Some(&r.machine),
+                Mechanic::Process(r)
+                    if r.process.provider == metatorio_core::process::offshore::ID =>
+                {
+                    Some(&r.machine)
+                }
                 _ => None,
             })
             .collect();

@@ -15,6 +15,9 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
     const engine = quality => ({type:'generator', generator:q('steam-engine', quality), fluid:'steam', temperature:165});
     factory.mechanics[1].mechanic = engine('normal');
     factory.mechanics[2].mechanic = {type:'item-fuel', item:q('coal')};
+    const process = id => ({ provider:'field/test',revision:3,id });
+    const machine = q('assembling-machine-2','rare');
+    factory.mechanics.push({id:4,enabled:true,mechanic:{type:'process',machine,process:process('{"serial":9007199254740992}')}});
     const gen = (quality, role, note) => ({
       kind:'generator', name:'steam-engine', initial:{'set-machine':q('steam-engine', quality)}, role, note,
     });
@@ -26,6 +29,9 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         {kind:'item-fuel', name:'coal', role:'consumer', initial:{'set-item':q('coal',quality)}},
       ]),
       {kind:'recipe', name:'自选机型', role:'producer', initial:{'set-machine':q('assembling-machine-2')}},
+      ...['{"serial":9007199254740992}', '{"serial":9007199254740993}', 'retired'].map(id => ({
+        kind:'process',name:'field/test/'+id+'@3',role:'producer',initial:{'set-process':process(id)},
+      })),
       ...[0, 2].map(count => ({kind:'reactor', name:'nuclear-reactor', role:'producer', initial:{'set-neighbours':count}})),
     ];
     let revision = 0;
@@ -40,6 +46,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         if (!revision) await new Promise(resolve => { window.finishPick = resolve; });
         const id = 100 + revision;
         const mechanic = add.kind === 'generator' ? engine(add.initial['set-machine'].quality)
+          : add.kind === 'process' ? {type:'process',machine,process:add.initial['set-process']}
           : {type:'reactor', reactor:q(''), neighbours:add.initial['set-neighbours'], fuel:null};
         factory.mechanics.push({id, enabled:true, mechanic});
         return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:{can_undo:true,can_redo:false}};
@@ -66,7 +73,10 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   const existing = text => row(text).getByText('已存在',{exact:true}).count();
   const search = modal.getByLabel('搜索建议');
   await search.waitFor();
-  assert.equal(await rows.count(),11);
+  assert.equal(await rows.count(),14);
+  assert.equal(await existing('循环抽取 · 湖面'),1);
+  assert.equal(await existing('循环抽取 · 盐湖'),0);
+  assert.ok(await add('生产方式不可用').isDisabled());
   for (const text of ['基础方案','物品品质 · 普通','配方品质 · 普通','自选机型']) assert.equal(await existing(text),1,text);
   for (const text of ['第一推荐','物品品质 · 稀有','配方品质 · 稀有','另一角色']) assert.equal(await existing(text),0,text);
   await search.fill('steam-engine');
@@ -91,9 +101,15 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   await add('"set-neighbours":0').click();
   await row('"set-neighbours":0').getByText('✓ 已添加',{exact:true}).waitFor();
   assert.ok(await add('"set-neighbours":2').isEnabled());
+  await search.fill('盐湖');
+  assert.equal(await rows.count(),1);
+  assert.doesNotMatch(await rows.textContent(),/9007199254740993/);
+  await add('循环抽取 · 盐湖').click();
+  await row('循环抽取 · 盐湖').getByText('✓ 已添加',{exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(() => window.picks),[
     {revision:0,add:{kind:'generator',initial:{'set-machine':{id:'steam-engine',quality:'rare'}}}},
     {revision:1,add:{kind:'reactor',initial:{'set-neighbours':0}}},
+    {revision:2,add:{kind:'process',initial:{'set-process':{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}}}},
   ]);
   assert.deepEqual(errors,[]);
   await page.close();

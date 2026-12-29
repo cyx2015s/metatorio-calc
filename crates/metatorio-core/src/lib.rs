@@ -41,7 +41,7 @@ pub use mechanic::{
     FusionGeneratorMechanic, FusionReactorMechanic, GeneratorMechanic, ItemFuelMechanic,
     ItemLaunchMechanic, LaunchChoice, Mechanic, MiningMechanic, ModuleConfig, PlantMechanic,
     ReactorMechanic, RecipeMechanic, SolarMechanic, SpoilMechanic, TileDisposeMechanic,
-    TileExtractMechanic, VirtualScienceMechanic,
+    VirtualScienceMechanic,
 };
 pub use metatorio_data::Temperature;
 pub use prim_var::{AIndexMap, ExpandedVariable, Expansion, Flow};

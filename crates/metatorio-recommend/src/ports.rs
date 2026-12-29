@@ -129,14 +129,14 @@ impl Ports {
 pub(super) fn scripted(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<Suggestion>) {
     for (key, mode) in metatorio_core::Processes::modes(store) {
         let mut ports = Ports::default();
-        for (flow, &rate) in &mode.net {
+        for (flow, &rate) in mode.net() {
             ports.flow(flow, rate, wanted, "");
         }
-        let returning = mode.returns.iter().find(|(flow, ..)| flow == wanted);
+        let returning = mode.returns().iter().find(|(flow, ..)| flow == wanted);
         if ports.producer.is_none() && ports.consumer.is_none() && returning.is_none() {
             continue;
         }
-        let mut note = format!("每台 {}（{}）。", mode.machine.id, mode.machine.quality);
+        let mut note = format!("每台 {}（{}）。", mode.machine().id, mode.machine().quality);
         if let Some((_, input, output)) = returning {
             note.push_str(&format!("每秒输入 {}、返还 {}。", -input, output));
             if ports.producer.is_none() && ports.consumer.is_none() {

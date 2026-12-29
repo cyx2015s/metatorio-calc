@@ -190,7 +190,8 @@
       const machine = m.machine ?? m.generator ?? m.solar_panel ?? m.reactor ?? m.boiler;
       if (machine) add("工厂设备", { machine });
     }
-    const kinds = new Set(["machine","mining-machine","offshore-pump","generator","boiler","reactor","solar-panel","fusion-generator","fusion-reactor"]);
+    for (const { machine } of index?.processes ?? []) add("单种设备", { machine });
+    const kinds = new Set(["machine","mining-machine","generator","boiler","reactor","solar-panel","fusion-generator","fusion-reactor"]);
     for (const entry of index?.entries ?? []) {
       if (!kinds.has(entry.kind)) continue;
       for (const quality of index?.qualities ?? ["normal"]) {

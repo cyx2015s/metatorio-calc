@@ -15,6 +15,7 @@ async function seed(page, count, withHeat = false) {
     "quality-module-3": "品质插件 3",
     beacon: "插件塔",
     water: "水",
+    brine: "盐湖",
     steam: "蒸汽",
     boiler: "锅炉",
     "nuclear-reactor": "核反应堆",
@@ -28,6 +29,16 @@ async function seed(page, count, withHeat = false) {
     legendary: "传说",
   };
   const config={modules:[q('quality-module-3','rare'),q('quality-module-3','rare'),q('speed-module-3','legendary')],beacons:[{beacon:q('beacon','rare'),count:8,share:8,modules:[[q('speed-module-3','legendary'),16]]}]};
+  const mode=(id,tile,device='assembling-machine-2',quality='rare')=>({
+    process:{provider:'field/test',revision:3,id},title:'循环抽取',tile,machine:q(device,quality),
+  });
+  const processes=[
+    mode('{"serial":9007199254740992}', 'water'),
+    mode('{"serial":9007199254740993}', 'brine'),
+    mode('alt', 'water', 'boiler'),
+    mode('high', 'water', 'assembling-machine-2','legendary'),
+    {...mode('closed', null),title:'循环回收',process:{provider:'external',revision:4,id:'closed'}},
+  ];
   const variants=[
    {type:'recipe',recipe:q('iron-plate'),machine:q('assembling-machine-2'),module_config:config},
    {type:'recipe',recipe:q('iron-plate','rare'),machine:q('assembling-machine-2'),module_config:config},
@@ -43,7 +54,7 @@ async function seed(page, count, withHeat = false) {
    {type:'item-fuel',item:q('coal')},
    {type:'fluid-fuel',fluid:'steam'},
    {type:'item-launch',item:q('iron-plate'),launch:'weight'},
-   {type:'tile-extract',tile:'water',machine:q('assembling-machine-2')},
+   {type:'process',process:processes[0].process,machine:processes[0].machine},
    {type:'tile-dispose',tile:'lava',item:q('iron-plate')}
   ];
   const mechanics=Array.from({length:count},(_,i)=>({id:i+1,enabled:true,mechanic:structuredClone(variants[i%variants.length])}));
@@ -51,7 +62,7 @@ async function seed(page, count, withHeat = false) {
   const doc={schema_version:1,projects:[project]};
   const ctx={id:'test',name:'vanilla-2.1',created_at:0,game_version:'2.1.22',mods:[],loaded:true,groups:[],icon_root:null,active:true};
   let callbacks=new Map(),callbackId=1; const calls=[]; window.__layoutCalls=calls; window.__layoutDocument=doc;
-  const index={context_id:'test',qualities:['normal','rare','legendary'],names:{},entries:[]};
+  const index={context_id:'test',qualities:['normal','rare','legendary'],names:{},entries:[],processes};
   for(const [name,localized_name] of Object.entries(names)) for(const kind of ['item','entity','recipe','machine','module','fluid','quality','beacon','mining-machine','generator','boiler','reactor','solar-panel','accumulator','tile','resource']) index.entries.push({kind,name,localized_name,group:'test',subgroup:'test',icon_type:kind==='fluid'?'fluid':'item',module_slots:3,categories:['crafting','basic-solid'],fuel_categories:[],fuel_value_j:null,technology_base_level:0,technology_max_level:null});
   for(const entry of index.entries) if(entry.kind==='tile') {entry.tile={fluid:entry.name==='water'?'water':null,destroys_dropped_items:entry.name==='lava'}; if(entry.name==='water') entry.localized_name='湖面';}
   const history={can_undo:false,can_redo:false};
@@ -395,20 +406,32 @@ async function run() {
     await page.setViewportSize({width:1600,height:1000});
     await page.mouse.move(1200,80);
     await page.getByRole('tooltip').waitFor({state:'detached'});
-    // Physical capabilities are enforced even when all prototypes are accessible.
-    for(const [id,expected] of [[15,'湖面'],[16,'岩浆']]) {
-      const row=page.locator(`[data-mechanic-row="${id}"]`);
+    // Catalog role search is independent of the prototype browser.
+    {
+      const row=page.locator('[data-mechanic-row="15"]');
       await row.scrollIntoViewIfNeeded();
-      await row.locator(id===15?'.primary':'[aria-label="选择可销毁物品的地格"]').click();
+      await row.getByRole('button',{name:'更换生产方式'}).click();
+      const selector=page.getByRole('dialog',{name:'选择生产方式'});
+      await selector.getByRole('button',{name:'全部组合'}).click();
+      const calls=await page.evaluate(()=>window.__layoutCalls.filter(call=>call.command==='prototype_detail').length);
+      await selector.getByRole('searchbox').fill('水');
+      assert.equal(await selector.locator('.choice').count(),3,'tile search includes its native fluid name');
+      assert.ok((await selector.locator('.choice').allTextContents()).every(text=>text.includes('湖面')));
+      await selector.getByRole('searchbox').fill('土地');
+      assert.equal(await selector.locator('.choice').count(),0);
+      assert.equal(await page.evaluate(()=>window.__layoutCalls.filter(call=>call.command==='prototype_detail').length),calls);
+      await page.keyboard.press('Escape');
+    }
+    // Physical disposal capabilities are enforced even when all prototypes are accessible.
+    {
+      const row=page.locator('[data-mechanic-row="16"]');
+      await row.scrollIntoViewIfNeeded();
+      await row.locator('[aria-label="选择可销毁物品的地格"]').click();
       const selector=page.locator('.backdrop [aria-modal="true"]');
       await selector.waitFor();
       assert.equal(await selector.locator('.search-list > button').count(),1);
-      assert.equal(await selector.locator('.search-list > button').getAttribute('aria-label'),expected);
+      assert.equal(await selector.locator('.search-list > button').getAttribute('aria-label'),'岩浆');
       const calls=await page.evaluate(()=>window.__layoutCalls.filter(call=>call.command==='prototype_detail').length);
-      if(id===15) {
-        await selector.getByRole('textbox').fill('水');
-        assert.equal(await selector.locator('.search-list > button').count(),1,'tile search includes its output fluid name');
-      }
       await selector.getByRole('textbox').fill('土地');
       assert.equal(await selector.locator('.sg-items > button, .search-list > button').count(),0);
       assert.equal(await page.evaluate(()=>window.__layoutCalls.filter(call=>call.command==='prototype_detail').length),calls,'tile filtering makes no detail requests');

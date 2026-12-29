@@ -106,7 +106,6 @@
     {
       label: "地格处理",
       items: [
-        { kind: "tile-extract", label: "地格抽取" },
         { kind: "tile-dispose", label: "地格销毁" },
       ],
     },
@@ -742,6 +741,7 @@
 
   // ── 添加机制并尝试自动打开主原型选择器 ──────────────────────────
   let latestAdd = 0;
+  let choosingProcess = $state(false);
   async function addMechanicAndPick(kind: MechanicKind) {
     const currentActions = actions;
     if (!currentActions) return;
@@ -1047,7 +1047,7 @@
     });
 
     for (const entry of mechanics) {
-      const primary = mechanicPrimary(entry.mechanic);
+      const primary = mechanicPrimary(entry.mechanic, runtime.processes);
       const primaryLabel = primary.mode ?? (primary.name
         ? runtime.localizedName(primary.prototypeKind, primary.name)
         : "未设置");
@@ -1059,7 +1059,8 @@
         id: `mech:${entry.id}`,
         group: "跳转到机制",
         label: `${primaryLabel}`,
-        detail: [kindText, locText].filter(Boolean).join(" · "),
+        detail: [kindText, primary.mode && runtime.localizedName("entity", primary.name),
+          primary.mode && runtime.localizedName("quality", primary.quality), locText].filter(Boolean).join(" · "),
         badge: entry.enabled ? undefined : "已停用",
         keywords: `mechanic 机制 ${primaryLabel} ${primary.name} ${entry.mechanic.type} ${kindText} ${locText}`,
         action: () => {
@@ -1435,7 +1436,7 @@
             {#if autoPlanning}
               <AutoPlanProgress progress={runtime.autoPlanProgress} />
             {/if}
-            <SecondaryMenu title="选择要添加的机制">
+            <SecondaryMenu title="选择要添加的机制" onOpenChange={open => { if (!open) choosingProcess = false; }}>
               {#snippet trigger(toggle, open)}
                 <button class="btn" data-guide="manual" title="选择机制类型并添加到当前工厂" aria-haspopup="dialog"
                   aria-expanded={open} onclick={toggle}>
@@ -1444,13 +1445,14 @@
               {/snippet}
               {#snippet children(close)}
                 <div class="mech-add-menu">
-                  {#if runtime.catalogIndex?.processes?.length}
+                  {#if actions && runtime.processes.size}
                     <div class="mech-add-group">
-                      <div class="menu-label">{mechanicKindLabels.process}</div>
-                      <ProcessChoices choose={key => {
-                        close();
-                        actions?.commands.addMechanic("process", { "set-process": key }).catch(() => {});
-                      }} />
+                      <button aria-expanded={choosingProcess} onclick={() => choosingProcess = !choosingProcess}>
+                        {mechanicKindLabels.process} · {runtime.processes.size} 项 {choosingProcess ? "▴" : "▾"}
+                      </button>
+                      {#if choosingProcess}
+                        <ProcessChoices scope={actions.commands.scope} {close} />
+                      {/if}
                     </div>
                   {/if}
                   {#each mechKindGroups as group (group.label)}
@@ -1820,7 +1822,7 @@
       kind={selector.kind}
       title={selector.title}
       kindOptions={selector.kinds}
-      tilePurpose={selector.tilePurpose}
+      disposalTilesOnly={selector.disposalTilesOnly}
       allowedNames={selector.allowedNames}
       initialName={selector.initialName}
       initialQuality={selector.initialQuality}

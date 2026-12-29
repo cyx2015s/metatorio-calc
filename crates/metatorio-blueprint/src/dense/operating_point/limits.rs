@@ -7,7 +7,7 @@ use crate::{
 };
 use metatorio_core::{
     BeaconConfig, DualVar, GameState, IdWithQuality, Mechanic, RecipeMechanic, Temperature,
-    mechanic::{SolarMechanic, TileExtractMechanic},
+    mechanic::SolarMechanic,
 };
 use metatorio_runtime::{
     AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
@@ -326,7 +326,7 @@ fn off_site_water_is_an_inlet_but_only_the_remainder_is_a_supply_column() {
     f.mechanics.push(MechanicEntry {
         id: MechanicId(4),
         enabled: true,
-        mechanic: Mechanic::TileExtract(TileExtractMechanic {
+        mechanic: Mechanic::from(metatorio_core::process::offshore::Choice {
             tile: "water".into(),
             machine: id("offshore-pump"),
         }),

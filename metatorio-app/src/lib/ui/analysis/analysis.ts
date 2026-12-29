@@ -1,6 +1,7 @@
 import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
 import { locationLabel } from "../../mechanics/located.ts";
 import { mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
+import type { ProcessIndex } from "../../mechanics/processes.ts";
 import type { Localize } from "../../display-labels.ts";
 import type { IdWithQuality, Location, ModuleConfig } from "../../runtime/types";
 import type {
@@ -65,14 +66,14 @@ export function modulesLabel(config: ModuleConfig, name: Localize) {
   return local.join("、");
 }
 
-export function usageLabel(entry: Usage, name: Localize) {
+export function usageLabel(entry: Usage, name: Localize, processes?: ProcessIndex) {
   const located = entry.column.universe;
   const prefix = place(located?.location ?? null, name);
   if (located && located.type !== "local") {
     return prefix + mechanicKindLabels[located.type] + " · " + qualityName("item", located.item, name);
   }
   const m = located ? located.mechanic : entry.column.factory!;
-  const proto = mechanicPrimary(m);
+  const proto = mechanicPrimary(m, processes);
   const pieces = [qualityName(proto.prototypeKind, { id: proto.name, quality: proto.quality }, name)];
   if (proto.mode) pieces.unshift(proto.mode);
   else if ("machine" in m) pieces.push(qualityName("machine", m.machine, name));

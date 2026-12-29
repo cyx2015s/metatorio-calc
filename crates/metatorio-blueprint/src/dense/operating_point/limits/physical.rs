@@ -1157,7 +1157,7 @@ fn local_boiler_receives_the_sum_of_purchased_and_terrain_water() {
     f.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: true,
-        mechanic: Mechanic::TileExtract(TileExtractMechanic {
+        mechanic: Mechanic::from(metatorio_core::process::offshore::Choice {
             tile: "water".into(),
             machine: id("offshore-pump"),
         }),
@@ -1233,7 +1233,7 @@ fn an_offsite_boiler_does_not_multiply_the_chemical_plants_water_or_delivery_por
     f.mechanics.push(MechanicEntry {
         id: MechanicId(6),
         enabled: true,
-        mechanic: Mechanic::TileExtract(TileExtractMechanic {
+        mechanic: Mechanic::from(metatorio_core::process::offshore::Choice {
             tile: "water".into(),
             machine: id("offshore-pump"),
         }),

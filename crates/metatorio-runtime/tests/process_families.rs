@@ -12,7 +12,7 @@ use metatorio_core::{
     Processes,
     expand::{expand, port_flows},
 };
-use metatorio_data::store::{CatalogBuilder, PrototypeStore};
+use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Preference, Provider, Source};
 use metatorio_runtime::{
     analysis::{Budget, Indicator},
@@ -72,8 +72,9 @@ enum Drive {
 
 impl Mechanism for Sorter {
     type Choice = Drive;
-    fn generate(&self, source: &CatalogBuilder<'_>) -> Result<Vec<Drive>, String> {
-        if source.catalog().entity("sorter").is_none() {
+    type Output = Process;
+    fn generate(&self, source: &PrototypeCatalog) -> Result<Vec<Drive>, String> {
+        if source.entity("sorter").is_none() {
             return Ok(vec![]);
         }
         Ok(vec![
@@ -86,7 +87,7 @@ impl Mechanism for Sorter {
         ])
     }
 
-    fn expand(&self, _: &CatalogBuilder<'_>, drive: &Drive) -> Result<Process, String> {
+    fn expand(&self, _: &PrototypeCatalog, drive: &Drive) -> Result<Process, String> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let (q, watts) = match drive {
             Drive::Fast => (3., 3e6),
@@ -495,10 +496,11 @@ fn disabled_contributions_do_not_execute_or_leak_into_another_family() {
 struct Heater;
 impl Mechanism for Heater {
     type Choice = String;
-    fn generate(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+    type Output = Process;
+    fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
         Ok(vec!["vapor".into()])
     }
-    fn expand(&self, _: &CatalogBuilder<'_>, _: &Self::Choice) -> Result<Process, String> {
+    fn expand(&self, _: &PrototypeCatalog, _: &Self::Choice) -> Result<Process, String> {
         Ok(Process {
             machine: "sorter".into(),
             watts: 0.,
@@ -574,10 +576,11 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
     struct RareReturn;
     impl Mechanism for RareReturn {
         type Choice = String;
-        fn generate(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+        type Output = Process;
+        fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
             Ok(vec!["precise".into()])
         }
-        fn expand(&self, _: &CatalogBuilder<'_>, _: &Self::Choice) -> Result<Process, String> {
+        fn expand(&self, _: &PrototypeCatalog, _: &Self::Choice) -> Result<Process, String> {
             let rare = DualVar::Item(metatorio_core::IdWithQuality::new("die", "rare"));
             Ok(Process {
                 machine: "sorter".into(),
