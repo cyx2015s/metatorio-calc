@@ -44,11 +44,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
           ? structuredClone(s.patch) : sync.update;
         s.updates.push(update.kind);
         return {...sync,update,session:s.session,revision:s.revision,context_generations:[[1,s.game]],
-          implicit_universe_quality:s.level ? [[1,u.id,s.level]] : [],
+          implicit_quality:s.level ? [[1,{universe:u.id},s.level]] : [],
           solve_generations:window.__scopeVersions(sync.update.document,s.revision)};
       }
-      if (cmd === 'solve_universe') return {project:p.id,universe:u.id,revision:s.revision,
-        status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}};
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:p.id,universe:u.id,revision:s.revision,
+        status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}}};
       if (cmd !== 'universe_sources' && (cmd !== 'mechanic_preview_batch' || !('universe' in args.request.scope))) return original(cmd,args);
       const request = args.request;
       if (request.project !== p.id || request.scope.universe !== u.id || request.revision !== s.revision ||

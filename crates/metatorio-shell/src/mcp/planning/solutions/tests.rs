@@ -168,10 +168,20 @@ fn factory_recompute_and_poll_preserve_both_namespaces_and_their_order() {
                 r.record("mechanics", 4, 1);
             }
             let mut value = json!({"auto_plan":{"status":"done"}});
-            value["auto_plan"]["result"] =
-                report.factory_solve(&solution, page, "auto_plan").unwrap();
+            value["auto_plan"]["result"] = report
+                .scoped_solve(
+                    &ScopedSolution::Factory(solution.clone()),
+                    page,
+                    "auto_plan",
+                )
+                .unwrap();
             let actual = report
-                .finish_read(value, Some(request.clone()), 43, page)
+                .finish_read(
+                    value,
+                    Some(ScopedSolution::Factory(request.clone())),
+                    43,
+                    page,
+                )
                 .unwrap();
 
             let keys = ["mechanics", "flows", "no_provider", "no_consumer"];
@@ -247,7 +257,9 @@ fn universe_pages_include_location_and_infeasibility_windows() {
     for result in [&solved, &failed] {
         for page in windows() {
             let (mut report, mut old) = (PageReport::default(), PageReport::default());
-            let actual = report.universe_solve(result, page).unwrap();
+            let actual = report
+                .scoped_solve(&ScopedSolution::Universe(result.clone()), page, "solve")
+                .unwrap();
             let expected = reference(
                 &mut old,
                 json!(result),
@@ -305,7 +317,10 @@ fn poll_pages_10k() {
         sync::Arc,
         time::{Duration, Instant},
     };
-    let solution = Arc::new(factory(10_000));
+    let solution = Arc::new(ScopedSolution::Factory(factory(10_000)));
+    let ScopedSolution::Factory(baseline) = solution.as_ref() else {
+        unreachable!()
+    };
     let (mut before, mut after) = (Duration::ZERO, Duration::ZERO);
     for offset in [0, 2500, 5000, 7500, 9950, 10_000] {
         let page = Page { offset, limit: 50 };
@@ -313,7 +328,7 @@ fn poll_pages_10k() {
         let now = Instant::now();
         let expected = reference(
             &mut old,
-            json!(solution.as_ref()),
+            json!(baseline),
             "/status",
             "auto_plan",
             &["mechanics", "flows"],
@@ -321,7 +336,9 @@ fn poll_pages_10k() {
         );
         before += now.elapsed();
         let now = Instant::now();
-        let actual = report.factory_solve(&solution, page, "auto_plan").unwrap();
+        let actual = report
+            .scoped_solve(solution.as_ref(), page, "auto_plan")
+            .unwrap();
         after += now.elapsed();
         assert_eq!((actual, report.value(page)), (expected, old.value(page)));
     }

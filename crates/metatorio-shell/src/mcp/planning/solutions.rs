@@ -6,7 +6,7 @@ mod tests;
 
 use super::{McpError, Page, PageReport};
 use metatorio_runtime::{
-    Diagnostic, SolveResult, UniverseSolveResult,
+    Diagnostic, ScopedSolution, SolveResult, UniverseSolveResult,
     solve::{ProductionStatus, SolveDiagnostics},
 };
 use serde_json::{Value, json};
@@ -17,12 +17,12 @@ impl PageReport {
     pub(in crate::mcp) fn finish_read(
         mut self,
         mut value: Value,
-        solve: Option<SolveResult>,
+        solve: Option<ScopedSolution>,
         revision: u64,
         page: Page,
     ) -> Result<Value, McpError> {
         if let Some(solve) = solve {
-            value["solve"] = self.factory_solve(&solve, page, "solve").map_err(|error| {
+            value["solve"] = self.scoped_solve(&solve, page, "solve").map_err(|error| {
                 McpError::internal_error(format!("solve 序列化失败: {error}"), None)
             })?;
         }
@@ -31,45 +31,36 @@ impl PageReport {
         Ok(value)
     }
 
-    pub(in crate::mcp) fn factory_solve(
+    pub(in crate::mcp) fn scoped_solve(
         &mut self,
-        result: &SolveResult,
+        scoped: &ScopedSolution,
         page: Page,
         path: &str,
     ) -> serde_json::Result<Value> {
-        self.solution(
-            &result.status,
-            &result.report,
-            page,
-            path,
-            |status, report| SolveResult {
-                revision: result.revision,
-                project: result.project,
-                factory: result.factory,
-                status,
-                report,
-            },
-        )
-    }
-
-    pub(in crate::mcp) fn universe_solve(
-        &mut self,
-        result: &UniverseSolveResult,
-        page: Page,
-    ) -> serde_json::Result<Value> {
-        self.solution(
-            &result.status,
-            &result.report,
-            page,
-            "solve",
-            |status, report| UniverseSolveResult {
-                revision: result.revision,
-                project: result.project,
-                universe: result.universe,
-                status,
-                report,
-            },
-        )
+        match scoped {
+            ScopedSolution::Factory(r) => {
+                self.solution(&r.status, &r.report, page, path, |status, report| {
+                    SolveResult {
+                        revision: r.revision,
+                        project: r.project,
+                        factory: r.factory,
+                        status,
+                        report,
+                    }
+                })
+            }
+            ScopedSolution::Universe(r) => {
+                self.solution(&r.status, &r.report, page, path, |status, report| {
+                    UniverseSolveResult {
+                        revision: r.revision,
+                        project: r.project,
+                        universe: r.universe,
+                        status,
+                        report,
+                    }
+                })
+            }
+        }
     }
 
     fn solution<M: Clone, F: Clone, R: serde::Serialize>(

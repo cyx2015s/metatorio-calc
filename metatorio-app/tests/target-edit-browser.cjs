@@ -50,8 +50,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         dirty_projects: [], project_paths: [], offline_generations: [],
         update: { kind: 'full', document: structuredClone(doc) },
       };
-      if (cmd === 'solve_universe') return { project: 1, universe: 9, revision: probe.rev,
-        report: { context_generation: 5 }, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{ project: 1, universe: 9, revision: probe.rev,
+        report: { context_generation: 5 }, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } }};
       if (cmd === 'editor_facts' && args.kind === 'fluid') {
         // Failure to fetch selector defaults should not prevent editing a
         // known flow. The backend can still validate its explicit range.

@@ -628,9 +628,13 @@ fn only_a_platform_generates_edge_disposal_but_manual_previews_can_be_hypothetic
                 location: Some(&location),
                 content: ReadContent::Local(device.components()),
             });
-        assert!(preview.error.is_none(), "{:?}", preview.error);
+        assert!(
+            preview.expansion.error.is_none(),
+            "{:?}",
+            preview.expansion.error
+        );
         assert_eq!(
-            preview.flows,
+            preview.expansion.flows,
             Some(vec![(Some(location), DualVar::Item(item), -1.)])
         );
     }

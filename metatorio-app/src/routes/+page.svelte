@@ -255,7 +255,7 @@
   let mechanicFactoryId = $derived(factory?.id ?? null);
   const isUniverse = $derived(!!universe);
   const hasGoals = $derived(targets.length + targetExpressions.length + (factory?.budgets?.length ?? 0) > 0);
-  const solveError = $derived(universe ? runtime.universeSolveError : runtime.solveError);
+  const solveError = $derived(runtime.solveError);
   const autoPlanning = $derived(runtime.autoPlanning);
   const canPlan = $derived(factorioEnabled("plan") && !!factory && runtime.hasGameData && hasGoals && !autoPlanning);
   let targetsOpen = $state(true);
@@ -329,13 +329,13 @@
   let gameToolsOpen = $state(false);
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
-  const solve = $derived(universe ? runtime.universeSolve : runtime.solve);
+  const solve = $derived(runtime.solve);
   const solution = $derived(solve?.status.status === "solved" ? solve.status : null);
   const solveMap = $derived(mechanicLoads(solution?.mechanics ?? []));
   const solved = $derived(!!solution);
 
   // 窄屏导航和结果栏共用状态，避免求解中继续显示上一次的成功标记。
-  const solveBusy = $derived(universe ? autoPlanning || runtime.universeSolving : runtime.isSolvingCurrent);
+  const solveBusy = $derived(autoPlanning || runtime.isSolvingCurrent);
   const solvePhase = $derived.by((): SolvePhase => {
     if (autoPlanning) return "planning";
     if (solveError) return "failed";
@@ -355,7 +355,7 @@
   });
 
   // 规划写入和写入后的复算是两步。保留复算诊断，避免把已有机制误读为可行方案。
-  const solveDiagnostic = $derived(universe ? runtime.universeSolveDiagnostic : runtime.solveDiagnostic);
+  const solveDiagnostic = $derived(runtime.solveDiagnostic);
   const planHint = $derived.by(() => {
     if (solvePhase !== "failed") return null;
     if (solveError) {

@@ -37,6 +37,70 @@ fn paired() -> AppDocument {
     doc
 }
 
+#[tokio::test]
+async fn equal_ids_and_versions_keep_distinct_numeric_slots() {
+    use metatorio_runtime::{ScopedSolution, SolveStatus, UniverseSolveStatus};
+    let mut doc = paired();
+    let project = &mut doc.projects[0];
+    let local = &mut project.factories[0];
+    local.strict_source = true;
+    local.targets[0].flow = local.external_inputs[0].flow.clone();
+    local.external_inputs[0].penalty = 3.;
+    let remote = &mut project.universes[0];
+    remote.strict_source = true;
+    remote.targets[0].flow = remote.external_inputs[0].flow.clone();
+    remote.external_inputs[0].penalty = 5.;
+
+    let owner: Arc<dyn Host> = host(doc);
+    let state = owner.state();
+    let take = |target| {
+        state
+            .runtime
+            .lock()
+            .unwrap()
+            .calculation(P, target)
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(
+        take(F).unwrap().numerical_key(),
+        take(U).unwrap().numerical_key()
+    );
+    for target in [F, U] {
+        let event = app::solve_offlock(&owner, state, P, target).await.unwrap();
+        assert_eq!(
+            event.session,
+            state.runtime.lock().unwrap().workspace_id().wire_session()
+        );
+        let solution = event.result;
+        assert_eq!(solution.scope_key(), (P, target));
+        match solution {
+            ScopedSolution::Factory(s) => assert!(
+                matches!(s.status, SolveStatus::Solved { cost, .. } if (cost - 3.).abs() < 1e-9)
+            ),
+            ScopedSolution::Universe(s) => assert!(
+                matches!(s.status, UniverseSolveStatus::Solved { cost, .. } if (cost - 5.).abs() < 1e-9)
+            ),
+        }
+    }
+    // Neither an identical numerical key nor an idle cache hit may let a
+    // mismatched task pass the scope guard.
+    for (target, other) in [(F, U), (U, F)] {
+        let key = (P, target);
+        let jobs = &state.solve_jobs;
+        assert!(
+            jobs.run_numeric(key, || take(other), |_| panic!("wrong scope"))
+                .await
+                .is_err()
+        );
+        let (cached, revision) = jobs
+            .run_numeric(key, || take(target), |_| panic!("evicted sibling"))
+            .await
+            .unwrap();
+        assert_eq!(cached.scope_key(), key);
+        assert_eq!(cached.revision(), revision);
+    }
+}
+
 async fn conflicting_plan(target: AnalysisScope) -> (Arc<TestHost>, DispatchResult) {
     let concrete = host(paired());
     let app: Arc<dyn Host> = concrete.clone();
@@ -95,7 +159,7 @@ async fn assert_conflict_result(target: AnalysisScope) {
     assert!(
         !events
             .iter()
-            .any(|(name, _, _)| matches!(name.as_str(), "solve-error" | "universe-solve-error"))
+            .any(|(name, _, _)| name.ends_with("solve-error"))
     );
     let mut solves = events
         .iter()
@@ -116,7 +180,30 @@ async fn assert_conflict_result(target: AnalysisScope) {
         .edit_guard(P)
         .unwrap()
         .session;
+    assert_eq!(name, "solve-result");
     assert_eq!(result["session"], session);
+    assert_eq!(
+        result["scope"],
+        if target == F { "factory" } else { "universe" }
+    );
+    let typed: metatorio_runtime::ScopedSolution = serde_json::from_value(result.clone()).unwrap();
+    assert_eq!(typed.scope_key(), (P, target));
+    assert_eq!(typed.revision(), receipt.revision);
+    assert_eq!(
+        *result,
+        serde_json::to_value(crate::events::SolutionEvent {
+            session,
+            result: typed
+        })
+        .unwrap()
+    );
+    assert!(
+        serde_json::to_value(&receipt)
+            .unwrap()
+            .get("universe_solve")
+            .is_none()
+    );
+    let result = &result["result"];
     assert_eq!(result["project"], P.0);
     assert_eq!(result["revision"], receipt.revision);
     assert!(
@@ -126,15 +213,9 @@ async fn assert_conflict_result(target: AnalysisScope) {
             > 0
     );
     if target == F {
-        assert_eq!(name, "solve-result");
         assert_eq!(result["factory"], 3);
-        assert!(receipt.universe_solve.is_none());
     } else {
-        assert_eq!(name, "universe-solve-result");
         assert_eq!(result["universe"], 3);
-        let mut expected = serde_json::to_value(receipt.universe_solve.unwrap()).unwrap();
-        expected["session"] = session.into();
-        assert_eq!(result, &expected);
     }
     let solved = &result["status"];
     assert_eq!(solved["status"], "solved");

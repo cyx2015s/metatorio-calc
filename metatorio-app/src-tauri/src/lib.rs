@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use metatorio_core::{Accessible, DualVar};
-use metatorio_runtime::id::{FactoryId, MechanicId, ProjectId, UniverseId};
+use metatorio_runtime::id::{FactoryId, MechanicId, ProjectId};
 use metatorio_runtime::message::AppMessage;
 use metatorio_runtime::state::DispatchResult;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -440,14 +440,13 @@ async fn apply_frontier(
 
 #[tauri::command]
 #[specta::specta]
-async fn solve_universe(
+async fn solve_scope(
     host: HostState<'_>,
     project: ProjectId,
-    universe: UniverseId,
-) -> Result<metatorio_runtime::UniverseSolveResult, String> {
+    target: metatorio_runtime::analysis::AnalysisScope,
+) -> Result<metatorio_shell::events::SolutionEvent<metatorio_runtime::ScopedSolution>, String> {
     let host = host_of(&host);
-    let state = host.state();
-    metatorio_shell::app::solve_universe_offlock(&host, state, project, universe).await
+    metatorio_shell::app::solve_offlock(&host, host.state(), project, target).await
 }
 
 #[tauri::command]

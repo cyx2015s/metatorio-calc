@@ -62,20 +62,11 @@ fn failed(result: CallToolResult) -> Value {
 }
 
 fn assert_line(reply: &Value, target: AnalysisScope) {
-    let solve = match target {
-        AnalysisScope::Factory(_) => {
-            assert!(reply["universe_solve"].is_null());
-            let s = &reply["solve"];
-            assert_eq!(s["factory"], F.0);
-            s
-        }
-        AnalysisScope::Universe(_) => {
-            assert!(reply["solve"].is_null());
-            let s = &reply["universe_solve"];
-            assert_eq!(s["universe"], 2);
-            s
-        }
-    };
+    let solve = &reply["solve"];
+    match target {
+        AnalysisScope::Factory(f) => assert_eq!(solve["factory"], f.0),
+        AnalysisScope::Universe(u) => assert_eq!(solve["universe"], u.0),
+    }
     assert_eq!(solve["status"]["status"], "solved");
     let cost = &solve["status"]["cost"];
     assert_eq!(solve["project"], P.0);
@@ -183,7 +174,7 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
         .edit_guard(P)
         .unwrap();
     let revision = guard.revision;
-    spawn_auto_plan(mcp.host.clone(), F, guard);
+    spawn_auto_plan(mcp.host.clone(), F.into(), guard);
     let ids = json!({"project":P, "factory":F});
     let state = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -247,7 +238,7 @@ async fn losing_the_dispatch_waiter_after_commit_does_not_repeat_the_demand() {
     let before = state.runtime.lock().unwrap().state().revision();
     let (started, ready) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();
-    let block = state.solve_jobs.run_once((P, F), move || {
+    let block = state.solve_jobs.run_once((P, F.into()), move || {
         started.send(()).unwrap();
         wait.blocking_recv().map_err(|e| e.to_string())
     });

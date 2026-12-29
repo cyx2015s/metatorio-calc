@@ -3,7 +3,6 @@ import { commands as generatedCommands, events } from "./bindings.ts";
 import { desktopCommands } from "./desktop-commands.ts";
 import type {
   AutoPlanProgressNotification_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,
-  UniverseSolveErrorEvent_Serialize, UniverseSolveResultEvent_Serialize,
 } from "./bindings";
 import type { ContextList, DualVar, RuntimeDiagnostic } from "./types";
 export type { ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
@@ -39,7 +38,7 @@ export const generateFactoryBlueprint = (
   options: import("./types").BlueprintGenerateOptions | null = null,
 ) => commands.generateFactoryBlueprint(project, factory, options);
 
-export const solveUniverse = commands.solveUniverse;
+export const solveScope = commands.solveScope;
 export const beginNetworkPng = commands.beginNetworkPng;
 export const finishNetworkPng = commands.finishNetworkPng;
 export const abortNetworkPng = commands.abortNetworkPng;
@@ -92,5 +91,3 @@ export const onContextsChanged = (handler: (list: ContextList) => void) => event
 export const onContextError = (handler: (message: string) => void) => events.contextError.listen(event => handler(event.payload));
 export const onDocumentChanged = (handler: (revision: number | null) => void) => events.documentChanged.listen(event => handler(event.payload));
 export const onCommandError = (handler: (errors: (string | RuntimeDiagnostic)[]) => void) => events.commandError.listen(event => handler(event.payload));
-export const onUniverseSolveResult = (handler: (result: UniverseSolveResultEvent_Serialize) => void) => events.universeSolveResult.listen(event => handler(event.payload));
-export const onUniverseSolveError = (handler: (error: UniverseSolveErrorEvent_Serialize) => void) => events.universeSolveError.listen(event => handler(event.payload));

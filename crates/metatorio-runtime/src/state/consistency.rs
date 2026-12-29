@@ -280,8 +280,7 @@ impl Increases {
 #[derive(Default, PartialEq)]
 pub(super) struct ImplicitQuality {
     pub shared: usize,
-    pub factories: std::collections::BTreeMap<FactoryId, usize>,
-    pub universes: std::collections::BTreeMap<crate::UniverseId, usize>,
+    pub levels: std::collections::HashMap<AnalysisScope, usize>,
 }
 
 impl RuntimeState {

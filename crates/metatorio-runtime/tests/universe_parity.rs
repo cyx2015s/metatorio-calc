@@ -360,9 +360,20 @@ fn headless_cleanup_executes_the_universe_command() {
             action: metatorio_runtime::message::CleanupAction::RemoveUnused,
         })
         .unwrap();
+    let metatorio_runtime::solve::CommandEffect::Solve(
+        metatorio_runtime::ScopedSolution::Universe(solved),
+    ) = effect
+    else {
+        panic!("missing universe result after cleanup")
+    };
+    assert_eq!(
+        (solved.project, solved.universe),
+        (ProjectId(1), UniverseId(3))
+    );
+    assert_eq!(solved.revision, runtime.state().revision());
     assert!(matches!(
-        effect,
-        metatorio_runtime::solve::CommandEffect::Mutated
+        solved.status,
+        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
     ));
     assert_eq!(universe_rows(&runtime).len(), 1);
     runtime

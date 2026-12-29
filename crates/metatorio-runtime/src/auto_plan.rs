@@ -3,7 +3,6 @@
 //! 为每种机制枚举候选实例（配方 × 机器 × 插件组合 × 信塔配置 × 品质），
 //! 在这些候选内优化。按实际槽位枚举全部允许的插件多重集，包括部分填充。
 
-use crate::solve::ExpandedVarId;
 use metatorio_core::{
     Accessibility, Accessible, Context, IdWithQuality, LocalActivity, ModuleConfig, NORMAL_QUALITY,
     Temperature,
@@ -15,20 +14,6 @@ use metatorio_data::{
     FluidComponent, GeneratorComponent, ItemComponent, MiningDrillComponent, ModuleComponent,
     ReactorComponent, RecipeComponent, ResourceEntityComponent, RocketSiloComponent, TileComponent,
 };
-
-/// Keep the nonzero physical support in column order, including arbitrarily
-/// small upstream loads. Conversions have separate structural witnesses.
-/// The planner assigns zero-based dense IDs here, not document row IDs.
-pub(crate) fn used_candidates<T: Clone>(
-    candidates: &[T],
-    prim: impl IntoIterator<Item = (ExpandedVarId, f64)>,
-) -> Vec<T> {
-    prim.into_iter()
-        .filter(|(_, amount)| *amount != 0.)
-        .filter_map(|(id, _)| id.mechanic())
-        .map(|id| candidates[id.0 as usize].clone())
-        .collect()
-}
 
 /// 每个插件类别中「最好」的插件：`ModuleComponent.tier` 最大者。
 ///
@@ -1422,7 +1407,6 @@ mod tests {
     use super::*;
 
     use crate::document::AutoBeaconPlan;
-    use crate::id::MechanicId;
     use crate::prototype::effective_recipe_categories;
     use metatorio_core::BeaconConfig;
 
@@ -1784,29 +1768,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(effective_recipe_categories(&recipe), vec!["smelting"]);
-    }
-
-    #[test]
-    fn used_candidates_uses_the_vertex_support() {
-        // 回写集合 = LP 解的**支撑集**（amount ≠ 0），不再按用量阈值筛。
-        //
-        // 阈值那一版会把「用量远小于主目标」的必需上游机制误判成噪声丢掉：实测目标
-        // 1W 电力时整条核燃料链的用量在 1e-14 量级、低于绝对下限 1e-9，回写出去的
-        // 文档因此缺了反应堆的燃料生产者，随即「无解」。HiGHS 给的是精确顶点解，
-        // 没用到的变量精确为 0，支撑集本身就是干净的——不需要再筛。
-        //
-        // 辅助转换与物理索引 0 互不冲突。
-        let candidates = vec!["zero-id", "kept", "tiny", "tail", "zero"];
-        let prim = vec![
-            (ExpandedVarId::Conversion(0), 5.0),
-            (ExpandedVarId::Mechanic(MechanicId(0)), 1e-18),
-            (ExpandedVarId::Mechanic(MechanicId(1)), 2.0),
-            (ExpandedVarId::Mechanic(MechanicId(2)), 1e-12),
-            (ExpandedVarId::Mechanic(MechanicId(3)), 1e-8),
-            (ExpandedVarId::Mechanic(MechanicId(4)), 0.0),
-        ];
-        let filtered = used_candidates(&candidates, prim);
-        assert_eq!(filtered, vec!["zero-id", "kept", "tiny", "tail"]);
     }
 
     #[test]

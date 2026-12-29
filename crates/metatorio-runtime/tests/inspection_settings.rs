@@ -662,12 +662,12 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
         );
     }
     let job = r
-        .factory_calculation(P, FactoryId(2))
+        .calculation(P, FactoryId(2).into())
         .unwrap()
         .resolve()
         .unwrap();
     let located = r
-        .universe_calculation(P, UniverseId(3))
+        .calculation(P, UniverseId(3).into())
         .unwrap()
         .resolve()
         .unwrap();

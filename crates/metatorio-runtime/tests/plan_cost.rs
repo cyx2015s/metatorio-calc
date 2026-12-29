@@ -157,9 +157,12 @@ fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) ->
     for m in mechanics.iter().filter(|m| m.amount != 0.) {
         let preview =
             previews.row(scope.row(scope.index(m.mechanic).expect("active production row")));
-        let flow = preview
-            .flows
-            .unwrap_or_else(|| panic!("active production row has no column: {:?}", preview.error));
+        let flow = preview.expansion.flows.unwrap_or_else(|| {
+            panic!(
+                "active production row has no column: {:?}",
+                preview.expansion.error
+            )
+        });
         for (location, key, coefficient) in flow {
             let port = LocatedDualVar::new(location.expect("universe port"), key);
             record(&port, m.amount * coefficient);

@@ -30,8 +30,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
         const sync=await invoke(cmd,args);
         return {...sync, revision:rev, solve_generations:window.__scopeVersions(sync.update.document,rev)};
       }
-      if (cmd==='solve_universe') return {project:1,universe:7,revision:rev,
-        status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}};
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:1,universe:7,revision:rev,
+        status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}}};
       if (cmd!=='mechanic_preview_batch' || !('universe' in args.request.scope)) return invoke(cmd,args);
       const rows=args.rows;
       control.calls.push([rev,rows[0][0],rows.length]);

@@ -218,21 +218,44 @@ fn adjust(w: &mut World, scope: Entity, before: Rows, after: Rows) {
     }
 }
 
-fn increases(w: &World, project: Entity, store: &PrototypeStore) -> consistency::Increases {
-    let order = store.quality_order();
-    if order.len() < 2 {
-        return consistency::Increases::default();
+// The quality pass needs the same ordered entities as a numeric sync.
+fn scan_scopes(
+    w: &World,
+    project: Entity,
+    store: Option<&PrototypeStore>,
+    mut visit: impl FnMut(AnalysisScope, Entity),
+) -> consistency::Increases {
+    let mut scan = store.map(|s| (s, Scan::new(s.quality_order(), &Layer(w, project))));
+    for (scope, id) in scope_nodes(w, project) {
+        visit(scope, id);
+        if let Some((store, scan)) = &mut scan {
+            scan.scope(scope, &Layer(w, id), || {
+                part::<QualityRefs>(w, id).level(store)
+            });
+        }
     }
-    let mut scan = Scan::new(order, &Layer(w, project));
-    let scopes = nodes::<FactoryId>(w, project)
-        .map(|e| (AnalysisScope::Factory(*part(w, e)), e))
-        .chain(nodes::<UniverseId>(w, project).map(|e| (AnalysisScope::Universe(*part(w, e)), e)));
-    for (scope, id) in scopes {
-        scan.scope(scope, &Layer(w, id), || {
-            part::<QualityRefs>(w, id).level(store)
-        });
+    scan.map(|(_, scan)| scan.result).unwrap_or_default()
+}
+
+// Only legacy/offline projects with an implicit shared limit need to
+// revisit owner links: the last table may raise it for earlier siblings.
+fn emit_floors(
+    w: &World,
+    project: Entity,
+    required: consistency::Increases,
+    mut emit: impl FnMut(AnalysisScope, usize),
+) {
+    use crate::settings::fields::QualityLimit;
+    if required.shared > 0 {
+        for (scope, id) in scope_nodes(w, project) {
+            if matches!(part::<Setting<QualityLimit>>(w, id), Setting::Inherit(_)) {
+                emit(scope, required.shared);
+            }
+        }
     }
-    scan.result
+    for (scope, level) in required.local {
+        emit(scope, level);
+    }
 }
 
 impl DocumentWorld {
@@ -244,7 +267,10 @@ impl DocumentWorld {
         let id = self
             .project(project)
             .ok_or(RuntimeError::ProjectNotFound(project))?;
-        Ok(increases(&self.w, id, store))
+        if store.quality_order().len() < 2 {
+            return Ok(Default::default());
+        }
+        Ok(scan_scopes(&self.w, id, Some(store), |_, _| {}))
     }
 }
 
@@ -309,41 +335,54 @@ impl Edit<'_> {
 }
 
 impl DocumentWorld {
-    pub(in crate::state) fn implicit_quality(
+    /// Catalogs are captured in World order, omitting offline and single-
+    /// quality projects. Join that subsequence without an extra index.
+    pub(in crate::state) fn scope_metadata(
+        &self,
+        qualities: Vec<(ProjectId, Arc<PrototypeStore>)>,
+    ) -> (SolveGenerations, Vec<(ProjectId, AnalysisScope, usize)>) {
+        let mut stores = qualities.into_iter().peekable();
+        let mut versions = SolveGenerations::new();
+        let mut floors = Vec::new();
+        for owner in nodes::<ProjectId>(&self.w, self.root) {
+            let project = *part::<ProjectId>(&self.w, owner);
+            let store = stores
+                .next_if(|(id, _)| *id == project)
+                .map(|(_, store)| store);
+            let required = scan_scopes(&self.w, owner, store.as_deref(), |scope, id| {
+                versions.push((project, scope, self.dependencies(owner, id).solve));
+            });
+            emit_floors(&self.w, owner, required, |scope, level| {
+                floors.push((project, scope, level));
+            });
+        }
+        assert!(
+            stores.next().is_none(),
+            "quality sources out of World order"
+        );
+        (versions, floors)
+    }
+
+    // Only history compares two independently ordered publications.
+    pub(super) fn implicit_quality(
         &self,
         p: ProjectId,
         store: &PrototypeStore,
     ) -> consistency::ImplicitQuality {
-        use crate::settings::fields::QualityLimit;
-        let Ok(required) = self.increases(p, store) else {
+        let Some(owner) = self.project(p) else {
             return Default::default();
         };
+        if store.quality_order().len() < 2 {
+            return Default::default();
+        }
+        let required = scan_scopes(&self.w, owner, Some(store), |_, _| {});
         let mut out = consistency::ImplicitQuality {
             shared: required.shared,
             ..Default::default()
         };
-        let mut add = |scope, level| match scope {
-            AnalysisScope::Factory(f) => {
-                out.factories.insert(f, level);
-            }
-            AnalysisScope::Universe(u) => {
-                out.universes.insert(u, level);
-            }
-        };
-        if required.shared > 0 {
-            for scope in self.scope_ids(p) {
-                let e = self.scope(p, scope).expect("live scope");
-                if matches!(
-                    self.w.get::<Setting<QualityLimit>>(e),
-                    Some(Setting::Inherit(_))
-                ) {
-                    add(scope, required.shared);
-                }
-            }
-        }
-        for (scope, above) in required.local {
-            add(scope, above);
-        }
+        emit_floors(&self.w, owner, required, |scope, level| {
+            out.levels.insert(scope, level);
+        });
         out
     }
 }

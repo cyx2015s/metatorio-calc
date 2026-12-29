@@ -101,8 +101,7 @@ async fn both_scope_pages_warm_a_cold_catalog_before_issuing_the_edit_guard() {
             r.edit_guard(ProjectId(1)).unwrap()
         };
         assert_ne!(old.context_generation, 0);
-        let mut request = target.clone();
-        request["project"] = json!(1);
+        let request = json!({"project":1,"target":target});
         let page = response(mcp.get_planning_state(args(request)).await);
         assert!(page.get("context_error").is_none());
         assert_eq!(page["effective"]["settings"]["quality_limit"], "rare");
@@ -144,12 +143,12 @@ async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_to
         r.edit_guard(metatorio_runtime::ProjectId(1)).unwrap()
     };
     assert_ne!(offline.context_generation, 0);
-    for (query, key, amount) in [
-        (json!({"project":1,"factory":2}), "factory_document", 1.),
-        (json!({"project":1,"universe":3}), "universe", 2.),
+    for (query, amount) in [
+        (json!({"project":1,"target":{"factory":2}}), 1.),
+        (json!({"project":1,"target":{"universe":3}}), 2.),
     ] {
         let page = response(mcp.get_planning_state(args(query.clone())).await);
-        assert_eq!(page[key]["targets"][0]["amount"], amount);
+        assert_eq!(page["scope"]["targets"][0]["amount"], amount);
         assert_eq!(page["edit_guard"], json!(offline));
         assert_eq!(page["effective"]["settings"]["quality_limit"], "normal");
         assert_eq!(page["context_error"]["code"], "context-unavailable");
@@ -190,7 +189,7 @@ async fn late_catalog_failure_cannot_describe_a_replacement_workspace() {
     };
     replace();
     let loading = state.context_loads.lock("missing".into()).await;
-    let read = mcp.get_planning_state(args(json!({"project":1,"factory":2})));
+    let read = mcp.get_planning_state(args(json!({"project":1,"target":{"factory":2}})));
     tokio::pin!(read);
     tokio::select! {
         biased;

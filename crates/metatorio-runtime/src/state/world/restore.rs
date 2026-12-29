@@ -118,12 +118,10 @@ impl DocumentWorld {
         &self,
         project: ProjectId,
     ) -> impl Iterator<Item = AnalysisScope> + '_ {
-        let w = &self.w;
-        self.project(project).into_iter().flat_map(move |p| {
-            nodes::<FactoryId>(w, p)
-                .map(|e| AnalysisScope::Factory(*part(w, e)))
-                .chain(nodes::<UniverseId>(w, p).map(|e| AnalysisScope::Universe(*part(w, e))))
-        })
+        self.project(project)
+            .into_iter()
+            .flat_map(move |p| scope_nodes(&self.w, p))
+            .map(|(scope, _)| scope)
     }
 
     pub(in crate::state) fn context(&self, id: ProjectId) -> Option<&str> {

@@ -108,9 +108,9 @@ async fn template_discovery_is_paged_static_and_exclusive() {
         json!({"forms":true,"mechanic":3}),
         json!({"forms":true,"recompute":true}),
         json!({"forms":true,"check_machines":true}),
-        json!({"project":1,"factory":2,"mechanic":{"template":{"kind":"process"}}}),
-        json!({"project":1,"universe":6,"mechanic":{"template":{"kind":"process"}},"recompute":true}),
-        json!({"project":1,"factory":2,"mechanic":{"template":{"kind":"process"}},"picker":{"prototype":"machine"}}),
+        json!({"project":1,"target":{"factory":2},"mechanic":{"template":{"kind":"process"}}}),
+        json!({"project":1,"target":{"universe":6},"mechanic":{"template":{"kind":"process"}},"recompute":true}),
+        json!({"project":1,"target":{"factory":2},"mechanic":{"template":{"kind":"process"}},"picker":{"prototype":"machine"}}),
     ] {
         assert!(read(invalid.clone()).await.is_err(), "{invalid}");
     }
@@ -164,7 +164,7 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         // or from obtaining a guard against the published generation.
         let old = if kind == "factory" { 3 } else { 7 };
         let missing = payload(
-            read(json!({"project":1,(kind):scope,"mechanic":old}))
+            read(json!({"project":1,"target":{(kind):scope},"mechanic":old}))
                 .await
                 .unwrap(),
         );
@@ -179,8 +179,10 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
             template["location"] = json!({"kind":"space"});
         }
         let choices = || {
-            read(json!({"project":1,(kind):scope,"mechanic":template,
-            "picker":{"prototype":role},"limit":1,"offset":1}))
+            read(
+                json!({"project":1,"target":{(kind):scope},"mechanic":template,
+            "picker":{"prototype":role},"limit":1,"offset":1}),
+            )
         };
         let page = payload(choices().await.unwrap());
         assert_eq!(missing["edit_guard"], page["edit_guard"]);
@@ -192,7 +194,7 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         let mut trial = template.clone();
         trial["template"]["fields"] = json!([{"select":{"role":role,"value":key}}]);
         let proposed = payload(
-            read(json!({"project":1,(kind):scope,"mechanic":trial}))
+            read(json!({"project":1,"target":{(kind):scope},"mechanic":trial}))
                 .await
                 .unwrap(),
         );
@@ -234,7 +236,7 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         assert_eq!(receipt["created"]["mechanics"].as_array().unwrap().len(), 1);
         let id = &receipt["created"]["mechanics"][0];
         let row = payload(
-            read(json!({"project":1,(kind):scope,"mechanic":id}))
+            read(json!({"project":1,"target":{(kind):scope},"mechanic":id}))
                 .await
                 .unwrap(),
         );
@@ -255,7 +257,7 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
             assert_eq!(location, Some(&json!({"kind":"space"})));
         }
         let tail = payload(
-            read(json!({"project":1,(kind):scope,"mechanic":id,"offset":1,"limit":1}))
+            read(json!({"project":1,"target":{(kind):scope},"mechanic":id,"offset":1,"limit":1}))
                 .await
                 .unwrap(),
         );
@@ -335,7 +337,7 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
     for (kind, scope, mechanic) in [("factory", 2, 3), ("universe", 6, 7)] {
         let query = |role: &str| {
             mcp.get_planning_state(params(json!({
-            "project":1,(kind):scope,"mechanic":mechanic,"picker":{"prototype":role},
+            "project":1,"target":{(kind):scope},"mechanic":mechanic,"picker":{"prototype":role},
             "offset":1,"limit":1})))
         };
         assert!(query("machine").await.is_err());
@@ -376,7 +378,7 @@ async fn an_unbound_process_is_not_a_template_preview_and_returns_are_paged_sepa
     let read = |q| mcp.get_planning_state(params(q));
     let state = mcp.host.state();
     let before = state.runtime.lock().unwrap().state().checkpoint();
-    let mut request = json!({"project":1,"factory":2,"mechanic":{"template":{"kind":"process"}},
+    let mut request = json!({"project":1,"target":{"factory":2},"mechanic":{"template":{"kind":"process"}},
         "picker":{"prototype":"process"},"limit":1});
     let options = payload(read(request.clone()).await.unwrap());
     let key = &options["options"]["choices"][0]["process"];

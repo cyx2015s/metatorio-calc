@@ -166,8 +166,12 @@ fn edits(case: Case) -> [AppMessage; 2] {
 }
 
 fn generations(r: &Runtime) -> [u64; 2] {
-    let v = r.sync_document(None).solve_generations;
-    [v.factories[0].2, v.universes[0].2]
+    use analysis::AnalysisScope::{Factory, Universe};
+    let versions = r.sync_document(None).solve_generations;
+    let [(P, Factory(F), local), (P, Universe(U), remote)] = versions.as_slice() else {
+        panic!("unexpected scope keys: {versions:?}")
+    };
+    [*local, *remote]
 }
 
 fn commands(result: &DispatchResult) -> [bool; 2] {

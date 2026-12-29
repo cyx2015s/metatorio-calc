@@ -12,9 +12,9 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, FactoryAction, FactoryId, ProjectId, ProjectImport, RecipeProductivity, Runtime,
-    SettingAction, SolveStatus, TableAction, TargetAction, TargetId, UniverseAction, UniverseId,
-    UniverseSolveResult, UniverseSolveStatus, analysis::AnalysisScope, settings::fields,
-    solve::UniverseSnapshot,
+    ScopedSolution, SettingAction, SolveStatus, TableAction, TargetAction, TargetId,
+    UniverseAction, UniverseId, UniverseSolveResult, UniverseSolveStatus, analysis::AnalysisScope,
+    settings::fields, solve::UniverseSnapshot,
 };
 use serde_json::json;
 
@@ -180,8 +180,8 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
 
     // Retain jobs built against the two prepared matrices, then swap the
     // scopes' settings. The replacement jobs must recheck production rules.
-    let local_job = rt.factory_calculation(P, F).unwrap().resolve().unwrap();
-    let remote_job = rt.universe_calculation(P, U).unwrap().resolve().unwrap();
+    let local_job = rt.calculation(P, F.into()).unwrap().resolve().unwrap();
+    let remote_job = rt.calculation(P, U.into()).unwrap().resolve().unwrap();
     assert!(local_job.has_cached_accessibility() && remote_job.has_cached_accessibility());
     for (scope, all) in [
         (AnalysisScope::Factory(F), true),
@@ -195,8 +195,11 @@ fn a_scope_owns_its_research_even_for_target_only_jobs_and_late_replay() {
     }
     assert_eq!(amount(rt.solve_factory(P, F).unwrap()), 0.5);
     assert_eq!(load(rt.solve_universe(P, U).unwrap()), 1.);
-    let late_local = local_job.solve().unwrap();
-    let late_remote = remote_job.solve().unwrap();
+    let (ScopedSolution::Factory(late_local), ScopedSolution::Universe(late_remote)) =
+        (local_job.solve().unwrap(), remote_job.solve().unwrap())
+    else {
+        panic!("jobs changed scope")
+    };
     assert_eq!(late_local.revision, factory.revision);
     assert_eq!(late_remote.revision, universe.revision);
     assert_eq!(amount(late_local), 1.);
@@ -215,8 +218,8 @@ fn cancelled_cold_jobs_never_build_a_reachability_graph() {
     let rt = setup();
     let factory = rt.solve_snapshot_inputs(P, F).unwrap();
     let universe = rt.universe_snapshot_inputs(P, U).unwrap();
-    let local = rt.factory_calculation(P, F).unwrap().resolve().unwrap();
-    let remote = rt.universe_calculation(P, U).unwrap().resolve().unwrap();
+    let local = rt.calculation(P, F.into()).unwrap().resolve().unwrap();
+    let remote = rt.calculation(P, U.into()).unwrap().resolve().unwrap();
     assert!(!factory.graph().is_initialized());
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
@@ -225,7 +228,7 @@ fn cancelled_cold_jobs_never_build_a_reachability_graph() {
         assert!(factory.solve_with_environment().is_err());
         assert!(universe.solve().unwrap_err().contains("取消"));
         assert!(local.solve().is_err());
-        assert!(remote.solve().unwrap_err().contains("取消"));
+        assert!(remote.solve().unwrap_err().to_string().contains("取消"));
     });
     assert!(!factory.graph().is_initialized());
     assert!(!factory.has_cached_accessibility() && !universe.has_cached_accessibility());

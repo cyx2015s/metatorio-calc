@@ -21,7 +21,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     };
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (command === 'universe_sources') {window.__sourcePreviews++; return sources;}
-      if (command === 'solve_universe') return {project: 1, universe: 9, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
+      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{revision:0, project: 1, universe: 9, status: {status: 'solved', cost: 0, mechanics: [], flows: []}}};
       if (command === 'dispatch') {
         const a = args.message.action.action;
         const edit = window.__projectSetting(args.message)?.['set-value'];

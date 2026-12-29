@@ -33,14 +33,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
     const stamps = new Map();
     function versions() {
       const current = window.__scopeVersions(doc);
-      for (const [kind, entries] of Object.entries(current)) {
-        for (const entry of entries) {
-          const [, id] = entry;
-          const key = kind + '/' + id;
-          const rows = JSON.stringify(p[kind].find(scope => scope.id === id).mechanics);
-          if (stamps.get(key)?.rows !== rows) stamps.set(key, {rows, since: probe.revision});
-          entry[2] = stamps.get(key).since;
-        }
+      for (const entry of current) {
+        const [, target] = entry;
+        const kind = 'factory' in target ? 'factories' : 'universes';
+        const id = target.factory ?? target.universe, key = kind + '/' + id;
+        const rows = JSON.stringify(p[kind].find(scope => scope.id === id).mechanics);
+        if (stamps.get(key)?.rows !== rows) stamps.set(key, {rows, since: probe.revision});
+        entry[2] = stamps.get(key).since;
       }
       return current;
     }
@@ -54,10 +53,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
         solve_generations: versions(),
         update: { kind: 'full', document: structuredClone(doc) },
       };
-      if (cmd === 'solve_universe') return {
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{
         project: 1, universe: 9, revision: probe.revision, report: { context_generation: probe.game },
         status: { status: 'solved', cost: 0, mechanics: [], flows: [] },
-      };
+      }};
       if (cmd === 'machine_review') {
         probe.reads.push(structuredClone(args));
         const target = args.target;

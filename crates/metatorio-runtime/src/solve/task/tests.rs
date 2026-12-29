@@ -100,22 +100,14 @@ fn replacing_an_identical_workspace_changes_only_the_document_lifetime() {
     r.replace_workspace(RuntimeState::new(doc).unwrap())
         .unwrap();
     let original = r.factory_task(P, F).unwrap().resolve().unwrap();
-    let first = r
-        .factory_calculation(P, F)
-        .unwrap()
-        .numerical_key()
-        .unwrap();
+    let first = r.calculation(P, F.into()).unwrap().numerical_key().unwrap();
     let prior = r.state().read_snapshot();
     let before = r.edit_guard(P).unwrap();
     let next = r.state().clone();
     let unmounted = next.read_snapshot();
     r.replace_workspace(next).unwrap();
     let current = r.factory_task(P, F).unwrap().resolve().unwrap();
-    let second = r
-        .factory_calculation(P, F)
-        .unwrap()
-        .numerical_key()
-        .unwrap();
+    let second = r.calculation(P, F.into()).unwrap().numerical_key().unwrap();
     assert_eq!(r.active_context(), Some("game"));
     assert!(Arc::ptr_eq(&original.store, &current.store));
     assert!(original.graph().shares_index(current.graph()));

@@ -356,7 +356,7 @@ impl RuntimeState {
                 project: p,
                 path: None,
             });
-            // The shell returns the first solve of each kind. If restoring
+            // The shell returns the primary solve. If restoring
             // a single row changes the shared quality floor, lead with that
             // row's scope before scheduling its inherited peers.
             let primary = row.filter(|key| key.0 == p).map(|key| key.1);
@@ -450,7 +450,6 @@ impl RuntimeState {
         Ok(DispatchResult {
             notices: Vec::new(),
             existing_external_input: outcome.existing_external_input,
-            universe_solve: None,
             revision: self.session.revision,
             changed: outcome.changed,
             commands: outcome.commands,
@@ -879,8 +878,6 @@ pub struct DispatchResult {
     /// Add encountered this resource in the current scope. Its price was not changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_external_input: Option<ExistingExternalInput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub universe_solve: Option<crate::universe::UniverseSolveResult>,
     pub revision: u64,
     pub changed: bool,
     pub commands: Vec<RuntimeCommand>,

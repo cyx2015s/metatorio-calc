@@ -187,7 +187,7 @@ async fn poll(mcp: &MetatorioMcp, ids: &Value, limit: usize, offset: usize) -> V
     payload(
         mcp.get_planning_state(Parameters(
             serde_json::from_value(json!({
-                "project": ids["project"], "factory": ids["factory"],
+                "project": ids["project"], "target": {"factory":ids["factory"]},
                 "limit": limit, "offset": offset
             }))
             .unwrap(),
@@ -810,7 +810,7 @@ async fn repeated_planning_keeps_equivalent_document_revision() {
         .unwrap()
         .edit_guard(project)
         .unwrap();
-    spawn_auto_plan(mcp.host.clone(), factory, guard);
+    spawn_auto_plan(mcp.host.clone(), factory.into(), guard);
     assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
     let after = capture();
     assert_eq!(

@@ -7,12 +7,7 @@ use crate::{Diagnostic, UniverseAction};
 /// Last publication that changed the numerical inputs of each live scope.
 /// A metadata edit or pure reorder keeps its previous solution. A round trip
 /// via undo, including two changes a client did not see, still invalidates it.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
-pub struct SolveGenerations {
-    pub factories: Vec<(ProjectId, FactoryId, u64)>,
-    pub universes: Vec<(ProjectId, UniverseId, u64)>,
-}
+pub type SolveGenerations = Vec<(ProjectId, AnalysisScope, u64)>;
 
 fn expression_row(
     w: &World,
@@ -71,34 +66,6 @@ impl DocumentWorld {
             solve,
             planning: solve.max(local.planning).max(base.planning),
         }
-    }
-    fn scopes(&self, mut visit: impl FnMut(ProjectId, AnalysisScope, Dependencies)) {
-        let w = &self.w;
-        for p in nodes::<ProjectId>(w, self.root) {
-            let project = *part(w, p);
-            for e in nodes::<FactoryId>(w, p) {
-                visit(
-                    project,
-                    AnalysisScope::Factory(*part(w, e)),
-                    self.dependencies(p, e),
-                );
-            }
-            for e in nodes::<UniverseId>(w, p) {
-                visit(
-                    project,
-                    AnalysisScope::Universe(*part(w, e)),
-                    self.dependencies(p, e),
-                );
-            }
-        }
-    }
-    pub(in crate::state) fn solve_generations(&self) -> SolveGenerations {
-        let mut result = SolveGenerations::default();
-        self.scopes(|p, s, v| match s {
-            AnalysisScope::Factory(f) => result.factories.push((p, f, v.solve)),
-            AnalysisScope::Universe(u) => result.universes.push((p, u, v.solve)),
-        });
-        result
     }
     fn scope_versions(&self, p: ProjectId, scope: AnalysisScope) -> Option<Dependencies> {
         let project = self.project(p)?;
@@ -193,15 +160,12 @@ impl DocumentWorld {
         if old.shared != new.shared {
             set_default_revision(&mut self.w, project, fields::QualityLimit::KEY, revision);
         }
-        let affected = self
-            .scope_ids(p)
-            .filter(|scope| match scope {
-                AnalysisScope::Factory(f) => old.factories.get(f) != new.factories.get(f),
-                AnalysisScope::Universe(u) => old.universes.get(u) != new.universes.get(u),
+        let affected = scope_nodes(&self.w, project)
+            .filter_map(|(scope, id)| {
+                (old.levels.get(&scope) != new.levels.get(&scope)).then_some(id)
             })
             .collect::<Vec<_>>();
-        for &scope in &affected {
-            let id = scope_id(&self.w, project, scope).expect("live scope");
+        for &id in &affected {
             invalidate_inputs(&mut self.w, id, revision);
         }
         !affected.is_empty()

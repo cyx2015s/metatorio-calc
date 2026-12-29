@@ -91,7 +91,7 @@ impl Host for HeadlessHost {
     fn publish_solution(
         &self,
         _: metatorio_shell::host::WorkspaceId,
-        _: metatorio_shell::host::Solution<'_>,
+        _: &metatorio_shell::host::ScopedSolution,
     ) {
     }
 }

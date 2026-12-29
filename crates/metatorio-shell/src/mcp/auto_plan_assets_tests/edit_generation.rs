@@ -243,9 +243,9 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     assert!(guard["session"].is_string());
     assert!(guard["context_generation"].is_u64());
     for request in [
-        json!({"project":1,"factory":2}),
-        json!({"project":1,"factory":2,"mechanic":3,"recompute":true}),
-        json!({"project":1,"universe":4,"recompute":true}),
+        json!({"project":1,"target":{"factory":2}}),
+        json!({"project":1,"target":{"factory":2},"mechanic":3,"recompute":true}),
+        json!({"project":1,"target":{"universe":4},"recompute":true}),
     ] {
         let result = payload(read(request).await.unwrap());
         assert_eq!(result["edit_guard"], *guard);
@@ -280,7 +280,11 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
         host.state().runtime.lock().unwrap().state().checkpoint(),
         before
     );
-    let current = payload(read(json!({"project":1,"factory":2})).await.unwrap());
+    let current = payload(
+        read(json!({"project":1,"target":{"factory":2}}))
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         payload(edit("two", &current["edit_guard"]).await.unwrap())["changed"],
         true
@@ -356,17 +360,17 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     );
     assert!(full.mechanics[3].expansion.error.is_some());
     let table = payload(
-        mcp.get_planning_state(params(json!({"project":1,"universe":4})))
+        mcp.get_planning_state(params(json!({"project":1,"target":{"universe":4}})))
             .await
             .unwrap(),
     );
-    let rows = &table["universe"]["mechanics"];
+    let rows = &table["scope"]["mechanics"];
     assert_eq!(rows[0]["location"], planet);
     assert_eq!(rows[0]["mechanic"]["type"], "solar");
     assert_eq!(rows[0]["mechanic"]["machine"]["id"], "solar-panel");
     assert_eq!(rows[1]["mechanic"]["type"], "rocket-export");
     assert_eq!(rows[2]["mechanic"]["type"], "orbital-drop");
-    let request = |id| params(json!({"project":1,"universe":4,"mechanic":id}));
+    let request = |id| params(json!({"project":1,"target":{"universe":4},"mechanic":id}));
     for (index, expected) in full.mechanics.iter().enumerate() {
         let response = payload(
             mcp.get_planning_state(request(expected.id.0))
@@ -446,12 +450,12 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
     }
     impl Host for Swap {
         fn state(&self) -> &AppState {
-            let key = (ProjectId(1), FactoryId(2));
+            let key = (ProjectId(1), FactoryId(2).into());
             if (self.state.solve_jobs.has_validated_result(key)
                 || self
                     .state
-                    .universe_jobs
-                    .has_validated_result((key.0, metatorio_runtime::UniverseId(2))))
+                    .solve_jobs
+                    .has_validated_result((key.0, metatorio_runtime::UniverseId(2).into())))
                 && !self.replaced.swap(true, Ordering::SeqCst)
             {
                 let mut r = self.state.runtime.lock().unwrap();
@@ -481,7 +485,7 @@ async fn recompute_cannot_lend_a_guard_from_a_replacement_world() {
             replaced: AtomicBool::new(false),
         });
         let mcp = MetatorioMcp::for_tests(host.clone());
-        let request = json!({"project":1, (target):2, "recompute":true});
+        let request = json!({"project":1, "target":{(target):2}, "recompute":true});
         let answer = mcp.get_planning_state(params(request.clone())).await;
         assert!(host.replaced.load(Ordering::SeqCst));
         assert_eq!(
@@ -747,7 +751,11 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
         "id":1,"context_id":"asset","factories":[{"id":2},{"id":3}],"universes":[{"id":4}]}]}))
         .unwrap();
     let read = |request| mcp.get_planning_state(params(request));
-    let initial = payload(read(json!({"project":1,"factory":2})).await.unwrap());
+    let initial = payload(
+        read(json!({"project":1,"target":{"factory":2}}))
+            .await
+            .unwrap(),
+    );
     let set = |target, amount: f64, guard: &Value| {
         mcp.dispatch(params(json!({
             "message":{"scope":"settings","action":{"project":1,"target":target,
@@ -773,9 +781,9 @@ async fn per_factory_settings_and_effective_reads_share_the_same_document_and_gu
         json!(["mining_productivity"])
     );
     for (request, cost) in [
-        (json!({"project":1,"factory":2}), 0.5),
-        (json!({"project":1,"factory":3}), 0.0),
-        (json!({"project":1,"universe":4}), 0.8),
+        (json!({"project":1,"target":{"factory":2}}), 0.5),
+        (json!({"project":1,"target":{"factory":3}}), 0.0),
+        (json!({"project":1,"target":{"universe":4}}), 0.8),
     ] {
         let value = payload(read(request).await.unwrap());
         assert_eq!(value["effective"]["settings"]["mining_productivity"], cost);
@@ -806,15 +814,23 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     })).unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     for invalid in [
+        json!({"project":1,"target":{"factory":2,"universe":6},"check_machines":true}),
+        json!({"project":1,"target":{"factory":2,"universe":6},"mechanic":3,"picker":{"prototype":"machine"}}),
+        json!({"project":1,"factory":2}),
+    ] {
+        assert!(serde_json::from_value::<PlanningStateParams>(invalid).is_err());
+    }
+    for invalid in [
         json!({"check_machines":true}),
-        json!({"project":1,"factory":2,"universe":6,"check_machines":true}),
-        json!({"project":1,"factory":2,"recompute":true,"check_machines":true}),
-        json!({"project":1,"factory":2,"mechanic":3,"check_machines":true}),
+        json!({"project":1,"target":{"factory":2},"recompute":true,"check_machines":true}),
+        json!({"project":1,"target":{"factory":2},"mechanic":3,"check_machines":true}),
     ] {
         assert!(read(invalid).await.is_err());
     }
     let page = |offset| {
-        read(json!({"project":1,"factory":2,"check_machines":true,"limit":1,"offset":offset}))
+        read(
+            json!({"project":1,"target":{"factory":2},"check_machines":true,"limit":1,"offset":offset}),
+        )
     };
     let first = payload(page(0).await.unwrap());
     let next = payload(page(1).await.unwrap());
@@ -825,7 +841,7 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
     let guard = &first["edit_guard"];
     assert_eq!(guard, &next["edit_guard"]);
     let universe = payload(
-        read(json!({"project":1,"universe":6,"check_machines":true}))
+        read(json!({"project":1,"target":{"universe":6},"check_machines":true}))
             .await
             .unwrap(),
     );
@@ -905,16 +921,18 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
         .unwrap();
     let read = |request| mcp.get_planning_state(params(request));
     let plants = payload(
-        read(json!({"project":1,"factory":2,"mechanic":7,"picker":{"prototype":"item"}}))
-            .await
-            .unwrap(),
+        read(
+            json!({"project":1,"target":{"factory":2},"mechanic":7,"picker":{"prototype":"item"}}),
+        )
+        .await
+        .unwrap(),
     );
     let seeds = plants["options"]["names"].as_array().unwrap();
     assert!(seeds.contains(&json!("yumako-seed")));
     assert!(!seeds.contains(&json!("yumako")));
     let template = json!({"template":{"kind":"plant","fields":[]}});
     let initial = payload(
-        read(json!({"project":1,"factory":2,"mechanic":template,"picker":{"prototype":"item"}}))
+        read(json!({"project":1,"target":{"factory":2},"mechanic":template,"picker":{"prototype":"item"}}))
             .await
             .unwrap(),
     );
@@ -922,14 +940,16 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     assert_eq!(initial["options"], plants["options"]);
     assert_eq!(initial["edit_guard"], plants["edit_guard"]);
     let cargo = payload(
-        read(json!({"project":1,"universe":2,"mechanic":7,"picker":{"prototype":"item"}}))
-            .await
-            .unwrap(),
+        read(
+            json!({"project":1,"target":{"universe":2},"mechanic":7,"picker":{"prototype":"item"}}),
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(cargo.get("options"), Some(&Value::Null));
     assert_eq!(plants["edit_guard"], cargo["edit_guard"]);
     let first_item = |scope: &str, location: Value| {
-        read(json!({"project":1,(scope):2,
+        read(json!({"project":1,"target":{(scope):2},
         "mechanic":{"template":{"kind":"orbital-drop"},"location":location},"picker":{"prototype":"item"}}))
     };
     assert!(first_item("factory", Value::Null).await.is_err());
@@ -947,9 +967,11 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     assert_eq!(initial_cargo.get("options"), Some(&Value::Null));
     assert_eq!(initial_cargo["edit_guard"], cargo["edit_guard"]);
     let spoil = payload(
-        read(json!({"project":1,"factory":2,"mechanic":8,"picker":{"prototype":"item"}}))
-            .await
-            .unwrap(),
+        read(
+            json!({"project":1,"target":{"factory":2},"mechanic":8,"picker":{"prototype":"item"}}),
+        )
+        .await
+        .unwrap(),
     );
     // This item expires on a timer but has no named spoil product.
     assert!(
@@ -959,7 +981,7 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
             .contains(&json!("biter-egg"))
     );
     let fuel = payload(
-        read(json!({"project":1,"universe":2,"mechanic":8,"picker":{"prototype":"fluid"}}))
+        read(json!({"project":1,"target":{"universe":2},"mechanic":8,"picker":{"prototype":"fluid"}}))
             .await
             .unwrap(),
     );
@@ -967,9 +989,11 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     assert!(names.contains(&json!("thruster-fuel")));
     assert!(!names.contains(&json!("water")));
     assert!(
-        read(json!({"project":1,"universe":2,"mechanic":8,"picker":{"prototype":"item"}}))
-            .await
-            .is_err()
+        read(
+            json!({"project":1,"target":{"universe":2},"mechanic":8,"picker":{"prototype":"item"}})
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -988,18 +1012,17 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     let read = |request| mcp.get_planning_state(params(request));
     for invalid in [
         json!({"picker":{"prototype":"machine"},"mechanic":3}),
-        json!({"project":1,"factory":2,"picker":{"prototype":"machine"}}),
-        json!({"project":1,"factory":2,"universe":6,"mechanic":3,"picker":{"prototype":"machine"}}),
-        json!({"project":1,"factory":2,"mechanic":3,"picker":{"prototype":"machine"},"recompute":true}),
-        json!({"project":1,"factory":2,"mechanic":3,"picker":{"prototype":"machine"},"check_machines":true}),
-        json!({"project":1,"factory":2,"mechanic":7,"picker":{"prototype":"machine"}}),
-        json!({"project":1,"universe":6,"mechanic":8,"picker":{"prototype":"machine"}}),
-        json!({"project":1,"universe":6,"mechanic":7,"picker":{"beacon-module":{"beacon":0}}}),
+        json!({"project":1,"target":{"factory":2},"picker":{"prototype":"machine"}}),
+        json!({"project":1,"target":{"factory":2},"mechanic":3,"picker":{"prototype":"machine"},"recompute":true}),
+        json!({"project":1,"target":{"factory":2},"mechanic":3,"picker":{"prototype":"machine"},"check_machines":true}),
+        json!({"project":1,"target":{"factory":2},"mechanic":7,"picker":{"prototype":"machine"}}),
+        json!({"project":1,"target":{"universe":6},"mechanic":8,"picker":{"prototype":"machine"}}),
+        json!({"project":1,"target":{"universe":6},"mechanic":7,"picker":{"beacon-module":{"beacon":0}}}),
     ] {
         assert!(read(invalid.clone()).await.is_err(), "{invalid}");
     }
     let full = payload(
-        read(json!({"project":1,"universe":6,"mechanic":7,"picker":{"prototype":"machine"}}))
+        read(json!({"project":1,"target":{"universe":6},"mechanic":7,"picker":{"prototype":"machine"}}))
             .await
             .unwrap(),
     );
@@ -1008,7 +1031,7 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     assert!(!names.contains(&json!("stone-furnace")));
     assert!(names.len() >= 2);
     for (i, name) in names.iter().enumerate() {
-        let part=payload(read(json!({"project":1,"factory":2,"mechanic":3,"picker":{"prototype":"machine"},"limit":1,"offset":i})).await.unwrap());
+        let part=payload(read(json!({"project":1,"target":{"factory":2},"mechanic":3,"picker":{"prototype":"machine"},"limit":1,"offset":i})).await.unwrap());
         assert_eq!(
             part["options"],
             json!({"kind":"prototype","role":"machine","names":[name]})
@@ -1017,7 +1040,8 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
         assert_eq!(part["page"]["truncated"], json!(["options.names"]));
         assert_eq!(part["edit_guard"], full["edit_guard"]);
     }
-    let modules = || read(json!({"project":1,"factory":2,"mechanic":3,"picker":"module"}));
+    let modules =
+        || read(json!({"project":1,"target":{"factory":2},"mechanic":3,"picker":"module"}));
     assert_eq!(payload(modules().await.unwrap())["options"], Value::Null);
     let message = json!({"scope":"edit","action":{"project":1,"target":{"factory":2},
         "action":{"mechanic":{"mechanic":3,"action":{"select":{"role":"machine","value":{"id":"assembling-machine-2","quality":"normal"}}}}}}});
@@ -1038,7 +1062,7 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     );
     assert_ne!(now["edit_guard"], full["edit_guard"]);
     let tower = |offset: usize| {
-        read(json!({"project":1,"factory":2,"mechanic":3,
+        read(json!({"project":1,"target":{"factory":2},"mechanic":3,
         "picker":{"beacon":{"beacon":null}}, "limit":1,"offset":offset}))
     };
     let first = payload(tower(0).await.unwrap());
@@ -1050,7 +1074,7 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     let end = payload(tower(total as usize).await.unwrap());
     assert_eq!(end["options"]["choices"], json!([]));
     assert!(
-        read(json!({"project":1,"factory":2,"mechanic":3,
+        read(json!({"project":1,"target":{"factory":2},"mechanic":3,
         "picker":{"beacon":{"beacon":0}}}))
         .await
         .is_err()

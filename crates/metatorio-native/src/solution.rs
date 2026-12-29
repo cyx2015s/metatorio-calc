@@ -2,10 +2,9 @@
 use crate::project::Scope;
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_runtime::{
-    MechanicId, SolveStatus, UniverseSolveStatus,
-    solve::{SolveDiagnostics, WorkspaceId},
+    MechanicId, ScopedSolution,
+    solve::{ProductionStatus, SolveDiagnostics, WorkspaceId},
 };
-use metatorio_shell::host::Solution;
 use std::collections::HashMap;
 
 pub(crate) struct Readings {
@@ -138,59 +137,49 @@ pub(crate) fn unit(flow: &DualVar) -> &'static str {
     if flow.is_energy() { "W" } else { "/s" }
 }
 
+fn readings<M, F>(
+    status: &ProductionStatus<M, F>,
+    report: &SolveDiagnostics,
+    load: impl Fn(&M) -> (MechanicId, f64),
+    caption: impl Fn(&F) -> String,
+) -> Result<Readings, String> {
+    match status {
+        ProductionStatus::Solved {
+            cost,
+            mechanics,
+            flows,
+        } => Ok(Readings {
+            cost: *cost,
+            transactions: transactions(report),
+            loads: mechanics.iter().map(load).collect(),
+            flows: flows.iter().map(|b| (caption(&b.flow), b.amount)).collect(),
+        }),
+        ProductionStatus::NotSolved { description, .. } => Err(description.clone()),
+    }
+}
+
 impl ResultView {
-    pub fn new(workspace: WorkspaceId, solution: Solution<'_>) -> Self {
-        let (scope, revision, report, readings) = match solution {
-            Solution::Factory(r) => (
-                Scope::new(r.project, r.factory),
-                r.revision,
-                &r.report,
-                match &r.status {
-                    SolveStatus::Solved {
-                        cost,
-                        mechanics,
-                        flows,
-                    } => Ok(Readings {
-                        cost: *cost,
-                        transactions: transactions(&r.report),
-                        loads: mechanics.iter().map(|m| (m.mechanic, m.amount)).collect(),
-                        flows: flows
-                            .iter()
-                            .map(|b| (format!("{}  {}", label(&b.flow), unit(&b.flow)), b.amount))
-                            .collect(),
-                    }),
-                    SolveStatus::NotSolved { description, .. } => Err(description.clone()),
-                },
+    pub fn new(workspace: WorkspaceId, solution: &ScopedSolution) -> Self {
+        let (project, target) = solution.scope_key();
+        let report = solution.report();
+        let readings = match solution {
+            ScopedSolution::Factory(r) => readings(
+                &r.status,
+                report,
+                |m| (m.mechanic, m.amount),
+                |flow| format!("{}  {}", label(flow), unit(flow)),
             ),
-            Solution::Universe(r) => (
-                Scope::new(r.project, r.universe),
-                r.revision,
-                &r.report,
-                match &r.status {
-                    UniverseSolveStatus::Solved {
-                        cost,
-                        mechanics,
-                        flows,
-                    } => Ok(Readings {
-                        cost: *cost,
-                        transactions: transactions(&r.report),
-                        loads: mechanics.iter().map(|m| (m.mechanic, m.amount)).collect(),
-                        flows: flows
-                            .iter()
-                            .map(|b| {
-                                (
-                                    format!(
-                                        "{} · {}  {}",
-                                        b.flow.location,
-                                        label(&b.flow.flow),
-                                        unit(&b.flow.flow)
-                                    ),
-                                    b.amount,
-                                )
-                            })
-                            .collect(),
-                    }),
-                    UniverseSolveStatus::NotSolved { description, .. } => Err(description.clone()),
+            ScopedSolution::Universe(r) => readings(
+                &r.status,
+                report,
+                |m| (m.mechanic, m.amount),
+                |flow| {
+                    format!(
+                        "{} · {}  {}",
+                        flow.location,
+                        label(&flow.flow),
+                        unit(&flow.flow)
+                    )
                 },
             ),
         };
@@ -202,9 +191,9 @@ impl ResultView {
         }
         Self {
             workspace,
-            revision,
+            revision: solution.revision(),
             context_generation: report.context_generation,
-            scope,
+            scope: Scope::new(project, target),
             readings,
             notices,
         }
@@ -216,13 +205,14 @@ mod tests {
     use super::*;
     use metatorio_core::Location;
     use metatorio_runtime::{
-        FactoryId, ProjectId, Runtime, SolveResult, UniverseId, UniverseSolveResult,
+        FactoryId, ProjectId, Runtime, SolveResult, SolveStatus, UniverseId, UniverseSolveResult,
+        UniverseSolveStatus,
         analysis::{Resource, SupplyUsage},
     };
 
-    fn render(result: Solution<'_>) -> Vec<String> {
+    fn render(result: ScopedSolution) -> Vec<String> {
         let version = Runtime::new().input_version();
-        let readings = ResultView::new(version.workspace_id(), result)
+        let readings = ResultView::new(version.workspace_id(), &result)
             .readings
             .unwrap();
         assert!(
@@ -273,7 +263,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let text = render(Solution::Factory(&result));
+        let text = render(ScopedSolution::Factory(result));
         for expected in ["实际外供 · A", "3 /s", "费用 3", "无机制净流量"] {
             assert!(text.iter().any(|s| s == expected), "{text:?}");
         }
@@ -311,7 +301,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let text = render(Solution::Universe(&result));
+        let text = render(ScopedSolution::Universe(result));
         for expected in [
             "fulgora",
             "实际处置",

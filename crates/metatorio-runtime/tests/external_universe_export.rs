@@ -77,7 +77,7 @@ fn prepare(override_for_soplex: bool) {
             let errors: Vec<_> = preview
                 .mechanics
                 .iter()
-                .filter_map(|m| m.error.as_ref())
+                .filter_map(|m| m.expansion.error.as_ref())
                 .collect();
             assert!(
                 errors.is_empty(),
@@ -117,7 +117,7 @@ fn prepare(override_for_soplex: bool) {
                 preview
                     .mechanics
                     .iter()
-                    .map(|m| m.flows.as_ref().map_or(0, Vec::len))
+                    .map(|m| m.expansion.flows.as_ref().map_or(0, Vec::len))
                     .sum::<usize>(),
                 status
             );

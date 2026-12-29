@@ -413,17 +413,7 @@ pub(crate) fn solve_universe_probe(
     inputs: &UniverseInputs<'_>,
     universe: &UniverseFrame,
 ) -> Result<UniverseSolveResult, String> {
-    solve_universe_inner(inputs, universe, None, None, |_| {})
-}
-
-pub(crate) fn solve_universe_inner(
-    inputs: &UniverseInputs<'_>,
-    universe: &UniverseFrame,
-    session: Option<&metatorio_solver::EditSession>,
-    support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
-    progress: impl FnMut(metatorio_production::ProblemSize),
-) -> Result<UniverseSolveResult, String> {
-    solve_model(inputs, universe, session, support, progress, None)
+    solve_universe_inner(inputs, universe, None, None, None)
 }
 
 pub(crate) struct PreparedUniverse {
@@ -440,23 +430,17 @@ pub(crate) fn solve_for_calculation(
 ) -> Result<(UniverseSolveResult, Option<PreparedUniverse>), String> {
     let mut model = None;
     let universe = inputs.parts().2;
-    let result = solve_model(
-        inputs,
-        universe,
-        Some(session),
-        None,
-        |_| {},
-        Some(&mut model),
-    )?;
+    let result = solve_universe_inner(inputs, universe, Some(session), None, Some(&mut model))?;
     Ok((result, model))
 }
 
-fn solve_model(
+/// Manual edits and cleanup already carry physical rows. Compact or
+/// provider-selected candidates never enter the editor readout pipeline.
+pub(crate) fn solve_universe_inner(
     inputs: &UniverseInputs<'_>,
     universe: &UniverseFrame,
     session: Option<&metatorio_solver::EditSession>,
-    support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
-    progress: impl FnMut(metatorio_production::ProblemSize),
+    witnesses: Option<&mut Vec<MechanicId>>,
     output: Option<&mut Option<PreparedUniverse>>,
 ) -> Result<UniverseSolveResult, String> {
     let (store, project, _, _) = inputs.parts();
@@ -468,13 +452,10 @@ fn solve_model(
         inputs,
         universe,
         universe.budgets.iter().map(|b| &b.metric),
-        support
-            .as_ref()
-            .map_or(&crate::auto_plan::Enumeration::Physical, |(rows, _)| *rows),
+        &crate::auto_plan::Enumeration::Physical,
         None,
         Some(&mut origins),
     )?;
-    let witnesses = support.map(|(_, ids)| ids);
     let conversions = witnesses
         .as_ref()
         .map(|_| {
@@ -493,7 +474,7 @@ fn solve_model(
     let direct = problem.target.len() - universe.target_expressions.len();
     let (mut solution, budgets) = if universe.budgets.is_empty() && !routing.ambiguous() {
         (
-            problem.solve_and_prepare(session, progress, output.as_ref().map(|_| &mut prepared)),
+            problem.solve_and_prepare(session, |_| {}, output.as_ref().map(|_| &mut prepared)),
             vec![],
         )
     } else {
@@ -504,7 +485,7 @@ fn solve_model(
             &mapping,
             &routing.exclusive,
             session,
-            progress,
+            |_| {},
         )
         .map_err(|e| e.to_string())?
     };
@@ -799,10 +780,9 @@ pub(crate) mod tests {
                 }
                 let snap = r.universe_snapshot_inputs(project.id, universe.id).unwrap();
                 let inputs = snap.universe_inputs();
-                let warm =
-                    solve_universe_inner(&inputs, snap.frame(), Some(&session), None, |_| {})
-                        .unwrap();
-                let cold = solve_universe_inner(&inputs, snap.frame(), None, None, |_| {}).unwrap();
+                let warm = solve_universe_inner(&inputs, snap.frame(), Some(&session), None, None)
+                    .unwrap();
+                let cold = solve_universe_inner(&inputs, snap.frame(), None, None, None).unwrap();
                 let prepared = r.solve_universe(project.id, universe.id).unwrap();
                 // Compare the full ordered mapping, including the space
                 // producer and the drop amount, site, physical rate and cost.

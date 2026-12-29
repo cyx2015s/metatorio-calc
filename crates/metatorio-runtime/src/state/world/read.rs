@@ -85,15 +85,11 @@ impl ReadSnapshot {
 
     pub fn scopes(&self, project: ProjectId) -> impl Iterator<Item = (AnalysisScope, &str)> {
         let w = &self.0.w;
-        self.0.project(project).into_iter().flat_map(move |p| {
-            let name = move |id| part::<Title>(w, id).0.as_str();
-            nodes::<FactoryId>(w, p)
-                .map(move |id| (AnalysisScope::Factory(*part(w, id)), name(id)))
-                .chain(
-                    nodes::<UniverseId>(w, p)
-                        .map(move |id| (AnalysisScope::Universe(*part(w, id)), name(id))),
-                )
-        })
+        self.0
+            .project(project)
+            .into_iter()
+            .flat_map(move |p| scope_nodes(w, p))
+            .map(move |(scope, id)| (scope, part::<Title>(w, id).0.as_str()))
     }
 
     pub fn scope(&self, project: ProjectId, target: AnalysisScope) -> Option<ReadScope<'_>> {

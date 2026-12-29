@@ -355,10 +355,8 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     let paths = [se_exposure()];
     let state = AppState::from_groups(
         metatorio_bundle::BUNDLED.loaders([se_exposure().with_file_name("missing.json")]),
-        metatorio_bundle::BUNDLED.inspection_group_for(
-            &metatorio_bundle::configured_games().unwrap(),
-            &paths,
-        ),
+        metatorio_bundle::BUNDLED
+            .inspection_group_for(&metatorio_bundle::configured_games().unwrap(), &paths),
     );
     let (mcp, request, before) = fixture(state);
     assert!(app::activity_loaders(mcp.host.state()).is_err());
@@ -471,10 +469,8 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
     ] {
         let (mcp, request, before) = fixture(AppState::from_groups(
             metatorio_bundle::BUNDLED.loaders([&twin]),
-            metatorio_bundle::BUNDLED.inspection_group_for(
-                &metatorio_bundle::configured_games().unwrap(),
-                &paths,
-            ),
+            metatorio_bundle::BUNDLED
+                .inspection_group_for(&metatorio_bundle::configured_games().unwrap(), &paths),
         ));
         let state = mcp.host.state();
         assert!(
@@ -525,7 +521,11 @@ async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarde
         assert!(items.next().is_none());
     }
     assert!(before.get("inspection_settings").is_none());
-    let initial = payload(read(json!({"project":1,"factory":2})).await.unwrap());
+    let initial = payload(
+        read(json!({"project":1,"target":{"factory":2}}))
+            .await
+            .unwrap(),
+    );
     assert_eq!(initial["effective"]["inspection_settings"][key], "false");
     let args = Parameters(serde_json::from_value(json!({
         "expected": before["edit_guard"],
@@ -534,15 +534,15 @@ async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarde
     let _receipt = payload(mcp.dispatch(args).await.unwrap());
     let project = payload(read(json!({"project":1})).await.unwrap());
     assert_eq!(project["inspection_settings"][key], "true");
-    let factory = payload(read(json!({"project":1, "factory":2})).await.unwrap());
+    let factory = payload(
+        read(json!({"project":1, "target":{"factory":2}}))
+            .await
+            .unwrap(),
+    );
     assert_eq!(factory["effective"]["inspection_settings"][key], "true");
     assert_eq!(factory["effective"]["inspection_settings"][review], "true");
     assert!(project["inspection_settings"].get(review).is_none());
-    assert!(
-        factory["factory_document"]
-            .get("inspection_settings")
-            .is_none()
-    );
+    assert!(factory["scope"].get("inspection_settings").is_none());
     let next_page = payload(
         read(json!({"project":1,"limit":1,"offset":1}))
             .await

@@ -153,21 +153,37 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     );
 }
 
+fn stamp(stamps: &state::SolveGenerations, scope: impl Into<analysis::AnalysisScope>) -> u64 {
+    let scope = scope.into();
+    stamps
+        .iter()
+        .find_map(|&(project, s, v)| (project == ProjectId(1) && s == scope).then_some(v))
+        .expect("missing scope")
+}
+
 fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
     let sync = state.sync_document(Some(old.revision()));
     assert_eq!(sync.revision, state.revision());
     assert_eq!(sync.history, state.history_status());
     let stamps = &sync.solve_generations;
-    let factories = state.project_rows().flat_map(|p| {
+    let expected = state.project_rows().flat_map(|p| {
         p.factories()
-            .map(move |(id, scope)| (p.id(), id, scope.solve_version()))
+            .map(move |(id, scope)| {
+                (
+                    p.id(),
+                    analysis::AnalysisScope::Factory(id),
+                    scope.solve_version(),
+                )
+            })
+            .chain(p.universes().map(move |(id, scope)| {
+                (
+                    p.id(),
+                    analysis::AnalysisScope::Universe(id),
+                    scope.solve_version(),
+                )
+            }))
     });
-    let universes = state.project_rows().flat_map(|p| {
-        p.universes()
-            .map(move |(id, scope)| (p.id(), id, scope.solve_version()))
-    });
-    assert!(factories.eq(stamps.factories.iter().copied()));
-    assert!(universes.eq(stamps.universes.iter().copied()));
+    assert!(expected.eq(stamps.iter().copied()));
     let update = serde_json::to_value(&sync.update).unwrap();
     assert_eq!(update["kind"], kind);
     let mut actual = serde_json::to_value(old.editor_document()).unwrap();
@@ -210,18 +226,15 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
         "scalar" => {
             let project = &mut actual["projects"][0];
             assert_eq!(update["project"], project["id"]);
-            let (table, owner, since) = if let Some(f) = update["scope"].get("factory") {
-                ("factories", f, stamps.factories[0].2)
-            } else {
-                (
-                    "universes",
-                    &update["scope"]["universe"],
-                    stamps.universes[0].2,
-                )
+            let target: analysis::AnalysisScope =
+                serde_json::from_value(update["scope"].clone()).unwrap();
+            assert!(stamp(stamps, target) > old.revision());
+            let (table, owner) = match target {
+                analysis::AnalysisScope::Factory(f) => ("factories", f.0),
+                analysis::AnalysisScope::Universe(u) => ("universes", u.0),
             };
-            assert!(since > old.revision());
             let scope = &mut project[table][0];
-            assert_eq!(&scope["id"], owner);
+            assert_eq!(scope["id"], owner);
             let cell = &update["cell"];
             let (list, field) = match cell["kind"].as_str().unwrap() {
                 "amount" => ("targets", "amount"),
@@ -537,11 +550,11 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
     r.dispatch(price(4.0)).unwrap();
     verify(r.state(), &fresh, "universe-table");
     let pinned = pinned();
-    assert!(pinned.solve_generations.universes[0].2 <= fresh.revision());
+    assert!(stamp(&pinned.solve_generations, UniverseId(3)) <= fresh.revision());
     let reordered = serde_json::to_value(pinned.update).unwrap();
     assert_eq!(reordered["table"]["external_inputs"][0]["penalty"], 11.0);
     let repriced = r.sync_document(Some(fresh.revision()));
-    assert!(repriced.solve_generations.universes[0].2 > fresh.revision());
+    assert!(stamp(&repriced.solve_generations, UniverseId(3)) > fresh.revision());
 }
 
 #[test]
@@ -607,9 +620,11 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
             assert!(s.dispatch(at(edit)).unwrap().changed);
             verify(&s, &before, kind);
             let stamps = s.sync_document(Some(before.revision())).solve_generations;
-            let local = kind == "factory-table";
-            assert_eq!(stamps.factories[0].2 > before.revision(), local);
-            assert_eq!(stamps.universes[0].2 > before.revision(), !local);
+            assert_eq!(stamps.len(), 2);
+            for (p, key, version) in stamps {
+                assert_eq!(p, ProjectId(1));
+                assert_eq!(version > before.revision(), key == scope);
+            }
             let after = s.read_snapshot();
             s.undo().unwrap();
             verify(&s, &after, kind);
@@ -663,7 +678,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     verify(&s, &aba, "factory-table");
     assert_eq!(s.read_snapshot().export_document(), aba.export_document());
     let sync = s.sync_document(Some(aba.revision()));
-    assert!(sync.solve_generations.factories[0].2 > aba.revision());
+    assert!(stamp(&sync.solve_generations, FactoryId(2)) > aba.revision());
     let start = s.read_snapshot();
     // A scalar on a removed row must not transfer to the sibling taking its
     // position. The later scalar explicitly names the repaired ID.
@@ -766,7 +781,7 @@ fn raising_the_shared_quality_ceiling_cannot_be_reported_as_a_table_only_edit() 
         .unwrap();
     verify(runtime.state(), &before, "full");
     let sync = runtime.sync_document(Some(before.revision()));
-    assert!(sync.solve_generations.universes[0].2 > before.revision());
+    assert!(stamp(&sync.solve_generations, UniverseId(3)) > before.revision());
     assert_eq!(
         serde_json::to_value(sync.update).unwrap()["document"]["projects"][0]["settings"]["quality_limit"],
         "rare"
@@ -1342,7 +1357,11 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
         let v = state
             .sync_document(Some(state.revision()))
             .solve_generations;
-        [v.factories[0].2, v.universes[0].2, v.universes[1].2]
+        [
+            stamp(&v, FactoryId(2)),
+            stamp(&v, UniverseId(3)),
+            stamp(&v, UniverseId(7)),
+        ]
     };
     let mut edit = |message: AppMessage, affected: [bool; 3]| {
         let before = versions(&state);
@@ -1513,10 +1532,13 @@ fn project_setting_stamps_follow_only_the_scopes_that_inherit_the_field() {
         for base in [None, Some(s.revision())] {
             let v = s.sync_document(base).solve_generations;
             assert_eq!(
-                v.factories,
-                [(project, FactoryId(2), 0), (project, FactoryId(3), since)]
+                v,
+                [
+                    (project, FactoryId(2).into(), 0),
+                    (project, FactoryId(3).into(), since),
+                    (project, UniverseId(9).into(), since),
+                ]
             );
-            assert_eq!(v.universes, [(project, UniverseId(9), since)]);
         }
     };
     let edit = |action| AppMessage::Settings {

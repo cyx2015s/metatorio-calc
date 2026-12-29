@@ -22,7 +22,12 @@ impl Host for Recorder {
     }
     fn emit(&self, event: &str, payload: Value) {
         if event == "solve-result" {
-            *self.solved.lock().unwrap() = Some(serde_json::from_value(payload).unwrap());
+            let metatorio_runtime::ScopedSolution::Factory(result) =
+                serde_json::from_value(payload).unwrap()
+            else {
+                panic!("wrong scope")
+            };
+            *self.solved.lock().unwrap() = Some(result);
         }
     }
 }
@@ -52,7 +57,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     // which task runs first can let a re-solve slip past the edit.
     let queued = mcp.host.clone();
     let (acquired, ready) = tokio::sync::oneshot::channel();
-    let writer = host.state.solve_jobs.run_once((P, F), move || {
+    let writer = host.state.solve_jobs.run_once((P, F.into()), move || {
         acquired.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -69,7 +74,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
                     return Ok(receipt.revision);
                 }
             }
-            if let Some(poll) = queued.state().auto_plan_status(P, F)
+            if let Some(poll) = queued.state().auto_plan_status(P, F.into())
                 && let AutoPlanState::Failed(error) = &poll.state
             {
                 panic!("planning failed before writeback: {error:?}");
@@ -98,7 +103,7 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
             assert_eq!(replay["diagnostics"], first["diagnostics"]);
             return first;
         }
-        spawn_auto_plan(mcp.host.clone(), F, guard);
+        spawn_auto_plan(mcp.host.clone(), F.into(), guard);
         loop {
             let mut state = poll(&mcp, &json!({"project":P,"factory":F}), 100, 0).await;
             if state["auto_plan"]["status"] != "running" {
@@ -121,7 +126,8 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
     // including when the plan response itself was superseded.
     let rechecked = payload(
         mcp.get_planning_state(Parameters(
-            serde_json::from_value(json!({"project":P,"factory":F,"recompute":true})).unwrap(),
+            serde_json::from_value(json!({"project":P,"target":{"factory":F},"recompute":true}))
+                .unwrap(),
         ))
         .await
         .unwrap(),

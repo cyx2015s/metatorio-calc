@@ -20,10 +20,8 @@ macro_rules! event_contracts {
 
 event_contracts! {
     AnalysisProgressEvent(metatorio_shell::events::AnalysisProgress) => "analysis-progress",
-    SolveResultEvent(metatorio_shell::events::SolutionEvent<metatorio_runtime::SolveResult>) => "solve-result",
-    SolveErrorEvent(metatorio_shell::events::FactorySolveError) => "solve-error",
-    UniverseSolveResultEvent(metatorio_shell::events::SolutionEvent<metatorio_runtime::UniverseSolveResult>) => "universe-solve-result",
-    UniverseSolveErrorEvent(metatorio_shell::events::UniverseSolveError) => "universe-solve-error",
+    SolveResultEvent(metatorio_shell::events::SolutionEvent<metatorio_runtime::ScopedSolution>) => "solve-result",
+    SolveErrorEvent(metatorio_shell::events::SolveError) => "solve-error",
     AutoPlanProgressNotification(metatorio_shell::events::AutoPlanProgressEvent) => "auto-plan-progress",
     ContextsChangedEvent(ContextList) => "contexts-changed",
     ContextErrorEvent(String) => "context-error",
@@ -71,7 +69,7 @@ macro_rules! desktop_commands {
             analyze_factory,
             recipe_quote_window,
             apply_frontier,
-            solve_universe,
+            solve_scope,
             $($blueprint,)*
             analyze_factory_clusters,
             universe_sources,

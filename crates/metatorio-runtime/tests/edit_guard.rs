@@ -87,7 +87,6 @@ fn temperature(id: u64, value: i32) -> AppMessage {
 fn stamps(r: &Runtime) -> (u64, u64, u64) {
     let reply = r.sync_document(Some(r.state().revision()));
     let versions = reply.solve_generations;
-    assert_eq!(versions.factories[2].2, 0);
     let read = |target| r.state().read_scope(P, target).unwrap().solve_version();
     let pinned = (
         read(FACTORY),
@@ -95,12 +94,13 @@ fn stamps(r: &Runtime) -> (u64, u64, u64) {
         read(UNIVERSE),
     );
     assert_eq!(
-        pinned,
-        (
-            versions.factories[0].2,
-            versions.factories[1].2,
-            versions.universes[0].2
-        )
+        versions,
+        [
+            (P, FACTORY, pinned.0),
+            (P, FactoryId(5).into(), pinned.1),
+            (P, UNIVERSE, pinned.2),
+            (ProjectId(8), FactoryId(9).into(), 0),
+        ]
     );
     pinned
 }

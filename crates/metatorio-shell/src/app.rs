@@ -15,7 +15,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::host::{Host, Solution};
+use crate::host::Host;
 use metatorio_core::{Accessible, DualVar};
 #[cfg(test)]
 use metatorio_core::{IdWithQuality, LocalActivity};
@@ -28,6 +28,7 @@ use metatorio_data::{
 };
 use metatorio_runtime::factorio::browse::{Browser, Prototype};
 use metatorio_runtime::{
+    ScopedSolution,
     analysis::AnalysisScope,
     id::{FactoryId, ProjectId},
     message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
@@ -64,25 +65,15 @@ pub struct AppState {
     pub(crate) runtime: workspace::Workspace,
     // Workspace tools wait for the complete scan and activation.
     restoring: tokio::sync::RwLock<()>,
-    /// 求解调度器：长求解在锁外跑，按 (project, factory) 单飞 + latest-wins。
-    pub(crate) solve_jobs: solve_jobs::SolveJobs<
-        metatorio_runtime::SolveResult,
-        String,
-        metatorio_runtime::solve::FactoryCalculation,
-    >,
-    /// 自动规划调度器：产出 `(快照, 候选机制, 候选过滤记录)`，回写前用快照
-    /// 校验版本；过滤记录随求解结果返回（见 `SolveDiagnostics`）。
+    /// Shared numeric reads and one-shot cleanup serialize by tagged scope.
+    pub(crate) solve_jobs:
+        solve_jobs::SolveJobs<ScopedSolution, String, metatorio_runtime::solve::Calculation>,
+    /// Planning publishes once against its own capture. It neither retries nor
+    /// reuses the numerical result slot of a newer read.
     pub(crate) autoplan_jobs: solve_jobs::SolveJobs<
         (),
         metatorio_runtime::Diagnostic,
         metatorio_runtime::analysis::AnalysisSnapshot,
-        AnalysisScope,
-    >,
-    pub(crate) universe_jobs: solve_jobs::SolveJobs<
-        metatorio_runtime::universe::UniverseSolveResult,
-        String,
-        metatorio_runtime::solve::UniverseCalculation,
-        metatorio_runtime::UniverseId,
     >,
     /// 上下文载入的按键串行锁（同一上下文只读盘解析一次）。
     pub(crate) context_loads: solve_jobs::KeyLocks,
@@ -95,7 +86,7 @@ pub struct AppState {
     pub(crate) dispatch_cache: DispatchCache,
     /// 异步自动规划的状态（MCP 的 `auto_plan` 工具用）：按 (project, factory)
     /// 记录「运行中 / 完成（含求解结果）/ 失败」，供 agent 稍后查询。
-    auto_plans: Mutex<HashMap<(ProjectId, FactoryId), Arc<background::PlanPoll>>>,
+    auto_plans: Mutex<HashMap<solve_jobs::SolveKey, Arc<background::PlanPoll>>>,
 }
 
 mod background;
@@ -344,7 +335,6 @@ impl AppState {
             runtime: workspace::Workspace::default(),
             restoring: Default::default(),
             solve_jobs: solve_jobs::SolveJobs::default(),
-            universe_jobs: solve_jobs::SolveJobs::default(),
             autoplan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
             context_loads: solve_jobs::KeyLocks::default(),
             contexts: Mutex::new(ContextRegistry::default()),
@@ -359,7 +349,6 @@ impl AppState {
     pub fn with_solve_timeout(mut self, timeout_ms: Option<u64>) -> Self {
         if let Some(ms) = timeout_ms {
             let timeout = std::time::Duration::from_millis(ms);
-            self.universe_jobs = self.universe_jobs.with_timeout(timeout);
             self.solve_jobs = self.solve_jobs.with_timeout(timeout);
             self.autoplan_jobs = self.autoplan_jobs.with_timeout(timeout);
         }
@@ -2334,43 +2323,40 @@ async fn read_project_accessibility<R: Send + 'static>(
     Ok(result)
 }
 
-/// 锁外求解一个工厂：取快照（短锁）→ 后台线程求解 → 回填可达性缓存（短锁）。
-///
-/// 求解本身不持有 runtime 锁，因此 MCP 调用与 GUI 交互不会被长求解挡住；
-/// 不同工厂的求解还能真正并行（见 [`solve_jobs`]）。
-pub(crate) async fn solve_factory_offlock(
+/// Direct reads and broadcasts carry the session of the numerical frame.
+/// A new workspace can have identical project, revision and input numbers.
+pub async fn solve_offlock(
     host: &Arc<dyn Host>,
     state: &AppState,
     project: ProjectId,
-    factory: FactoryId,
-) -> Result<(metatorio_runtime::SolveResult, SolveOrigin), String> {
-    solve_factory_tracked(host, state, project, factory, &mut None).await
+    target: AnalysisScope,
+) -> Result<crate::events::SolutionEvent<ScopedSolution>, String> {
+    let (result, origin) = solve_tracked(host, state, project, target, &mut None).await?;
+    Ok(crate::events::SolutionEvent {
+        session: origin.workspace.wire_session(),
+        result,
+    })
 }
 
-async fn solve_factory_tracked(
+pub(crate) async fn solve_tracked(
     host: &Arc<dyn Host>,
     state: &AppState,
     project: ProjectId,
-    factory: FactoryId,
+    target: AnalysisScope,
     origin: &mut Option<SolveOrigin>,
-) -> Result<(metatorio_runtime::SolveResult, SolveOrigin), String> {
-    // All readers, including MCP recompute and post-plan solves, may be
-    // the first to request a pinned catalog restored only on disk.
+) -> Result<(ScopedSolution, SolveOrigin), String> {
+    // The first reader may find the bound catalog only on disk.
     ensure_context_for_project_offlock(state, project).await?;
     let compute_host = host.clone();
-    let (mut solution, revision) = state
+    let (solution, revision) = state
         .solve_jobs
         .run_numeric(
-            (project, factory),
+            (project, target),
             || {
                 with_runtime(state, |runtime| {
-                    *origin = Some(SolveOrigin::read(
-                        runtime,
-                        project,
-                        metatorio_runtime::analysis::AnalysisScope::Factory(factory),
-                    ));
+                    *origin = Some(SolveOrigin::read(runtime, project, target));
                     runtime
-                        .factory_calculation(project, factory)
+                        .calculation(project, target)
                         .map_err(|e| e.to_string())
                 })
             },
@@ -2381,61 +2367,8 @@ async fn solve_factory_tracked(
             },
         )
         .await?;
-    solution.revision = revision;
-    let read = SolveOrigin::validated(*origin, revision, solution.report.context_generation)?;
-    Ok((solution, read))
-}
-
-/// 锁外求解一个宇宙工厂：锁内只取快照，重型 LP 在阻塞线程池执行。
-pub async fn solve_universe_offlock(
-    host: &Arc<dyn Host>,
-    state: &AppState,
-    project: ProjectId,
-    universe: metatorio_runtime::UniverseId,
-) -> Result<metatorio_runtime::universe::UniverseSolveResult, String> {
-    solve_universe_tracked(host, state, project, universe, &mut None)
-        .await
-        .map(|(result, _)| result)
-}
-
-pub(crate) async fn solve_universe_tracked(
-    host: &Arc<dyn Host>,
-    state: &AppState,
-    project: ProjectId,
-    universe: metatorio_runtime::UniverseId,
-    origin: &mut Option<SolveOrigin>,
-) -> Result<
-    (
-        metatorio_runtime::universe::UniverseSolveResult,
-        SolveOrigin,
-    ),
-    String,
-> {
-    ensure_context_for_project_offlock(state, project).await?;
-    let cache = host.clone();
-    let (mut solution, revision) = state
-        .universe_jobs
-        .run_numeric(
-            (project, universe),
-            || {
-                with_runtime(state, |r| {
-                    *origin = Some(SolveOrigin::read(
-                        r,
-                        project,
-                        metatorio_runtime::analysis::AnalysisScope::Universe(universe),
-                    ));
-                    r.universe_calculation(project, universe)
-                        .map_err(|e| e.to_string())
-                })
-            },
-            move |snapshot| {
-                with_snapshot_accessibility(cache.as_ref(), snapshot, || snapshot.solve())
-            },
-        )
-        .await?;
-    solution.revision = revision;
-    let read = SolveOrigin::validated(*origin, revision, solution.report.context_generation)?;
-    Ok((solution, read))
+    let read = SolveOrigin::validated(*origin, revision, solution.report().context_generation)?;
+    Ok((solution.at_revision(revision), read))
 }
 
 /// 一条（或一组嵌套）命令的执行结果。
@@ -2446,7 +2379,7 @@ pub(crate) async fn solve_universe_tracked(
 #[derive(Default)]
 pub(crate) struct CommandOutcome {
     /// 求解类命令的结构化产出。
-    effect: Option<(metatorio_runtime::CommandEffect, SolveOrigin)>,
+    effect: Option<(ScopedSolution, SolveOrigin)>,
     /// A nested plan or cleanup may commit before its persistence and re-solve.
     changed: bool,
     /// 失败信息（按发生顺序累积；GUI 事件不受影响）。
@@ -2465,7 +2398,7 @@ impl CommandOutcome {
         }
     }
 
-    fn done(effect: metatorio_runtime::CommandEffect, origin: SolveOrigin) -> Self {
+    fn done(effect: ScopedSolution, origin: SolveOrigin) -> Self {
         Self {
             effect: Some((effect, origin)),
             ..Self::default()
@@ -2482,45 +2415,6 @@ impl CommandOutcome {
         }
     }
 
-    /// A catalog can change without a document edit. Nested commands may
-    /// also return a sibling's solve if the original factory failed.
-    fn cleanup_report(
-        &mut self,
-        publication: SolveOrigin,
-        project: ProjectId,
-        scope: metatorio_runtime::analysis::AnalysisScope,
-        witnesses: usize,
-    ) -> Option<Solution<'_>> {
-        use metatorio_runtime::{CommandEffect, analysis::AnalysisScope};
-        let (effect, solved) = self.effect.as_mut()?;
-        if publication.workspace != solved.workspace {
-            return None;
-        }
-        let current = |owner, revision, generation| {
-            project == owner
-                && publication.revision == revision
-                && publication.context_generation.is_some()
-                && publication.context_generation == generation
-        };
-        match (scope, effect) {
-            (AnalysisScope::Factory(id), CommandEffect::Solve(r))
-                if id == r.factory
-                    && current(r.project, r.revision, r.report.context_generation) =>
-            {
-                r.report.conversion_witnesses = Some(witnesses);
-                Some(Solution::Factory(r))
-            }
-            (AnalysisScope::Universe(id), CommandEffect::UniverseSolve(r))
-                if id == r.universe
-                    && current(r.project, r.revision, r.report.context_generation) =>
-            {
-                r.report.conversion_witnesses = Some(witnesses);
-                Some(Solution::Universe(r))
-            }
-            _ => None,
-        }
-    }
-
     /// 合并嵌套命令的结果：保留第一个求解产出，错误全部累积。
     fn absorb(&mut self, other: CommandOutcome) {
         self.changed |= other.changed;
@@ -2534,8 +2428,7 @@ impl CommandOutcome {
 
 #[derive(Default)]
 pub(crate) struct CommandResults {
-    pub(crate) solve: Option<metatorio_runtime::SolveResult>,
-    pub(crate) universe_solve: Option<metatorio_runtime::universe::UniverseSolveResult>,
+    pub(crate) solve: Option<ScopedSolution>,
     pub(crate) errors: Vec<String>,
     pub(crate) diagnostics: Vec<metatorio_runtime::Diagnostic>,
     changed: bool,
@@ -2578,6 +2471,16 @@ where
     Fut: std::future::Future<Output = CommandOutcome>,
 {
     let mut results = CommandResults::default();
+    // Shared settings can invalidate siblings. State orders the edited
+    // table first. Its failed solve must not inherit a sibling's answer.
+    let primary = commands.iter().find_map(|command| match command {
+        RuntimeCommand::Recompute { project, target }
+        | RuntimeCommand::AutoPlan { project, target }
+        | RuntimeCommand::Cleanup {
+            project, target, ..
+        } => Some((*project, *target)),
+        _ => None,
+    });
     for (index, command) in commands.iter().enumerate() {
         // CloseDecision::Save emits this pair. Let CloseProject do the write
         // and conditional close in one operation, preserving both commands in
@@ -2591,14 +2494,10 @@ where
             continue;
         }
         let outcome = execute(command).await;
-        match outcome.effect {
-            Some((metatorio_runtime::CommandEffect::Solve(result), _)) => {
-                results.solve.get_or_insert(result);
-            }
-            Some((metatorio_runtime::CommandEffect::UniverseSolve(result), _)) => {
-                results.universe_solve.get_or_insert(result);
-            }
-            _ => {}
+        if let Some((solution, _)) = outcome.effect
+            && primary.is_none_or(|key| key == solution.scope_key())
+        {
+            results.solve.get_or_insert(solution);
         }
         results.changed |= outcome.changed;
         results.errors.extend(outcome.errors);
@@ -2685,67 +2584,12 @@ fn stale_plan() -> metatorio_runtime::Diagnostic {
     )
 }
 
-async fn cleanup_offlock(
-    host: &Arc<dyn Host>,
-    state: &AppState,
-    project: ProjectId,
-    scope: metatorio_runtime::analysis::AnalysisScope,
-    action: metatorio_runtime::message::CleanupAction,
-    expected: Option<&metatorio_runtime::EditGuard>,
-) -> CommandOutcome {
-    use metatorio_runtime::analysis::AnalysisScope;
-    let mut origin = SolveOrigin::initial(state, project);
-    let prepared: Result<_, String> = async {
-        ensure_context_for_project_offlock(state, project).await?;
-        let snapshot = with_runtime(state, |r| {
-            origin = Some(SolveOrigin::capture(r, project));
-            if let Some(guard) = expected {
-                let message = AppMessage::edit(project, scope, ScopeAction::Cleanup(action));
-                r.check_edit(guard, &message).map_err(|e| e.message)?;
-            }
-            r.analysis_task(project, scope).map_err(|e| e.to_string())
-        })?;
-        let task = move || {
-            snapshot
-                .resolve()
-                .and_then(|view| view.prepare_cleanup(action))
-                .map_err(|e| e.to_string())
-        };
-        let plan = match scope {
-            AnalysisScope::Factory(id) => state.solve_jobs.run_once((project, id), task).await?,
-            AnalysisScope::Universe(id) => {
-                state.universe_jobs.run_once((project, id), task).await?
-            }
-        };
-        with_runtime(state, |r| plan.apply(r).map_err(|e| e.to_string()))
-    }
-    .await;
-    let (written, witnesses) = match prepared {
-        Ok(value) => value,
-        Err(e) => {
-            production::solve_error(host, project, scope, origin, e.clone().into());
-            return CommandOutcome::failed(e);
-        }
-    };
-    let mut outcome = CommandOutcome::published(host, &written);
-    for command in &written.commands {
-        outcome.absorb(Box::pin(execute_command(host, state, command)).await);
-    }
-    if let (Some(count), Some(mut publication)) = (witnesses, origin) {
-        publication.revision = written.revision;
-        if let Some(solution) = outcome.cleanup_report(publication, project, scope, count) {
-            host.publish_solution(publication.workspace, solution);
-        }
-    }
-    outcome
-}
-
 /// 在共享运行时上执行单条 [`RuntimeCommand`] 的副作用，并广播常规事件使 GUI 保持同步。
 ///
 /// 每条分支只在自己的**短临界区**内持锁；求解（Recompute / AutoPlan）与
 /// 文件/上下文 IO 都在锁外进行，因此本函数是 `async` 的。
 ///
-/// 返回 [`CommandOutcome`]：求解类命令带上 `CommandEffect` 供 MCP 等非 GUI
+/// 返回 [`CommandOutcome`]：求解类命令带上 `ScopedSolution` 供 MCP 等非 GUI
 /// 消费方直接取用；任何失败都会记录在 `errors` 里（同时仍 emit 事件）。
 pub(crate) async fn execute_command(
     host: &Arc<dyn Host>,
@@ -2772,7 +2616,7 @@ async fn execute_guarded_command(
             project,
             target,
             action,
-        } => cleanup_offlock(host, state, *project, *target, *action, expected).await,
+        } => production::cleanup(host, state, *project, *target, *action, expected).await,
         RuntimeCommand::Persist { project, .. }
         | RuntimeCommand::SaveProject { project }
         | RuntimeCommand::CloseProject { project } => {
@@ -3342,7 +3186,6 @@ async fn finish_dispatch(
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
     let CommandResults {
         solve,
-        universe_solve,
         errors,
         diagnostics,
         ..
@@ -3355,7 +3198,6 @@ async fn finish_dispatch(
             | RuntimeCommand::SaveProject { .. }
             | RuntimeCommand::Persist { path: Some(_), .. }]
     ) && solve.is_none()
-        && universe_solve.is_none()
     {
         // An explicit save must report rejection to the editor. An autosave
         // failure must never suppress the receipt of an already committed edit.
@@ -3366,7 +3208,6 @@ async fn finish_dispatch(
     } else {
         emit(host, "command-error", diagnostics);
     }
-    outcome.universe_solve = universe_solve;
     Ok(outcome)
 }
 
@@ -4125,9 +3966,13 @@ mod tests {
             state,
             dir: dir.path().to_owned(),
         });
-        let (result, read) = solve_factory_offlock(&host, host.state(), project, factory)
-            .await
-            .unwrap();
+        let (ScopedSolution::Factory(result), read) =
+            solve_tracked(&host, host.state(), project, factory.into(), &mut None)
+                .await
+                .unwrap()
+        else {
+            panic!("wrong scope")
+        };
         assert!(
             matches!(result.status, SolveStatus::Solved {cost, ..} if (cost - 6.).abs() < 1e-9)
         );
@@ -4145,8 +3990,7 @@ mod tests {
     #[test]
     fn cleanup_witnesses_are_bound_to_the_scope_and_catalog_of_the_write() {
         use metatorio_runtime::{
-            CommandEffect, FactoryDocument, ProjectDocument, UniverseDocument, UniverseId,
-            analysis::AnalysisScope,
+            FactoryDocument, ProjectDocument, UniverseDocument, UniverseId, analysis::AnalysisScope,
         };
         let project = ProjectId(1);
         let factory = FactoryId(2);
@@ -4185,34 +4029,39 @@ mod tests {
         let replacement = runtime.state().clone();
         runtime.replace_workspace(replacement).unwrap();
         let fresh = SolveOrigin::capture(&runtime, project);
-        for (scope, effect) in [
-            (
-                AnalysisScope::Factory(factory),
-                CommandEffect::Solve(runtime.solve_factory(project, factory).unwrap()),
-            ),
-            (
-                AnalysisScope::Universe(universe),
-                CommandEffect::UniverseSolve(runtime.solve_universe(project, universe).unwrap()),
-            ),
+        for scope in [
+            AnalysisScope::Factory(factory),
+            AnalysisScope::Universe(universe),
         ] {
-            let mut outcome = CommandOutcome::done(effect, fresh);
-            assert!(outcome.cleanup_report(written, project, scope, 7).is_none());
-            assert!(
-                outcome
-                    .cleanup_report(previous, project, scope, 7)
-                    .is_none()
-            );
+            let mut solution = runtime.solve_scope(project, scope).unwrap();
+            let newer_edit = SolveOrigin {
+                revision: fresh.revision + 1,
+                ..fresh
+            };
+            for source in [written, previous, newer_edit] {
+                assert!(
+                    production::Publication::Cleanup(source, 7)
+                        .attach((project, scope), fresh, &mut solution)
+                        .is_none()
+                );
+                assert_eq!(solution.report().conversion_witnesses, None);
+            }
             let sibling = match scope {
                 AnalysisScope::Factory(_) => AnalysisScope::Factory(FactoryId(4)),
                 AnalysisScope::Universe(_) => AnalysisScope::Universe(UniverseId(4)),
             };
-            assert!(outcome.cleanup_report(fresh, project, sibling, 7).is_none());
-            let solution = outcome.cleanup_report(fresh, project, scope, 1).unwrap();
-            let count = match solution {
-                Solution::Factory(r) => r.report.conversion_witnesses,
-                Solution::Universe(r) => r.report.conversion_witnesses,
-            };
-            assert_eq!(count, Some(1));
+            assert!(
+                production::Publication::Cleanup(fresh, 7)
+                    .attach((project, sibling), fresh, &mut solution)
+                    .is_none()
+            );
+            assert_eq!(solution.report().conversion_witnesses, None);
+            assert!(
+                production::Publication::Cleanup(fresh, 1)
+                    .attach((project, scope), fresh, &mut solution)
+                    .is_none()
+            );
+            assert_eq!(solution.report().conversion_witnesses, Some(1));
         }
     }
 
@@ -6111,7 +5960,7 @@ mod tests {
                     CommandOutcome::failed(diagnostic)
                 } else {
                     CommandOutcome::done(
-                        metatorio_runtime::CommandEffect::Solve(metatorio_runtime::SolveResult {
+                        ScopedSolution::Factory(metatorio_runtime::SolveResult {
                             revision: 0,
                             project: ProjectId(1),
                             factory: FactoryId(2),
@@ -6142,6 +5991,29 @@ mod tests {
             ]),
             "失败与成功命令均按原顺序保留"
         );
+
+        let mut sibling = solve;
+        let primary = RuntimeCommand::Recompute {
+            project: ProjectId(1),
+            target: metatorio_runtime::UniverseId(2).into(),
+        };
+        let reply = run_commands(&[primary.clone(), commands[1].clone()], |command| {
+            std::future::ready(if command == &primary {
+                CommandOutcome::failed("failed to read universe".to_owned())
+            } else {
+                CommandOutcome::done(
+                    sibling.take().unwrap(),
+                    SolveOrigin::capture(&Runtime::new(), ProjectId(1)),
+                )
+            })
+        })
+        .await;
+        assert!(sibling.is_none(), "the sibling still runs and can publish");
+        assert!(
+            reply.solve.is_none(),
+            "same numerical ID is not the primary scope"
+        );
+        assert_eq!(reply.errors, ["failed to read universe"]);
     }
 
     #[cfg(feature = "highs")]
@@ -6164,10 +6036,93 @@ mod tests {
     }
     #[cfg(feature = "highs")]
     #[tokio::test]
+    async fn cleanup_and_plan_cannot_adopt_a_replacement_during_context_load() {
+        let project = ProjectId(1);
+        for command in [
+            RuntimeCommand::Cleanup {
+                project,
+                target: FactoryId(2).into(),
+                action: metatorio_runtime::message::CleanupAction::RemoveUnused,
+            },
+            RuntimeCommand::AutoPlan {
+                project,
+                target: metatorio_runtime::UniverseId(2).into(),
+            },
+        ] {
+            let runtime = Runtime::from_document(
+                serde_json::from_value(serde_json::json!({
+                    "projects":[{"id":1,"context_id":"late",
+                        "factories":[{"id":2,"mechanics":[
+                            {"id":7,"enabled":false,"mechanic":{"type":"recipe"}}
+                        ]}],
+                        "universes":[{"id":2}]
+                    }]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let concrete = Arc::new(DiagnosticHost {
+                state: AppState::default().with_workspace(runtime).unwrap(),
+                events: Mutex::default(),
+            });
+            let host: Arc<dyn Host> = concrete.clone();
+            let state = host.state();
+            let gate = state.context_loads.lock("late".to_owned()).await;
+            // Poll synchronously up to the first catalog wait, without a
+            // client-supplied guard, timers, a real dump or a disk write.
+            let pending = execute_command(&host, state, &command);
+            tokio::pin!(pending);
+            tokio::select! {
+                biased;
+                _ = &mut pending => panic!("command did not wait for its catalog"),
+                _ = std::future::ready(()) => {}
+            }
+            let old = {
+                let mut runtime = state.runtime.lock().unwrap();
+                let original = SolveOrigin::capture(&runtime, project);
+                let replacement = runtime.state().clone();
+                runtime.replace_workspace(replacement).unwrap();
+                runtime
+                    .install_context(
+                        "late".into(),
+                        PrototypeStore::load(&serde_json::json!({})).unwrap(),
+                    )
+                    .unwrap();
+                assert_ne!(original.workspace, runtime.workspace_id());
+                assert_eq!(original.revision, runtime.state().revision());
+                original
+            };
+            drop(gate);
+            let outcome = pending.await;
+            assert!(!outcome.changed && outcome.effect.is_none());
+            assert_eq!(outcome.diagnostics.len(), 1);
+            assert_eq!(outcome.diagnostics[0].code, "stale-edit");
+            let runtime = state.runtime.lock().unwrap();
+            assert_eq!(runtime.state().revision(), old.revision);
+            assert!(!runtime.state().history_status().can_undo);
+            drop(runtime);
+            let events = concrete.events.lock().unwrap();
+            let (_, error) = events
+                .iter()
+                .find(|(event, _)| event == "solve-error")
+                .unwrap();
+            assert_eq!(error["session"], old.workspace.wire_session());
+            assert_eq!(error["diagnostic"]["code"], "stale-edit");
+            assert!(
+                !events.iter().any(|(event, _)| matches!(
+                    event.as_str(),
+                    "document-changed" | "solve-result"
+                ))
+            );
+        }
+    }
+
+    #[cfg(feature = "highs")]
+    #[tokio::test]
     async fn a_delayed_failure_or_cancel_cannot_end_a_replacement_poll() {
         let mut runtime = Runtime::from_document(
             serde_json::from_value(serde_json::json!({
-                "projects":[{"id":1, "context_id":"game", "factories":[{"id":2}]}]
+                "projects":[{"id":1, "context_id":"game", "factories":[{"id":2}], "universes":[{"id":2}]}]
             }))
             .unwrap(),
         )
@@ -6185,7 +6140,7 @@ mod tests {
         let (p, f) = (ProjectId(1), FactoryId(2));
         let queue = || {
             let guard = host.state.runtime.lock().unwrap().edit_guard(p).unwrap();
-            queued_auto_plan(host.clone(), f, guard)
+            queued_auto_plan(host.clone(), f.into(), guard)
         };
         let old = queue();
         {
@@ -6195,6 +6150,9 @@ mod tests {
         }
         let abandoned = queue();
         let current = queue();
+        let universe = metatorio_runtime::UniverseId(f.0).into();
+        let guard = host.state.runtime.lock().unwrap().edit_guard(p).unwrap();
+        let other = queued_auto_plan(host.clone(), universe, guard);
         // Drive the old, now stale request to completion after the new one
         // reserved its slot. No scheduling or timer assumptions.
         drop(abandoned);
@@ -6204,12 +6162,20 @@ mod tests {
             "a delayed job attributed progress or failure to the replacement"
         );
         assert!(matches!(
-            &host.state.auto_plan_status(p, f).unwrap().state,
+            &host.state.auto_plan_status(p, f.into()).unwrap().state,
             AutoPlanState::Running(_)
         ));
         drop(current);
         assert!(
-            matches!(&host.state.auto_plan_status(p,f).unwrap().state, AutoPlanState::Failed(error) if error.code == "cancelled")
+            matches!(&host.state.auto_plan_status(p, f.into()).unwrap().state, AutoPlanState::Failed(error) if error.code == "cancelled")
+        );
+        assert!(matches!(
+            &host.state.auto_plan_status(p, universe).unwrap().state,
+            AutoPlanState::Running(_)
+        ));
+        drop(other);
+        assert!(
+            matches!(&host.state.auto_plan_status(p, universe).unwrap().state, AutoPlanState::Failed(error) if error.code == "cancelled")
         );
     }
 
@@ -6263,10 +6229,13 @@ mod tests {
             .unwrap()
             .edit_guard(project)
             .unwrap();
-        spawn_auto_plan(host, factory, guard);
+        spawn_auto_plan(host, factory.into(), guard);
         let diagnostic = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                let poll = concrete.state.auto_plan_status(project, factory).unwrap();
+                let poll = concrete
+                    .state
+                    .auto_plan_status(project, factory.into())
+                    .unwrap();
                 if let AutoPlanState::Failed(diagnostic) = &poll.state {
                     break diagnostic.clone();
                 }
@@ -6306,8 +6275,10 @@ mod tests {
                 .unwrap()
                 .context_generation(project)
         );
+        assert_eq!(payload["target"]["factory"], factory.0);
         assert_eq!(
-            serde_json::from_value::<metatorio_runtime::Diagnostic>(payload.clone()).unwrap(),
+            serde_json::from_value::<metatorio_runtime::Diagnostic>(payload["diagnostic"].clone())
+                .unwrap(),
             diagnostic
         );
         assert!(!diagnostic.message.contains("Item("));

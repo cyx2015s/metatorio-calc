@@ -62,7 +62,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
       if(row?.id!==id) throw Error('saved universe row address mismatch');
       return {...row,flows:row.flows.map(v=>[v.flow.location,v.flow.flow,v.amount])};
      });
-     if(command==='solve_universe')return entry.solved;
+     if(command==='solve_scope' && 'universe' in args.target)return {session:'browser',scope:'universe',result:entry.solved};
      if(command==='icon') {
       const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
       const ctx=canvas.getContext('2d');ctx.fillStyle=args.ty==='planet'?'#4b9cbd':'#8b9b65';ctx.fillRect(0,0,32,32);

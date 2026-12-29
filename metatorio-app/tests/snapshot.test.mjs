@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mergeDocument, reconcileSnapshot } from '../src/lib/runtime/snapshot.ts';
-import { solveVersions } from '../src/lib/runtime/solve-versions.ts';
+import { solveVersions, scopeKey } from '../src/lib/runtime/solve-versions.ts';
 import { mechanicFlowSettings } from '../src/lib/runtime/flow-settings.ts';
 
 const fixture = () => ({ projects: [{ id: 1, settings: { time_scale: 'seconds', mining_productivity: 0 }, factories: [
@@ -184,16 +184,16 @@ test('stale scalar positions, missing terms, ambiguous scopes and invalid number
 test('A → B → A preserves references while requiring a new solve stamp only for the edited scope', () => {
   const before = scalarFixture();
   const reply = {session:'x', revision:1, update:{kind:'full', document:before},
-    solve_generations:{factories:[[1,2,0],[1,4,1]],universes:[[1,2,1]]}};
-  const old = solveVersions(before, reply, new Map(), new Map());
+    solve_generations:[[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},1]]};
+  const old = solveVersions(before, reply, new Map());
   const update = {kind:'scalar',project:1,scope:{universe:2},base:1,cell:{kind:'penalty',index:0,id:6},value:6};
   const next = {...reply, revision:4, update};
   assert.equal(mergeDocument(before, 1, next), before);
-  assert.equal(solveVersions(before, next, old.factories, old.universes), undefined);
-  next.solve_generations = {...reply.solve_generations, universes:[[1,2,3]]};
-  const fresh = solveVersions(before, next, old.factories, old.universes);
-  assert.equal(fresh.factories, old.factories);
-  assert.equal(fresh.universes.get('1:2').since, 3);
+  assert.equal(solveVersions(before, next, old), undefined);
+  next.solve_generations = [[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},3]];
+  const fresh = solveVersions(before, next, old);
+  assert.equal(fresh.get(scopeKey(1,{factory:2})), old.get(scopeKey(1,{factory:2})));
+  assert.equal(fresh.get(scopeKey(1,{universe:2})).since, 3);
 });
 
 function flowFixture() {
@@ -211,10 +211,10 @@ function flowFixture() {
 }
 
 function tableReply(update, revision, stamp = revision) {
-  return { revision, update, session:'x', solve_generations:{
-    factories:[[1,2,update.kind === 'factory-table' ? stamp : 0],[1,4,0]],
-    universes:[[1,2,update.kind === 'universe-table' ? stamp : 0]],
-  }};
+  return { revision, update, session:'x', solve_generations:[
+    [1,{factory:2},update.kind === 'factory-table' ? stamp : 0],[1,{factory:4},0],
+    [1,{universe:2},update.kind === 'universe-table' ? stamp : 0],
+  ]};
 }
 
 test('full publications reject repeated sibling IDs but allow reuse across parents and tables', () => {
@@ -318,9 +318,9 @@ test('only known World siblings align by ID, within their own parent, independen
   next.target_expressions[1].terms.reverse();
   next.extra.mechanics.reverse();
   const initial = tableReply({kind:'full', document:doc}, 1);
-  const before = solveVersions(doc, initial, new Map(), new Map());
+  const before = solveVersions(doc, initial, new Map());
   const reply = {...initial, revision:4, update:{kind:'full',document:structuredClone(wire)},
-    solve_generations:{...initial.solve_generations,factories:[[1,2,4],[1,4,0]]}};
+    solve_generations:[[1,{factory:2},4],[1,{factory:4},0],[1,{universe:2},0]]};
   const shared = mergeDocument(doc, 1, reply);
   assert.deepEqual(shared, wire);
   const current = shared.projects[0].factories[0];
@@ -329,9 +329,9 @@ test('only known World siblings align by ID, within their own parent, independen
   }
   assert.equal(current.target_expressions[1].terms[1], owner.target_expressions[0].terms[0]);
   assert.notEqual(current.extra.mechanics[0], owner.extra.mechanics[2]);
-  const versions = solveVersions(shared, reply, before.factories, before.universes);
-  assert.equal(versions.factories.get('1:2').since, 4);
-  assert.equal(versions.universes, before.universes);
+  const versions = solveVersions(shared, reply, before);
+  assert.equal(versions.get(scopeKey(1,{factory:2})).since, 4);
+  assert.equal(versions.get(scopeKey(1,{universe:2})), before.get(scopeKey(1,{universe:2})));
 });
 
 test('even a fresh solve stamp cannot publish ambiguous table or term IDs', () => {
@@ -407,29 +407,29 @@ test('malformed, mixed, late or mislocated flow tables require a full sync', () 
 test('order-only flow tables keep the previous solve while a numerical edit requires a fresh generation', () => {
   const doc = flowFixture();
   const initial = {session:'x', revision:2, update:{kind:'full',document:doc},
-    solve_generations:{factories:[[1,2,0],[1,4,1]],universes:[[1,2,2]]}};
-  const old = solveVersions(doc, initial, new Map(), new Map());
+    solve_generations:[[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},2]]};
+  const old = solveVersions(doc, initial, new Map());
   const list = doc.projects[0].universes[0].external_inputs;
   const update = {kind:'universe-table', project:1, universe:2, base:2,
     table:{external_inputs:structuredClone(list).reverse()}};
   const reply = {...initial, revision:4, update};
   const changed = mergeDocument(doc, 2, reply);
-  const versions = variant => solveVersions(changed, variant, old.factories, old.universes);
+  const versions = variant => solveVersions(changed, variant, old);
   const kept = versions(reply);
   assert.deepEqual(changed.projects[0].universes[0].external_inputs, [...list].reverse());
   assert.equal(changed.projects[0].universes[0].external_inputs[1], list[0]);
-  assert.equal(kept.universes, old.universes);
+  assert.equal(kept.get(scopeKey(1,{universe:2})), old.get(scopeKey(1,{universe:2})));
   const fake = structuredClone(reply);
   fake.update.table.external_inputs[0].penalty++;
   assert.equal(mergeDocument(doc, 2, fake), undefined);
-  assert.equal(versions({...reply, solve_generations:{...initial.solve_generations, universes:[[1,2,1]]}}), undefined);
+  assert.equal(versions({...reply, solve_generations:[[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},1]]}), undefined);
   // A coalesced edit and undo can advance the stamp even when the
   // result looks like a simple permutation.
-  const fresh = {...initial.solve_generations, universes:[[1,2,4]]};
+  const fresh = [[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},4]];
   assert.deepEqual(mergeDocument(doc, 2, {...structuredClone(reply), solve_generations:fresh}), changed);
   const advanced = versions({...reply,solve_generations:fresh});
-  assert.equal(advanced.universes.get('1:2').since, 4);
-  assert.equal(advanced.factories, old.factories);
+  assert.equal(advanced.get(scopeKey(1,{universe:2})).since, 4);
+  assert.equal(advanced.get(scopeKey(1,{factory:2})), old.get(scopeKey(1,{factory:2})));
 });
 
 test('table ABA and nested reorders preserve membership within each expression only', () => {
@@ -465,8 +465,8 @@ test('table ABA and nested reorders preserve membership within each expression o
   const aba = table('targets', scope.targets, 4);
   assert.equal(mergeDocument(doc, 1, aba), doc);
   const old = solveVersions(doc, {...table('targets', scope.targets, 1), revision:1, update:{kind:'full', document:doc}},
-    new Map(), new Map());
-  const now = solveVersions(doc, aba, old.factories, old.universes);
-  assert.equal(now.factories.get('1:2').since, 4);
-  assert.equal(now.universes, old.universes);
+    new Map());
+  const now = solveVersions(doc, aba, old);
+  assert.equal(now.get(scopeKey(1,{factory:2})).since, 4);
+  assert.equal(now.get(scopeKey(1,{universe:2})), old.get(scopeKey(1,{universe:2})));
 });

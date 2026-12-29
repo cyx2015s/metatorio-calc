@@ -7,14 +7,7 @@
 use std::path::PathBuf;
 
 use crate::{app::AppState, events::SolutionEvent};
-pub use metatorio_runtime::solve::WorkspaceId;
-
-/// Large results can be consumed directly by a native view. The wire
-/// representation remains the default for event-based hosts.
-pub enum Solution<'a> {
-    Factory(&'a metatorio_runtime::SolveResult),
-    Universe(&'a metatorio_runtime::UniverseSolveResult),
-}
+pub use metatorio_runtime::{ScopedSolution, solve::WorkspaceId};
 
 /// GUI 外壳能力。实现者通常是 Tauri 应用（持有 `AppHandle` + `Arc<AppState>`）或 headless 顶层。
 pub trait Host: Send + Sync + 'static {
@@ -29,20 +22,10 @@ pub trait Host: Send + Sync + 'static {
 
     /// The workspace belongs to the numerical read. Sampling it here would
     /// let a late delivery impersonate a new document with the same IDs.
-    fn publish_solution(&self, workspace: WorkspaceId, solution: Solution<'_>) {
+    fn publish_solution(&self, workspace: WorkspaceId, result: &ScopedSolution) {
         let session = workspace.wire_session();
-        let (name, payload) = match solution {
-            Solution::Factory(result) => (
-                "solve-result",
-                serde_json::to_value(SolutionEvent { session, result }),
-            ),
-            Solution::Universe(result) => (
-                "universe-solve-result",
-                serde_json::to_value(SolutionEvent { session, result }),
-            ),
-        };
-        match payload {
-            Ok(data) => self.emit(name, data),
+        match serde_json::to_value(SolutionEvent { session, result }) {
+            Ok(data) => self.emit("solve-result", data),
             Err(error) => self.emit(
                 "command-error",
                 serde_json::json!([format!("无法传送求解结果 {error}")]),

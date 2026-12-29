@@ -9,12 +9,11 @@ use crate::{
 use egui::Context;
 use metatorio_runtime::{
     AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, MechanicId,
-    Runtime, solve::WorkspaceId, state::read::ReadSnapshot,
+    Runtime, ScopedSolution, solve::WorkspaceId, state::read::ReadSnapshot,
 };
 use metatorio_shell::{
     Host,
     app::{self, AppState},
-    host::Solution,
 };
 use std::{
     path::PathBuf,
@@ -78,7 +77,7 @@ impl Host for NativeHost {
         self.temp.path().to_owned()
     }
 
-    fn publish_solution(&self, workspace: WorkspaceId, solution: Solution<'_>) {
+    fn publish_solution(&self, workspace: WorkspaceId, solution: &ScopedSolution) {
         self.notify(Event::Result(ResultView::new(workspace, solution)));
     }
 

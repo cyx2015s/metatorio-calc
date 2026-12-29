@@ -54,10 +54,10 @@ export const commands = {
 	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisReport_Serialize>("analyze_factory", { runId, request }),
 	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
 	applyFrontier: (runId: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, index, expected }),
-	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
+	solveScope: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<SolutionEvent<ScopedSolution_Serialize>>("solve_scope", { project, target }),
 	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
-	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis>("analyze_factory_clusters", { project, factory, provider, expected }),
+	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis_Serialize>("analyze_factory_clusters", { project, factory, provider, expected }),
 	universeSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<LocatedDualVar_Serialize[]>("universe_sources", { request }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Accessible[]>("accessibility", { project, target }),
@@ -98,8 +98,6 @@ export const events = {
 	projectOpenRequested: makeEvent<ProjectOpenRequestedEvent, ProjectOpenRequestedEvent>("project-open-requested"),
 	solveError: makeEvent<SolveErrorEvent_Serialize, SolveErrorEvent_Deserialize>("solve-error"),
 	solveResult: makeEvent<SolveResultEvent_Serialize, SolveResultEvent_Deserialize>("solve-result"),
-	universeSolveError: makeEvent<UniverseSolveErrorEvent_Serialize, UniverseSolveErrorEvent_Deserialize>("universe-solve-error"),
-	universeSolveResult: makeEvent<UniverseSolveResultEvent_Serialize, UniverseSolveResultEvent_Deserialize>("universe-solve-result"),
 };
 
 /* Constants */
@@ -1892,7 +1890,6 @@ export type DispatchResult_Deserialize = {
 	notices?: Diagnostic_Deserialize[],
 	/**  Add encountered this resource in the current scope. Its price was not changed. */
 	existing_external_input?: ExistingExternalInput | null,
-	universe_solve?: UniverseSolveResult_Deserialize | null,
 	revision: number,
 	changed: boolean,
 	commands: RuntimeCommand_Deserialize[],
@@ -1911,7 +1908,6 @@ export type DispatchResult_Serialize = {
 	notices?: Diagnostic_Serialize[],
 	/**  Add encountered this resource in the current scope. Its price was not changed. */
 	existing_external_input?: ExistingExternalInput,
-	universe_solve?: UniverseSolveResult_Serialize,
 	revision: number,
 	changed: boolean,
 	commands: RuntimeCommand_Serialize[],
@@ -1991,14 +1987,12 @@ export type DocumentSync_Deserialize = {
 	 */
 	context_generations: ([ProjectId, number])[],
 	/**
-	 *  Only legacy/offline references raising a factory's saved ceiling.
-	 *  A sibling can change this grade without editing the factory's file.
+	 *  Effective lower bounds that exceed the saved quality ceiling.
+	 *  A sibling can raise an inherited limit without editing the table.
 	 */
-	implicit_factory_quality: ([ProjectId, FactoryId, number])[],
-	/**  The corresponding per-universe floors. Keep the two ID namespaces separate. */
-	implicit_universe_quality: ([ProjectId, UniverseId, number])[],
+	implicit_quality: ([ProjectId, AnalysisScope, number])[],
 	/**  Complete numerical input versions pinned with the published World. */
-	solve_generations: SolveGenerations,
+	solve_generations: ([ProjectId, AnalysisScope, number])[],
 	update: DocumentUpdate_Deserialize,
 };
 
@@ -2027,14 +2021,12 @@ export type DocumentSync_Serialize = {
 	 */
 	context_generations: ([ProjectId, number])[],
 	/**
-	 *  Only legacy/offline references raising a factory's saved ceiling.
-	 *  A sibling can change this grade without editing the factory's file.
+	 *  Effective lower bounds that exceed the saved quality ceiling.
+	 *  A sibling can raise an inherited limit without editing the table.
 	 */
-	implicit_factory_quality?: ([ProjectId, FactoryId, number])[],
-	/**  The corresponding per-universe floors. Keep the two ID namespaces separate. */
-	implicit_universe_quality?: ([ProjectId, UniverseId, number])[],
+	implicit_quality?: ([ProjectId, AnalysisScope, number])[],
 	/**  Complete numerical input versions pinned with the published World. */
-	solve_generations: SolveGenerations,
+	solve_generations: ([ProjectId, AnalysisScope, number])[],
 	update: DocumentUpdate_Serialize,
 };
 
@@ -2765,24 +2757,6 @@ export type FactorySettings_Serialize = {
 	/**  仅用于往返保留旧版 metatorio-egui 工程中的值。 */
 	debug: boolean,
 };
-
-export type FactorySolveError = FactorySolveError_Serialize | FactorySolveError_Deserialize;
-
-export type FactorySolveError_Deserialize = {
-	session: string,
-	project: ProjectId,
-	factory: FactoryId,
-	revision: number,
-	context_generation?: number | null,
-} & Diagnostic_Deserialize;
-
-export type FactorySolveError_Serialize = {
-	session: string,
-	project: ProjectId,
-	factory: FactoryId,
-	revision: number,
-	context_generation?: number,
-} & Diagnostic_Serialize;
 
 /**
  *  Machine-readable status, independent of translated diagnostic text.
@@ -5477,6 +5451,24 @@ export type ScopeAction_Serialize =
 	action: MechanicAction_Serialize,
 } }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; solve?: never } | ({ cleanup: CleanupAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-mechanic"?: never; "inherit-settings"?: never; "localize-settings"?: never; "mechanic-list"?: never; "replace-mechanic"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; mechanic?: never };
 
+/**
+ *  The result carries its table kind even if both tables use the same ID.
+ *  Preserve each model's native flow keys and row details.
+ */
+export type ScopedSolution = ScopedSolution_Serialize | ScopedSolution_Deserialize;
+
+/**
+ *  The result carries its table kind even if both tables use the same ID.
+ *  Preserve each model's native flow keys and row details.
+ */
+export type ScopedSolution_Deserialize = { scope: "factory"; result: SolveResult_Deserialize } | { scope: "universe"; result: UniverseSolveResult_Deserialize };
+
+/**
+ *  The result carries its table kind even if both tables use the same ID.
+ *  Preserve each model's native flow keys and row details.
+ */
+export type ScopedSolution_Serialize = { scope: "factory"; result: SolveResult_Serialize } | { scope: "universe"; result: UniverseSolveResult_Serialize };
+
 export type SelectionEdit = SelectionEdit_Serialize | SelectionEdit_Deserialize;
 
 export type SelectionEdit_Deserialize = { role: "machine"; value: IdWithQuality } | { role: "recipe"; value: IdWithQuality } | { role: "item"; value: IdWithQuality } | { role: "accumulator"; value: IdWithQuality } | { role: "fluid"; value: string } | { role: "tile"; value: string } | { role: "resource"; value: string } |
@@ -5679,6 +5671,11 @@ export type SolveDiagnostics_Deserialize = {
 	supplies?: SupplyUsage_Deserialize[],
 	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
 	disposals?: SupplyUsage_Deserialize[],
+	/**
+	 *  Inputs with no declared producer, explicitly left open by the
+	 *  assembled model. This includes idle inlets, not purchase amounts.
+	 */
+	open_inputs?: Resource_Deserialize[],
 	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
 	conversion_witnesses?: number | null,
 };
@@ -5708,24 +5705,39 @@ export type SolveDiagnostics_Serialize = {
 	supplies?: SupplyUsage_Serialize[],
 	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
 	disposals?: SupplyUsage_Serialize[],
+	/**
+	 *  Inputs with no declared producer, explicitly left open by the
+	 *  assembled model. This includes idle inlets, not purchase amounts.
+	 */
+	open_inputs?: Resource_Serialize[],
 	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
 	conversion_witnesses?: number,
 };
 
+export type SolveError = SolveError_Serialize | SolveError_Deserialize;
+
 export type SolveErrorEvent = SolveErrorEvent_Serialize | SolveErrorEvent_Deserialize;
 
-export type SolveErrorEvent_Deserialize = FactorySolveError_Deserialize;
+export type SolveErrorEvent_Deserialize = SolveError_Deserialize;
 
-export type SolveErrorEvent_Serialize = FactorySolveError_Serialize;
+export type SolveErrorEvent_Serialize = SolveError_Serialize;
 
-/**
- *  Last publication that changed the numerical inputs of each live scope.
- *  A metadata edit or pure reorder keeps its previous solution. A round trip
- *  via undo, including two changes a client did not see, still invalidates it.
- */
-export type SolveGenerations = {
-	factories: ([ProjectId, FactoryId, number])[],
-	universes: ([ProjectId, UniverseId, number])[],
+export type SolveError_Deserialize = {
+	session: string,
+	project: ProjectId,
+	target: AnalysisScope,
+	revision: number,
+	context_generation?: number | null,
+	diagnostic: Diagnostic_Deserialize,
+};
+
+export type SolveError_Serialize = {
+	session: string,
+	project: ProjectId,
+	target: AnalysisScope,
+	revision: number,
+	context_generation?: number,
+	diagnostic: Diagnostic_Serialize,
 };
 
 export type SolveReport = {
@@ -5738,9 +5750,9 @@ export type SolveResult = SolveResult_Serialize | SolveResult_Deserialize;
 
 export type SolveResultEvent = SolveResultEvent_Serialize | SolveResultEvent_Deserialize;
 
-export type SolveResultEvent_Deserialize = SolutionEvent<SolveResult_Deserialize>;
+export type SolveResultEvent_Deserialize = SolutionEvent<ScopedSolution_Deserialize>;
 
-export type SolveResultEvent_Serialize = SolutionEvent<SolveResult_Serialize>;
+export type SolveResultEvent_Serialize = SolutionEvent<ScopedSolution_Serialize>;
 
 export type SolveResult_Deserialize = {
 	/**  用于检验过期前端事件的文档版本。 */
@@ -6122,39 +6134,7 @@ export type UniverseContent_Serialize<R> = {
 
 export type UniverseId = number;
 
-export type UniverseSolveError = UniverseSolveError_Serialize | UniverseSolveError_Deserialize;
-
-export type UniverseSolveErrorEvent = UniverseSolveErrorEvent_Serialize | UniverseSolveErrorEvent_Deserialize;
-
-export type UniverseSolveErrorEvent_Deserialize = UniverseSolveError_Deserialize;
-
-export type UniverseSolveErrorEvent_Serialize = UniverseSolveError_Serialize;
-
-export type UniverseSolveError_Deserialize = {
-	session: string,
-	project: ProjectId,
-	universe: UniverseId,
-	revision: number,
-	context_generation?: number | null,
-	message: string,
-};
-
-export type UniverseSolveError_Serialize = {
-	session: string,
-	project: ProjectId,
-	universe: UniverseId,
-	revision: number,
-	context_generation?: number,
-	message: string,
-};
-
 export type UniverseSolveResult = UniverseSolveResult_Serialize | UniverseSolveResult_Deserialize;
-
-export type UniverseSolveResultEvent = UniverseSolveResultEvent_Serialize | UniverseSolveResultEvent_Deserialize;
-
-export type UniverseSolveResultEvent_Deserialize = SolutionEvent<UniverseSolveResult_Deserialize>;
-
-export type UniverseSolveResultEvent_Serialize = SolutionEvent<UniverseSolveResult_Serialize>;
 
 export type UniverseSolveResult_Deserialize = {
 	revision?: number,

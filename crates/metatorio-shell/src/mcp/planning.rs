@@ -4,9 +4,7 @@ mod solutions;
 #[cfg(test)]
 mod tests;
 
-use super::{
-    AppState, Arc, FactoryId, McpError, Page, PageReport, ProjectId, PrototypeStore, page_overrides,
-};
+use super::{AppState, Arc, McpError, Page, PageReport, ProjectId, PrototypeStore, page_overrides};
 use metatorio_runtime::{
     EditGuard, MechanicId, ProjectSnapshot, RuntimeError,
     analysis::AnalysisScope,
@@ -379,15 +377,15 @@ pub(super) fn project_index(
     Ok(value)
 }
 
-pub(super) fn factory_value(
+pub(super) fn scope_value(
     project: ProjectId,
-    factory: FactoryId,
+    target: AnalysisScope,
     scope: ReadScope<'_>,
     page: Page,
     report: &mut PageReport,
 ) -> Result<Value, McpError> {
-    let mut value = json!({"level":"factory", "project":project, "factory":factory});
-    value["factory_document"] = scope_page(scope, page, report)?;
+    let mut value = json!({"level":"scope", "project":project, "target":target});
+    value["scope"] = scope_page(scope, page, report)?;
     Ok(value)
 }
 
@@ -400,32 +398,16 @@ pub(super) fn scope_page(
     let mut value = serde_json::to_value(scope.editor_page(window))
         .map_err(|e| McpError::internal_error(format!("工厂序列化失败: {e}"), None))?;
     let document = value.as_object_mut().expect("scope document");
-    let ordinary = scope.factory_environment().is_some();
-    let name = if ordinary {
-        "factory_document"
-    } else {
-        "universe"
-    };
-    page_overrides(document, name, report, page);
+    page_overrides(document, "scope", report, page);
     for (key, total) in [
         ("mechanics", scope.len()),
         ("targets", scope.target_count()),
         ("target_expressions", scope.expression_count()),
         ("external_inputs", scope.external_input_count()),
     ] {
-        let path = if ordinary {
-            key
-        } else {
-            &format!("universe.{key}")
-        };
-        report.record_key(document, key, path, total);
+        report.record_key(document, key, &format!("scope.{key}"), total);
     }
-    // Budgets are still serialized with the header. Empty lists are omitted.
-    let path = if ordinary {
-        "budgets"
-    } else {
-        "universe.budgets"
-    };
+    let path = "scope.budgets";
     if scope.budgets().is_empty() {
         report.record(path, 0, 0);
     } else {

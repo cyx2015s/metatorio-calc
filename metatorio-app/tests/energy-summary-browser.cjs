@@ -24,7 +24,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const net = (location, flow, amount) => ({flow:{location,flow},amount});
     window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
       if (cmd === 'universe_sources') return [];
-      if (cmd === 'solve_universe') return {project:1,universe:7,revision:0,
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:1,universe:7,revision:0,
         status:{status:'solved',cost:42,mechanics:u.mechanics.map(row=>({
           mechanic:row.id,location:row.location,amount:0.5,cost:4,
         })),flows:[
@@ -36,7 +36,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
             {resource:{location:a,flow:'Heat'},amount:3e6,cost:7}],
           transfers:[{location:a, from:'HeatSupply',to:heat(500),amount:3e6,released_heat_watts:0}],
         },
-      };
+      }};
       if (cmd === 'mechanic_preview_batch' && 'universe' in args.request.scope) {
         // Deliberately different from the physical net. Previews are estimates.
         return args.rows.map(([index,id]) => ({id, error:null, solar_balance:null,

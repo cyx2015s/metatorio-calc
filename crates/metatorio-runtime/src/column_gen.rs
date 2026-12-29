@@ -800,10 +800,16 @@ pub(crate) fn solve_factory_columns(
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                 if winners.is_empty() {
-                    let witnesses = conversions
-                        .active(&primal_flows)
-                        .filter_map(|id| id.mechanic().map(|id| &active_mechanics[id.0 as usize]))
-                        .collect::<Vec<_>>();
+                    let (mut used, witnesses) = conversions
+                        .select(
+                            &primal_flows,
+                            |id| id.mechanic(),
+                            |id| {
+                                crate::solve::support::local_candidate(&active_mechanics, id)
+                                    .cloned()
+                            },
+                        )
+                        .map_err(Failure::backend)?;
                     let expected = crate::solve::support::Expected {
                         cost,
                         verify_support: true,
@@ -812,13 +818,11 @@ pub(crate) fn solve_factory_columns(
                         .flow_ids()
                         .filter(|id| id.mechanic().is_some())
                         .count();
-                    let mut used =
-                        crate::auto_plan::used_candidates(&active_mechanics, primal_flows);
                     let verified = crate::solve::support::factory(
                         store,
                         &mut used,
                         retained.iter().copied(),
-                        witnesses.into_iter(),
+                        witnesses.iter(),
                         budgets,
                         expected,
                         |rows| plan.problem(rows),
@@ -1780,14 +1784,17 @@ pub(crate) fn plan_universe_selected(
                         .flow_ids()
                         .filter(|id| var_to_mechanic.contains_key(*id))
                         .count();
-                    let selected: HashSet<_> = primal_flows
-                        .keys()
-                        .filter_map(|id| var_to_mechanic.get(id).copied())
-                        .collect();
-                    let witnesses = conversions
-                        .active(&primal_flows)
-                        .map(|id| var_to_mechanic[id])
-                        .collect::<Vec<_>>();
+                    let (selected, witnesses) = conversions
+                        .select(
+                            &primal_flows,
+                            |id| var_to_mechanic.get(id).copied(),
+                            |id| {
+                                crate::solve::support::located_candidate(&active_entries, id)
+                                    .map(|row| (id, row))
+                            },
+                        )
+                        .map_err(Failure::backend)?;
+                    let selected: HashSet<_> = selected.into_iter().map(|(id, _)| id).collect();
                     // Retained rows and conversion witnesses can be
                     // structurally necessary even with an exact zero load.
                     if !witnesses.is_empty()
@@ -1803,9 +1810,7 @@ pub(crate) fn plan_universe_selected(
                         let verified = crate::solve::support::universe(
                             inputs,
                             &mut used,
-                            witnesses
-                                .iter()
-                                .map(|id| &active_entries[id.0 as usize - 1].mechanic),
+                            witnesses.iter().map(|(_, row)| *row),
                             crate::solve::support::Expected {
                                 cost,
                                 verify_support: true,

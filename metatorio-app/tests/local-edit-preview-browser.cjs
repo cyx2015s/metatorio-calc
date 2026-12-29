@@ -67,8 +67,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
           burner_fuel_categories: burner ? ['chemical'] : [],
           burns_fluid: burner ? null : false, machine_energy_source: burner ? 'burner' : null};
       }
-      if (command === 'solve_universe') return { project: 1, universe: 2, revision: g.revision,
-        report:{context_generation:19}, status: { status: 'solved', cost: 0, flows: [], mechanics: [] } };
+      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{ project: 1, universe: 2, revision: g.revision,
+        report:{context_generation:19}, status: { status: 'solved', cost: 0, flows: [], mechanics: [] } }};
       const edit = args.message?.action?.action?.mechanic;
       if (!edit || !['preview_local_edit', 'dispatch'].includes(command)) return invoke(command, args);
       const located = args.message.action.target.universe === 2;

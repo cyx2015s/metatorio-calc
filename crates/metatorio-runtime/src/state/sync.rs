@@ -33,13 +33,10 @@ pub struct DocumentSync {
     /// Project IDs paired with their effective in-memory game version.
     /// No entry for unavailable games or a standalone document-only reader.
     pub context_generations: Vec<(ProjectId, u64)>,
-    /// Only legacy/offline references raising a factory's saved ceiling.
-    /// A sibling can change this grade without editing the factory's file.
+    /// Effective lower bounds that exceed the saved quality ceiling.
+    /// A sibling can raise an inherited limit without editing the table.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub implicit_factory_quality: Vec<(ProjectId, FactoryId, usize)>,
-    /// The corresponding per-universe floors. Keep the two ID namespaces separate.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub implicit_universe_quality: Vec<(ProjectId, UniverseId, usize)>,
+    pub implicit_quality: Vec<(ProjectId, AnalysisScope, usize)>,
     /// Complete numerical input versions pinned with the published World.
     pub solve_generations: super::SolveGenerations,
     pub update: DocumentUpdate,
@@ -156,28 +153,9 @@ impl RuntimeState {
             .unwrap_or_else(|| DocumentUpdate::Full {
                 document: world.editor_document(),
             });
-            // Reuse the planning rule and the World's per-scope quality
-            // counts. No row scan, including on a full history replay.
-            let mut implicit_factory_quality = Vec::new();
-            let mut implicit_universe_quality = Vec::new();
-            for (project, store) in qualities {
-                let floors = world.implicit_quality(project, &store);
-                implicit_universe_quality.extend(
-                    floors
-                        .universes
-                        .into_iter()
-                        .map(|(universe, level)| (project, universe, level)),
-                );
-                implicit_factory_quality.extend(
-                    floors
-                        .factories
-                        .into_iter()
-                        .map(|(factory, level)| (project, factory, level)),
-                );
-            }
+            let (solve_generations, implicit_quality) = world.scope_metadata(qualities);
             DocumentSync {
-                implicit_factory_quality,
-                implicit_universe_quality,
+                implicit_quality,
                 session: String::new(),
                 offline_generations: Vec::new(),
                 inspection_catalog: if matches!(&update, DocumentUpdate::Full { .. }) {
@@ -189,7 +167,7 @@ impl RuntimeState {
                 history,
                 dirty_projects,
                 context_generations: Vec::new(),
-                solve_generations: world.solve_generations(),
+                solve_generations,
                 update,
             }
         }

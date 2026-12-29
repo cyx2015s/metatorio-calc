@@ -89,10 +89,10 @@ async function seed(page, count, withHeat = false) {
   };
   // A static fixture has one initial stamp. Scenarios that mutate numerical
   // inputs publish their own advancing generations.
-  window.__scopeVersions=(document,stamp=0)=>({
-    factories:document.projects.flatMap(p=>(p.factories??[]).map(f=>[p.id,f.id,stamp])),
-    universes:document.projects.flatMap(p=>(p.universes??[]).map(u=>[p.id,u.id,stamp])),
-  });
+  window.__scopeVersions=(document,stamp=0)=>document.projects.flatMap(p=>[
+    ...(p.factories??[]).map(f=>[p.id,{factory:f.id},stamp]),
+    ...(p.universes??[]).map(u=>[p.id,{universe:u.id},stamp]),
+  ]);
   // These mocks update project defaults only. A missing target must not be
   // treated as null, nor should a local change be applied to the project.
   window.__projectSetting=message=>{
@@ -113,7 +113,10 @@ async function seed(page, count, withHeat = false) {
    async invoke(command,args={}) {
     calls.push({command,args});
     if(command==='plugin:event|listen') {
-     if(args.event==='solve-result') setTimeout(()=>callbacks.get(args.handler)?.({payload:{session:'browser',revision:0,project:1,factory:2,status:{status: 'solved', cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,fuel_draws:[]})),flows:[]}}}),100);
+     if(args.event==='solve-result') {
+      window.__publishSolve = scoped=>callbacks.get(args.handler)?.({payload:{session:'browser',...scoped}});
+      setTimeout(()=>window.__publishSolve({scope:'factory',result:{revision:0,project:1,factory:2,status:{status: 'solved', cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,fuel_draws:[]})),flows:[]}}}),100);
+     }
      return callbackId++;
     }
     if(command==='plugin:event|unlisten') return;

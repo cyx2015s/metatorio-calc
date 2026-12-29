@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { SETTINGS_CATALOG } from '../src/lib/runtime/bindings.ts';
 import { effectiveProject, scopeDocument, settingLabels, planningToggles, toggleSetting } from '../src/lib/runtime/project-settings.ts';
 import { sameImplicitSources } from '../src/lib/mechanics/factory-signature.ts';
-import { solveVersions } from '../src/lib/runtime/solve-versions.ts';
+import { scopeKey, solveVersions } from '../src/lib/runtime/solve-versions.ts';
 
 test('the registered toggles retain their typed messages and project projections', () => {
   assert.deepEqual(Object.keys(settingLabels), SETTINGS_CATALOG.map(e => e.field));
@@ -98,15 +98,16 @@ test('inherited productivity and local surface-condition policy change productio
 test('local and inherited versions come only from the accepted host publication', () => {
   const doc = { projects: [fixture(local)] };
   const reply = { session: 'shared', revision: 2 };
-  assert.equal(solveVersions(doc, reply, new Map(), new Map()), undefined);
-  const published = n => ({ ...reply, solve_generations: {
-    factories: [[1, 2, 0], [1, 3, n]], universes: [[1, 4, 0], [1, 5, n]],
-  } });
-  const before = solveVersions(doc, published(0), new Map(), new Map());
-  const after = solveVersions(doc, published(2), before.factories, before.universes);
-  for (const [type, localId, inheritedId] of [['factories', 2, 3], ['universes', 4, 5]]) {
-    assert.equal(after[type].get(`1:${localId}`), before[type].get(`1:${localId}`));
-    assert.equal(after[type].get(`1:${inheritedId}`).since, 2);
+  assert.equal(solveVersions(doc, reply, new Map()), undefined);
+  const published = n => ({ ...reply, solve_generations: [
+    [1, {factory:2}, 0], [1, {factory:3}, n], [1, {universe:4}, 0], [1, {universe:5}, n],
+  ] });
+  const before = solveVersions(doc, published(0), new Map());
+  const after = solveVersions(doc, published(2), before);
+  for (const [type, localId, inheritedId] of [['factory', 2, 3], ['universe', 4, 5]]) {
+    const local = scopeKey(1,{[type]:localId});
+    assert.equal(after.get(local), before.get(local));
+    assert.equal(after.get(scopeKey(1,{[type]:inheritedId})).since,2);
   }
-  assert.equal(solveVersions(doc, {...published(2), session:''}, new Map(), new Map()), undefined);
+  assert.equal(solveVersions(doc, {...published(2), session:''}, new Map()), undefined);
 });

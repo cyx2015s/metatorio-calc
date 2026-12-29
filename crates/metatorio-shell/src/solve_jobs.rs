@@ -2,12 +2,11 @@
 //!
 //! 背景：`execute_command` 里的 `Recompute` / `AutoPlan` 会占用 runtime 锁
 //! 数毫秒到上百秒，期间 MCP 工具调用、GUI 的其它交互、甚至只读快照全部排队。
-//! 求解本身只依赖一份[快照](metatorio_runtime::SolveSnapshot)（原型仓库 +
-//! 依赖图 + 项目/工厂文档 + 可达性），因此可以脱离锁在后台线程上跑。
+//! 普通工厂和宇宙工厂共用队列，只在工作线程上读取所选表和数值输入。
 //!
 //! 本模块提供的就是这层调度，语义为：
 //!
-//! - **同 `(project, factory)` 串行、不同工厂并行**：每个键一把异步锁，
+//! - 同一 `(project, scope)` 串行、不同表并行。即使两种表的数字 ID 相同也独立。
 //!   求解在 `spawn_blocking` 上执行，不持有 runtime 锁。
 //! - 普通只读求解在获得键锁后捕获输入。数值输入变化才重试。
 //!   文档读取仍以全局版本为准。两种结果不能交叉复用。
@@ -20,17 +19,15 @@ use std::time::Duration;
 
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    FactoryId, ProjectId, SolveSnapshot,
+    ProjectId, SolveSnapshot,
     analysis::AnalysisScope,
     solve::{InputVersion, SnapshotTask, WorkspaceId},
 };
 use metatorio_tasks::CancellationToken;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-/// 求解的调度键：一个工厂的求解彼此无关，因此按工厂并行。
-/// Numerical queues have a specific ID type. The combined planning queue
-/// carries the tagged scope, including when both tables contain ID 1.
-pub type SolveKey<K = FactoryId> = (ProjectId, K);
+/// Scope kind is part of the queue and cache identity, including on cleanup.
+pub type SolveKey = (ProjectId, AnalysisScope);
 
 /// 求解期间文档最多重算几轮（防止持续编辑导致的活锁）。
 const MAX_ROUNDS: usize = 3;
@@ -92,14 +89,12 @@ impl KeyLocks {
     }
 }
 
-/// 求解调度器（挂在 `AppState` 上，按用途各一份）。
-///
-/// `R` 是这次「求解」的产出：重算产 [`metatorio_runtime::SolveResult`]，自动规划产
-/// `(快照, 候选机制)`（快照用于回写前的版本校验）。
-pub struct SolveJobs<R, E = String, S = SolveSnapshot, K = FactoryId> {
+/// One queue per purpose. A numeric worker caches only its solution.
+/// Planning and cleanup never store a frozen project in a result slot.
+pub struct SolveJobs<R, E = String, S = SolveSnapshot> {
     // A queued request and a running worker both own their queue. Losing
     // a place in the result cache must never split a live key in two.
-    slots: Mutex<HashMap<SolveKey<K>, Weak<Queue<R>>>>,
+    slots: Mutex<HashMap<SolveKey, Weak<Queue<R>>>>,
     recent: std::sync::Mutex<VecDeque<Arc<Queue<R>>>>,
     /// 单次求解及键锁等待的上限：超时请求协作取消，旧任务退出前同键
     /// 重试不得开始。普通重算默认 120s，异步 auto_plan 默认
@@ -108,7 +103,7 @@ pub struct SolveJobs<R, E = String, S = SolveSnapshot, K = FactoryId> {
     error: std::marker::PhantomData<fn() -> (E, S)>,
 }
 
-impl<R, E, S, K> Default for SolveJobs<R, E, S, K> {
+impl<R, E, S> Default for SolveJobs<R, E, S> {
     fn default() -> Self {
         Self {
             slots: Mutex::default(),
@@ -128,12 +123,8 @@ fn solve_timeout_from_env(default: Duration) -> Duration {
         .unwrap_or(default)
 }
 
-impl<
-    R: Clone + Send + 'static,
-    E: From<String> + Send + 'static,
-    S: Send + 'static,
-    K: std::hash::Hash + Eq + Into<AnalysisScope> + Copy + Send + 'static,
-> SolveJobs<R, E, S, K>
+impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: Send + 'static>
+    SolveJobs<R, E, S>
 {
     /// MCP `auto_plan` 会立刻返回 running 状态；后台作业的排队/执行等待上限
     /// 高于普通同步重算。显式配置的超时时间仍然优先。
@@ -154,7 +145,7 @@ impl<
     // Test hosts can observe the exact post-validation handoff without sleeps
     // or relying on the number of times a worker calls Host::state.
     #[cfg(test)]
-    pub(crate) fn has_validated_result(&self, key: SolveKey<K>) -> bool {
+    pub(crate) fn has_validated_result(&self, key: SolveKey) -> bool {
         self.slots
             .try_lock()
             .ok()
@@ -163,7 +154,7 @@ impl<
     }
 
     /// 取某个工厂的键锁（不同键可并行）。
-    async fn slot(&self, key: SolveKey<K>) -> Arc<Queue<R>> {
+    async fn slot(&self, key: SolveKey) -> Arc<Queue<R>> {
         let mut slots = self.slots.lock().await;
         slots.retain(|_, queue| queue.strong_count() != 0);
         if let Some(queue) = slots.get(&key).and_then(Weak::upgrade) {
@@ -193,7 +184,7 @@ impl<
         drop(evicted);
     }
 
-    async fn reserve(&self, key: SolveKey<K>) -> Result<OwnedMutexGuard<Slot<R>>, E> {
+    async fn reserve(&self, key: SolveKey) -> Result<OwnedMutexGuard<Slot<R>>, E> {
         let slot = self.slot(key).await;
         tokio::time::timeout(self.timeout, slot.lock_owned())
             .await
@@ -231,7 +222,7 @@ impl<
     /// destructive edit on newer input or put the edit in the result cache.
     pub(crate) async fn run_once<T: Send + 'static>(
         &self,
-        key: SolveKey<K>,
+        key: SolveKey,
         task: impl FnOnce() -> Result<T, E> + Send + 'static,
     ) -> Result<T, E> {
         let slot = self.reserve(key).await?;
@@ -239,25 +230,27 @@ impl<
         result
     }
 
-    /// Planning writes are bound to the displayed inputs. The plan and
-    /// its snapshot move together and are checked under the publication
-    /// lock. Never retry a write against another document or cache the
-    /// entire prior project as part of a numerical solution.
-    pub(crate) async fn plan<T: Send + 'static>(
+    /// Planning and cleanup use their own queues and timeouts, but the same
+    /// capture discipline. Keep domain diagnostics intact even on a numeric
+    /// queue whose ordinary errors are strings. A write is never retried.
+    pub(crate) async fn prepare_write<Q: Send + 'static, T: Send + 'static>(
         &self,
-        key: SolveKey<K>,
-        take: impl FnOnce() -> Result<SnapshotTask<S>, E> + Send,
-        compute: impl FnOnce(S) -> Result<T, E> + Send + 'static,
-    ) -> Result<T, E>
+        key: SolveKey,
+        task: SnapshotTask<Q>,
+        compute: impl FnOnce(Q) -> Result<T, metatorio_runtime::RuntimeError> + Send + 'static,
+    ) -> Result<T, metatorio_runtime::Diagnostic>
     where
-        E: From<metatorio_runtime::RuntimeError>,
+        metatorio_runtime::Diagnostic: From<E>,
     {
-        let task = Self::checked(key, take()?)?;
-        self.run_once(key, move || compute(task.resolve()?)).await
+        let task = Self::checked(key, task)?;
+        let prepared = self
+            .run_once(key, move || Ok(task.resolve().and_then(compute)))
+            .await?;
+        prepared.map_err(Into::into)
     }
 
-    fn checked(key: SolveKey<K>, task: SnapshotTask<S>) -> Result<SnapshotTask<S>, E> {
-        if task.scope_key() != Some((key.0, key.1.into())) {
+    fn checked<Q>(key: SolveKey, task: SnapshotTask<Q>) -> Result<SnapshotTask<Q>, E> {
+        if task.scope_key() != Some(key) {
             return Err(E::from("求解任务与队列的项目或工厂不一致".to_owned()));
         }
         Ok(task)
@@ -273,11 +266,11 @@ impl<
     /// use metatorio_shell::solve_jobs::SolveJobs;
     /// async fn detached(draft: SolveSnapshot) {
     ///     let jobs = SolveJobs::<bool>::default();
-    ///     let key = (ProjectId(1), FactoryId(2));
+    ///     let key = (ProjectId(1), FactoryId(2).into());
     ///     jobs.run(key, || Ok(draft.clone()), |s| Ok(s.frame().strict_source)).await.unwrap();
     /// }
     /// ```
-    pub async fn run<F, G>(&self, key: SolveKey<K>, take: F, compute: G) -> Result<R, E>
+    pub async fn run<F, G>(&self, key: SolveKey, take: F, compute: G) -> Result<R, E>
     where
         F: FnMut() -> Result<SnapshotTask<S>, E> + Send,
         G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
@@ -291,7 +284,7 @@ impl<
     /// numerical result was validated. Its game origin never changes.
     pub(crate) async fn run_numeric<F, G>(
         &self,
-        key: SolveKey<K>,
+        key: SolveKey,
         take: F,
         compute: G,
     ) -> Result<(R, u64), E>
@@ -311,7 +304,7 @@ impl<
     // never build a factory projection or access the prototype graph.
     async fn read(
         &self,
-        key: SolveKey<K>,
+        key: SolveKey,
         mut take: impl FnMut() -> Result<SnapshotTask<S>, E> + Send,
         compute: impl Fn(&S) -> Result<R, E> + Send + Sync + 'static,
         basis: fn(&SnapshotTask<S>) -> Basis,
@@ -371,7 +364,7 @@ mod tests {
     use metatorio_runtime::message::{
         AppMessage, ApplicationAction, FactoryAction, ProjectAction, ScopeAction, TableAction,
     };
-    use metatorio_runtime::{ProjectId, Runtime, SolveResult, SolveStatus};
+    use metatorio_runtime::{FactoryId, ProjectId, Runtime, SolveResult, SolveStatus};
 
     /// 造一个带项目/工厂的最小 runtime（内置示例 dump）。
     fn demo_runtime() -> (StdMutex<Runtime>, ProjectId, FactoryId) {
@@ -412,8 +405,11 @@ mod tests {
     fn task_fn(
         runtime: &Arc<StdMutex<Runtime>>,
         project: ProjectId,
-        factory: FactoryId,
+        target: impl Into<AnalysisScope>,
     ) -> impl Fn() -> Result<SnapshotTask<SolveSnapshot>, String> + Send + Sync + 'static {
+        let AnalysisScope::Factory(factory) = target.into() else {
+            panic!("factory fixture")
+        };
         let runtime = runtime.clone();
         move || {
             runtime
@@ -442,7 +438,7 @@ mod tests {
             .unwrap()
             .factories()
             .take(RECENT_RESULTS + 1)
-            .map(|(factory, _)| (project, factory))
+            .map(|(factory, _)| (project, factory.into()))
             .collect();
         (Arc::new(StdMutex::new(r)), keys)
     }
@@ -451,10 +447,10 @@ mod tests {
     async fn queued_snapshots_must_belong_to_their_scheduler_key() {
         let (runtime, keys) = working_set();
         let [a, b] = [keys[0], keys[1]];
-        let jobs = SolveJobs::<FactoryId>::default();
+        let jobs = SolveJobs::<AnalysisScope>::default();
         let right = task_fn(&runtime, a.0, a.1);
         let wrong = task_fn(&runtime, b.0, b.1);
-        let id = |s: &SolveSnapshot| Ok(s.frame().id);
+        let id = |s: &SolveSnapshot| Ok(AnalysisScope::Factory(s.frame().id));
         assert!(jobs.run_numeric(a, &wrong, id).await.is_err());
         assert!(jobs.run(a, &wrong, id).await.is_err());
         assert!(!jobs.has_validated_result(a));
@@ -477,10 +473,17 @@ mod tests {
         assert!(jobs.run_numeric(a, &wrong, id).await.is_err());
 
         let plans = SolveJobs::<(), metatorio_runtime::Diagnostic>::for_auto_plan();
-        let result = plans
-            .plan(a, || wrong().map_err(Into::into), |s| Ok(s.frame().id))
-            .await;
-        assert!(result.is_err());
+        assert!(
+            plans
+                .prepare_write(a, wrong().unwrap(), |s| Ok(s.frame().id))
+                .await
+                .is_err()
+        );
+        assert!(
+            jobs.prepare_write(a, wrong().unwrap(), |s| Ok(s.frame().id))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -526,7 +529,7 @@ mod tests {
     async fn uncached_keys_leave_no_live_slots() {
         let jobs = SolveJobs::<()>::default();
         for n in 0..2 * RECENT_RESULTS {
-            let key = (ProjectId(1), FactoryId(n as u64 + 1));
+            let key = (ProjectId(1), FactoryId(n as u64 + 1).into());
             jobs.run_once(key, || Ok(())).await.unwrap();
         }
         let slots = jobs.slots.lock().await;
@@ -596,7 +599,7 @@ mod tests {
         let take = task_fn(&runtime, project, factory);
         let catalog = Arc::downgrade(take().unwrap().store());
         let (result, _) = jobs
-            .run_numeric((project, factory), &take, |_| Ok(17))
+            .run_numeric((project, factory.into()), &take, |_| Ok(17))
             .await
             .unwrap();
         assert_eq!(result, 17);
@@ -651,7 +654,7 @@ mod tests {
             .unwrap();
         let runtime = Arc::new(StdMutex::new(runtime));
         let jobs = SolveJobs::<u64>::default();
-        let key = (ProjectId(1), FactoryId(2));
+        let key = (ProjectId(1), FactoryId(2).into());
         let take = task_fn(&runtime, key.0, key.1);
         let worker = runtime.clone();
         let caller = current().id();
@@ -708,7 +711,7 @@ mod tests {
         let (runtime, project, factory) = demo_runtime();
         let runtime = Arc::new(runtime);
         let jobs = SolveJobs::<SolveResult>::default();
-        let key = (project, factory);
+        let key = (project, factory.into());
         jobs.run(key, task_fn(&runtime, project, factory), move |_| {
             Ok(fake_result(project, factory, 7.))
         })
@@ -731,7 +734,7 @@ mod tests {
         let (runtime, project, factory) = demo_runtime();
         let runtime = Arc::new(runtime);
         let take = task_fn(&runtime, project, factory);
-        let key = (project, factory);
+        let key = (project, factory.into());
         // A different file in the same host. Do not derive its contents or
         // revision from the workspace it replaces.
         let replace = move |runtime: &StdMutex<Runtime>, strict| {
@@ -791,7 +794,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_cleanup_holds_the_key_until_the_worker_exits() {
-        let key = (ProjectId(1), FactoryId(2));
+        let key = (ProjectId(1), FactoryId(2).into());
         let jobs = Arc::new(SolveJobs::<SolveResult>::default());
         let slot = jobs.slot(key).await;
         let (started, ready) = tokio::sync::oneshot::channel();
@@ -865,7 +868,7 @@ mod tests {
             let calls = calls.clone();
             let transient = runtime.clone();
             jobs.run_numeric(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| {
                     let i = calls.fetch_add(1, Ordering::SeqCst);
@@ -914,28 +917,23 @@ mod tests {
             .export_project(project)
             .unwrap();
         let jobs = SolveJobs::<(), metatorio_runtime::Diagnostic>::for_auto_plan();
+        let task = runtime
+            .lock()
+            .unwrap()
+            .factory_task(project, factory)
+            .unwrap();
         let snapshot = jobs
-            .plan(
-                (project, factory),
-                || {
-                    runtime
-                        .lock()
-                        .unwrap()
-                        .factory_task(project, factory)
-                        .map_err(Into::into)
-                },
-                move |snapshot| {
-                    let mut r = transient.lock().unwrap();
-                    r.dispatch(AppMessage::edit(
-                        project,
-                        factory,
-                        ScopeAction::SetStrictSource { strict: true },
-                    ))
-                    .unwrap();
-                    r.undo().unwrap();
-                    Ok(snapshot)
-                },
-            )
+            .prepare_write((project, factory.into()), task, move |snapshot| {
+                let mut r = transient.lock().unwrap();
+                r.dispatch(AppMessage::edit(
+                    project,
+                    factory,
+                    ScopeAction::SetStrictSource { strict: true },
+                ))
+                .unwrap();
+                r.undo().unwrap();
+                Ok(snapshot)
+            })
             .await
             .unwrap();
         let mut r = runtime.lock().unwrap();
@@ -957,7 +955,7 @@ mod tests {
             let counter = calls.clone();
             let result = jobs
                 .run(
-                    (project, factory),
+                    (project, factory.into()),
                     task_fn(&runtime, project, factory),
                     move |_| {
                         counter.fetch_add(1, Ordering::SeqCst);
@@ -981,7 +979,7 @@ mod tests {
 
         let counter = calls.clone();
         jobs.run(
-            (project, factory),
+            (project, factory.into()),
             task_fn(&runtime, project, factory),
             move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -1007,7 +1005,7 @@ mod tests {
 
         let counter = calls.clone();
         jobs.run(
-            (project, factory),
+            (project, factory.into()),
             task_fn(&runtime, project, factory),
             move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -1031,7 +1029,7 @@ mod tests {
             let runtime = runtime.clone();
             tokio::spawn(async move {
                 jobs.run(
-                    (project, factory),
+                    (project, factory.into()),
                     task_fn(&runtime, project, factory),
                     move |_| {
                         calls.fetch_add(1, Ordering::SeqCst);
@@ -1087,7 +1085,7 @@ mod tests {
             let peak = peak.clone();
             tokio::spawn(async move {
                 jobs.run(
-                    (project, factory),
+                    (project, factory.into()),
                     task_fn(&runtime, project, factory),
                     move |_| {
                         let now = running.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1126,7 +1124,7 @@ mod tests {
         let editor = runtime.clone();
         let result = jobs
             .run(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| {
                     let n = counter.fetch_add(1, Ordering::SeqCst);
@@ -1162,7 +1160,7 @@ mod tests {
         let jobs = SolveJobs::<SolveResult>::default().with_timeout(Duration::from_millis(50));
         let result = jobs
             .run(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| {
                     std::thread::sleep(Duration::from_millis(300));
@@ -1185,7 +1183,7 @@ mod tests {
         let release_rx = Arc::new(StdMutex::new(release_rx));
         let result = jobs
             .run(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| {
                     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -1212,7 +1210,7 @@ mod tests {
         let count = calls.clone();
         let retry = jobs
             .run(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -1225,7 +1223,7 @@ mod tests {
         release_tx.send(()).unwrap();
         let result = jobs
             .run(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| Ok(fake_result(project, factory, 2.0)),
             )
@@ -1245,7 +1243,7 @@ mod tests {
         let stopped_tx = Arc::new(StdMutex::new(Some(stopped_tx)));
         let task = tokio::spawn(async move {
             jobs.run(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| {
                     let _ = started_tx.lock().unwrap().take().unwrap().send(());
@@ -1286,7 +1284,7 @@ mod tests {
         let counter = calls.clone();
         let first = jobs
             .run(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| {
                     counter.fetch_add(1, Ordering::SeqCst);
@@ -1299,7 +1297,7 @@ mod tests {
         let counter = calls.clone();
         let second = jobs
             .run(
-                (project, factory),
+                (project, factory.into()),
                 task_fn(&runtime, project, factory),
                 move |_| {
                     counter.fetch_add(1, Ordering::SeqCst);

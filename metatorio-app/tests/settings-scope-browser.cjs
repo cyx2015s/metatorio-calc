@@ -44,8 +44,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       const all = window.__scopeVersions(document);
       // The productivity and accessibility edits reach the refinery and spaceport.
       // The foundry overrides that field. Keep the same stamp as the first reply.
-      for (const row of [...all.factories, ...all.universes]) {
-        if (row[0] === 1 && row[1] !== 2) row[2] = probe.inheritedSince ?? 0;
+      for (const row of all) {
+        if (row[0] === 1 && row[1].factory !== 2) row[2] = probe.inheritedSince ?? 0;
       }
       return all;
     };
@@ -84,10 +84,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         if (probe.hold === id) await new Promise(resolve => probe.delayed.push(resolve));
         return result;
       }
-      if (cmd === 'solve_universe') return {
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{
         project: 1, universe: 9, revision: probe.revision, report: { context_generation: 5 },
         status: {status: 'solved', cost: 0, mechanics: [], flows: [] },
-      };
+      }};
       const message = args?.message;
       if (cmd !== 'dispatch') return base(cmd, args);
       const action = message.action?.action;

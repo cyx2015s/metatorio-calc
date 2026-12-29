@@ -663,18 +663,7 @@ fn a_new_annotation_invalidates_pending_cleanup_and_frontier_apply_but_not_the_s
     }]})).unwrap();
     for scope in [F, U] {
         let mut r = mounted(doc.clone());
-        let key = |r: &Runtime| match scope {
-            AnalysisScope::Factory(id) => r
-                .factory_calculation(P, id)
-                .unwrap()
-                .numerical_key()
-                .unwrap(),
-            AnalysisScope::Universe(id) => r
-                .universe_calculation(P, id)
-                .unwrap()
-                .numerical_key()
-                .unwrap(),
-        };
+        let key = |r: &Runtime| r.calculation(P, scope).unwrap().numerical_key().unwrap();
         let initial = key(&r);
         let cleanup = r
             .analysis_task(P, scope)

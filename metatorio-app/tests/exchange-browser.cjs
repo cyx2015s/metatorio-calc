@@ -99,7 +99,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
       if (cmd === 'sync_document') return {
         ...await base(cmd,a), session:'exchange-ui', revision:state.revision,
         context_generations:[[1,state.game]],
-        solve_generations:{factories:[[1,2,state.generation],[1,33,state.sibling]], universes:[]},
+        solve_generations:[[1,{factory:2},state.generation],[1,{factory:33},state.sibling]],
       };
       if (cmd === 'dispatch') {
         state.dispatches.push(structuredClone(a));

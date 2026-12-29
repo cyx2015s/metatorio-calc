@@ -1,14 +1,15 @@
 //! MCP creates a draft synchronously and polls the subsequent numerical run.
 //! Publication, persistence and verification are independent outcomes. A file
 //! conflict cannot turn a valid committed solution into a missing solution.
-use super::{AppState, CommandOutcome, FactoryId, Host, ProjectId, STALE_PLAN, production};
-use metatorio_runtime::{CommandEffect, Diagnostic, EditGuard, SolveResult};
+use super::{AnalysisScope, AppState, CommandOutcome, Host, ProjectId, STALE_PLAN, production};
+use crate::solve_jobs::SolveKey;
+use metatorio_runtime::{Diagnostic, EditGuard, ScopedSolution};
 use std::sync::{Arc, Weak};
 
 #[derive(Debug)]
 pub(crate) enum AutoPlanState {
     Running(Weak<()>),
-    Done(Box<SolveResult>),
+    Done(Box<ScopedSolution>),
     Failed(Diagnostic),
 }
 
@@ -21,7 +22,7 @@ pub(crate) struct PlanPoll {
 }
 
 impl PlanPoll {
-    fn finished(session: String, outcome: CommandOutcome) -> Self {
+    fn finished(session: String, key: SolveKey, outcome: CommandOutcome) -> Self {
         let CommandOutcome {
             changed,
             effect,
@@ -32,8 +33,9 @@ impl PlanPoll {
             // The result was broadcast for its own numerical inputs. It
             // cannot describe the old plan the requester is polling.
             AutoPlanState::Failed(diagnostics.remove(stale))
-        } else if let Some((CommandEffect::Solve(result), source)) = effect
+        } else if let Some((result, source)) = effect
             && source.workspace.wire_session() == session
+            && result.scope_key() == key
         {
             AutoPlanState::Done(Box::new(result))
         } else {
@@ -58,10 +60,10 @@ impl AppState {
     pub(crate) fn auto_plan_status(
         &self,
         project: ProjectId,
-        factory: FactoryId,
+        target: AnalysisScope,
     ) -> Option<Arc<PlanPoll>> {
         let plans = self.auto_plans.lock().ok()?;
-        let poll = plans.get(&(project, factory))?;
+        let poll = plans.get(&(project, target))?;
         // Never clone the potentially large numerical output under the mutex.
         // Completion replaces the slot before releasing the live ticket.
         if let AutoPlanState::Running(ticket) = &poll.state
@@ -78,19 +80,19 @@ impl AppState {
     }
 }
 
-pub(crate) fn spawn_auto_plan(host: Arc<dyn Host>, factory: FactoryId, guard: EditGuard) {
-    tokio::spawn(queued_auto_plan(host, factory, guard));
+pub(crate) fn spawn_auto_plan(host: Arc<dyn Host>, target: AnalysisScope, guard: EditGuard) {
+    tokio::spawn(queued_auto_plan(host, target, guard));
 }
 
 // Reserve the slot before spawning. Never let a delayed caller from a retired
 // workspace displace a newer job or publish events under its identity.
 pub(super) fn queued_auto_plan(
     host: Arc<dyn Host>,
-    factory: FactoryId,
+    target: AnalysisScope,
     guard: EditGuard,
 ) -> impl Future<Output = ()> + Send + 'static {
     let project = guard.project;
-    let key = (project, factory);
+    let key = (project, target);
     let ticket = Arc::new(());
     let slot = Arc::new(PlanPoll {
         session: guard.session.clone(),
@@ -117,9 +119,8 @@ pub(super) fn queued_auto_plan(
         if !active {
             return;
         }
-        let outcome =
-            production::plan(&host, host.state(), project, factory.into(), Some(&guard)).await;
-        let next = Arc::new(PlanPoll::finished(guard.session, outcome));
+        let outcome = production::plan(&host, host.state(), project, target, Some(&guard)).await;
+        let next = Arc::new(PlanPoll::finished(guard.session, key, outcome));
         if let Ok(mut plans) = host.state().auto_plans.lock()
             && let Some(current) = plans.get_mut(&key)
             && Arc::ptr_eq(current, &slot)

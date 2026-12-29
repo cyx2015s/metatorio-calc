@@ -154,6 +154,59 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
                     .then_some(witness)
             })
     }
+
+    /// Physical support is ordered by the LP columns. A tiny nonzero upstream
+    /// load is still part of the solution. Idle conversion witnesses are
+    /// separate and a row declaring several grades needs materializing once.
+    pub(crate) fn select<M>(
+        &self,
+        prim: &Flow<R>,
+        identify: impl Fn(&R) -> Option<MechanicId>,
+        materialize: impl Fn(MechanicId) -> Result<M, RuntimeError>,
+    ) -> Result<(Vec<M>, Vec<M>), RuntimeError> {
+        let used = prim
+            .iter()
+            .filter(|(_, amount)| **amount != 0.)
+            .filter_map(|(id, _)| identify(id))
+            .map(&materialize)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut witnesses = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for column in self.active(prim) {
+            let id = identify(column).ok_or(RuntimeError::InvalidOperation(
+                "转换依赖的物理列缺少候选编号",
+            ))?;
+            if seen.insert(id) {
+                witnesses.push(materialize(id)?);
+            }
+        }
+        Ok((used, witnesses))
+    }
+}
+
+fn missing(id: MechanicId) -> RuntimeError {
+    RuntimeError::InvalidValue(format!("无法定位规划器使用的候选 #{}", id.0))
+}
+
+/// Local candidates are dense and zero-based. Located candidates also carry
+/// the one-based physical IDs used by budgets, quoting and compact expansion.
+pub(crate) fn local_candidate<T>(rows: &[T], id: MechanicId) -> Result<&T, RuntimeError> {
+    usize::try_from(id.0)
+        .ok()
+        .and_then(|index| rows.get(index))
+        .ok_or_else(|| missing(id))
+}
+
+pub(crate) fn located_candidate(
+    rows: &[UniverseMechanicEntry],
+    id: MechanicId,
+) -> Result<&LocatedMechanic, RuntimeError> {
+    id.0.checked_sub(1)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| rows.get(index))
+        .filter(|entry| entry.enabled && entry.id == id)
+        .map(|entry| &entry.mechanic)
+        .ok_or_else(|| missing(id))
 }
 
 /// Verify the actual compact document first. A direct cooling edge or an
@@ -328,6 +381,74 @@ pub(crate) fn universe<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn used_candidates_uses_the_vertex_support() {
+        // 回写集合 = LP 解的**支撑集**（amount ≠ 0），不再按用量阈值筛。
+        //
+        // 阈值那一版会把「用量远小于主目标」的必需上游机制误判成噪声丢掉：实测目标
+        // 1W 电力时整条核燃料链的用量在 1e-14 量级、低于绝对下限 1e-9，回写出去的
+        // 文档因此缺了反应堆的燃料生产者，随即「无解」。HiGHS 给的是精确顶点解，
+        // 没用到的变量精确为 0，支撑集本身就是干净的——不需要再筛。
+        //
+        // 辅助转换与物理索引 0 互不冲突。
+        let candidates = vec!["zero-id", "kept", "tiny", "tail", "zero"];
+        let prim: Flow<_> = [
+            (ExpandedVarId::Conversion(0), 5.0),
+            (ExpandedVarId::Mechanic(MechanicId(0)), 1e-18),
+            (ExpandedVarId::Mechanic(MechanicId(1)), 2.0),
+            (ExpandedVarId::Mechanic(MechanicId(2)), 1e-12),
+            (ExpandedVarId::Mechanic(MechanicId(3)), 1e-8),
+            (ExpandedVarId::Mechanic(MechanicId(4)), 0.0),
+        ]
+        .into_iter()
+        .collect();
+        let conversions = ConversionSupport::<DualVar, ExpandedVarId> {
+            edges: vec![(ExpandedVarId::Conversion(0), 0); 2],
+            grades: vec![(DualVar::Electricity, ExpandedVarId::Mechanic(MechanicId(4)))],
+        };
+        let (filtered, witnesses) = conversions
+            .select(
+                &prim,
+                |id| id.mechanic(),
+                |id| local_candidate(&candidates, id).copied(),
+            )
+            .unwrap();
+        assert_eq!(witnesses, ["zero"]);
+        assert!(
+            conversions
+                .select(
+                    &prim,
+                    |id| id.mechanic(),
+                    |id| local_candidate(&candidates[..4], id).copied()
+                )
+                .is_err()
+        );
+        assert_eq!(filtered, vec!["zero-id", "kept", "tiny", "tail"]);
+    }
+
+    #[test]
+    fn located_selection_requires_the_exact_enabled_row() {
+        let mut rows: Vec<UniverseMechanicEntry> = serde_json::from_value(serde_json::json!([{
+            "id":1, "enabled":true, "mechanic":{
+                "type":"local", "location":{"kind":"planet","name":"nauvis"},
+                "mechanic":{"type":"fluid-heat","fluid":"steam","temperature":165}
+            }
+        }]))
+        .unwrap();
+        assert_eq!(
+            located_candidate(&rows, MechanicId(1)).unwrap(),
+            &rows[0].mechanic
+        );
+        for id in [0, 2, u64::MAX] {
+            assert!(located_candidate(&rows, MechanicId(id)).is_err());
+        }
+        rows[0].id = MechanicId(2);
+        assert!(located_candidate(&rows, MechanicId(1)).is_err());
+        rows[0].id = MechanicId(1);
+        rows[0].enabled = false;
+        assert!(located_candidate(&rows, MechanicId(1)).is_err());
+    }
     use std::cell::Cell;
 
     #[test]

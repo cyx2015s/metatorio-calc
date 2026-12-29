@@ -330,6 +330,8 @@ impl Writable for Project {
     }
 }
 
+// Game answers already carry the full AnalysisScope. Serialize only the
+// native payload here, without another scope/result envelope.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Solved {
@@ -409,16 +411,14 @@ impl Document for Project {
     }
 
     fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
-        let result = match self.scope {
-            AnalysisScope::Factory(id) => {
-                self.runtime.solve_factory(self.id, id).map(Solved::Factory)
-            }
-            AnalysisScope::Universe(id) => self
-                .runtime
-                .solve_universe(self.id, id)
-                .map(Solved::Universe),
-        }
-        .map_err(|e| e.to_string())?;
+        let solved = self
+            .runtime
+            .solve_scope(self.id, self.scope)
+            .map_err(|e| e.to_string())?;
+        let result = match solved {
+            crate::ScopedSolution::Factory(r) => Solved::Factory(r),
+            crate::ScopedSolution::Universe(r) => Solved::Universe(r),
+        };
         Ok(metatorio_games::present(
             self.answer(result),
             |answer| match &answer.result {

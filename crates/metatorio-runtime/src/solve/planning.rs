@@ -84,6 +84,91 @@ pub struct AutoPlanReport {
     pub conversion_witnesses: usize,
 }
 
+/// An explicit candidate matrix never needs a per-editor solution. Keep its
+/// own column order and solver report until the physical support is certified.
+pub(super) struct CandidateModel<K: IndexKey, R: IndexKey> {
+    pub problem: BalanceModel<K, R>,
+    pub routing: routing::Routing<K, R>,
+    pub budgeted: bool,
+    pub method: PlanMethod,
+    pub candidates: usize,
+    pub planning_notices: Vec<String>,
+}
+
+impl<K: crate::flow::FlowKey, R: IndexKey + Copy> CandidateModel<K, R> {
+    pub(super) fn solve<M>(
+        self,
+        mut progress: impl FnMut(AutoPlanProgress),
+        constrain: impl FnOnce(
+            BalanceModel<K, R>,
+            &[[R; 2]],
+            &mut dyn FnMut(metatorio_production::ProblemSize),
+        ) -> Result<ProductionSolution<K, R>, RuntimeError>,
+        identify: impl Fn(&R) -> Option<MechanicId>,
+        materialize: impl Fn(MechanicId) -> Result<M, RuntimeError>,
+        failure: impl FnOnce(FailureReason, String, Vec<K>, Vec<K>) -> crate::Diagnostic,
+        certify: impl FnOnce(&mut Vec<M>, &[M], support::Expected) -> Result<usize, RuntimeError>,
+    ) -> Result<(Vec<M>, AutoPlanReport), RuntimeError> {
+        let conversions =
+            support::ConversionSupport::collect(&self.problem, &self.routing, |id| {
+                identify(id).is_some()
+            })?;
+        check_solve_cancelled()?;
+        let mut on_size = |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size));
+        let mut solution = if self.budgeted || self.routing.ambiguous() {
+            constrain(self.problem, &self.routing.exclusive, &mut on_size)?
+        } else {
+            self.problem.solve_with_progress(on_size)
+        };
+        check_solve_cancelled()?;
+        // Validate the actual combustion assignment even when no editor will
+        // request its fuel receipts. Do not expose private routing balances.
+        self.routing.decode(&mut solution, |id| {
+            identify(&id).expect("physical fuel row")
+        })?;
+        let (prim, model, cost) = match solution {
+            ProductionSolution::Solved {
+                prim, report, cost, ..
+            } => (prim, report, cost),
+            ProductionSolution::NotSolved {
+                reason,
+                description,
+                mut no_provider,
+                mut no_consumer,
+            } => {
+                no_provider.retain(|key| !key.flow().internal());
+                no_consumer.retain(|key| !key.flow().internal());
+                let mut diagnostic = failure(reason, description, no_provider, no_consumer);
+                diagnostic.message = crate::auto_plan::with_planning_notices(
+                    diagnostic.message,
+                    &self.planning_notices,
+                );
+                return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
+            }
+        };
+        let (mut used, witnesses) = conversions.select(&prim, identify, materialize)?;
+        let expected = support::Expected {
+            cost,
+            verify_support: self.method == PlanMethod::Selected || prim.values().any(|&x| x < 0.),
+        };
+        drop(prim);
+        let candidates_used = used.len();
+        let conversion_witnesses = certify(&mut used, &witnesses, expected)?;
+        let report = AutoPlanReport {
+            conversion_witnesses,
+            planning_notices: self.planning_notices,
+            plan: PlanSummary {
+                method: self.method,
+                objective: cost,
+                model,
+                candidates: self.candidates,
+                candidates_used,
+            },
+        };
+        Ok((used, report))
+    }
+}
+
 #[cfg(feature = "highs")]
 impl AutoPlanReport {
     pub(super) fn generated(

@@ -21,11 +21,11 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
       if (cmd === 'sync_document') return {
         ...await invoke(cmd, args), session:'analysis', revision:state.rev, context_generations:[[1,state.game]],
         inspection_catalog:[{field:'demo.inspection@1', label:'显示分类', default_json:'true',editor:'toggle'}],
-        solve_generations:{factories:[[1,2,state.generation],[1,3,state.rev]],
-          universes:(project.universes ?? []).map(u => [project.id, u.id, state.generation])},
+        solve_generations:[[1,{factory:2},state.generation],[1,{factory:3},state.rev],
+          ...(project.universes ?? []).map(u => [project.id, {universe:u.id}, state.generation])],
       };
-      if (cmd === 'solve_universe') return {project:1, universe:7, revision:state.rev, report:{context_generation:state.game},
-        status:{status:'solved', cost:0, mechanics:[], flows:[]}};
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:1, universe:7, revision:state.rev, report:{context_generation:state.game},
+        status:{status:'solved', cost:0, mechanics:[], flows:[]}}};
       if (cmd === 'cancel_analysis') { state.cancelled.push(args.runId); return; }
       if (cmd === 'analyze_factory') {
         const variables = state.jobs.push(args.runId);

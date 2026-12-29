@@ -162,7 +162,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
                 action: CleanupAction::RemoveUnused,
             })
             .unwrap();
-        let solve::CommandEffect::Solve(solved) = outcome else {
+        let solve::CommandEffect::Solve(solve::ScopedSolution::Factory(solved)) = outcome else {
             panic!("{outcome:?}")
         };
         assert_eq!(solved.report.conversion_witnesses, Some(1));
@@ -235,11 +235,9 @@ fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
         action,
     };
     let before = rt.state().read_snapshot();
-    assert!(matches!(
-        rt.run_command(&f).unwrap(),
-        CommandEffect::Mutated
-    ));
-    let result = rt.solve_factory(PROJECT, FACTORY).unwrap();
+    let CommandEffect::Solve(ScopedSolution::Factory(result)) = rt.run_command(&f).unwrap() else {
+        panic!("missing factory result after cleanup")
+    };
     assert_eq!(result.report.conversion_witnesses, None);
     let frame = rt.state().read_snapshot();
     let table = ordinary(&frame);
@@ -251,11 +249,9 @@ fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
     check_history(&mut rt, before);
     close(cost(&mut rt), 1.);
     let before = rt.state().read_snapshot();
-    assert!(matches!(
-        rt.run_command(&u).unwrap(),
-        CommandEffect::Mutated
-    ));
-    let result = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+    let CommandEffect::Solve(ScopedSolution::Universe(result)) = rt.run_command(&u).unwrap() else {
+        panic!("missing universe result after cleanup")
+    };
     assert_eq!(result.report.conversion_witnesses, None);
     let frame = rt.state().read_snapshot();
     let table = located_rows(&frame);
@@ -266,8 +262,8 @@ fn cleanup_removes_all_idle_grade_rows_while_replaying_the_interval_order() {
     assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
     check_history(&mut rt, before);
     let revision = rt.state().revision();
-    rt.run_command(&f).unwrap();
-    rt.run_command(&u).unwrap();
+    assert_eq!(rt.run_command(&f).unwrap(), CommandEffect::Nothing);
+    assert_eq!(rt.run_command(&u).unwrap(), CommandEffect::Nothing);
     assert_eq!(rt.state().revision(), revision);
 }
 

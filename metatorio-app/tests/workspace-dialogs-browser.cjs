@@ -53,10 +53,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
           update: noteBase != null && args.base === revision - 1
             ? { kind: 'revision-only', base: args.base }
             : { kind: 'full', document: structuredClone(doc) } };
-      if (command === 'solve_universe') return {
-        project: args.project, universe: args.universe, revision, report: {},
+      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{
+        project: args.project, universe: args.target.universe, revision, report: {},
         status: { status: 'solved', cost: args.project, mechanics: [], flows: [] },
-      };
+      }};
       if (command !== 'dispatch') return invoke(command, args);
       const { message, expected } = args, created = {};
       if (message.action?.action?.solve)
@@ -190,11 +190,11 @@ async function checkMountedPeers(page) {
   });
   const active = () => page.evaluate(() => {
     const r = window.workspace;
-    return [r.selectedProjectId, r.selectedFactoryId, r.selectedUniverseId, r.universeSolve?.project ?? null];
+    return [r.selectedProjectId, r.selectedFactoryId, r.selectedUniverseId, r.solve?.project ?? null];
   });
   const solve = async () => {
     await page.evaluate(() => window.workspace.selectUniverse(17));
-    await page.waitForFunction(() => !window.workspace.universeSolving);
+    await page.waitForFunction(() => !window.workspace.isSolvingCurrent);
   };
   const select = id => page.evaluate(id => window.workspace.selectProject(id), id);
   await solve();
@@ -248,13 +248,13 @@ async function environmentControls(browser, url) {
         ...await invoke(command, args), revision: probe.revision, context_generations: [[1, probe.game]],
         solve_generations: window.__scopeVersions(doc, probe.revision),
       };
-      if (command === 'solve_universe') {
-        probe.solves.push(args.universe);
+      if (command === 'solve_scope' && 'universe' in args.target) {
+        probe.solves.push(args.target.universe);
         if (probe.solveFails) throw { code: 'no-solution', message: '旧工厂不可解' };
-        return {
-          project: 1, universe: args.universe, revision: probe.revision, report: { context_generation: probe.game },
+        return {session:'browser',scope:"universe",result:{
+          project: 1, universe: args.target.universe, revision: probe.revision, report: { context_generation: probe.game },
           status: {status: 'solved', cost: 0, mechanics: [], flows: [] },
-        };
+        }};
       }
       const action = args?.message?.action?.action;
       if (command !== 'dispatch' || !action || action.solve) return invoke(command, args);
@@ -453,15 +453,15 @@ async function delayedCreations(page) {
   await page.evaluate(async () => {
     const p = window.probe;
     p.solveFails = true;
-    await p.runtime.solveSelectedUniverse();
+    await p.runtime.recompute().then(() => { throw Error("expected a rejected solve"); }, () => {});
   });
-  assert.equal(await page.evaluate(() => window.probe.runtime.universeSolveError), '旧工厂不可解');
+  assert.equal(await page.evaluate(() => window.probe.runtime.solveError), '旧工厂不可解');
   const empty = await page.evaluate(async () => {
     const p = window.probe, r = p.runtime;
     p.solveFails = false;
     await r.addUniverse('新的空宇宙');
-    return [r.selectedUniverseId, r.universeSolve, r.universeSolveError, r.universeSolveDiagnostic,
-      r.universeSolving, p.solves.includes(r.selectedUniverseId)];
+    return [r.selectedUniverseId, r.solve, r.solveError, r.solveDiagnostic,
+      r.isSolvingCurrent, p.solves.includes(r.selectedUniverseId)];
   });
   assert.deepEqual(empty, [28, null, null, null, false, false]);
   await page.evaluate(() => window.probe.runtime.selectUniverse(null));

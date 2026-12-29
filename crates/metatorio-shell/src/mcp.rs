@@ -311,8 +311,7 @@ impl MetatorioMcp {
         description = "把一条 AppMessage 转发给切向量化（Metatorio）规划 runtime\
         （项目 / 工厂 / 机制 / 求解），返回新的 revision。这是**万能逃生通道**，任何\
         规划动作都能用它完成。  \
-        返回里 `created` 是本次调用新建对象的 id。普通与宇宙工厂的结果分别见 `solve` 和\
-        `universe_solve`。`errors` 非空时 `isError` 为真。  \
+        返回里 `created` 是本次调用新建对象的 id。两类工厂的求解结果均见 `solve`，按 limit、offset 分页。`errors` 非空时 `isError` 为真。  \
         `new-project` 同时创建一个默认空工厂，id 分别位于 `created.projects` 与 `created.factories`。  \
         用 scope=settings 修改默认值或规划偏好，target 传 null 表示项目默认值，传工厂地址表示本地覆盖。  \
         **所有流量都是「每秒」**。项目或工厂的 time_scale 只影响界面显示。  \
@@ -349,9 +348,9 @@ impl MetatorioMcp {
         不给 `project` → 项目索引（含普通与宇宙工厂的合计行数）、共享历史 `history` 和 `history_cursor`。  \
         给 `project` → 默认设置、规划偏好及 factories 和 universes 索引。每个 target 标明工厂类型与 ID。\
         mechanics（含停用行）、targets、target_expressions、external_inputs、budgets 都是数量。  \
-        再给 `factory` 或 `universe` → 工厂文档，含各表的行明细。  \
+        再给 `target`（直接沿用索引中的地址）→ `scope` 工厂文档，含各表的行明细。  \
         项目级 inspection_catalog 是已装分析插件的设置目录，inspection_settings 保存显式设置，值为 JSON 文本。  \
-        指定 factory 或 universe 时，effective 包含继承后的 settings、planning 和 inspection_settings，overrides 只记录本地字段。  \
+        指定 target 时，effective 包含继承后的 settings、planning 和 inspection_settings，overrides 只记录本地字段。  \
         若有 context_error，目录不可用，effective 仅按工程合并，未验证隐式品质上限。  \
         再加 `mechanic`（该工厂 `mechanics` 列表里的 id）→ **聚焦到这一个机制**：\
         `mechanic` 与表格中的行相同，`controls` 给出设备的生效字段与工作温区。\
@@ -364,16 +363,16 @@ impl MetatorioMcp {
         单独给 `forms=true` 分页读取模板。components 包含所有配置槽。selectors 按序列出可选引用，required_selection 为必选项。\
         mechanic 也可为 {\"template\":{\"kind\":\"plant\",\"fields\":[]}}，宇宙工厂须同层提供 location。依照 add-mechanic 规则试配，\
         不插入行、不求解。返回 configuration、controls 和 expansion。工作点另含 site、returns，返还行是 [流, 负输入, 正输出]。\
-        `picker` 需要 project、factory 或 universe、mechanic。模板可用空 fields 查第一个选择器，或携已选字段查后续候选。\
+        `picker` 需要 project、target、mechanic。模板可用空 fields 查第一个选择器，或携已选字段查后续候选。\
         用 picker={\"prototype\":\"item\"} 查询种子等，prototype 对应 selector.role。模板查询不创建行。\
         查 picker={\"prototype\":\"process\"} 时 options.choices 列出已安装的完整选项，select 的 value 用其中的 process 原键。\
         查插件塔用 picker={\"beacon\":{\"beacon\":null}}，替换时把 null 换成组序号。options.choices 按型号和品质成对返回。\
         options=null 表示无需名称过滤，options.names 为空且总数为零表示没有候选。返回时的 edit_guard 用于提交。  \
-        `check_machines=true` 只检查启用的设备配置，需 project 及 factory 或 universe。\
+        `check_machines=true` 只检查启用的设备配置，需 project 及 target。\
         结果 issues 分页，确认后以原 edit_guard 作为 expected 提交 disable-incompatible。  \
-        `recompute`（需 project 和 factory 或 universe）额外同步跑一次求解并附上结果（它的\
+        `recompute`（需 project 和 target）额外同步跑一次求解并附上结果（它的\
         mechanics/flows 同样分页）。  \
-        给 `project`+`factory` 时若该工厂有异步自动规划（`auto_plan` 工具发起），\
+        给 `project`+`target` 时若该工厂有异步自动规划（`auto_plan` 工具发起），\
         返回里还会带 `auto_plan`：`{status: running|done|failed, current?, revision?, result?,\
         error?, diagnostic?}`。done 时检查 current。若 failed 且 diagnostic.code 为 \
         stale-plan，方案已应用但重解时输入已变化，可用 recompute 读取当前解。  \
@@ -389,11 +388,10 @@ impl MetatorioMcp {
         }
         .resolve();
         let project = params.project.map(ProjectId);
-        let factory = params.factory.map(FactoryId);
+        let target = params.target;
         if params.forms {
             if project.is_some()
-                || factory.is_some()
-                || params.universe.is_some()
+                || target.is_some()
                 || params.mechanic.is_some()
                 || params.picker.is_some()
                 || params.check_machines
@@ -408,21 +406,16 @@ impl MetatorioMcp {
         }
         let trial = matches!(&params.mechanic, Some(PickerTarget::Template { .. }));
         if params.check_machines || params.picker.is_some() || trial {
-            use metatorio_runtime::UniverseId;
             let invalid = || {
                 let message = if params.picker.is_some() || trial {
-                    "picker 或模板试配需要 project、单个 factory 或 universe 以及 mechanic，不能与 check_machines 或 recompute 合用"
+                    "picker 或模板试配需要 project、target 以及 mechanic，不能与 check_machines 或 recompute 合用"
                 } else {
-                    "check_machines 需要 project 与单个 factory 或 universe，不能与 recompute 或 mechanic 合用"
+                    "check_machines 需要 project 与 target，不能与 recompute 或 mechanic 合用"
                 };
                 McpError::invalid_params(message, None)
             };
             let project = project.ok_or_else(invalid)?;
-            let target = match (factory, params.universe) {
-                (Some(id), None) => AnalysisScope::Factory(id),
-                (None, Some(id)) => AnalysisScope::Universe(UniverseId(id)),
-                _ => return Err(invalid()),
-            };
+            let target = target.ok_or_else(invalid)?;
             if params.recompute {
                 return Err(invalid());
             }
@@ -456,106 +449,30 @@ impl MetatorioMcp {
             Some(PickerTarget::Template { .. }) => unreachable!("handled by template inspection"),
             None => None,
         };
-        if let Some(id) = params.universe {
-            if factory.is_some() {
-                return Err(McpError::invalid_params(
-                    "factory 和 universe 不能同时提供",
-                    None,
-                ));
-            }
-            let project =
-                project.ok_or_else(|| McpError::invalid_params("universe 需要 project", None))?;
-            let universe = metatorio_runtime::UniverseId(id);
-            let solve = if params.recompute {
-                Some(
-                    crate::app::solve_universe_tracked(
-                        &host,
-                        host.state(),
-                        project,
-                        universe,
-                        &mut None,
-                    )
+        if target.is_some() && project.is_none() {
+            return Err(McpError::invalid_params("target 需要 project", None));
+        }
+        if (params.recompute || mechanic.is_some()) && target.is_none() {
+            return Err(McpError::invalid_params(
+                "recompute 和 mechanic 需要同时提供 project 与 target",
+                None,
+            ));
+        }
+        let solve = match (project, target, params.recompute) {
+            (Some(p), Some(t), true) => Some(
+                crate::app::solve_tracked(&host, host.state(), p, t, &mut None)
                     .await
-                    .map_err(|e| McpError::invalid_params(e, None))?,
-                )
-            } else {
-                None
-            };
-            let target = AnalysisScope::Universe(universe);
-            let (read, row) =
-                PlanningRead::query(host.state(), Some(project), Some(target), mechanic, page)
-                    .await?;
-            let scope = read.scope(project, target)?;
-            let guard = read.guard.as_ref().expect("project guard");
-            let revision = guard.revision;
-            let solve = solve
-                .map(|solved| verify_solve_read(guard, read.workspace, solved))
-                .transpose()?;
-            let mut report = PageReport::default();
-            let mut value = serde_json::json!({"project":project, "solve":null, "revision":revision, "edit_guard":guard});
-            if let Some(row) = row {
-                let details =
-                    mechanic_level_value(&host, project, target, scope, row, page, &mut report)
-                        .await?;
-                value.as_object_mut().unwrap().extend(details);
-            } else {
-                read.add_effective(&mut value, project, target, &mut report, page)?;
-                value["universe"] = planning::scope_page(scope, page, &mut report)?;
-            }
-            if let Some(solve) = solve {
-                value["solve"] = report.universe_solve(&solve, page).map_err(|e| {
-                    McpError::internal_error(format!("solve 序列化失败: {e}"), None)
-                })?;
-            }
-            value["page"] = report.value(page);
-            if mechanic.is_some() {
-                verify_expansion_read(&host, guard)?;
-            }
-            return Ok(CallToolResult::structured(value));
-        }
-
-        // `recompute` / `mechanic` 只在 project + factory 同时给出时才有意义：其余
-        // 组合显式报错，而不是静默忽略（agent 之前无法察觉）。
-        if params.recompute && (project.is_none() || factory.is_none()) {
-            return Err(McpError::invalid_params(
-                "recompute 需要同时提供 project 与 factory".to_string(),
-                None,
-            ));
-        }
-        if mechanic.is_some() && (project.is_none() || factory.is_none()) {
-            return Err(McpError::invalid_params(
-                "mechanic 需要同时提供 project 与 factory（机制属于某个工厂）".to_string(),
-                None,
-            ));
-        }
-
-        // 1) 可选重算：与 GUI 走同一条锁外求解路径（不占 runtime 锁，可与
-        //    GUI / 其它 MCP 调用并行）。
-        let solve = match (project, factory, params.recompute) {
-            (Some(project), Some(factory), true) => {
-                let state = host.state();
-                match solve_factory_offlock(&host, state, project, factory).await {
-                    Ok(result) => Some(result),
-                    Err(error) => {
-                        return Err(McpError::invalid_params(
-                            format!("recompute failed: {error}"),
-                            None,
-                        ));
-                    }
-                }
-            }
+                    .map_err(|error| {
+                        McpError::invalid_params(format!("recompute failed: {error}"), None)
+                    })?,
+            ),
             _ => None,
         };
 
-        // 2) 在短锁内固定同一版 World 和目录，锁外物化所选的行。
-        let (read, row) = PlanningRead::query(
-            host.state(),
-            project,
-            factory.map(AnalysisScope::Factory),
-            mechanic,
-            page,
-        )
-        .await?;
+        // Pin a single publication after the solve. Never attach results to
+        // a newer row page, even when the numeric scope ID is unchanged.
+        let (read, row) =
+            PlanningRead::query(host.state(), project, target, mechanic, page).await?;
         let revision = read.view.revision();
         let guard = &read.guard;
         let solve = solve
@@ -569,47 +486,29 @@ impl MetatorioMcp {
             .transpose()?;
         let mut report = PageReport::default();
 
-        // 3) 指定 mechanic：再下一层，**聚焦到这一个机制**（配置 + 系数 = 1 的每秒
-        //      产/耗）。机制在文档里只有 machine/recipe/modules 这些零件，agent 光看
-        //      机制名推不出它到底消耗/产出什么，尤其是插件、插件塔、机器速度都参与之后。
         if let Some(row) = row {
-            let (Some(p), Some(f)) = (project, factory) else {
-                return Err(McpError::internal_error(
-                    "mechanic 需要 project + factory",
-                    None,
-                ));
-            };
-            let scope = read.scope(p, AnalysisScope::Factory(f))?;
+            let p = project.expect("checked project");
+            let t = target.expect("checked target");
+            let scope = read.scope(p, t)?;
             let value = serde_json::Value::Object(
-                mechanic_level_value(
-                    &host,
-                    p,
-                    AnalysisScope::Factory(f),
-                    scope,
-                    row,
-                    page,
-                    &mut report,
-                )
-                .await?,
+                mechanic_level_value(&host, p, t, scope, row, page, &mut report).await?,
             );
             let mut value = report.finish_read(value, solve, revision, page)?;
-            if let Some(guard) = guard.as_ref() {
-                verify_expansion_read(&host, guard)?;
-                value["edit_guard"] = serde_json::json!(guard);
-            }
+            let guard = guard.as_ref().expect("project guard");
+            verify_expansion_read(&host, guard)?;
+            value["edit_guard"] = serde_json::json!(guard);
             return Ok(CallToolResult::structured(value));
         }
 
         let mut planning_generation = None;
-        let mut value = match (project, factory) {
+        let mut value = match (project, target) {
             (None, _) => planning::document_index(&read.view, page, &mut report),
             (Some(p), None) => planning::project_index(&read.view, p, page, &mut report)?,
-            (Some(p), Some(f)) => {
-                let target = AnalysisScope::Factory(f);
-                let scope = read.scope(p, target)?;
+            (Some(p), Some(t)) => {
+                let scope = read.scope(p, t)?;
                 planning_generation = Some(scope.planning_version());
-                let mut value = planning::factory_value(p, f, scope, page, &mut report)?;
-                read.add_effective(&mut value, p, target, &mut report, page)?;
+                let mut value = planning::scope_value(p, t, scope, page, &mut report)?;
+                read.add_effective(&mut value, p, t, &mut report, page)?;
                 value
             }
         };
@@ -623,11 +522,9 @@ impl MetatorioMcp {
                 revision,
             });
         }
-        // 工厂层：附上该工厂的**异步自动规划**状态（如果有），供 `auto_plan` 的
-        // 调用方轮询。这是「稍后查这个 project + factory」的落点：状态与结果都由
-        // 那次规划自己写入，不用猜、也不会与当前文档的 recompute 混淆。
-        if let (Some(p), Some(f)) = (project, factory) {
-            let status = host.state().auto_plan_status(p, f);
+        // A recomputation and the last planning run can refer to different revisions.
+        if let (Some(p), Some(t)) = (project, target) {
+            let status = host.state().auto_plan_status(p, t);
             if let Some(status) = status
                 && (guard.as_ref().is_some_and(|g| g.session == status.session)
                     || matches!(status.state, AutoPlanState::Done(_)))
@@ -641,11 +538,11 @@ impl MetatorioMcp {
                         value
                     }
                     AutoPlanState::Done(result) => {
-                        let revision = result.revision;
+                        let revision = result.revision();
                         let current = guard.as_ref().is_some_and(|g| {
                             status.session == g.session
                                 && revision <= g.revision
-                                && result.report.context_generation == Some(g.context_generation)
+                                && result.report().context_generation == Some(g.context_generation)
                                 && planning_generation.is_some_and(|last| last <= revision)
                         });
                         let mut value = serde_json::json!({
@@ -655,7 +552,7 @@ impl MetatorioMcp {
                         });
                         value["result"] =
                             report
-                                .factory_solve(result, page, "auto_plan")
+                                .scoped_solve(result, page, "auto_plan")
                                 .map_err(|error| {
                                     McpError::internal_error(
                                         format!("自动规划结果序列化失败 {error}"),
@@ -707,7 +604,7 @@ impl MetatorioMcp {
         自动规划**永远**严格供给，没有开关）、`project_name`、`factory_name`、\
         `context_id`、`request_id`（幂等重试）。  \
         返回新建的 `project`/`factory` id、`{\"auto_plan\": {\"status\": \"running\"}}`\
-        与 `poll` 提示；稍后用 `get_planning_state` 带该 project + factory 读\
+        与 `poll` 提示；稍后用 `get_planning_state` 带 poll.arguments 所给项目和 target 读\
         `auto_plan.status`（`running`/`done`/`failed`），done 时还要检查 diagnostics 中的保存错误。  \
         所有流量都是「每秒」。"
     )]
@@ -799,7 +696,7 @@ impl MetatorioMcp {
         let created_targets = published.created.targets;
         let created_inputs = published.created.external_inputs;
         let status = "running";
-        spawn_auto_plan(host.clone(), factory, guard);
+        spawn_auto_plan(host.clone(), factory.into(), guard);
         host.emit("document-changed", serde_json::json!(published.revision));
         let modules_best = params.modules.as_ref().is_some_and(|modules| modules.best);
         let modules_excluded = params
@@ -812,15 +709,15 @@ impl MetatorioMcp {
         let poll = if self.tools.get("get_planning_state").is_some() {
             serde_json::json!({
                 "tool": "get_planning_state",
-                "arguments": { "project": project.0, "factory": factory.0 },
+                "arguments": { "project": project, "target": AnalysisScope::Factory(factory) },
                 "hint": "规划在后台跑：稍后（普通上下文 2~5s 起，py 这类大上下文要几分钟）\
-                用 get_planning_state 查这个 project + factory，读 auto_plan.status\
+                用 get_planning_state 查这个 project + target，读 auto_plan.status\
                 （running/done/failed）；done 时求解结果在 auto_plan.result 里（已分页）。",
             })
         } else {
             serde_json::json!({
                 "tool": null,
-                "arguments": { "project": project.0, "factory": factory.0 },
+                "arguments": { "project": project, "target": AnalysisScope::Factory(factory) },
                 "hint": "规划在后台跑，但本次启动**没有启用 get_planning_state**：\
                 auto_plan 自己的状态与结果没有查询入口。要读的话请重启并把它加进 \
                 --mcp-tools（或留空启用全部），或改用 dispatch 自己触发一次求解。",
@@ -1491,7 +1388,6 @@ async fn execute_dispatch(
     let mut outcome = pending.finish(host.state()).await.map_err(edit_error)?;
     let crate::app::CommandResults {
         solve,
-        universe_solve,
         mut errors,
         mut diagnostics,
         ..
@@ -1500,21 +1396,18 @@ async fn execute_dispatch(
         .map_err(edit_error)?;
     let mut report = PageReport::default();
     // Losing a response after commit must not make a keyed edit retryable.
-    let solve = solve.and_then(
-        |result| match report.factory_solve(&result, page, "solve") {
-            Ok(value) => Some(value),
-            Err(error) => {
-                let message = format!("求解结果序列化失败 {error}");
-                diagnostics.push(metatorio_runtime::Diagnostic::new(
-                    "solve-serialization",
-                    message.clone(),
-                ));
-                errors.push(message);
-                None
-            }
-        },
-    );
-    // Unlike get_planning_state, dispatch has always returned the full universe solution.
+    let solve = solve.and_then(|result| match report.scoped_solve(&result, page, "solve") {
+        Ok(value) => Some(value),
+        Err(error) => {
+            let message = format!("求解结果序列化失败 {error}");
+            diagnostics.push(metatorio_runtime::Diagnostic::new(
+                "solve-serialization",
+                message.clone(),
+            ));
+            errors.push(message);
+            None
+        }
+    });
     let payload = serde_json::json!({
         "revision": outcome.revision,
         "changed": outcome.changed,
@@ -1523,7 +1416,6 @@ async fn execute_dispatch(
         "history": &outcome.history,
         "scheduled_commands": &outcome.commands,
         "solve": solve,
-        "universe_solve":universe_solve,
         "errors": errors, "diagnostics": diagnostics,
         "page": report.value(page),
     });
@@ -2221,15 +2113,12 @@ struct PlanningStateParams {
     /// 只检查启用行的设备兼容性。不求解，issues 按 offset 和 limit 分页。
     #[serde(default)]
     check_machines: bool,
-    /// 宇宙工厂 id；与 factory 互斥。
-    #[serde(default)]
-    universe: Option<u64>,
-    /// 项目 id；省略 = 返回项目索引。
+    /// 项目 id。省略即返回项目索引。
     #[serde(default)]
     project: Option<u64>,
-    /// 工厂 id；需要 `project`，返回该工厂的文档。
+    /// 项目索引返回的工厂地址，例如 {"factory":2} 或 {"universe":3}。需要 project。
     #[serde(default)]
-    factory: Option<u64>,
+    target: Option<AnalysisScope>,
     /// 机制 id，或待试配的配置，例如 {"template":{"kind":"plant"}}。
     /// 宇宙工厂的模板还需要 location。不带 picker 时返回生效配置及单位流量。
     #[serde(default)]
@@ -3381,20 +3270,21 @@ mod tests {
         let scope = view
             .scope(project, AnalysisScope::Factory(factory))
             .unwrap();
-        let value = planning::factory_value(project, factory, scope, page, &mut report).unwrap();
-        assert_eq!(value["level"], "factory");
-        let document = &value["factory_document"];
+        let value =
+            planning::scope_value(project, factory.into(), scope, page, &mut report).unwrap();
+        assert_eq!(value["level"], "scope");
+        let document = &value["scope"];
         assert_eq!(document["mechanics"].as_array().unwrap().len(), 2);
         assert_eq!(document["targets"].as_array().unwrap().len(), 2);
-        assert_eq!(report.totals["mechanics"], 3);
-        assert_eq!(report.totals["targets"], 2);
+        assert_eq!(report.totals["scope.mechanics"], 3);
+        assert_eq!(report.totals["scope.targets"], 2);
         assert!(
-            report.truncated.contains(&"mechanics".to_string()),
+            report.truncated.contains(&"scope.mechanics".to_string()),
             "{:?}",
             report.truncated
         );
         assert!(
-            !report.truncated.contains(&"targets".to_string()),
+            !report.truncated.contains(&"scope.targets".to_string()),
             "刚好放得下就不该标成截断"
         );
         assert!(
@@ -3408,8 +3298,8 @@ mod tests {
         // page 元信息本身要能自证：截断前总数 + 被截断的集合名。
         let meta = report.value(page);
         assert_eq!(meta["limit"], 2);
-        assert_eq!(meta["totals"]["mechanics"], 3);
-        assert_eq!(meta["truncated"][0], "mechanics");
+        assert_eq!(meta["totals"]["scope.mechanics"], 3);
+        assert_eq!(meta["truncated"][0], "scope.mechanics");
     }
 
     /// dispatch 的 inputSchema **保持完整**：rmcp 直接内联 AppMessage 的协议图。
@@ -3623,10 +3513,9 @@ mod tests {
         assert_eq!(index["universes"][0]["id"], 3);
         assert_eq!(index["universes"][0]["name"], "宇宙");
         let params: PlanningStateParams = serde_json::from_value(
-            serde_json::json!({"project":1,"universe":3,"mechanic":9,"recompute":true}),
+            serde_json::json!({"project":1,"target":{"universe":3},"mechanic":9,"recompute":true}),
         )
         .unwrap();
-        assert_eq!(params.universe, Some(3));
-        assert_eq!(params.factory, None);
+        assert_eq!(params.target, Some(AnalysisScope::Universe(metatorio_runtime::UniverseId(3))));
     }
 }

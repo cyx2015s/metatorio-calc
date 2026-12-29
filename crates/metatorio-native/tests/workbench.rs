@@ -10,7 +10,7 @@ use metatorio_runtime::{
     state::read::{ReadContent, ReadScope, ReadSnapshot},
     *,
 };
-use metatorio_shell::{app, host::Solution};
+use metatorio_shell::app;
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -753,16 +753,20 @@ fn captured_solutions(session: &Session) -> (InputVersion, SolveResult, Universe
         .try_read(|r| {
             (
                 r.input_version(),
-                r.factory_calculation(ProjectId(1), FactoryId(2)).unwrap(),
-                r.universe_calculation(ProjectId(1), UniverseId(21))
-                    .unwrap(),
+                r.calculation(ProjectId(1), FactoryId(2).into()).unwrap(),
+                r.calculation(ProjectId(1), UniverseId(21).into()).unwrap(),
             )
         })
         .unwrap()
         .unwrap();
     let local = local.resolve().unwrap();
     let remote = remote.resolve().unwrap();
-    (version, local.solve().unwrap(), remote.solve().unwrap())
+    use metatorio_runtime::ScopedSolution::{Factory, Universe};
+    let (Factory(local), Universe(remote)) = (local.solve().unwrap(), remote.solve().unwrap())
+    else {
+        panic!("jobs changed scope")
+    };
+    (version, local, remote)
 }
 
 #[test]
@@ -813,8 +817,9 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     finish(&mut session, &ctx);
     assert_eq!(session.editor.cost(), Some(remote));
     let host = session.host();
+    let late = ScopedSolution::Factory(late);
     let publish_late = |session: &mut Session, label: &str, expected: f64| {
-        host.publish_solution(version.workspace_id(), Solution::Factory(&late));
+        host.publish_solution(version.workspace_id(), &late);
         // A busy frame can defer both events. A marker on the same queue
         // proves that the result was actually drained before we move on.
         host.emit(
@@ -932,10 +937,13 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     assert!(matches!(old_local.status, SolveStatus::Solved { cost, .. } if cost != *a));
     assert!(matches!(old_remote.status, UniverseSolveStatus::Solved { cost, .. } if cost != *b));
 
+    let (a, b) = (*a, *b);
+    let old_local = ScopedSolution::Factory(old_local);
+    let old_remote = ScopedSolution::Universe(old_remote);
     let host = session.host();
     let publish_old = || {
-        host.publish_solution(old.version.workspace_id(), Solution::Factory(&old_local));
-        host.publish_solution(old.version.workspace_id(), Solution::Universe(&old_remote));
+        host.publish_solution(old.version.workspace_id(), &old_local);
+        host.publish_solution(old.version.workspace_id(), &old_remote);
     };
     let costs = |editor: &mut Editor| {
         [factory, universe].map(|scope| {
@@ -956,11 +964,11 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     run_worker(&workers);
     tick(&mut session, &ctx);
     assert_eq!(session.revision(), current.revision + 1);
-    host.publish_solution(current.workspace_id(), Solution::Factory(&local));
-    host.publish_solution(current.workspace_id(), Solution::Universe(&remote));
+    host.publish_solution(current.workspace_id(), &ScopedSolution::Factory(local));
+    host.publish_solution(current.workspace_id(), &ScopedSolution::Universe(remote));
     publish_old();
     tick(&mut session, &ctx);
-    assert_eq!(costs(&mut session.editor), [Some(*a), Some(*b)]);
+    assert_eq!(costs(&mut session.editor), [Some(a), Some(b)]);
 
     // A standalone renderer can also switch views without a new publication.
     let _ = ctx.run(input(vec![]), |ctx| {
@@ -984,10 +992,12 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
     let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
     let host = session.host();
     let (original, result, located) = captured_solutions(&session);
+    let result = ScopedSolution::Factory(result);
+    let located = ScopedSolution::Universe(located);
     let factory = Scope::new(ProjectId(1), FactoryId(2));
     let universe = Scope::new(ProjectId(1), UniverseId(21));
     session.editor.select(factory);
-    host.publish_solution(original.workspace_id(), Solution::Factory(&result));
+    host.publish_solution(original.workspace_id(), &result);
     assert!(text(&tick(&mut session, &ctx), "重新求解").is_some());
     assert!(session.editor.cost().is_some());
     // Leave and re-enter the same context. Neither the project ID, document
@@ -1016,8 +1026,8 @@ fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
             ))
             .unwrap_err();
         assert_eq!(err.code, "stale-document");
-        host.publish_solution(original.workspace_id(), Solution::Factory(&result));
-        host.publish_solution(original.workspace_id(), Solution::Universe(&located));
+        host.publish_solution(original.workspace_id(), &result);
+        host.publish_solution(original.workspace_id(), &located);
         for scope in [factory, universe] {
             session.editor.select(scope);
             tick(&mut session, &ctx);

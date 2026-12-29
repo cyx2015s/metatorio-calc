@@ -52,8 +52,8 @@ pub use settings::{LocalSettings, ResolvedSettings, SettingKey, SettingValue};
 pub use solve::{
     CommandEffect, EditGuard, ExpandedVarId, FactoryEnvironment, FactoryFrame, FlowBalance,
     InputVersion, MechanicSolution, ProductivityView, ProjectImport, ProjectSnapshot,
-    RecipeProductivityView, Runtime, SolveResult, SolveSnapshot, SolveStatus, UniverseFrame,
-    ordered_milestones, parse_document_file, productivity_view, solve_snapshot,
+    RecipeProductivityView, Runtime, ScopedSolution, SolveResult, SolveSnapshot, SolveStatus,
+    UniverseFrame, ordered_milestones, parse_document_file, productivity_view, solve_snapshot,
     stage_document_file, write_document_file,
 };
 pub use state::mechanism::{ActivityKind, Transport};

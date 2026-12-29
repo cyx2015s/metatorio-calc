@@ -206,18 +206,8 @@ fn sibling_edit_allows_cleaning_either_table_without_projecting_settings() {
 
 #[test]
 fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
-    let key = |r: &Runtime| {
-        r.factory_calculation(P, F)
-            .unwrap()
-            .numerical_key()
-            .unwrap()
-    };
-    let independent = |r: &Runtime| {
-        r.universe_calculation(P, U)
-            .unwrap()
-            .numerical_key()
-            .unwrap()
-    };
+    let key = |r: &Runtime| r.calculation(P, F.into()).unwrap().numerical_key().unwrap();
+    let independent = |r: &Runtime| r.calculation(P, U.into()).unwrap().numerical_key().unwrap();
     let peer = crate::RuntimeCommand::Recompute {
         project: P,
         target: F.into(),
@@ -249,7 +239,7 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
             .unwrap();
         assert_eq!(receipt.commands.contains(&peer), online);
         if !online {
-            assert!(rt.factory_calculation(P, F).is_err());
+            assert!(rt.calculation(P, F.into()).is_err());
             rt.install_context("game".into(), catalog()).unwrap();
         }
         // When online we invalidate exactly the dependent scopes. When

@@ -17,7 +17,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
       revision=Math.max(revision,reply.revision);
       return {...reply,revision,solve_generations:window.__scopeVersions(doc,revision)};
     }
-    if(command==='solve_universe')return {project:args.project,universe:args.universe,revision,status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}};
+    if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:args.project,universe:args.target.universe,revision,status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}}};
     if(command==='dispatch'&&args.message.action?.action){
      const {project:p,factory:f,target,action:a}=args.message.action,project=doc.projects.find(pj=>pj.id===p),factory=project?.factories.find(fa=>fa.id===(target?.factory??f));
      const table=a.table;

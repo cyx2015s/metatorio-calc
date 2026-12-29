@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     FlowTarget, TargetExpression, UniverseId, UniverseSolveResult,
+    analysis::AnalysisScope,
     state::read::ReadScope,
     universe::{self, UniverseInputs, UniverseVarId, VarOrigin},
 };
@@ -132,52 +133,77 @@ impl<D, F: IndexKey, V: IndexKey, O> Template<D, F, V, O> {
     }
 }
 
+/// A numeric request owns one pinned project and one compact table. It
+/// cannot borrow another worker's research, catalog or prepared model.
 #[derive(Clone)]
-pub struct FactoryCalculation {
+pub struct Calculation {
     inputs: ProjectSnapshot,
-    factory: FactoryId,
-    table: FactoryInput<'static>,
+    table: Table,
 }
 
-impl std::ops::Deref for FactoryCalculation {
+#[derive(Clone)]
+enum Table {
+    Factory(FactoryId, FactoryInput<'static>),
+    Universe(UniverseId, UniverseInput<'static>),
+}
+
+impl std::ops::Deref for Calculation {
     type Target = ProjectSnapshot;
     fn deref(&self) -> &Self::Target {
         &self.inputs
     }
 }
 
-impl FactoryCalculation {
-    pub(super) fn read(scope: ReadScope<'_>, inputs: ProjectSnapshot, factory: FactoryId) -> Self {
-        let table = Input::bind(&inputs, &inputs.edit_sessions.prepared, |base| {
-            base.world_values(scope)
-        })
-        .unwrap_or_else(|| Input::Full(Cow::Owned(scope.numerical_factory())));
-        Self {
-            inputs,
-            factory,
-            table,
-        }
+impl Calculation {
+    pub(super) fn read(
+        scope: ReadScope<'_>,
+        inputs: ProjectSnapshot,
+        target: AnalysisScope,
+    ) -> Self {
+        let slots = &inputs.edit_sessions;
+        let table = match target {
+            AnalysisScope::Factory(id) => Table::Factory(
+                id,
+                Input::bind(&inputs, &slots.prepared, |base| base.world_values(scope))
+                    .unwrap_or_else(|| Input::Full(Cow::Owned(scope.numerical_factory()))),
+            ),
+            AnalysisScope::Universe(id) => Table::Universe(
+                id,
+                Input::bind(&inputs, &slots.universe_prepared, |base| {
+                    base.world_values(scope)
+                })
+                .unwrap_or_else(|| Input::Full(Cow::Owned(scope.numerical_universe()))),
+            ),
+        };
+        Self { inputs, table }
     }
 
-    /// Neither a cold worker nor a target-only edit accepts a second project's research.
+    /// Both cold and target-only calculations use the captured inputs.
     ///
     /// ```compile_fail,E0599
-    /// fn mix(job: &metatorio_runtime::solve::FactoryCalculation, project: &metatorio_runtime::ProjectSnapshot) {
+    /// fn mix(job: &metatorio_runtime::solve::Calculation, project: &metatorio_runtime::ProjectSnapshot) {
     ///     let _ = job.solve_with(project.resolve_accessibility());
     /// }
     /// ```
-    pub fn solve(&self) -> Result<SolveResult, RuntimeError> {
+    pub fn solve(&self) -> Result<ScopedSolution, RuntimeError> {
         self.inputs.prepare_solve()?;
-        let environment = &self.table.frame().environment;
-        let game = self.inputs.factory_game_state(environment);
-        let result = self.table.solve(
-            &self.inputs,
-            self.factory,
-            Cow::Owned(game),
-            &self.inputs.edit_sessions.factory,
-            &self.inputs.edit_sessions.prepared,
-        )?;
-        Ok(self.inputs.stamp(result))
+        match &self.table {
+            Table::Factory(id, table) => {
+                let game = self.inputs.factory_game_state(&table.frame().environment);
+                let slots = &self.inputs.edit_sessions;
+                let result = table.solve(
+                    &self.inputs,
+                    *id,
+                    Cow::Owned(game),
+                    &slots.factory,
+                    &slots.prepared,
+                )?;
+                Ok(ScopedSolution::Factory(self.inputs.stamp(result)))
+            }
+            Table::Universe(id, table) => {
+                table.solve(&self.inputs, *id).map(ScopedSolution::Universe)
+            }
+        }
     }
 }
 
@@ -351,49 +377,6 @@ fn solve_cold(
     Ok(result)
 }
 
-#[derive(Clone)]
-pub struct UniverseCalculation {
-    inputs: ProjectSnapshot,
-    universe: UniverseId,
-    table: UniverseInput<'static>,
-}
-
-impl std::ops::Deref for UniverseCalculation {
-    type Target = ProjectSnapshot;
-    fn deref(&self) -> &Self::Target {
-        &self.inputs
-    }
-}
-
-impl UniverseCalculation {
-    pub(super) fn read(
-        scope: ReadScope<'_>,
-        inputs: ProjectSnapshot,
-        universe: UniverseId,
-    ) -> Self {
-        let table = Input::bind(&inputs, &inputs.edit_sessions.universe_prepared, |base| {
-            base.world_values(scope)
-        })
-        .unwrap_or_else(|| Input::Full(Cow::Owned(scope.numerical_universe())));
-        Self {
-            inputs,
-            universe,
-            table,
-        }
-    }
-
-    /// Solve from the captured catalog, research and rows as one unit.
-    ///
-    /// ```compile_fail,E0599
-    /// fn mix(job: &metatorio_runtime::solve::UniverseCalculation, project: &metatorio_runtime::ProjectSnapshot) {
-    ///     let _ = job.solve_with(project.resolve_accessibility());
-    /// }
-    /// ```
-    pub fn solve(&self) -> Result<UniverseSolveResult, String> {
-        self.table.solve(&self.inputs, self.universe)
-    }
-}
-
 pub(super) fn solve_universe_document(
     snapshot: &UniverseSnapshot,
 ) -> Result<UniverseSolveResult, String> {
@@ -405,7 +388,8 @@ pub(super) fn solve_universe_document(
         |base| base.draft_values(draft),
     )
     .unwrap_or(Input::Full(Cow::Borrowed(draft)));
-    table.solve(snapshot, draft.id)
+    snapshot.prepare_solve().map_err(|e| e.to_string())?;
+    table.solve(snapshot, draft.id).map_err(|e| e.to_string())
 }
 
 impl UniverseInput<'_> {
@@ -413,8 +397,7 @@ impl UniverseInput<'_> {
         &self,
         inputs: &ProjectSnapshot,
         universe: UniverseId,
-    ) -> Result<UniverseSolveResult, String> {
-        inputs.prepare_solve().map_err(|e| e.to_string())?;
+    ) -> Result<UniverseSolveResult, RuntimeError> {
         let session = &inputs.edit_sessions.universe;
         let stamp = |mut result: UniverseSolveResult| {
             result.revision = inputs.revision;
@@ -427,10 +410,7 @@ impl UniverseInput<'_> {
             Self::Full(doc) => &**doc,
             Self::Targets { base, values } => {
                 let game = inputs.base_game_state();
-                if let Some(solution) = base
-                    .resolve(&game, values, session)
-                    .map_err(|e| e.to_string())?
-                {
+                if let Some(solution) = base.resolve(&game, values, session)? {
                     return Ok(stamp(universe::universe_result(
                         solution,
                         &base.origins,
@@ -451,7 +431,8 @@ impl UniverseInput<'_> {
             }
         };
         let current = UniverseInputs::new(inputs, doc);
-        let (result, prepared) = universe::solve_for_calculation(&current, session)?;
+        let (result, prepared) = universe::solve_for_calculation(&current, session)
+            .map_err(RuntimeError::InvalidValue)?;
         if let Some(model) = prepared {
             Template::install(
                 &inputs.edit_sessions.universe_prepared,
@@ -514,8 +495,8 @@ mod tests {
         .unwrap();
     }
 
-    fn job(rt: &Runtime) -> FactoryCalculation {
-        rt.factory_calculation(P, F).unwrap().resolve().unwrap()
+    fn job(rt: &Runtime) -> Calculation {
+        rt.calculation(P, F.into()).unwrap().resolve().unwrap()
     }
 
     fn cost(result: SolveResult) -> f64 {
@@ -556,7 +537,7 @@ mod tests {
     #[test]
     fn compact_demand_edits_keep_their_order_and_pin_the_matching_template() {
         let mut rt = runtime();
-        assert!(matches!(job(&rt).table, Input::Full(_)));
+        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         compare(&mut rt, 29.);
         edit(
             &mut rt,
@@ -575,7 +556,7 @@ mod tests {
             )),
         );
         let saved = job(&rt);
-        let Input::Targets { base, values, .. } = &saved.table else {
+        let Table::Factory(F, Input::Targets { base, values, .. }) = &saved.table else {
             panic!("lost the prepared structure")
         };
         assert_eq!(values, &[1., 6., 0., 6.]);
@@ -595,7 +576,7 @@ mod tests {
                 },
             )),
         );
-        assert!(matches!(job(&rt).table, Input::Full(_)));
+        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         compare(&mut rt, 84.);
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
@@ -609,11 +590,13 @@ mod tests {
                 },
             )),
         );
-        assert!(matches!(job(&rt).table, Input::Full(_)));
+        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         compare(&mut rt, 77.);
         rt.install_context("main".into(), catalog()).unwrap();
-        assert!(matches!(job(&rt).table, Input::Full(_)));
-        let pinned = saved.solve().unwrap();
+        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
+        let ScopedSolution::Factory(pinned) = saved.solve().unwrap() else {
+            panic!("wrong scope")
+        };
         assert_eq!(pinned.revision, saved.revision);
         assert!((cost(pinned) - 56.).abs() < 1e-7);
     }
@@ -642,9 +625,12 @@ mod tests {
         ))
         .unwrap();
         // Two coalesced edits restore the contents, not the old storage.
-        assert!(matches!(job(&rt).table, Input::Full(_)));
+        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         compare(&mut rt, 29.);
-        assert!(matches!(job(&rt).table, Input::Targets { .. }));
+        assert!(matches!(
+            job(&rt).table,
+            Table::Factory(F, Input::Targets { .. })
+        ));
     }
 
     #[test]
@@ -665,7 +651,7 @@ mod tests {
                 amount: 1.,
             })),
         );
-        let Input::Targets { base, values } = job(&rt).table else {
+        let Table::Factory(F, Input::Targets { base, values }) = job(&rt).table else {
             panic!("expected the compact numerical path")
         };
         assert_eq!(base.rhs(&values).as_ref(), &[3., 1., 4.]);
@@ -680,7 +666,10 @@ mod tests {
     fn hard_constraints_always_bypass_an_unbudgeted_template() {
         let mut rt = runtime();
         compare(&mut rt, 29.);
-        assert!(matches!(job(&rt).table, Input::Targets { .. }));
+        assert!(matches!(
+            job(&rt).table,
+            Table::Factory(F, Input::Targets { .. })
+        ));
         rt.dispatch(AppMessage::edit(
             P,
             F,
@@ -688,7 +677,7 @@ mod tests {
                 .unwrap(),
         ))
         .unwrap();
-        assert!(matches!(job(&rt).table, Input::Full(_)));
+        assert!(matches!(job(&rt).table, Table::Factory(F, Input::Full(_))));
         assert!(matches!(
             rt.solve_factory(P, F).unwrap().status,
             SolveStatus::NotSolved { .. }

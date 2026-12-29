@@ -62,7 +62,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
       if (cmd === 'sync_document') return {
         ...await invoke(cmd, args), session:'profile-ui', revision:state.revision, history:history(),
         context_generations:[[1, project.context_id === base ? 7 : 9]],
-        solve_generations:{factories:[[1,2,state.revision]], universes:[]},
+        solve_generations:[[1,{factory:2},state.revision]],
       };
       if (cmd === 'install_profile') {
         state.imports.push(structuredClone(args));

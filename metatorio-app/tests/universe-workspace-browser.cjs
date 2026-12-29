@@ -20,7 +20,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      const snapshot=await raw(command,args);
      window.__universeRevision=()=>revision;
      snapshot.revision=revision;
-     snapshot.solve_generations.universes=[[p.id,u.id,inputs]];
+     snapshot.solve_generations.find(([id,t])=>id===p.id && t.universe===u.id)[2]=inputs;
      return snapshot;
     }
     if(command==='cancel_analysis') return;
@@ -42,7 +42,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     }
     if(command==='suggest')return [{name:'iron-plate',role:'producer',preset:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}];
     const plan=command==='dispatch' && args.message.scope==='edit' && args.message.action.action.solve==='auto-plan';
-    if(command==='solve_universe' || plan) {
+    if((command==='solve_scope' && 'universe' in args.target) || plan) {
      window.__universeSolves++;
      if(plan) {
       window.__planArgs=JSON.parse(JSON.stringify(args));
@@ -54,8 +54,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
        supplies: [{resource:{location:planet('fulgora'),flow:'Electricity'},amount:2e6,cost:0}],
        disposals: [{resource:{location:planet('nauvis'),flow},amount:1e-20,cost:-2}],
      };
-     return plan ? {revision, changed:false, created:{}, commands:[], universe_solve:result,
-       history:{can_undo:true,can_redo:false}} : result;
+     const solution={session:'browser',scope:'universe',result};
+     if(!plan) return solution;
+     await window.__publishSolve(solution);
+     return {revision,changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}};
     }
     if(command==='universe_sources')return [{location:planet('nauvis'),flow},{location:planet('fulgora'),flow},{location:{kind:'space'},flow}];
     if(command==='mechanic_preview_batch' && 'universe' in args.request.scope)return args.rows.map(([index,id])=>{
@@ -140,7 +142,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      const orderOnly=external.reorder||external['set-order']||target.reorder||expr.reorder||expr['reorder-term']||list?.reorder||list?.['set-order'];
      ++revision;
      if(!orderOnly)inputs=revision;
-     return {revision,changed:true,created:{mechanics:created,external_inputs:[]},universe_solve:orderOnly?undefined:await window.__TAURI_INTERNALS__.invoke('solve_universe'),commands:[],history:{can_undo:true,can_redo:false}};
+     if (!orderOnly) await window.__publishSolve(await window.__TAURI_INTERNALS__.invoke('solve_scope',{project:p.id,target:{universe:u.id}}));
+     return {revision,changed:true,created:{mechanics:created,external_inputs:[]},commands:[],history:{can_undo:true,can_redo:false}};
     }
     const value=await raw(command,args);
     if(command==='catalog_index') for(const name of ['nauvis','fulgora'])value.entries.push({kind:'planet',name,localized_name:name,categories:[],group:'environment',subgroup:'planet',order:name});

@@ -4,7 +4,7 @@ use crate::{
     solve_jobs::SolveJobs,
 };
 use metatorio_runtime::{
-    ProjectId, Runtime, UniverseId, document::AppDocument, solve::UniverseCalculation,
+    ProjectId, Runtime, ScopedSolution, UniverseId, document::AppDocument, solve::Calculation,
 };
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +19,24 @@ use std::{
 struct TestHost {
     state: AppState,
     events: Mutex<Vec<(String, Value, bool)>>,
+}
+impl TestHost {
+    fn located_result(&self, revision: u64) -> metatorio_runtime::UniverseSolveResult {
+        let events = self.events.lock().unwrap();
+        let mut published = events.iter().filter(|(name, _, _)| name == "solve-result");
+        let (_, payload, unlocked) = published.next().expect("missing published solution");
+        assert!(*unlocked && published.next().is_none());
+        let ScopedSolution::Universe(result) = serde_json::from_value(payload.clone()).unwrap()
+        else {
+            panic!("wrong scope")
+        };
+        assert_eq!(result.revision, revision);
+        assert_eq!(
+            (result.project, result.universe),
+            (ProjectId(1), UniverseId(3))
+        );
+        result
+    }
 }
 impl Host for TestHost {
     fn state(&self) -> &AppState {
@@ -60,13 +78,81 @@ mod plan_persist;
 
 #[cfg(feature = "highs")]
 #[tokio::test]
+async fn cleanup_publishes_one_complete_result_and_does_not_annotate_the_cache() {
+    use metatorio_runtime::{
+        AppMessage, FactoryId, ScopeAction, SolveAction, analysis::AnalysisScope,
+        message::CleanupAction,
+    };
+    // In relaxed supply mode the idle row is the only declaration of 165°C
+    // steam that can be borrowed and converted to the requested interval.
+    let row = json!({"type":"fluid-heat","fluid":"steam","temperature":165});
+    let steam = json!({"Fluid":{"name":"steam","temperature":[120,200]}});
+    let site = json!({"kind":"planet","name":"nauvis"});
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1,"context_id":"test","settings":{"all_accessible":true},
+        "factories":[{"id":2,"strict_source":false,"settings":{"planet":"nauvis"},
+            "mechanics":[{"id":3,"mechanic":row}],
+            "targets":[{"id":4,"flow":steam,"amount":1}]}],
+        "universes":[{"id":2,"strict_source":false,
+            "mechanics":[{"id":5,"mechanic":{"type":"local","location":site,"mechanic":row}}],
+            "targets":[{"id":6,"flow":{"location":site,"flow":steam},"amount":1}]}]
+    }]}))
+    .unwrap();
+    let mut runtime = Runtime::from_document(doc).unwrap();
+    runtime.install_context("test".into(), metatorio_data::store::PrototypeStore::load(&json!({
+        "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
+        "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}}
+    })).unwrap()).unwrap();
+    let revision = runtime.state().revision();
+    let host = Arc::new(TestHost {
+        state: AppState::default().with_workspace(runtime).unwrap(),
+        events: Mutex::default(),
+    });
+    // Mounting installs the host's loader and may replace the document
+    // instance. Capture the session once, before any cleanup or solve.
+    let session = host
+        .state
+        .runtime
+        .lock()
+        .unwrap()
+        .workspace_id()
+        .wire_session();
+    let app: Arc<dyn Host> = host.clone();
+    for scope in [
+        AnalysisScope::Factory(FactoryId(2)),
+        AnalysisScope::Universe(UniverseId(2)),
+    ] {
+        for (action, expected) in [
+            (ScopeAction::Cleanup(CleanupAction::RemoveUnused), Some(1)),
+            (ScopeAction::Solve(SolveAction::Recompute), None),
+            (ScopeAction::Cleanup(CleanupAction::RemoveUnused), Some(1)),
+        ] {
+            let message = AppMessage::edit(ProjectId(1), scope, action);
+            let receipt = app::dispatch(&app, message).await.unwrap();
+            assert!(!receipt.changed);
+            assert_eq!(receipt.revision, revision);
+            let events = std::mem::take(&mut *host.events.lock().unwrap());
+            let mut solves = events.iter().filter(|(name, ..)| name == "solve-result");
+            let (_, payload, unlocked) = solves.next().expect("missing solve after cleanup");
+            assert!(*unlocked && solves.next().is_none(), "{events:?}");
+            assert_eq!(payload["session"], session);
+            let result: ScopedSolution = serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(result.scope_key(), (ProjectId(1), scope));
+            assert_eq!(result.revision(), revision);
+            assert_eq!(result.report().conversion_witnesses, expected);
+        }
+    }
+}
+
+#[cfg(feature = "highs")]
+#[tokio::test]
 async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     let concrete = host(scenario());
     let app: Arc<dyn Host> = concrete.clone();
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("parity.metatorio");
     app::prepare_test_destination(&app, ProjectId(1), &path).await;
-    let result = app::dispatch_edit(
+    let receipt = app::dispatch_edit(
         &app,
         None,
         metatorio_runtime::AppMessage::edit(
@@ -76,9 +162,8 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
         ),
     )
     .await
-    .unwrap()
-    .universe_solve
     .unwrap();
+    let result = concrete.located_result(receipt.revision);
     assert!(matches!(
         result.status,
         metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
@@ -149,7 +234,7 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
         .unwrap();
         let response = app::dispatch(&app, message).await.unwrap();
         assert!(matches!(
-            response.universe_solve.unwrap().status,
+            concrete.located_result(response.revision).status,
             metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
         ));
         let runtime = concrete.state.runtime.lock().unwrap();
@@ -180,7 +265,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
 
     let project = ProjectId(1);
     let universe = UniverseId(3);
-    let key = (project, universe);
+    let key = (project, AnalysisScope::Universe(universe));
     // Keep coverage of revision-based jobs and also drive the scheduling
     // path used by a live universe solve.
     for numerical in [false, true] {
@@ -192,7 +277,7 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
         table.external_inputs[0].penalty = 1.;
         table.targets[0].flow = table.external_inputs[0].flow.clone();
         let concrete = host(doc);
-        let jobs = SolveJobs::<f64, String, UniverseCalculation, UniverseId>::default();
+        let jobs = SolveJobs::<f64, String, Calculation>::default();
         let calls = Arc::new(AtomicUsize::new(0));
         for _ in 0..2 {
             let take = || {
@@ -201,12 +286,12 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                     .runtime
                     .lock()
                     .unwrap()
-                    .universe_calculation(project, universe)
+                    .calculation(project, key.1)
                     .map_err(|e| e.to_string())
             };
             let compute = concrete.clone();
             let calls = calls.clone();
-            let calculate = move |snapshot: &UniverseCalculation| {
+            let calculate = move |snapshot: &Calculation| {
                 let count = calls.fetch_add(1, Ordering::SeqCst);
                 let mut runtime = compute
                     .state
@@ -234,7 +319,11 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                 assert_eq!(live.target_id(0), Some(TargetId(10)));
                 assert_eq!(live.target(0).2, 2.);
                 drop(runtime);
-                let result = snapshot.solve()?;
+                let ScopedSolution::Universe(result) =
+                    snapshot.solve().map_err(|e| e.to_string())?
+                else {
+                    panic!("wrong scope")
+                };
                 let metatorio_runtime::UniverseSolveStatus::Solved { cost: amount, .. } =
                     result.status
                 else {

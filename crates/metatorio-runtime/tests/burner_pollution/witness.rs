@@ -309,13 +309,16 @@ fn check_command(
     product: f64,
     protected: Option<usize>,
 ) {
-    match (target, effect) {
-        (AnalysisScope::Factory(F), CommandEffect::Solve(s)) => {
-            assert_eq!(s.report.conversion_witnesses, protected);
+    let CommandEffect::Solve(solved) = effect else {
+        panic!("expected a solve: {effect:?}")
+    };
+    assert_eq!(solved.scope_key(), (P, target));
+    assert_eq!(solved.report().conversion_witnesses, protected);
+    match (target, solved) {
+        (AnalysisScope::Factory(F), metatorio_runtime::ScopedSolution::Factory(s)) => {
             verify_ordinary(rt, s, product, multiplier);
         }
-        (AnalysisScope::Universe(U), CommandEffect::UniverseSolve(s)) => {
-            assert_eq!(s.report.conversion_witnesses, protected);
+        (AnalysisScope::Universe(U), metatorio_runtime::ScopedSolution::Universe(s)) => {
             verify_located(rt, s, product, multiplier);
         }
         (_, other) => panic!("expected a witness-preserving solve: {other:?}"),

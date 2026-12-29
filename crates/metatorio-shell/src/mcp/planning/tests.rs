@@ -2,7 +2,7 @@
 //! The reference serializes every row before trimming.
 use super::*;
 use metatorio_runtime::{
-    AppDocument, RuntimeState,
+    AppDocument, FactoryId, RuntimeState,
     analysis::{Budget, Indicator},
 };
 
@@ -206,17 +206,9 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
         assert_eq!(report.totals[path], total);
         assert!(report.truncated.iter().any(|p| p == path));
     }
-    for (target, owner, budgets) in [
-        (
-            AnalysisScope::Factory(FactoryId(2)),
-            "factory_document",
-            "budgets",
-        ),
-        (
-            AnalysisScope::Universe(metatorio_runtime::UniverseId(3)),
-            "universe",
-            "universe.budgets",
-        ),
+    for target in [
+        AnalysisScope::Factory(FactoryId(2)),
+        AnalysisScope::Universe(metatorio_runtime::UniverseId(3)),
     ] {
         let scope = view.scope(id, target).unwrap();
         let mut report = PageReport::default();
@@ -249,11 +241,11 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
         assert_eq!(rows["budgets"][0]["max"], 2.0);
         assert_eq!(report.totals["effective.settings.infinite_levels"], 3);
         for path in [
-            budgets.to_string(),
+            "scope.budgets".to_string(),
             "effective.settings.reactor_neighbours".into(),
             "effective.planning.enumerate_modules".into(),
-            format!("{owner}.overrides.reactor_neighbours"),
-            format!("{owner}.overrides.enumerate_modules"),
+            "scope.overrides.reactor_neighbours".into(),
+            "scope.overrides.enumerate_modules".into(),
         ] {
             assert_eq!(report.totals[&path], 2);
             assert!(report.truncated.contains(&path));
@@ -261,15 +253,10 @@ fn settings_windows_keep_defaults_effective_and_local_collections_distinct() {
     }
 }
 
-fn reference(mut value: Value, ordinary: bool, page: Page) -> (Value, Value) {
+fn reference(mut value: Value, page: Page) -> (Value, Value) {
     let fields = value.as_object_mut().unwrap();
     let mut report = PageReport::default();
-    let prefix = if ordinary {
-        "factory_document"
-    } else {
-        "universe"
-    };
-    page_overrides(fields, prefix, &mut report, page);
+    page_overrides(fields, "scope", &mut report, page);
     for key in [
         "mechanics",
         "targets",
@@ -289,11 +276,7 @@ fn reference(mut value: Value, ordinary: bool, page: Page) -> (Value, Value) {
                 json!(super::super::truncation_hint(total, returned)),
             );
         }
-        let path = if ordinary {
-            key.to_string()
-        } else {
-            format!("universe.{key}")
-        };
+        let path = format!("scope.{key}");
         report.record(&path, total, returned);
     }
     (value, report.value(page))
@@ -325,7 +308,7 @@ fn all_scope_windows_match_the_full_reference_including_metadata() {
                 let actual = scope_page(scope, page, &mut report).unwrap();
                 assert_eq!(
                     (actual, report.value(page)),
-                    reference(document.clone(), ordinary, page),
+                    reference(document.clone(), page),
                     "{ordinary} {page:?}"
                 );
             }
@@ -352,7 +335,7 @@ fn planning_page_10k() {
     for offset in [0, 2500, 5000, 7500, 9950, 10_000] {
         let page = Page { offset, limit: 50 };
         let now = Instant::now();
-        let reference = reference(json!(doc.factories[0]), true, page);
+        let reference = reference(json!(doc.factories[0]), page);
         before += now.elapsed();
         let now = Instant::now();
         let mut report = PageReport::default();

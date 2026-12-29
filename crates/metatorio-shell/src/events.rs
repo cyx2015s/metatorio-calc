@@ -1,5 +1,5 @@
 //! 生产端与桌面端绑定生成共用的事件载荷契约。
-use metatorio_runtime::{Diagnostic, FactoryId, ProjectId, UniverseId, solve::AutoPlanProgress};
+use metatorio_runtime::{Diagnostic, ProjectId, analysis::AnalysisScope, solve::AutoPlanProgress};
 use serde::Serialize;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -15,7 +15,7 @@ pub struct SolutionEvent<T> {
 pub struct AutoPlanProgressEvent {
     pub session: String,
     pub project: ProjectId,
-    pub target: metatorio_runtime::analysis::AnalysisScope,
+    pub target: AnalysisScope,
     pub run_id: u64,
     pub running: bool,
     #[serde(flatten)]
@@ -24,27 +24,14 @@ pub struct AutoPlanProgressEvent {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
-pub struct FactorySolveError {
+pub struct SolveError {
     pub session: String,
     pub project: ProjectId,
-    pub factory: FactoryId,
+    pub target: AnalysisScope,
     pub revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_generation: Option<u64>,
-    #[serde(flatten)]
     pub diagnostic: Diagnostic,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct UniverseSolveError {
-    pub session: String,
-    pub project: ProjectId,
-    pub universe: UniverseId,
-    pub revision: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_generation: Option<u64>,
-    pub message: String,
 }
 
 /// 传统字符串错误与结构化领域诊断共用同一个事件通道。

@@ -14,8 +14,8 @@ pub(crate) mod conversion;
 pub(crate) mod rockets;
 pub(crate) mod routing;
 use crate::ResolvedSettings;
+pub use calculation::Calculation;
 use calculation::solve_frame;
-pub use calculation::{FactoryCalculation, UniverseCalculation};
 use conversion::Origins;
 pub use conversion::{ResourceTransfer, add_conversion_flows};
 pub use metatorio_production::FailureReason;
@@ -230,17 +230,75 @@ pub struct ResourceBalance<F> {
 
 pub type FlowBalance = ResourceBalance<DualVar>;
 
-/// 执行一个 `RuntimeCommand` 后的结构化产出，供外层（Tauri 的 execute_command
-/// 或未来的 MCP 工具）**统一**消费。MCP 传 `AppMessage` → `dispatch` 得
-/// `RuntimeCommand` → 调 `Runtime::run_command`，无需依赖框架。
+/// The result carries its table kind even if both tables use the same ID.
+/// Preserve each model's native flow keys and row details.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "scope", content = "result", rename_all = "snake_case")]
+pub enum ScopedSolution {
+    Factory(SolveResult),
+    Universe(crate::UniverseSolveResult),
+}
+
+impl ScopedSolution {
+    pub fn scope_key(&self) -> (ProjectId, crate::analysis::AnalysisScope) {
+        match self {
+            Self::Factory(r) => (r.project, r.factory.into()),
+            Self::Universe(r) => (r.project, r.universe.into()),
+        }
+    }
+
+    pub fn report(&self) -> &SolveDiagnostics {
+        match self {
+            Self::Factory(r) => &r.report,
+            Self::Universe(r) => &r.report,
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Factory(r) => r.revision,
+            Self::Universe(r) => r.revision,
+        }
+    }
+
+    pub fn report_mut(&mut self) -> &mut SolveDiagnostics {
+        match self {
+            Self::Factory(r) => &mut r.report,
+            Self::Universe(r) => &mut r.report,
+        }
+    }
+
+    /// A cache hit may be validated at a more recent document revision.
+    /// Never transfer the catalog or accessibility stamp to another model.
+    pub fn at_revision(mut self, revision: u64) -> Self {
+        match &mut self {
+            Self::Factory(r) => r.revision = revision,
+            Self::Universe(r) => r.revision = revision,
+        }
+        self
+    }
+
+    fn into_factory(self) -> SolveResult {
+        let Self::Factory(result) = self else {
+            unreachable!("factory scope")
+        };
+        result
+    }
+
+    fn into_universe(self) -> crate::UniverseSolveResult {
+        let Self::Universe(result) = self else {
+            unreachable!("universe scope")
+        };
+        result
+    }
+}
+
+/// 纯运行时命令的执行结果。
 #[derive(Debug, Clone, PartialEq)]
 pub enum CommandEffect {
-    UniverseSolve(crate::universe::UniverseSolveResult),
-    /// 求解/自动规划的结果（Recompute / AutoPlan）。
-    Solve(SolveResult),
-    /// 运行时内部操作（校验/回退/钳制/清理等）：已改动文档，但无对外结果；
-    /// 外层可刷新文档。
-    Mutated,
+    /// 求解、自动规划或清理后的当前表。
+    Solve(ScopedSolution),
     /// 无任何产出（既不改文档，也不发射事件）。
     Nothing,
 }
@@ -777,18 +835,6 @@ impl Runtime {
         self.factory_task(project_id, factory_id)?.resolve()
     }
 
-    /// 求解一个宇宙工厂（项目级设置 + 地点环境 + 全部 located mechanics）。
-    pub fn solve_universe(
-        &self,
-        project: ProjectId,
-        universe: crate::id::UniverseId,
-    ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
-        let snapshot = self.universe_calculation(project, universe)?.resolve()?;
-        let solved = snapshot.solve().map_err(RuntimeError::InvalidValue)?;
-        self.cache_accessibility_if_current(&snapshot);
-        Ok(solved)
-    }
-
     pub fn universe_snapshot_inputs(
         &self,
         project: ProjectId,
@@ -878,57 +924,69 @@ impl Runtime {
         self.settings_task(project, target)?.resolve()
     }
 
-    /// 同步求解单个工厂；外层宿主应从专用后台工作线程调用，而非命令主线程。
-    ///
-    /// 配方与采矿产能推算复用当前安装目录的依赖图和当前设置下的可达性。
-    ///
-    /// 等价于「取快照 → [`solve_snapshot`]」；锁外路径请直接用后者。
-    pub fn solve_factory(
+    /// Synchronous numeric read. Hosts sharing a runtime lock should capture
+    /// [Runtime::calculation] first and resolve it on a worker.
+    pub fn solve_scope(
         &self,
-        project_id: ProjectId,
-        factory_id: FactoryId,
-    ) -> Result<SolveResult, RuntimeError> {
-        let input = self
-            .factory_calculation(project_id, factory_id)?
-            .resolve()?;
+        project: ProjectId,
+        target: crate::analysis::AnalysisScope,
+    ) -> Result<ScopedSolution, RuntimeError> {
+        let input = self.calculation(project, target)?.resolve()?;
         let solved = input.solve()?;
         self.cache_accessibility_if_current(&input);
         Ok(solved)
     }
-    /// 同步规划、一次性提交所选机制与严格供给，再解已提交的模型。
-    /// 异步宿主先取 [Runtime::analysis_task]，锁外完成 [crate::analysis::AnalysisSnapshot::prepare_auto_plan]。
+
+    /// Publish the plan once, then solve the committed table. Asynchronous
+    /// hosts instead capture [Runtime::analysis_task] and check the write.
+    pub fn auto_plan_scope(
+        &mut self,
+        project: ProjectId,
+        target: crate::analysis::AnalysisScope,
+    ) -> Result<ScopedSolution, RuntimeError> {
+        let prepared = self
+            .analysis_snapshot(project, target)?
+            .prepare_auto_plan(|_| {})?;
+        let report = prepared.publish(self)?.report;
+        let mut result = self.solve_scope(project, target)?;
+        result.report_mut().attach_plan(report);
+        Ok(result)
+    }
+
+    pub fn solve_factory(
+        &self,
+        project: ProjectId,
+        factory: FactoryId,
+    ) -> Result<SolveResult, RuntimeError> {
+        self.solve_scope(project, factory.into())
+            .map(ScopedSolution::into_factory)
+    }
+
+    pub fn solve_universe(
+        &self,
+        project: ProjectId,
+        universe: crate::UniverseId,
+    ) -> Result<crate::UniverseSolveResult, RuntimeError> {
+        self.solve_scope(project, universe.into())
+            .map(ScopedSolution::into_universe)
+    }
+
     pub fn auto_plan(
         &mut self,
         project: ProjectId,
         factory: FactoryId,
     ) -> Result<SolveResult, RuntimeError> {
-        let report = self.plan_scope(project, factory.into())?;
-        let mut result = self.solve_factory(project, factory)?;
-        result.report.attach_plan(report);
-        Ok(result)
+        self.auto_plan_scope(project, factory.into())
+            .map(ScopedSolution::into_factory)
     }
 
     pub fn auto_plan_universe(
         &mut self,
         project: ProjectId,
         universe: crate::UniverseId,
-    ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
-        let report = self.plan_scope(project, universe.into())?;
-        let mut result = self.solve_universe(project, universe)?;
-        result.report.attach_plan(report);
-        Ok(result)
-    }
-
-    fn plan_scope(
-        &mut self,
-        project: ProjectId,
-        target: crate::analysis::AnalysisScope,
-    ) -> Result<AutoPlanReport, RuntimeError> {
-        let prepared = self
-            .analysis_task(project, target)?
-            .resolve()?
-            .prepare_auto_plan(|_| {})?;
-        Ok(prepared.publish(self)?.report)
+    ) -> Result<crate::UniverseSolveResult, RuntimeError> {
+        self.auto_plan_scope(project, universe.into())
+            .map(ScopedSolution::into_universe)
     }
 
     /// 统一执行一个 `RuntimeCommand`，返回结构化产出。
@@ -939,56 +997,31 @@ impl Runtime {
     /// 此处返回 [`CommandEffect::Nothing`]。
     pub fn run_command(&mut self, command: &RuntimeCommand) -> Result<CommandEffect, RuntimeError> {
         match command {
-            RuntimeCommand::Recompute { project, target } => {
-                self.solve_scope(*project, *target, None)
-            }
-            RuntimeCommand::AutoPlan { project, target } => match *target {
-                crate::analysis::AnalysisScope::Factory(f) => {
-                    Ok(CommandEffect::Solve(self.auto_plan(*project, f)?))
-                }
-                crate::analysis::AnalysisScope::Universe(u) => Ok(CommandEffect::UniverseSolve(
-                    self.auto_plan_universe(*project, u)?,
-                )),
-            },
+            RuntimeCommand::Recompute { project, target } => self
+                .solve_scope(*project, *target)
+                .map(CommandEffect::Solve),
+            RuntimeCommand::AutoPlan { project, target } => self
+                .auto_plan_scope(*project, *target)
+                .map(CommandEffect::Solve),
             RuntimeCommand::Cleanup {
                 project,
                 target,
                 action,
             } => {
                 let snapshot = self.analysis_snapshot(*project, *target)?;
-                let (_, witnesses) = snapshot.prepare_cleanup(*action)?.apply(self)?;
-                if witnesses.is_none() {
-                    return Ok(CommandEffect::Mutated);
+                let (written, witnesses) = snapshot.prepare_cleanup(*action)?.apply(self)?;
+                if !written.commands.contains(&RuntimeCommand::Recompute {
+                    project: *project,
+                    target: *target,
+                }) {
+                    return Ok(CommandEffect::Nothing);
                 }
-                self.solve_scope(*project, *target, witnesses)
+                let mut result = self.solve_scope(*project, *target)?;
+                result.report_mut().conversion_witnesses = witnesses;
+                Ok(CommandEffect::Solve(result))
             }
             _ => Ok(CommandEffect::Nothing),
         }
-    }
-
-    fn solve_scope(
-        &mut self,
-        project: ProjectId,
-        target: crate::analysis::AnalysisScope,
-        witnesses: Option<usize>,
-    ) -> Result<CommandEffect, RuntimeError> {
-        use crate::analysis::AnalysisScope;
-        Ok(match target {
-            AnalysisScope::Factory(f) => {
-                let mut result = self.solve_factory(project, f)?;
-                if witnesses.is_some() {
-                    result.report.conversion_witnesses = witnesses;
-                }
-                CommandEffect::Solve(result)
-            }
-            AnalysisScope::Universe(u) => {
-                let mut result = self.solve_universe(project, u)?;
-                if witnesses.is_some() {
-                    result.report.conversion_witnesses = witnesses;
-                }
-                CommandEffect::UniverseSolve(result)
-            }
-        })
     }
 }
 
@@ -1276,7 +1309,6 @@ fn plan_universe(
     mut progress: impl FnMut(AutoPlanProgress),
     search: planning::Search<'_>,
 ) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
-    use metatorio_core::LocatedMechanic;
     check_solve_cancelled()?;
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Enumerating,
@@ -1286,6 +1318,13 @@ fn plan_universe(
     check_universe_plan(snapshot)?;
     let universe_doc = snapshot.frame();
     let inputs = snapshot.universe_inputs();
+    let failure = |reason, description: String, no_provider, no_consumer| {
+        let mut diagnostic =
+            crate::Diagnostic::failed_plan(reason, format!("宇宙自动规划未求解：{description}"));
+        diagnostic.located_no_provider = no_provider;
+        diagnostic.located_no_consumer = no_consumer;
+        diagnostic
+    };
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
         && let Some(pricing) =
@@ -1312,15 +1351,7 @@ fn plan_universe(
             result,
             &universe_doc.budgets,
             &mut planning_notices,
-            |reason, description, no_provider, no_consumer| {
-                let mut diagnostic = crate::Diagnostic::failed_plan(
-                    reason,
-                    format!("宇宙自动规划未求解：{description}"),
-                );
-                diagnostic.located_no_provider = no_provider;
-                diagnostic.located_no_consumer = no_consumer;
-                diagnostic
-            },
+            &failure,
         )? {
             if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                 eprintln!("[UNIV-CG] cost={cost} {stats:?}");
@@ -1343,96 +1374,52 @@ fn plan_universe(
         &Context::new(&snapshot.store, inputs.base()),
         &mut planning_notices,
     )?;
-    let candidate_count = temp.mechanics.len();
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
     });
     check_solve_cancelled()?;
-    let mut witnesses = Vec::new();
-    let planned = crate::universe::solve_universe_inner(
+    let (problem, mapping, _, routing) = crate::universe::build_universe_problem(
         &inputs,
         &temp,
+        temp.budgets.iter().map(|budget| &budget.metric),
+        &enumeration,
         None,
-        Some((&enumeration, &mut witnesses)),
-        |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size)),
+        None,
     )
     .map_err(RuntimeError::InvalidValue)?;
-    check_solve_cancelled()?;
-    let (mechanics, cost) = match planned.status {
-        crate::universe::UniverseSolveStatus::Solved {
-            mechanics, cost, ..
-        } => (mechanics, cost),
-        crate::universe::UniverseSolveStatus::NotSolved {
-            reason,
-            description,
-            no_provider,
-            no_consumer,
-        } => {
-            let mut diagnostic = crate::Diagnostic::failed_plan(
-                reason,
-                crate::auto_plan::with_planning_notices(
-                    format!("宇宙自动规划未求解：{description}"),
-                    &planning_notices,
-                ),
-            );
-            diagnostic.located_no_provider = no_provider;
-            diagnostic.located_no_consumer = no_consumer;
-            return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
-        }
-    };
-    let has_negative_load = mechanics.iter().any(|m| m.amount < 0.);
-    if enumeration.compact() {
-        for id in mechanics
-            .iter()
-            .filter(|m| m.amount != 0.)
-            .map(|m| m.mechanic)
-            .chain(witnesses.iter().copied())
-        {
-            enumeration.restore_located(id, &mut temp.mechanics[id.0 as usize - 1].mechanic);
-        }
-    }
-    let mut used: Vec<LocatedMechanic> = mechanics
-        .into_iter()
-        .filter(|m| m.amount != 0.0)
-        .filter_map(|m| {
-            // 候选 ID 按插入顺序从 1 连续分配。
-            let index = usize::try_from(m.mechanic.0.checked_sub(1)?).ok()?;
-            temp.mechanics
-                .get(index)
-                .map(|entry| entry.mechanic.clone())
-        })
-        .collect();
-    let candidates_used = used.len();
-    let conversion_witnesses = support::universe(
-        &inputs,
-        &mut used,
-        witnesses
-            .iter()
-            .map(|id| &temp.mechanics[id.0 as usize - 1].mechanic),
-        support::Expected {
-            cost,
-            verify_support: selected_support || has_negative_load,
-        },
-    )?;
-    let report = AutoPlanReport {
-        conversion_witnesses,
+    planning::CandidateModel {
+        problem,
+        routing,
+        budgeted: !temp.budgets.is_empty(),
+        method: PlanMethod::enumerated(selected_support, enumeration.compact()),
+        candidates: temp.mechanics.len(),
         planning_notices,
-        plan: PlanSummary {
-            objective: cost,
-            method: PlanMethod::enumerated(selected_support, enumeration.compact()),
-            candidates: candidate_count,
-            candidates_used,
-            model: metatorio_solver::SolveReport {
-                columns: planned
-                    .report
-                    .columns
-                    .expect("successful replay reports its solution"),
-                solver: planned.report.solver,
-            },
+    }
+    .solve(
+        progress,
+        |problem, pairs, progress| {
+            let entries = temp.enabled_by_id()?;
+            crate::analysis::solve_universe_budgets(
+                problem,
+                &temp.budgets,
+                &entries,
+                &mapping,
+                pairs,
+                None,
+                progress,
+            )
+            .map(|(solution, _)| solution)
         },
-    };
-    Ok((used, report))
+        |id| mapping.get(id).copied(),
+        |id| {
+            let mut row = support::located_candidate(&temp.mechanics, id)?.clone();
+            enumeration.restore_located(id, &mut row);
+            Ok(row)
+        },
+        failure,
+        |used, witnesses, expected| support::universe(&inputs, used, witnesses.iter(), expected),
+    )
 }
 /// 项目级读取快照：与 [`SolveSnapshot`] 同构，但不需要工厂。
 ///
@@ -1987,6 +1974,22 @@ fn plan_factory(
     let plan = FactoryPlan::new(snapshot)?;
     let context = plan.context();
     phase("environment-ready", 0);
+    let failure = |reason, description: String, no_provider, no_consumer| {
+        let environment_note = if effective.planning.preserve_existing_mechanics
+            || effective.planning.ignore_surface_conditions
+        {
+            String::new()
+        } else {
+            existing_recipe_surface_note(store, factory_doc)
+        };
+        let mut diagnostic = crate::Diagnostic::failed_plan(
+            reason,
+            format!("自动规划未求解：{description}{environment_note}"),
+        );
+        diagnostic.no_provider = no_provider;
+        diagnostic.no_consumer = no_consumer;
+        diagnostic
+    };
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
         && let Some(pricing) =
@@ -2013,22 +2016,7 @@ fn plan_factory(
             result,
             &factory_doc.budgets,
             &mut planning_notices,
-            |reason, description, no_provider, no_consumer| {
-                let environment_note = if effective.planning.preserve_existing_mechanics
-                    || effective.planning.ignore_surface_conditions
-                {
-                    String::new()
-                } else {
-                    existing_recipe_surface_note(store, factory_doc)
-                };
-                let mut diagnostic = crate::Diagnostic::failed_plan(
-                    reason,
-                    format!("自动规划未求解：{description}{environment_note}"),
-                );
-                diagnostic.no_provider = no_provider;
-                diagnostic.no_consumer = no_consumer;
-                diagnostic
-            },
+            &failure,
         )? {
             if profile {
                 eprintln!("[CG] {stats:?}");
@@ -2064,106 +2052,52 @@ fn plan_factory(
     let expansion = enumeration.expand(FactoryPlan::indexed(&candidates), &context, false)?;
     let mut problem = plan.build(expansion);
     let routing = routing::candidates(store, &candidates, true, &mut problem)?;
-    let conversions =
-        support::ConversionSupport::collect(&problem, &routing, |id| id.mechanic().is_some())?;
     phase("expanded", problem.flows.len());
-    check_solve_cancelled()?;
-    let on_size = |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size));
-    let solution = if factory_doc.budgets.is_empty() && !routing.ambiguous() {
-        problem.solve_with_progress(on_size)
-    } else {
-        crate::analysis::solve_candidate_budgets(
-            problem,
-            &candidates,
-            &factory_doc.budgets,
-            &routing.exclusive,
-            on_size,
-        )?
-    };
-    phase("first-solve-returned", 0);
-    check_solve_cancelled()?;
-    let ProductionSolution::Solved {
-        prim, report, cost, ..
-    } = solution
-    else {
-        // 透出求解器给出的 description——区分「真的不可行」与「数值/求解器
-        // 失败」是诊断自动规划失败的前提。
-        let ProductionSolution::NotSolved {
-            reason,
-            no_provider,
-            no_consumer,
-            description,
-        } = solution
-        else {
-            return Err(RuntimeError::InvalidValue("自动规划求解失败".to_string()));
-        };
-        let environment_note = if effective.planning.preserve_existing_mechanics
-            || effective.planning.ignore_surface_conditions
-        {
-            String::new()
-        } else {
-            existing_recipe_surface_note(store, factory_doc)
-        };
-        let mut diagnostic = crate::Diagnostic::failed_plan(
-            reason,
-            crate::auto_plan::with_planning_notices(
-                format!("自动规划未求解：{description}{environment_note}"),
-                &planning_notices,
-            ),
-        );
-        diagnostic.no_provider = no_provider.into_iter().filter(|k| !k.internal()).collect();
-        diagnostic.no_consumer = no_consumer.into_iter().filter(|k| !k.internal()).collect();
-        return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
-    };
-    if enumeration.compact() {
-        for id in prim
-            .iter()
-            .filter(|(_, value)| **value != 0.)
-            .map(|(id, _)| id)
-            .chain(conversions.active(&prim))
-            .filter_map(|id| id.mechanic())
-        {
-            enumeration.restore(id, &mut candidates[id.0 as usize]);
-        }
+    let result = planning::CandidateModel {
+        problem,
+        routing,
+        budgeted: !factory_doc.budgets.is_empty(),
+        method: PlanMethod::enumerated(selected_support, enumeration.compact()),
+        candidates: candidates.len(),
+        planning_notices,
     }
-    let witnesses = conversions
-        .active(&prim)
-        .filter_map(|id| id.mechanic().map(|id| &candidates[id.0 as usize]))
-        .collect::<Vec<_>>();
-    let has_negative_load = prim.values().any(|&x| x < 0.);
-    let mut used = crate::auto_plan::used_candidates(&candidates, prim);
-    let candidates_used = used.len();
-    let conversion_witnesses = support::factory(
-        store,
-        &mut used,
-        factory_doc
-            .mechanics
-            .iter()
-            .filter(|e| effective.planning.preserve_existing_mechanics && e.enabled)
-            .map(|e| &e.mechanic),
-        witnesses.into_iter(),
-        &factory_doc.budgets,
-        support::Expected {
-            cost,
-            verify_support: selected_support || has_negative_load,
+    .solve(
+        progress,
+        |problem, pairs, progress| {
+            crate::analysis::solve_candidate_budgets(
+                problem,
+                &candidates,
+                &factory_doc.budgets,
+                pairs,
+                progress,
+            )
         },
-        |rows| plan.problem(rows),
+        |id| id.mechanic(),
+        |id| {
+            let mut row = support::local_candidate(&candidates, id)?.clone();
+            enumeration.restore(id, &mut row);
+            Ok(row)
+        },
+        failure,
+        |used, witnesses, expected| {
+            phase("first-solve-returned", 0);
+            support::factory(
+                store,
+                used,
+                factory_doc
+                    .mechanics
+                    .iter()
+                    .filter(|e| effective.planning.preserve_existing_mechanics && e.enabled)
+                    .map(|e| &e.mechanic),
+                witnesses.iter(),
+                &factory_doc.budgets,
+                expected,
+                |rows| plan.problem(rows),
+            )
+        },
     )?;
-    phase("complete", candidates_used);
-    Ok((
-        used,
-        AutoPlanReport {
-            planning_notices,
-            conversion_witnesses,
-            plan: PlanSummary {
-                objective: cost,
-                method: PlanMethod::enumerated(selected_support, enumeration.compact()),
-                candidates: candidates.len(),
-                candidates_used,
-                model: report,
-            },
-        },
-    ))
+    phase("complete", result.1.plan.candidates_used);
+    Ok(result)
 }
 
 /// A missing shadow price is expected for unregulated indicators. The
@@ -4240,7 +4174,7 @@ mod tests {
         let effect = runtime
             .run_command(&command)
             .unwrap_or_else(|error| panic!("auto-plan 应成功：{error}"));
-        let CommandEffect::Solve(result) = effect else {
+        let CommandEffect::Solve(ScopedSolution::Factory(result)) = effect else {
             panic!("auto-plan 应产出 Solve 效果")
         };
         assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);

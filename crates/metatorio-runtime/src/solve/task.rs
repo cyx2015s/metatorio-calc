@@ -218,6 +218,13 @@ impl<T> std::ops::Deref for ScopeSnapshot<T> {
     }
 }
 
+fn missing_scope(project: ProjectId, target: AnalysisScope) -> RuntimeError {
+    match target {
+        AnalysisScope::Factory(factory) => RuntimeError::FactoryNotFound { project, factory },
+        AnalysisScope::Universe(universe) => RuntimeError::UniverseNotFound { project, universe },
+    }
+}
+
 impl Runtime {
     fn source(&self, binding: Option<&str>) -> Result<Source, RuntimeError> {
         let (id, installed, context_generation) = self.installed(binding)?;
@@ -241,14 +248,9 @@ impl Runtime {
         let binding = self.state.project_context(project)?;
         let generation = target
             .map(|scope| {
-                self.state.solve_version(project, scope).ok_or(match scope {
-                    AnalysisScope::Factory(factory) => {
-                        RuntimeError::FactoryNotFound { project, factory }
-                    }
-                    AnalysisScope::Universe(universe) => {
-                        RuntimeError::UniverseNotFound { project, universe }
-                    }
-                })
+                self.state
+                    .solve_version(project, scope)
+                    .ok_or_else(|| missing_scope(project, scope))
             })
             .transpose()?;
         let source = self.source(binding)?;
@@ -262,19 +264,17 @@ impl Runtime {
         })
     }
 
-    /// Request a numeric answer only. Planning, layout, and analysis use
-    /// `factory_task` when they also need the editable factory contents.
-    pub fn factory_calculation(
+    /// Pin just the selected numeric inputs. A target-only edit can bind
+    /// the prepared matrix without copying the editable table. Analysis
+    /// and planning use [Runtime::analysis_task] for the full frame.
+    pub fn calculation(
         &self,
         project: ProjectId,
-        factory: FactoryId,
-    ) -> Result<SnapshotTask<FactoryCalculation>, RuntimeError> {
-        let target = AnalysisScope::Factory(factory);
+        target: AnalysisScope,
+    ) -> Result<SnapshotTask<Calculation>, RuntimeError> {
         self.capture(project, Some(target), move |view, inputs| {
-            let scope = view
-                .scope(project, target)
-                .ok_or(RuntimeError::FactoryNotFound { project, factory })?;
-            Ok(FactoryCalculation::read(scope, inputs, factory))
+            let scope = view.required_scope(project, target)?;
+            Ok(Calculation::read(scope, inputs, target))
         })
     }
 
@@ -288,22 +288,6 @@ impl Runtime {
             Some(AnalysisScope::Factory(factory)),
             move |view, inputs| view.factory(inputs, factory),
         )
-    }
-
-    /// A numeric reader pins the resolved inputs and just the matching
-    /// matrix plus new right-hand side when the structure is unchanged.
-    pub fn universe_calculation(
-        &self,
-        project: ProjectId,
-        universe: UniverseId,
-    ) -> Result<SnapshotTask<UniverseCalculation>, RuntimeError> {
-        let target = AnalysisScope::Universe(universe);
-        self.capture(project, Some(target), move |view, inputs| {
-            let scope = view
-                .scope(project, target)
-                .ok_or(RuntimeError::UniverseNotFound { project, universe })?;
-            Ok(UniverseCalculation::read(scope, inputs, universe))
-        })
     }
 
     pub fn universe_task(
@@ -347,17 +331,21 @@ impl Runtime {
 }
 
 impl ReadSnapshot {
+    fn required_scope(
+        &self,
+        project: ProjectId,
+        target: AnalysisScope,
+    ) -> Result<crate::state::read::ReadScope<'_>, RuntimeError> {
+        self.scope(project, target)
+            .ok_or_else(|| missing_scope(project, target))
+    }
+
     fn factory(
         &self,
         inputs: ProjectSnapshot,
         factory: FactoryId,
     ) -> Result<SolveSnapshot, RuntimeError> {
-        let scope = self
-            .scope(inputs.project, AnalysisScope::Factory(factory))
-            .ok_or(RuntimeError::FactoryNotFound {
-                project: inputs.project,
-                factory,
-            })?;
+        let scope = self.required_scope(inputs.project, factory.into())?;
         Ok(ScopeSnapshot::capture(
             inputs,
             scope,
@@ -369,12 +357,7 @@ impl ReadSnapshot {
         inputs: ProjectSnapshot,
         universe: UniverseId,
     ) -> Result<UniverseSnapshot, RuntimeError> {
-        let scope = self
-            .scope(inputs.project, AnalysisScope::Universe(universe))
-            .ok_or(RuntimeError::UniverseNotFound {
-                project: inputs.project,
-                universe,
-            })?;
+        let scope = self.required_scope(inputs.project, universe.into())?;
         Ok(ScopeSnapshot::capture(
             inputs,
             scope,

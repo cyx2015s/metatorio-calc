@@ -1,7 +1,57 @@
 //! Both editors, the desktop and MCP commit the same scoped calculation.
 //! The write is single-shot. Numerical reads can follow newer World versions.
 use super::*;
-use metatorio_runtime::{CommandEffect, Diagnostic, EditGuard, solve::AutoPlanReport};
+use metatorio_runtime::{
+    Diagnostic, EditGuard,
+    analysis::AnalysisSnapshot,
+    message::CleanupAction,
+    solve::{AutoPlanReport, SnapshotTask},
+};
+
+impl SolveOrigin {
+    // Background jobs can first be polled after another workspace took over.
+    // Such a request must not acquire even a progress slot in the new world.
+    fn begin_write(
+        state: &AppState,
+        project: ProjectId,
+        expected: Option<&EditGuard>,
+    ) -> Result<Self, Diagnostic> {
+        let runtime = state.runtime.lock()?;
+        let origin = Self::capture(&runtime, project);
+        if expected.is_some_and(|guard| guard.session != origin.workspace.wire_session()) {
+            return Err(Diagnostic::new(
+                "stale-edit",
+                "工作区已更换，请重新发起操作",
+            ));
+        }
+        Ok(origin)
+    }
+
+    // A write owns the workspace from before loading. Unlike a refreshed
+    // read it cannot adopt a same-numbered scope in a replacement workspace.
+    async fn edit_task(
+        &mut self,
+        state: &AppState,
+        project: ProjectId,
+        target: AnalysisScope,
+        action: ScopeAction,
+        expected: Option<&EditGuard>,
+    ) -> Result<SnapshotTask<AnalysisSnapshot>, Diagnostic> {
+        ensure_context_for_project_offlock(state, project).await?;
+        let runtime = state.runtime.lock()?;
+        if runtime.workspace_id() != self.workspace {
+            return Err(Diagnostic::new(
+                "stale-edit",
+                "加载期间工作区已更换，请重新发起操作",
+            ));
+        }
+        *self = Self::capture(&runtime, project);
+        if let Some(guard) = expected {
+            runtime.check_edit(guard, &AppMessage::edit(project, target, action))?;
+        }
+        Ok(runtime.analysis_task(project, target)?)
+    }
+}
 
 pub(super) fn solve_error(
     host: &Arc<dyn Host>,
@@ -21,90 +71,84 @@ pub(super) fn solve_error(
         // error to the requester without attributing it to an editor.
         return;
     };
-    let session = workspace.wire_session();
-    match target {
-        AnalysisScope::Factory(factory) => emit(
-            host,
-            "solve-error",
-            crate::events::FactorySolveError {
-                session,
-                project,
-                factory,
-                revision,
-                context_generation,
-                diagnostic,
-            },
-        ),
-        AnalysisScope::Universe(universe) => emit(
-            host,
-            "universe-solve-error",
-            crate::events::UniverseSolveError {
-                session,
-                project,
-                universe,
-                revision,
-                context_generation,
-                message: diagnostic.message,
-            },
-        ),
+    emit(
+        host,
+        "solve-error",
+        crate::events::SolveError {
+            session: workspace.wire_session(),
+            project,
+            target,
+            revision,
+            context_generation,
+            diagnostic,
+        },
+    );
+}
+
+/// A fresh read after a write can observe another catalog or workspace.
+/// Planning survives metadata edits, cleanup witnesses describe one revision.
+pub(super) enum Publication {
+    Plan(SolveOrigin, AutoPlanReport),
+    Cleanup(SolveOrigin, usize),
+}
+
+impl Publication {
+    pub(super) fn attach(
+        self,
+        key: (ProjectId, AnalysisScope),
+        read: SolveOrigin,
+        solution: &mut ScopedSolution,
+    ) -> Option<Diagnostic> {
+        match self {
+            Self::Plan(origin, report) => {
+                if origin.covers_plan(read) && solution.scope_key() == key {
+                    solution.report_mut().attach_plan(report);
+                } else {
+                    let notice = stale_plan();
+                    solution
+                        .report_mut()
+                        .planning_notices
+                        .push(notice.message.clone());
+                    return Some(notice);
+                }
+            }
+            Self::Cleanup(origin, count) => {
+                if origin.workspace == read.workspace
+                    && origin.revision == read.revision
+                    && origin.revision == solution.revision()
+                    && origin.context_generation.is_some()
+                    && origin.context_generation == read.context_generation
+                    && origin.context_generation == solution.report().context_generation
+                    && solution.scope_key() == key
+                {
+                    solution.report_mut().conversion_witnesses = Some(count);
+                }
+            }
+        }
+        None
     }
 }
 
-/// A plan report describes the columns that were considered at publication.
-/// Never decorate an unrelated solve, even if it has identical numeric IDs.
 pub(super) async fn recompute(
     host: &Arc<dyn Host>,
     state: &AppState,
     project: ProjectId,
     target: AnalysisScope,
-    plan: Option<(SolveOrigin, AutoPlanReport)>,
+    publication: Option<Publication>,
 ) -> CommandOutcome {
     let mut origin = SolveOrigin::initial(state, project);
-    let solved = match target {
-        AnalysisScope::Factory(f) => solve_factory_tracked(host, state, project, f, &mut origin)
-            .await
-            .map(|(s, r)| (CommandEffect::Solve(s), r)),
-        AnalysisScope::Universe(u) => solve_universe_tracked(host, state, project, u, &mut origin)
-            .await
-            .map(|(s, r)| (CommandEffect::UniverseSolve(s), r)),
-    };
-    let (mut effect, read) = match solved {
+    let (mut solution, read) = match solve_tracked(host, state, project, target, &mut origin).await
+    {
         Ok(s) => s,
         Err(error) => {
             solve_error(host, project, target, origin, error.clone().into());
             return CommandOutcome::failed(error);
         }
     };
-    let mut stale = None;
-    let report = plan.and_then(|(publication, report)| {
-        if publication.covers_plan(read) {
-            Some(report)
-        } else {
-            stale = Some(stale_plan());
-            None
-        }
-    });
-    let annotate = |diagnostics: &mut metatorio_runtime::solve::SolveDiagnostics| {
-        if let Some(report) = report {
-            diagnostics.attach_plan(report);
-        }
-        if let Some(d) = &stale {
-            diagnostics.planning_notices.push(d.message.clone());
-        }
-    };
-    let solution = match &mut effect {
-        CommandEffect::Solve(result) => {
-            annotate(&mut result.report);
-            Solution::Factory(result)
-        }
-        CommandEffect::UniverseSolve(result) => {
-            annotate(&mut result.report);
-            Solution::Universe(result)
-        }
-        _ => unreachable!("only numerical solutions are constructed above"),
-    };
-    host.publish_solution(read.workspace, solution);
-    let mut outcome = CommandOutcome::done(effect, read);
+    let stale =
+        publication.and_then(|origin| origin.attach((project, target), read, &mut solution));
+    host.publish_solution(read.workspace, &solution);
+    let mut outcome = CommandOutcome::done(solution, read);
     outcome.diagnostics.extend(stale);
     outcome
 }
@@ -116,62 +160,34 @@ pub(super) async fn plan(
     target: AnalysisScope,
     expected: Option<&EditGuard>,
 ) -> CommandOutcome {
-    let Some(initial) = SolveOrigin::initial(state, project) else {
-        return CommandOutcome::failed("无法获取自动规划的工作区".to_owned());
+    let mut origin = match SolveOrigin::begin_write(state, project, expected) {
+        Ok(origin) => origin,
+        Err(error) => return CommandOutcome::failed(error),
     };
-    // A background request can be polled for the very first time after
-    // another workspace took over. It owns no progress slot in that world.
-    if expected.is_some_and(|guard| guard.session != initial.workspace.wire_session()) {
-        return CommandOutcome::failed(Diagnostic::new(
-            "stale-edit",
-            "工作区已更换，请重新发起规划",
-        ));
-    }
-    let mut origin = Some(initial);
     let progress = crate::auto_plan_progress::PlanningProgress::start(
         host.clone(),
-        initial.workspace,
+        origin.workspace,
         project,
         target,
     );
     let observe = progress.observer();
     let commit: Result<_, Diagnostic> = async {
-        ensure_context_for_project_offlock(state, project).await?;
-        let plan = state
-            .autoplan_jobs
-            .plan(
-                (project, target),
-                || {
-                    let runtime = state
-                        .runtime
-                        .lock()
-                        .map_err(|_| "runtime 锁已损坏（poisoned）".to_owned())?;
-                    if runtime.workspace_id() != initial.workspace {
-                        return Err(Diagnostic::new(
-                            "stale-edit",
-                            "加载期间工作区已更换，请重新发起规划",
-                        ));
-                    }
-                    origin = Some(SolveOrigin::capture(&runtime, project));
-                    if let Some(guard) = expected {
-                        runtime.check_edit(
-                            guard,
-                            &AppMessage::edit(
-                                project,
-                                target,
-                                ScopeAction::Solve(SolveAction::AutoPlan),
-                            ),
-                        )?;
-                    }
-                    Ok(runtime.analysis_task(project, target)?)
-                },
-                move |snapshot| Ok(snapshot.prepare_auto_plan(observe)?),
+        let task = origin
+            .edit_task(
+                state,
+                project,
+                target,
+                ScopeAction::Solve(SolveAction::AutoPlan),
+                expected,
             )
             .await?;
-        let mut runtime = state
-            .runtime
-            .lock()
-            .map_err(|_| "runtime 锁已损坏（poisoned）".to_owned())?;
+        let plan = state
+            .autoplan_jobs
+            .prepare_write((project, target), task, move |snapshot| {
+                snapshot.prepare_auto_plan(observe)
+            })
+            .await?;
+        let mut runtime = state.runtime.lock()?;
         Ok(plan.publish(&mut runtime)?)
     }
     .await;
@@ -188,13 +204,75 @@ pub(super) async fn plan(
             )
         } // Release the frozen input before doing any I/O or solving again.
         Err(error) => {
-            if matches!(target, AnalysisScope::Factory(_)) {
-                solve_error(host, project, target, origin, error.clone());
-            }
+            solve_error(host, project, target, Some(origin), error.clone());
             return CommandOutcome::failed(error);
         }
     };
+    after_write(
+        host,
+        state,
+        project,
+        scope,
+        written,
+        Some(Publication::Plan(publication, report)),
+    )
+    .await
+}
+
+pub(super) async fn cleanup(
+    host: &Arc<dyn Host>,
+    state: &AppState,
+    project: ProjectId,
+    target: AnalysisScope,
+    action: CleanupAction,
+    expected: Option<&EditGuard>,
+) -> CommandOutcome {
+    let mut origin = match SolveOrigin::begin_write(state, project, expected) {
+        Ok(origin) => origin,
+        Err(error) => return CommandOutcome::failed(error),
+    };
+    let commit: Result<_, Diagnostic> = async {
+        let task = origin
+            .edit_task(
+                state,
+                project,
+                target,
+                ScopeAction::Cleanup(action),
+                expected,
+            )
+            .await?;
+        let plan = state
+            .solve_jobs
+            .prepare_write((project, target), task, move |view| {
+                view.prepare_cleanup(action)
+            })
+            .await?;
+        let mut runtime = state.runtime.lock()?;
+        Ok(plan.apply(&mut runtime)?)
+    }
+    .await;
+    let (written, witnesses) = match commit {
+        Ok(committed) => committed,
+        Err(error) => {
+            solve_error(host, project, target, Some(origin), error.clone());
+            return CommandOutcome::failed(error);
+        }
+    };
+    origin.revision = written.revision;
+    let publication = witnesses.map(|count| Publication::Cleanup(origin, count));
+    after_write(host, state, project, target, written, publication).await
+}
+
+async fn after_write(
+    host: &Arc<dyn Host>,
+    state: &AppState,
+    project: ProjectId,
+    scope: AnalysisScope,
+    written: DispatchResult,
+    publication: Option<Publication>,
+) -> CommandOutcome {
     let mut outcome = CommandOutcome::published(host, &written);
+    let mut requested = publication.is_some();
     // Save conflicts and sibling errors belong in the receipt, but must
     // neither swallow the requested solve nor replace it with a sibling.
     for command in &written.commands {
@@ -204,12 +282,16 @@ pub(super) async fn plan(
                 target: scope,
             })
         {
+            requested = true;
             continue;
         }
         let other = Box::pin(execute_command(host, state, command)).await;
+        outcome.changed |= other.changed;
         outcome.errors.extend(other.errors);
         outcome.diagnostics.extend(other.diagnostics);
     }
-    outcome.absorb(recompute(host, state, project, scope, Some((publication, report))).await);
+    if requested {
+        outcome.absorb(recompute(host, state, project, scope, publication).await);
+    }
     outcome
 }

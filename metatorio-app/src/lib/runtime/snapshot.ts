@@ -197,9 +197,9 @@ function writeTable<T extends FactoryDocument | UniverseDocument>(
   const {table} = update;
   if (!table || typeof table !== 'object' || Object.keys(table).length !== 1) return;
   const located = update.kind === 'universe-table';
-  const stamps = located ? versions?.universes : versions?.factories;
-  if (!Array.isArray(stamps)) return;
-  const stamp = stamps.find(row => row?.[0] === update.project && row[1] === before.id)?.[2];
+  if (!Array.isArray(versions)) return;
+  const stamp = versions.find(row => row?.[0] === update.project &&
+    (located ? row[1]?.universe : row[1]?.factory) === before.id)?.[2];
   if (stamp === undefined || !validIndex(stamp)) return;
   const orderOnly = stamp <= update.base;
   function install<K extends keyof Lists>(key: K, list: Lists[K]) {

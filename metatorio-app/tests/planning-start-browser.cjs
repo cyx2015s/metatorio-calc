@@ -43,7 +43,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
     };
     api.invoke = async (command, args) => {
       if (command === 'plugin:event|listen' && args.event === 'solve-result') {
-        solve = (status, report, factory = 2) => callbacks.get(args.handler)({payload: {session: 'browser', revision: 0, project: 1, factory, status, report}});
+        solve = (status, report, factory = 2) => callbacks.get(args.handler)({payload: {session: 'browser', scope:'factory', result:{revision: 0, project: 1, factory, status, report}}});
         window.publishSolve = solve;
         return 900;
       }

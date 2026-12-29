@@ -176,8 +176,8 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 66.);
 }
 
-fn job(rt: &Runtime) -> UniverseCalculation {
-    rt.universe_calculation(P, U).unwrap().resolve().unwrap()
+fn job(rt: &Runtime) -> Calculation {
+    rt.calculation(P, U.into()).unwrap().resolve().unwrap()
 }
 fn slot(rt: &Runtime) -> Arc<UniverseTemplate> {
     rt.edit_sessions
@@ -191,27 +191,29 @@ fn slot(rt: &Runtime) -> Arc<UniverseTemplate> {
 #[test]
 fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     let mut rt = runtime();
-    assert!(matches!(job(&rt).table, Input::Full(_)));
+    assert!(matches!(job(&rt).table, Table::Universe(U, Input::Full(_))));
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
     let original = slot(&rt);
     change(&mut rt);
     let saved = job(&rt);
-    let Input::Targets { base, values } = &saved.table else {
+    let Table::Universe(U, Input::Targets { base, values }) = &saved.table else {
         panic!("universe did not reuse its LP")
     };
     assert!(Arc::ptr_eq(&original, base));
     assert_eq!(values, &[4., 1., -1., 4.]);
     assert_eq!(&*base.rhs(values), &[3., 1., 4.]);
-    let answer = saved.solve().unwrap();
+    let ScopedSolution::Universe(answer) = saved.solve().unwrap() else {
+        panic!("wrong scope")
+    };
     compare(&rt, &answer, 44.);
     assert!(Arc::ptr_eq(&slot(&rt), base));
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
-    token.scope(|| assert!(saved.solve().unwrap_err().contains("取消")));
+    token.scope(|| assert!(saved.solve().unwrap_err().to_string().contains("取消")));
     // Historical names or identical documents cannot substitute a new
     // catalog under the same string ID. A pinned worker finishes on its own.
     rt.install_context("main".into(), catalog()).unwrap();
-    assert!(matches!(job(&rt).table, Input::Full(_)));
+    assert!(matches!(job(&rt).table, Table::Universe(U, Input::Full(_))));
     edit(
         &mut rt,
         TableAction::Target(TargetAction::SetAmount {
@@ -222,7 +224,9 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 51.);
     let next = slot(&rt);
     assert!(!Arc::ptr_eq(base, &next));
-    let held = saved.solve().unwrap();
+    let ScopedSolution::Universe(held) = saved.solve().unwrap() else {
+        panic!("wrong scope")
+    };
     assert_eq!(held.status, answer.status);
     assert_eq!(held.revision, answer.revision);
     assert_eq!(
@@ -306,7 +310,7 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
         .unwrap(),
     ))
     .unwrap();
-    assert!(matches!(job(&rt).table, Input::Full(_)));
+    assert!(matches!(job(&rt).table, Table::Universe(U, Input::Full(_))));
     assert!(matches!(
         rt.solve_universe(P, U).unwrap().status,
         UniverseSolveStatus::NotSolved { .. }

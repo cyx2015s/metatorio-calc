@@ -117,8 +117,8 @@ impl AnalysisSnapshot {
                     &inputs,
                     doc,
                     Some(&snapshot.edit_sessions.universe),
-                    removing.then_some((&crate::auto_plan::Enumeration::Physical, &mut hints)),
-                    |_| {},
+                    removing.then_some(&mut hints),
+                    None,
                 )
                 .map_err(RuntimeError::InvalidValue)?;
                 let UniverseSolveStatus::Solved {

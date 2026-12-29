@@ -24,8 +24,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5257)}, async (browser, url
       if (cmd === 'sync_document') return {
         ...await invoke(cmd, args), revision:state.revision,
         context_generations:state.game ? projects.map(p => [p.id, state.game]) : [],
-        solve_generations:{factories:projects.flatMap(p => p.factories.map(f =>
-          [p.id, f.id, f.id === 2 ? state.generation : state.sibling])), universes:[]},
+        solve_generations:projects.flatMap(p => p.factories.map(f =>
+          [p.id, {factory:f.id}, f.id === 2 ? state.generation : state.sibling])),
       };
       if (cmd === 'game_capabilities') {
         const games = await invoke(cmd, args);

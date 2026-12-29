@@ -387,11 +387,7 @@ fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, ad
         let table = r.state().read_scope(P, scope).unwrap();
         assert_eq!(table.solve_version(), version);
         assert_eq!(table.planning_version(), version);
-        let cache_key = match scope {
-            Scope::Factory(f) => r.factory_calculation(P, f).unwrap().numerical_key(),
-            Scope::Universe(u) => r.universe_calculation(P, u).unwrap().numerical_key(),
-        }
-        .unwrap();
+        let cache_key = r.calculation(P, scope).unwrap().numerical_key().unwrap();
         assert_eq!(cache_key.1, version);
         let command = RuntimeCommand::Recompute {
             project: P,
@@ -896,29 +892,48 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
     // Execute queued work only after editing the World and evicting the game.
     // Factory 4 detaches its own floor and must not share this invalidation.
     r.remove_context("game");
-    let field = |sync: DocumentSync| {
-        serde_json::to_value(sync).unwrap()["implicit_factory_quality"].clone()
-    };
-    let before = before();
-    let after = after();
-    let mut universes = before.implicit_universe_quality.clone();
-    universes.sort_unstable();
-    assert_eq!(json!(universes), json!([[1, 3, 1], [1, 5, 1]]));
-    assert_eq!(
-        serde_json::to_value(&after).unwrap()["implicit_universe_quality"],
-        serde_json::Value::Null
-    );
-    let mut revived = restored.implicit_universe_quality.clone();
-    revived.sort_unstable();
-    assert_eq!(universes, revived);
-    assert_eq!(field(before), json!([[1, 2, 1]]));
-    assert_eq!(field(after), serde_json::Value::Null);
-    assert_eq!(field(restored), json!([[1, 2, 1]]));
+    let field =
+        |sync: DocumentSync| serde_json::to_value(sync).unwrap()["implicit_quality"].clone();
+    let expected = json!([[1, {"factory":2}, 1], [1, {"universe":3}, 1], [1, {"universe":5}, 1]]);
+    assert_eq!(field(before()), expected);
+    assert_eq!(field(after()), serde_json::Value::Null);
+    assert_eq!(field(restored), expected);
     assert_eq!(field(r.sync_document(None)), serde_json::Value::Null);
     let mut local = quality_pair(true);
     local.install_context("game".into(), game()).unwrap();
     ore_grade(&local, "normal");
-    let sync = local.sync_document(None);
-    assert_eq!(json!(sync.implicit_universe_quality), json!([[1, 5, 1]]));
-    assert_eq!(field(sync), serde_json::Value::Null);
+    assert_eq!(
+        field(local.sync_document(None)),
+        json!([[1, {"universe":5}, 1]])
+    );
+}
+
+#[test]
+fn sparse_quality_sources_preserve_project_order_and_scope_kind() {
+    let mut doc = implicit_document(true, true);
+    let mut sample = doc.projects.remove(0);
+    sample.universes.last_mut().unwrap().id = UniverseId(F.0);
+    for (id, context) in [(8, "game"), (1, "offline"), (5, "flat"), (3, "game")] {
+        let mut project = sample.clone();
+        project.id = ProjectId(id);
+        project.context_id = Some(context.into());
+        doc.projects.push(project);
+    }
+    let mut r = Runtime::from_document(doc).unwrap();
+    r.install_context("game".into(), game()).unwrap();
+    r.install_context(
+        "flat".into(),
+        PrototypeStore::load(&json!({"quality":{"normal":{"level":0}}})).unwrap(),
+    )
+    .unwrap();
+    let sync = r.sync_document(None);
+    assert_eq!(
+        json!(sync.implicit_quality),
+        json!([[8, {"universe":2}, 1], [3, {"universe":2}, 1]])
+    );
+    let versions = json!(sync.solve_generations);
+    for (i, p) in [8, 1, 5, 3].into_iter().enumerate() {
+        assert_eq!(versions[i * 4], json!([p, {"factory":2}, 0]));
+        assert_eq!(versions[i * 4 + 3], json!([p, {"universe":2}, 0]));
+    }
 }

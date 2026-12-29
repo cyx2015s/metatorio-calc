@@ -87,6 +87,16 @@ fn scope_key(w: &World, scope: Entity) -> AnalysisScope {
     }
 }
 
+/// Live production tables in document order. The scope tag stays with
+/// the World entity even when a factory and universe share a file ID.
+fn scope_nodes(w: &World, project: Entity) -> impl Iterator<Item = (AnalysisScope, Entity)> + '_ {
+    nodes::<FactoryId>(w, project)
+        .map(move |e| (AnalysisScope::Factory(*part(w, e)), e))
+        .chain(
+            nodes::<UniverseId>(w, project).map(move |e| (AnalysisScope::Universe(*part(w, e)), e)),
+        )
+}
+
 fn scope_index(w: &World, project: Entity, scope: AnalysisScope) -> Option<(usize, Entity)> {
     match scope {
         AnalysisScope::Factory(id) => lookup(w, project, id),
