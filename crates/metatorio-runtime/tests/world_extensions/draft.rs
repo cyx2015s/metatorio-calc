@@ -33,52 +33,47 @@ fn host() -> Runtime {
 fn draft(rt: &Runtime) -> PreparedProject {
     rt.new_project_task("test")
         .unwrap()
-        .build(
-            "detached".into(),
-            "staged".into(),
-            FactoryTemplate::Empty,
-            |project, factory| {
-                let row = |action| AppMessage::Factory {
+        .build("detached".into(), "staged".into(), |project, factory| {
+            let row = |action| AppMessage::Factory {
+                project,
+                factory,
+                action,
+            };
+            vec![
+                AppMessage::Settings {
+                    project,
+                    target: None,
+                    action: SettingAction::replace::<fields::TimeScale>(TimeScale::Hours),
+                },
+                row(FactoryAction::AddMechanic(NewMechanic::new(
+                    MechanicKind::Boiler,
+                ))),
+                row(FactoryAction::Table(TableAction::Target(
+                    TargetAction::add(DualVar::Heat, 3.),
+                ))),
+                row(FactoryAction::Table(TableAction::ExternalInput(
+                    ExternalInputAction::add(DualVar::Electricity, 2.),
+                ))),
+                row(FactoryAction::Table(TableAction::TargetExpression(
+                    TargetExpressionAction::Add {
+                        id: Some(TargetExpressionId(9876)),
+                        constant: 4.,
+                        terms: vec![ExpressionTerm {
+                            id: Some(TargetTermId(9877)),
+                            flow: DualVar::Electricity,
+                            coefficient: 2.,
+                        }],
+                    },
+                ))),
+                AppMessage::edit(
                     project,
                     factory,
-                    action,
-                };
-                vec![
-                    AppMessage::Settings {
-                        project,
-                        target: None,
-                        action: SettingAction::replace::<fields::TimeScale>(TimeScale::Hours),
+                    ScopeAction::LocalizeSettings {
+                        fields: vec![fields::Solver::KEY],
                     },
-                    row(FactoryAction::AddMechanic(NewMechanic::new(
-                        MechanicKind::Boiler,
-                    ))),
-                    row(FactoryAction::Table(TableAction::Target(
-                        TargetAction::add(DualVar::Heat, 3.),
-                    ))),
-                    row(FactoryAction::Table(TableAction::ExternalInput(
-                        ExternalInputAction::add(DualVar::Electricity, 2.),
-                    ))),
-                    row(FactoryAction::Table(TableAction::TargetExpression(
-                        TargetExpressionAction::Add {
-                            id: Some(TargetExpressionId(9876)),
-                            constant: 4.,
-                            terms: vec![ExpressionTerm {
-                                id: Some(TargetTermId(9877)),
-                                flow: DualVar::Electricity,
-                                coefficient: 2.,
-                            }],
-                        },
-                    ))),
-                    AppMessage::edit(
-                        project,
-                        factory,
-                        ScopeAction::LocalizeSettings {
-                            fields: vec![fields::Solver::KEY],
-                        },
-                    ),
-                ]
-            },
-        )
+                ),
+            ]
+        })
         .unwrap()
 }
 
@@ -191,7 +186,6 @@ fn new_project_commands_cannot_escape_the_draft_or_schedule_host_work() {
         let result = rt.new_project_task("test").unwrap().build(
             "detached".into(),
             "staged".into(),
-            FactoryTemplate::Empty,
             |project, factory| {
                 // Allocate one valid provisional row before the failing message.
                 let add = AppMessage::Factory {

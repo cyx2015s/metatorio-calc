@@ -219,13 +219,7 @@ impl Edit<'_> {
         id
     }
 
-    pub(in crate::state) fn new_factory(
-        &mut self,
-        parent: Entity,
-        key: FactoryId,
-        name: String,
-        template: FactoryTemplate,
-    ) -> Vec<MechanicId> {
+    pub(in crate::state) fn new_factory(&mut self, parent: Entity, key: FactoryId, name: String) {
         let id = self.new_scope(parent, key, non_empty(name, "Unnamed factory"));
         let rev = self.rev;
         let w = &mut self.world.w;
@@ -236,19 +230,7 @@ impl Edit<'_> {
                 ..Default::default()
             },
         );
-        let mut created = Vec::new();
-        if matches!(template, FactoryTemplate::DefaultMechanics) {
-            let mut order = Vec::new();
-            for kind in MechanicKind::ALL {
-                let key = self.ids.allocate();
-                let fields = kind.defaults().expect("registered template");
-                order.push(ReadRow::local_row(key, true, fields).spawn(w, id, rev));
-                created.push(key);
-            }
-            set_order::<MechanicId>(w, id, order);
-        }
         finish_scope::<MechanicEntry>(w, id, parent, rev, &Default::default(), &Default::default());
-        created
     }
 
     pub(in crate::state) fn new_universe(&mut self, parent: Entity, key: UniverseId, name: String) {

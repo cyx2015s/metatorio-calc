@@ -80,7 +80,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             "scope": "project",
             "action": {
                 "project": project,
-                "action": { "add-factory": { "name": "Demo factory", "template": "empty" } }
+                "action": { "add-factory": { "name": "Demo factory" } }
             }
         }),
     );
@@ -465,7 +465,7 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
         &mut runtime,
         json!({
             "scope": "project",
-            "action": { "project": project, "action": { "add-factory": { "name": "f", "template": "empty" } } }
+            "action": { "project": project, "action": { "add-factory": { "name": "f" } } }
         }),
     );
 

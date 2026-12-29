@@ -520,7 +520,6 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
             project,
             action: ProjectAction::AddFactory {
                 name: "test".into(),
-                template: FactoryTemplate::Empty,
             },
         })
         .unwrap();

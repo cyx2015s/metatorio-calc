@@ -15,7 +15,6 @@ export type TargetTermId = Wire.TargetTermId;
 export type IdWithQuality = Wire.IdWithQuality;
 export type DualVar = Wire.DualVar_Serialize;
 export type ApplicationAction = Variant<Wire.ApplicationAction_Deserialize>;
-export type FactoryTemplate = Wire.FactoryTemplate;
 export type TimeScale = Wire.TimeScale;
 export type Accessible = Wire.Accessible;
 export type AppMessage = Variant<Wire.AppMessage_Deserialize>;

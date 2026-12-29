@@ -1376,7 +1376,7 @@ class RuntimeStore {
     const project = expected?.project ?? this.requireProject();
     return this.createAndSelect({
       scope: "project",
-      action: { project, action: { "add-factory": { name, template: "empty" } } },
+      action: { project, action: { "add-factory": { name } } },
     }, expected);
   }
 

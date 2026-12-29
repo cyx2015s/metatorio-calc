@@ -2689,8 +2689,6 @@ export type FactorySolveError_Serialize = {
 	context_generation?: number,
 } & Diagnostic_Serialize;
 
-export type FactoryTemplate = "empty" | "default-mechanics";
-
 /**
  *  Machine-readable status, independent of translated diagnostic text.
  *  Only `Infeasible` reports a conflict in the assembled constraints.
@@ -4446,7 +4444,6 @@ export type ProjectAction_Deserialize = ({ "set-name": {
 	name: string,
 } }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never } | ({ "add-factory": {
 	name: string,
-	template: FactoryTemplate,
 } }) & { "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-factory": {
 	factory: FactoryId,
 } }) & { "add-factory"?: never; "add-universe"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-factory": {
@@ -4474,7 +4471,6 @@ export type ProjectAction_Serialize = ({ "set-name": {
 	name: string,
 } }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never } | ({ "add-factory": {
 	name: string,
-	template: FactoryTemplate,
 } }) & { "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-factory": {
 	factory: FactoryId,
 } }) & { "add-factory"?: never; "add-universe"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-factory": {

@@ -1,8 +1,8 @@
 //! Exercise a real context load and the same World picker as the desktop.
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    AppMessage, ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, MechanicKind,
-    ModuleAction, NewMechanic, ProjectAction, ScopeAction,
+    AppMessage, ApplicationAction, FactoryAction, MechanicAction, MechanicKind, ModuleAction,
+    NewMechanic, ProjectAction, ScopeAction,
     validate::{MechanicOptions, MechanicPicker as Pick, ModuleOptions},
 };
 use std::path::PathBuf;
@@ -154,7 +154,6 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
             project,
             action: ProjectAction::AddFactory {
                 name: "pick".into(),
-                template: FactoryTemplate::Empty,
             },
         },
     )

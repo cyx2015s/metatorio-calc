@@ -3510,7 +3510,6 @@ mod tests {
             project,
             ProjectAction::AddFactory {
                 name: "test factory".to_string(),
-                template: crate::message::FactoryTemplate::Empty,
             },
         );
         let factory = first_factory(&runtime, project);
@@ -3622,7 +3621,6 @@ mod tests {
             project,
             ProjectAction::AddFactory {
                 name: "test factory".to_string(),
-                template: crate::message::FactoryTemplate::Empty,
             },
         );
         let factory = first_factory(&runtime, project);
@@ -3887,7 +3885,6 @@ mod tests {
                 project: project_id,
                 action: crate::message::ProjectAction::AddFactory {
                     name: "test factory".to_string(),
-                    template: crate::message::FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -3976,7 +3973,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "f".to_string(),
-                    template: crate::message::FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -4077,7 +4073,6 @@ mod tests {
             project,
             ProjectAction::AddFactory {
                 name: "f".to_string(),
-                template: crate::message::FactoryTemplate::Empty,
             },
         );
         let factory = first_factory(&runtime, project);
@@ -4191,7 +4186,6 @@ mod tests {
             project,
             ProjectAction::AddFactory {
                 name: "f".to_string(),
-                template: crate::message::FactoryTemplate::Empty,
             },
         );
         let factory = first_factory(&runtime, project);
@@ -4273,7 +4267,6 @@ mod tests {
             project,
             ProjectAction::AddFactory {
                 name: "progress".into(),
-                template: crate::message::FactoryTemplate::Empty,
             },
         );
         let factory = first_factory(&runtime, project);
@@ -4326,10 +4319,7 @@ mod tests {
         runtime
             .dispatch(AppMessage::Project {
                 project,
-                action: ProjectAction::AddFactory {
-                    name: "f".into(),
-                    template: crate::message::FactoryTemplate::Empty,
-                },
+                action: ProjectAction::AddFactory { name: "f".into() },
             })
             .unwrap();
         let factory = first_factory(&runtime, project);
@@ -4363,7 +4353,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "f".to_string(),
-                    template: crate::message::FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -4533,7 +4522,6 @@ mod tests {
                     project,
                     action: ProjectAction::AddFactory {
                         name: name.to_string(),
-                        template: crate::message::FactoryTemplate::Empty,
                     },
                 })
                 .unwrap();
@@ -4597,7 +4585,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "f".to_string(),
-                    template: crate::message::FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -5078,7 +5065,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "test factory".to_string(),
-                    template: crate::message::FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -5172,7 +5158,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "f".to_string(),
-                    template: crate::message::FactoryTemplate::Empty,
                 },
             })
             .unwrap();

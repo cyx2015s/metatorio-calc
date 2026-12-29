@@ -3466,8 +3466,7 @@ mod tests {
     #[cfg(feature = "highs")]
     use metatorio_runtime::message::TableAction;
     use metatorio_runtime::message::{
-        ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, NewMechanic,
-        ProjectAction, SettingAction,
+        ApplicationAction, FactoryAction, MechanicAction, NewMechanic, ProjectAction, SettingAction,
     };
     use metatorio_runtime::settings::fields;
     use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
@@ -5148,7 +5147,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "f".to_string(),
-                    template: FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -6440,7 +6438,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "factory".to_string(),
-                    template: metatorio_runtime::message::FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -6556,7 +6553,6 @@ mod tests {
                     project,
                     action: ProjectAction::AddFactory {
                         name: format!("factory-{amount}"),
-                        template: metatorio_runtime::message::FactoryTemplate::Empty,
                     },
                 })
                 .unwrap();

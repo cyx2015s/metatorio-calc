@@ -196,21 +196,16 @@ fn prepared_project_never_publishes_against_a_replaced_store() {
     let make = |r: &Runtime| {
         r.new_project_task("game")
             .unwrap()
-            .build(
-                "new".into(),
-                "configured".into(),
-                FactoryTemplate::Empty,
-                |p, f| {
-                    vec![AppMessage::Factory {
-                        project: p,
-                        factory: f,
-                        action: FactoryAction::Table(TableAction::Target(TargetAction::add(
-                            DualVar::Item(q("part", "rare")),
-                            1.0,
-                        ))),
-                    }]
-                },
-            )
+            .build("new".into(), "configured".into(), |p, f| {
+                vec![AppMessage::Factory {
+                    project: p,
+                    factory: f,
+                    action: FactoryAction::Table(TableAction::Target(TargetAction::add(
+                        DualVar::Item(q("part", "rare")),
+                        1.0,
+                    ))),
+                }]
+            })
             .unwrap()
     };
     let aborted = make(&r);

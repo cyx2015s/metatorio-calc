@@ -346,28 +346,46 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
 }
 
 #[test]
-fn default_template_matches_every_wire_default_after_reopen() {
+fn new_factories_are_empty_and_explicit_drafts_round_trip_all_roles() {
     let mut state = session();
     let receipt = state
         .dispatch(AppMessage::Project {
             project: PROJECT,
             action: ProjectAction::AddFactory {
                 name: "template".into(),
-                template: FactoryTemplate::DefaultMechanics,
             },
         })
         .unwrap();
-    let target = AnalysisScope::Factory(receipt.created.factories[0]);
+    let factory = receipt.created.factories[0];
+    let target = AnalysisScope::Factory(factory);
+    assert!(receipt.created.mechanics.is_empty());
+    assert!(state.read_scope(PROJECT, target).unwrap().is_empty());
+    let mut drafts = Vec::new();
+    for kind in MechanicKind::ALL {
+        let created = state
+            .dispatch(AppMessage::Factory {
+                project: PROJECT,
+                factory,
+                action: FactoryAction::AddMechanic(NewMechanic {
+                    kind,
+                    fields: vec![],
+                }),
+            })
+            .unwrap()
+            .created;
+        assert_eq!(created.mechanics.len(), 1);
+        drafts.push(created.mechanics[0]);
+    }
     let project = state.read_snapshot().export_project(PROJECT).unwrap();
     let saved = json!({"projects":[project]});
     let reopened = RuntimeState::new(serde_json::from_value(saved).unwrap()).unwrap();
     for world in [&state, &reopened] {
         let rows = world.read_scope(PROJECT, target).unwrap();
         assert_eq!(rows.len(), MechanicKind::ALL.len());
-        assert_eq!(receipt.created.mechanics.len(), rows.len());
+        assert_eq!(drafts.len(), rows.len());
         for (index, kind) in MechanicKind::ALL.into_iter().enumerate() {
             let row = rows.row(index);
-            assert_eq!(row.id, receipt.created.mechanics[index]);
+            assert_eq!(row.id, drafts[index]);
             assert!(row.enabled && row.location.is_none());
             let wire = kind.default_activity().unwrap();
             assert_eq!(row.local(), Some(wire.components()));

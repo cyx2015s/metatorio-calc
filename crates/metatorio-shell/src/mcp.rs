@@ -53,8 +53,8 @@ use metatorio_game_mcp::AnalysisCancellation;
 use metatorio_game_mcp::{GameTools, analysis_job};
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
-    AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction,
-    FactoryTemplate, NewTarget, PlanningAction, SettingAction, TableAction, TargetAction,
+    AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction, NewTarget,
+    PlanningAction, SettingAction, TableAction, TargetAction,
 };
 use metatorio_runtime::settings::fields;
 use metatorio_runtime::{FactoryId, ProjectId};
@@ -711,7 +711,6 @@ impl MetatorioMcp {
                     .factory_name
                     .clone()
                     .unwrap_or_else(|| "主工厂".into()),
-                FactoryTemplate::DefaultMechanics,
                 |p, f| auto_plan_body_messages(&params, p, f, &targets),
             );
             (prepared, params, targets)

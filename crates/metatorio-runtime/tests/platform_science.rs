@@ -39,7 +39,6 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
             project,
             action: ProjectAction::AddFactory {
                 name: "test".into(),
-                template: FactoryTemplate::Empty,
             },
         })
         .unwrap();

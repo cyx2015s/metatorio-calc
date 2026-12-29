@@ -4,8 +4,7 @@ use super::{
     Arc, DispatchResult, InstalledContext, PrototypeStore, Runtime, RuntimeError, WorkspaceId,
 };
 use crate::{
-    AppMessage, FactoryId, FactoryTemplate, ProjectAction, ProjectId, RuntimeCommand,
-    analysis::AnalysisScope,
+    AppMessage, FactoryId, ProjectAction, ProjectId, RuntimeCommand, analysis::AnalysisScope,
 };
 
 /// A named installation, pinned before name resolution and before the
@@ -51,7 +50,6 @@ impl NewProjectTask {
         self,
         name: String,
         factory_name: String,
-        template: FactoryTemplate,
         configure: impl FnOnce(ProjectId, FactoryId) -> Vec<AppMessage>,
     ) -> Result<PreparedProject, RuntimeError> {
         let Self {
@@ -67,12 +65,10 @@ impl NewProjectTask {
         let mut draft = Runtime::empty(games, passes, Default::default());
         draft.contexts.insert(context_id.clone(), installed);
         draft.set_active_context(Some(context_id));
-        let (project, factory) = draft.state.create_project(
-            name,
-            factory_name,
-            template,
-            draft.active_context.as_deref(),
-        );
+        let (project, factory) =
+            draft
+                .state
+                .create_project(name, factory_name, draft.active_context.as_deref());
         for message in configure(project, factory) {
             // Unlike an editor of an existing scope, a new project can
             // establish its own defaults. It cannot swap or replace the

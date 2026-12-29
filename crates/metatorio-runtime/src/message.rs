@@ -284,7 +284,6 @@ pub enum ProjectAction {
     },
     AddFactory {
         name: String,
-        template: FactoryTemplate,
     },
     CloneFactory {
         factory: FactoryId,
@@ -365,14 +364,6 @@ pub enum SettingAction {
         tech: String,
     },
     Planning(PlanningAction),
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum FactoryTemplate {
-    Empty,
-    DefaultMechanics,
 }
 
 /// 同时提交预算与可选的草稿基线。前沿方案由运行时保管，只接受折点编号。

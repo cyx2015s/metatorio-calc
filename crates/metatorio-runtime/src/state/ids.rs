@@ -430,7 +430,6 @@ mod tests {
         let invalid = host.new_project_task("game").unwrap().build(
             "name".into(),
             "factory".into(),
-            crate::FactoryTemplate::Empty,
             |project, f| {
                 vec![crate::AppMessage::Settings {
                     project,

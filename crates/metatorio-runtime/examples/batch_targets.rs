@@ -22,33 +22,28 @@ fn stage(
     let prepared = runtime
         .new_project_task("game")
         .unwrap()
-        .build(
-            "bench".into(),
-            "factory".into(),
-            FactoryTemplate::Empty,
-            |project, factory| {
-                let edit = |action| AppMessage::Factory {
-                    project,
-                    factory,
-                    action: FactoryAction::Table(TableAction::Target(action)),
-                };
-                if batch {
-                    let targets = targets
-                        .iter()
-                        .map(|(flow, amount)| NewTarget {
-                            flow: flow.clone(),
-                            amount: *amount,
-                        })
-                        .collect();
-                    vec![edit(TargetAction::AddMany { targets })]
-                } else {
-                    targets
-                        .iter()
-                        .map(|(flow, amount)| edit(TargetAction::add(flow.clone(), *amount)))
-                        .collect()
-                }
-            },
-        )
+        .build("bench".into(), "factory".into(), |project, factory| {
+            let edit = |action| AppMessage::Factory {
+                project,
+                factory,
+                action: FactoryAction::Table(TableAction::Target(action)),
+            };
+            if batch {
+                let targets = targets
+                    .iter()
+                    .map(|(flow, amount)| NewTarget {
+                        flow: flow.clone(),
+                        amount: *amount,
+                    })
+                    .collect();
+                vec![edit(TargetAction::AddMany { targets })]
+            } else {
+                targets
+                    .iter()
+                    .map(|(flow, amount)| edit(TargetAction::add(flow.clone(), *amount)))
+                    .collect()
+            }
+        })
         .unwrap();
     let build = start.elapsed();
     let start = Instant::now();

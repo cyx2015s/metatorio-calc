@@ -369,8 +369,7 @@ mod tests {
     use std::time::Duration;
 
     use metatorio_runtime::message::{
-        AppMessage, ApplicationAction, FactoryAction, FactoryTemplate, ProjectAction, ScopeAction,
-        TableAction,
+        AppMessage, ApplicationAction, FactoryAction, ProjectAction, ScopeAction, TableAction,
     };
     use metatorio_runtime::{ProjectId, Runtime, SolveResult, SolveStatus};
 
@@ -397,7 +396,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "f".to_string(),
-                    template: FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -434,7 +432,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: format!("extra-{i}"),
-                    template: FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -1066,7 +1063,6 @@ mod tests {
                     project,
                     action: ProjectAction::AddFactory {
                         name: "f2".to_string(),
-                        template: FactoryTemplate::Empty,
                     },
                 })
                 .unwrap();

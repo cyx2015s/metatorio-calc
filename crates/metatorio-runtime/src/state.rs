@@ -46,17 +46,17 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use crate::document::FactoryDocument;
 use crate::document::{
-    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, MechanicEntry, MechanicKind,
-    ProjectDocument, TargetExpression, TargetTerm,
+    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, MechanicEntry, ProjectDocument,
+    TargetExpression, TargetTerm,
 };
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
 };
 use crate::message::{
     AppMessage, ApplicationAction, CleanupAction, CloseDecision, DeleteDecision,
-    ExternalInputAction, FactoryAction, FactoryContextAction, FactoryTemplate, HistoryAction,
-    MechanicAction, MechanicListAction, ModuleAction, PlanningAction, ProjectAction,
-    RuntimeCommand, SolveAction, TargetAction, TargetExpressionAction, TemperatureEdit,
+    ExternalInputAction, FactoryAction, FactoryContextAction, HistoryAction, MechanicAction,
+    MechanicListAction, ModuleAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction,
+    TargetAction, TargetExpressionAction, TemperatureEdit,
 };
 
 /// 只能由已核对输入的规划或分析任务提交，消息协议中没有此类型。
@@ -464,11 +464,10 @@ impl RuntimeState {
         &mut self,
         name: String,
         factory_name: String,
-        template: FactoryTemplate,
         active: Option<&str>,
     ) -> (ProjectId, FactoryId) {
         let mut edit = self.transaction();
-        let ids = edit.create_project(name, factory_name, template, active);
+        let ids = edit.create_project(name, factory_name, active);
         edit.record("新建项目");
         ids
     }
@@ -531,7 +530,6 @@ impl Edit<'_> {
         &mut self,
         name: String,
         factory_name: String,
-        template: FactoryTemplate,
         active: Option<&str>,
     ) -> (ProjectId, FactoryId) {
         let id = self.allocate_id();
@@ -541,7 +539,7 @@ impl Edit<'_> {
             non_empty(name, "Unnamed project"),
             active.map(str::to_owned),
         );
-        self.new_factory(project, factory_id, factory_name, template);
+        self.new_factory(project, factory_id, factory_name);
         (id, factory_id)
     }
 
@@ -552,8 +550,7 @@ impl Edit<'_> {
     ) -> Result<Outcome, RuntimeError> {
         match action {
             ApplicationAction::NewProject { name } => {
-                let (id, factory_id) =
-                    self.create_project(name, "新工厂".to_string(), FactoryTemplate::Empty, active);
+                let (id, factory_id) = self.create_project(name, "新工厂".to_string(), active);
                 let mut outcome = Outcome::meta(id);
                 outcome.created.project(id);
                 outcome.created.factory(factory_id);
@@ -653,13 +650,12 @@ impl Edit<'_> {
                 let changed = self.rename(project_id, None, non_empty(name, "Unnamed project"))?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
-            ProjectAction::AddFactory { name, template } => {
+            ProjectAction::AddFactory { name } => {
                 let factory_id = self.allocate_id();
                 let owner = self.world.owner(project_id, None)?;
-                let template_mechanics = self.new_factory(owner, factory_id, name, template);
+                self.new_factory(owner, factory_id, name);
                 let mut outcome = Outcome::solve(project_id, AnalysisScope::Factory(factory_id));
                 outcome.created.factory(factory_id);
-                outcome.created.mechanics.extend(template_mechanics);
                 Ok(outcome)
             }
             ProjectAction::CloneFactory { factory } => {
@@ -1536,12 +1532,11 @@ fn validate_positive(name: &str, value: f64) -> Result<(), RuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SelectionEdit;
     use crate::message::{
-        AppMessage, FactoryAction, FactoryTemplate, MechanicAction, MechanicListAction,
-        ProjectAction,
+        AppMessage, FactoryAction, MechanicAction, MechanicListAction, ProjectAction,
     };
     use crate::settings::fields;
+    use crate::{MechanicKind, SelectionEdit};
     use metatorio_core::{DualVar, IdWithQuality};
     use read::{ReadContent, ReadScope};
     use std::collections::HashSet;
@@ -1970,7 +1965,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "factory".to_string(),
-                    template: FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -2490,7 +2484,6 @@ mod tests {
                 project: second,
                 action: ProjectAction::AddFactory {
                     name: "f".to_string(),
-                    template: FactoryTemplate::Empty,
                 },
             })
             .unwrap();
@@ -2968,7 +2961,6 @@ mod tests {
                 project,
                 action: ProjectAction::AddFactory {
                     name: "temp".to_string(),
-                    template: FactoryTemplate::Empty,
                 },
             })
             .unwrap();
