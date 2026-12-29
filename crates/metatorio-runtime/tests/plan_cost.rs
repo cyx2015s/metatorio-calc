@@ -1,5 +1,5 @@
-//! Child of scripts/measure-plans.py. One catalog, one project, one universe,
-//! one planner and one instrumentation mode per process. No file is modified.
+//! Child of scripts/measure-plans.py. Import the complete workspace and
+//! measure its sole universe with one provider per process. Read-only files.
 #![cfg(all(
     feature = "highs",
     target_pointer_width = "64",
@@ -25,15 +25,18 @@ use std::time::Instant;
 
 fn selection(rt: &Runtime, context: &str) -> (ProjectId, UniverseId) {
     let view = rt.state().read_snapshot();
-    let mut projects = view.projects();
-    assert_eq!(projects.len(), 1, "provide a single project");
-    let (project, _) = projects.next().unwrap();
-    let mut universes = view.scopes(project).filter_map(|(scope, _)| match scope {
-        AnalysisScope::Universe(id) => Some(id),
-        _ => None,
-    });
-    let id = universes.next().expect("no universe in project");
-    assert!(universes.next().is_none(), "provide a single universe");
+    let mut selected = None;
+    for (project, _) in view.projects() {
+        for (scope, _) in view.scopes(project) {
+            if let AnalysisScope::Universe(id) = scope {
+                assert!(
+                    selected.replace((project, id)).is_none(),
+                    "expected exactly one universe across all projects"
+                );
+            }
+        }
+    }
+    let (project, id) = selected.expect("no universe in workspace");
     if let Some(binding) = view.project_context(project).unwrap() {
         assert_eq!(binding, context, "file requires a different catalog");
     }
@@ -44,7 +47,7 @@ fn selection(rt: &Runtime, context: &str) -> (ProjectId, UniverseId) {
 // actual positive boundary trades. Target equations replace material rows.
 // Keep the summands so the driver and offline readers can recompute each
 // residual, including direct orders split across several document rows.
-fn ledger(result: &UniverseSolveResult, doc: &UniverseDocument) -> Value {
+fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) -> Value {
     let UniverseSolveStatus::Solved {
         cost,
         mechanics,
@@ -65,6 +68,7 @@ fn ledger(result: &UniverseSolveResult, doc: &UniverseDocument) -> Value {
         sold: f64,
         demand: Vec<f64>,
         expression: bool,
+        terms: Vec<f64>,
     }
     let mut rows = AIndexMap::<LocatedDualVar, Row>::default();
     for flow in flows {
@@ -110,6 +114,76 @@ fn ledger(result: &UniverseSolveResult, doc: &UniverseDocument) -> Value {
         }
         equations.push((terms, t.constant));
     }
+    // Only public columns with recoverable individual loads count towards
+    // roundoff. Stock recipes, imports and conversion legs can cancel by
+    // many GW. The published net alone gives no measure of this volume.
+    // Re-expand after all timings, from the actual World of each answer.
+    let input = rt
+        .universe_snapshot_inputs(result.project, result.universe)
+        .unwrap();
+    let game = input.base_game_state();
+    let by_id: std::collections::HashMap<_, _> = input
+        .frame()
+        .mechanics
+        .iter()
+        .map(|entry| (entry.id, entry))
+        .collect();
+    let mut record = |key: &LocatedDualVar, amount: f64| {
+        // Public launch previews and burner emissions can project private
+        // allocation rows differently. No guessed volumes for those ports.
+        if amount == 0.
+            || key.flow.internal()
+            || matches!(
+                key.flow,
+                DualVar::RocketSlotCapacity
+                    | DualVar::RocketWeightCapacity
+                    | DualVar::Pollution { .. }
+            )
+        {
+            return;
+        }
+        assert!(amount.is_finite());
+        rows.get_mut(key)
+            .expect("active port missing in solve report")
+            .terms
+            .push(amount);
+    };
+    let mut ambiguous = 0usize;
+    for m in mechanics.iter().filter(|m| m.amount != 0.) {
+        let variants = metatorio_runtime::universe::expand_universe_entry(
+            &input.store,
+            &game,
+            by_id[&m.mechanic],
+            &input.selected.settings.orbital_transport_costs,
+        )
+        .unwrap();
+        // One amount shared across multiple variants cannot be assigned to
+        // an individual variant without the original primal vector.
+        let [(flow, _)] = variants.as_slice() else {
+            ambiguous += 1;
+            continue;
+        };
+        for (port, coefficient) in flow {
+            record(port, m.amount * coefficient);
+        }
+    }
+    for edge in &report.transfers {
+        let at = |flow| LocatedDualVar::new(edge.location.clone().unwrap(), flow);
+        record(&at(edge.from.clone()), -edge.amount);
+        record(&at(edge.to.clone()), edge.amount);
+        if edge.released_heat_watts != 0. {
+            let DualVar::Fluid { name, .. } = &edge.from else {
+                panic!("cooling transfer without fluid");
+            };
+            record(
+                &at(DualVar::FluidHeat {
+                    filter: name.clone(),
+                }),
+                edge.released_heat_watts,
+            );
+        }
+    }
+    let mut observed = Vec::with_capacity(rows.len());
     let rows: Vec<_> = rows
         .into_iter()
         .map(|(key, row)| {
@@ -124,6 +198,7 @@ fn ledger(result: &UniverseSolveResult, doc: &UniverseDocument) -> Value {
             } else {
                 "surplus"
             };
+            observed.push(row.terms);
             json!([key, rule, row.physical, row.bought, row.sold, row.demand])
         })
         .collect();
@@ -141,6 +216,8 @@ fn ledger(result: &UniverseSolveResult, doc: &UniverseDocument) -> Value {
         "disposals": report.disposals.iter().map(|s| s.cost).collect::<Vec<_>>(),
         "budgets": budgets,
         "balances": rows,
+        "observed_terms": observed,
+        "ambiguous_activities": ambiguous,
         "equations": equations,
     })
 }
@@ -239,15 +316,15 @@ fn plan_cost() {
     assert_eq!(src.budgets, doc.budgets);
     assert_eq!(src.external_inputs, doc.external_inputs);
     assert_eq!(src.strict_sink, doc.strict_sink);
-    let replay = ledger(&cold, doc);
+    let replay = ledger(&rt, &cold, doc);
     measure(&mut stages, "drop_answer", || drop(cold));
     let point = json!({
         "stages": stages,
         "progress": progress,
         "plan": report,
         "replay": replay,
-        "repeat": ledger(&warm, doc),
-        "fresh_replay": ledger(&reloaded, doc),
+        "repeat": ledger(&rt, &warm, doc),
+        "fresh_replay": ledger(&fresh, &reloaded, doc),
         "saved_bytes": encoded.len(),
         "rows": doc.mechanics.len(),
         "context": context,

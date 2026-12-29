@@ -9,7 +9,9 @@ Each repetition swaps provider order. Allocation trials run separately, never
 in the timing medians. The first solve's Rust net after dropping the answer
 includes caches as well as any retained template. RSS includes Rust, HiGHS
 and the rest of the process. High-water marks are cumulative, not additive.
-The log includes resource names and prices. Keep private trials local.
+Rows report the observed absolute turnover as a lower bound on gross flow.
+Private routes may be missing. Older logs without terms keep their original
+checks. The log includes resource names and prices. Keep private trials local.
 """
 import argparse
 import hashlib
@@ -104,6 +106,17 @@ def close(x, y, source, tolerance=1e-7):
             and abs(x - y) <= tolerance * max(1, abs(x), abs(y)), f"{source}: {x} vs {y}")
 
 
+def row_check(source, goal, residual, volume, surplus=False):
+    """Row::accepts in metatorio-solver/src/activities.rs, in native units."""
+    violation = max(0, -residual) if surplus else abs(residual)
+    scale = min(1.0, volume if goal == 0 else abs(goal))
+    allowance = 1e-7 * scale + 32 * sys.float_info.epsilon * volume
+    require(all(map(math.isfinite, (residual, goal, volume))) and violation <= allowance,
+            f"{source}: violation {violation} exceeds {allowance}, gross lower bound {volume}")
+    return {"row": source, "residual": residual, "violation": violation,
+            "gross_lower_bound": volume, "allowance": allowance}
+
+
 def audit(point):
     """Recompute every public row, not just the goal, with independent sums."""
     require(all(q >= -1e-9 for q, _ in point["machines"]), "negative activity")
@@ -118,25 +131,52 @@ def audit(point):
         close(charge, penalties[-1], "soft budget charge")
     cost = math.fsum([machine, trades, *penalties])
     close(point["objective"], cost, "reconstructed cost")
-    net = []
-    violations = []
-    for key, kind, physical, bought, sold, orders in point["balances"]:
+    observed = point.get("observed_terms")
+    balances = point["balances"]
+    if observed is not None:
+        require(len(observed) == len(balances), "missing volume evidence")
+    net, violations, checks = [], [], []
+    for i, (key, kind, physical, bought, sold, orders) in enumerate(balances):
         balance = math.fsum((physical, bought, -sold))
-        require(math.isfinite(balance) and min(bought, sold) >= 0, f"invalid trade {key}")
+        require(math.isfinite(balance) and min(bought, sold) >= 0, f"invalid trade at row {i}")
         net.append(balance)
         if kind in ("indicator", "expression"):
             continue
         require(kind in ("target", "equal", "surplus"), f"unknown balance {kind}")
         goal = math.fsum(orders)
         residual = balance - goal
-        violations.append(max(0, -residual) if kind == "surplus" else abs(residual))
-        scale = max(1, abs(goal), abs(physical), bought, sold)
-        require(violations[-1] <= 1e-7 * scale, f"{kind} {key}: {residual}")
-    for terms, rhs in point["equations"]:
+        if observed is None:
+            # Old logs contain no evidence of internal turnover. Recheck
+            # their original criterion, including any previous rejection.
+            violations.append(max(0, -residual) if kind == "surplus" else abs(residual))
+            scale = max(1, abs(goal), abs(physical), bought, sold)
+            require(violations[-1] <= 1e-7 * scale, f"{kind} row {i}: {residual}")
+            continue
+        # Only disjoint, directly observed activity contributions earn
+        # roundoff. Private routing and multi-column rows can make this a
+        # lower bound. Keep the unexplained signed remainder visible.
+        terms = observed[i]
+        volume = max(abs(physical), math.fsum(map(abs, terms))) + bought + sold
+        check = row_check(i, goal, residual, volume, kind == "surplus")
+        check["unobserved_net"] = physical - math.fsum(terms)
+        checks.append(check)
+        violations.append(check["violation"])
+    for j, (terms, rhs) in enumerate(point["equations"]):
+        require(all(0 <= i < len(net) for i, _ in terms), "unknown expression row")
         actual = math.fsum(weight * net[i] for i, weight in terms)
         violations.append(abs(actual - rhs))
-        close(actual, rhs, "target expression")
-    return {"cost": cost, "checked": len(violations), "max_violation": max(violations, default=0)}
+        if observed is None:
+            close(actual, rhs, "target expression")
+            continue
+        # Two materials can cancel *within one activity*. Do not add their
+        # separate volumes. Trades are distinct single-material columns.
+        total = math.fsum(weight * balances[i][2] for i, weight in terms)
+        trades = math.fsum(abs(w) * (balances[i][3] + balances[i][4]) for i, w in terms)
+        checks.append(row_check(f"expression-{j}", rhs, actual - rhs, abs(total) + trades))
+    result = {"cost": cost, "checked": len(violations), "max_violation": max(violations, default=0)}
+    if observed is not None:
+        result["rows"] = checks
+    return result
 
 
 def verify(sample, objectives):
@@ -169,6 +209,7 @@ def summarize(groups):
         first_models = [next((event["variables"] for _, event in s["data"]["progress"]
                               if event["stage"] == "solving" and event["variables"] is not None), None)
                         for s in group]
+        rows = [row for sample in group for check in sample["audit"].values() for row in check.get("rows", ())]
         summary = {
             "case": case, "provider": provider, "runs": len(timed),
             "method": sorted({p["method"]["kind"] for p in plans}),
@@ -177,6 +218,8 @@ def summarize(groups):
             "candidates": sorted({p["candidates"] for p in plans}),
             "candidates_used": sorted({p["candidates_used"] for p in plans}),
             "planning_notices": max(len(s["data"]["plan"]["planning_notices"]) for s in group),
+            "max_fraction_of_allowance": max((r["violation"] / r["allowance"] if r["allowance"] else 0
+                                              for r in rows), default=None),
             "max_violation": max(check["max_violation"] for s in group for check in s["audit"].values()),
             "replay_columns": sorted({s["data"]["replay"]["columns"]["total"] for s in group}),
             "cost": group[0]["data"]["replay"]["objective"],
@@ -265,9 +308,9 @@ def main():
     parser.add_argument("--reuse", type=Path, help="trusted plan_cost test executable, skips Cargo; "
                         "revision and status then describe the trial workspace, not the build")
     parser.add_argument("--dump", type=Path, default=ROOT / "assets/data-raw-dump.json")
-    parser.add_argument("--project", type=Path, help="file with one project and one universe, unchanged settings")
+    parser.add_argument("--project", type=Path, help="file with one universe across all projects, unchanged settings")
     parser.add_argument("--case", choices=CASES, action="append", help="repeatable; default sparse and dense")
-    parser.add_argument("--provider", choices=PROVIDERS, action="append", help="repeatable; default both")
+    parser.add_argument("--provider", choices=PROVIDERS, action="append", help="repeatable; default optimize for files, both for built-in cases")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--allocations", type=int, default=1)
     parser.add_argument("--threads", type=int, default=2, help="Rayon worker count")
@@ -275,7 +318,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=300, help="per trial in seconds")
     args = parser.parse_args()
     args.case = args.case or ([] if args.project else ["sparse", "dense"])
-    args.provider = args.provider or list(PROVIDERS)
+    args.provider = args.provider or (["optimize"] if args.project else list(PROVIDERS))
     if not args.check and (sys.platform not in ("linux", "win32") or sys.maxsize < 2**32):
         parser.error("measurement requires 64-bit Linux or Windows")
     if min(args.threads, args.limit_mib, args.timeout, args.repeats) < 1 or args.allocations < 0:
