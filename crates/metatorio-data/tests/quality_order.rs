@@ -60,3 +60,11 @@ fn quality_order_cycle_protected() {
     assert!(order.contains(&"normal".to_string()));
     assert!(order.contains(&"uncommon".to_string()));
 }
+
+#[test]
+fn dangling_next_does_not_create_a_usable_quality() {
+    let mut dump = quality_dump();
+    dump["quality"].as_object_mut().unwrap().remove("rare");
+    let store = PrototypeStore::load(&dump).unwrap();
+    assert_eq!(store.quality_order(), ["normal", "uncommon"]);
+}

@@ -825,8 +825,8 @@ impl PrototypeCatalog {
             };
             let mut order = Vec::new();
             let mut visited: std::collections::HashSet<String> = Default::default();
-            // 沿 next 链遍历（visited 防 mod 数据成环）
-            while visited.insert(current.clone()) {
+            // 部分导出可能只保留一段 next 链。悬空引用不能凭空解锁品质。
+            while qualities.contains_key(&current) && visited.insert(current.clone()) {
                 order.push(current.clone());
                 match next_of.get(&current) {
                     Some(next) => current = next.clone(),
