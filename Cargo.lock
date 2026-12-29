@@ -3534,6 +3534,7 @@ dependencies = [
  "ahash",
  "indexmap 2.14.2",
  "metatorio-data",
+ "metatorio-json",
  "schemars 1.2.3",
  "serde",
  "serde_json",

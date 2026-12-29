@@ -127,12 +127,63 @@ pub struct OrbitalCargoMechanic {
 
 /// Only local activities have a machine configuration. The final variant
 /// takes its existing file tag directly from the transport component.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum LocatedMechanic {
     Local(LocalLocatedMechanic),
     #[serde(untagged)]
     Cargo(OrbitalCargoMechanic),
+}
+
+// Only the tag has two possible vocabularies. Retrying the entire row
+// as an untagged enum buffers all fields and erases errors inside the local
+// template (including the name of a constraint we cannot preserve).
+impl<'de> Deserialize<'de> for LocatedMechanic {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+            de: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(de).map(Some)
+        }
+        metatorio_json::json_record! {
+            struct Row {
+                #[serde(rename = "type")]
+                kind: String,
+                #[serde(default = "Location::space")]
+                location: Location,
+                #[serde(default, deserialize_with = "present")]
+                mechanic: Option<LocalActivity>,
+                #[serde(default, deserialize_with = "present")]
+                item: Option<IdWithQuality>,
+            }
+        }
+        let Row {
+            kind,
+            location,
+            mechanic,
+            item,
+        } = Row::deserialize(de)?;
+        if kind == "local" {
+            if item.is_some() {
+                return Err(D::Error::unknown_field("item", &["location", "mechanic"]));
+            }
+            return Ok(Self::Local(LocalLocatedMechanic {
+                location,
+                mechanic: mechanic.unwrap_or_else(|| LocalActivity::recipe(Default::default())),
+            }));
+        }
+        let transport =
+            Transport::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(kind))?;
+        if mechanic.is_some() {
+            return Err(D::Error::unknown_field("mechanic", &["location", "item"]));
+        }
+        Ok(Self::Cargo(OrbitalCargoMechanic {
+            transport,
+            location,
+            item: item.unwrap_or_default(),
+        }))
+    }
 }
 
 impl Default for LocatedMechanic {
