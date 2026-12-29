@@ -223,9 +223,9 @@ impl Runtime {
         }
     }
 
-    /// Save just one project. Asynchronous callers can pin a
-    /// [read snapshot](crate::RuntimeState::read_snapshot) and export it
-    /// on the writer thread after releasing their runtime lock.
+    /// Unconditionally export one project from a detached runtime and mark
+    /// it saved. This runtime has no knowledge of files opened by a host.
+    /// Editors with bound files use the shell's guarded save command instead.
     pub fn save_document_file(
         &mut self,
         project: ProjectId,
@@ -265,6 +265,8 @@ pub fn parse_document_file(path: &Path) -> Result<Value, RuntimeError> {
     Ok(value)
 }
 
+/// Unconditional snapshot export for standalone tools. This accepts no
+/// expected disk version and must not be used to save an open editor tab.
 /// Never delete the previous version as a fallback for a failed replacement.
 pub fn write_document_file(document: &AppDocument, path: &Path) -> Result<(), RuntimeError> {
     stage_document_file(document, path)?
@@ -275,7 +277,7 @@ pub fn write_document_file(document: &AppDocument, path: &Path) -> Result<(), Ru
 
 /// Flush a complete snapshot next to its destination. Hosts that track an
 /// open file can check for external changes *after* serialization and before
-/// committing with persist/persist_noclobber. Dropping the file aborts it.
+/// committing through their publication policy. Dropping the file aborts it.
 pub fn stage_document_file(
     document: &AppDocument,
     path: &Path,

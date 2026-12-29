@@ -5,6 +5,11 @@ use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, P
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
 
+#[cfg(windows)]
+mod interprocess;
+#[cfg(windows)]
+pub(super) use interprocess::before_windows_replace;
+
 struct FileHost {
     state: AppState,
     dir: tempfile::TempDir,
@@ -1130,7 +1135,10 @@ fn collection_guard_handles_bom_positional_and_nested_projects() {
             !raw.contains("extra")
         );
         std::fs::write(&path, raw).unwrap();
-        assert_eq!(is_collection(&path).unwrap(), collection);
+        assert_eq!(
+            is_collection(&File::open(&path).unwrap()).unwrap(),
+            collection
+        );
     }
 }
 

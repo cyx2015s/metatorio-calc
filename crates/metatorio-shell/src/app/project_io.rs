@@ -18,6 +18,9 @@ use std::{
 };
 use xxhash_rust::xxh3::{Xxh3Default, xxh3_128};
 
+#[cfg(windows)]
+mod windows;
+
 /// Project messages and file bindings carry UTF-8. A lossy conversion
 /// could redirect an open or autosave to a different, existing file.
 pub fn project_path_text(path: &Path) -> std::io::Result<&str> {
@@ -491,7 +494,7 @@ async fn persist_with(
             && let Some(version) = bound
             && matches!(
                 existing_destination(target, &origin, Destination::Bound(version)),
-                Ok(true)
+                Ok(Some(_))
             )
         {
             with_runtime(state, |runtime| writable(runtime).map(drop))?;
@@ -522,17 +525,25 @@ async fn persist_with(
         // or Close(Discard) without waiting for the project I/O queue.
         let written = DiskVersion::read(staged.as_file_mut());
         let mut metadata_changed = false;
-        let closed = commit_after_check(state, ||existing_destination(target, &origin, destination), |runtime, replace| {
+        let prepare = || {
+            let existing = existing_destination(target, &origin, destination)?;
+            #[cfg(windows)]
+            let existing = existing.map(|file| windows::Replacement::reserve(file, target)).transpose()?;
+            Ok::<_, io::Error>(existing)
+        };
+        let closed = commit_after_check(state, prepare, |runtime, replace| {
             // Keep the final ownership check, rename and binding change in
             // one critical section. No serialization, hashing or flush here.
             let mut files = writable(runtime)?;
             let revision = runtime.state().project_revision(project).map_err(|e| e.to_string())?;
             let remains_dirty = !same_content || revision > checked_at || check(runtime).is_err();
             let (version, actual) = written.and_then(|version| {
-                if replace? {
-                    staged.persist(target).map_err(|e| e.error)?;
-                } else {
-                    staged.persist_noclobber(target).map_err(|e| e.error)?;
+                match replace? {
+                    None => { staged.persist_noclobber(target).map_err(|e| e.error)?; }
+                    #[cfg(windows)]
+                    Some(checked) => checked.publish(staged, target)?,
+                    #[cfg(not(windows))]
+                    Some(_) => { staged.persist(target).map_err(|e| e.error)?; }
                 }
                 Ok((version, dunce::canonicalize(target)?))
             }).map_err(|error| {
@@ -612,10 +623,14 @@ fn commit_after_check<V, T>(
 
 /// Verify the destination after the slow serialization and flush. A missing
 /// file can be recreated, but a new arrival may not be overwritten. Existing
-/// files use an optimistic check: portable filesystems offer no atomic
-/// compare-by-content-and-rename against an uncooperative external writer.
-/// Ok(true) means verified present. Ok(false) still requires noclobber.
-fn existing_destination(target: &Path, origin: &str, expected: Destination) -> io::Result<bool> {
+/// files return the same handle used to check their content. On Windows
+/// its share mode guards against in-place writes through publication.
+/// Other platforms still use an optimistic content check and atomic rename.
+fn existing_destination(
+    target: &Path,
+    origin: &str,
+    expected: Destination,
+) -> io::Result<Option<File>> {
     let conflict =
         || io::Error::other("原文件已被外部修改或替换，未覆盖磁盘内容。请另存到不同文件。");
     if matches!(expected, Destination::Bound(_)) && project_path_text(target)? != origin {
@@ -628,20 +643,26 @@ fn existing_destination(target: &Path, origin: &str, expected: Destination) -> i
             if canonical_destination(target)? != origin {
                 return Err(conflict());
             }
-            return Ok(false);
+            return Ok(None);
         }
         Err(e) => return Err(e),
     };
     let version = match expected {
         Destination::New => return Err(conflict()),
-        Destination::Selected(_) if is_collection(target)? => {
-            return Err(io::Error::other(
-                "目标是多项目工程合集，另存单个项目会丢失其他项目。请另选文件。",
-            ));
-        }
         Destination::Bound(version) | Destination::Selected(version) => version,
     };
-    if before.len() != version.len || DiskVersion::read(&mut File::open(target)?)? != version {
+    #[cfg(windows)]
+    let mut file = windows::guard(target)?;
+    #[cfg(not(windows))]
+    let mut file = File::open(target)?;
+    // The collection check and digest must describe the same file, even
+    // when a concurrent replace changes what a second open would observe.
+    if matches!(expected, Destination::Selected(_)) && is_collection(&file)? {
+        return Err(io::Error::other(
+            "目标是多项目工程合集，另存单个项目会丢失其他项目。请另选文件。",
+        ));
+    }
+    if before.len() != version.len || DiskVersion::read(&mut file)? != version {
         return Err(conflict());
     }
     let after = fs::metadata(target)?;
@@ -652,14 +673,13 @@ fn existing_destination(target: &Path, origin: &str, expected: Destination) -> i
     {
         return Err(conflict());
     }
-    Ok(true)
+    Ok(Some(file))
 }
 
 /// Count only top-level entries. IgnoredAny is zero-sized, so even an
 /// existing large save needs no second workspace or JSON value tree.
-fn is_collection(path: &Path) -> std::io::Result<bool> {
+fn is_collection(file: &File) -> std::io::Result<bool> {
     use serde::de::IgnoredAny;
-    use std::io::ErrorKind;
 
     #[derive(serde::Deserialize)]
     struct Header {
@@ -669,11 +689,7 @@ fn is_collection(path: &Path) -> std::io::Result<bool> {
         projects: Vec<IgnoredAny>,
     }
 
-    let mut input = match std::fs::File::open(path) {
-        Ok(file) => BufReader::new(file),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    };
+    let mut input = BufReader::new(file);
     if input.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
         input.consume(3);
     }
