@@ -37,9 +37,15 @@ PROVIDERS = packages("blueprint browser insights network recommend")
 SCRIPTS = packages("lua factorio-lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
 # Webview transports may themselves use HTTP. The independent adapter and
 # window must not install the product services or its update lifecycle.
-DESKTOP_EXTRAS = STANDALONE | SCRIPTS | FOUNDRY | packages("app native activity-io") | {
+PRODUCT_SERVICES = SHELL | MCP | packages("native") | {
     "tauri-plugin-updater", "tauri-plugin-opener", "tauri-plugin-single-instance",
     "tauri-plugin-process",
+}
+DESKTOP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | FOUNDRY | packages("app bundle activity-io")
+# The main executable may select games from the bundle without installing
+# the separate Factorio project editor and product services.
+DOCUMENT_APP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | {
+    "metatorio-app/workspace", "metatorio-bundle/workspace",
 }
 DEFAULTS = DSP | FOUNDRY | packages("bundle") | (PROVIDERS - packages("blueprint"))
 
@@ -83,8 +89,15 @@ CHECKS = [
     ("game-tauri", "*", DESKTOP_EXTRAS | MATH | DSP),
     ("dsp-desktop", "", DESKTOP_EXTRAS | packages("dsp-logistics")),
     ("dsp-desktop", "*", DESKTOP_EXTRAS),
-    ("app", "highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS),
-    ("app", "blueprint,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("blueprint"))),
+    ("app", "highs", DOCUMENT_APP_EXTRAS | MATH | ADAPTERS),
+    ("app", "dsp,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
+    ("app", "dsp-tools,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
+    ("app", "foundry-layout,microlp", DOCUMENT_APP_EXTRAS | DSP | OTHER_BACKENDS),
+    ("app", "factorio,highs", PRODUCT_SERVICES | SCRIPTS | PROVIDERS | ADAPTERS | packages("icons extensions")),
+    ("app", "workspace,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS),
+    ("app", "workspace,blueprint,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("blueprint"))),
+    ("app", "blueprint,highs", PRODUCT_SERVICES | DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("blueprint"))),
+    ("app", "browser,network,recommend,insights,factorio-lua,highs", PRODUCT_SERVICES | DSP | FOUNDRY | packages("blueprint extensions")),
     ("game-mcp", "*", GUI | HTTP | SHELL | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("bundle")),
     ("shell", None, GUI | DEFAULTS | SCRIPTS),
     *(("shell", mode, GUI | DEFAULTS | SCRIPTS | BACKENDS | packages("blueprint"))

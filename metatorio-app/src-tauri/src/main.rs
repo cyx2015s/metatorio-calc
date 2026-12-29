@@ -3,13 +3,14 @@
 // （`metatorio-app.exe --headless > log.txt`），或直接用 debug 构建在终端里跑。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! 切向量化（metatorio）入口：解析启动参数，然后交给 `metatorio_app_lib::run`。
+//! 游戏文档窗口可独立构建。完整产品还提供工程编辑器和 MCP 服务。
 //!
 //! 参数优先级：**命令行 > 环境变量 > 默认值**（环境变量经 clap 的 `env` 读取，
 //! 因此旧的环境变量用法继续有效）：
 //!
 //! ```text
 //! metatorio-app                                   # GUI + 内置 MCP（127.0.0.1:8765）
+//! metatorio-app --game dsp iron.json             # 用已安装的游戏打开原生文档
 //! metatorio-app --headless                        # 不建窗口，只提供 MCP
 //! metatorio-app --mcp-token abc --mcp-bind 192.168.1.23   # 局域网/手机接入
 //! metatorio-app --mcp-port 8799 --mcp-token abc   # 换端口 / 开鉴权
@@ -18,11 +19,13 @@
 
 use clap::Parser;
 
-use metatorio_app_lib::Options;
-#[cfg(test)]
+#[cfg(not(feature = "workspace"))]
+mod launch;
+use launch::{Cli, validate};
+#[cfg(all(test, feature = "workspace"))]
 use metatorio_app_lib::mcp;
-
-use metatorio_app_lib::launch::{Cli, validate};
+#[cfg(feature = "workspace")]
+use metatorio_app_lib::{Options, launch};
 
 fn main() {
     let cli = Cli::parse();
@@ -30,29 +33,56 @@ fn main() {
         eprintln!("参数错误：{message}");
         std::process::exit(2);
     }
-    let options = Options {
-        mcp_bind: cli.mcp_bind.clone(),
-        mcp_port: cli.mcp_port,
-        mcp_allow_hosts: cli.mcp_allow_hosts.clone(),
-        mcp_tools: cli.mcp_tools.clone(),
-        // 空串等于没给：与原来「env 存在但为空 → 不鉴权」的行为一致。
-        mcp_token: cli.mcp_token.filter(|token| !token.trim().is_empty()),
-        solve_timeout_ms: cli.solve_timeout_ms,
-        headless: cli.headless,
-        mcp: !cli.no_mcp,
-    };
-    if cli.games {
-        let games = metatorio_bundle::configured_games().unwrap_or_else(|error| {
-            eprintln!("无法安装游戏加载器：{error}");
-            std::process::exit(2)
-        });
-        metatorio_app_lib::run_games(options, games)
-    } else {
-        metatorio_app_lib::run_with_project_files(options, cli.files)
+    if let Err(message) = start(cli) {
+        eprintln!("无法打开游戏文档窗口：{message}");
+        std::process::exit(2);
     }
 }
 
-#[cfg(test)]
+fn start(cli: Cli) -> Result<(), String> {
+    #[cfg(feature = "workspace")]
+    let options = {
+        let documents = cli.document_window();
+        let options = Options {
+            mcp_bind: cli.mcp_bind,
+            mcp_port: cli.mcp_port,
+            mcp_allow_hosts: cli.mcp_allow_hosts,
+            mcp_tools: cli.mcp_tools,
+            mcp_token: cli.mcp_token.filter(|token| !token.trim().is_empty()),
+            solve_timeout_ms: cli.solve_timeout_ms,
+            headless: cli.headless,
+            mcp: !cli.no_mcp,
+        };
+        if !documents {
+            metatorio_app_lib::run_with_project_files(options, cli.files);
+            return Ok(());
+        }
+        options
+    };
+
+    let games = metatorio_bundle::configured_games()?;
+    let startup = cli
+        .game
+        .map(|id| {
+            metatorio_game_tauri::StartupDocument::new(&games, id, cli.files.into_iter().next())
+        })
+        .transpose()?;
+    #[cfg(feature = "workspace")]
+    metatorio_app_lib::run_games_with_startup(options, games, startup);
+    #[cfg(not(feature = "workspace"))]
+    {
+        let mut builder = metatorio_game_tauri::desktop(games);
+        if let Some(initial) = startup {
+            builder = builder.manage(initial);
+        }
+        builder
+            .run(tauri::generate_context!("documents/tauri.conf.json"))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "workspace"))]
 mod tests {
     use clap::Parser;
 
@@ -70,6 +100,7 @@ mod tests {
     fn mcp_tools_selection_is_validated() {
         let cli = |tools: Vec<&str>| Cli {
             files: Vec::new(),
+            game: None,
             games: false,
             headless: true,
             mcp_bind: mcp::DEFAULT_MCP_BIND.to_string(),
@@ -102,6 +133,7 @@ mod tests {
     fn headless_without_mcp_is_rejected() {
         let cli = |headless, no_mcp| Cli {
             files: Vec::new(),
+            game: None,
             games: false,
             headless,
             mcp_bind: mcp::DEFAULT_MCP_BIND.to_string(),
@@ -130,6 +162,7 @@ mod tests {
     fn non_loopback_bind_requires_a_token() {
         let cli = |bind: &str, token: Option<&str>, no_mcp| Cli {
             files: Vec::new(),
+            game: None,
             games: false,
             headless: false,
             mcp_bind: bind.to_string(),

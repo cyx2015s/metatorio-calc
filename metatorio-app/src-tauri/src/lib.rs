@@ -1,3 +1,4 @@
+#![cfg(feature = "workspace")]
 //! Tauri 桌面端适配层：将平台中立的 `metatorio-shell` 桥接至 Tauri 2.0 运行时。
 //!
 //! 核心业务与状态管理完全驻留于 `metatorio-shell`，本层专注负责桌面原生外壳职责：
@@ -141,7 +142,10 @@ fn icon(host: HostState<'_>, ty: String, name: String, context_id: String) -> Op
 
 #[tauri::command]
 #[specta::specta]
-async fn catalog_index(host: HostState<'_>, context_id: String) -> Result<PublishedCatalog, String> {
+async fn catalog_index(
+    host: HostState<'_>,
+    context_id: String,
+) -> Result<PublishedCatalog, String> {
     metatorio_shell::app::catalog_index(&host_of(&host), context_id).await
 }
 
@@ -751,7 +755,7 @@ pub fn run(options: Options) {
 }
 
 pub fn run_with_project_files(options: Options, files: Vec<PathBuf>) {
-    launch_host(options, files, None).expect("error while running tauri application")
+    launch_host(options, files, None, None).expect("error while running tauri application")
 }
 
 /// Start the regular project editor and MCP with one caller-owned installation.
@@ -764,7 +768,7 @@ pub fn run_with_extensions(
     extensions: metatorio_shell::extensions::Extensions,
 ) -> Result<(), String> {
     let state = prepare_workspace(extensions)?;
-    launch_host(options, files, Some(state)).map_err(|e| e.to_string())
+    launch_host(options, files, Some(state), None).map_err(|e| e.to_string())
 }
 
 fn prepare_workspace(
@@ -781,8 +785,23 @@ fn prepare_workspace(
 /// Do not start a Factorio editor or forward native documents to another
 /// single-instance process that expects a list of Factorio projects.
 pub fn run_games(options: Options, games: metatorio_shell::games::Games) {
-    launch_host(options, Vec::new(), Some(AppState::games_only(games)))
-        .expect("error while running tauri application")
+    run_games_with_startup(options, games, None)
+}
+
+/// An explicit game is handled by the document window, never by the
+/// single-instance project editor or its legacy file importer.
+pub fn run_games_with_startup(
+    options: Options,
+    games: metatorio_shell::games::Games,
+    startup: Option<metatorio_game_tauri::StartupDocument>,
+) {
+    launch_host(
+        options,
+        Vec::new(),
+        Some(AppState::games_only(games)),
+        startup,
+    )
+    .expect("error while running tauri application")
 }
 
 // Defer bundled discovery until Tauri setup, after single-instance forwarding.
@@ -813,6 +832,7 @@ fn launch_host(
     options: Options,
     files: Vec<PathBuf>,
     installed: Option<AppState>,
+    startup: Option<metatorio_game_tauri::StartupDocument>,
 ) -> tauri::Result<()> {
     let project_window =
         !options.headless && installed.as_ref().is_none_or(AppState::has_workspace);
@@ -845,6 +865,9 @@ fn launch_host(
     let mut builder = tauri::Builder::default()
         .manage(requests)
         .manage(metatorio_shell::network_png::NetworkPngExports::default());
+    if let Some(startup) = startup {
+        builder = builder.manage(startup);
+    }
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     if project_window && installed.is_none() {
         // 首要注册单实例插件：再次启动 GUI 时只把文件路径转交给已有窗口。

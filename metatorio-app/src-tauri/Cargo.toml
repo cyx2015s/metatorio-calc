@@ -1,7 +1,7 @@
 [package]
 name = "metatorio-app"
 version = "1.7.5"
-description = "切向量化：异星工厂规划工具"
+description = "切向量化多游戏生产规划桌面应用"
 authors = ["cyx2015s"]
 edition = "2024"
 
@@ -15,48 +15,59 @@ name = "metatorio_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# The project editor always needs the workspace contract. Standard providers
-# and other games are release choices, not dependencies of the IPC surface.
+# The shared document window only needs the game host. The product adds
+# the Factorio project workspace, its desktop integration and MCP server.
 default = ["product", "blueprint", "all-lp"]
-product = ["metatorio-bundle/product"]
-blueprint = ["metatorio-bundle/blueprint", "metatorio-shell/blueprint"]
-browser = ["metatorio-bundle/browser"]
-network = ["metatorio-bundle/network"]
-recommend = ["metatorio-bundle/recommend"]
-insights = ["metatorio-bundle/insights"]
-lua = ["metatorio-bundle/lua"]
+product = ["workspace", "metatorio-bundle/product"]
+workspace = [
+    "factorio", "metatorio-bundle/workspace", "dep:metatorio-core",
+    "dep:metatorio-runtime", "dep:metatorio-shell", "dep:specta",
+    "dep:specta-typescript", "dep:tauri-specta", "dep:serde", "dep:serde_json",
+    "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tokio",
+]
+factorio = ["metatorio-bundle/factorio"]
+blueprint = ["factorio", "metatorio-bundle/blueprint", "metatorio-shell?/blueprint"]
+browser = ["factorio", "metatorio-bundle/browser"]
+network = ["factorio", "metatorio-bundle/network"]
+recommend = ["factorio", "metatorio-bundle/recommend"]
+insights = ["factorio", "metatorio-bundle/insights"]
+factorio-lua = ["factorio", "metatorio-bundle/factorio-lua"]
+lua = ["workspace", "factorio-lua", "metatorio-bundle/lua"]
 foundry = ["metatorio-bundle/foundry"]
 foundry-layout = ["foundry", "metatorio-bundle/foundry-layout"]
 dsp = ["metatorio-bundle/dsp"]
-dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
+dsp-tools = ["dsp", "metatorio-bundle/dsp-tools"]
+dsp-logistics = ["dsp-tools", "metatorio-bundle/dsp-logistics"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
-clarabel = ["metatorio-bundle/clarabel", "metatorio-runtime/clarabel", "metatorio-shell/clarabel"]
-highs = ["metatorio-bundle/highs", "metatorio-runtime/highs", "metatorio-shell/highs"]
-microlp = ["metatorio-bundle/microlp", "metatorio-runtime/microlp", "metatorio-shell/microlp"]
-soplex = ["metatorio-bundle/soplex", "metatorio-runtime/soplex", "metatorio-shell/soplex"]
+clarabel = ["metatorio-bundle/clarabel", "metatorio-shell?/clarabel"]
+highs = ["metatorio-bundle/highs", "metatorio-shell?/highs"]
+microlp = ["metatorio-bundle/microlp", "metatorio-shell?/microlp"]
+soplex = ["metatorio-bundle/soplex", "metatorio-shell?/soplex"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 metatorio-game-tauri = { path = "../../crates/metatorio-game-tauri" }
-metatorio-bundle = { workspace = true, features = ["workspace"] }
-specta = { workspace = true }
-specta-typescript = "=0.0.13"
-tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
-serde = { version = "1", features = ["derive"] }
-# 业务逻辑全在 metatorio-shell（GUI 无关）；这里只留 Tauri 外壳真正用到的东西。
-metatorio-core = { path = "../../crates/metatorio-core", features = ["specta"] }
-metatorio-runtime = { path = "../../crates/metatorio-runtime", default-features = false, features = ["specta"] }
-metatorio-shell = { path = "../../crates/metatorio-shell", default-features = false, features = ["specta"] }
+metatorio-bundle.workspace = true
 tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
-serde_json.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync"] }
 clap = { version = "4.6.6", features = ["derive", "env"] }
 
+# Dedicated project editor and its typed bridge.
+specta = { workspace = true, optional = true }
+specta-typescript = { version = "=0.0.13", optional = true }
+tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+metatorio-core = { path = "../../crates/metatorio-core", features = ["specta"], optional = true }
+metatorio-runtime = { path = "../../crates/metatorio-runtime", default-features = false, features = ["specta"], optional = true }
+metatorio-shell = { path = "../../crates/metatorio-shell", default-features = false, features = ["specta"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-process = { version = "2", optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync"], optional = true }
+
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { version = "2", optional = true }

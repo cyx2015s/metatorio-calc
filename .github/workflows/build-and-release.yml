@@ -104,7 +104,7 @@ jobs:
           cache-dependency-path: metatorio-app/pnpm-lock.yaml
 
       - name: Check generated IPC bindings
-        run: cargo test -p metatorio-app --no-default-features --features blueprint --lib bindings::tests::bindings_are_current -- --exact
+        run: pnpm --dir metatorio-app bindings:check
 
       - name: Install frontend dependencies
         working-directory: metatorio-app
