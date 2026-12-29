@@ -173,7 +173,7 @@
                         name={selection.name} size={22} quality={selection.quality} />
                     {/if}
                     <div class="prefs-content">
-                      <div class="prefs-name" title={candidate.name}>
+                      <div class="prefs-name" class:mode={!!selection?.mode} title={candidate.name}>
                         {named ? candidate.name : label}
                         <span class="muted">（{mechanicKindLabels[candidate.preset.kind] ?? candidate.preset.kind}）</span>
                       </div>
@@ -321,5 +321,9 @@
     font-size: 11.5px;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .prefs-name.mode {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 </style>

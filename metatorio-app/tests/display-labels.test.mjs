@@ -153,13 +153,44 @@ test('process identity uses the opaque key and physical machine, even when both 
   assert.equal(modes.size, 4);
   const row = {type:'process',process:key,machine};
   const changed = {...row, machine:{...machine,quality:'normal'}};
-  assert.equal(mechanicPrimary(row,modes).mode, '循环 · 海面');
+  const captions = keys.map(process => mechanicPrimary({...row,process},modes).mode);
+  assert.equal(new Set(captions).size, keys.length);
+  for (const [i,caption] of captions.entries()) {
+    assert.match(caption, /^循环 · 海面 · /);
+    assert.ok(caption.endsWith(' · ' + keys[i].id));
+  }
   assert.match(mechanicPrimary(row,new Map()).mode, /不可用.*a\/b\/c@7/);
   assert.match(mechanicPrimary(changed,modes).mode, /不匹配.*a\/b\/c@7/);
   for (const process of keys) assert.equal(modes.get(processKey(process)).process.id,process.id);
   const choices = keys.map(process => suggestionSelection({preset:{kind:'process',fields:[{select:{role:'process',value:process}}]}}, modes));
+  assert.deepEqual(choices.map(choice => choice.mode),captions);
   assert.deepEqual([...existingSelections([{mechanic:row}], choices)], [choices[0].key]);
   assert.deepEqual([...existingSelections([{mechanic:changed}], choices)], []);
+});
+
+test('process captions distinguish sources and revisions without truncating names or exposing unrelated keys', () => {
+  const machine = {id:'press/press',quality:'normal'};
+  const mode = (provider, revision = 1, equipment = machine) => ({
+    title:'press · press', machine:equipment, tile:null, process:{provider,revision,id:'stamp'},
+  });
+  const options = [mode('press'), mode('press/press'), mode('press',2),
+    mode('other',1,{...machine,quality:'rare'}), mode('pump',1,{...machine,id:'pump'})];
+  const captions = rows => {
+    const modes = indexProcesses(rows, localize);
+    return options.map(({process,machine}) => {
+      const primary = mechanicPrimary({type:'process',process,machine},modes);
+      assert.equal(primary.name,machine.id);
+      return primary.mode;
+    });
+  };
+  assert.deepEqual(captions(options), [
+    'press · press · press @1', 'press · press · press/press @1', 'press · press · press @2',
+    'press · press', 'press · press',
+  ]);
+  assert.deepEqual(captions([...options].reverse()), captions(options));
+  // Distinct equipment names can themselves have the same translation.
+  const aliases = indexProcesses([options[0],options[4]], () => '同名');
+  assert.deepEqual([...aliases.values()].map(o => o.caption), ['press · press · press @1','press · press · pump @1']);
 });
 
 test('a device with different operating settings is not the suggested configuration', () => {

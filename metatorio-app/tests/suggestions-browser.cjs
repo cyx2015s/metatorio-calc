@@ -17,6 +17,9 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
     factory.mechanics[2].mechanic = {type:'item-fuel', item:q('coal')};
     const process = id => ({ provider:'field/test',revision:3,id });
     const machine = q('assembling-machine-2','rare');
+    const press = ['press', 'press/press'].map(provider => ({
+      title:'压制', machine, tile:null, process:{provider,revision:1,id:'stamp'},
+    }));
     factory.mechanics.push({id:4,enabled:true,mechanic:{type:'process',machine,process:process('{"serial":9007199254740992}')}});
     const preset = (kind, ...fields) => ({kind,fields});
     const gen = (quality, role, note, t = 165) => ({
@@ -32,6 +35,9 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
       {name:'自选机型', role:'producer', preset:preset('recipe',{select:{role:'machine',value:q('assembling-machine-2')}})},
       ...['{"serial":9007199254740992}', '{"serial":9007199254740993}', 'retired'].map(id => ({
         name:'field/test/'+id+'@3',role:'producer',preset:preset('process',{select:{role:'process',value:process(id)}}),
+      })),
+      ...press.map(({process}) => ({
+        name:process.provider+'/stamp@1', role:'producer', preset:preset('process',{select:{role:'process',value:process}}),
       })),
       ...[0, 2].map(count => ({name:'nuclear-reactor', role:'producer', preset:preset('reactor',{'set-neighbours':count})})),
     ];
@@ -53,6 +59,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:{can_undo:true,can_redo:false}};
       }
       const result = await invoke(cmd,args);
+      if (cmd === 'catalog_index') return {...result, processes:[...result.processes, ...press]};
       if (cmd === 'game_capabilities') {
         const recommend = result.find(g => g.id === 'factorio').capabilities.find(c => c.id === 'recommend');
         recommend.providers.push({id:'other', label:'Other', description:'Other recommendations'});
@@ -74,7 +81,10 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   const existing = text => row(text).getByText('已存在',{exact:true}).count();
   const search = modal.getByLabel('搜索建议');
   await search.waitFor();
-  assert.equal(await rows.count(),15);
+  assert.equal(await rows.count(),17);
+  for (const provider of ['press','press/press']) {
+    assert.equal(await row('压制 · '+provider+' @1 · 组装机 2 型').count(),1);
+  }
   assert.equal(await existing('循环抽取 · 湖面'),1);
   assert.equal(await existing('循环抽取 · 盐湖'),0);
   assert.ok(await add('生产方式不可用').isDisabled());

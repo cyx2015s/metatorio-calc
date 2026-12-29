@@ -264,4 +264,9 @@ test('scripted modes on the same device stay distinct when merging recipes', () 
     assert.match(node.search, /筛网/);
     assert.ok(node.search.includes(node.entries[0].mechanic.process.id));
   }
+  const identical = indexProcesses(entries.map(({mechanic}) => ({
+    process:mechanic.process, machine:mechanic.machine, title:'过滤', tile:'sea',
+  })), localize);
+  const graph = buildNetwork(base({entries, processes:identical, localize, mergeRecipes:true}));
+  assert.deepEqual(graph.nodes.map(node => node.label.split('\n')[0]), ['过滤 · 海面 · quiet', '过滤 · 海面 · fast']);
 });

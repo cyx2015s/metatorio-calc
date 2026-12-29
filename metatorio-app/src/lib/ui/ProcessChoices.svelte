@@ -102,9 +102,6 @@
             <span id={label}>
               <strong>{row.option.caption}</strong>{selected ? "（当前）" : ""}
               <small>{row.machine} · {row.quality} · {row.source}</small>
-              {#if (catalog.titles.get(row.title) ?? 0) > 1}
-                <small>{row.option.process.id}</small>
-              {/if}
             </span>
           </button>
           <button type="button" class="btn ghost" aria-expanded={expanded} aria-describedby={label}

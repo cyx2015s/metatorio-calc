@@ -166,7 +166,8 @@ test('script parameters are per source, distinct from equipment roles and never 
   assert.equal(selected[fields[2].id], 'slow');
   assert.equal(selected[fields[3].id], 'fine');
   assert.deepEqual(picker.matching(selected, '').map(r=>r.option.process.id), ['B','C']);
-  assert.equal(picker.titles.get(picker.rows[1].title), 2);
+  assert.deepEqual(picker.matching(selected, '').map(r => r.option.caption),
+    ['分拣 · 品质 同名 · 筛网 fine · B', '分拣 · 品质 同名 · 筛网 fine · C']);
   assert.deepEqual(picker.matching({...selected, [fields[2].id]:'quick'}, ''), []);
   assert.deepEqual(picker.visible(picker.initial(modes[3])).map(f=>f.label), ['来源','品质']);
   assert.deepEqual(picker.matching({}, 'demo __proto__ v4').map(r=>r.option.process.revision), [4]);

@@ -442,8 +442,10 @@ async function checkProcessEdits(browser, url) {
     await open(101);
     await dialog.getByLabel('来源').selectOption({label:'press @3'});
     assert.equal(await dialog.locator('.choice').count(), 2);
+    assert.deepEqual(await dialog.locator('.choice strong').allTextContents(),
+      ['冲压 · 档位 节能 · 海岸 · single', '冲压 · 档位 节能 · 海岸 · cycle']);
   };
-  const inspectStamp = id => dialog.locator('.mode').filter({has:page.getByText(id,{exact:true})})
+  const inspectStamp = id => dialog.locator('.mode').filter({has:page.locator('.choice[title="press/'+id+'@3"]')})
     .getByRole('button',{name:'查看',exact:true}).click();
   await press();
   await page.evaluate(() => { game.hold = new Promise(resolve => game.release = resolve); });
@@ -474,6 +476,7 @@ async function checkProcessEdits(browser, url) {
   await committed(6);
   assert.deepEqual((await writes()).at(-1).message.action.action.mechanic.action,
     {select:{role:'process',value:{provider:'press',revision:3,id:'cycle'}}});
+  assert.match(await card(101).getAttribute('aria-label'), /冲压 · 档位 节能 · 海岸 · cycle/);
   await page.getByRole('button',{name:'筛选',exact:true}).click();
   const filter = page.getByRole('region',{name:'机制流筛选'});
   async function rowMatches(term,count) {

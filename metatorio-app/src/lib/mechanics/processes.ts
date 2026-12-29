@@ -33,11 +33,37 @@ export function addProcessTerms(parts: string[], option: ProcessOption, localize
 /** Keep labels out of identity. Only the installed catalog supplies roles. */
 export function indexProcesses(options: readonly Option[], localize: Localize): ProcessIndex {
   const result = new Map<string, ProcessOption>();
+  const counts = new Map<string, number>();
   for (const option of options) {
     const labels = [option.title];
     for (const facet of option.facets ?? []) labels.push(facet.label + " " + facet.text);
     if (option.tile) labels.push(localize("tile", option.tile));
-    result.set(processKey(option.process), { ...option, caption: labels.join(" · ") });
+    const caption = labels.join(" · ");
+    counts.set(caption, (counts.get(caption) ?? 0) + 1);
+    result.set(processKey(option.process), { ...option, caption });
+  }
+  // The editor, picker, recommendations and graph already show equipment
+  // and grade. Don't print a pump's entire JSON key for every quality.
+  const groups = new Map<string, ProcessOption[]>();
+  for (const option of result.values()) {
+    if (counts.get(option.caption) === 1) continue;
+    const { id, quality } = option.machine;
+    const label = JSON.stringify([option.caption, localize("entity", id), localize("quality", quality)]);
+    const group = groups.get(label);
+    if (group) group.push(option);
+    else groups.set(label, [option]);
+  }
+  for (const group of groups.values()) {
+    if (group.length === 1) continue;
+    const first = group[0].process;
+    const showSource = group.some(({ process: p }) => p.provider !== first.provider || p.revision !== first.revision);
+    const showId = group.some(({ process: p }) => p.id !== first.id);
+    for (const option of group) {
+      const { provider, revision, id } = option.process;
+      // Keep the two arbitrary strings distinct even for a/b + c vs a + b/c.
+      if (showSource) option.caption += " · " + (showId ? JSON.stringify(provider) : provider) + " @" + revision;
+      if (showId) option.caption += " · " + id;
+    }
   }
   return result;
 }

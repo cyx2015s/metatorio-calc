@@ -32,7 +32,6 @@ function attributes(option: ProcessOption) {
 export function processMenu(index: ProcessIndex, localize: Localize) {
   const groups = new Map<string, number>();
   const axes = new Map<string, Axis>();
-  const titles = new Map<string, number>();
   function add(id: string, label: string, value: string, name: string, source?: string, key?: string) {
     let axis = axes.get(id);
     if (!axis) {
@@ -56,11 +55,10 @@ export function processMenu(index: ProcessIndex, localize: Localize) {
       add(JSON.stringify([value.source, f.key]), f.label, f.value, f.text, value.source, f.key);
     }
     const title = [option.caption, machine, quality, source].join(" · ");
-    titles.set(title, (titles.get(title) ?? 0) + 1);
     const terms = [title, value.machine, value.quality];
     addProcessTerms(terms, option, localize);
     const text = normalizeSearch(terms.join(" "));
-    return {key, option, value, machine, quality, source, title, text};
+    return {key, option, value, machine, quality, source, text};
   });
   const fields = [...axes.values()].filter(axis =>
     axis.choices.size > 1 || (axis.source && axis.present !== groups.get(axis.source)));
@@ -90,5 +88,5 @@ export function processMenu(index: ProcessIndex, localize: Localize) {
     return rows.filter(row => keys.every(key => row.value[key] === filters[key])
       && terms.every(token => row.text.includes(token)));
   }
-  return {rows, titles, visible, initial, matching};
+  return {rows, visible, initial, matching};
 }
