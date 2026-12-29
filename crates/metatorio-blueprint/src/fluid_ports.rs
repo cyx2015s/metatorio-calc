@@ -22,7 +22,7 @@ use profile::PortProfile;
 pub use reclamation::ReclamationWork;
 mod sorting;
 pub(crate) mod transfer;
-use assignment::RecipeFluid;
+use assignment::{MachinePorts, RecipeFluids};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FluidPortKind {
@@ -38,6 +38,63 @@ pub struct FluidPortDef {
     pub position: (f64, f64),
     /// Outward pipe direction in unrotated (North) orientation.
     pub direction: Direction,
+}
+
+// Geometry is shared by recipe and energy interfaces. A face that
+// cannot be represented here must never claim a different box's ordinal.
+fn connection(conn: &serde_json::Value, kind: FluidPortKind) -> Result<FluidPortDef, &'static str> {
+    if conn["connection_type"]
+        .as_str()
+        .is_some_and(|k| k != "normal")
+    {
+        return Err("暂不支持地下或链接式流体管口");
+    }
+    if let Some(cat) = conn.get("connection_category")
+        && cat != "default"
+        && !cat
+            .as_array()
+            .is_some_and(|v| v.iter().any(|c| c == "default"))
+    {
+        return Err("流体管口需要专用类别的管道");
+    }
+    use FluidPortKind::{Input, Output};
+    let kind = match conn.get("flow_direction").map(serde_json::Value::as_str) {
+        None | Some(Some("input-output")) => kind,
+        Some(Some("input")) if kind != Output => Input,
+        Some(Some("output")) if kind != Input => Output,
+        _ => return Err("管口的流向不符"),
+    };
+    let direction = conn["direction"]
+        .as_u64()
+        .and_then(|d| u8::try_from(d).ok())
+        .and_then(Direction::from_u8)
+        .ok_or("流体管口缺少有效的正交方向")?;
+    use crate::catalog::parse_vec2 as position;
+    let coord = if let Some(p) = position(&conn["position"]) {
+        p
+    } else {
+        let positions = &conn["positions"];
+        let p = position(&positions[0]).ok_or("流体管口缺少位置")?;
+        for (i, dir) in [
+            Direction::North,
+            Direction::East,
+            Direction::South,
+            Direction::West,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if position(&positions[i]) != Some(rotate_offset(p, dir)) {
+                return Err("暂不支持随朝向独立移动的流体管口");
+            }
+        }
+        p
+    };
+    Ok(FluidPortDef {
+        kind,
+        position: coord,
+        direction,
+    })
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -197,10 +254,7 @@ fn construction_sites_ignore_helpers_and_relay_only_chargers() {
 struct PhysicalTables {
     direct: HashMap<String, Vec<DeviceBox>>,
     crafting: HashMap<String, CraftingEntity>,
-    ports: HashMap<String, Vec<FluidPortDef>>,
-    // A modded fluid box may have more than one physical connection. Recipe
-    // indices count boxes (per direction), not those individual connections.
-    port_boxes: HashMap<String, Vec<usize>>,
+    ports: HashMap<String, MachinePorts>,
     // Energy boxes are physically connected, but never take a recipe's
     // fluidbox_index or participate in automatic ingredient assignment.
     energy: HashMap<String, energy::Interface>,
@@ -211,8 +265,7 @@ struct PhysicalTables {
     spoil_results: HashMap<String, String>,
     recipe_catalysts: HashMap<String, Vec<String>>,
     recipe_fluid_catalysts: HashMap<String, Vec<String>>,
-    recipe_fluid_in_indices: HashMap<String, Vec<RecipeFluid>>,
-    recipe_fluid_out_indices: HashMap<String, Vec<RecipeFluid>>,
+    recipe_fluids: HashMap<String, RecipeFluids>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -309,9 +362,14 @@ impl FluidPortRegistry {
     pub fn from_raw_dump(dump: &serde_json::Value) -> Self {
         let mut crafting = HashMap::new();
         let mut ports = HashMap::new();
-        let mut port_boxes = HashMap::new();
         let mut energy = HashMap::new();
-        let categories = ["assembling-machine", "furnace", "boiler", "generator"];
+        let categories = [
+            "assembling-machine",
+            "furnace",
+            "rocket-silo",
+            "boiler",
+            "generator",
+        ];
         for cat in categories {
             let Some(table) = dump.get(cat).and_then(|v| v.as_object()) else {
                 continue;
@@ -320,71 +378,17 @@ impl FluidPortRegistry {
                 if matches!(cat, "assembling-machine" | "furnace") {
                     crafting.insert(name.clone(), CraftingEntity::from_raw(proto, cat));
                 }
-                let fbs = proto["fluid_boxes"]
-                    .as_array()
-                    .map_or(&[][..], Vec::as_slice);
-                let mut list = Vec::new();
-                let mut boxes = Vec::new();
-                for (box_idx, fb) in fbs.iter().enumerate() {
-                    let prod_type = fb
-                        .get("production_type")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("input-output");
-                    let kind = match prod_type {
-                        "input" => FluidPortKind::Input,
-                        "output" => FluidPortKind::Output,
-                        _ => FluidPortKind::InputOutput,
-                    };
-                    let Some(conns) = fb.get("pipe_connections").and_then(|v| v.as_array()) else {
-                        continue;
-                    };
-                    for conn in conns {
-                        let dir_num =
-                            conn.get("direction").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
-                        let Some(direction) = Direction::from_u8(dir_num) else {
-                            continue;
-                        };
-                        let pos = if let Some(arr) = conn.get("position").and_then(|v| v.as_array())
-                        {
-                            if arr.len() >= 2 {
-                                Some((
-                                    arr[0].as_f64().unwrap_or(0.0),
-                                    arr[1].as_f64().unwrap_or(0.0),
-                                ))
-                            } else {
-                                None
-                            }
-                        } else if let Some(obj) = conn.get("position").and_then(|v| v.as_object()) {
-                            Some((
-                                obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                                obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                            ))
-                        } else {
-                            None
-                        };
-                        if let Some(position) = pos {
-                            boxes.push(box_idx);
-                            list.push(FluidPortDef {
-                                kind,
-                                position,
-                                direction,
-                            });
-                        }
-                    }
-                }
-                if matches!(cat, "assembling-machine" | "furnace")
-                    && let Some(interface) = energy::Interface::parse(
-                        &proto["energy_source"],
-                        fbs.len(),
-                        &mut list,
-                        &mut boxes,
-                    )
-                {
+                // A silo has recipe slots, even though this alone does not
+                // prove an ordinary assembler layout can perform launches.
+                let (machine, source) = MachinePorts::parse(
+                    proto,
+                    matches!(cat, "assembling-machine" | "furnace" | "rocket-silo"),
+                );
+                if let Some(interface) = source {
                     energy.insert(name.clone(), interface);
                 }
-                if !list.is_empty() {
-                    port_boxes.insert(name.clone(), boxes);
-                    ports.insert(name.clone(), list);
+                if !machine.faces.is_empty() {
+                    ports.insert(name.clone(), machine);
                 }
             }
         }
@@ -460,13 +464,12 @@ impl FluidPortRegistry {
         // Parse catalyst items/fluids AND exact `fluidbox_index` (1-indexed in Factorio 2.0/2.1, e.g. basic-oil-processing!).
         let mut recipe_catalysts = HashMap::new();
         let mut recipe_fluid_catalysts = HashMap::new();
-        let mut recipe_fluid_in_indices = HashMap::new();
-        let mut recipe_fluid_out_indices = HashMap::new();
+        let mut recipe_fluids = HashMap::new();
         if let Some(recipes) = dump.get("recipe").and_then(|v| v.as_object()) {
             for (rname, rproto) in recipes {
                 let mut ing_items = std::collections::HashSet::new();
                 let mut ing_fluids = std::collections::HashSet::new();
-                let mut f_in_map = Vec::new();
+                let mut fluids = RecipeFluids::default();
                 if let Some(ings) = rproto.get("ingredients").and_then(|v| v.as_array()) {
                     for ing in ings {
                         let ty = ing.get("type").and_then(|v| v.as_str()).unwrap_or("item");
@@ -475,14 +478,13 @@ impl FluidPortRegistry {
                                 ing_items.insert(n.to_string());
                             } else if ty == "fluid" {
                                 ing_fluids.insert(n.to_string());
-                                f_in_map.push(RecipeFluid::parse(n, ing));
+                                fluids.push(FluidPortKind::Input, n, ing);
                             }
                         }
                     }
                 }
                 let mut cats = Vec::new();
                 let mut f_cats = Vec::new();
-                let mut f_out_map = Vec::new();
                 if let Some(results) = rproto.get("results").and_then(|v| v.as_array()) {
                     for res in results {
                         let ty = res.get("type").and_then(|v| v.as_str()).unwrap_or("item");
@@ -495,7 +497,7 @@ impl FluidPortRegistry {
                                 if ing_fluids.contains(n) && !f_cats.iter().any(|x| x == n) {
                                     f_cats.push(n.to_string());
                                 }
-                                f_out_map.push(RecipeFluid::parse(n, res));
+                                fluids.push(FluidPortKind::Output, n, res);
                             }
                         }
                     }
@@ -506,11 +508,8 @@ impl FluidPortRegistry {
                 if !f_cats.is_empty() {
                     recipe_fluid_catalysts.insert(rname.clone(), f_cats);
                 }
-                if !f_in_map.is_empty() {
-                    recipe_fluid_in_indices.insert(rname.clone(), f_in_map);
-                }
-                if !f_out_map.is_empty() {
-                    recipe_fluid_out_indices.insert(rname.clone(), f_out_map);
+                if !fluids.is_empty() {
+                    recipe_fluids.insert(rname.clone(), fluids);
                 }
             }
         }
@@ -613,7 +612,6 @@ impl FluidPortRegistry {
                 direct: direct::load(dump),
                 crafting,
                 ports,
-                port_boxes,
                 energy,
                 recipe_stats,
                 variable_results,
@@ -622,8 +620,7 @@ impl FluidPortRegistry {
                 spoil_results,
                 recipe_catalysts,
                 recipe_fluid_catalysts,
-                recipe_fluid_in_indices,
-                recipe_fluid_out_indices,
+                recipe_fluids,
             }),
             roboports: construction_bases(dump),
             clock_lane_rates,
@@ -986,15 +983,16 @@ impl FluidPortRegistry {
         self.physical
             .ports
             .get(entity_name)
-            .map(Vec::as_slice)
+            .map(|p| p.faces.as_slice())
             .unwrap_or(&[])
     }
 
+    #[cfg(test)]
     pub(crate) fn box_for_port(&self, entity: &str, index: usize) -> usize {
         self.physical
-            .port_boxes
+            .ports
             .get(entity)
-            .and_then(|v| v.get(index))
+            .and_then(|p| p.owners.get(index))
             .copied()
             .unwrap_or(index)
     }

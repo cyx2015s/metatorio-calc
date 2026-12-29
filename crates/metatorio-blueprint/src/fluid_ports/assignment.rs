@@ -1,134 +1,217 @@
-//! Recipe fluid storages may span several prototype boxes in Factorio 2.1.
-//! Explicit indexes are one-based per direction and suppress automatic
-//! assignment. Automatic ingredients share the remaining boxes in order.
-use super::{FluidPortKind, FluidPortRegistry};
+//! Physical probes are not fluid boxes. Number only declared recipe
+//! storages, even when none of a storage's pipe contacts can be routed.
+use super::{FluidPortDef, FluidPortKind as Kind, FluidPortRegistry, energy};
+use metatorio_data::crafting::{FluidBoxClaim, assign_fluid_boxes};
+use serde::Deserialize;
+use serde_json::Value;
+use std::ops::Range;
 
 #[derive(Debug, Clone)]
-pub(super) struct RecipeFluid {
-    pub(super) name: String,
-    fixed: Option<usize>,
-    optional: Vec<usize>,
+struct RecipeFluid {
+    name: String,
+    claim: FluidBoxClaim,
 }
 
-impl RecipeFluid {
-    pub(super) fn parse(name: &str, value: &serde_json::Value) -> Self {
-        let index = |v: &serde_json::Value| usize::try_from(v.as_u64()?).ok()?.checked_sub(1);
-        let fixed = index(&value["fluidbox_index"]);
-        let optional = value["optional_fluidbox_indexes"]
-            .as_array()
-            .filter(|_| fixed.is_some())
-            .into_iter()
-            .flatten()
-            .filter_map(index)
-            .collect();
-        Self {
+#[derive(Debug, Clone, Default)]
+pub(super) struct RecipeFluids {
+    inputs: Vec<RecipeFluid>,
+    outputs: Vec<RecipeFluid>,
+    invalid: bool,
+}
+
+impl RecipeFluids {
+    pub(super) fn push(&mut self, kind: Kind, name: &str, value: &Value) {
+        // A raw blueprint import has no typed catalog to reject a malformed
+        // index. Do not downgrade it to an automatic slot or an energy port.
+        let Ok(claim) = FluidBoxClaim::deserialize(value) else {
+            self.invalid = true;
+            return;
+        };
+        let slots = match kind {
+            Kind::Input => &mut self.inputs,
+            Kind::Output => &mut self.outputs,
+            Kind::InputOutput => unreachable!(),
+        };
+        slots.push(RecipeFluid {
             name: name.into(),
-            fixed,
-            optional,
+            claim,
+        });
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        !self.invalid && self.inputs.is_empty() && self.outputs.is_empty()
+    }
+
+    /// A name-only route must not mistake two products for interchangeable
+    /// pipe faces of a single storage. Direction is part of the lookup.
+    fn unique_slot(&self, kind: Kind, fluid: &str) -> Result<Option<usize>, &'static str> {
+        if self.invalid {
+            return Err("存在无效的流体箱编号，无法确定管口");
+        }
+        let mut matches = self
+            .slots(kind)
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.name == fluid);
+        let first = matches.next().map(|(slot, _)| slot);
+        if matches.next().is_some() {
+            return Err("对应多个独立储槽，当前布局按流体名称选管口，无法确认每个储槽都有连接");
+        }
+        Ok(first)
+    }
+
+    fn slots(&self, kind: Kind) -> &[RecipeFluid] {
+        match kind {
+            Kind::Input => &self.inputs,
+            Kind::Output => &self.outputs,
+            Kind::InputOutput => &[],
         }
     }
 }
 
-fn select_boxes(recipe: &[RecipeFluid], name: &str, fallback: usize, boxes: usize) -> Vec<usize> {
-    let Some(entry) = recipe.iter().find(|s| s.name == name) else {
-        return vec![fallback];
-    };
-    if let Some(i) = entry.fixed {
-        if i >= boxes {
-            return Vec::new();
+#[derive(Debug, Clone, Default)]
+pub(super) struct MachinePorts {
+    pub(super) faces: Vec<FluidPortDef>,
+    // Raw box number for each face, in increasing order, including
+    // independent energy storages at the end.
+    pub(super) owners: Vec<usize>,
+    // Direction-local ordinal -> raw box number. Empty boxes still count.
+    inputs: Vec<usize>,
+    outputs: Vec<usize>,
+}
+
+impl MachinePorts {
+    pub(super) fn parse(proto: &Value, crafting: bool) -> (Self, Option<energy::Interface>) {
+        let mut physical = Self::default();
+        let raw = proto["fluid_boxes"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        for (index, fb) in raw.iter().enumerate() {
+            // FluidBox.production_type defaults to none. A bidirectional
+            // connection does not imply a bidirectional recipe storage.
+            let kind = match fb["production_type"].as_str() {
+                Some("input") => {
+                    physical.inputs.push(index);
+                    Kind::Input
+                }
+                Some("output") => {
+                    physical.outputs.push(index);
+                    Kind::Output
+                }
+                Some("input-output") if !crafting => Kind::InputOutput,
+                _ => continue,
+            };
+            for conn in fb["pipe_connections"].as_array().into_iter().flatten() {
+                if let Ok(face) = super::connection(conn, kind) {
+                    physical.owners.push(index);
+                    physical.faces.push(face);
+                }
+            }
         }
-        return std::iter::once(i)
-            .chain(entry.optional.iter().copied().filter(|&j| j < boxes))
-            .collect();
+        let energy = if crafting {
+            energy::Interface::parse(
+                &proto["energy_source"],
+                raw.len(),
+                &mut physical.faces,
+                &mut physical.owners,
+            )
+        } else {
+            None
+        };
+        (physical, energy)
     }
-    let mut available: Vec<_> = (0..boxes)
-        .filter(|i| {
-            !recipe
-                .iter()
-                .any(|other| other.fixed == Some(*i) || other.optional.contains(i))
-        })
-        .collect();
-    let mut n = 0;
-    let mut row = 0;
-    for auto in recipe.iter().filter(|s| s.fixed.is_none()) {
-        if auto.name == name {
-            row = n;
-        }
-        n += 1;
+
+    fn probes(&self, owner: usize) -> Range<usize> {
+        self.owners.partition_point(|&v| v < owner)..self.owners.partition_point(|&v| v <= owner)
     }
-    // Example: a three-inlet cryogenic plant making sulfur assigns the
-    // left and middle inlets to water and the right inlet to petroleum gas.
-    let (size, extra) = (available.len() / n, available.len() % n);
-    let start = size * row + row.min(extra);
-    let count = size + usize::from(row < extra);
-    available.drain(start..start + count).collect()
 }
 
 impl FluidPortRegistry {
-    /// All connections that feed the same recipe storage. Placement uses
-    /// the first one, validation checks any attached connection.
+    pub(super) fn recipe_uses(&self, recipe: &str, fluid: &str, kind: Kind) -> bool {
+        self.physical
+            .recipe_fluids
+            .get(recipe)
+            .is_some_and(|r| r.slots(kind).iter().any(|s| s.name == fluid))
+    }
+
+    /// Only a layout projecting this branch onto name-keyed pipelines
+    /// needs this restriction. Physical demand and other planners do not.
+    pub(crate) fn check_recipe_storages(
+        &self,
+        recipe: &str,
+        inputs: &[(String, f64)],
+        outputs: &[(String, f64)],
+    ) -> Result<(), String> {
+        let Some(slots) = self.physical.recipe_fluids.get(recipe) else {
+            return Ok(());
+        };
+        for (direction, label, rates) in [
+            (Kind::Input, "输入", inputs),
+            (Kind::Output, "输出", outputs),
+        ] {
+            for (fluid, rate) in rates {
+                if *rate > 0.0 {
+                    slots.unique_slot(direction, fluid).map_err(|reason| {
+                        format!("配方 {recipe} 的{label}流体 {fluid} {reason}。")
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Connections of *one* storage. Placement chooses its first usable
+    /// probe, validation can accept any of the probes on that same storage.
     pub(crate) fn recipe_ports(
         &self,
         entity: &str,
         recipe: &str,
         fluid: &str,
-        kind: FluidPortKind,
+        kind: Kind,
         fallback: usize,
     ) -> Vec<usize> {
-        let slots = match kind {
-            FluidPortKind::Input => &self.physical.recipe_fluid_in_indices,
-            FluidPortKind::Output => &self.physical.recipe_fluid_out_indices,
-            FluidPortKind::InputOutput => return Vec::new(),
-        }
-        .get(recipe)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-        let mut physical = self.ports_for(entity);
-        if let Some(energy) = self.physical.energy.get(entity)
-            && let Some(count) = energy.recipe_port_count()
-        {
-            if !slots.iter().any(|slot| slot.name == fluid) {
-                return energy.ports(kind, fluid);
+        let Some(machine) = self.physical.ports.get(entity) else {
+            return Vec::new();
+        };
+        let boxes = match kind {
+            Kind::Input => &machine.inputs,
+            Kind::Output => &machine.outputs,
+            Kind::InputOutput => return Vec::new(),
+        };
+        let Some(r) = self.physical.recipe_fluids.get(recipe) else {
+            if let Some(source @ energy::Interface::Fluid { .. }) = self.physical.energy.get(entity)
+            {
+                return source.ports(kind, fluid);
             }
-            physical = &physical[..count];
-        }
-        let mut groups: Vec<Vec<usize>> = Vec::new();
-        let mut previous = None;
-        for (i, port) in physical.iter().enumerate() {
-            if port.kind != kind && port.kind != FluidPortKind::InputOutput {
-                continue;
+            // An imported geometry-only dump may not contain any recipes.
+            // Its caller's ordinal still names a box, never a pipe face.
+            return boxes
+                .get(fallback)
+                .into_iter()
+                .flat_map(|&i| machine.probes(i))
+                .collect();
+        };
+        let slot = match r.unique_slot(kind, fluid) {
+            Ok(Some(index)) => index,
+            Ok(None) => {
+                return self
+                    .physical
+                    .energy
+                    .get(entity)
+                    .map_or_else(Vec::new, |source| source.ports(kind, fluid));
             }
-            let id = self.box_for_port(entity, i);
-            if previous.replace(id) != Some(id) {
-                groups.push(vec![i]);
-            } else {
-                groups.last_mut().unwrap().push(i);
-            }
-        }
-        select_boxes(slots, fluid, fallback, groups.len())
-            .into_iter()
-            .filter_map(|i| groups.get(i))
-            .flatten()
-            .copied()
+            Err(_) => return Vec::new(),
+        };
+        let slots = r.slots(kind);
+        let Ok(groups) = assign_fluid_boxes(boxes.len(), slots.iter().map(|s| &s.claim)) else {
+            return Vec::new();
+        };
+        groups[slot]
+            .iter()
+            .flat_map(|&i| machine.probes(boxes[i]))
             .collect()
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn explicit_indexes_take_precedence_and_excess_optional_ports_are_skipped() {
-        let recipe = [
-            RecipeFluid::parse(
-                "fixed",
-                &json!({"fluidbox_index":2,"optional_fluidbox_indexes":[3,6]}),
-            ),
-            RecipeFluid::parse("auto", &json!({})),
-        ];
-        assert_eq!(select_boxes(&recipe, "fixed", 0, 3), [1, 2]);
-        assert_eq!(select_boxes(&recipe, "auto", 1, 3), [0]);
-        assert!(select_boxes(&recipe, "fixed", 0, 1).is_empty());
-    }
-}
+mod tests;

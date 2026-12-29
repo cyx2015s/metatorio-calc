@@ -469,6 +469,9 @@ pub(crate) fn material_plan(
             }
         }
 
+        proto_meta
+            .check_recipe_storages(&recipe.id, &fluid_inputs, &fluid_outputs)
+            .map_err(ExtractError::Mechanic)?;
         let is_direct_drop = crate::catalog::is_direct_drop_machine(store, &machine.id);
         let can_mirror = crate::catalog::can_mirror_machine(store, &machine.id);
         let raw_fp = entity_tile_footprint(store, &machine.id);

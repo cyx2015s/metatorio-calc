@@ -510,10 +510,11 @@ fn solve_and_route_explicit_steam_and_report_unverified_heat_supply() {
             // real storage positions: a pipe ending at a recipe inlet cannot
             // discharge into a fuel box even when its fluid and rate match.
             let mut wrong = ports.clone();
-            let boxes = std::sync::Arc::make_mut(&mut wrong.physical)
+            let boxes = &mut std::sync::Arc::make_mut(&mut wrong.physical)
                 .ports
                 .get_mut(name)
-                .unwrap();
+                .unwrap()
+                .faces;
             let last = boxes.len() - 1;
             boxes.swap(0, last);
             let report = audit(&wrong);

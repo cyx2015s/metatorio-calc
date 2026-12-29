@@ -1,7 +1,7 @@
 //! Physical energy connections on crafting machines. A fuel inlet and spent
 //! fluid outlet have their own storages, independent of recipe fluid boxes.
-use super::{FluidPortDef, FluidPortKind as Kind, FluidPortRegistry, rotate_offset};
-use crate::{Blueprint, FactoryPlan, schema::Direction};
+use super::{FluidPortDef, FluidPortKind as Kind, FluidPortRegistry, connection};
+use crate::{Blueprint, FactoryPlan};
 use metatorio_core::{Fuel, mechanic::MechanicComponents};
 use metatorio_data::{
     CraftingMachineComponent, FluidComponent, SpentFluidSpecification,
@@ -25,72 +25,6 @@ pub(super) struct EnergyBox {
     ports: Range<usize>,
     filter: Option<String>,
     unavailable: &'static str,
-}
-
-fn position(raw: &Value) -> Option<(f64, f64)> {
-    if raw.is_array() {
-        Some((raw[0].as_f64()?, raw[1].as_f64()?))
-    } else {
-        Some((raw["x"].as_f64()?, raw["y"].as_f64()?))
-    }
-}
-
-fn connection(conn: &Value, kind: Kind) -> Result<FluidPortDef, &'static str> {
-    if conn["connection_type"]
-        .as_str()
-        .is_some_and(|k| k != "normal")
-    {
-        return Err("暂不支持地下或链接式能源管口");
-    }
-    if let Some(cat) = conn.get("connection_category")
-        && cat != "default"
-        && !cat
-            .as_array()
-            .is_some_and(|v| v.iter().any(|c| c == "default"))
-    {
-        return Err("能源管口需要专用类别的管道");
-    }
-    let allowed = match kind {
-        Kind::Input => "input",
-        Kind::Output => "output",
-        Kind::InputOutput => unreachable!(),
-    };
-    if conn["flow_direction"]
-        .as_str()
-        .is_some_and(|v| v != allowed && v != "input-output")
-    {
-        return Err("能源管口的流向不符");
-    }
-    let direction = conn["direction"]
-        .as_u64()
-        .and_then(|d| u8::try_from(d).ok())
-        .and_then(Direction::from_u8)
-        .ok_or("能源管口缺少有效的正交方向")?;
-    let coord = if let Some(p) = position(&conn["position"]) {
-        p
-    } else {
-        let positions = &conn["positions"];
-        let p = position(&positions[0]).ok_or("能源管口缺少位置")?;
-        for (i, dir) in [
-            Direction::North,
-            Direction::East,
-            Direction::South,
-            Direction::West,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if position(&positions[i]) != Some(rotate_offset(p, dir)) {
-                return Err("暂不支持随朝向独立移动的能源管口");
-            }
-        }
-        p
-    };
-    Ok(FluidPortDef {
-        kind,
-        position: coord,
-        direction,
-    })
 }
 
 impl EnergyBox {
@@ -174,13 +108,6 @@ impl Interface {
         }
     }
 
-    pub(super) fn recipe_port_count(&self) -> Option<usize> {
-        match self {
-            Self::Fluid { input, .. } => Some(input.ports.start),
-            Self::Heat => None,
-        }
-    }
-
     pub(super) fn ports(&self, kind: Kind, fluid: &str) -> Vec<usize> {
         let port = match (self, kind) {
             (Self::Fluid { input, .. }, Kind::Input) => input,
@@ -255,16 +182,6 @@ impl FluidPortRegistry {
             self.physical.energy.get(name),
             Some(Interface::Fluid { .. })
         )
-    }
-
-    fn recipe_uses(&self, recipe: &str, fluid: &str, kind: Kind) -> bool {
-        let map = match kind {
-            Kind::Input => &self.physical.recipe_fluid_in_indices,
-            Kind::Output => &self.physical.recipe_fluid_out_indices,
-            Kind::InputOutput => unreachable!(),
-        };
-        map.get(recipe)
-            .is_some_and(|entries| entries.iter().any(|e| e.name == fluid))
     }
 
     /// Reject a known incompatible port before a layout search can obscure
