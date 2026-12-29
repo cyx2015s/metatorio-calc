@@ -44,18 +44,23 @@ pub enum Method {
 #[derive(Default, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Solve {
-    /// Enlarge the available production lines with installed mechanisms.
+    /// 保留已配置的产线和上限，同时尝试其他可用设备和生产机制。
+    #[schemars(title = "自动规划")]
     #[serde(default)]
     pub automatic: bool,
     #[serde(default)]
-    #[schemars(schema_with = "LpSolver::available_schema")]
+    #[schemars(title = "求解器", schema_with = "LpSolver::available_schema")]
     pub solver: LpSolver,
     #[serde(default)]
     #[cfg_attr(not(feature = "highs"), schemars(schema_with = "without_columns"))]
+    /// default 自动选择，full 使用完整模型，columns 显式要求列生成。
+    #[schemars(title = "建模方法")]
     pub method: Method,
-    /// Explicitly select a game pricing provider for column generation.
+    /// 留空使用默认定价。指定实现时需启用列生成。
+    #[schemars(title = "定价实现")]
     pub pricing: Option<String>,
-    /// Authorize probabilistic or estimated rates in the candidate set.
+    /// 含分馏时按长期期望值和理想回流计算。
+    #[schemars(title = "允许估算")]
     #[serde(default)]
     pub allow_approximate: bool,
 }
@@ -427,12 +432,18 @@ impl Document {
     /// Optional analyses and exporters consume the same validated physical
     /// decisions as a headless or GUI solve.
     pub fn evaluate(&self, input: Solve) -> Result<Answer, String> {
+        #[cfg(feature = "highs")]
+        let default_pricing = || {
+            self.games
+                .preferred::<crate::pricing::Pricing>()
+                .map(|x| x.is_some())
+        };
+        #[cfg(not(feature = "highs"))]
+        let default_pricing = || Ok::<bool, String>(false);
         let generate = match input.method {
             Method::Default => {
                 input.pricing.is_some()
-                    || (input.automatic
-                        && input.solver == LpSolver::Highs
-                        && cfg!(feature = "highs"))
+                    || (input.automatic && input.solver == LpSolver::Highs && default_pricing()?)
             }
             Method::Full => false,
             Method::Columns => true,

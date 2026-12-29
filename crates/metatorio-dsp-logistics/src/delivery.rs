@@ -94,7 +94,7 @@ impl Operation for DeliveryAnalysis {
         let delivery = requirements(doc, input, provider.provider)?;
         Ok(metatorio_games::present(delivery, move |d| {
             use metatorio_dsp::report::number;
-            let mut view = d.plan.view();
+            let mut view = doc.view(&d.plan);
             view.notes.push(d.scope.clone());
             view.fact("单带运力", format!("{} /s", number(d.capacity)));
             view.table(
@@ -129,6 +129,39 @@ impl Operation for DeliveryAnalysis {
                         .into(),
                         number(c.per_second),
                         c.minimum_lanes.to_string(),
+                    ]
+                },
+            );
+            view.table(
+                "参考干线",
+                [
+                    "物品",
+                    "方向",
+                    "设备端口（线号.端口号）",
+                    "件/秒",
+                    "最少带数",
+                ],
+                &d.trunks,
+                |t| {
+                    let first = &d.cuts[t.cuts[0]];
+                    let name = &doc.catalog().item(first.item).expect("validated port").name;
+                    let members = t
+                        .cuts
+                        .iter()
+                        .map(|&i| format!("{}.{}", d.cuts[i].line + 1, d.cuts[i].port + 1))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    [
+                        name.clone(),
+                        match first.direction {
+                            Direction::Feed => "进料",
+                            Direction::Return => "回流",
+                            Direction::Product => "产出",
+                        }
+                        .into(),
+                        members,
+                        number(t.per_second),
+                        t.minimum_lanes.to_string(),
                     ]
                 },
             );

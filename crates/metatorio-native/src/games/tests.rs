@@ -488,6 +488,23 @@ mod installed_game {
         click(&mut panel, &ctx, "columns");
         assert!(panel.answer.is_none());
         assert_eq!(panel.input.text().unwrap(), r#"{"method":"columns"}"#);
+        click(&mut panel, &ctx, "还原全部输入");
+        click(&mut panel, &ctx, "使用完整 JSON");
+        replace(&mut panel, &ctx, "{}", r#"{"automatic":true}"#);
+        click(&mut panel, &ctx, "运行");
+        let original = panel.ticket.as_ref().unwrap().session.clone();
+        assert_eq!(answer(&panel)["result"]["active_machines"], 1.5);
+        click(&mut panel, &ctx, "采纳方案 · 追加 2 条产线");
+        assert!(panel.ticket.as_ref().unwrap().modified);
+        assert_ne!(panel.ticket.as_ref().unwrap().session, original);
+        click(&mut panel, &ctx, "运行");
+        assert_eq!(answer(&panel)["result"]["active_machines"], 1.5);
+        click(&mut panel, &ctx, "撤销");
+        click(&mut panel, &ctx, "运行");
+        assert_eq!(answer(&panel), from_file);
+        click(&mut panel, &ctx, "重做");
+        click(&mut panel, &ctx, "运行");
+        assert_eq!(answer(&panel)["result"]["active_machines"], 1.5);
     }
 }
 

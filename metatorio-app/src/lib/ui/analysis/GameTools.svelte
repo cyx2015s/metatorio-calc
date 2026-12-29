@@ -110,7 +110,7 @@
       await guard;
     } catch (e) {
       if (closeGuard === guard) closeGuard = undefined;
-      throw new Error("无法启用窗口关闭保护，请重新读取编辑表单。" + String(e));
+      throw new Error("无法启用窗口关闭保护，请重试。" + String(e));
     }
   }
 
@@ -229,6 +229,9 @@
     if (!ticket) return;
     const session = ticket.session;
     void run("writing", async id => {
+      // A result can offer an edit before a form has ever been opened.
+      await protectWindow();
+      if (ticket?.session !== session || job !== id) return;
       const next = await editGameDocument(id, session, edit);
       if (ticket?.session !== session) {
         await closeGameDocument(next.session);
@@ -435,6 +438,13 @@
             {/if}
           {:else if response}
             {#key response}
+              {@const edit = response.view?.edit}
+              {#if ticket && edit && edit.game === gameId}
+                <button class="btn primary" disabled={!!phase || pending}
+                  onclick={() => write({kind:"apply",capability:edit.capability,provider:edit.provider,input:edit.input})}>
+                  {edit.label}
+                </button>
+              {/if}
               <GameReport reply={response} filename={gameId + "-" + (operation || "solve") + ".json"} />
             {/key}
           {:else if ticket}

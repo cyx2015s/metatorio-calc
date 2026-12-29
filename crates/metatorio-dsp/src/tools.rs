@@ -5,8 +5,6 @@ use crate::{
 };
 use ecs_app::App;
 use metatorio_games::{Capability, Editor, Provider, Selected, Service};
-use schemars::JsonSchema;
-use serde::Deserialize;
 use std::sync::Arc;
 
 pub struct Parameters;
@@ -33,60 +31,78 @@ mod trade;
 pub use browser::{CatalogBrowser, ItemMatch, Lookup, Matches};
 pub use trade::{Action, Boundary, Trade};
 
-/// Adopt an automatic plan by adding its new active choices. Unused manual
-/// lines (in particular zero limits) remain part of the next solve.
+/// Append the concrete choices from an existing plan. No second optimizer
+/// call, provider reselection, or authorization to drop configured limits.
 pub struct Adopt;
 impl Capability for Adopt {
     const GAME: &'static str = GAME;
     const ID: &'static str = "adopt";
-    type Provider = dyn Fn(&crate::model::Running) -> bool + Send + Sync;
+    type Provider = dyn Fn(&Document, &mut Draft, Additions) -> Result<(), String> + Send + Sync;
 }
-#[derive(Default, Deserialize, JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AdoptOptions {
-    #[serde(default)]
-    pub allow_approximate: bool,
-    #[serde(default)]
-    #[schemars(schema_with = "metatorio_solver::LpSolver::available_schema")]
-    pub solver: metatorio_solver::LpSolver,
-    pub pricing: Option<String>,
+pub struct Additions {
+    /// 手工指定的补充产线，或自动规划结果中尚未配置的活动产线。
+    pub lines: Vec<crate::order::Line>,
 }
 impl Editor for Adopt {
     type Document = Document;
-    type Change = AdoptOptions;
+    type Change = Additions;
     fn edit(
         doc: &Document,
         draft: &mut Draft,
         selected: Selected<'_, Self>,
-        options: AdoptOptions,
+        change: Additions,
     ) -> Result<(), String> {
-        let plan = doc.evaluate(crate::model::Solve {
-            automatic: true,
-            solver: options.solver,
-            allow_approximate: options.allow_approximate,
-            pricing: options.pricing,
-            ..Default::default()
-        })?;
-        for run in plan.lines {
-            if !run.candidate.configured && (selected.provider)(&run) {
-                draft.append_line(run.candidate.line);
-            }
+        (selected.provider)(doc, draft, change)
+    }
+}
+
+/// Optional and typed: both naked solves and analyses over that solve can
+/// expose the exact same user-initiated edit. The host verifies the ticket.
+pub fn offer(doc: &Document, plan: &crate::model::Answer, view: &mut metatorio_games::ReportView) {
+    if !plan.automatic {
+        return;
+    }
+    let editor = match doc.games.preferred::<Adopt>() {
+        Ok(Some(e)) => e,
+        Ok(None) => return,
+        Err(e) => {
+            view.notes.push(e);
+            return;
         }
-        Ok(())
+    };
+    let lines: Vec<_> = plan
+        .lines
+        .iter()
+        .filter(|r| !r.candidate.configured)
+        .map(|r| r.candidate.line.clone())
+        .collect();
+    if !lines.is_empty() {
+        view.propose(
+            editor,
+            format!("采纳方案 · 追加 {} 条产线", lines.len()),
+            &Additions { lines },
+        );
     }
 }
 
 pub fn install(app: &mut App) {
     app.provide::<Service>(Service::editor::<Adopt>(
-        "采纳规划",
-        "自动规划并补齐缺少的活动产线，保留原配置和上限",
+        "追加产线",
+        "直接追加给定的产线。自动规划结果可直接采纳，原配置和上限保持不变。",
     ));
     app.provide::<Provider>(
         Provider::new::<Adopt>(
             "append",
             "补齐活动产线",
             "保留所有手工产线",
-            Arc::new(|_| true),
+            Arc::new(|_, draft, change| {
+                for line in change.lines {
+                    draft.append_line(line);
+                }
+                Ok(())
+            }),
         )
         .preferred(),
     );

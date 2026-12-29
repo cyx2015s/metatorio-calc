@@ -238,6 +238,16 @@ impl GamesPanel {
                         } else {
                             "运行结果"
                         });
+                        if let Some(edit) = answer.view.as_ref().and_then(|v| v.edit.as_ref())
+                            && command.is_none()
+                            && output.button(&edit.label).clicked()
+                        {
+                            command = Some(Command::Edit(GameDocumentEdit::Apply {
+                                capability: edit.capability.clone(),
+                                provider: Some(edit.provider.clone()),
+                                input: edit.input.clone(),
+                            }));
+                        }
                         report::show(output, answer, &mut self.raw_answer, received);
                     } else {
                         ScrollArea::vertical().id_salt("copy").show(output, |ui| {

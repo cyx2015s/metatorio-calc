@@ -317,7 +317,27 @@ mod pricing {
         ] {
             assert_eq!(columns[field], full[field]);
         }
-        let changed = doc.edited("adopt", None, "{}").unwrap().unwrap();
+        let proposed = doc
+            .query(None, None, r#"{"automatic":true}"#)
+            .unwrap()
+            .view
+            .unwrap()
+            .edit
+            .unwrap();
+        let pricing_before = calls.load(Ordering::Relaxed);
+        let changed = doc
+            .edited(
+                &proposed.capability,
+                Some(&proposed.provider),
+                &proposed.input,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            pricing_before,
+            "adoption must not price twice"
+        );
         let saved: Value = serde_json::from_str(&changed.save().unwrap().document).unwrap();
         assert_eq!(saved["lines"].as_array().unwrap().len(), 2);
         assert_eq!(saved["lines"][0]["max_machines"], 0.5);
@@ -326,7 +346,24 @@ mod pricing {
             reopened.run(None, None, "{}").unwrap().result["objective"],
             10.5
         );
-        assert!(reopened.edited("adopt", None, "{}").unwrap().is_none());
+        assert!(
+            reopened
+                .query(None, None, r#"{"automatic":true}"#)
+                .unwrap()
+                .view
+                .unwrap()
+                .edit
+                .is_none()
+        );
+        assert!(
+            reopened
+                .edited(
+                    &proposed.capability,
+                    Some(&proposed.provider),
+                    &proposed.input
+                )
+                .is_err()
+        );
         assert!(
             solve(r#"{"automatic":true,"pricing":"stop"}"#)
                 .unwrap_err()

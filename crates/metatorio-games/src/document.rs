@@ -465,6 +465,20 @@ impl Session {
                 let reader = game.reader.expect("session pinned its reader");
                 (None, None, (reader.solve)(&self.document, input, view)?)
             };
+        let mut view = view;
+        if let Some(view) = &mut view
+            && let Some(edit) = &view.edit
+        {
+            // An arbitrary presentation cannot publish a disabled editor or
+            // target another game's similarly named operation.
+            if edit.game != game.id
+                || !game
+                    .named(&edit.capability, Some(&edit.provider))
+                    .is_ok_and(|cmd| cmd.handler.edit.is_some())
+            {
+                view.edit = None;
+            }
+        }
         Ok(Reply {
             game: game.id.clone(),
             capability,

@@ -44,7 +44,7 @@ pub use document::{
     Editable, Editor, Empty, Operation, Reply, Request, SavedDocument, Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
-pub use report::{GameQuery, ReportFact, ReportTable, ReportView, Response, present};
+pub use report::{GameQuery, ProposedEdit, ReportFact, ReportTable, ReportView, Response, present};
 
 pub use ecs_app::Slots;
 use ecs_app::{App, Slot};
@@ -765,6 +765,21 @@ impl Games {
     ) -> Result<&str, String> {
         let (_, service) = self.service(game, capability)?;
         Ok(&service.resolve(provider)?.info.id)
+    }
+
+    /// Optional optimization or editor. Absence, explicit-only policy or a
+    /// disabled service means no default. A type mismatch is always an error.
+    /// Use select for explicit requests, where absence must be diagnosed.
+    pub fn preferred<C: Capability>(&self) -> Result<Option<Selected<'_, C>>, String> {
+        let Some((g, s)) = self.position(C::GAME, C::ID) else {
+            return Ok(None);
+        };
+        let service = &self.entries[g].services[s];
+        service.contract.check(TypeId::of::<C>())?;
+        if service.default_id().is_none() {
+            return Ok(None);
+        }
+        self.select::<C>(None).map(Some)
     }
 
     pub fn select<C: Capability>(&self, provider: Option<&str>) -> Result<Selected<'_, C>, String> {

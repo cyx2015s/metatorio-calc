@@ -73,6 +73,21 @@ class Client:
             return error["message"]
         return result.stdout if raw else json.loads(result.stdout)
 
+    def preview(self, document, options, preference=None, cap=None, provider=None):
+        args = []
+        if cap:
+            args.extend(["--capability", cap])
+        if provider:
+            args.extend(["--provider", provider])
+        return self.call("game", "dsp", "-", "--data", self.data, "--input", text(options), "--view", *args,
+                         document=document, preference=preference)
+
+    def apply(self, document, preview, preference=None):
+        e = preview["view"]["edit"]
+        assert e["game"] == "dsp" and e["capability"] == "adopt"
+        return self.call("game-edit", "dsp", "-", "--data", self.data, "--capability", e["capability"],
+                         "--provider", e["provider"], "--input", e["input"], document=document, preference=preference)
+
     def run(self, document, options=None, cap=None, *, data=None, edit=False, ok=True, preference=None):
         extra = ["--capability", cap] if cap else []
         result = self.call("game-edit" if edit else "game", "dsp", "-", "--data", data or self.data,
@@ -132,13 +147,21 @@ def check_plans(client):
     assert "extract" in client.run(iron, preference="dsp/mechanisms=make", ok=False)
     # The manual zero bound must survive both adoption and a second planning pass.
     frozen = {"targets": goals({1101: 3}), "supplies": supply(1001), "lines": [make(1, 2319, max_machines=0)]}
-    update = client.run(frozen, {}, "adopt", edit=True)
+    update = client.apply(frozen, client.preview(frozen, automatic))
     assert update["changed"]
     saved = json.loads(update["saved"]["document"])
     assert saved["lines"][0] == frozen["lines"][0]
     close(client.run(saved)["objective"], 1.5)
     close(client.run(saved, automatic)["objective"], 1.5)
-    assert not client.run(saved, {}, "adopt", edit=True)["changed"]
+    assert not client.preview(saved, automatic)["view"].get("edit")
+    no_pricer = "dsp/pricing=-"
+    preview = client.preview(frozen, automatic, no_pricer)
+    assert not json.loads(preview["raw"])["result"]["column_generation"]
+    other = client.apply(frozen, preview, no_pricer)
+    assert other["saved"]["document"] == update["saved"]["document"]
+    assert client.run(frozen, {**automatic, "method": "columns"}, preference=no_pricer, ok=False)
+    assert client.run(frozen, {**automatic, "pricing": "throughput"}, preference=no_pricer, ok=False)
+    assert not client.preview(frozen, automatic, "dsp/adopt=-")["view"].get("edit")
     assert client.run({**frozen, "supplies": supply(1001, 1001)}, ok=False)
     assert client.run({**iron, "targets": iron["targets"] * 2}, ok=False)
     assert client.run(iron, {"method": "full", "pricing": "throughput"}, ok=False)
@@ -195,7 +218,7 @@ def check_progress(client, iron):
             report = client.run(order, {**options, "method": method})
             close(balance(report, 1120)["purchase"], hydrogen)
             assert [l["candidate"]["line"]["kind"] for l in report["lines"]] == [family]
-        saved = json.loads(client.run(order, {"allow_approximate": True}, "adopt", edit=True)["saved"]["document"])
+        saved = json.loads(client.apply(order, client.preview(order, options))["saved"]["document"])
         assert saved["rules"]["researched"] == [tech, 1604]
         close(balance(client.run(saved, {"allow_approximate": True}), 1120)["purchase"], hydrogen)
         saved["rules"]["researched"] = [1604, 1142 if tech == 1134 else 1134]
@@ -266,6 +289,13 @@ def check_transport(client):
         assert "2316" in client.run(selective, {"method": method}, ok=False)
     purchased = transport({"targets": goals({1101: 70}), "supplies": supply(1101)}, {})
     assert purchased["cuts"] == [] and [r["minimum_lanes"] for r in purchased["boundary"]] == [3, 3]
+    split = json.loads((ROOT / "crates/metatorio-dsp/examples/iron.json").read_text("utf8"))
+    split["lines"].append(make(1, 2315, max_machines=1))
+    sections = []
+    for provider in ("belts", "trunks"):
+        view = client.preview(split, {"transport": belt}, cap="transport", provider=provider)["view"]
+        sections.append(next(t for t in view["tables"] if t["title"] == "参考干线")["total"])
+    assert sections == [5, 3], sections
     print("Transport: closed-loop feed 100/s, return 99/s, purchase 1/s. Site and integer boundaries passed")
 
 

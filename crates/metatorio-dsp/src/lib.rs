@@ -49,7 +49,6 @@ pub fn install(app: &mut App) {
 }
 
 pub struct Document {
-    #[cfg(feature = "highs")]
     games: Games,
     families: Arc<Families>,
     catalog: Arc<Catalog>,
@@ -57,6 +56,12 @@ pub struct Document {
 }
 
 impl Document {
+    pub fn view(&self, plan: &model::Answer) -> metatorio_games::ReportView {
+        let mut view = plan.view();
+        tools::offer(self, plan, &mut view);
+        view
+    }
+
     pub fn project(&self) -> &Project {
         &self.project
     }
@@ -102,7 +107,6 @@ impl metatorio_games::Document for Document {
             .map_err(|e| format!("戴森球计划工程无效，{e}"))?;
         let catalog = Catalog::read(source.data.ok_or("缺少戴森球计划原型数据")?)?;
         Self {
-            #[cfg(feature = "highs")]
             games: games.clone(),
             families: Arc::new(Families::load(games)?),
             catalog: Arc::new(catalog),
@@ -112,10 +116,9 @@ impl metatorio_games::Document for Document {
     }
 
     fn solve(&self, input: Self::Solve) -> Result<impl metatorio_games::Response, String> {
-        Ok(metatorio_games::present(
-            self.evaluate(input)?,
-            model::Answer::view,
-        ))
+        Ok(metatorio_games::present(self.evaluate(input)?, |plan| {
+            self.view(plan)
+        }))
     }
     fn warnings(&self) -> Vec<String> {
         vec![
@@ -151,7 +154,6 @@ impl Editable for Document {
             return Ok(None);
         };
         Self {
-            #[cfg(feature = "highs")]
             games: self.games.clone(),
             families: self.families.clone(),
             catalog: self.catalog.clone(),

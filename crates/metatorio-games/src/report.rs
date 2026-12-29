@@ -20,15 +20,53 @@ pub struct ReportTable {
     pub total: usize,
 }
 
+/// An ordinary editor request, prepared from a concrete result. The user
+/// still initiates the edit against the original host ticket. No callback,
+/// command name or path is passed to the UI. Input stays exact JSON text.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProposedEdit {
+    pub game: String,
+    pub capability: String,
+    pub provider: String,
+    pub label: String,
+    pub input: String,
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ReportView {
     pub facts: Vec<ReportFact>,
     pub notes: Vec<String>,
     pub tables: Vec<ReportTable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<ProposedEdit>,
 }
 
 impl ReportView {
+    /// Offer the exact delta, rather than a request to rerun an optimizer.
+    /// Failure to encode a convenience action never discards the result.
+    pub fn propose<C: crate::Editor>(
+        &mut self,
+        editor: crate::Selected<'_, C>,
+        label: impl Into<String>,
+        change: &C::Change,
+    ) where
+        C::Change: Serialize,
+    {
+        match serde_json::to_string(change) {
+            Ok(input) => {
+                self.edit = Some(ProposedEdit {
+                    game: C::GAME.to_owned(),
+                    capability: C::ID.to_owned(),
+                    provider: editor.id().to_owned(),
+                    label: label.into(),
+                    input,
+                })
+            }
+            Err(e) => self.notes.push(format!("无法编码建议修改，{e}")),
+        }
+    }
     // A broken optional preview must never corrupt or suppress the original
     // response. This also covers authors constructing the public DTO by hand.
     pub(crate) fn bounded(mut self) -> Self {
@@ -42,6 +80,13 @@ impl ReportView {
             .tables
             .iter()
             .any(|t| t.rows.iter().any(|row| row.len() != t.columns.len()));
+        if self.edit.as_ref().is_some_and(|e| {
+            e.label.trim().is_empty() || e.label.len() > 512 || e.input.len() > 128 * 1024
+        }) {
+            self.edit = None;
+            self.notes
+                .push("建议修改过大或标签无效，已保留完整结果。".into());
+        }
         let budget = {
             let mut text = self
                 .notes

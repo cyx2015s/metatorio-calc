@@ -2981,7 +2981,7 @@ export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
  */
 export type GameQuery_Deserialize = {
 	raw: string,
-	view?: ReportView | null,
+	view?: ReportView_Deserialize | null,
 };
 
 /**
@@ -2990,7 +2990,7 @@ export type GameQuery_Deserialize = {
  */
 export type GameQuery_Serialize = {
 	raw: string,
-	view: ReportView | null,
+	view: ReportView_Serialize | null,
 };
 
 /**  发电机组件。 */
@@ -4657,6 +4657,19 @@ export type ProjectSettings_Serialize = {
 	solver: LpSolver,
 };
 
+/**
+ *  An ordinary editor request, prepared from a concrete result. The user
+ *  still initiates the edit against the original host ticket. No callback,
+ *  command name or path is passed to the UI. Input stays exact JSON text.
+ */
+export type ProposedEdit = {
+	game: string,
+	capability: string,
+	provider: string,
+	label: string,
+	input: string,
+};
+
 export type PrototypeDetail = PrototypeDetail_Serialize | PrototypeDetail_Deserialize;
 
 export type PrototypeDetail_Deserialize = {
@@ -4956,10 +4969,20 @@ export type ReportTable = {
 	total: number,
 };
 
-export type ReportView = {
+export type ReportView = ReportView_Serialize | ReportView_Deserialize;
+
+export type ReportView_Deserialize = {
 	facts: ReportFact[],
 	notes: string[],
 	tables: ReportTable[],
+	edit?: ProposedEdit | null,
+};
+
+export type ReportView_Serialize = {
+	facts: ReportFact[],
+	notes: string[],
+	tables: ReportTable[],
+	edit?: ProposedEdit,
 };
 
 export type ResearchCalculation = ResearchCalculation_Serialize | ResearchCalculation_Deserialize;
