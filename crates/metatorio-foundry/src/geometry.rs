@@ -149,9 +149,19 @@ impl Footprint {
     }
 
     pub(super) fn resolve<'a>(&self, recipe: &'a Recipe) -> (Vec<[i32; 2]>, Option<Layout<'a>>) {
-        let Some(orientation) = self.orientation else {
+        if self.orientation.is_none() {
             return (self.exterior_tiles(), None);
-        };
+        }
+        let layout = self.layout(recipe);
+        let exterior_tiles = layout.ports.iter().map(|port| port.exterior).collect();
+        (exterior_tiles, Some(layout))
+    }
+
+    /// Resolve native port assignments for a compatible machine. Legacy
+    /// footprints have north-facing inputs even when the equipment export
+    /// omits the optional layout. This does not check machine eligibility.
+    pub fn layout<'a>(&self, recipe: &'a Recipe) -> Layout<'a> {
+        let orientation = self.orientation.unwrap_or(Orientation::North);
         let (w, h) = (self.width.get(), self.height.get());
         let (width, height) = match orientation {
             Orientation::East
@@ -161,7 +171,7 @@ impl Footprint {
             _ => (w, h),
         };
         let mut inputs = recipe.inputs.iter();
-        let (exterior_tiles, ports) = self
+        let ports = self
             .positions()
             .map(|(role, tile, exterior)| {
                 let facing = match [exterior[0] - tile[0], exterior[1] - tile[1]] {
@@ -175,26 +185,20 @@ impl Footprint {
                     PortRole::Input => inputs.next().map(|stack| &stack.item),
                     PortRole::Output => Some(&recipe.output.item),
                 };
-                (
+                Port {
+                    role,
+                    facing,
+                    tile,
                     exterior,
-                    Port {
-                        role,
-                        facing,
-                        tile,
-                        exterior,
-                        item,
-                    },
-                )
+                    item,
+                }
             })
-            .unzip();
-        (
-            exterior_tiles,
-            Some(Layout {
-                orientation,
-                width,
-                height,
-                ports,
-            }),
-        )
+            .collect();
+        Layout {
+            orientation,
+            width,
+            height,
+            ports,
+        }
     }
 }

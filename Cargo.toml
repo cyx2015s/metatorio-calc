@@ -13,6 +13,7 @@ members = [
     "crates/metatorio-forms",
     "crates/metatorio-lua",
     "crates/metatorio-foundry",
+    "crates/metatorio-foundry-layout",
     "crates/metatorio-data",
     "crates/metatorio-data-codegen", 
     "crates/metatorio-core",

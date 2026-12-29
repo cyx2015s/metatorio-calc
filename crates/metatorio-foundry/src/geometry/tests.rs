@@ -5,6 +5,23 @@ use std::collections::BTreeSet;
 const ORIENTED: &str = include_str!("../../fixtures/brass-oriented.json");
 
 #[test]
+fn plugins_can_read_native_ports_even_when_the_legacy_export_omits_layout() {
+    let project: Project = serde_json::from_str(ORIENTED).unwrap();
+    let shape = &project.machines[2].footprint;
+    let (tiles, legacy) = shape.resolve(&project.recipe);
+    assert!(legacy.is_none());
+    let layout = shape.layout(&project.recipe);
+    assert_eq!(layout.orientation, Orientation::North);
+    assert_eq!(layout.ports[0].item, Some(&project.recipe.inputs[0].item));
+    assert_eq!(layout.ports[0].tile, [0, 0]);
+    assert_eq!(layout.ports[0].exterior, [0, -1]);
+    assert_eq!(
+        tiles,
+        layout.ports.iter().map(|p| p.exterior).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn all_poses_preserve_stack_order_outward_adjacency_and_distinct_exteriors() {
     let project: Project = serde_json::from_str(ORIENTED).unwrap();
     let recipe = &project.recipe;

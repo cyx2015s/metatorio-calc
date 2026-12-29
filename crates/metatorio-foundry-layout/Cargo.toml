@@ -1,0 +1,23 @@
+[package]
+name = "metatorio-foundry-layout"
+version = "0.1.0"
+edition = "2024"
+description = "Optional two-dimensional mixer layouts for the Foundry game"
+license = "MIT"
+publish = false
+
+[features]
+highs = ["metatorio-foundry/highs"]
+microlp = ["metatorio-foundry/microlp"]
+
+[dependencies]
+ecs-app.workspace = true
+metatorio-foundry = { path = "../metatorio-foundry", default-features = false }
+metatorio-games.workspace = true
+metatorio-tasks.workspace = true
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+metatorio-games = { workspace = true, features = ["cli"] }
+serde_json.workspace = true
