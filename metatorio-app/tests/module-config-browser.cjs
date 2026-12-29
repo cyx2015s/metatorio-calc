@@ -83,11 +83,20 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
           || expected.context_generation !== game.generation) throw { code: 'stale-edit', message: '原配置已更新' };
       if (game.reject) throw { code: 'invalid-config', message: '此设备不支持该插件' };
       const row = mechanic.modules.beacons[0];
-      if (action['replace-config']) mechanic.modules = structuredClone(action['replace-config'].config);
+      if (action['replace-config']) {
+        const {config} = action['replace-config'];
+        if (mechanic.machine.id === 'limited-machine') {
+          if (config.beacons.length) throw {code: 'invalid-config', message: '此机器不接收插件塔'};
+          if (config.modules.length > 2) throw {code: 'invalid-config', message: '此机器最多安装两个插件'};
+        }
+        mechanic.modules = structuredClone(config);
+      }
       else if (action['set-module-slot']) {
         const { slot, module } = action['set-module-slot'];
-        if (module !== null) throw Error('expected a removal');
-        mechanic.modules.modules.splice(slot, 1);
+        const installed = mechanic.modules.modules;
+        if (module === null) installed.splice(slot, 1);
+        else if (slot < installed.length) installed[slot] = structuredClone(module);
+        else while (installed.length <= slot) installed.push(structuredClone(module));
       }
       else if (action['add-beacon']) {
         mechanic.modules.beacons.push({beacon: structuredClone(action['add-beacon'].beacon), count: 1, share: 1, modules: []});
@@ -184,7 +193,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   const filled = { ...original, modules: [...original.modules, original.modules.at(-1), original.modules.at(-1)] };
   const [first] = await attempts();
   assert.equal((await attempts()).length, 1);
-  assert.deepEqual(first.action, { 'replace-config': { config: filled } }, 'one write preserves towers and last module quality');
+  assert.deepEqual(first.action, { 'set-module-slot': { slot: 4, module: original.modules.at(-1) } },
+    'fill through one guarded slot edit, without transmitting a copy of every module or tower');
+  assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.modules),
+    filled, 'the fill preserves towers and last module quality');
+  assert.ok(await button('填满剩余槽').isDisabled());
   assert.deepEqual(first.expected, { session: 'browser', project: 1, revision: 1, context_generation: 7 });
   await button('复制配置').click();
 
@@ -257,22 +270,43 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await page.evaluate(() => window.game.reject = true);
   await button('粘贴配置').click();
   await panel.getByText('此设备不支持该插件').waitFor();
+  assert.deepEqual((await attempts()).at(-1).action['replace-config'].config, filled,
+    'the default paste must reach the World unmodified, even when the menu knows the machine limits');
   assert.equal(await panel.locator('.me-slot').count(), 0, 'rejected replacement cannot partially change the menu');
   await page.evaluate(() => window.game.reject = false);
-  await button('粘贴配置').click();
-  await panel.getByText(/按 2 槽上限截断.*已跳过插件塔/).waitFor();
-  assert.equal((await attempts()).length, before + 2);
+  const adjust = () => button('调整后粘贴…').click();
+  const approve = () => button('确认调整并粘贴').click();
+  await adjust();
+  await panel.getByText(/舍弃末尾 3 个机器插件.*跳过全部 1 组插件塔.*2 个机器插件和 0 组插件塔/s).waitFor();
+  await button('取消').click();
+  assert.equal((await attempts()).length, before + 1, 'review and cancellation do not dispatch edits');
+  await adjust();
+  const reviewed = await page.evaluate(async () => {
+    const game = window.game, before = game.revision++;
+    await game.runtime.refresh();
+    return before;
+  });
+  await approve();
+  await panel.getByText('原配置已更新').waitFor();
+  assert.equal((await attempts()).at(-1).expected.revision, reviewed, 'confirmation uses the reviewed guard');
+  assert.equal(await panel.locator('.me-slot').count(), 0);
+  await adjust();
+  await approve();
+  await panel.getByText('已按确认的调整粘贴配置').waitFor();
+  assert.equal((await attempts()).length, before + 3);
   assert.deepEqual((await attempts()).at(-1).action['replace-config'].config, {
     modules: filled.modules.slice(0, 2), beacons: [],
   });
 
   // Closing the menu while the next generation of data is loading cancels the paste.
+  await adjust();
   await page.evaluate(async () => {
     const game = window.game;
     game.hold = new Promise(resolve => game.release = resolve);
     game.generation++;
     await game.runtime.refresh();
   });
+  await button('确认调整并粘贴').waitFor({state:'detached'});
   await button('粘贴配置').click();
   assert.ok(await button('粘贴配置').isDisabled());
   await page.keyboard.press('Escape');
@@ -280,16 +314,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await page.evaluate(() => window.game.release());
   await page.getByRole('button', { name: '宇宙工厂', exact: true }).click();
   await open(101);
-  assert.equal((await attempts()).length, before + 2, 'closed menu cannot commit a late lookup');
+  assert.equal((await attempts()).length, before + 3, 'closed menu cannot commit a late lookup');
   await button('粘贴配置').click();
   await panel.getByText('已粘贴插件配置').waitFor();
   const writes = await attempts();
-  assert.equal(writes.length, before + 3);
+  assert.equal(writes.length, before + 4);
   assert.deepEqual(writes.at(-1).message, { scope: 'edit', action: {
     project: 1, target: { universe: 7 }, action: { mechanic: { mechanic: 101, action: {
       module: { 'replace-config': { config: filled } },
     } } },
-  } }, 'original clipboard survives target truncation and later edits');
+  } }, 'original clipboard survives a separately approved adjustment and later edits');
 
   // Like runtime/tests/module_config.rs, import an overloaded tower.
   // Two normal beacons have four slots. Improving [6, 2] to [4, 2]
@@ -416,6 +450,43 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
     await new Promise(requestAnimationFrame);
   });
   assert.equal(await picker.count(), 0);
+
+  // Maximum base slots plus maximum quality bonus on a beacon-only source.
+  // Keep the final slot addressable without constructing a control per slot.
+  await page.keyboard.press('Escape');
+  const towerOnly = await page.evaluate(async () => {
+    const game = window.game;
+    const mining = window.__layoutDocument.projects[0].factories[0].mechanics[2].mechanic;
+    mining.modules = {modules: [], beacons: mining.modules.beacons};
+    game.machineSlots.module_slots_by_quality.rare = 131070;
+    game.generation++;
+    game.revision++;
+    await game.runtime.refresh();
+    await game.runtime.selectFactory(2);
+    return mining.modules;
+  });
+  await open(3);
+  await label.filter({hasText:'0/131070'}).waitFor();
+  assert.ok(await button('填满剩余槽').isDisabled());
+  const pageNumber = panel.getByLabel('插件槽页码');
+  assert.ok(await panel.locator('.me-slots .empty').count() <= 8);
+  await pageNumber.fill(await pageNumber.getAttribute('max'));
+  await pageNumber.press('Tab');
+  await button('空插件槽 131070').waitFor();
+  assert.ok(await panel.locator('.me-slots .empty').count() <= 8);
+  await button('复制配置').click();
+  await page.keyboard.press('Escape');
+  await open(2);
+  await label.filter({hasText:'2/2'}).waitFor();
+  const priorPaste = (await attempts()).length;
+  assert.equal(await button('调整后粘贴…').count(), 0, 'discarding the entire clipboard is not an adjustment');
+  await button('粘贴配置').click();
+  await panel.getByText('此机器不接收插件塔').waitFor();
+  const rejected = (await attempts()).slice(priorPaste);
+  assert.deepEqual(rejected.map(w => w.action), [{'replace-config': {config: towerOnly}}]);
+  assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[1].mechanic.modules),
+    {modules: filled.modules.slice(0, 2), beacons: []}, 'incompatible towers must never clear installed modules');
+  assert.equal(await panel.locator('.me-slot').count(), 2);
   assert.deepEqual(errors, []);
   console.log('Atomic module editor passed: factory and universe, quality slots, focus guards and delayed responses.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

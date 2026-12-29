@@ -17,6 +17,7 @@
   import HoverIcon from "./HoverIcon.svelte";
   import Icon from "./Icon.svelte";
   import { underflowed } from "./input";
+  import { fillLastSlot, modulePage, pasteAdjustment } from "./module-config";
   import { moduleSlots, type MechanicActions } from "$lib/mechanics/actions";
   import type { MechanicEntry, ModuleAction, EditorFacts } from "$lib/runtime/types";
 
@@ -52,7 +53,15 @@
   // A saved row may outlive the catalog or exceed the new capacity.
   // Keep every installed module addressable for removal, even offline.
   const capacity = $derived(moduleSlots(machineDetail ?? null, quality));
-  const visibleSlots = $derived(Math.max(capacity ?? 0, modules.length));
+  let requestedPage = $state(1);
+  const slotPage = $derived(modulePage(modules.length, capacity, requestedPage));
+  const adjustment = $derived(pasteAdjustment(copiedConfig, capacity, machineDetail?.uses_beacon_effects === false));
+  type Review = NonNullable<typeof adjustment> & {
+    edit: ReturnType<typeof destination>;
+    installed: number;
+    groups: number;
+  };
+  let review = $state.raw<Review | null>(null);
 
   // 只随设备或原型库变化刷新，普通插件编辑不重置批量操作和输入。
   $effect(() => {
@@ -60,6 +69,8 @@
     const id = machineId, kind = detailKind;
     batchNotice = null;
     beaconWarning = null;
+    requestedPage = 1;
+    review = null;
     machineDetail = id ? undefined : null;
     if (!id) return;
     let alive = true;
@@ -83,13 +94,26 @@
   }
 
   function copyModuleConfig() {
+    if (!modules.length && !beacons.length) return;
+    review = null;
     copiedConfig = $state.snapshot({ modules, beacons });
     batchNotice = "已复制整套插件配置";
   }
 
-  async function applyBatch(mode: "fill" | "paste" | "clear") {
-    if (batchBusy) return;
+  function reviewAdjustment() {
+    if (batchBusy || !adjustment) return;
     const edit = destination();
+    if (!edit.active()) return;
+    batchNotice = null;
+    review = { ...adjustment, edit, installed: modules.length, groups: beacons.length };
+  }
+
+  async function applyBatch(mode: "fill" | "paste" | "clear" | Review) {
+    if (batchBusy) return;
+    const approved = typeof mode === "object" ? mode : null;
+    if (approved && approved !== review) return;
+    const edit = approved?.edit ?? destination();
+    review = null;
     if (!edit.active()) return;
     batchBusy = true;
     batchNotice = null;
@@ -99,41 +123,33 @@
         await edit.send("clear-modules");
         return;
       }
-      const source = mode === "paste" ? copiedConfig : $state.snapshot({ modules, beacons });
-      if (!source) return;
+      const source = approved?.config ?? copiedConfig;
+      const installed = modules;
       const detail = machineId ? await runtime.getDeviceFacts(detailKind, machineId) : null;
       if (!edit.active()) return;
       if (!detail) {
         batchNotice = "设备或游戏数据不可用，已保留当前插件配置";
         return;
       }
-      const maxSlots = moduleSlots(detail, quality) ?? 0;
-      const notes: string[] = [];
-      const config: ModuleConfigInput = { modules: source.modules.slice(), beacons: source.beacons };
       if (mode === "fill") {
-        const start = config.modules.length;
-        if (!start || start >= maxSlots) return;
-        config.modules.length = maxSlots;
-        config.modules.fill(config.modules[start - 1], start);
-      } else {
-        if (config.modules.length > maxSlots) {
-          config.modules.length = maxSlots;
-          notes.push(`机器插件已按 ${maxSlots} 槽上限截断`);
-        }
-        if (config.beacons.length && detail.uses_beacon_effects === false) {
-          config.beacons = [];
-          notes.push("当前机器不受插件塔影响，已跳过插件塔");
-        }
+        const fill = fillLastSlot(installed, moduleSlots(detail, quality));
+        if (fill) await edit.send({ "set-module-slot": fill });
+        return;
       }
-      await edit.send({ "replace-config": { config } });
-      if (edit.active() && mode === "paste") {
-        batchNotice = notes.length ? `已粘贴配置（${notes.join("；")}）` : "已粘贴插件配置";
-      }
+      if (!source) return;
+      await edit.send({ "replace-config": { config: source } });
+      if (edit.active()) batchNotice = approved ? "已按确认的调整粘贴配置" : "已粘贴插件配置";
     } catch (error) {
       if (edit.active()) batchNotice = diagnosticFrom(error).message;
     } finally {
       batchBusy = false;
     }
+  }
+
+  function jumpToPage(input: HTMLInputElement) {
+    const page = input.valueAsNumber;
+    if (Number.isInteger(page) && input.validity.valid) requestedPage = page;
+    else input.value = String(slotPage.page);
   }
 
   function focusNumber(event: FocusEvent) {
@@ -207,7 +223,7 @@
       {/if}
     </span>
     <div class="me-slots">
-      {#each Array.from({ length: visibleSlots }) as _, i (i)}
+      {#each slotPage.slots as i (i)}
         {#if i < modules.length}
           {@const canReplace = capacity !== null && i < capacity}
           {@const hint = canReplace ? "点击更换 · 右键移除" : "仅可移除（右键或 ×）"}
@@ -232,12 +248,29 @@
             >×</button>
           </div>
         {:else}
-          <button class="icon-btn empty" title={`空插件槽 ${i + 1}`} aria-label={`空插件槽 ${i + 1}`} onclick={() => onPickModule(i)}>
-            <Icon type="item" name="+" size={22} title={`空插件槽 ${i + 1}`} />
+          {@const title = i === modules.length ? `空插件槽 ${i + 1}` : `选择插件填入第 ${modules.length + 1} 至 ${i + 1} 槽`}
+          <button class="icon-btn empty" {title} aria-label={`空插件槽 ${i + 1}`} onclick={() => onPickModule(i)}>
+            <Icon type="item" name="+" size={22} {title} />
           </button>
         {/if}
       {/each}
     </div>
+    {#if slotPage.pages > 1}
+      <div class="me-slot-actions">
+        <button class="btn ghost me-batch-btn" disabled={slotPage.page === 1} onclick={() => requestedPage = slotPage.page - 1}>上一页</button>
+        <label class="me-num">
+          第
+          <input type="number" aria-label="插件槽页码" min="1" max={slotPage.pages}
+            value={slotPage.page} onchange={(e) => jumpToPage(e.currentTarget)} />
+          / {slotPage.pages} 页
+        </label>
+        <button class="btn ghost me-batch-btn" disabled={slotPage.page === slotPage.pages} onclick={() => requestedPage = slotPage.page + 1}>下一页</button>
+        <span class="me-hint">第 {slotPage.slots[0] + 1}–{slotPage.slots[slotPage.slots.length - 1] + 1} 槽</span>
+      </div>
+      {#if capacity != null && modules.length < capacity}
+        <span class="me-hint">选择靠后的空槽时，会用所选插件填满它之前的空槽。</span>
+      {/if}
+    {/if}
     <div class="me-slot-actions">
       {#if capacity !== null && capacity > 0}
         <button
@@ -248,7 +281,7 @@
           onclick={() => applyBatch("fill")}
         >填满剩余槽</button>
       {/if}
-      {#if visibleSlots > 0 || beacons.length > 0}
+      {#if slotPage.slots.length > 0 || beacons.length > 0}
         <button
           type="button"
           class="btn ghost me-batch-btn"
@@ -268,10 +301,25 @@
         type="button"
         class="btn ghost me-batch-btn"
         disabled={batchBusy || !copiedConfig}
-        title="粘贴已复制的插件与插件塔配置（按槽位上限截断）"
+        title="整套替换机器插件与插件塔。不兼容时保留当前配置"
         onclick={() => applyBatch("paste")}
       >粘贴配置</button>
+      {#if adjustment && !review}
+        <button class="btn ghost me-batch-btn" disabled={batchBusy} onclick={reviewAdjustment}>调整后粘贴…</button>
+      {/if}
     </div>
+    {#if review}
+      {@const plan = review}
+      <div class="me-warn">
+        {#if plan.discarded}舍弃末尾 {plan.discarded} 个机器插件。{/if}
+        {#if plan.skipped}该机器不接收插件塔效果，跳过全部 {plan.skipped} 组插件塔。{/if}
+        将用 {plan.config.modules.length} 个机器插件和 {plan.config.beacons.length} 组插件塔替换当前的 {plan.installed} 个插件和 {plan.groups} 组插件塔。
+        <div class="me-slot-actions">
+          <button class="btn me-batch-btn" onclick={() => applyBatch(plan)}>确认调整并粘贴</button>
+          <button class="btn ghost me-batch-btn" onclick={() => review = null}>取消</button>
+        </div>
+      </div>
+    {/if}
     {#if batchNotice}
       <div class="me-batch-note" role="status">{batchNotice}</div>
     {/if}
