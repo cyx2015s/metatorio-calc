@@ -185,6 +185,74 @@ fn initial_machine_preserves_effective_preference_quality_on_a_blank_row() {
 }
 
 #[test]
+fn a_blank_slot_uses_the_installed_quality_chain_even_with_a_stale_preference() {
+    for (target, location) in [(F, None), (U, Some(Location::Space))] {
+        let mut rt = runtime();
+        // Retain the ID from the project preference, but neither its old
+        // grade nor the blank row's placeholder exists in this catalog.
+        let store = PrototypeStore::load(&json!({
+            "quality":{"rare":{"level":2}},
+            "assembling-machine":{
+                "first":{"crafting_categories":["crafting"],"crafting_speed":1},
+                "fast":{"crafting_categories":["crafting"],"crafting_speed":2}
+            },
+            "recipe":{"stamp":{"enabled":true,"energy_required":1,"ingredients":[],"results":[]}}
+        }))
+        .unwrap();
+        rt.install_context("catalog".into(), store).unwrap();
+        rt.dispatch(create(target, location.clone(), choose()))
+            .unwrap();
+        let expected = IdWithQuality::new("first", "rare");
+        assert_eq!(
+            rt.state()
+                .read_scope(P, target)
+                .unwrap()
+                .row(0)
+                .local()
+                .unwrap()
+                .machine,
+            Some(&expected)
+        );
+
+        rt.dispatch(AppMessage::Settings {
+            project: P,
+            target: Some(target),
+            action: SettingAction::Planning(PlanningAction::RemoveMachinePreference {
+                machine: "first".into(),
+            }),
+        })
+        .unwrap();
+        let added = rt.dispatch(preset(target, location, vec![])).unwrap();
+        let id = added.created.mechanics[0];
+        let rows = rt.state().read_scope(P, target).unwrap();
+        let store = rt.context_store(P).unwrap();
+        let preview = rows.preview_local_edit(store, id, choose()).unwrap();
+        let expected = IdWithQuality::new("fast", "rare");
+        assert_eq!(preview.machine, Some(expected.clone()));
+        assert!(preview.issues.is_empty(), "{:?}", preview.issues);
+        rt.dispatch(AppMessage::Edit {
+            project: P,
+            target,
+            action: ScopeAction::Mechanic {
+                mechanic: id,
+                action: choose(),
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            rt.state()
+                .read_scope(P, target)
+                .unwrap()
+                .row(1)
+                .local()
+                .unwrap()
+                .machine,
+            Some(&expected)
+        );
+    }
+}
+
+#[test]
 fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
     for (scope, location, bad) in [
         (F, None, Some(Location::Space)),

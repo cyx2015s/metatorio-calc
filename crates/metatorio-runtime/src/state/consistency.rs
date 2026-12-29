@@ -171,10 +171,12 @@ fn choose(
     });
     // An empty slot has no user-selected grade to protect. A saved preference
     // can outlive its catalog, so only use a grade this catalog still exposes.
+    let grades = store.quality_order();
+    let blank = current.id.is_empty()
+        && (current.quality.is_empty() || current.quality == metatorio_core::NORMAL_QUALITY);
     if let Some(p) = compatible
-        && current.id.is_empty()
-        && (current.quality.is_empty() || current.quality == "normal")
-        && store.quality_order().contains(&p.quality)
+        && blank
+        && grades.contains(&p.quality)
     {
         return Some(p.clone());
     }
@@ -189,8 +191,10 @@ fn choose(
             })
             .map(|(r, _)| r.name.to_string())
     });
-    let quality = if current.quality.is_empty() {
-        "normal"
+    let quality = if blank || current.quality.is_empty() {
+        grades
+            .first()
+            .map_or(metatorio_core::NORMAL_QUALITY, String::as_str)
     } else {
         &current.quality
     };
