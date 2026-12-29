@@ -2392,6 +2392,18 @@ export type ExternalPrice<F> = {
 	penalty: number | null,
 };
 
+/**
+ *  One selectable attribute of an already expanded operating point.
+ *  Both key and value are opaque strings scoped to the provider revision.
+ *  Labels are display data. Missing attributes do not imply a default.
+ */
+export type Facet = {
+	key: string,
+	label: string,
+	value: string,
+	text: string,
+};
+
 export type FactoryAction = FactoryAction_Serialize | FactoryAction_Deserialize;
 
 export type FactoryAction_Deserialize = ({ context: FactoryContextAction_Deserialize }) & { "add-mechanic"?: never; table?: never } | ({ table: TableAction_Deserialize<DualVar_Deserialize> }) & { "add-mechanic"?: never; context?: never } | ({ "add-mechanic": NewMechanic_Deserialize }) & { context?: never; table?: never };
@@ -4096,6 +4108,7 @@ export type ProcessOption_Deserialize = {
 	machine: IdWithQuality,
 	title: string,
 	tile?: string | null,
+	facets: Facet[],
 };
 
 export type ProcessOption_Serialize = {
@@ -4103,6 +4116,7 @@ export type ProcessOption_Serialize = {
 	machine: IdWithQuality,
 	title: string,
 	tile: string | null,
+	facets?: Facet[],
 };
 
 /**

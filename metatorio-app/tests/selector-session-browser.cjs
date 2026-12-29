@@ -340,6 +340,43 @@ async function checkProcessEdits(browser, url) {
   await committed(4);
   assert.deepEqual((await writes())[3].expected,guard(7),'a late selection must keep its opening revision');
   assert.equal(await page.evaluate(() => game.placed.mechanic.machine.quality),'legendary');
+
+  // Three valid modes, never a fourth combination inferred by the picker.
+  await page.evaluate(() => {
+    const option = (id, drive, screen) => ({
+      title:'分拣', machine:{id:'sorter',quality:'normal'}, tile:null,
+      process:{provider:'script/sorter',revision:3,id},
+      facets:[
+        {key:'quality',label:'驱动',value:drive,text:drive === 'fast' ? '高速' : '静音'},
+        {key:'__proto__',label:'筛网',value:screen,text:screen === 'fine' ? '细筛' : '粗筛'},
+      ],
+    });
+    const catalog = game.runtime.catalogIndex;
+    game.runtime.catalogIndex = {...catalog, processes: [...catalog.processes,
+      option('fast','fast','coarse'), option('quiet','quiet','coarse'), option('quiet-fine','quiet','fine'),
+    ]};
+  });
+  await open(101);
+  await dialog.getByLabel('来源').selectOption({label:'script/sorter @3'});
+  assert.equal(await dialog.locator('.choice').count(), 3);
+  await dialog.getByLabel('驱动').selectOption('fast');
+  await dialog.getByLabel('筛网').selectOption('fine');
+  assert.equal(await dialog.locator('.choice').count(), 0);
+  assert.equal((await writes()).length, 4);
+  await dialog.getByRole('button',{name:'保留筛网并清除其他条件'}).click();
+  assert.match(await dialog.locator('.choice').textContent(), /驱动 静音 · 筛网 细筛/);
+  await dialog.getByLabel('来源').selectOption({label:'field/test @3'});
+  assert.equal(await dialog.getByLabel('筛网').count(), 0);
+  await dialog.getByRole('button',{name:'全部组合'}).click();
+  await dialog.getByRole('searchbox').fill('静音 fine');
+  await dialog.locator('.choice').click();
+  await committed(5);
+  assert.deepEqual((await writes())[4],{expected:guard(8),message:{scope:'edit',action:{
+    project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{
+      'set-process':{provider:'script/sorter',revision:3,id:'quiet-fine'},
+    }}},
+  }}});
+  assert.match(await card(101).getAttribute('aria-label'), /驱动 静音 · 筛网 细筛/);
   assert.deepEqual(errors,[]);
   await page.close();
 }

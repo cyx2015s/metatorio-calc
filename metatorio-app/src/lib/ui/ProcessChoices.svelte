@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { matchesProcess, processKey, processLabel, type ProcessOption } from "$lib/mechanics/processes";
-  import { normalizeSearch } from "$lib/rich-text";
+  import { processMenu } from "$lib/mechanics/process-picker";
   import type { MechanicScope } from "$lib/runtime/mechanic-commands";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type { MechanicEntry } from "$lib/runtime/types";
@@ -19,51 +19,36 @@
     if (runtime.settingsOwner !== session.owner || entry?.id !== session.id) close();
   });
 
-  const fields = [
-    ["mode", "工作方式"], ["tile", "地格"], ["machine", "设备"], ["quality", "品质"],
-  ] as const;
-  function values(option?: ProcessOption) {
-    if (!option) return { mode: "", tile: "", machine: "", quality: "" };
-    return {
-      mode: JSON.stringify([option.process.provider, option.process.revision, option.title]),
-      tile: JSON.stringify(option.tile), machine: option.machine.id, quality: option.machine.quality,
-    };
-  }
   const current = $derived(session.key && runtime.processes.get(processKey(session.key)));
   const matches = $derived(current && matchesProcess(current, session.machine));
-  let filters = $state(untrack(() => values(matches ? current : undefined)));
-  let search = $state("");
-  let limit = $state(40);
   const catalog = $derived.by(() => {
-    const choices = { mode: new Map<string, string>(), tile: new Map<string, string>(),
-      machine: new Map<string, string>(), quality: new Map<string, string>() };
-    const titles = new Map<string, number>();
-    // A tile's native fluid is a search alias, not a claim about the output of the process.
     const aliases = new Map<string, string>();
     for (const { kind, name, tile } of runtime.catalogIndex?.entries ?? []) {
       if (kind === "tile" && tile?.fluid) aliases.set(name, tile.fluid + " " + runtime.localizedName("fluid", tile.fluid));
     }
-    const rows = Array.from(runtime.processes, ([key, option]) => {
-      const value = values(option);
-      const machine = runtime.localizedName("entity", value.machine);
-      const quality = runtime.localizedName("quality", value.quality);
-      const source = option.process.provider + " @" + option.process.revision;
-      choices.mode.set(value.mode, option.title + " · " + source);
-      choices.tile.set(value.tile, option.tile ? runtime.localizedName("tile", option.tile) : "无地格");
-      choices.machine.set(value.machine, machine);
-      choices.quality.set(value.quality, quality);
-      const title = [option.caption, machine, quality, source].join(" · ");
-      titles.set(title, (titles.get(title) ?? 0) + 1);
-      const text = normalizeSearch([title, value.machine, value.quality, option.tile,
-        option.tile && aliases.get(option.tile), processLabel(option.process)].join(" "));
-      return { key, option, value, machine, quality, source, title, text };
-    });
-    return { choices, rows, titles };
+    return processMenu(runtime.processes, (kind, id) => runtime.localizedName(kind, id), aliases);
   });
-  const tokens = $derived(search.trim().split(/\s+/).map(token => normalizeSearch(token)).filter(Boolean));
-  const rows = $derived(catalog.rows.filter(({ value, text }) =>
-    fields.every(([field]) => !filters[field] || value[field] === filters[field])
-    && tokens.every(token => text.includes(token))));
+  let filters = $state.raw<Record<string, string>>(untrack(() => catalog.initial(matches ? current : undefined)));
+  let last = $state<string>();
+  let search = $state("");
+  let limit = $state(40);
+  const fields = $derived(catalog.visible(filters));
+  const rows = $derived(catalog.matching(filters, search));
+  const recent = $derived(fields.find(f => f.id === last && filters[f.id]));
+
+  function chooseFilter(id: string, value: string) {
+    // A different provider has its own vocabulary and physical choices.
+    filters = id === "source" ? {source: value} : {...filters, [id]: value};
+    last = id;
+    limit = 40;
+  }
+
+  function reset(id?: string) {
+    filters = id ? {source: filters.source ?? "", [id]: filters[id]} : {};
+    last = undefined;
+    search = "";
+    limit = 40;
+  }
 
   function choose({ process }: ProcessOption) {
     close();
@@ -84,22 +69,21 @@
   {/if}
   {#if catalog.rows.length}
     <div class="filters">
-      {#each fields as [field, label]}
-        {#if catalog.choices[field].size > 1}
-          <label>{label}
-            <select aria-label={label} bind:value={filters[field]}>
-              <option value="">全部</option>
-              {#each catalog.choices[field] as [id, name]}
-                <option value={id}>{name}</option>
-              {/each}
-            </select>
-          </label>
-        {/if}
+      {#each fields as field (field.id)}
+        <label>{field.label}
+          <select aria-label={field.label} value={filters[field.id] ?? ""}
+            onchange={event => chooseFilter(field.id, event.currentTarget.value)}>
+            <option value="">全部</option>
+            {#each field.choices as [id, name]}
+              <option value={id}>{name}</option>
+            {/each}
+          </select>
+        </label>
       {/each}
     </div>
     <div class="search">
       <input type="search" aria-label="搜索生产方式" placeholder="名称、来源或 ID" bind:value={search} />
-      <button class="btn ghost" onclick={() => { filters = values(); search = ""; }}>全部组合</button>
+      <button class="btn ghost" onclick={() => reset()}>全部组合</button>
       <small>{rows.length} 项</small>
     </div>
     <div class="choices">
@@ -117,6 +101,9 @@
         </button>
       {:else}
         <small>没有符合条件的组合，请调整筛选或查看全部组合。</small>
+        {#if recent}
+          <button class="btn ghost" onclick={() => reset(recent?.id)}>保留{recent.label}并清除其他条件</button>
+        {/if}
       {/each}
       {#if rows.length > limit}
         <button class="btn ghost" onclick={() => limit += 40}>显示更多</button>

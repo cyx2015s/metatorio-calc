@@ -24,7 +24,10 @@ export function matchesProcess(option: ProcessOption, machine?: IdWithQuality) {
 export function indexProcesses(options: readonly Option[], localize: Localize): ProcessIndex {
   const result = new Map<string, ProcessOption>();
   for (const option of options) {
-    const caption = option.tile ? option.title + " · " + localize("tile", option.tile) : option.title;
+    const labels = [option.title];
+    for (const facet of option.facets ?? []) labels.push(facet.label + " " + facet.text);
+    if (option.tile) labels.push(localize("tile", option.tile));
+    const caption = labels.join(" · ");
     result.set(processKey(option.process), { ...option, caption });
   }
   return result;

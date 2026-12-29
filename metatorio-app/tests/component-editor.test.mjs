@@ -6,6 +6,8 @@ import { mechanicPrimary } from '../src/lib/mechanics/presentation.ts';
 import { acceptsQuality, catalogLabels, deviceCatalogs, prototypeGroup } from '../src/lib/catalog.ts';
 import { accessibleKindFor } from '../src/lib/runtime/types.ts';
 import { productionGroup } from '../src/lib/mechanics/located.ts';
+import { indexProcesses } from '../src/lib/mechanics/processes.ts';
+import { processMenu } from '../src/lib/mechanics/process-picker.ts';
 import { buildNetwork } from '../src/lib/mechanics/network.ts';
 
 const rated = (id, quality = 'normal') => ({ id, quality });
@@ -121,4 +123,37 @@ test('merged recipes have opaque site, recipe and machine names in both views', 
   assert.notEqual(productionGroup(a, false), productionGroup(b, false));
   delete b.mechanic.recipe;
   assert.notEqual(key(a), key(b));
+});
+
+test('script parameters are per source, distinct from equipment roles and never crossed', () => {
+  const localize = (_, id) => id;
+  const option = (revision, id, name, screen, quality) => ({
+    title: '分拣', machine: rated('sorter', quality), tile: null,
+    process: {provider: 'demo', revision, id},
+    facets: [
+      {key:'quality', label:'品质', value:name, text:'同名'},
+      ...(screen ? [{key:'__proto__', label:'筛网', value:screen, text:screen}] : []),
+    ],
+  });
+  const modes = [
+    option(3, 'A', 'quick', undefined, 'normal'),
+    option(3, 'B', 'slow', 'fine', 'rare'),
+    option(3, 'C', 'slow', 'fine', 'rare'),
+    option(4, 'A', 'v4', 'normal', 'rare'),
+  ];
+  const index = indexProcesses(modes, localize);
+  const picker = processMenu(index, localize, new Map());
+  assert.deepEqual(picker.visible({}).map(f => f.label), ['来源', '品质']);
+  const selected = picker.initial(modes[1]);
+  const fields = picker.visible(selected);
+  assert.deepEqual(fields.map(f => f.label), ['来源','品质','品质（quality）','筛网']);
+  assert.equal(fields[2].choices.get('quick'), '同名（quick）');
+  assert.equal(selected.quality, 'rare');
+  assert.equal(selected[fields[2].id], 'slow');
+  assert.equal(selected[fields[3].id], 'fine');
+  assert.deepEqual(picker.matching(selected, '').map(r=>r.option.process.id), ['B','C']);
+  assert.equal(picker.titles.get(picker.rows[1].title), 2);
+  assert.deepEqual(picker.matching({...selected, [fields[2].id]:'quick'}, ''), []);
+  assert.deepEqual(picker.visible(picker.initial(modes[3])).map(f=>f.label), ['来源','品质']);
+  assert.deepEqual(picker.matching({}, 'demo __proto__ v4').map(r=>r.option.process.revision), [4]);
 });
