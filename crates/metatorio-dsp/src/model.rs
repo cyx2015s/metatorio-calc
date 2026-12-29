@@ -4,7 +4,7 @@
 use crate::{
     Document,
     catalog::Catalog,
-    mechanism::{Candidate, Direction},
+    mechanism::{Candidate, Capacity, Choices, Direction},
     order::{Project, Site, Supply, Target},
 };
 use metatorio_solver::{
@@ -22,6 +22,7 @@ pub enum Resource {
     RatedPower,
     PurchaseLimit(i32),
     LineLimit(usize),
+    Capacity(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,10 +67,14 @@ fn without_columns(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 
 fn compile(
     project: &Project,
-    candidates: &[Candidate],
+    choices: &Choices,
     relevant: bool,
 ) -> Result<Program<Resource, Activity>, String> {
     let mut input = Builder::new();
+    let candidates = &choices.candidates;
+    for (key, cap) in &choices.capacities {
+        input.row(Resource::Capacity(key.clone()), Row::AtMost(cap.maximum))?;
+    }
     let rules = project.rules();
     let w = project.world();
     let mut balances = BTreeSet::new();
@@ -117,6 +122,12 @@ fn compile(
             .contributions()
             .map(|(i, n)| (Resource::Material(i), n))
             .collect();
+        terms.extend(
+            c.process
+                .draws
+                .iter()
+                .map(|d| (Resource::Capacity(d.key.clone()), d.amount)),
+        );
         let seconds = c.process.machine_seconds;
         if let Some(site) = &c.process.site {
             terms.push((Resource::Site(site.clone()), seconds));
@@ -159,6 +170,16 @@ pub struct Balance {
     pub surplus: f64,
 }
 
+/// Identical equipment may share duty within this one site. The line
+/// indices retain the physical ports performing that work.
+#[derive(Debug, Serialize)]
+pub struct SiteMachine {
+    pub machine: i32,
+    pub lines: Vec<usize>,
+    pub active: f64,
+    pub minimum: u64,
+}
+
 /// Necessary positions for a fixed installation. Identical machines at one
 /// site share load before rounding. Meeting the bound does not certify layout.
 #[derive(Debug, Serialize)]
@@ -166,13 +187,14 @@ pub struct SiteLoad {
     pub site: String,
     pub positions: u32,
     pub active: f64,
+    pub equipment: Vec<SiteMachine>,
     pub minimum_installed: u64,
     pub shortfall: u64,
 }
 
 fn site_loads(project: &Project, lines: &[Running]) -> Result<Vec<SiteLoad>, String> {
-    let mut usage = BTreeMap::<&str, BTreeMap<i32, Sum>>::new();
-    for run in lines {
+    let mut usage = BTreeMap::<&str, BTreeMap<i32, Vec<usize>>>::new();
+    for (line, run) in lines.iter().enumerate() {
         let process = &run.candidate.process;
         if let Some(id) = &process.site {
             usage
@@ -180,7 +202,7 @@ fn site_loads(project: &Project, lines: &[Running]) -> Result<Vec<SiteLoad>, Str
                 .or_default()
                 .entry(process.machine)
                 .or_default()
-                .add(run.machines);
+                .push(line);
         }
     }
     usage
@@ -189,23 +211,42 @@ fn site_loads(project: &Project, lines: &[Running]) -> Result<Vec<SiteLoad>, Str
             let positions = project.site(id)?.positions;
             let mut total = Sum::default();
             let mut minimum = 0u64;
-            for amount in equipment.values() {
+            let mut devices = Vec::new();
+            for (machine, indices) in equipment {
+                let mut amount = Sum::default();
+                for &i in &indices {
+                    amount.add(lines[i].machines);
+                }
                 total.add(amount.value());
                 let units = amount.value().ceil();
                 if !units.is_finite() || units < 0. || units > f64::from(u32::MAX) + 1. {
                     return Err(format!("{id} 安装位置无法表示"));
                 }
                 minimum = minimum.checked_add(units as u64).ok_or("安装位置溢出")?;
+                devices.push(SiteMachine {
+                    machine,
+                    lines: indices,
+                    active: amount.value(),
+                    minimum: units as u64,
+                });
             }
             Ok(SiteLoad {
                 site: id.into(),
                 positions,
                 active: total.value(),
+                equipment: devices,
                 minimum_installed: minimum,
                 shortfall: minimum.saturating_sub(u64::from(positions)),
             })
         })
         .collect()
+}
+
+#[derive(Debug, Serialize)]
+pub struct CapacityLoad {
+    #[serde(flatten)]
+    pub capacity: Capacity,
+    pub used: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -226,6 +267,7 @@ pub struct Answer {
     pub lines: Vec<Running>,
     pub balances: Vec<Balance>,
     pub sites: Vec<SiteLoad>,
+    pub capacities: Vec<CapacityLoad>,
     pub installation_warnings: Vec<String>,
     pub approximation: Vec<String>,
     /// These items occur on both sides of the same running process. Their
@@ -245,12 +287,23 @@ struct Flows {
 fn summarize(
     catalog: &Catalog,
     project: &Project,
-    candidates: Vec<Candidate>,
+    choices: Choices,
     plan: Plan<Resource, Activity>,
     automatic: bool,
     pricing: Option<String>,
     retained_activities: usize,
 ) -> Result<Answer, String> {
+    let Choices {
+        candidates,
+        capacities,
+    } = choices;
+    let capacities = capacities
+        .into_iter()
+        .map(|(key, capacity)| {
+            let used = plan.totals[&Resource::Capacity(key)];
+            CapacityLoad { capacity, used }
+        })
+        .collect();
     let count = candidates.len();
     let mut lines = Vec::new();
     let mut flows = BTreeMap::<i32, Flows>::new();
@@ -349,6 +402,7 @@ fn summarize(
     }
     Ok(Answer {
         sites,
+        capacities,
         installation_warnings,
         solver: plan.solver,
         automatic,
@@ -389,7 +443,8 @@ impl Document {
         if !generate && input.pricing.is_some() {
             return Err("全量 LP 不接受定价提供者".into());
         }
-        let candidates = self.candidates(input.automatic)?;
+        let choices = self.candidates(input.automatic)?;
+        let candidates = &choices.candidates;
         if !input.allow_approximate
             && let Some(message) = candidates
                 .iter()
@@ -401,7 +456,7 @@ impl Document {
         }
         // Full is the independent unpruned reference. A reduced program
         // retains original activity keys, so it can borrow the same ports.
-        let model = compile(&self.project, &candidates, generate)?;
+        let model = compile(&self.project, &choices, generate)?;
         let retained = model.activities().len();
         let (plan, pricing) = if generate {
             #[cfg(feature = "highs")]
@@ -411,7 +466,7 @@ impl Document {
                     .select::<crate::pricing::Pricing>(input.pricing.as_deref())?;
                 let search = provider.shared();
                 let plan = model
-                    .solve_generated_by(Default::default(), |r| search(&candidates, r))
+                    .solve_generated_by(Default::default(), |r| search(candidates, r))
                     .map_err(|e| e.to_string())?;
                 (plan, Some(provider.id().to_owned()))
             }
@@ -425,7 +480,7 @@ impl Document {
         summarize(
             &self.catalog,
             &self.project,
-            candidates,
+            choices,
             plan,
             input.automatic,
             pricing,

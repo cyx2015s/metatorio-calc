@@ -67,6 +67,31 @@ pub struct Port {
     pub units: f64,
 }
 
+/// One aggregate throughput limit supplied by an installed mechanism.
+/// A single declaration can be shared by several families. Stable keys
+/// and explicit units prevent accidental double allocation or unit mixing.
+#[derive(Debug, Serialize)]
+pub struct Capacity {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub maximum: f64,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Draw {
+    pub key: String,
+    pub unit: String,
+    /// Contribution at one native unit per second.
+    pub amount: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Choices {
+    pub candidates: Vec<Candidate>,
+    pub capacities: BTreeMap<String, Capacity>,
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Process {
     /// Optional native process identity for exclusions and progress.
@@ -85,6 +110,8 @@ pub struct Process {
     pub site: Option<String>,
     /// Gross ports in physical order. Never reconstructed from LP balances.
     pub ports: Vec<Port>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub draws: Vec<Draw>,
     /// Explicit opt-in before admitting a stochastic or estimated process.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approximation: Option<String>,
@@ -114,8 +141,11 @@ pub trait Mechanism: Send + Sync + 'static {
     type Choice: Serialize + DeserializeOwned + JsonSchema + PartialEq;
     type Settings: DeserializeOwned + JsonSchema;
 
-    fn check_settings(&self, _: Context<'_>, _: &Self::Settings) -> Result<(), String> {
-        Ok(())
+    /// Validate an explicitly configured family even on manual solves.
+    /// The returned limits belong to the problem, regardless of which
+    /// proposals make it into the working set.
+    fn configure(&self, _: Context<'_>, _: &Self::Settings) -> Result<Vec<Capacity>, String> {
+        Ok(Vec::new())
     }
     fn generate(
         &self,
@@ -141,7 +171,7 @@ pub struct Family(Box<dyn Methods>);
 trait Methods: Send + Sync {
     fn choice_schema(&self) -> Value;
     fn settings_schema(&self) -> Value;
-    fn validate(&self, ctx: Context<'_>, data: &Value) -> Result<(), String>;
+    fn configure(&self, ctx: Context<'_>, data: &Value) -> Result<Vec<Capacity>, String>;
     fn expand_line(&self, ctx: Context<'_>, choice: &Value) -> Result<(Value, Process), String>;
     fn generate_all(
         &self,
@@ -150,7 +180,7 @@ trait Methods: Send + Sync {
     ) -> Result<Vec<(Value, Process)>, String>;
 }
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
-    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
+    metatorio_json::from_record(value.clone())
 }
 fn encode<T: Serialize>(value: &T) -> Result<Value, String> {
     let mut value = serde_json::to_value(value).map_err(|e| e.to_string())?;
@@ -177,8 +207,8 @@ impl<M: Mechanism> Methods for M {
     fn settings_schema(&self) -> Value {
         schemars::schema_for!(M::Settings).to_value()
     }
-    fn validate(&self, ctx: Context<'_>, data: &Value) -> Result<(), String> {
-        self.check_settings(ctx, &decode::<M::Settings>(data)?)
+    fn configure(&self, ctx: Context<'_>, data: &Value) -> Result<Vec<Capacity>, String> {
+        Mechanism::configure(self, ctx, &decode::<M::Settings>(data)?)
     }
     fn expand_line(&self, ctx: Context<'_>, choice: &Value) -> Result<(Value, Process), String> {
         resolve(self, ctx, decode::<M::Choice>(choice)?)
@@ -295,12 +325,27 @@ impl Families {
             })
             .collect()
     }
-    pub fn collect(&self, ctx: Context<'_>, automatic: bool) -> Result<Vec<Candidate>, String> {
+    pub fn collect(&self, ctx: Context<'_>, automatic: bool) -> Result<Choices, String> {
         let settings = &ctx.project.rules().parameters;
+        let mut capacities = BTreeMap::new();
         for (kind, value) in settings {
-            self.resolve(kind)?
-                .validate(ctx, value)
-                .map_err(|e| format!("{kind} 生成参数无效，{e}"))?;
+            for supply in self
+                .resolve(kind)?
+                .configure(ctx, value)
+                .map_err(|e| format!("{kind} 参数无效，{e}"))?
+            {
+                if supply.key.trim().is_empty()
+                    || supply.unit.trim().is_empty()
+                    || supply.label.trim().is_empty()
+                    || !crate::order::nonnegative(supply.maximum)
+                {
+                    return Err(format!("机制 {kind} 声明了无效的可用量"));
+                }
+                let key = supply.key.clone();
+                if capacities.insert(key.clone(), supply).is_some() {
+                    return Err(format!("多个来源重复声明容量 {key}"));
+                }
+            }
         }
         let mut result: Vec<Candidate> = Vec::new();
         let mut seen = BTreeMap::new();
@@ -351,7 +396,24 @@ impl Families {
                 }
             }
         }
-        Ok(result)
+        for c in &result {
+            let mut keys = std::collections::BTreeSet::new();
+            for draw in &c.process.draws {
+                let limit = capacities
+                    .get(&draw.key)
+                    .ok_or_else(|| format!("{} 需要先声明容量 {}", c.line.kind, draw.key))?;
+                if draw.unit != limit.unit || !positive(draw.amount) || !keys.insert(&draw.key) {
+                    return Err(format!(
+                        "{} 对容量 {} 的用量、单位无效或重复",
+                        c.line.kind, draw.key
+                    ));
+                }
+            }
+        }
+        Ok(Choices {
+            candidates: result,
+            capacities,
+        })
     }
 }
 

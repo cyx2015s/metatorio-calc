@@ -1,0 +1,349 @@
+//! A game contributor built independently of all vanilla mechanisms and
+//! the installation parser. IDs and quantities are entirely synthetic.
+use ecs_app::App;
+use metatorio_dsp::{
+    Document,
+    mechanism::{self, Capacity, Context, Direction, Draw, Mechanism, Port, Process},
+    order::{Supply, Target},
+};
+use metatorio_games::{Games, Provider, Session, Source};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+fn catalog() -> Vec<u8> {
+    let items=(1..=4).map(|id|json!({"id":id,"name":format!("Part {id}"),"stack":12,"fluid":false,"productive":false})).collect::<Vec<_>>();
+    serde_json::to_vec(
+        &json!({"format":metatorio_dsp::catalog::FORMAT,"items":items,"recipes":[],
+        "fractionation":[],"veins":[],"technologies":[],
+        "equipment":[{"item":3,"power":{"work_j_per_tick":1000,"idle_j_per_tick":0}},
+                     {"item":4,"power":{"work_j_per_tick":2000,"idle_j_per_tick":10}}]}),
+    )
+    .unwrap()
+}
+fn project() -> Value {
+    json!({"targets":[{"item":2,"per_second":4}],"supplies":[{"item":1,"cost":1},{"item":2,"cost":5}],
+       "rules":{"parameters":{"jet":{"air":3}}},
+       "lines":[{"kind":"jet","choice":{"device":3},"max_machines":0.5}]})
+}
+
+fn open(g: &Games, d: Value) -> Result<Session, String> {
+    g.open(
+        "dsp",
+        Source {
+            document: &d.to_string(),
+            data: Some(&catalog()),
+        },
+        "{}",
+    )
+}
+
+// Deliberately omit deny_unknown_fields. Nested extension inputs still
+// have to follow the same named-record contract as the outer envelope.
+#[derive(Serialize, Deserialize, JsonSchema, PartialEq)]
+struct Machine {
+    device: i32,
+    #[serde(default)]
+    inverted: bool,
+    #[serde(skip)]
+    transient: u8,
+}
+#[derive(Deserialize, JsonSchema)]
+struct Air {
+    air: f64,
+}
+
+#[derive(Default)]
+struct Jet {
+    lossy: bool,
+    wrong_unit: bool,
+}
+impl Mechanism for Jet {
+    type Choice = Machine;
+    type Settings = Air;
+
+    fn configure(&self, _: Context<'_>, s: &Air) -> Result<Vec<Capacity>, String> {
+        Ok(vec![Capacity {
+            key: "compressed".into(),
+            label: "Air".into(),
+            unit: "L/s".into(),
+            maximum: s.air,
+        }])
+    }
+    fn generate(&self, _: Context<'_>, _: Option<Air>) -> Result<Vec<Machine>, String> {
+        Ok([3, 4]
+            .map(|device| Machine {
+                device,
+                inverted: false,
+                transient: u8::from(self.lossy),
+            })
+            .into())
+    }
+    fn expand(&self, _: Context<'_>, m: &Machine) -> Result<Process, String> {
+        let (feed, product) = if m.inverted { (2, 1) } else { (1, 2) };
+        Ok(Process {
+            machine: m.device,
+            title: "Jet".into(),
+            unit: "shot".into(),
+            method: None,
+            site: None,
+            machine_seconds: if m.device == 3 { 0.5 } else { 1. },
+            // Three parts pass through and two return. Only one is consumed.
+            ports: vec![
+                Port {
+                    item: feed,
+                    units: 3.,
+                    direction: Direction::Feed,
+                },
+                Port {
+                    item: feed,
+                    units: 2.,
+                    direction: Direction::Return,
+                },
+                Port {
+                    item: product,
+                    units: 1.,
+                    direction: Direction::Product,
+                },
+            ],
+            draws: vec![Draw {
+                key: "compressed".into(),
+                unit: if self.wrong_unit { "L/min" } else { "L/s" }.into(),
+                amount: 1.,
+            }],
+            approximation: None,
+        })
+    }
+}
+
+fn application(jet: Jet) -> App {
+    let mut app = App::new()
+        .add(metatorio_dsp::contracts)
+        .add(metatorio_dsp::tools::install);
+    app.provide::<Provider>(mechanism::provider(
+        "jet",
+        "Spray",
+        "An independent contributor",
+        jet,
+    ));
+    app
+}
+
+fn games() -> Games {
+    application(Jet::default())
+        .try_finish(Games::assemble)
+        .unwrap()
+}
+
+#[test]
+fn rejected_edits_and_noops_leave_the_original_world_unchanged() {
+    let g = games();
+    let session = open(&g, project()).unwrap();
+    let doc = session.read::<Document>().unwrap();
+    let entity = doc.project().world().iter::<Target>().next().unwrap().0;
+    let schema = session.run(Some("trade"), None, "{}").unwrap().result;
+    assert!(
+        schema["properties"]["item"]["oneOf"][0]["title"]
+            .as_str()
+            .unwrap()
+            .contains("Part")
+    );
+    let edit = |action: &str| session.edited("trade", None, action);
+    assert!(edit(r#"{"item":"2","action":"remove_target"}"#).is_err());
+    assert!(
+        edit(r#"{"item":"2","action":"deliver","per_second":4}"#)
+            .unwrap()
+            .is_none()
+    );
+    let changed = edit(r#"{"item":"2","action":"deliver","per_second":2}"#)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        doc.project()
+            .world()
+            .get::<Target>(entity)
+            .unwrap()
+            .per_second,
+        4.
+    );
+    let next = changed.read::<Document>().unwrap();
+    assert!(std::ptr::eq(doc.catalog(), next.catalog()));
+    assert_eq!(
+        next.project()
+            .world()
+            .get::<Target>(entity)
+            .unwrap()
+            .per_second,
+        2.
+    );
+    let bought = changed
+        .edited(
+            "trade",
+            None,
+            r#"{"item":"1","action":"buy","unit_cost":0,"per_second":0}"#,
+        )
+        .unwrap()
+        .unwrap();
+    let reopened = open(
+        &g,
+        serde_json::from_str(&bought.save().unwrap().document).unwrap(),
+    )
+    .unwrap();
+    let d = reopened.read::<Document>().unwrap();
+    assert_eq!(d.project().world().iter::<Supply>().count(), 2);
+    let input = d
+        .project()
+        .world()
+        .iter::<Supply>()
+        .find(|(_, s)| s.item == 1)
+        .unwrap()
+        .1;
+    assert_eq!((input.cost, input.max_per_second), (0., Some(0.)));
+}
+
+#[test]
+fn a_matching_signature_cannot_erase_an_input_or_duplicate_a_limit() {
+    let g = games();
+    for wrong in [json!([3, false]), json!({"device":3,"ignored":1})] {
+        let mut p = project();
+        p["lines"][0]["choice"] = wrong;
+        assert!(open(&g, p).is_err());
+    }
+    let mut d = project();
+    d["rules"]["parameters"]["jet"]["extra"] = json!(true);
+    assert!(open(&g, d).is_err());
+    let mut d = project();
+    d["rules"] = json!({});
+    assert!(open(&g, d).err().unwrap().contains("compressed"));
+    let mut d = project();
+    d["lines"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"jet","choice":{"device":3,"inverted":false}}));
+    assert!(open(&g, d).err().unwrap().contains("重复产线"));
+    let bad = application(Jet {
+        wrong_unit: true,
+        ..Default::default()
+    })
+    .try_finish(Games::assemble)
+    .unwrap();
+    assert!(open(&bad, project()).err().unwrap().contains("单位"));
+    let mut both = application(Jet::default());
+    both.provide::<Provider>(mechanism::provider(
+        "other",
+        "Other",
+        "Conflicting resource owner",
+        Jet::default(),
+    ));
+    let mut d = project();
+    d["rules"]["parameters"]["other"] = json!({"air":3});
+    assert!(
+        open(&both.try_finish(Games::assemble).unwrap(), d)
+            .err()
+            .unwrap()
+            .contains("重复声明")
+    );
+}
+
+#[cfg(any(feature = "microlp", feature = "highs"))]
+#[test]
+fn manual_run_respects_machine_seconds_and_keeps_the_return_loop() {
+    let s = open(&games(), project()).unwrap();
+    let a = s.run(None, None, "{}").unwrap().result;
+    assert_eq!(a["active_machines"], 0.5);
+    assert_eq!(a["rated_kw"], 30.);
+    assert_eq!(a["objective"], 16.5);
+    assert_eq!(a["balances"][0]["feed"], 3.);
+    assert_eq!(a["balances"][0]["returned"], 2.);
+    assert_eq!(a["balances"][0]["purchase"], 1.);
+    assert_eq!(a["capacities"][0]["used"], 1.);
+    assert_eq!(a["recirculated"], json!([1]));
+}
+
+#[cfg(feature = "highs")]
+mod pricing {
+    use super::*;
+    use metatorio_dsp::pricing::Pricing;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn independent_reverse_scan_respects_shared_cap_machine_limit_and_replay() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let heard = calls.clone();
+        let mut app = application(Jet::default());
+        app.provide::<Provider>(
+            Provider::new::<Pricing>(
+                "reverse",
+                "Reverse",
+                "One improving choice at a time",
+                Arc::new(move |_, round| {
+                    heard.fetch_add(1, Ordering::Relaxed);
+                    let mut last = None;
+                    for (key, _) in round.omitted() {
+                        if round.reduced_cost(key)? < 0. {
+                            last = Some(key);
+                        }
+                    }
+                    Ok(last.into_iter().collect())
+                }),
+            )
+            .preferred(),
+        );
+        app.provide::<Provider>(Provider::new::<Pricing>(
+            "stop",
+            "Stop",
+            "False certificate",
+            Arc::new(|_, _| Ok(vec![])),
+        ));
+        let g = app.try_finish(Games::assemble).unwrap();
+        let doc = open(&g, project()).unwrap();
+        let solve = |o: &str| doc.run(None, None, o).map(|r| r.result);
+        let full = solve(r#"{"automatic":true,"method":"full"}"#).unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        let columns = solve(r#"{"automatic":true}"#).unwrap();
+        assert!(calls.load(Ordering::Relaxed) > 0);
+        assert_eq!(columns["pricing"], "reverse");
+        assert_eq!(columns["objective"], 10.5);
+        assert_eq!(columns["capacities"][0]["used"], 3.);
+        for field in [
+            "objective",
+            "rated_kw",
+            "active_machines",
+            "balances",
+            "capacities",
+        ] {
+            assert_eq!(columns[field], full[field]);
+        }
+        let changed = doc.edited("adopt", None, "{}").unwrap().unwrap();
+        let saved: Value = serde_json::from_str(&changed.save().unwrap().document).unwrap();
+        assert_eq!(saved["lines"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["lines"][0]["max_machines"], 0.5);
+        let reopened = open(&g, saved).unwrap();
+        assert_eq!(
+            reopened.run(None, None, "{}").unwrap().result["objective"],
+            10.5
+        );
+        assert!(reopened.edited("adopt", None, "{}").unwrap().is_none());
+        assert!(
+            solve(r#"{"automatic":true,"pricing":"stop"}"#)
+                .unwrap_err()
+                .contains("missed an improving")
+        );
+    }
+
+    #[test]
+    fn generated_choices_must_survive_the_actual_editor_codec() {
+        let g = application(Jet {
+            lossy: true,
+            ..Jet::default()
+        })
+        .try_finish(Games::assemble)
+        .unwrap();
+        let doc = open(&g, project()).unwrap();
+        let result = doc.run(None, None, r#"{"automatic":true,"method":"full"}"#);
+        assert!(result.err().unwrap().contains("不能无损"));
+    }
+}

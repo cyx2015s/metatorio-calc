@@ -269,6 +269,70 @@ def check_transport(client):
     print("Transport: closed-loop feed 100/s, return 99/s, purchase 1/s. Site and integer boundaries passed")
 
 
+def check_outlets(client, iron):
+    for method in ("full", "columns"):
+        for machine, source, short in [(2301, "direct", 1), (2316, "station", 0)]:
+            order = {"targets": goals({1001: 150}), "sites": iron["sites"],
+                     "rules": {"mining_speed": 50, "machines": [machine]}}
+            request = {"solve": {"method": method, "automatic": True}, "transport": {"belt": 2001}}
+            result = client.run(order, request, "transport")
+            site, = result["sites"]
+            assert site["shortfall"] == short and site["by_work"] == 1
+            outlet = site["machines"][0]["outlet"]
+            assert outlet["source"] == source
+            if machine == 2301:
+                # Even the fastest four-stacked belt cannot evacuate 150/s.
+                # The chosen 6/s trunk must not be imposed at the outlet.
+                assert outlet["per_machine"] == 1 and outlet["optimistic_belt_capacity"] == 120
+                assert site["minimum"] == 2
+                assert client.run(order, {**request, "require_site_capacity": True}, "transport", ok=False)
+                order["sites"] = [{**iron["sites"][0], "positions": 2}]
+                client.run(order, {**request, "require_site_capacity": True}, "transport")
+            else:
+                assert site["notes"]
+    print("Outlets: one drill by load, two positions by direct port, independent station path")
+
+
+def check_exchange(client):
+    order = json.loads((ROOT / "crates/metatorio-dsp-logistics/examples/collector.json").read_text("utf8"))
+    assert "exchange" in client.run(order, preference="dsp/mechanisms=make+extract", ok=False)
+    assert "grid.surplus" in client.run({**order, "rules": {}}, ok=False)
+    for method in ("full", "columns"):
+        for auto in (False, True):
+            trial = {**order, "lines": [] if auto else order["lines"]}
+            options = {"automatic": auto, "method": method}
+            plan = client.run(trial, options)
+            # 20 filled accumulators per orbital collector at one every
+            # 200 seconds. 540 MJ each at 54 MW requires exactly one hub.
+            hub, = [l for l in plan["lines"] if l["candidate"]["line"]["kind"] == "exchange"]
+            close(hub["activity_per_second"], Fraction(1, 10))
+            close(hub["machines"], 1)
+            close(hub["candidate"]["rated_kw"], 0)
+            close(balance(plan, 2207)["product"], Fraction(1, 10))
+            close(balance(plan, 2206)["purchase"], Fraction(1, 10))
+            grid, = plan["capacities"]
+            assert grid["key"] == "grid.surplus"
+            close(grid["used"], 54000)
+            assert plan["rated_kw"] < 200
+            small = {"parameters": {"exchange": {"mode": "charge", "available_kw": 53999}}}
+            assert "infeasible" in client.run({**trial, "rules": small}, options, ok=False)
+            reverse = {"targets": goals({2206: 0.1}), "supplies": supply(2207),
+                       "rules": {"parameters": {"exchange": {"mode": "discharge", "available_kw": 54000}}},
+                       "lines": [] if auto else [{"kind": "exchange", "choice": {"mode": "discharge", "machine": 2209}}]}
+            discharged = client.run(reverse, options)
+            close(discharged["active_machines"], 1)
+            assert discharged["capacities"][0]["key"] == "grid.demand"
+            close(discharged["capacities"][0]["used"], 54000)
+        # Rationing power changes the optimum between charging and buying
+        # filled accumulators. A pricing implementation ignoring this row loses.
+        capped = {"targets": goals({2207: 0.2}), "supplies": supply(2206) + [{"item": 2207, "cost": 50}],
+                  "rules": order["rules"]}
+        mix = client.run(capped, {"method": method, "automatic": True})
+        close(mix["objective"], 6)
+        close(balance(mix, 2207)["purchase"], Fraction(1, 10))
+    print("Energy exchange: charge, discharge, transportable storage, scarce external power and mixed purchases")
+
+
 def check_stdio(client, iron):
     proc = subprocess.Popen([client.exe, "game-stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, env=client.env)
@@ -333,6 +397,8 @@ def main():
         iron = check_plans(client)
         check_progress(client, iron)
         check_transport(client)
+        check_outlets(client, iron)
+        check_exchange(client)
         if args.stdio:
             check_stdio(client, iron)
         if args.all_devices:

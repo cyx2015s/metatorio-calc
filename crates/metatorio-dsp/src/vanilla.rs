@@ -84,6 +84,7 @@ impl Mechanism for Manufacture {
             machine_seconds: f64::from(r.ticks) / (TICKS_PER_SECOND * a.speed),
             site: None,
             ports,
+            draws: Vec::new(),
             approximation: None,
         })
     }
@@ -135,6 +136,7 @@ impl Mechanism for Extraction {
             unit: "件".into(),
             machine_seconds,
             site: Some(site.id.clone()),
+            draws: Vec::new(),
             approximation: None,
             ports: vec![Port {
                 item,

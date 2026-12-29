@@ -8,9 +8,16 @@ use serde::de::{
 };
 use std::{convert::identity, fmt};
 
-pub(super) fn arguments<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
-    let value = metatorio_json::parse_native(raw).map_err(|e| e.to_string())?;
-    metatorio_json::reject_unknown(Named(value)).map_err(|e| e.to_string())
+/// Decode named records without accepting positional structs or silently
+/// dropping fields unknown to a plugin. Native integer widths are preserved.
+pub fn parse_record<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
+    let value = crate::parse_native(raw).map_err(|e| e.to_string())?;
+    from_record(value)
+}
+
+/// Apply the same rules to a deferred extension payload in a checked document.
+pub fn from_record<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, String> {
+    crate::reject_unknown(Named(value)).map_err(|e| e.to_string())
 }
 
 struct Named<T>(T);
@@ -151,7 +158,7 @@ impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Named<A> {
 
 #[cfg(test)]
 mod tests {
-    use super::arguments;
+    use super::parse_record as arguments;
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
 

@@ -2,6 +2,7 @@
 //! Algorithms can share a trunk between compatible ports, but cannot submit
 //! their own solve, alter the rates, change capacity or omit any port.
 use crate::Transport;
+mod outlets;
 use ecs_app::App;
 use metatorio_dsp::{
     Document, GAME,
@@ -9,6 +10,7 @@ use metatorio_dsp::{
     model::{Answer, Solve},
 };
 use metatorio_games::{Capability, Operation, Provider, Selected, Service};
+pub use outlets::{Outlet, OutletBound, SiteBound};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -68,6 +70,7 @@ pub struct Delivery {
     pub cuts: Vec<Cut>,
     pub boundary: Vec<Boundary>,
     pub trunks: Vec<Trunk>,
+    pub sites: Vec<SiteBound>,
     pub scope: String,
 }
 
@@ -94,6 +97,22 @@ impl Operation for DeliveryAnalysis {
             let mut view = d.plan.view();
             view.notes.push(d.scope.clone());
             view.fact("单带运力", format!("{} /s", number(d.capacity)));
+            view.table(
+                "矿区交付下界",
+                ["地点", "按负荷安装", "含直连口", "可用位置", "缺口"],
+                &d.sites,
+                |s| {
+                    [
+                        s.site.clone(),
+                        s.by_work.to_string(),
+                        s.minimum.to_string(),
+                        s.available.to_string(),
+                        s.shortfall.to_string(),
+                    ]
+                },
+            );
+            view.notes
+                .extend(d.sites.iter().flat_map(|s| s.notes.iter().cloned()));
             view.table(
                 "设备输送截面",
                 ["物品", "方向", "件/秒", "最少带数"],
@@ -188,9 +207,10 @@ pub fn requirements(
 ) -> Result<Delivery, String> {
     let capacity = input.transport.capacity(doc.context())?;
     let plan = doc.evaluate(input.solve)?;
-    if input.require_site_capacity && plan.sites.iter().any(|s| s.shortfall > 0) {
+    let sites = outlets::check(doc, &plan, input.require_site_capacity)?;
+    if input.require_site_capacity && sites.iter().any(|s| s.shortfall > 0) {
         return Err(
-            "当前连续方案按机型取整后采集位置不足，请调整设备或约束。未搜索其他整数方案。".into(),
+            "当前连续方案按机型取整并检查直连口后采集位置不足，请调整设备或约束。未搜索其他整数方案。".into(),
         );
     }
     let mut cuts = Vec::new();
@@ -230,8 +250,8 @@ pub fn requirements(
         }
     }
     let trunks = verify(&cuts, capacity, route(&cuts, capacity)?)?;
-    Ok(Delivery{plan,reference:input.transport,capacity,cuts,boundary,trunks,
-        scope:"设备端口、参考干线和厂界为不同截面的满带下界，不能相加。回路需单独接回和补料，未排布分拣器、合流和空间位置。".into()})
+    Ok(Delivery{plan,reference:input.transport,capacity,cuts,boundary,trunks,sites,
+        scope:"设备端口、参考干线和厂界为不同截面的满带下界，不能相加。直连采集设备按最快已解锁带四叠估计乐观上限，未验集装能力。回路需单独接回和补料，未排布分拣器、合流和空间位置。".into()})
 }
 
 fn shared(cuts: &[Cut], _: f64) -> Result<Vec<Vec<usize>>, String> {

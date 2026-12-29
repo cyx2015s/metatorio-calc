@@ -12,8 +12,7 @@ use std::any::{Any, TypeId};
 mod directory;
 mod schema;
 pub use directory::{DataRoot, DirectoryImport};
-mod arguments;
-use arguments::arguments;
+use metatorio_json::parse_record as arguments;
 mod editing;
 pub use editing::{CopyRequest, EditReply, EditRequest, Editable, Editor, SavedDocument, Writable};
 

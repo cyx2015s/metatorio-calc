@@ -84,6 +84,19 @@ impl Answer {
                 ]
             },
         );
+        v.table(
+            "共享额度",
+            ["名称", "已用", "上限", "单位"],
+            &self.capacities,
+            |row| {
+                [
+                    row.capacity.label.clone(),
+                    number(row.used),
+                    number(row.capacity.maximum),
+                    row.capacity.unit.clone(),
+                ]
+            },
+        );
         v
     }
 }

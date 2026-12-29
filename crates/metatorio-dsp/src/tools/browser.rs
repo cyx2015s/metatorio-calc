@@ -23,6 +23,8 @@ pub struct ItemMatch<'a> {
     pub power: Option<&'a Power>,
     pub belt: Option<&'a Belt>,
     pub fractionator: Option<&'a Fractionator>,
+    pub exchanger: Option<&'a Exchanger>,
+    pub connections: Option<&'a Connections>,
     pub construction: Option<&'a [i32]>,
     pub equipment_unlocked: Option<bool>,
 }
@@ -76,6 +78,8 @@ fn browse(doc: &Document, input: Lookup) -> Result<Matches<'_>, String> {
             power: w.get(e),
             belt: w.get(e),
             fractionator: w.get(e),
+            exchanger: w.get(e),
+            connections: w.get(e),
             construction,
             equipment_unlocked: construction.map(|_| doc.context().equipment_unlocked(it.id)),
         });

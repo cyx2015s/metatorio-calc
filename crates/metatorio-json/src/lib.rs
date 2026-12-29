@@ -1,7 +1,9 @@
 //! Preserve JSON value types at extension boundaries. Serde's
 //! ordinary Value decoder keeps the last duplicate key, can round out-of-range
 //! integer IDs, and can turn a very small, nonzero rate into zero.
+mod named;
 mod records;
+pub use named::{from_record, parse_record};
 use serde::de::{self, Deserializer, Error, MapAccess, SeqAccess};
 use serde_json::{Map, Value, value::RawValue};
 use std::fmt;

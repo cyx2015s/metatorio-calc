@@ -3,13 +3,14 @@
 use ecs_app::App;
 use metatorio_dsp::{
     catalog::{Belt, Fractionation, Fractionator},
-    mechanism::{Context, Direction, Mechanism, Port, Process, machines, provider},
+    mechanism::{Capacity, Context, Direction, Mechanism, Port, Process, machines, provider},
 };
 use metatorio_games::Provider;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub mod delivery;
+pub mod energy;
 
 fn single() -> u8 {
     1
@@ -60,8 +61,9 @@ impl Mechanism for ReturnLoop {
     type Settings = Transport;
     type Choice = Loop;
 
-    fn check_settings(&self, ctx: Context<'_>, s: &Transport) -> Result<(), String> {
-        s.capacity(ctx).map(drop)
+    fn configure(&self, ctx: Context<'_>, s: &Transport) -> Result<Vec<Capacity>, String> {
+        s.capacity(ctx)?;
+        Ok(vec![])
     }
     /// A belt choice is a real physical assumption. With no configuration
     /// there are no automatic tower choices. Manual loops remain available.
@@ -131,6 +133,7 @@ impl Mechanism for ReturnLoop {
                     units: f64::from(f.successes),
                 },
             ],
+            draws: Vec::new(),
             approximation: Some(message.into()),
         })
     }
@@ -146,5 +149,6 @@ pub fn install_loops(app: &mut App) {
 }
 pub fn install(app: &mut App) {
     install_loops(app);
+    energy::install(app);
     delivery::install(app);
 }

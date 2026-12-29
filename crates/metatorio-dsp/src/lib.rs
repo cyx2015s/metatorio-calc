@@ -15,7 +15,7 @@ pub mod vanilla;
 
 use catalog::Catalog;
 use ecs_app::App;
-use mechanism::{Candidate, Context, Families, Mechanisms};
+use mechanism::{Choices, Context, Families, Mechanisms};
 use metatorio_games::{Editable, Empty, Game, Games, Service, Slots, Source, Writable};
 use order::{Draft, Project};
 use std::sync::Arc;
@@ -69,7 +69,7 @@ impl Document {
             project: &self.project,
         }
     }
-    pub fn candidates(&self, automatic: bool) -> Result<Vec<Candidate>, String> {
+    pub fn candidates(&self, automatic: bool) -> Result<Choices, String> {
         self.families.collect(self.context(), automatic)
     }
     pub fn mechanisms(&self) -> Vec<mechanism::FamilyInfo> {
@@ -98,8 +98,7 @@ impl metatorio_games::Document for Document {
         source: Source<'_>,
         _: Empty,
     ) -> Result<Self, String> {
-        let file = metatorio_json::parse_native(source.document)
-            .and_then(serde_json::from_value)
+        let file = metatorio_json::parse_record(source.document)
             .map_err(|e| format!("戴森球计划工程无效，{e}"))?;
         let catalog = Catalog::read(source.data.ok_or("缺少戴森球计划原型数据")?)?;
         Self {

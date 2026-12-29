@@ -238,8 +238,7 @@ fn positive(x: f64) -> bool {
 impl Catalog {
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| "原型数据需要 UTF-8 格式")?;
-        let data = metatorio_json::parse_native(text)
-            .and_then(serde_json::from_value)
+        let data = metatorio_json::parse_record(text)
             .map_err(|e| format!("戴森球计划配套数据无效，{e}"))?;
         Self::from_data(data)
     }
