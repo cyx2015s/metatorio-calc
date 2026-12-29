@@ -1,9 +1,15 @@
-//! Fixed fluid boxes, independent of crafting fluidbox indices. The typed
-//! data store intentionally skips pipe_connections. Read every physical
-//! face before accepting a unit for direct contact.
-use super::{Direction, FluidPortDef, FluidPortKind, FluidPortRegistry};
+//! Fixed operation and energy interfaces are separate from recipe slots.
+//! Direct contact requires every face to be representable.
+use super::{FluidPortDef, FluidPortKind, FluidPortRegistry, connection};
 use crate::PortRole;
-use serde_json::Value;
+use metatorio_data::{
+    BoilerComponent, BurnerGeneratorComponent, FluidBox, GeneratorComponent,
+    store::{
+        PrototypeStore,
+        placement::{BoxContacts, FluidContacts},
+    },
+    types::{BoilerMode, EnergySource},
+};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -24,104 +30,88 @@ impl FluidPortRegistry {
     }
 }
 
-fn face(conn: &Value) -> Option<FluidPortDef> {
-    if conn.get("connection_type").is_some_and(|v| v != "normal")
-        || conn
-            .get("connection_category")
-            .is_some_and(|v| v != "default")
-        || [
-            "positions",
-            "alt_position",
-            "alt_direction",
-            "linked_connection_id",
-        ]
-        .iter()
-        .any(|key| conn.get(key).is_some())
-        || conn.get("max_underground_distance").is_some_and(|v| v != 0)
-    {
-        return None;
-    }
-    let direction = Direction::from_u8(conn["direction"].as_u64()?.try_into().ok()?)?;
-    let kind = match conn.get("flow_direction").map(Value::as_str) {
-        None | Some(Some("input-output")) => FluidPortKind::InputOutput,
-        Some(Some("input")) => FluidPortKind::Input,
-        Some(Some("output")) => FluidPortKind::Output,
-        _ => return None,
-    };
-    let p = &conn["position"];
-    let position = if let Some([x, y]) = p.as_array().map(Vec::as_slice) {
-        (x.as_f64()?, y.as_f64()?)
-    } else {
-        (p["x"].as_f64()?, p["y"].as_f64()?)
-    };
-    Some(FluidPortDef {
-        kind,
-        position,
-        direction,
-    })
-}
-
-fn parse(raw: &Value, role: PortRole, output: bool) -> Option<DeviceBox> {
+fn parse(
+    storage: &FluidBox,
+    contacts: Option<&BoxContacts>,
+    role: PortRole,
+    output: bool,
+) -> Option<DeviceBox> {
     let expected = if output { "output" } else { "input" };
-    if raw["production_type"].as_str()? != expected {
+    if storage.production_type.as_deref()? != expected {
         return None;
     }
-    let faces = raw["pipe_connections"]
-        .as_array()?
+    let faces = contacts?
+        .connections
         .iter()
-        .map(face)
+        .map(|c| connection(c, FluidPortKind::InputOutput).ok())
         .collect::<Option<Vec<_>>>()?;
-    let extent = match raw.get("max_pipeline_extent") {
-        None => None,
-        Some(value) => Some(value.as_i64()?.try_into().ok()?),
-    };
+    let extent = storage
+        .max_pipeline_extent
+        .map(i32::try_from)
+        .transpose()
+        .ok()?;
     (!faces.is_empty()).then_some(DeviceBox {
         role,
         output,
-        filter: match raw.get("filter") {
-            None => None,
-            Some(v) => Some(v.as_str()?)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-        },
+        filter: storage.filter.clone().filter(|s| !s.is_empty()),
         extent,
         faces,
     })
 }
 
-pub(super) fn load(dump: &Value) -> HashMap<String, Vec<DeviceBox>> {
+pub(super) fn load(store: &PrototypeStore) -> HashMap<String, Vec<DeviceBox>> {
     let mut result = HashMap::new();
-    for cat in ["generator", "boiler"] {
-        let Some(devices) = dump[cat].as_object() else {
+    for (record, c) in store.query::<FluidContacts>() {
+        let (inlet, outlet, source) = if let Some(boiler) = record.component::<BoilerComponent>() {
+            // A boiler may declare an output despite heating in place.
+            (
+                &boiler.fluid_box,
+                matches!(boiler.mode, Some(BoilerMode::OutputToSeparatePipe))
+                    .then_some(&boiler.output_fluid_box),
+                Some(&boiler.energy_source),
+            )
+        } else if let Some(generator) = record.component::<GeneratorComponent>() {
+            (
+                &generator.fluid_box,
+                generator.output_fluid_box.as_ref(),
+                None,
+            )
+        } else {
             continue;
         };
-        result.extend(devices.iter().filter_map(|(name, raw)| {
-            let mut boxes = Vec::new();
-            let mut add = |device: &Value, role, separate: bool| -> Option<()> {
-                boxes.push(parse(&device["fluid_box"], role, false)?);
-                if separate && let Some(out) = device.get("output_fluid_box") {
-                    boxes.push(parse(out, role, true)?);
-                }
-                Some(())
+        let mut boxes = Vec::new();
+        let Some(input) = parse(inlet, c.primary.as_deref(), PortRole::Operation, false) else {
+            continue;
+        };
+        boxes.push(input);
+        if let Some(outlet) = outlet {
+            let Some(output) = parse(outlet, c.output.as_deref(), PortRole::Operation, true) else {
+                continue;
             };
-            // BoilerPrototype requires an output_fluid_box even when it is
-            // unused. In-box heating is the default if mode is absent.
-            let separate = cat != "boiler" || raw["mode"] == "output-to-separate-pipe";
-            add(raw, PortRole::Operation, separate)?;
-            let source = &raw["energy_source"];
-            if source["type"] == "fluid" {
-                add(source, PortRole::Fuel, true)?;
+            boxes.push(output);
+        }
+        if let Some(EnergySource::Fluid(energy)) = source {
+            let Some(fuel) = parse(
+                &energy.fluid_box,
+                c.energy.as_deref(),
+                PortRole::Fuel,
+                false,
+            ) else {
+                continue;
+            };
+            boxes.push(fuel);
+            if let Some(outlet) = &energy.output_fluid_box {
+                let Some(spent) = parse(outlet, c.spent.as_deref(), PortRole::Fuel, true) else {
+                    continue;
+                };
+                boxes.push(spent);
             }
-            Some((name.clone(), boxes))
-        }));
+        }
+        result.insert(record.name.clone(), boxes);
     }
-    // Burner generators use item fuel and have no fluid connection. Record
-    // the positive evidence, distinct from an unsupported/unknown port.
-    if let Some(raw) = dump["burner-generator"].as_object() {
-        for (name, generator) in raw {
-            if generator.get("fluid_box").is_none() && generator.get("output_fluid_box").is_none() {
-                result.insert(name.clone(), Vec::new());
-            }
+    for (r, _) in store.query::<BurnerGeneratorComponent>() {
+        if r.component::<FluidContacts>().is_none() {
+            result.insert(r.name.clone(), Vec::new());
         }
     }
     result

@@ -1,15 +1,15 @@
 //! Inventory roles used by direct-discharge fan-in. A recipe inventory
 //! alone is never evidence of a readable, general-purpose buffer.
-use super::{CraftingEntity, FluidPortRegistry};
+use super::{FluidPortRegistry, flags, footprint, visible};
 use metatorio_core::{
     NORMAL_QUALITY, accessibility::Accessible, planet::surface_condition_satisfied,
 };
 use metatorio_data::{
-    ContainerComponent, EntityComponent, RecipeComponent, RocketSiloComponent,
-    store::{PrototypeGroup, PrototypeStore},
-    types::InventoryType,
+    AssemblingMachineComponent, ContainerComponent, CraftingMachineComponent, EntityComponent,
+    ItemComponent, RecipeComponent, RocketSiloComponent,
+    store::{PrototypeGroup, PrototypeRecord, PrototypeStore},
+    types::{EnergySource, Ingredient, InventoryType},
 };
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default, Clone)]
@@ -40,132 +40,93 @@ pub(crate) struct Setting<'a> {
 }
 
 impl Cargo {
-    fn load(dump: &Value, proto: &Value) -> Option<Self> {
-        // Only the independent, manual space-platform cargo hold. The
-        // pre-Space-Age launch slot can have different acceptance rules.
-        if proto["launch_to_space_platforms"] != true
-            || proto["energy_source"]["type"] != "electric"
-            || proto["rocket_parts_required"].as_u64()? == 0
+    fn load(
+        store: &PrototypeStore,
+        r: PrototypeRecord<'_>,
+        silo: &RocketSiloComponent,
+    ) -> Option<Self> {
+        // Only the independent manual platform hold. Its fixed recipe
+        // must not consume the incoming stream under the selected tier.
+        let machine = r.component::<CraftingMachineComponent>()?;
+        let fixed = r.component::<AssemblingMachineComponent>()?;
+        if !silo.launch_to_space_platforms
+            || !matches!(machine.energy_source, EnergySource::Electric(_))
+            || silo.rocket_parts_required == 0
+            || fixed.fixed_recipe.is_empty()
         {
             return None;
         }
-        let recipe = proto["fixed_recipe"].as_str()?;
-        let raw = &dump["recipe"][recipe];
-        if recipe.is_empty() || raw["hidden"] == true {
+        let recipe = store
+            .get(PrototypeGroup::Recipe, &fixed.fixed_recipe)?
+            .component::<RecipeComponent>()?;
+        if recipe.hidden {
             return None;
         }
         let mut ingredients = BTreeSet::new();
-        for ingredient in raw["ingredients"].as_array()? {
-            // Do not silently equate an ingredient's quality to the
-            // recipe tier when the prototype shifts or clamps it.
-            if ingredient["type"] != "item"
-                || ingredient["amount"].as_u64()? == 0
-                || ingredient.get("quality_min").is_some()
-                || ingredient.get("quality_max").is_some()
-                || ingredient.get("quality_change").is_some_and(|v| v != 0)
+        for ingredient in &recipe.ingredients {
+            let Ingredient::Item(item) = ingredient else {
+                return None;
+            };
+            if item.amount == 0
+                || item.quality_min.is_some()
+                || item.quality_max.is_some()
+                || item.quality_change != 0
             {
                 return None;
             }
-            ingredients.insert(ingredient["name"].as_str()?.to_owned());
+            ingredients.insert(item.name.clone());
         }
-        let fixed_quality = match proto.get("fixed_quality") {
-            Some(v) => Some(v.as_str()?.to_owned()),
-            None => None,
-        };
         (!ingredients.is_empty()).then(|| Self {
-            recipe: recipe.to_owned(),
-            fixed_quality,
+            recipe: fixed.fixed_recipe.clone(),
+            fixed_quality: fixed.fixed_quality.clone(),
             ingredients,
         })
     }
 }
 
 impl Catalog {
-    pub(super) fn load(dump: &Value) -> Self {
-        let mut tiers: Vec<_> = dump["quality"]
-            .as_object()
-            .into_iter()
-            .flat_map(|t| t.iter())
-            .filter(|(_, v)| v["hidden"] != true)
-            .filter_map(|(n, v)| Some((v["level"].as_u64()?, n.clone())))
+    pub(super) fn load(store: &PrototypeStore) -> Self {
+        // Only a tier in the actual quality progression can be selected.
+        let qualities = store
+            .quality_order()
+            .iter()
+            .filter(|q| store.get(PrototypeGroup::Quality, q).is_some_and(visible))
+            .cloned()
             .collect();
-        tiers.sort();
+        let placeable: BTreeSet<_> = store
+            .query::<ItemComponent>()
+            .filter(|(_, i)| !i.hidden && !i.place_result.is_empty())
+            .map(|(_, i)| i.place_result.as_str())
+            .collect();
         let mut inventories = BTreeMap::new();
-        let mut visible = BTreeSet::new();
-        for &(kind, components) in metatorio_data::COMPONENT_LIST {
-            if components.contains(&"ItemComponent")
-                && let Some(items) = dump[kind].as_object()
+        for name in placeable {
+            let Some(r) = store.entity(name) else {
+                continue;
+            };
+            let flags = flags(r);
+            if !visible(r) || flags.not_on_map || flags.off_grid || flags.not_selectable {
+                continue;
+            }
+            let Some(size) = footprint(r) else { continue };
+            let cargo = if let Some(silo) = r.component::<RocketSiloComponent>() {
+                let Some(guard) = Cargo::load(store, r, silo) else {
+                    continue;
+                };
+                Some(guard)
+            } else if r.type_ == "container"
+                && let Some(c) = r.component::<ContainerComponent>()
+                && c.inventory_size > 0
+                && !matches!(c.inventory_type, Some(InventoryType::WithCustomStackSize))
             {
-                visible.extend(
-                    items
-                        .values()
-                        .filter(|v| v["hidden"] != true)
-                        .filter_map(|v| v["place_result"].as_str()),
-                );
-            }
-        }
-        for kind in ["container", "rocket-silo"] {
-            for (name, proto) in dump[kind].as_object().into_iter().flatten() {
-                if !visible.contains(name.as_str())
-                    || proto["hidden"] == true
-                    || proto["flags"].as_array().is_some_and(|flags| {
-                        flags.iter().any(|f| {
-                            matches!(
-                                f.as_str(),
-                                Some(
-                                    "not-blueprintable"
-                                        | "not-on-map"
-                                        | "placeable-off-grid"
-                                        | "not-selectable-in-game"
-                                )
-                            )
-                        })
-                    })
-                {
-                    continue;
-                }
-                let Some(size) = CraftingEntity::from_raw(proto, kind).size else {
-                    continue;
-                };
-                if [("tile_width", size.0), ("tile_height", size.1)]
-                    .iter()
-                    .any(|&(k, n)| {
-                        proto
-                            .get(k)
-                            .is_some_and(|v| v.as_i64() != Some(i64::from(n)))
-                    })
-                {
-                    continue;
-                }
-                let cargo = if kind == "rocket-silo" {
-                    let Some(guard) = Cargo::load(dump, proto) else {
-                        continue;
-                    };
-                    Some(guard)
-                } else {
-                    if !proto["inventory_size"].as_u64().is_some_and(|v| v > 0)
-                        || proto.get("inventory_type").is_some_and(|v| {
-                            !matches!(
-                                v.as_str(),
-                                Some(
-                                    "normal"
-                                        | "with_bar"
-                                        | "with_filters_and_bar"
-                                        | "with_weight_limit"
-                                )
-                            )
-                        })
-                    {
-                        continue;
-                    }
-                    None
-                };
-                inventories.insert(name.clone(), Inventory { size, cargo });
-            }
+                None
+            } else {
+                continue;
+            };
+            inventories.insert(name.to_owned(), Inventory { size, cargo });
         }
         Self {
             inventories,
-            qualities: tiers.into_iter().map(|(_, k)| k).collect(),
+            qualities,
         }
     }
 
@@ -205,7 +166,7 @@ impl Catalog {
         let selected = self.qualities.iter().find(|q| {
             guard.fixed_quality.as_ref().is_none_or(|fixed| fixed == *q)
                 && items.iter().all(|k| {
-                    let (item, tier) = k.split_once('@').unwrap_or((k, NORMAL_QUALITY));
+                    let (item, tier) = crate::extract::item_parts(k);
                     !guard.ingredients.contains(item) || tier != q.as_str()
                 })
         })?;
@@ -294,7 +255,7 @@ impl Inventory {
         };
         let mut mass = 0.;
         for item in items {
-            let key = item.split_once('@').map_or(item.as_str(), |p| p.0);
+            let key = crate::extract::item_parts(item).0;
             let Some(w) = store.item_weight(key).filter(|v| v.weight > 0.) else {
                 return false;
             };
@@ -318,13 +279,17 @@ impl FluidPortRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    fn catalog(data: &Value) -> Catalog {
+        Catalog::load(&PrototypeStore::load(data).unwrap())
+    }
 
     fn dump() -> Value {
         json!({
             "quality":{
-                "normal":{"level":0}, "secret":{"level":1,"hidden":true},
-                "azure":{"level":2},"violet":{"level":3}
+                "normal":{"level":0,"next":"azure"}, "secret":{"level":1,"hidden":true},
+                "azure":{"level":2,"next":"violet"},"violet":{"level":3}
             },
             "item":{
                 "one":{"place_result":"port-a"},
@@ -350,7 +315,7 @@ mod tests {
 
     #[test]
     fn disjoint_quality_is_selected_over_the_union_of_incoming_contacts() {
-        let mut c = Catalog::load(&dump());
+        let mut c = catalog(&dump());
         assert_eq!(c.inventories.len(), 2);
         assert_eq!(c.inventories["wall-box"].size, (3, 7));
         assert_eq!(c.inventories["port-a"].size, (5, 7));
@@ -381,7 +346,7 @@ mod tests {
     fn fixed_tiers_and_unknown_acceptance_rules_fail_closed() {
         let mut d = dump();
         d["rocket-silo"]["port-a"]["fixed_quality"] = json!("azure");
-        let c = Catalog::load(&d);
+        let c = catalog(&d);
         let items = BTreeSet::from(["casing@azure".to_owned()]);
         assert_eq!(c.setting("port-a", &items), None);
         for (key, value) in [
@@ -391,10 +356,10 @@ mod tests {
         ] {
             let mut altered = d.clone();
             altered["recipe"]["bundling"]["ingredients"][0][key] = value;
-            assert!(!Catalog::load(&altered).inventories.contains_key("port-a"));
+            assert!(!catalog(&altered).inventories.contains_key("port-a"));
         }
         d["rocket-silo"]["port-a"]["launch_to_space_platforms"] = json!(false);
         d["container"]["wall-box"]["inventory_type"] = json!("with_custom_stack_size");
-        assert!(Catalog::load(&d).inventories.is_empty());
+        assert!(catalog(&d).inventories.is_empty());
     }
 }

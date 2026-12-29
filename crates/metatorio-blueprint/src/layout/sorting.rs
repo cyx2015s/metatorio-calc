@@ -69,7 +69,7 @@ impl<'a> Sorter<'a> {
         let mixed_quality = ports.changes_quality(b)
             || b.item_outputs
                 .iter()
-                .any(|(k, _)| k.split_once('@').map_or("normal", |(_, q)| q) != b.recipe_quality);
+                .any(|(k, _)| crate::extract::item_parts(k).1 != b.recipe_quality);
         // A blocked result inventory is safe only if all outputs have
         // a slot and no new quality can interrupt the pending hand.
         let direct = !mixed_quality

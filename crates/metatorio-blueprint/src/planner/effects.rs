@@ -219,10 +219,13 @@ impl Energy {
                 {
                     self.watts.add(-drain.amount * 60.);
                 }
-            } else if matches!(
-                p.type_.as_str(),
-                "inserter" | "pump" | "roboport" | "arithmetic-combinator" | "decider-combinator"
-            ) {
+            } else if p.component::<metatorio_data::InserterComponent>().is_some()
+                || p.component::<metatorio_data::PumpComponent>().is_some()
+                || p.component::<metatorio_data::store::placement::RobotBase>()
+                    .is_some()
+                || p.component::<metatorio_data::store::placement::Combinator>()
+                    .is_some_and(|c| c.electric)
+            {
                 auxiliary = true;
             }
         }

@@ -104,11 +104,11 @@ impl Board {
                         }
                     }
                 }
-                if e.name == "pipe-to-ground" {
+                if ports.pipes.is_underground(&e.name) {
                     b.opening(p, d);
                     mouths.insert((p, true, d));
                     rays.push((p, d.opposite(), true, d.opposite()));
-                } else if machine || matches!(e.name.as_str(), "pipe" | "pump") {
+                } else if machine || ports.pipes.contains(&e.name) {
                     for face in DIRECTIONS {
                         b.opening(p, face);
                     }
@@ -270,6 +270,7 @@ impl Board {
         steps: &[Step],
         fluid: bool,
         spec: &BeltSpec,
+        pipes: &crate::PipeFamily,
         bp: &mut Blueprint,
         serial: &mut u32,
     ) -> Option<()> {
@@ -283,8 +284,8 @@ impl Board {
             let name = match (fluid, buried) {
                 (false, false) => spec.belt_name.as_str(),
                 (false, true) => spec.underground_name.as_str(),
-                (true, false) => "pipe",
-                (true, true) => "pipe-to-ground",
+                (true, false) => pipes.pipe_name()?,
+                (true, true) => pipes.underground_pipe_name()?,
             };
             if buried {
                 if (0..=span)
@@ -406,7 +407,14 @@ pub(super) fn route(
                 travel = incoming;
             }
         }
-        board.draw(&path, fluid, &spec, &mut next.blueprint, &mut serial)?;
+        board.draw(
+            &path,
+            fluid,
+            &spec,
+            &ports.pipes,
+            &mut next.blueprint,
+            &mut serial,
+        )?;
         if fluid {
             next.layout
                 .fluid_intake_anchors

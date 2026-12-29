@@ -1,6 +1,6 @@
 use super::*;
 use metatorio_core::{Fuel, IdWithQuality, RecipeMechanic, Temperature};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn id(name: &str) -> IdWithQuality {
     IdWithQuality::new(name, "normal")

@@ -24,6 +24,7 @@
   } = $props();
 
   function defaults() {
+    const automatic = null as string | null;
     const values = {
       planner: "",
       manual_logistics: false,
@@ -31,8 +32,8 @@
       boxed_outputs: [] as NonNullable<BlueprintGenerateOptions["boxed_outputs"]>,
       input_side: "any" as NonNullable<BlueprintGenerateOptions["input_side"]>,
       roboport_name: "",
-      belt_name: "auto", underground_name: "auto", splitter_name: "auto", pole_name: "auto",
-      inserter_name: "auto", long_inserter_name: "auto", output_inserter_name: "auto",
+      belt_name: automatic, underground_name: automatic, splitter_name: automatic, pole_name: automatic,
+      inserter_name: automatic, long_inserter_name: automatic, output_inserter_name: automatic,
       inserter_quality: "normal", pole_quality: "normal",
       stack_size: 1,
       fixed_beacons: false,
@@ -79,8 +80,8 @@
   const signature = $derived(JSON.stringify(draft));
   const dirty = $derived(!!result && applied !== signature);
   const selectedBelt = $derived(catalog?.belts.find(b =>
-    b.belt_name === (draft.belt_name === "auto" ? catalog?.default_belt_name : draft.belt_name),
-  ) ?? catalog?.belts[0]);
+    b.belt_name === (draft.belt_name ?? catalog?.default_belt_name),
+  ));
   const armGrade = $derived(catalog?.qualities.find(q => q.name === draft.inserter_quality));
   const poleGrade = $derived(catalog?.qualities.find(q => q.name === draft.pole_quality));
   type Product = NonNullable<BlueprintGenerateOptions["boxed_outputs"]>[number];
@@ -115,14 +116,12 @@
   const stations = $derived(catalog?.roboports ?? []);
   const station = $derived(stations.find(r => r.name === draft.roboport_name));
   const selectedPole = $derived(catalog?.poles.find(p =>
-    p.name === (draft.pole_name === "auto" ? catalog?.default_pole_name : draft.pole_name),
+    p.name === (draft.pole_name ?? catalog?.default_pole_name),
   ));
   const speed = $derived(Math.min(
     selectedBelt?.base_items_per_sec ?? 0,
-    catalog?.undergrounds.find(b => b.name === (draft.underground_name === "auto" ?
-      selectedBelt?.underground_name : draft.underground_name))?.base_items_per_sec ?? Infinity,
-    catalog?.splitters.find(b => b.name === (draft.splitter_name === "auto" ?
-      selectedBelt?.splitter_name : draft.splitter_name))?.base_items_per_sec ?? Infinity,
+    catalog?.undergrounds.find(b => b.name === (draft.underground_name ?? selectedBelt?.underground_name))?.base_items_per_sec ?? Infinity,
+    catalog?.splitters.find(b => b.name === (draft.splitter_name ?? selectedBelt?.splitter_name))?.base_items_per_sec ?? Infinity,
   ) * draft.stack_size);
   const layout = $derived(factorioService("blueprint", null));
   const missing = $derived.by(() => {
@@ -180,8 +179,8 @@
 
   function resetEquipment() {
     draft.roboport_name = "";
-    draft.belt_name = draft.underground_name = draft.splitter_name = draft.pole_name = "auto";
-    draft.inserter_name = draft.long_inserter_name = draft.output_inserter_name = "auto";
+    draft.belt_name = draft.underground_name = draft.splitter_name = draft.pole_name = null;
+    draft.inserter_name = draft.long_inserter_name = draft.output_inserter_name = null;
     draft.inserter_quality = draft.pole_quality = "normal";
     draft.stack_size = 1;
   }
@@ -399,7 +398,7 @@
                 <label>
                   <span>传送带</span>
                   <select bind:value={draft.belt_name}>
-                    <option value="auto">自动 · {catalog.default_belt_name ? entity(catalog.default_belt_name) : "无"}</option>
+                    <option value={null}>自动 · {catalog.default_belt_name ? entity(catalog.default_belt_name) : "无"}</option>
                     {#each catalog.belts as b}
                       <option value={b.belt_name}>{entity(b.belt_name)} · {compactNumber(b.base_items_per_sec)}/s</option>
                     {/each}
@@ -416,7 +415,7 @@
                 <label>
                   <span>电线杆</span>
                   <select bind:value={draft.pole_name}>
-                    <option value="auto">自动 · {entity(catalog.default_pole_name)}</option>
+                    <option value={null}>自动 · {catalog.default_pole_name ? entity(catalog.default_pole_name) : "无"}</option>
                     {#each catalog.poles as pole}
                       <option value={pole.name}>{entity(pole.name)} · {pole.footprint_w}×{pole.footprint_h}</option>
                     {/each}
@@ -455,7 +454,7 @@
                 <div class="parts">
                   <label><span>地下带</span>
                     <select bind:value={draft.underground_name}>
-                      <option value="auto">跟随传送带</option>
+                      <option value={null}>跟随传送带</option>
                       {#each catalog.undergrounds as part}
                         <option value={part.name}>{entity(part.name)} · 跨 {part.max_underground_gap} 格</option>
                       {/each}
@@ -463,7 +462,7 @@
                   </label>
                   <label><span>分流器</span>
                     <select bind:value={draft.splitter_name}>
-                      <option value="auto">跟随传送带</option>
+                      <option value={null}>跟随传送带</option>
                       {#each catalog.splitters as part}
                         <option value={part.name}>{entity(part.name)} · {compactNumber(part.base_items_per_sec)}/s</option>
                       {/each}
@@ -473,8 +472,8 @@
                     {@const def = [catalog.default_inserter_name, catalog.default_long_inserter_name, catalog.default_output_inserter_name][i]}
                     <label><span>{["短机械臂","长机械臂","出料臂"][i]}</span>
                       <select bind:value={draft[key as "inserter_name" | "long_inserter_name" | "output_inserter_name"]}>
-                        <option value="auto">自动{def && (i !== 2 || draft.stack_size > 1) ? " · " + entity(def) : ""}</option>
-                        {#if i === 2}<option value="none">沿用短臂</option>{/if}
+                        <option value={null}>自动 · {i === 2 && draft.stack_size === 1 ? "沿用短臂" : def ? entity(def) : "无"}</option>
+                        {#if i === 2}<option value="">沿用短臂</option>{/if}
                         {#each catalog.inserters.filter(arm => arm.reach === (i === 1 ? 2 : 1)) as arm}
                           <option value={arm.name}>{entity(arm.name)} · {compactNumber(armGrade?.inserter_rates[arm.name] ?? arm.estimated_items_per_sec)}/s</option>
                         {/each}

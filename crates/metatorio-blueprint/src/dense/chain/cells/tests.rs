@@ -1040,10 +1040,10 @@ fn remelt() -> (Extracted, FluidPortRegistry, LayoutOptions) {
         "vector_to_place_result":[0,-3],"result_inventory_size":6,
         "circuit_connector":{},"circuit_wire_max_distance":9}},
       "recipe":{
-        "red-melt":{"category":"remelt","ingredients":[{"name":"red","amount":1}],
-          "results":[{"name":"ceramic","amount":1},{"name":"glass","amount":1}]},
-        "blue-melt":{"category":"remelt","ingredients":[{"name":"blue","amount":1}],
-          "results":[{"name":"wire","amount":1},{"name":"glass","amount":1}]}
+        "red-melt":{"category":"remelt","ingredients":[{"type":"item","name":"red","amount":1}],
+          "results":[{"type":"item","name":"ceramic","amount":1},{"type":"item","name":"glass","amount":1}]},
+        "blue-melt":{"category":"remelt","ingredients":[{"type":"item","name":"blue","amount":1}],
+          "results":[{"type":"item","name":"wire","amount":1},{"type":"item","name":"glass","amount":1}]}
       }
     }));
     ports.pulse_counter = true;

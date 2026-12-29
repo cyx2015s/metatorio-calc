@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 fn catalog() -> Value {
     json!({
         "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
+        "utility-constants":{"default":{"default_pipeline_extent":12}},
         "fluid":{
             "oil":{"default_temperature":15,"max_temperature":15,"heat_capacity":"1J","fuel_value":"75J"},
             "steam":{"default_temperature":15,"max_temperature":165,"heat_capacity":"1J"}

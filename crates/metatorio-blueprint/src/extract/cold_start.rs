@@ -86,7 +86,7 @@ pub(crate) fn plan_seeds(
             else {
                 continue;
             };
-            let name = item.split('@').next().unwrap_or(item);
+            let name = crate::extract::item_parts(item).0;
             let count: u32 = recipe
                 .ingredients
                 .iter()

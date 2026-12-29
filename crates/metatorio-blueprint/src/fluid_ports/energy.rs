@@ -7,7 +7,10 @@ use metatorio_data::{
     store::{PrototypeGroup, PrototypeStore},
     types::EnergySource,
 };
-use serde_json::Value;
+use metatorio_data::{
+    FluidBox,
+    store::placement::{BoxContacts, FluidContacts},
+};
 use std::{collections::BTreeSet, ops::Range};
 
 #[cfg(test)]
@@ -28,7 +31,8 @@ pub(super) struct EnergyBox {
 
 impl EnergyBox {
     fn parse(
-        raw: &Value,
+        storage: Option<&FluidBox>,
+        contacts: Option<&BoxContacts>,
         kind: Kind,
         index: usize,
         ports: &mut Vec<FluidPortDef>,
@@ -37,13 +41,15 @@ impl EnergyBox {
         let start = ports.len();
         let mut unavailable = "原型没有可用的能源管口";
         let reversed = matches!(
-            (kind, raw["production_type"].as_str()),
+            (kind, storage.and_then(|b| b.production_type.as_deref())),
             (Kind::Input, Some("output")) | (Kind::Output, Some("input"))
         );
         if reversed {
             unavailable = "能源流体箱的生产方向不符";
-        } else if let Some(conns) = raw["pipe_connections"].as_array() {
-            for conn in conns {
+        } else if storage.is_some()
+            && let Some(contacts) = contacts
+        {
+            for conn in &contacts.connections {
                 match connection(conn, kind) {
                     Ok(p) => {
                         ports.push(p);
@@ -55,10 +61,9 @@ impl EnergyBox {
         }
         Self {
             ports: start..ports.len(),
-            filter: raw["filter"]
-                .as_str()
-                .filter(|v| !v.is_empty())
-                .map(str::to_owned),
+            filter: storage
+                .and_then(|b| b.filter.clone())
+                .filter(|v| !v.is_empty()),
             unavailable,
         }
     }
@@ -76,18 +81,26 @@ impl EnergyBox {
 
 impl Interface {
     pub(super) fn parse(
-        source: &Value,
+        source: &EnergySource,
+        contacts: Option<&FluidContacts>,
         first: usize,
         ports: &mut Vec<FluidPortDef>,
         boxes: &mut Vec<usize>,
     ) -> Option<Self> {
-        match source["type"].as_str()? {
-            "heat" => Some(Self::Heat),
-            "fluid" => {
-                let input =
-                    EnergyBox::parse(&source["fluid_box"], Kind::Input, first, ports, boxes);
+        match source {
+            EnergySource::Heat(_) => Some(Self::Heat),
+            EnergySource::Fluid(source) => {
+                let input = EnergyBox::parse(
+                    Some(&source.fluid_box),
+                    contacts.and_then(|c| c.energy.as_deref()),
+                    Kind::Input,
+                    first,
+                    ports,
+                    boxes,
+                );
                 let mut output = EnergyBox::parse(
-                    &source["output_fluid_box"],
+                    source.output_fluid_box.as_ref(),
+                    contacts.and_then(|c| c.spent.as_deref()),
                     Kind::Output,
                     first + 1,
                     ports,
@@ -96,10 +109,8 @@ impl Interface {
                 // If the recipe-independent spent fluid is fixed, even an
                 // unfiltered outlet can only carry that particular material.
                 if output.filter.is_none() {
-                    output.filter = source["spent_fluid"]["name"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
+                    output.filter = (!source.spent_fluid.name.is_empty())
+                        .then(|| source.spent_fluid.name.clone());
                 }
                 Some(Self::Fluid { input, output })
             }

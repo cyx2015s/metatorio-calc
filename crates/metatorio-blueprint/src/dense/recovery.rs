@@ -354,7 +354,7 @@ mod tests {
                 }},
                 "inserter": {"fast-inserter": {
                     "energy_source": {"type": "electric"},
-                    "rotation_speed": 0.04,
+                    "rotation_speed": 0.04, "extension_speed": 0.1,
                     "pickup_position": [0, -1],
                     "insert_position": [0, 1.2]
                 }}

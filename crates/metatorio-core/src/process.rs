@@ -369,17 +369,12 @@ impl Physical for Process {
         let entity = device
             .component::<EntityComponent>()
             .ok_or_else(|| format!("找不到实体 {}", machine.id))?;
-        if !entity
-            .collision_box
-            .as_ref()
-            .is_some_and(|b| b.0.0 < b.1.0 && b.0.1 < b.1.1)
-        {
+        if entity.tile_footprint().is_none() {
             return Err(format!("设备 {} 缺少有效占地", machine.id));
         }
-        let area = crate::expand::entity_area(store, &machine.id).unwrap_or(0.);
         let heat = crate::expand::entity_heating(device);
-        if !area.is_finite() || area <= 0. || !heat.is_finite() || heat < 0. {
-            return Err(format!("设备 {} 的占地或供暖无效", machine.id));
+        if !heat.is_finite() || heat < 0. {
+            return Err(format!("设备 {} 的供暖无效", machine.id));
         }
         if !watts.is_finite() || watts < 0. {
             return Err("工作功率必须有限且非负".into());

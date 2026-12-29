@@ -48,7 +48,7 @@ impl FluidControl {
         if e.name != b.machine || e.recipe.as_ref() != Some(&b.recipe) {
             return None;
         }
-        let (reach, volume) = ports.pipe_sensor?;
+        let (reach, volume) = ports.pipe_sensor()?;
         if self.limit == 0 || self.reserve_input && f64::from(self.limit) >= volume {
             return None;
         }
@@ -98,8 +98,8 @@ pub(crate) fn terminal_direction(plan: &FactoryPlan, fluid: &str, rate: f64) -> 
     }
 }
 
-pub(crate) fn pump_count(rate: f64, ports: &FluidPortRegistry) -> usize {
-    crate::boundary::minimum(rate.abs(), ports.pump_capacity()).max(1)
+pub(crate) fn pump_count(rate: f64, ports: &FluidPortRegistry) -> Option<usize> {
+    Some(crate::boundary::minimum(rate.abs(), ports.available_pump_capacity()?).max(1))
 }
 
 fn terminal_pumps(
@@ -113,22 +113,21 @@ fn terminal_pumps(
     let lane = report.fluid_ports.iter().find(|l| l.resource == fluid)?;
     let rate = if lane.output { -lane.rate } else { lane.rate };
     let direction = terminal_direction(plan, fluid, rate)?;
-    let (reach, volume) = ports.pipe_sensor?;
-    ports.available_pump_capacity()?;
-    let count = pump_count(rate, ports);
-    if reach.min(ports.pump_wire_reach?) < 1.5 || count > bp.entities.len() {
+    let (reach, volume) = ports.pipe_sensor()?;
+    let count = pump_count(rate, ports)?;
+    if reach.min(ports.pump_wire_reach()?) < 1.5 || count > bp.entities.len() {
         return None;
     }
     let (x, y) = report.fluid_anchor(lane);
     let volumes = lane
         .output
-        .then(|| crate::topology::pipe_volumes(bp, ports, volume));
+        .then(|| crate::topology::pipe_volumes(bp, ports));
     (0..count)
         .map(|row| {
             let y = y.checked_add(i32::try_from(row).ok()?)?;
             if count > 1
                 && !bp.entities.iter().any(|e| {
-                    e.name == "pipe"
+                    ports.pipes.is_pipe(&e.name)
                         && e.position.x == f64::from(x) + 0.5
                         && e.position.y == f64::from(y) + 0.5
                 })
@@ -137,13 +136,13 @@ fn terminal_pumps(
             }
             let x = x.checked_add(i32::from(count > 1))?;
             let gate = bp.entities.iter().position(|e| {
-                e.name == "pump"
+                ports.pipes.is_pump(&e.name)
                     && dir(e) == direction
                     && e.position.x == f64::from(x) + 1.
                     && e.position.y == f64::from(y) + 0.5
             })?;
             let reader = bp.entities.iter().position(|e| {
-                e.name == "pipe"
+                ports.pipes.is_pipe(&e.name)
                     && e.position.x == f64::from(x) + 2.5
                     && e.position.y == f64::from(y) + 0.5
             })?;
@@ -240,7 +239,7 @@ pub(crate) fn reserve<'a>(
     b: &'a BranchSpec,
     ports: &FluidPortRegistry,
 ) -> Option<&'a str> {
-    ports.pipe_sensor?;
+    ports.pipe_sensor()?;
     if plan
         .cold_start_loops
         .iter()
@@ -332,7 +331,7 @@ pub(crate) fn attach(
     ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) {
-    let Some((_, volume)) = ports.pipe_sensor else {
+    let Some((_, volume)) = ports.pipe_sensor() else {
         return;
     };
     if plan
@@ -348,7 +347,7 @@ pub(crate) fn attach(
         .entities
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.name == "pipe")
+        .filter(|(_, e)| ports.pipes.is_pipe(&e.name))
         .map(|(i, e)| {
             (
                 (e.position.x.floor() as i32, e.position.y.floor() as i32),
@@ -457,7 +456,7 @@ pub(crate) fn verify(
         let mut matches = || {
             let gate = get(c.gate)?;
             let pipe = get(c.reader)?;
-            let located = if gate.name == "pump" {
+            let located = if ports.pipes.is_pump(&gate.name) {
                 pumps.remove(&c.gate).as_ref() == Some(c)
             } else {
                 let b = plan.branches.get(c.branch)?;
@@ -475,7 +474,7 @@ pub(crate) fn verify(
             let wire = *wires.next()?;
             Some(
                 located
-                    && pipe.name == "pipe"
+                    && ports.pipes.is_pipe(&pipe.name)
                     && gate.control_behavior.as_ref() == Some(&c.condition())
                     && pipe.control_behavior.as_ref() == Some(&sensor())
                     && (wire == [c.gate, RED, c.reader, RED]

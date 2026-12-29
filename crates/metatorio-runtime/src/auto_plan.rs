@@ -97,6 +97,8 @@ pub struct CandidateCoverage {
     /// Number of recipes with a suitable machine excluded by progression,
     /// counting each production location separately.
     pub skipped_locked_recipes: usize,
+    /// One witness is enough, even if many locations request the same layout.
+    missing_layout: Option<String>,
     examples: Vec<(String, String)>,
 }
 
@@ -126,6 +128,9 @@ impl CandidateCoverage {
 
     pub(crate) fn merge(&mut self, other: Self) {
         self.skipped_locked_recipes += other.skipped_locked_recipes;
+        if self.missing_layout.is_none() {
+            self.missing_layout = other.missing_layout;
+        }
         for example in other.examples {
             if self.examples.len() < Self::MAX_EXAMPLES && !self.contains(&example.0) {
                 self.examples.push(example);
@@ -148,18 +153,25 @@ impl CandidateCoverage {
 
     /// 备选数量只限制自动补选，保留显式偏好。
     pub fn notices(&self) -> Vec<String> {
-        if self.examples.is_empty() {
-            return Vec::new();
+        let mut notes = Vec::new();
+        if !self.examples.is_empty() {
+            let examples = self
+                .examples
+                .iter()
+                .map(|(_, text)| text.as_str())
+                .collect::<Vec<_>>()
+                .join("；");
+            notes.push(format!(
+                "机型候选已截断，可能遗漏可行或更优方案。例如 {examples}。可在规划偏好中清空或增大机型数量，或将需要的制造机、采矿机或泵加入机器偏好。"
+            ));
         }
-        let examples = self
-            .examples
-            .iter()
-            .map(|(_, text)| text.as_str())
-            .collect::<Vec<_>>()
-            .join("；");
-        vec![format!(
-            "机型候选已截断，可能遗漏可行或更优方案。例如 {examples}。可在规划偏好中清空或增大机型数量，或将需要的制造机、采矿机或泵加入机器偏好。"
-        )]
+        if let Some(machine) = &self.missing_layout {
+            notes.push(format!(
+                "设备或信标缺少有效占地或超出布局范围，已跳过部分自动信标方案（如设备 {machine}）。仍可使用无塔和有效的手工方案。缺少占地时，成本按每台 {} 格估算。",
+                metatorio_core::expand::ESTIMATED_EQUIPMENT_AREA
+            ));
+        }
+        notes
     }
 }
 
@@ -922,8 +934,7 @@ fn select_machines<'a>(
     Ok((out, omitted))
 }
 
-/// 机器打分（复刻原版 recipe.rs::measure_crafter）：
-/// 速度 / 碰撞箱面积 × (1+基础效果速度) × (1+基础效果产能×2) × 电动×8 × (1+插件槽)。
+/// 机型短名单按速度 / 设备占地格数打分，再计及效果、能源与插件槽。
 pub(crate) fn crafter_score(
     machine: &CraftingMachineComponent,
     entity: Option<&EntityComponent>,
@@ -931,9 +942,7 @@ pub(crate) fn crafter_score(
     recipe: &RecipeComponent,
     scripted: Option<metatorio_data::types::Effect>,
 ) -> f64 {
-    let area = entity
-        .and_then(|e| e.collision_box.as_ref())
-        .map_or(25.0, |bb| (bb.1.0 - bb.0.0).abs() * (bb.1.1 - bb.0.1).abs());
+    let area = metatorio_core::expand::equipment_area_cost(entity);
     let mut score = machine.crafting_speed / area;
     // Apply receiver limits even without a script tower. A raw speed of -1
     // otherwise gives all Py moss farms a zero score before the shortlist.
@@ -956,15 +965,13 @@ pub(crate) fn crafter_score(
     score
 }
 
-/// 采矿机打分（复刻原版 mining.rs::measure_miner）：mining_speed 同构。
+/// 采矿机沿用制造机的占地口径，并应用自身采矿效果。
 pub(crate) fn miner_score(
     miner: &MiningDrillComponent,
     entity: Option<&EntityComponent>,
     slots: usize,
 ) -> f64 {
-    let area = entity
-        .and_then(|e| e.collision_box.as_ref())
-        .map_or(25.0, |bb| (bb.1.0 - bb.0.0).abs() * (bb.1.1 - bb.0.1).abs());
+    let area = metatorio_core::expand::equipment_area_cost(entity);
     let mut score = miner.mining_speed / area;
     if miner.effect_receiver.is_some() {
         let base = metatorio_core::expand::mining_effects(miner, 0., Default::default());
@@ -985,19 +992,29 @@ pub(crate) fn beacon_variants(
     machine: &str,
     recipe: Option<&RecipeComponent>,
     uses_beacons: bool,
-) -> Vec<Vec<metatorio_core::BeaconConfig>> {
+) -> (Vec<Vec<metatorio_core::BeaconConfig>>, bool) {
+    use crate::beacon_strategy::{layout_footprint, resolve_auto_beacon_plan};
+
     let mut variants = vec![Vec::new()];
+    let mut missing_layout = false;
     if uses_beacons {
         for plan in plans {
-            if let Some(config) =
-                crate::beacon_strategy::resolve_auto_beacon_plan(store, plan, machine, recipe)
-                && !variants.contains(&config)
+            if let Some(config) = resolve_auto_beacon_plan(store, plan, machine, recipe) {
+                if !variants.contains(&config) {
+                    variants.push(config);
+                }
+            } else if !missing_layout
+                && plan.strategy != crate::BeaconLayoutStrategy::Custom
+                && let Some(tower) = plan.module_config.beacons.first()
+                && [machine, tower.beacon.id.as_str()]
+                    .into_iter()
+                    .any(|id| store.entity(id).and_then(layout_footprint).is_none())
             {
-                variants.push(config);
+                missing_layout = true;
             }
         }
     }
-    variants
+    (variants, missing_layout)
 }
 
 pub mod candidates;

@@ -20,6 +20,8 @@ use std::{
 };
 
 mod force;
+#[cfg(feature = "placement")]
+pub mod placement;
 mod projection;
 pub use projection::Projection;
 mod inlets;
@@ -320,12 +322,14 @@ impl PrototypeStore {
         decorate: impl FnOnce(&mut CatalogBuilder<'_>) -> Result<(), String>,
     ) -> Result<Self, LoadError> {
         let (mut catalog, rules) = PrototypeCatalog::decode(dump)?;
-        decorate(&mut CatalogBuilder {
+        let mut builder = CatalogBuilder {
             catalog: &mut catalog,
             source: dump,
             rules: rules.as_ref(),
-        })
-        .map_err(|e| LoadError {
+        };
+        #[cfg(feature = "placement")]
+        placement::install_constants(&mut builder);
+        decorate(&mut builder).map_err(|e| LoadError {
             total: 1,
             succeeded: 0,
             failures: vec![("extension".into(), "catalog".into(), e)],
@@ -508,6 +512,8 @@ impl PrototypeCatalog {
         let mut total = 0usize;
 
         for (typename, component_list) in COMPONENT_LIST {
+            let group = derive_group(typename, component_list);
+            let has_item = component_list.contains(&"ItemComponent");
             let entries = dump.get(*typename).and_then(Value::as_object);
             // Projection saves already-normalized recipes. Decode them with
             // exactly the same components and diagnostics as active recipes.
@@ -519,7 +525,6 @@ impl PrototypeCatalog {
             let archived = retired.into_iter().flatten().map(|entry| (entry, true));
             for ((name, value), retired) in visible.chain(archived) {
                 total += 1;
-                let group = derive_group(typename, component_list);
                 // A duplicate group/name reuses the original identity. Only
                 // components supplied by the later definition are overwritten.
                 let id = result.intern(group, name, typename);
@@ -554,13 +559,16 @@ impl PrototypeCatalog {
                         break;
                     }
                 }
-                if component_list.contains(&"EntityComponent")
-                    && let Some(entity) = result.world.get_mut::<crate::EntityComponent>(id)
-                    && entity.collision_mask.is_none()
-                {
-                    entity.collision_mask = default_collision_masks.get(*typename).cloned();
+                if group == PrototypeGroup::Entity {
+                    if let Some(entity) = result.world.get_mut::<crate::EntityComponent>(id)
+                        && entity.collision_mask.is_none()
+                    {
+                        entity.collision_mask = default_collision_masks.get(*typename).cloned();
+                    }
+                    #[cfg(feature = "placement")]
+                    placement::install(&mut result.world, id, typename, value);
                 }
-                if component_list.contains(&"ItemComponent")
+                if has_item
                     && let Some(item) = result.world.get_mut::<ItemComponent>(id)
                     && item.spoil_ticks.unwrap_or_default() == 0
                 {

@@ -142,7 +142,7 @@ fn workspace_and_game_report_the_invoked_registration_on_the_same_solve() {
         .runtime()
         .solve_snapshot_inputs(project.id(), factory)
         .unwrap();
-    let ports = project.store().resource::<FluidPortRegistry>().unwrap();
+    let ports = crate::FluidPortRegistry::for_store(project.store());
     let workspace = |requested: Option<&str>| {
         BlueprintGenerateOptions {
             planner: requested.map(str::to_owned),

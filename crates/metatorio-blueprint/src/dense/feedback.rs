@@ -429,7 +429,7 @@ pub(crate) fn verify(
             && !ports
                 .recipe_catalysts(&b.recipe)
                 .iter()
-                .any(|s| s == item.split('@').next().unwrap())
+                .any(|s| s == crate::extract::item_parts(item).0)
             && plan
                 .cold_start_loops
                 .iter()

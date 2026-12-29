@@ -248,7 +248,7 @@ fn detached_command_keeps_the_solved_transfer_chain_outside_the_installed_pipe()
 }
 
 #[test]
-fn catalog_attachment_follows_service_and_universe_is_not_an_implicit_local_factory() {
+fn layout_follows_service_and_universe_is_not_an_implicit_local_factory() {
     let mut games = App::new()
         .add(metatorio_runtime::factorio::install)
         .add(install)
@@ -259,27 +259,24 @@ fn catalog_attachment_follows_service_and_universe_is_not_an_implicit_local_fact
         document: &document,
         data: Some(include_bytes!("../../../../assets/demo_dump.json")),
     };
-    let installed = |games: &Games| games.open(ID, source, "{}").unwrap();
-    let loaded = installed(&games);
-    let ports = |session: &metatorio_games::Session| {
-        session
-            .read::<Project>()
+    let installed = |games: &Games| {
+        games
+            .open(ID, source, r#"{"scope":{"universe":8}}"#)
             .unwrap()
-            .store()
-            .resource::<FluidPortRegistry>()
-            .is_some()
     };
-    assert!(ports(&loaded));
-    let u = games
-        .open(ID, source, r#"{"scope":{"universe":8}}"#)
-        .unwrap();
-    let error = u
-        .run(Some(Layout::ID), Some("factorio.solar-array"), "{}")
-        .unwrap_err();
-    assert!(error.contains("仅支持普通工厂"), "{error}");
+    let loaded = installed(&games);
+    // This provider never runs a solver for a universe. A disabled service
+    // must be rejected before dispatch, even with a ready catalog.
+    let error = |session: &metatorio_games::Session| {
+        session
+            .run(Some(Layout::ID), Some("factorio.solar-array"), "{}")
+            .unwrap_err()
+    };
+    assert!(error(&loaded).contains("仅支持普通工厂"));
     games
         .set_preference(ID, Layout::ID, Preference::Disabled)
         .unwrap();
-    assert!(!ports(&installed(&games)));
-    assert!(ports(&loaded));
+    let disabled = error(&installed(&games));
+    assert!(disabled.contains("已禁用"), "{disabled}");
+    assert!(error(&loaded).contains("仅支持普通工厂"));
 }

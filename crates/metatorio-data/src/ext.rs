@@ -199,6 +199,18 @@ impl EntityComponent {
             width.ceil() as i32
         })
     }
+
+    /// Physical footprint in north orientation. Each declared axis wins
+    /// independently. A missing or empty box cannot imply a one-tile entity.
+    pub fn tile_footprint(&self) -> Option<(i32, i32)> {
+        let (width, height) = (self.tile_width(), self.tile_height());
+        (width > 0 && height > 0).then_some((width, height))
+    }
+
+    pub fn tile_area(&self) -> Option<f64> {
+        let (width, height) = self.tile_footprint()?;
+        Some(f64::from(width) * f64::from(height))
+    }
 }
 
 impl ReactorComponent {

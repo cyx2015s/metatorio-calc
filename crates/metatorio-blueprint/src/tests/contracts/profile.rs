@@ -27,7 +27,7 @@ fn base_dump() -> Value {
         }},
         "inserter":{"fast-inserter":{
             "name":"fast-inserter","pickup_position":[0,-1],"insert_position":[0,1],
-            "rotation_speed":0.04,"energy_source":{"type":"electric"}
+            "rotation_speed":0.04,"extension_speed":0.1,"energy_source":{"type":"electric"}
         }},
         "quality":{"normal":{"name":"normal","level":0}}
     })

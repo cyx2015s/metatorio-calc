@@ -1,6 +1,5 @@
 //! Negative controls as well as happy paths: a disconnected or misclassified
 //! factory can still be a perfectly good Factorio blueprint string.
-use std::sync::OnceLock;
 
 use metatorio_core::{
     DualVar, GameState, IdWithQuality, LocalActivity, RecipeMechanic, Temperature,
@@ -18,8 +17,7 @@ mod profile;
 mod surface;
 
 fn data() -> &'static (PrototypeStore, FluidPortRegistry) {
-    static DATA: OnceLock<(PrototypeStore, FluidPortRegistry)> = OnceLock::new();
-    DATA.get_or_init(super::load_test_dump_store_and_ports)
+    &super::DATA
 }
 
 fn item(name: &str) -> DualVar {
@@ -173,13 +171,8 @@ fn deleting_required_pipes_must_fail_physical_validation() {
         cut.entities
             .retain(|e| !matches!(e.name.as_str(), "pipe" | "pipe-to-ground"));
         assert!(cut.entities.len() < out.blueprint.entities.len());
-        let check = crate::verify::verify_layout(
-            &cut,
-            &options,
-            Some((&out.plan, &out.layout_report)),
-            Some(ports),
-            Some(store),
-        );
+        let check =
+            crate::verify_generated(&cut, &options, &out.plan, &out.layout_report, store, ports);
         assert!(!check.passed, "{recipe} passed without {fluid} pipes");
         for machine in cut.entities.iter().filter(|e| e.name == machine) {
             let label = format!("{recipe} #{} ", machine.entity_number);
@@ -303,11 +296,14 @@ fn fluid_routes_reject_reversed_pumps_or_mixed_pipelines() {
     }
     let mut grid = GridBuilder::new();
     for x in [0, 3, 4] {
-        grid.place_pipe(x, 0).unwrap();
+        grid.place_pipe(ports.pipes.pipe_name().unwrap(), x, 0)
+            .unwrap();
     }
-    grid.place_pump(1, 0, Direction::East).unwrap();
+    grid.place_pump(ports.pipes.pump_name().unwrap(), 1, 0, Direction::East)
+        .unwrap();
     for x in 0..=4 {
-        grid.place_pipe(x, 2).unwrap();
+        grid.place_pipe(ports.pipes.pipe_name().unwrap(), x, 2)
+            .unwrap();
     }
     let verify = |bp: &crate::Blueprint| {
         crate::topology::verify_transport(bp, Some((&plan, &layout)), ports, &options).fluids
@@ -340,8 +336,20 @@ fn exposed_underground_pipe_must_have_a_partner() {
     use super::{Direction, GridBuilder};
     let (_, ports) = data();
     let mut grid = GridBuilder::new();
-    grid.place_pipe_to_ground(1, 0, Direction::West).unwrap();
-    grid.place_pipe_to_ground(8, 0, Direction::East).unwrap();
+    grid.place_pipe_to_ground(
+        ports.pipes.underground_pipe_name().unwrap(),
+        1,
+        0,
+        Direction::West,
+    )
+    .unwrap();
+    grid.place_pipe_to_ground(
+        ports.pipes.underground_pipe_name().unwrap(),
+        8,
+        0,
+        Direction::East,
+    )
+    .unwrap();
     let mut bp = super::grid_to_bp("pipe pair", grid);
     let verify = |bp: &crate::Blueprint| {
         crate::verify_blueprint_with_prototypes(bp, &LayoutOptions::default(), ports)
@@ -350,6 +358,118 @@ fn exposed_underground_pipe_must_have_a_partner() {
     bp.entities.pop();
     let check = verify(&bp);
     assert!(!check.passed && check.fluid_transport_errors.len() == 1);
+}
+
+#[test]
+fn renamed_pipe_network_uses_selected_contacts_and_segment_limits() {
+    use super::{Direction, GridBuilder};
+    use serde_json::json;
+    let mut raw = json!({
+        "utility-constants":{"default":{"default_pipeline_extent":32}},
+        "pipe":{"ring":{"tile_width":1,"tile_height":1,"fluid_box":{
+            "max_pipeline_extent":8,"volume":40,
+            "pipe_connections":[{"direction":0,"position":[0,0]}, {"direction":4,"position":[0,0]},
+                {"direction":8,"position":[0,0]}, {"direction":12,"position":[0,0]}]}}},
+        "pipe-to-ground":{"shaft":{"tile_width":1,"tile_height":1,"fluid_box":{
+            "volume":35, "pipe_connections":[{"direction":0,"position":[0,0]},
+                {"direction":8,"position":[0,0],"connection_type":"underground","max_underground_distance":22}]}}},
+        "pump":{"relay":{"tile_width":1,"tile_height":2,"energy_source":{"type":"electric"},
+            "pumping_speed":1.5,"fluid_box":{"volume":80,"pipe_connections":[
+                {"direction":0,"position":[0,-0.5],"flow_direction":"output"},
+                {"direction":8,"position":[0,0.5],"flow_direction":"input"}]}}},
+        "assembling-machine":{"sink":{"tile_width":1,"tile_height":1,"fluid_boxes":[
+            {"production_type":"input","max_pipeline_extent":3,"pipe_connections":[{"direction":4,"position":[0,0]}]}
+        ]}}
+    });
+    // The fastest named device has incompatible geometry.
+    raw["pump"]["pump"] = raw["pump"]["relay"].clone();
+    raw["pump"]["pump"]["pumping_speed"] = 100.into();
+    raw["pump"]["pump"]["fluid_box"]["pipe_connections"][1]["direction"] = 4.into();
+    raw["pipe"]["thin"] = raw["pipe"]["ring"].clone();
+    raw["pipe"]["thin"]["fluid_box"]["max_pipeline_extent"] = 2.into();
+    raw["pipe"]["thin"]["fluid_box"]["volume"] = 12.into();
+    raw["pump"]["assist"] = raw["pump"]["relay"].clone();
+    raw["pump"]["assist"]["pumping_speed"] = 0.125.into();
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::for_store(&store);
+    let catalog = crate::LogisticsCatalog::from_store(&store, &ports, None);
+    let family = &catalog.pipes;
+    assert_eq!(family, &ports.pipes);
+    assert_eq!(family.pipe_name(), Some("ring"));
+    assert_eq!(family.underground_pipe_name(), Some("shaft"));
+    assert_eq!(family.underground_span(), Some(22));
+    assert_eq!(family.pump_name(), Some("relay"));
+    assert_eq!(family.pump_capacity(), Some(90.));
+    assert_eq!(family.pipeline_extent(), Some(8));
+    let check = |n, span| {
+        let mut grid = GridBuilder::new();
+        grid.place_rect("sink", 0, 0, 1, 1, None, |_| {}).unwrap();
+        for x in 1..=n {
+            grid.place_pipe(family.pipe_name().unwrap(), x, 0).unwrap();
+        }
+        let tunnel = family.underground_pipe_name().unwrap();
+        grid.place_pipe_to_ground(tunnel, 0, 3, Direction::West)
+            .unwrap();
+        grid.place_pipe_to_ground(tunnel, span, 3, Direction::East)
+            .unwrap();
+        let bp = super::grid_to_bp("custom line", grid);
+        crate::topology::verify_transport(&bp, None, &ports, &LayoutOptions::default())
+    };
+    let legal = check(2, 22);
+    assert!(legal.fluids.is_empty(), "{:?}", legal.fluids);
+    assert_eq!(legal.max_pipe_extent, 23);
+    assert!(legal.pipeline_extent_exceeded.is_none());
+    // The smaller flow now exceeds its own inlet's limit, even though
+    // the largest network is unchanged and still individually legal.
+    assert!(check(3, 22).pipeline_extent_exceeded.is_some());
+    assert_eq!(check(2, 23).fluids.len(), 2);
+    let none = ports.pipe_family(|_| false);
+    assert_eq!(none, crate::PipeFamily::default());
+
+    // An import need not contain the router's preferred equipment. Sum
+    // the actual pipe volumes and limit the route by the actual pump.
+    let deliver = |pump: &str, rate: f64| {
+        let mut grid = GridBuilder::new();
+        grid.place_pipe("thin", 0, 0).unwrap();
+        grid.place_pipe("ring", 1, 0).unwrap();
+        grid.place_pump(pump, 2, 0, Direction::East).unwrap();
+        grid.place_pipe("ring", 4, 0).unwrap();
+        let bp = super::grid_to_bp("mixed tiers", grid);
+        let volumes = crate::topology::pipe_volumes(&bp, &ports);
+        assert_eq!(volumes[&bp.entities[0].entity_number], 52.);
+        let mut plan = crate::FactoryPlan::default();
+        plan.external_fluids.push(("water".into(), rate));
+        plan.target_outputs.push(("fluid:water".into(), rate));
+        let mut layout = crate::LayoutReport::default();
+        for output in [false, true] {
+            layout.fluid_ports.push(crate::ProductionPort {
+                resource: "water".into(),
+                y: 0,
+                x: if output { 4 } else { 0 },
+                side: if output {
+                    Direction::East
+                } else {
+                    Direction::West
+                },
+                output,
+                rate,
+            });
+        }
+        crate::topology::verify_transport(
+            &bp,
+            Some((&plan, &layout)),
+            &ports,
+            &LayoutOptions::default(),
+        )
+        .fluids
+    };
+    assert_eq!(deliver("relay", 9.), Vec::<String>::new());
+    assert_eq!(deliver("assist", 7.5), Vec::<String>::new());
+    assert!(
+        deliver("assist", 9.)
+            .iter()
+            .any(|err| err.contains("泵送能力不足"))
+    );
 }
 
 #[test]
@@ -583,13 +703,8 @@ fn wrong_recipe_missing_machine_or_module_cannot_disappear_from_verification() {
                 )
             }
         }
-        let report = crate::verify::verify_layout(
-            &bp,
-            &options,
-            Some((&out.plan, &out.layout_report)),
-            Some(ports),
-            Some(store),
-        );
+        let report =
+            crate::verify_generated(&bp, &options, &out.plan, &out.layout_report, store, ports);
         assert!(
             !report.passed
                 && report
@@ -1088,7 +1203,7 @@ fn imported_factory_uses_rotated_crafting_prototype_even_without_fluid_ports() {
     let raw = serde_json::json!({
         "inserter": {"custom-pickup": {
             "pickup_position": [0, -1], "insert_position": [0, 1],
-            "rotation_speed": 0.04, "energy_source": {"type": "electric"}
+            "rotation_speed": 0.04, "extension_speed": 0.1, "energy_source": {"type": "electric"}
         }},
         "assembling-machine": {
             "test-custom-processor": {

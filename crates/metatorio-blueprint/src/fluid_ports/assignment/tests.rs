@@ -1,7 +1,7 @@
 use super::*;
 use Kind::{Input, Output};
 use metatorio_data::{CraftingMachineComponent, RecipeComponent};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn opening(x: i32) -> Value {
     json!({"direction":0,"position":[x, -1]})

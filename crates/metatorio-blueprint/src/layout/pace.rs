@@ -185,26 +185,17 @@ fn find_slot(
             *degrees.entry(b).or_default() += 1;
         }
     }
+    let (geometry, issues) =
+        crate::topology::Geometry::inspect(bp, None, options, ports, ports.catalog.as_ref());
+    if !issues.is_empty() {
+        return None;
+    }
     for e in &bp.entities {
         let (ex, ey) = tile(e);
         if e.name == options.pole_name {
             poles.push((e.entity_number, ex, ey));
         }
-        let size = ports
-            .crafting_entity(&e.name)
-            .and_then(|p| p.size)
-            .map(|(w, h)| {
-                if matches!(
-                    e.direction.and_then(Direction::from_u8),
-                    Some(Direction::East | Direction::West)
-                ) {
-                    (h, w)
-                } else {
-                    (w, h)
-                }
-            })
-            .unwrap_or_else(|| crate::verify::entity_size(e));
-        let (x, y, w, h) = crate::verify::top_left(e, size);
+        let (x, y, w, h) = geometry.rect(e);
         for tx in x..x + w {
             for ty in y..y + h {
                 used.insert((tx, ty));

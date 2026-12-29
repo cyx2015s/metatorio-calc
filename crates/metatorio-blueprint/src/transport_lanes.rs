@@ -292,7 +292,7 @@ mod tests {
         assert!(!top.contains(&Point(bend, Some(Left))));
         assert!(!lanes.points(bend).any(|point| bottom.contains(&point)));
         assert!(
-            crate::verify_blueprint(&bp, &opt)
+            crate::verify_blueprint_with_prototypes(&bp, &opt, &crate::tests::DATA.1)
                 .unpaired_undergrounds
                 .is_empty()
         );

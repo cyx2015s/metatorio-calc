@@ -49,15 +49,18 @@ pub(super) fn verify(
     for e in &bp.entities {
         let id = e.entity_number;
         let (x, y, w, h) = geometry.rect(e);
-        if matches!(e.name.as_str(), "pipe" | "pipe-to-ground" | "pump") {
+        if ports.known_pipe(&e.name) && !ports.piping.contains(&e.name) {
+            errors.push(format!("管网设备「{}」被禁用或其物理接口不受支持", e.name));
+        }
+        if ports.piping.contains(&e.name) {
             for tx in x..x + w {
                 for ty in y..y + h {
                     at.insert((tx, ty), e);
                 }
             }
-            if e.name == "pump" {
-                pumps.push((Port(id, 3), Port(id, 2)));
-            } else if e.name == "pipe-to-ground" {
+            if let Some(capacity) = ports.piping.capacity(&e.name) {
+                pumps.push((Port(id, 3), Port(id, 2), capacity));
+            } else if ports.piping.is_underground(&e.name) {
                 canonical.insert(Port(id, 4), Port(id, 1));
             }
             continue;
@@ -126,7 +129,7 @@ pub(super) fn verify(
         backward.entry(b).or_default().push(a);
     }
     for e in &bp.entities {
-        if e.name == "pipe-to-ground" && !paired.contains(&e.entity_number) {
+        if ports.piping.is_underground(&e.name) && !paired.contains(&e.entity_number) {
             errors.push(format!(
                 "地下管 #{} ({},{}) 未配对",
                 e.entity_number, e.position.x, e.position.y
@@ -185,7 +188,7 @@ pub(super) fn verify(
                     }
                     let port = at
                         .get(&tile)
-                        .and_then(|e| fluid_face(e, face).map(|p| Port(e.entity_number, p)));
+                        .and_then(|e| fluid_face(ports, e, face).map(|p| Port(e.entity_number, p)));
                     let Some(port) = port else {
                         errors.push(format!("{name} {label} {tile:?} 未连接管道"));
                         continue;
@@ -203,14 +206,7 @@ pub(super) fn verify(
     }
 
     if generated.is_some() {
-        check_capacity(
-            &forward,
-            &connections,
-            &pumps,
-            ports.pump_capacity(),
-            &terminals,
-            &mut errors,
-        );
+        check_capacity(&forward, &connections, &pumps, &terminals, &mut errors);
     }
     for t in terminals.values() {
         for (input, flows) in [(true, &t.sinks), (false, &t.sources)] {
@@ -223,7 +219,7 @@ pub(super) fn verify(
             }
         }
     }
-    for (inlet, outlet) in pumps {
+    for (inlet, outlet, _) in pumps {
         forward.entry(inlet).or_default().push(outlet);
         backward.entry(outlet).or_default().push(inlet);
     }
@@ -266,8 +262,7 @@ pub(super) fn verify(
 fn check_capacity(
     pipes: &Links,
     connections: &Links,
-    pumps: &[(Port, Port)],
-    capacity: f64,
+    pumps: &[(Port, Port, f64)],
     terminals: &BTreeMap<&str, Terminals>,
     errors: &mut Vec<String>,
 ) {
@@ -280,7 +275,7 @@ fn check_capacity(
         .filter(|p| p.1 < 16);
     for port in pumps
         .iter()
-        .flat_map(|&(a, b)| [a, b])
+        .flat_map(|&(a, b, _)| [a, b])
         .chain(connections.values().flatten().copied())
         .chain(supplier_and_drain_ports)
     {
@@ -296,7 +291,7 @@ fn check_capacity(
         count += 1;
     }
     let mut network = vec![BTreeMap::<usize, f64>::new(); count + 2];
-    for &(a, b) in pumps {
+    for &(a, b, capacity) in pumps {
         let (a, b) = (components[&a], components[&b]);
         if a != b {
             *network[a].entry(b).or_default() += capacity;
@@ -413,7 +408,6 @@ mod tests {
                 &Links::new(),
                 &feeds,
                 &[],
-                1200.,
                 &BTreeMap::from([("water", flows)]),
                 &mut errors,
             );

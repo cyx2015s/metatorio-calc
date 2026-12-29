@@ -104,7 +104,7 @@ fn utility<'a>(
     {
         return None;
     }
-    ports.pump_wire_reach?;
+    ports.pump_wire_reach()?;
     let cap = ports.available_pump_capacity()?;
     plan.external_fluids
         .iter()
@@ -376,7 +376,7 @@ fn loads(
                 .iter()
                 .enumerate()
                 .find(|(_, e)| {
-                    e.name == "pump"
+                    ports.pipes.is_pump(&e.name)
                         && e.direction == Some(Direction::East.as_u8())
                         && e.position.x == f64::from(x) + 1.
                         && e.position.y == f64::from(y) + 0.5
@@ -387,7 +387,7 @@ fn loads(
                 index,
                 x: e.position.x,
                 y: e.position.y,
-                reach: ports.pump_wire_reach.unwrap().min(9.),
+                reach: ports.pump_wire_reach().unwrap().min(9.),
                 threshold: threshold(fraction),
             });
             continue;

@@ -4,16 +4,12 @@
 mod report;
 pub use report::*;
 mod ports;
-pub use ports::{CachedPorts, PortSource, resolve_ports};
+pub use ports::{PortSource, resolve_ports};
 
-use crate::{FluidPortRegistry, Planner, PlannerInfo};
-use ecs_app::{App, Slots, order::Node};
-use metatorio_data::store::{CatalogBuilder, PrototypeCatalog};
+use crate::{Planner, PlannerInfo};
+use ecs_app::App;
 use metatorio_games::{Capability, Games, Operation, Provider, Selected, Service};
-use metatorio_runtime::{
-    analysis::AnalysisScope,
-    factorio::{CatalogPass, Project},
-};
+use metatorio_runtime::{analysis::AnalysisScope, factorio::Project};
 use std::sync::Arc;
 
 pub struct Layout;
@@ -29,25 +25,6 @@ impl Capability for Layout {
 pub enum Policy {
     Automatic,
     Planner(Arc<dyn Planner>),
-}
-
-struct PortPass;
-
-impl CatalogPass for PortPass {
-    fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
-        let ports = FluidPortRegistry::from_raw_dump(builder.source());
-        builder.attach_resource(ports)
-    }
-
-    // A desktop host can decode a verified original dump on demand. Other
-    // operations (solve, browse) do not depend on physical layout data.
-    fn accepts_preloaded(&self, _catalog: &PrototypeCatalog) -> bool {
-        true
-    }
-}
-
-fn install_catalog(slots: &mut Slots<'_>) -> Result<(), String> {
-    slots.provide::<dyn CatalogPass>(Node::new("blueprint-ports", Box::new(PortPass)))
 }
 
 impl Operation for Layout {
@@ -77,13 +54,10 @@ impl Operation for Layout {
 }
 
 pub fn install_service(app: &mut App) {
-    app.provide::<Service>(
-        Service::command::<Layout>(
-            "蓝图生成",
-            "求解普通工厂并按所选策略布置，返回蓝图、场外交接、假设与静态校验结果",
-        )
-        .prepare(install_catalog),
-    );
+    app.provide::<Service>(Service::command::<Layout>(
+        "蓝图生成",
+        "求解普通工厂并按所选策略布置，返回蓝图、场外交接、假设与静态校验结果",
+    ));
 }
 
 pub fn register(app: &mut App, planner: Arc<dyn Planner>) {

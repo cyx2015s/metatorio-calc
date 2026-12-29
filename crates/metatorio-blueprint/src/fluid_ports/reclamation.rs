@@ -3,8 +3,12 @@
 //! categories and item signals, never the spelling of a recipe or item.
 use super::{FluidPortRegistry, output_distribution};
 use crate::extract::BranchSpec;
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use metatorio_data::{
+    CraftingMachineComponent, FurnaceComponent, RecipeComponent,
+    store::PrototypeStore,
+    types::{EffectType, EnergySource, Ingredient, Product},
+};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -31,119 +35,97 @@ pub(super) struct Catalog {
     enabled: Vec<bool>,
 }
 
-fn names<'a>(v: &'a Value, one: &'a Value) -> impl Iterator<Item = &'a str> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .chain(one.as_str())
-}
-
 impl Catalog {
-    pub(super) fn load(dump: &Value) -> Self {
+    pub(super) fn load(store: &PrototypeStore) -> Self {
         let mut catalog = Self::default();
-        let Some(recipes) = dump["recipe"].as_object() else {
-            return catalog;
-        };
-        let Some(furnaces) = dump["furnace"].as_object() else {
-            return catalog;
-        };
-        for (name, furnace) in furnaces {
-            // Extra productivity from modules or neighbouring beacons
-            // must not invalidate the bound for a self-return.
-            let Some(effects) = furnace["allowed_effects"].as_array() else {
+        for (r, _) in store.query::<FurnaceComponent>() {
+            let Some(furnace) = r.component::<CraftingMachineComponent>() else {
                 continue;
             };
-            if !furnace["vector_to_place_result"].is_array()
-                || !furnace["fixed_recipe"].is_null()
-                || effects.iter().any(|e| e == "productivity")
-                || ["productivity", "quality"].into_iter().any(|effect| {
-                    furnace["effect_receiver"]["base_effect"][effect]
-                        .as_f64()
-                        .is_some_and(|v| v > 0.)
-                })
-                || furnace["energy_source"]["type"] != "electric"
+            let receiver = furnace.effect_receiver.as_ref();
+            if furnace
+                .vector_to_place_result
+                .as_ref()
+                .and_then(crate::catalog::parse_vec2)
+                .is_none()
+                || furnace
+                    .allowed_effects
+                    .is_none_or(|e| e[EffectType::Productivity])
+                || receiver
+                    .and_then(|e| e.base_effect)
+                    .is_some_and(|e| e.productivity > 0. || e.quality > 0.)
+                || !matches!(furnace.energy_source, EnergySource::Electric(_))
+                || furnace.crafting_categories.is_empty()
             {
                 continue;
             }
-            let kinds: BTreeSet<_> = names(&furnace["crafting_categories"], &Value::Null).collect();
-            if kinds.is_empty() {
-                continue;
-            }
             let mut rules = BTreeMap::new();
-            for (recipe, v) in recipes {
-                if !names(&v["categories"], &v["category"]).any(|s| kinds.contains(s)) {
+            for (recipe_row, recipe) in store.query::<RecipeComponent>() {
+                if !recipe
+                    .effective_categories()
+                    .any(|c| furnace.crafting_categories.iter().any(|s| s == c))
+                {
                     continue;
                 }
-                let Some([ingredient]) = v["ingredients"].as_array().map(Vec::as_slice) else {
+                let [Ingredient::Item(item)] = recipe.ingredients.as_slice() else {
                     continue;
                 };
-                let Some(item) = ingredient["name"].as_str() else {
-                    continue;
-                };
-                if ingredient["type"] == "fluid" {
-                    continue;
-                }
                 let rule = (|| {
-                    if ingredient["type"]
-                        .as_str()
-                        .is_some_and(|kind| kind != "item")
-                        || !ingredient["quality"].is_null()
-                        || ingredient["amount"].as_f64() != Some(1.)
-                        || v["surface_conditions"]
-                            .as_array()
-                            .is_some_and(|v| !v.is_empty())
-                        || v["energy_required"].as_f64().is_some_and(|v| v <= 0.)
+                    if item.amount != 1
+                        || item.quality_change != 0
+                        || item.quality_max.is_some()
+                        || item.quality_min.is_some()
+                        || !recipe.surface_conditions.is_empty()
+                        || recipe.energy_required <= 0.
                     {
                         return None;
                     }
                     let mut products = BTreeMap::new();
-                    for r in v["results"].as_array()? {
-                        if r["type"].as_str().is_some_and(|t| t != "item")
-                            || !r["quality"].is_null()
-                            || r.get("amount")
-                                .or_else(|| r.get("amount_max"))
-                                .and_then(Value::as_f64)
-                                .is_none()
+                    for result in &recipe.results {
+                        let Product::Item(i) = result else {
+                            return None;
+                        };
+                        if i.amount.or(i.amount_max).is_none()
+                            || i.quality_change != 0
+                            || i.quality_max.is_some()
+                            || i.quality_min.is_some()
                         {
                             return None;
                         }
-                        let child = r["name"].as_str()?;
-                        let n = output_distribution(std::slice::from_ref(r)).mean_per_craft;
+                        let n = output_distribution([i]).mean_per_craft;
                         if !n.is_finite() || n < 0. {
                             return None;
                         }
                         if n > 0. {
-                            *products.entry(child.to_owned()).or_default() += n;
+                            *products.entry(i.name.clone()).or_default() += n;
                         }
                     }
                     let slot = catalog.enabled.len();
                     catalog.enabled.push(true);
                     Some(Rule {
                         slot,
-                        recipe: recipe.clone(),
+                        recipe: recipe_row.name.clone(),
                         products,
-                        seconds: v["energy_required"].as_f64().unwrap_or(0.5),
+                        seconds: recipe.energy_required,
                     })
                 })();
+                // A second automatic recipe, even one we cannot bound,
+                // invalidates the assumption of unique selection.
                 rules
-                    .entry(item.to_owned())
+                    .entry(item.name.clone())
                     .and_modify(|r| *r = None)
                     .or_insert(rule);
             }
             if !rules.is_empty() {
-                let floor = |field: &str| {
-                    furnace["effect_receiver"][field]["low"]
-                        .as_f64()
-                        .unwrap_or_default()
-                        .max(0.)
+                let floor = |range: Option<metatorio_data::types::EffectValueRangeOpt>| {
+                    range.and_then(|r| r.low).unwrap_or_default().max(0.)
                 };
                 Arc::make_mut(&mut catalog.machines).insert(
-                    name.clone(),
+                    r.name.clone(),
                     Furnace {
                         rules,
-                        productivity_floor: floor("productivity_limits"),
-                        forced_quality: floor("quality_limits") > 0.,
+                        productivity_floor: floor(receiver.and_then(|e| e.productivity_limits)),
+                        forced_quality: floor(receiver.and_then(|e| e.quality_limits)) > 0.,
                     },
                 );
             }
@@ -251,7 +233,7 @@ fn finite_work(
 
 impl FluidPortRegistry {
     pub(crate) fn automatic_recipe(&self, machine: &str, key: &str) -> Option<&str> {
-        let name = key.split('@').next()?;
+        let name = crate::extract::item_parts(key).0;
         let furnace = self.reclamation.machines.get(machine)?;
         let rule = self.reclamation.rule(furnace, name)?;
         Some(&rule.recipe)
@@ -339,7 +321,7 @@ impl FluidPortRegistry {
 mod tests {
     use super::*;
     use crate::extract::BranchBeaconSpec;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn fixture() -> (Value, BranchSpec) {
         let d = json!({
@@ -352,12 +334,12 @@ mod tests {
                 "vector_to_place_result":[0,-1],"allowed_effects":["quality","speed"]
             }},
             "recipe":{
-                "split":{"category":"millable","ingredients":[{"name":"part","amount":1}],
-                    "results":[{"name":"flake","amount":2},{"name":"dust","amount":1}]},
-                "abrade":{"category":"millable","ingredients":[{"name":"flake","amount":1}],
-                    "results":[{"name":"dust","amount":1},{"name":"flake","amount":1,"probability":0.5}]},
-                "fines":{"categories":["millable"],"ingredients":[{"name":"dust","amount":1}],
-                    "results":[{"name":"dust","amount":1,"probability":0.25}]}
+                "split":{"category":"millable","ingredients":[{"type":"item","name":"part","amount":1}],
+                    "results":[{"type":"item","name":"flake","amount":2},{"type":"item","name":"dust","amount":1}]},
+                "abrade":{"category":"millable","ingredients":[{"type":"item","name":"flake","amount":1}],
+                    "results":[{"type":"item","name":"dust","amount":1},{"type":"item","name":"flake","amount":1,"probability":0.5}]},
+                "fines":{"categories":["millable"],"ingredients":[{"type":"item","name":"dust","amount":1}],
+                    "results":[{"type":"item","name":"dust","amount":1,"probability":0.25}]}
             }
         });
         let b = serde_json::from_value(json!({
@@ -412,15 +394,6 @@ mod tests {
 
     fn typed_fixture() -> (Value, BranchSpec) {
         let (mut dump, b) = fixture();
-        // The standalone port fixture needs no material tags. Passing a
-        // complete dump through the typed store does.
-        for recipe in dump["recipe"].as_object_mut().unwrap().values_mut() {
-            for side in ["ingredients", "results"] {
-                for item in recipe[side].as_array_mut().unwrap() {
-                    item["type"] = "item".into();
-                }
-            }
-        }
         dump["module"]["refine"]["hidden"] = true.into();
         dump["module"]["refine"]["category"] = "quality".into();
         (dump, b)
@@ -541,9 +514,10 @@ mod tests {
     fn multi_item_returns_must_shrink_jointly_even_when_a_step_expands() {
         let (mut d, b) = fixture();
         // The names bear no relation to the entities or recipes in the game.
-        d["recipe"]["split"]["results"] = json!([{"name":"flake","amount":2}]);
+        d["recipe"]["split"]["results"] = json!([{"type":"item","name":"flake","amount":2}]);
         d["recipe"]["split"]["energy_required"] = json!(2.);
-        d["recipe"]["abrade"]["results"] = json!([{"name":"part","amount":1,"probability":0.2}]);
+        d["recipe"]["abrade"]["results"] =
+            json!([{"type":"item","name":"part","amount":1,"probability":0.2}]);
         d["recipe"]["abrade"]["energy_required"] = json!(1.);
         let p = FluidPortRegistry::from_raw_dump(&d);
         let work = p.reclamation_work(&b, "part", |_| 0.).unwrap();
@@ -551,9 +525,9 @@ mod tests {
         assert!((work.seconds.iter().sum::<f64>() - 4. / 0.6).abs() < 1e-8);
         assert!(!p.can_reclaim(&b, "part", |s| if s == "split" { 1.5 } else { 0. }));
         // Independent return paths can each shrink and still amplify in sum.
-        d["recipe"]["split"]["results"] =
-            json!([{"name":"flake","amount":2},{"name":"dust","amount":1}]);
-        d["recipe"]["fines"]["results"] = json!([{"name":"part","amount":1,"probability":0.65}]);
+        d["recipe"]["split"]["results"] = json!([{"type":"item","name":"flake","amount":2},{"type":"item","name":"dust","amount":1}]);
+        d["recipe"]["fines"]["results"] =
+            json!([{"type":"item","name":"part","amount":1,"probability":0.65}]);
         assert!(!FluidPortRegistry::from_raw_dump(&d).can_reclaim(&b, "part", |_| 0.));
         d["recipe"]["fines"]["results"][0]["probability"] = json!(0.55);
         assert!(FluidPortRegistry::from_raw_dump(&d).can_reclaim(&b, "part", |_| 0.));
@@ -566,6 +540,10 @@ mod tests {
         assert_eq!(p.automatic_recipe("mill", "part"), Some("split"));
         assert_eq!(p.automatic_recipe("assembler", "part"), None);
         d["recipe"]["also-split"] = d["recipe"]["split"].clone();
+        // The secondary category arrives from the 2.0 compatibility
+        // adapter. It must reach both production and reclamation.
+        d["recipe"]["also-split"]["category"] = "crafting".into();
+        d["recipe"]["also-split"]["additional_categories"] = json!(["millable"]);
         let p = FluidPortRegistry::from_raw_dump(&d);
         assert_eq!(p.automatic_recipe("mill", "part"), None);
     }
@@ -581,7 +559,7 @@ mod tests {
             ),
             (
                 "/recipe/fines/results/0",
-                json!({"name":"unhandled","amount":1}),
+                json!({"type":"item","name":"unhandled","amount":1}),
             ),
             ("/recipe/fines/ingredients/0/amount", json!(2)),
             (

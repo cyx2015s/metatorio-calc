@@ -14,9 +14,6 @@ pub(super) struct Slot {
     labels: OnceLock<Labels>,
     // The desktop keeps its own index. Only MCP populates this cell.
     index: OnceLock<Arc<CatalogIndex>>,
-    // Raw geometry only. Callers apply logistics, research and speed to their own view.
-    #[cfg(feature = "blueprint")]
-    ports: OnceLock<metatorio_blueprint::plugin::CachedPorts>,
 }
 
 /// A native view needs only the translation table. Holding this handle
@@ -147,8 +144,6 @@ impl Slot {
                 path,
                 labels: OnceLock::new(),
                 index: OnceLock::new(),
-                #[cfg(feature = "blueprint")]
-                ports: OnceLock::new(),
             });
             let old = registry.catalog.replace(slot.clone());
             Ok((slot, old))
@@ -261,8 +256,7 @@ pub(super) fn blueprint_ports(
     store: &Arc<PrototypeStore>,
 ) -> Result<metatorio_blueprint::FluidPortRegistry, String> {
     use metatorio_blueprint::plugin::{Layout, PortSource, resolve_ports};
-    // A disabled service must not recreate its import pass through the
-    // preloaded-catalog fallback, or touch a stale backing file first.
+    // Resolve the service before opening a file or building a physical index.
     state.games()?.alternatives::<Layout>()?;
     let slot = Slot::for_store(state, id, store)?;
     let raw;
@@ -272,11 +266,11 @@ pub(super) fn blueprint_ports(
         Some(PortSource {
             context: id,
             bytes: &raw,
-            installed: slot.source.as_deref().map(|content| (content, &slot.ports)),
+            installed: slot.source.as_deref(),
         })
     } else {
         // A detached workspace can mount a catalog without a cache directory.
-        // It has the same typed port attachment as a game document.
+        // Its physical projection is shared with the game document.
         None
     };
     let ports = resolve_ports(store, source)?;

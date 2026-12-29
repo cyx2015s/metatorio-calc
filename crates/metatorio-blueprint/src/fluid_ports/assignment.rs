@@ -2,8 +2,7 @@
 //! storages, even when none of a storage's pipe contacts can be routed.
 use super::{FluidPortDef, FluidPortKind as Kind, FluidPortRegistry, energy};
 use metatorio_data::crafting::{FluidBoxClaim, assign_fluid_boxes};
-use serde::Deserialize;
-use serde_json::Value;
+use metatorio_data::{CraftingMachineComponent, store::placement::FluidContacts};
 use std::ops::Range;
 
 #[derive(Debug, Clone)]
@@ -16,17 +15,10 @@ struct RecipeFluid {
 pub(super) struct RecipeFluids {
     inputs: Vec<RecipeFluid>,
     outputs: Vec<RecipeFluid>,
-    invalid: bool,
 }
 
 impl RecipeFluids {
-    pub(super) fn push(&mut self, kind: Kind, name: &str, value: &Value) {
-        // A raw blueprint import has no typed catalog to reject a malformed
-        // index. Do not downgrade it to an automatic slot or an energy port.
-        let Ok(claim) = FluidBoxClaim::deserialize(value) else {
-            self.invalid = true;
-            return;
-        };
+    pub(super) fn push(&mut self, kind: Kind, name: &str, claim: &FluidBoxClaim) {
         let slots = match kind {
             Kind::Input => &mut self.inputs,
             Kind::Output => &mut self.outputs,
@@ -34,20 +26,17 @@ impl RecipeFluids {
         };
         slots.push(RecipeFluid {
             name: name.into(),
-            claim,
+            claim: claim.clone(),
         });
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        !self.invalid && self.inputs.is_empty() && self.outputs.is_empty()
+        self.inputs.is_empty() && self.outputs.is_empty()
     }
 
     /// A name-only route must not mistake two products for interchangeable
     /// pipe faces of a single storage. Direction is part of the lookup.
     fn unique_slot(&self, kind: Kind, fluid: &str) -> Result<Option<usize>, &'static str> {
-        if self.invalid {
-            return Err("存在无效的流体箱编号，无法确定管口");
-        }
         let mut matches = self
             .slots(kind)
             .iter()
@@ -75,21 +64,33 @@ pub(super) struct MachinePorts {
     // Raw box number for each face, in increasing order, including
     // independent energy storages at the end.
     pub(super) owners: Vec<usize>,
+    limits: Vec<Option<u32>>,
     // Direction-local ordinal -> raw box number. Empty boxes still count.
     inputs: Vec<usize>,
     outputs: Vec<usize>,
 }
 
 impl MachinePorts {
-    pub(super) fn parse(proto: &Value, crafting: bool) -> (Self, Option<energy::Interface>) {
+    pub(super) fn parse(
+        machine: &CraftingMachineComponent,
+        contacts: Option<&FluidContacts>,
+    ) -> (Self, Option<energy::Interface>) {
         let mut physical = Self::default();
-        let raw = proto["fluid_boxes"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice);
-        for (index, fb) in raw.iter().enumerate() {
+        let boxes = machine.fluid_boxes.boxes();
+        let geometry = contacts.filter(|c| c.recipe.len() == boxes.len());
+        physical
+            .limits
+            .extend(boxes.iter().map(|b| b.max_pipeline_extent));
+        if let metatorio_data::types::EnergySource::Fluid(source) = &machine.energy_source {
+            physical.limits.push(source.fluid_box.max_pipeline_extent);
+            if let Some(out) = &source.output_fluid_box {
+                physical.limits.push(out.max_pipeline_extent);
+            }
+        }
+        for (index, fb) in boxes.iter().enumerate() {
             // FluidBox.production_type defaults to none. A bidirectional
             // connection does not imply a bidirectional recipe storage.
-            let kind = match fb["production_type"].as_str() {
+            let kind = match fb.production_type.as_deref() {
                 Some("input") => {
                     physical.inputs.push(index);
                     Kind::Input
@@ -98,26 +99,23 @@ impl MachinePorts {
                     physical.outputs.push(index);
                     Kind::Output
                 }
-                Some("input-output") if !crafting => Kind::InputOutput,
                 _ => continue,
             };
-            for conn in fb["pipe_connections"].as_array().into_iter().flatten() {
+            let Some(geometry) = geometry else { continue };
+            for conn in &geometry.recipe[index].connections {
                 if let Ok(face) = super::connection(conn, kind) {
                     physical.owners.push(index);
                     physical.faces.push(face);
                 }
             }
         }
-        let energy = if crafting {
-            energy::Interface::parse(
-                &proto["energy_source"],
-                raw.len(),
-                &mut physical.faces,
-                &mut physical.owners,
-            )
-        } else {
-            None
-        };
+        let energy = energy::Interface::parse(
+            &machine.energy_source,
+            contacts,
+            boxes.len(),
+            &mut physical.faces,
+            &mut physical.owners,
+        );
         (physical, energy)
     }
 
@@ -127,6 +125,14 @@ impl MachinePorts {
 }
 
 impl FluidPortRegistry {
+    pub(crate) fn box_extent(&self, entity: &str, face: usize) -> Option<i32> {
+        let machine = self.physical.ports.get(entity)?;
+        match machine.limits.get(*machine.owners.get(face)?)? {
+            Some(n) => i32::try_from(*n).ok(),
+            None => self.default_pipeline_extent(),
+        }
+    }
+
     pub(super) fn recipe_uses(&self, recipe: &str, fluid: &str, kind: Kind) -> bool {
         self.physical
             .recipe_fluids

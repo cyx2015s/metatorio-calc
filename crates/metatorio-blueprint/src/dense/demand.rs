@@ -250,15 +250,7 @@ pub(in crate::dense) mod tests {
         solve::MechanicSolution,
     };
 
-    pub(in crate::dense) static DATA: std::sync::LazyLock<(PrototypeStore, FluidPortRegistry)> =
-        std::sync::LazyLock::new(|| {
-            let dump = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../assets/data-raw-dump.json");
-            let raw = serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap();
-            let store = PrototypeStore::load(&raw).unwrap();
-            let meta = FluidPortRegistry::from_raw_dump(&raw);
-            (store, meta)
-        });
+    pub(in crate::dense) use crate::tests::DATA;
 
     pub(in crate::dense) fn scenario(
         machine: &str,

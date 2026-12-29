@@ -244,7 +244,7 @@ pub(super) fn refit(
         .iter()
         .filter(|e| {
             ports.inserter_reach(&e.name).is_some()
-                || crate::verify::requires_electricity(&e.name, Some(store), Some(ports))
+                || crate::verify::requires_electricity(&e.name, Some(store), ports)
         })
         .map(|e| geom.rect(e))
         .collect();

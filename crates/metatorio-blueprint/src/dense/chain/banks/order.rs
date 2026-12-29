@@ -180,11 +180,10 @@ pub(in super::super) fn localize_fluids(
     let mut graph = Problem::new(blocks, links, remote);
     // Estimate how many machine banks fit between two pump stations.
     let limit = parts.ports.pipeline_extent();
-    if limit > 0 {
-        graph.pressure = Some((
-            i64::from(limit / columns.max(1)).max(1),
-            parts.ports.pump_capacity(),
-        ));
+    if limit > 0
+        && let Some(capacity) = parts.ports.available_pump_capacity()
+    {
+        graph.pressure = Some((i64::from(limit / columns.max(1)).max(1), capacity));
     }
     reorder(blocks, graph, n * 144);
 }

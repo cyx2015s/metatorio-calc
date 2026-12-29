@@ -245,6 +245,7 @@ impl Board {
         &self,
         grid: &mut GridBuilder,
         fluids: &[(String, f64)],
+        devices: &crate::PipeFamily,
     ) -> Option<Vec<ProductionPort>> {
         let board = self;
         let width = self.width as i32;
@@ -271,12 +272,29 @@ impl Board {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let surface = devices.pipe_name()?;
+        if !board.pumps.is_empty() && devices.pump_name().is_none() {
+            return None;
+        }
+        if devices.underground_pipe_name().is_none()
+            && board
+                .cells
+                .iter()
+                .any(|cell| cell.owner != 0 && cell.openings != ALL)
+        {
+            return None;
+        }
         grid.place_belt_batch(|g| {
             for &p in &board.headers {
-                g.place_pipe((p % board.width) as i32, (p / board.width) as i32)?;
+                g.place_pipe(surface, (p % board.width) as i32, (p / board.width) as i32)?;
             }
             for &(at, dir) in &board.pumps {
-                g.place_pump((at % board.width) as i32, (at / board.width) as i32, dir)?;
+                g.place_pump(
+                    devices.pump_name().expect("checked pumps"),
+                    (at % board.width) as i32,
+                    (at / board.width) as i32,
+                    dir,
+                )?;
             }
             for (i, cell) in board.cells.iter().enumerate() {
                 if cell.owner == 0 {
@@ -285,9 +303,12 @@ impl Board {
                 let x = i as i32 % width;
                 let y = i as i32 / width;
                 if cell.openings == ALL {
-                    g.place_pipe(x, y)?;
+                    g.place_pipe(surface, x, y)?;
                 } else {
                     g.place_pipe_to_ground(
+                        devices
+                            .underground_pipe_name()
+                            .expect("routed within selected span"),
                         x,
                         y,
                         DIRECTIONS[cell.openings.trailing_zeros() as usize],
@@ -718,6 +739,7 @@ pub(super) fn route(
             .all(|c| c.node.fluid_inputs.is_empty())
             .then(Vec::new);
     }
+    meta.pipes.pipe_name()?;
     let mut base = Board::new(grid, width, height, fluids.len(), false, meta)?;
     let mut goals = vec![Vec::new(); fluids.len()];
     for c in consumers {
@@ -778,7 +800,7 @@ pub(super) fn route(
         }
     }
 
-    best?.finish(grid, fluids)
+    best?.finish(grid, fluids, &meta.pipes)
 }
 
 /// The root of an internal tree is a physical fluidbox, not an extra
@@ -913,6 +935,9 @@ pub(super) fn connect_network(
     if names.is_empty() && plan.branches.iter().all(|b| b.fluid_inputs.is_empty()) {
         return Ok(Vec::new());
     }
+    meta.pipes
+        .pipe_name()
+        .ok_or("缺少可用的四向管道或管道跨度限制")?;
     let side_ports = terminals.len() > plan.external_fluids.len();
     let mut base = Board::new(grid, width, height, terminals.len(), side_ports, meta)
         .ok_or("管网范围过大或缺少可用的流体接口")?;
@@ -1013,14 +1038,12 @@ pub(super) fn connect_network(
                         .then_some(Direction::East)
                 })
                 .map(|dir| {
-                    (
-                        i + 1,
-                        dir,
-                        crate::layout::fluid_control::pump_count(*rate, meta),
-                    )
+                    let count = crate::layout::fluid_control::pump_count(*rate, meta)
+                        .ok_or("共用管网缺少可用的供料泵")?;
+                    Ok::<_, String>((i + 1, dir, count))
                 })
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let mut failure = String::new();
     // A buried first contact can free the only corridor on an
     // unboosted floor, but leave no junction between nearby towers.
@@ -1135,7 +1158,7 @@ pub(super) fn connect_network(
                 }
             }
             return board
-                .finish(grid, &terminals)
+                .finish(grid, &terminals, &meta.pipes)
                 .ok_or_else(|| "管道落位冲突".into());
         }
     }
@@ -1355,23 +1378,20 @@ mod tests {
     fn shared_export_keeps_a_reserve_across_buried_pipes() {
         let (bp, _, report) = ice_and_sulfur(1., 1. / 3., 1);
         let meta = &DATA.1;
-        let (_, volume) = meta.pipe_sensor.unwrap();
+        let (_, volume) = meta.pipe_sensor().unwrap();
         let controls = &report.fluid_controls;
         assert_eq!(controls.len(), 1);
         let control = &controls[0];
         assert!(control.reserve_input);
         assert_eq!(control.fluid, "water");
-        let capacity = crate::topology::pipe_volumes(&bp, meta, volume)[&control.reader];
+        let capacity = crate::topology::pipe_volumes(&bp, meta)[&control.reader];
         assert!(capacity > 4. * volume);
         assert_eq!(control.limit, (capacity / 4.) as u32);
         let mut without_buried = bp.clone();
         without_buried
             .entities
             .retain(|e| e.name != "pipe-to-ground");
-        assert!(
-            crate::topology::pipe_volumes(&without_buried, meta, volume)[&control.reader]
-                < capacity
-        );
+        assert!(crate::topology::pipe_volumes(&without_buried, meta)[&control.reader] < capacity);
     }
 
     #[test]

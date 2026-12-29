@@ -73,9 +73,9 @@ pub struct BlueprintLogisticsCatalog {
     pub max_achievable_belt_stack_size: u32,
     pub tech_max_belt_stack_size: u32,
     pub default_belt_name: Option<String>,
-    pub default_pole_name: String,
-    pub default_inserter_name: String,
-    pub default_long_inserter_name: String,
+    pub default_pole_name: Option<String>,
+    pub default_inserter_name: Option<String>,
+    pub default_long_inserter_name: Option<String>,
     pub default_output_inserter_name: Option<String>,
     pub default_placement_trials: usize,
     pub default_layout_seed: u32,
@@ -103,6 +103,8 @@ pub struct BlueprintGenerateOptions {
     pub inserter_quality: Option<String>,
     pub inserter_name: Option<String>,
     pub long_inserter_name: Option<String>,
+    /// Omit for automatic selection. An empty value shares the input arm.
+    /// Other values are exact prototype IDs, even when named "none" or "auto".
     pub output_inserter_name: Option<String>,
     pub fixed_beacons: Option<bool>,
     pub placement_trials: Option<usize>,
@@ -213,6 +215,7 @@ fn preview(
     result: &crate::GeneratedBlueprint,
     options: &crate::LayoutOptions,
     catalog: &crate::LogisticsCatalog,
+    store: &metatorio_data::store::PrototypeStore,
 ) -> Vec<BlueprintGlyph> {
     use BlueprintEntityKind::*;
     use std::collections::{BTreeMap, HashSet};
@@ -253,25 +256,27 @@ fn preview(
             Pole
         } else if options.roboport.as_ref().is_some_and(|r| name == r.name) {
             Roboport
-        } else if name == pipes.pipe_name
-            || name == pipes.underground_pipe_name
-            || matches!(name, "pipe" | "pipe-to-ground")
-        {
+        } else if pipes.is_conduit(name) {
             Pipe
-        } else if name == pipes.pump_name || name == "pump" {
+        } else if pipes.is_pump(name) {
             Pump
-        } else if inserters.contains(name)
-            || name == options.inserter_name
-            || name == options.long_inserter_name
-            || options.output_inserter_name.as_deref() == Some(name)
-        {
+        } else if inserters.contains(name) {
             Inserter
-        } else if name.ends_with("-combinator") {
-            Circuit
-        } else if name.ends_with("-chest") {
-            Storage
         } else {
-            Other
+            let record = store.entity(name);
+            if record.is_some_and(|r| {
+                r.component::<metatorio_data::store::placement::Combinator>()
+                    .is_some()
+            }) {
+                Circuit
+            } else if record.is_some_and(|r| {
+                r.component::<metatorio_data::ContainerComponent>()
+                    .is_some()
+            }) {
+                Storage
+            } else {
+                Other
+            }
         }
     };
     let outputs: std::collections::HashSet<_> = result
@@ -390,7 +395,6 @@ pub struct BlueprintVerificationDetail {
     pub passed: bool,
     pub power_grid_components: usize,
     pub max_pipe_extent: i32,
-    pub pipeline_limit: i32,
     pub pipeline_extent_exceeded: Option<String>,
     pub roundtrip_ok: bool,
     pub tile_collisions: Vec<String>,
@@ -412,16 +416,16 @@ pub struct BlueprintEffectiveOptions {
     pub boxed_outputs: Vec<metatorio_core::IdWithQuality>,
     pub input_side: crate::InputSide,
     pub roboport: Option<crate::RoboportSpec>,
-    pub belt_name: String,
-    pub underground_name: String,
-    pub splitter_name: String,
-    pub belt_items_per_sec: f64,
-    pub stack_size: u32,
-    pub pole_name: String,
+    pub belt_name: Option<String>,
+    pub underground_name: Option<String>,
+    pub splitter_name: Option<String>,
+    pub belt_items_per_sec: Option<f64>,
+    pub stack_size: Option<u32>,
+    pub pole_name: Option<String>,
     pub pole_quality: Option<String>,
     pub inserter_quality: Option<String>,
-    pub inserter_name: String,
-    pub long_inserter_name: String,
+    pub inserter_name: Option<String>,
+    pub long_inserter_name: Option<String>,
     pub output_inserter_name: Option<String>,
     pub manual_logistics: bool,
     pub fixed_beacons: bool,
@@ -499,35 +503,39 @@ pub struct BlueprintExportResult {
 }
 
 fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRef {
-    if force_fluid {
-        let clean = raw.strip_prefix("fluid:").unwrap_or(raw);
-        return BlueprintResourceRef {
-            kind: "fluid".to_string(),
-            name: clean.to_string(),
-            quality: None,
-        };
-    }
-    if let Some(fluid_name) = raw.strip_prefix("fluid:") {
-        return BlueprintResourceRef {
-            kind: "fluid".to_string(),
-            name: fluid_name.to_string(),
-            quality: None,
-        };
-    }
-    let clean = raw.strip_prefix("item:").unwrap_or(raw);
-    if let Some((name, quality)) = clean.split_once('@') {
-        BlueprintResourceRef {
-            kind: "item".to_string(),
-            name: name.to_string(),
-            quality: (!quality.is_empty() && quality != metatorio_core::NORMAL_QUALITY)
-                .then(|| quality.to_string()),
-        }
+    // Only mixed target and seed keys tag fluids. Dedicated fluid ports
+    // already hold the exact prototype name, including any punctuation.
+    let fluid = if force_fluid {
+        Some(raw)
     } else {
-        BlueprintResourceRef {
-            kind: "item".to_string(),
-            name: clean.to_string(),
+        raw.strip_prefix("fluid:")
+    };
+    if let Some(name) = fluid {
+        return BlueprintResourceRef {
+            kind: "fluid".into(),
+            name: name.into(),
             quality: None,
-        }
+        };
+    }
+    let signal = crate::layout::parse_item_signal(raw);
+    BlueprintResourceRef {
+        kind: "item".into(),
+        name: signal.name,
+        quality: signal.quality,
+    }
+}
+
+#[test]
+fn resource_labels_preserve_prototype_names_and_item_grade() {
+    let item = parse_blueprint_resource("item:gear@rare", false);
+    assert_eq!(item.name, "item:gear");
+    assert_eq!(item.quality.as_deref(), Some("rare"));
+    for fluid in [
+        parse_blueprint_resource("fluid:tar@hot", true),
+        parse_blueprint_resource("fluid:fluid:tar@hot", false),
+    ] {
+        assert_eq!(fluid.name, "fluid:tar@hot");
+        assert!(fluid.quality.is_none());
     }
 }
 
@@ -550,6 +558,7 @@ pub fn logistics_catalog(
     manual: bool,
 ) -> Result<BlueprintLogisticsCatalog, String> {
     super::available(&snapshot.games)?;
+    ports.check_profile(Some(&snapshot.store))?;
     let (fluid_ports, catalog) = logistics(snapshot, &settings, ports, manual);
     let max_stack = catalog.max_achievable_belt_stack_size();
     let (default_opts, _) = crate::LayoutOptions::from_catalog(&catalog, None, 1, None);
@@ -633,9 +642,13 @@ pub fn logistics_catalog(
         max_achievable_belt_stack_size: max_stack,
         tech_max_belt_stack_size: catalog.tech_bonuses.max_belt_stack_size(),
         default_belt_name: catalog.best_belt().map(|b| b.belt_name.clone()),
-        default_pole_name: default_opts.pole_name,
-        default_inserter_name: default_opts.inserter_name,
-        default_long_inserter_name: default_opts.long_inserter_name,
+        default_pole_name: catalog.default_pole().map(|p| p.name.clone()),
+        default_inserter_name: catalog
+            .inserter_by_name(&default_opts.inserter_name, 1)
+            .map(|i| i.name.clone()),
+        default_long_inserter_name: catalog
+            .inserter_by_name(&default_opts.long_inserter_name, 2)
+            .map(|i| i.name.clone()),
         default_output_inserter_name,
         default_placement_trials: default_opts.search.placement_trials,
         default_layout_seed: default_opts.search.seed,
@@ -672,18 +685,18 @@ impl BlueprintGenerateOptions {
             return Err("当前工厂未处于已求解状态，请先完成求解或自动规划。".to_string());
         }
 
-        let belt_proto_name: Option<&str> = match opts.belt_name.as_deref() {
-            None | Some("") | Some("auto") => None,
-            Some("yellow") => Some("transport-belt"),
-            Some("red") => Some("fast-transport-belt"),
-            Some("blue") => Some("express-transport-belt"),
-            Some("turbo") => Some("turbo-transport-belt"),
-            Some(custom) => Some(custom),
-        };
-        let pole_proto_name: Option<&str> = match opts.pole_name.as_deref() {
-            None | Some("") | Some("auto") => None,
-            Some(custom) => Some(custom),
-        };
+        let belt_proto_name = opts.belt_name.as_deref();
+        let pole_proto_name = opts.pole_name.as_deref();
+        if let Some(name) = belt_proto_name
+            && catalog.belt_by_name(name).is_none()
+        {
+            return Err(format!("当前没有可用的传送带「{name}」。"));
+        }
+        if let Some(name) = pole_proto_name
+            && catalog.pole_by_name(name).is_none()
+        {
+            return Err(format!("当前没有可用的电线杆「{name}」。"));
+        }
         let requested_stack = opts.stack_size.unwrap_or(1).max(1);
         let (mut options, mut catalog_warnings) = crate::LayoutOptions::from_catalog(
             &catalog,
@@ -710,14 +723,8 @@ impl BlueprintGenerateOptions {
         };
         // A power array or stock bank does not require a belt family.
         // Validate explicit choices now and actual equipment after layout.
-        let underground = opts
-            .underground_name
-            .as_deref()
-            .filter(|s| !s.is_empty() && *s != "auto");
-        let splitter = opts
-            .splitter_name
-            .as_deref()
-            .filter(|s| !s.is_empty() && *s != "auto");
+        let underground = opts.underground_name.as_deref();
+        let splitter = opts.splitter_name.as_deref();
         if !catalog.belts.is_empty()
             || belt_proto_name.is_some()
             || underground.is_some()
@@ -726,77 +733,26 @@ impl BlueprintGenerateOptions {
             catalog.apply_belt_parts(&mut options, underground, splitter)?;
         }
 
-        if let Some(req_belt) = belt_proto_name
-            && catalog.belt_by_name(req_belt).is_none()
-        {
-            catalog_warnings.push(format!(
-                "请求的传送带「{req_belt}」当前未解锁或不存在，已自动回退为「{}」",
-                options.effective_belt_spec().belt_name
-            ));
+        let require_arm = |name: &str, reach| {
+            catalog
+                .inserter_by_name(name, reach)
+                .ok_or_else(|| format!("当前没有可用的 {reach} 格供电直臂「{name}」。"))
+        };
+        if let Some(name) = opts.inserter_name {
+            require_arm(&name, 1)?;
+            options.inserter_name = name;
         }
-        if let Some(req_pole) = pole_proto_name
-            && catalog.pole_by_name(req_pole).is_none()
-        {
-            catalog_warnings.push(format!(
-                "请求的电线杆「{req_pole}」当前未解锁或不存在，已自动回退为「{}」",
-                options.pole_name
-            ));
+        if let Some(name) = opts.long_inserter_name {
+            require_arm(&name, 2)?;
+            options.long_inserter_name = name;
         }
-
-        if let Some(name) = opts
-            .inserter_name
-            .as_deref()
-            .filter(|s| !s.is_empty() && *s != "auto")
-        {
-            if catalog
-                .inserters
-                .iter()
-                .any(|i| i.name == name && i.reach == 1)
-            {
-                options.inserter_name = name.to_string();
+        if let Some(name) = opts.output_inserter_name.as_deref() {
+            let selected = if name.is_empty() {
+                None
             } else {
-                catalog_warnings.push(format!(
-                    "请求的短机械臂「{name}」不可用（需 1 格供电直臂），已保持默认「{}」",
-                    options.inserter_name
-                ));
-            }
-        }
-        if let Some(name) = opts
-            .long_inserter_name
-            .as_deref()
-            .filter(|s| !s.is_empty() && *s != "auto")
-        {
-            if catalog
-                .inserters
-                .iter()
-                .any(|i| i.name == name && i.reach == 2)
-            {
-                options.long_inserter_name = name.to_string();
-            } else {
-                catalog_warnings.push(format!(
-                    "请求的长机械臂「{name}」不可用（需 2 格供电直臂），已保持默认「{}」",
-                    options.long_inserter_name
-                ));
-            }
-        }
-        if let Some(name) = opts
-            .output_inserter_name
-            .as_deref()
-            .filter(|s| !s.is_empty() && *s != "auto")
-        {
-            if name == "none" {
-                catalog_warnings.extend(options.set_output_inserter(None));
-            } else if let Some(ins) = catalog
-                .inserters
-                .iter()
-                .find(|i| i.name == name && i.reach == 1)
-            {
-                catalog_warnings.extend(options.set_output_inserter(Some(ins)));
-            } else {
-                catalog_warnings.push(format!(
-                    "请求的输出机械臂「{name}」不可用（需 1 格供电直臂），已保持自动选择"
-                ));
-            }
+                Some(require_arm(name, 1)?)
+            };
+            catalog_warnings.extend(options.set_output_inserter(selected));
         }
 
         options.set_logistics_qualities(
@@ -829,7 +785,7 @@ impl BlueprintGenerateOptions {
             .build_with_providers(&options, planners)
             .map_err(|e| format!("蓝图生成失败。{e}"))?;
         catalog.check_logistics(&generated, &options)?;
-        let glyphs = preview(&generated, &options, &catalog);
+        let glyphs = preview(&generated, &options, &catalog, &snapshot.store);
         let v = &generated.verification;
         let verification_summary = format!(
             "碰撞={} / 断电={} / 电网连通分量={} / 接线异常={} / 机械臂异常={} / 地下带异常={} / 物品运输异常={} / 流体运输异常={} / 信标覆盖异常={}",
@@ -1082,22 +1038,28 @@ impl BlueprintGenerateOptions {
                 });
             }
         }
-        let effective_spec = options.effective_belt_spec();
+        let belt = options.belt_spec.as_ref();
         let effective_options = BlueprintEffectiveOptions {
             output_side: options.output_side,
             boxed_outputs,
             input_side: options.input_side,
             roboport: options.roboport.clone(),
-            belt_name: effective_spec.belt_name.clone(),
-            underground_name: effective_spec.underground_name.clone(),
-            splitter_name: effective_spec.splitter_name.clone(),
-            belt_items_per_sec: effective_spec.items_per_sec,
-            stack_size: options.belt_stack_size,
-            pole_name: options.pole_name.clone(),
+            belt_name: belt.map(|b| b.belt_name.clone()),
+            underground_name: belt.map(|b| b.underground_name.clone()),
+            splitter_name: belt.map(|b| b.splitter_name.clone()),
+            belt_items_per_sec: belt.map(|b| b.items_per_sec),
+            stack_size: belt.map(|_| options.belt_stack_size),
+            pole_name: catalog
+                .pole_by_name(&options.pole_name)
+                .map(|p| p.name.clone()),
             pole_quality: options.pole_quality.as_ref().map(|q| q.name.clone()),
             inserter_quality: options.inserter_quality.as_ref().map(|q| q.name.clone()),
-            inserter_name: options.inserter_name.clone(),
-            long_inserter_name: options.long_inserter_name.clone(),
+            inserter_name: catalog
+                .inserter_by_name(&options.inserter_name, 1)
+                .map(|i| i.name.clone()),
+            long_inserter_name: catalog
+                .inserter_by_name(&options.long_inserter_name, 2)
+                .map(|i| i.name.clone()),
             output_inserter_name: options.output_inserter_name.clone(),
             manual_logistics: manual,
             fixed_beacons: options.search.fixed_beacons,
@@ -1230,7 +1192,6 @@ impl BlueprintGenerateOptions {
                 passed: v.passed,
                 power_grid_components: v.power_grid_components,
                 max_pipe_extent: v.max_pipe_extent,
-                pipeline_limit: fluid_ports.pipeline_extent(),
                 pipeline_extent_exceeded: v.pipeline_extent_exceeded.clone(),
                 roundtrip_ok: v.roundtrip_ok,
                 tile_collisions: v.tile_collisions.clone(),

@@ -23,18 +23,14 @@ pub(crate) fn build_factory_blueprint(
         .build(options)
 }
 
-fn load_registry() -> FluidPortRegistry {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dump_path = manifest_dir.join("../../assets/data-raw-dump.json");
-    let text = std::fs::read_to_string(&dump_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", dump_path.display()));
-    let v: serde_json::Value = serde_json::from_str(&text).expect("invalid json");
-    FluidPortRegistry::from_raw_dump(&v)
-}
+pub(crate) static DATA: std::sync::LazyLock<(
+    metatorio_data::store::PrototypeStore,
+    FluidPortRegistry,
+)> = std::sync::LazyLock::new(load_test_dump_store_and_ports);
 
 #[test]
 fn test_basic_oil_processing_fluidbox_index() {
-    let reg = load_registry();
+    let reg = &DATA.1;
     let crude = reg
         .input_port_for_recipe("oil-refinery", "basic-oil-processing", "crude-oil", 0)
         .expect("crude-oil port missing");
@@ -99,7 +95,7 @@ fn test_logistics_catalog_from_prototype_store() {
     let text = std::fs::read_to_string(&dump_path).expect("read data-raw-dump.json");
     let raw: serde_json::Value = serde_json::from_str(&text).expect("parse json");
     let store = metatorio_data::store::PrototypeStore::load(&raw).expect("load store");
-    let ports = crate::fluid_ports::FluidPortRegistry::from_raw_dump(&raw);
+    let ports = crate::fluid_ports::FluidPortRegistry::for_store(&store);
 
     let catalog = crate::catalog::LogisticsCatalog::from_store(&store, &ports, None);
     // Highest belt must be turbo-transport-belt (60/s, gap 10) purely from PrototypeStore!
@@ -170,7 +166,7 @@ fn load_test_dump_store_and_ports() -> (metatorio_data::store::PrototypeStore, F
         serde_json::from_str(&std::fs::read_to_string(&dump_path).expect("read dump"))
             .expect("parse dump");
     let store = metatorio_data::store::PrototypeStore::load(&raw).expect("load PrototypeStore");
-    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let ports = FluidPortRegistry::for_store(&store);
     (store, ports)
 }
 
@@ -196,7 +192,7 @@ fn underground_pairing_reports_shadowed_inputs_and_orphaned_outputs() {
             .unwrap();
     }
     let bp = grid_to_bp("underground-pairing", grid);
-    let check = crate::verify_blueprint(&bp, &options);
+    let check = crate::verify_blueprint_with_prototypes(&bp, &options, &DATA.1);
     assert_eq!(check.unpaired_undergrounds.len(), 2, "{check:?}");
     assert!(check.unpaired_undergrounds[0].contains("input at (0,0)"));
     assert!(check.unpaired_undergrounds[1].contains("output at (12,0)"));
@@ -211,7 +207,8 @@ fn test_verify_pipeline_extent_hard_gate() {
     // 1. Unpumped 350-tile pipe run MUST fail the Factorio 2.1 pipeline_extent hard gate!
     let mut grid = GridBuilder::new();
     for x in 0..350 {
-        grid.place_pipe(x, 0).unwrap();
+        grid.place_pipe(ports.pipes.pipe_name().unwrap(), x, 0)
+            .unwrap();
     }
     let bp_bad = grid_to_bp("pipe-350-unpumped", grid);
     let opt = LayoutOptions::default();
@@ -226,14 +223,20 @@ fn test_verify_pipeline_extent_hard_gate() {
     // 2. Splitting the 350-tile run with a powered pump at x=175 MUST pass!
     let mut grid2 = GridBuilder::new();
     for x in 0..175 {
-        grid2.place_pipe(x, 0).unwrap();
+        grid2
+            .place_pipe(ports.pipes.pipe_name().unwrap(), x, 0)
+            .unwrap();
     }
-    grid2.place_pump(175, 0, Direction::East).unwrap();
+    grid2
+        .place_pump(ports.pipes.pump_name().unwrap(), 175, 0, Direction::East)
+        .unwrap();
     grid2
         .place_rect("medium-electric-pole", 175, 1, 1, 1, None, |_| {})
         .unwrap();
     for x in 177..350 {
-        grid2.place_pipe(x, 0).unwrap();
+        grid2
+            .place_pipe(ports.pipes.pipe_name().unwrap(), x, 0)
+            .unwrap();
     }
     let bp_ok = grid_to_bp("pipe-350-pumped", grid2);
     let rep_ok = crate::verify_blueprint_with_prototypes(&bp_ok, &opt, &ports);
@@ -402,8 +405,8 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
     };
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
     let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let ports = FluidPortRegistry::from_raw_dump(&dump);
     let store = metatorio_data::store::PrototypeStore::load(&dump).unwrap();
+    let ports = FluidPortRegistry::for_store(&store);
     let catalog = crate::catalog::LogisticsCatalog::from_store(&store, &ports, None);
 
     // Blue circuits with high-throughput copper-cable on Yellow/Red/Turbo belts, stack 1 & 4

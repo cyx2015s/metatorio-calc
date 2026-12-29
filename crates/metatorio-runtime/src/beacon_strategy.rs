@@ -4,7 +4,7 @@
 //! 几何模型。count 是逐机覆盖数，share 按周期性长排摊销；有限分支端点需要额外信标。
 
 use metatorio_core::{BeaconConfig, IdWithQuality};
-use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::{EnergySource, Ingredient, Product};
 use metatorio_data::{BeaconComponent, EntityComponent, QualityComponent};
 use metatorio_data::{CraftingMachineComponent, RecipeComponent};
@@ -31,39 +31,35 @@ pub struct ResolvedBeaconGeometry {
     pub dual_sided: bool,
 }
 
-/// Read integer tile footprint `(width, height)` for an entity from `PrototypeStore`.
-pub fn entity_footprint(store: &PrototypeStore, name: &str) -> (i32, i32) {
-    if let Some(record) = store.entity(name)
-        && let Some(entity) = record.component::<EntityComponent>()
-        && let Some(cb) = &entity.collision_box
-    {
-        let w = (cb.1.0 - cb.0.0).ceil().max(1.0) as i32;
-        let h = (cb.1.1 - cb.0.1).ceil().max(1.0) as i32;
-        return (w, h);
-    }
-    match name {
-        "oil-refinery" | "foundry" | "cryogenic-plant" => (5, 5),
-        "electromagnetic-plant" | "big-mining-drill" => (4, 4),
-        "recycler" => (2, 4),
-        "stone-furnace" | "steel-furnace" | "substation" => (2, 2),
-        _ => (3, 3),
-    }
+/// The compact layout routines search tile offsets and build integer grids.
+/// Their size limit is a routing constraint, not a cap on physical area.
+pub fn supported_layout_size((w, h): (i32, i32)) -> bool {
+    (1..=256).contains(&w) && (1..=256).contains(&h)
+}
+
+pub fn layout_footprint(record: PrototypeRecord<'_>) -> Option<(i32, i32)> {
+    record
+        .component::<EntityComponent>()?
+        .tile_footprint()
+        .filter(|&size| supported_layout_size(size))
 }
 
 /// 读取信标在指定品质下的实际覆盖半径（`supply_area_distance` + 品质加成）。
-pub fn effective_supply_area_distance(store: &PrototypeStore, beacon: &IdWithQuality) -> i32 {
-    let Some(record) = store.get(PrototypeGroup::Entity, &beacon.id) else {
-        return 3;
-    };
-    let Some(bp) = record.component::<BeaconComponent>() else {
-        return 3;
-    };
+pub fn effective_supply_area_distance(
+    store: &PrototypeStore,
+    beacon: PrototypeRecord<'_>,
+    quality: &str,
+) -> Option<i32> {
+    let bp = beacon.component::<BeaconComponent>()?;
     let bonus = store
-        .get(PrototypeGroup::Quality, &beacon.quality)
+        .get(PrototypeGroup::Quality, quality)
         .and_then(|q| q.component::<QualityComponent>())
         .filter(|_| bp.quality_affects_supply_area_distance)
         .map_or(0.0, QualityComponent::beacon_supply_area_distance_bonus);
-    beacon_tile_radius(f64::from(bp.supply_area_distance), bonus)
+    Some(beacon_tile_radius(
+        f64::from(bp.supply_area_distance),
+        bonus,
+    ))
 }
 
 /// Factorio clamps the combined supply distance before testing coverage.
@@ -130,12 +126,12 @@ impl BeaconRow {
         machine: &str,
         beacon: &IdWithQuality,
         recipe: Option<&RecipeComponent>,
-    ) -> Self {
-        let (width, height) = entity_footprint(store, machine);
-        let is_direct_drop = store
-            .entity(machine)
-            .and_then(|r| r.component::<CraftingMachineComponent>())
-            .is_some_and(|cm| cm.vector_to_place_result.is_some());
+    ) -> Option<Self> {
+        let record = store.entity(machine)?;
+        let tower = store.entity(&beacon.id)?;
+        let (width, height) = layout_footprint(record)?;
+        let crafter = record.component::<CraftingMachineComponent>();
+        let is_direct_drop = crafter.is_some_and(|cm| cm.vector_to_place_result.is_some());
         let height = if is_direct_drop { width } else { height };
         let mut fluids = 0;
         let mut solids = 0;
@@ -151,11 +147,7 @@ impl BeaconRow {
                 .iter()
                 .filter(|p| matches!(p, Product::Fluid(_)))
                 .count() as i32;
-            if store
-                .entity(machine)
-                .and_then(|r| r.component::<CraftingMachineComponent>())
-                .is_some_and(|m| matches!(m.energy_source, EnergySource::Burner(_)))
-            {
+            if crafter.is_some_and(|m| matches!(m.energy_source, EnergySource::Burner(_))) {
                 solids += 1;
             }
         }
@@ -166,13 +158,13 @@ impl BeaconRow {
             1 => 1,
             n => n + 1,
         };
-        Self {
+        Some(Self {
             height,
             min_pitch: height + gap,
-            beacon_size: entity_footprint(store, &beacon.id),
-            radius: effective_supply_area_distance(store, beacon),
+            beacon_size: layout_footprint(tower)?,
+            radius: effective_supply_area_distance(store, tower, &beacon.quality)?,
             east_available: fluids == 0 && solids <= 2 && !is_direct_drop,
-        }
+        })
     }
 
     /// Every distinct alignment of a machine in the repeating row must receive
@@ -303,7 +295,7 @@ pub fn resolve_auto_beacon_plan(
             if template.beacon.id.is_empty() {
                 return None;
             }
-            let geom = BeaconRow::for_recipe(store, machine_id, &template.beacon, recipe)
+            let geom = BeaconRow::for_recipe(store, machine_id, &template.beacon, recipe)?
                 .automatic(plan.strategy)?;
             let per_tower_slots = effective_beacon_module_slots(store, &template.beacon);
             let mut remaining = per_tower_slots;
@@ -348,8 +340,9 @@ mod tests {
             }
         });
         let store = PrototypeStore::load(&dump).unwrap();
-        let reach =
-            |name: &str| effective_supply_area_distance(&store, &IdWithQuality::new(name, "rare"));
+        let reach = |name: &str| {
+            effective_supply_area_distance(&store, store.entity(name).unwrap(), "rare").unwrap()
+        };
         assert_eq!(reach("far"), 64);
         assert_eq!(reach("near"), 6);
         assert_eq!(reach("fixed"), 3);
@@ -390,6 +383,59 @@ mod tests {
         PrototypeStore::load(&dump).expect("parse minimal dump")
     }
 
+    #[cfg(feature = "highs")]
+    #[test]
+    fn physical_dimensions_drive_cost_and_layout_without_guessing_from_names() {
+        use metatorio_core::{LocalActivity, RecipeMechanic, expand::instance_cost};
+        let store = PrototypeStore::load(&serde_json::json!({
+            "assembling-machine": {
+                "press": {"tile_width": 2, "tile_height": 6,
+                    "collision_box": [[-1.2,-1.2],[1.2,1.2]]},
+                "oil-refinery": {"crafting_speed": 1}
+            },
+            "beacon": {"tower": {"tile_width": 3, "tile_height": 3, "supply_area_distance": 3}}
+        }))
+        .unwrap();
+        let cost = |name: &str| {
+            instance_cost(
+                &store,
+                &LocalActivity::recipe(RecipeMechanic {
+                    machine: name.into(),
+                    ..Default::default()
+                }),
+            )
+        };
+        let mut manual = AutoBeaconPlan::default();
+        manual.module_config.beacons.push(BeaconConfig {
+            beacon: "tower".into(),
+            ..Default::default()
+        });
+        let auto = AutoBeaconPlan {
+            strategy: BeaconLayoutStrategy::SparseBeaconsDenseMachines,
+            ..manual.clone()
+        };
+        // The collision box alone would imply 3×3, not the explicit 2×6.
+        assert_eq!(cost("press"), 12.);
+        let row = BeaconRow::for_recipe(&store, "press", &"tower".into(), None).unwrap();
+        let layout = row.automatic(auto.strategy).unwrap();
+        assert_eq!(
+            (layout.machine_pitch, layout.count, layout.share),
+            (6, 1, 3.)
+        );
+
+        // A stock name with no dimensions is still an unknown footprint.
+        assert_eq!(cost("oil-refinery"), 16.);
+        let (variants, missing_layout) = crate::auto_plan::beacon_variants(
+            &store,
+            &[&auto, &manual],
+            "oil-refinery",
+            None,
+            true,
+        );
+        assert!(missing_layout);
+        assert_eq!(variants, [vec![], manual.module_config.beacons]);
+    }
+
     #[test]
     fn dual_column_sandwich_vanilla_geometries() {
         let store = vanilla_store();
@@ -400,7 +446,7 @@ mod tests {
             ("electromagnetic-plant", 4, 8, 3.0),
             ("foundry", 6, 10, 2.5),
         ] {
-            let row = BeaconRow::for_recipe(&store, machine, &beacon, None);
+            let row = BeaconRow::for_recipe(&store, machine, &beacon, None).unwrap();
             let dense = row
                 .automatic(BeaconLayoutStrategy::DualColumnSandwich)
                 .unwrap();
@@ -463,7 +509,7 @@ mod tests {
     fn single_column_dense_is_always_single_sided() {
         let store = vanilla_store();
         let beacon = IdWithQuality::new("beacon", "normal");
-        let row = BeaconRow::for_recipe(&store, "assembling-machine-3", &beacon, None);
+        let row = BeaconRow::for_recipe(&store, "assembling-machine-3", &beacon, None).unwrap();
         let dual = row
             .automatic(BeaconLayoutStrategy::DualColumnSandwich)
             .unwrap();

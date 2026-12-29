@@ -85,110 +85,10 @@ impl VerificationReport {
     }
 }
 
-pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
-    let name = e.name.as_str();
-    if name == "recycler" {
-        let dir = e
-            .direction
-            .and_then(Direction::from_u8)
-            .unwrap_or(Direction::North);
-        return match dir {
-            Direction::North | Direction::South => (2, 4),
-            Direction::East | Direction::West => (4, 2),
-        };
-    }
-    if name.ends_with("splitter") {
-        let dir = e
-            .direction
-            .and_then(Direction::from_u8)
-            .unwrap_or(Direction::North);
-        return match dir {
-            Direction::North | Direction::South => (2, 1),
-            Direction::East | Direction::West => (1, 2),
-        };
-    }
-    if matches!(
-        name,
-        "pump" | "arithmetic-combinator" | "decider-combinator"
-    ) || name.ends_with("loader")
-    {
-        let dir = e
-            .direction
-            .and_then(Direction::from_u8)
-            .unwrap_or(Direction::North);
-        return match dir {
-            Direction::North | Direction::South => (1, 2),
-            Direction::East | Direction::West => (2, 1),
-        };
-    }
-    match name {
-        "oil-refinery" | "foundry" | "cryogenic-plant" => (5, 5),
-        "electromagnetic-plant" | "big-mining-drill" => (4, 4),
-        "assembling-machine-1"
-        | "assembling-machine-2"
-        | "assembling-machine-3"
-        | "electric-furnace"
-        | "chemical-plant"
-        | "centrifuge"
-        | "biochamber"
-        | "beacon" => (3, 3),
-        "stone-furnace"
-        | "steel-furnace"
-        | "substation"
-        | "big-electric-pole"
-        | "electric-energy-interface" => (2, 2),
-        _ => (1, 1),
-    }
-}
-
 pub(crate) fn top_left(e: &BlueprintEntity, (w, h): (i32, i32)) -> (i32, i32, i32, i32) {
     let tx = (e.position.x - w as f64 / 2.0).round() as i32;
     let ty = (e.position.y - h as f64 / 2.0).round() as i32;
     (tx, ty, w, h)
-}
-
-pub(crate) fn is_electric_consumer(name: &str) -> bool {
-    name.starts_with("assembling-machine")
-        || name == "electric-furnace"
-        || name == "cryogenic-plant"
-        || name == "chemical-plant"
-        || name == "oil-refinery"
-        || name == "foundry"
-        || name == "electromagnetic-plant"
-        || name == "centrifuge"
-        || name == "recycler"
-        || name == "beacon"
-        || name == "pump"
-        || name == "arithmetic-combinator"
-        || name == "decider-combinator"
-        || name == "electric-energy-interface"
-        || name.ends_with("inserter")
-}
-
-fn is_belt_like(name: &str) -> bool {
-    name.ends_with("transport-belt")
-        || name.ends_with("underground-belt")
-        || name.ends_with("splitter")
-}
-
-fn is_machine(name: &str) -> bool {
-    name.starts_with("assembling-machine")
-        || name == "electric-furnace"
-        || name == "cryogenic-plant"
-        || name == "chemical-plant"
-        || name == "oil-refinery"
-        || name == "foundry"
-        || name == "electromagnetic-plant"
-        || name == "centrifuge"
-        || name == "recycler"
-        || matches!(name, "biochamber" | "stone-furnace" | "steel-furnace")
-}
-
-/// Check geometry and connectivity without any game context. A passing
-/// report says nothing about recipe availability or production rates. Use
-/// [verify_generated] to check recipe obligations and circuit settings.
-pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> VerificationReport {
-    verify_layout(bp, options, None, None, None)
 }
 
 /// Check imported entities against their game context, including explicit
@@ -199,7 +99,7 @@ pub fn verify_blueprint_with_prototypes(
     options: &LayoutOptions,
     prototypes: &crate::FluidPortRegistry,
 ) -> VerificationReport {
-    verify_layout(bp, options, None, Some(prototypes), None)
+    verify_layout(bp, options, None, prototypes, None)
 }
 
 /// Validate a production or sandbox blueprint against its originating
@@ -213,13 +113,7 @@ pub fn verify_generated(
     store: &PrototypeStore,
     prototypes: &crate::FluidPortRegistry,
 ) -> VerificationReport {
-    verify_layout(
-        bp,
-        options,
-        Some((plan, layout)),
-        Some(prototypes),
-        Some(store),
-    )
+    verify_layout(bp, options, Some((plan, layout)), prototypes, Some(store))
 }
 
 /// A bin may collect a spoiled input, never a normal product or a
@@ -247,7 +141,7 @@ pub(crate) fn residue_only(
                 .any(|(k, _)| ports.spoil_result(k) == Some(filter.name.as_str()))
                 && b.item_outputs
                     .iter()
-                    .all(|(k, _)| k.split('@').next() != Some(filter.name.as_str()))
+                    .all(|(k, _)| crate::extract::item_parts(k).0 != filter.name.as_str())
         })
 }
 
@@ -256,130 +150,74 @@ pub(crate) fn residue_only(
 pub(crate) fn requires_electricity(
     name: &str,
     store: Option<&PrototypeStore>,
-    prototypes: Option<&crate::FluidPortRegistry>,
+    ports: &crate::FluidPortRegistry,
 ) -> bool {
     store
+        .or(ports.catalog.as_ref())
         .and_then(|s| crate::catalog::is_electric_entity(s, name))
-        .or_else(|| prototypes?.crafting_entity(name)?.electric)
+        .or_else(|| ports.piping.is_pump(name).then_some(true))
+        .or_else(|| ports.crafting_entity(name)?.electric)
         .or_else(|| {
-            prototypes?
+            ports
                 .transfer
                 .inventories
                 .get(name)
                 .map(|i| i.requires_power())
         })
-        .unwrap_or_else(|| is_electric_consumer(name))
+        .unwrap_or(false)
 }
 
-pub(crate) fn verify_layout(
+fn verify_layout(
     bp: &Blueprint,
     options: &LayoutOptions,
     generated: Option<(&FactoryPlan, &LayoutReport)>,
-    prototypes: Option<&crate::FluidPortRegistry>,
+    prototypes: &crate::FluidPortRegistry,
     store: Option<&PrototypeStore>,
 ) -> VerificationReport {
-    let registry = prototypes.map(|p| p.at_inserter_speed(options.inserter_multiplier()));
-    let prototypes = registry.as_deref();
-    let arm_reach = |name: &str| {
-        prototypes.and_then(|p| p.inserter_reach(name)).or_else(|| {
-            (prototypes.is_none()
-                && (name.ends_with("inserter")
-                    || name == options.inserter_name
-                    || name == options.long_inserter_name))
-                .then_some(if name == options.long_inserter_name {
-                    2
-                } else {
-                    1
-                })
-        })
-    };
-    let mut sizes = HashMap::new();
-    if store.is_none() {
-        sizes.insert(options.pole_name.as_str(), (options.pole_size(), false));
-    }
+    let registry = prototypes.at_inserter_speed(options.inserter_multiplier());
+    let ports = registry.as_ref();
+    let catalog = store.or(ports.catalog.as_ref());
+    let arm_reach = |name: &str| ports.inserter_reach(name);
     let roboport = |name: &str| {
-        prototypes
-            .and_then(|p| p.roboports.iter().find(|r| r.name == name))
+        ports
+            .roboports
+            .iter()
+            .find(|r| r.name == name)
             .or_else(|| options.roboport.as_ref().filter(|r| r.name == name))
     };
-    if let Some(p) = prototypes {
-        for r in &p.roboports {
-            sizes.insert(r.name.as_str(), (r.footprint, false));
-        }
-    } else if let Some(r) = &options.roboport {
-        sizes.insert(r.name.as_str(), (r.footprint, false));
-    }
-    let channels = prototypes
-        .and_then(crate::FluidPortRegistry::channel_layout)
-        .filter(|(rules, _)| {
-            bp.entities
-                .iter()
-                .any(|e| rules.has_channel_beacon(&e.name))
-        });
+    let channels = ports.channel_layout().filter(|(rules, _)| {
+        bp.entities
+            .iter()
+            .any(|e| rules.has_channel_beacon(&e.name))
+    });
     let mut machines = HashSet::new();
     let mut radii = HashMap::new();
     if let Some((plan, _)) = generated {
         for branch in &plan.branches {
-            sizes.insert(
-                branch.machine.as_str(),
-                (branch.footprint, branch.is_direct_drop),
-            );
             machines.insert(branch.machine.as_str());
-            // Channel towers take their footprint and quality-specific
-            // reach from the actual prototype, never a planned row.
             if let Some(b) = &branch.beacon
+                && let Some(g) = b.geometry
                 && !channels.is_some_and(|(rules, _)| rules.has_channel_beacon(&b.beacon))
             {
-                let (size, radius) = b
-                    .geometry
-                    .map_or(((3, 3), 3), |g| (g.beacon_size, g.radius));
-                sizes.insert(b.beacon.as_str(), (size, false));
-                radii.insert((b.beacon.as_str(), b.quality.as_str()), radius);
+                radii.insert((b.beacon.as_str(), b.quality.as_str()), g.radius);
             }
         }
     }
-    let crafting = |name: &str| prototypes.and_then(|p| p.crafting_entity(name));
-    let entity_top_left = |e: &BlueprintEntity| {
-        let sz = sizes
-            .get(e.name.as_str())
-            .copied()
-            .map(|(size, chute)| {
-                crate::topology::oriented_size(size, chute, crate::topology::dir(e))
-            })
-            .or_else(|| {
-                store
-                    .and_then(|s| crate::catalog::entity_footprint_from_store(s, &e.name))
-                    .or_else(|| crafting(&e.name)?.size)
-                    .or_else(|| channels?.1.size(&e.name))
-                    .or_else(|| {
-                        prototypes?
-                            .transfer
-                            .inventories
-                            .get(&e.name)
-                            .map(|i| i.size)
-                    })
-                    .map(|(w, h)| {
-                        let dir = e
-                            .direction
-                            .and_then(Direction::from_u8)
-                            .unwrap_or(Direction::North);
-                        match dir {
-                            Direction::East | Direction::West => (h, w),
-                            _ => (w, h),
-                        }
-                    })
-            })
-            .unwrap_or_else(|| entity_size(e));
-        top_left(e, sz)
-    };
+    let (geometry, mut site_errors) = crate::topology::Geometry::inspect(
+        bp,
+        generated.map(|(plan, _)| plan),
+        options,
+        ports,
+        catalog,
+    );
+    if catalog.is_none() {
+        site_errors.push("蓝图验算缺少原型目录".into());
+    }
+    let entity_top_left = |e: &BlueprintEntity| geometry.rect(e);
     let is_electric =
-        |name: &str| roboport(name).is_some() || requires_electricity(name, store, prototypes);
-    // Storage may be a destination or an aging buffer. It can neither
-    // receive beacon effects nor make a beacon useful.
-    let is_machine = |name: &str| {
-        name != "steel-chest"
-            && (machines.contains(name) || crafting(name).is_some() || is_machine(name))
-    };
+        |name: &str| roboport(name).is_some() || requires_electricity(name, store, ports);
+    let crafting = |name: &str| ports.crafting_entity(name);
+    let is_machine = |name: &str| machines.contains(name) || crafting(name).is_some();
     let mut tile_collisions = Vec::new();
     let mut tile_map: HashMap<(i32, i32), usize> = HashMap::new();
     let mut id_to_idx: HashMap<u32, usize> = HashMap::new();
@@ -466,7 +304,13 @@ pub(crate) fn verify_layout(
             invalid_wires.push("共享出口计数电路设置或连线异常".into());
         }
         if crate::layout::mixed::verify(
-            bp, plan, layout, options, prototypes, &id_to_idx, &tile_map,
+            bp,
+            plan,
+            layout,
+            options,
+            Some(ports),
+            &id_to_idx,
+            &tile_map,
         )
         .is_none()
         {
@@ -475,9 +319,7 @@ pub(crate) fn verify_layout(
         let paths = crate::layout::quota::ForkPaths::new(&bp.entities, arm_reach);
         let mut supplies = None;
         for q in &layout.bank_quotas {
-            let supply = if !q.counter.supplies.is_empty()
-                && let Some(ports) = prototypes
-            {
+            let supply = if !q.counter.supplies.is_empty() {
                 let requests = supplies.get_or_insert_with(|| {
                     crate::layout::quota::intakes::requests(plan, layout, ports, options)
                 });
@@ -496,26 +338,24 @@ pub(crate) fn verify_layout(
                 invalid_wires.push(format!("{} 出口定速电路设置或连线异常", clock.item));
             }
         }
-        if let Some(ports) = prototypes {
-            if !crate::layout::duty::verify(bp, layout, plan, ports, options, &id_to_idx) {
-                invalid_wires.push("供料分配的机器负荷、时钟设置或连线异常".into());
-            }
-            crate::layout::fluid_control::verify(
-                bp,
-                layout,
-                plan,
-                ports,
-                options,
-                &id_to_idx,
-                &mut invalid_wires,
-            );
+        if !crate::layout::duty::verify(bp, layout, plan, ports, options, &id_to_idx) {
+            invalid_wires.push("供料分配的机器负荷、时钟设置或连线异常".into());
         }
+        crate::layout::fluid_control::verify(
+            bp,
+            layout,
+            plan,
+            ports,
+            options,
+            &id_to_idx,
+            &mut invalid_wires,
+        );
         crate::layout::freshness::verify(
             bp,
             layout,
             &id_to_idx,
             &options.effective_belt_spec().belt_name,
-            prototypes,
+            Some(ports),
             &mut invalid_wires,
         );
     }
@@ -571,7 +411,13 @@ pub(crate) fn verify_layout(
         name == spec.belt_name
             || name == spec.underground_name
             || name == spec.splitter_name
-            || is_belt_like(name)
+            || catalog.and_then(|s| s.entity(name)).is_some_and(|r| {
+                r.component::<metatorio_data::TransportBeltComponent>()
+                    .is_some()
+                    || r.component::<metatorio_data::UndergroundBeltComponent>()
+                        .is_some()
+                    || r.component::<metatorio_data::SplitterComponent>().is_some()
+            })
     };
     // Inserter pickup/drop reach check.
     let mut invalid_inserters = Vec::new();
@@ -595,16 +441,26 @@ pub(crate) fn verify_layout(
         .collect();
     let mut cleanup_bins = HashSet::new();
     let closed = match generated {
-        Some((plan, layout)) if !layout.recovery_loops.is_empty() => prototypes
-            .and_then(|p| reclamation::check(bp, plan, layout, p, &id_to_idx, &tile_map))
-            .unwrap_or_else(|| {
-                invalid_inserters.push("回收环路的机器、接驳或库存控制无效".into());
-                Default::default()
-            }),
+        Some((plan, layout)) if !layout.recovery_loops.is_empty() => reclamation::check(
+            bp, plan, layout, ports, &id_to_idx, &tile_map,
+        )
+        .unwrap_or_else(|| {
+            invalid_inserters.push("回收环路的机器、接驳或库存控制无效".into());
+            Default::default()
+        }),
         _ => reclamation::Checked::default(),
     };
     for e in &bp.entities {
         let Some(reach) = arm_reach(&e.name) else {
+            if catalog
+                .and_then(|s| s.entity(&e.name))
+                .is_some_and(|r| r.component::<metatorio_data::InserterComponent>().is_some())
+            {
+                invalid_inserters.push(format!(
+                    "机械臂 #{}「{}」不可用或几何和动力条件不受支持",
+                    e.entity_number, e.name
+                ));
+            }
             continue;
         };
         let dir = e
@@ -621,8 +477,7 @@ pub(crate) fn verify_layout(
         let is_endpoint = |n: &str| {
             is_machine(n)
                 || matches!(n, "steel-chest" | "infinity-chest")
-                || (generated.is_none()
-                    && prototypes.is_some_and(|r| r.transfer.inventories.contains_key(n)))
+                || (generated.is_none() && ports.transfer.inventories.contains_key(n))
         };
         let from_inventory = generated.is_some_and(|(plan, _)| {
             tile_map.get(&pickup).is_some_and(|&i| {
@@ -641,16 +496,15 @@ pub(crate) fn verify_layout(
             (Some(p), Some(d))
                 if products.contains(&bp.entities[tile_map[&drop]].entity_number) =>
             {
-                prototypes.and_then(crate::FluidPortRegistry::output_container) == Some(d)
-                    && (is_belt_like(p) || is_machine(p))
+                ports.output_container() == Some(d) && (is_belt_like(p) || is_machine(p))
             }
             (Some(p), Some("steel-chest")) if generated.is_some() => {
                 let i = tile_map[&drop];
                 cleanup_bins.insert(i);
                 let machine = is_machine(p).then(|| &bp.entities[tile_map[&pickup]]);
                 (machine.is_some() || is_belt_like(p))
-                    && generated.zip(prototypes).is_some_and(|((plan, _), meta)| {
-                        residue_only(e, machine, &bp.entities[i], plan, meta)
+                    && generated.is_some_and(|(plan, _)| {
+                        residue_only(e, machine, &bp.entities[i], plan, ports)
                     })
             }
             (Some(p), Some(d)) => {
@@ -685,8 +539,13 @@ pub(crate) fn verify_layout(
     }
     // Underground belt pairing check.
     let mut unpaired_undergrounds = Vec::new();
-    let is_underground =
-        |name: &str| name == spec.underground_name || name.ends_with("underground-belt");
+    let is_underground = |name: &str| {
+        name == spec.underground_name
+            || catalog.and_then(|s| s.entity(name)).is_some_and(|r| {
+                r.component::<metatorio_data::UndergroundBeltComponent>()
+                    .is_some()
+            })
+    };
     let mut paired_outputs = HashSet::new();
     let mut terminals = generated
         .map(|(_, layout)| layout.underground_terminals.clone())
@@ -792,7 +651,14 @@ pub(crate) fn verify_layout(
         };
         let radius = channel_radius
             .or_else(|| radii.get(&(e.name.as_str(), quality)).copied())
-            .or_else(|| (e.name == "beacon").then_some(3));
+            .or_else(|| {
+                let catalog = catalog?;
+                metatorio_runtime::beacon_strategy::effective_supply_area_distance(
+                    catalog,
+                    catalog.entity(&e.name)?,
+                    quality,
+                )
+            });
         let Some(r) = radius else { continue };
         let (bx, by, bw, bh) = entity_top_left(e);
         // Resolve dimensions and receiver flags once per machine, and
@@ -857,10 +723,7 @@ pub(crate) fn verify_layout(
         for (m, hits) in placed_machines.into_iter().zip(effects) {
             let actual = hits.len();
             if closed.units.contains(&m.entity_number) {
-                if prototypes
-                    .and_then(crate::FluidPortRegistry::receiver_limit)
-                    .is_some_and(|n| actual > n)
-                {
+                if ports.receiver_limit().is_some_and(|n| actual > n) {
                     beacon_count_mismatches
                         .push(format!("回流设备 #{} 超出信标限制", m.entity_number));
                 }
@@ -878,7 +741,7 @@ pub(crate) fn verify_layout(
             if let Some(b) = plan.branches.get(i)
                 && b.machine == m.name
             {
-                if let Some(max) = prototypes.and_then(crate::FluidPortRegistry::receiver_limit)
+                if let Some(max) = ports.receiver_limit()
                     && actual > max
                 {
                     beacon_count_mismatches.push(format!(
@@ -926,7 +789,7 @@ pub(crate) fn verify_layout(
                 }
             }
         }
-        if let (Some(ports), Some(actual)) = (prototypes, receivers) {
+        if let Some(actual) = receivers {
             receivers::check(plan, layout, &actual, ports, &mut beacon_count_mismatches);
         }
     }
@@ -943,10 +806,9 @@ pub(crate) fn verify_layout(
         fluids: mut fluid_transport_errors,
         arm_rate_gaps,
         mut max_pipe_extent,
-    } = prototypes
-        .map(|ports| crate::topology::verify_transport(bp, generated, ports, options))
-        .unwrap_or_default();
-    if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes) {
+        pipeline_extent_exceeded,
+    } = crate::topology::verify_connections(bp, generated, ports, options, &geometry);
+    if let (Some((plan, _)), Some(store)) = (generated, store) {
         // The plan and emitted requests can agree but refer to a mod that
         // is no longer installed. Check each loadout once, not every copy.
         for branch in &plan.branches {
@@ -994,20 +856,14 @@ pub(crate) fn verify_layout(
         item_transport_errors.extend(items);
         fluid_transport_errors.extend(fluids);
     }
-    let limit = prototypes.map_or(0, |ports| ports.pipeline_extent());
-    let pipeline_extent_exceeded = (limit > 0 && max_pipe_extent > limit).then(|| {
-        format!(
-            "max pipeline extent {max_pipe_extent} exceeds Factorio limit {limit} (insert pump)"
-        )
-    });
-    let mut site_errors = crate::dense::site::verify(
+    site_errors.extend(crate::dense::site::verify(
         bp,
         options,
         generated.map(|(_, l)| l),
-        prototypes,
+        Some(ports),
         entity_top_left,
-    );
-    if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes) {
+    ));
+    if let (Some((plan, _)), Some(store)) = (generated, store) {
         match crate::planner::equipment::check(
             bp,
             plan,
@@ -1029,9 +885,7 @@ pub(crate) fn verify_layout(
     }
     let mut report = VerificationReport {
         passed: false,
-        unverified: prototypes
-            .map(|p| p.unverified_energy(bp, generated.map(|(plan, _)| plan), store))
-            .unwrap_or_default(),
+        unverified: ports.unverified_energy(bp, generated.map(|(plan, _)| plan), store),
         site_errors,
         tile_collisions,
         unpowered_entities,
@@ -1050,21 +904,18 @@ pub(crate) fn verify_layout(
     };
     // Identical recipe and machine IDs need not imply the same throughput.
     // Check the plan even after an independent codec/JSON round trip.
-    if let Some(ports) = prototypes {
-        if let Err(message) = ports.check_profile_usage(store, bp, generated.map(|(plan, _)| plan))
-        {
-            report.item_transport_errors.push(message);
-        }
-        match (ports.check_profile(store), generated) {
-            (Err(message), _) => report.item_transport_errors.push(message),
-            (Ok(id), Some((plan, _))) if plan.profile_id != id => report
-                .item_transport_errors
-                .push("生产计划与当前原型的规则档不同，请重新求解并生成蓝图。".into()),
-            (Ok(Some(_)), None) => report
-                .unverified
-                .push("缺少蓝图对应的生产计划，无法确认当前规则档下的生产速率。".into()),
-            _ => {}
-        }
+    if let Err(message) = ports.check_profile_usage(store, bp, generated.map(|(plan, _)| plan)) {
+        report.item_transport_errors.push(message);
+    }
+    match (ports.check_profile(store), generated) {
+        (Err(message), _) => report.item_transport_errors.push(message),
+        (Ok(id), Some((plan, _))) if plan.profile_id != id => report
+            .item_transport_errors
+            .push("生产计划与当前原型的规则档不同，请重新求解并生成蓝图。".into()),
+        (Ok(Some(_)), None) => report
+            .unverified
+            .push("缺少蓝图对应的生产计划，无法确认当前规则档下的生产速率。".into()),
+        _ => {}
     }
     if let Some((plan, _)) = generated
         && plan.installations.iter().any(|a| a.contract.is_some())
@@ -1115,14 +966,21 @@ mod terminal_tests {
                 underground_terminals: ids.to_vec(),
                 ..Default::default()
             };
-            verify_layout(bp, &options, Some((&plan, &report)), None, None).unpaired_undergrounds
+            verify_layout(
+                bp,
+                &options,
+                Some((&plan, &report)),
+                &crate::tests::DATA.1,
+                None,
+            )
+            .unpaired_undergrounds
         };
         assert!(check(&bp, &[2]).is_empty());
         assert!(!check(&bp, &[]).is_empty());
         assert!(!check(&bp, &[2, 2]).is_empty());
         assert!(!check(&bp, &[2, 10]).is_empty());
         assert!(
-            verify_blueprint(&bp, &options)
+            verify_blueprint_with_prototypes(&bp, &options, &crate::tests::DATA.1)
                 .unpaired_undergrounds
                 .is_empty()
         );

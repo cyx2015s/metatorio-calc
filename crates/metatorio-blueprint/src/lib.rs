@@ -42,9 +42,7 @@ pub use schema::{
 #[cfg(test)]
 pub(crate) use tests::build_factory_blueprint;
 pub use topology::ArmRateGap;
-pub use verify::{
-    VerificationReport, verify_blueprint, verify_blueprint_with_prototypes, verify_generated,
-};
+pub use verify::{VerificationReport, verify_blueprint_with_prototypes, verify_generated};
 
 #[derive(Debug, Clone)]
 pub struct GeneratedBlueprint {

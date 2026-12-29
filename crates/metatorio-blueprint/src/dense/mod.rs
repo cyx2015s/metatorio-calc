@@ -267,7 +267,10 @@ impl Assembly {
             .branches
             .iter()
             .flat_map(|b| b.item_inputs.iter().chain(&b.item_outputs))
-            .filter_map(|(k, _)| k.split_once('@').map(|(name, _)| name))
+            .filter_map(|(k, _)| {
+                let (name, grade) = crate::extract::item_parts(k);
+                (grade != metatorio_core::NORMAL_QUALITY).then_some(name)
+            })
             .collect();
         if !graded.is_empty() {
             for e in &mut blueprint.entities {
@@ -1015,7 +1018,7 @@ mod tests {
         let options = LayoutOptions::default();
         let parts = Parts {
             options: &options,
-            ports: &crate::FluidPortRegistry::default(),
+            ports: &crate::dense::demand::tests::DATA.1,
             speed: options.effective_belt_spec().items_per_sec,
         };
         let mut found = false;
@@ -1040,7 +1043,14 @@ mod tests {
                 if c.layout.bounding_box == (0, 0, 29, 7) {
                     assert_eq!(c.layout.total_machines, 10);
                     assert!(c.layout.total_poles > 0);
-                    assert!(crate::verify_blueprint(&c.blueprint, &options).passed);
+                    assert!(
+                        crate::verify_blueprint_with_prototypes(
+                            &c.blueprint,
+                            &options,
+                            parts.ports
+                        )
+                        .passed
+                    );
                     found = true;
                 }
             }

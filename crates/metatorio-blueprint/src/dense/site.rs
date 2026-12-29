@@ -282,12 +282,11 @@ pub(crate) fn verify(
                         && dir(e) == p.travel()
                         && e.io_type.as_deref() != Some(if p.output { "input" } else { "output" })
                 } else {
-                    match e.name.as_str() {
-                        "pipe" => true,
-                        "pipe-to-ground" => dir(e) == p.side,
-                        "pump" => dir(e) == p.travel(),
-                        _ => false,
-                    }
+                    prototypes.is_some_and(|r| {
+                        r.pipes.is_pipe(&e.name)
+                            || (r.pipes.is_underground(&e.name) && dir(e) == p.side)
+                            || (r.pipes.is_pump(&e.name) && dir(e) == p.travel())
+                    })
                 }
             }) {
                 errors.push(format!(

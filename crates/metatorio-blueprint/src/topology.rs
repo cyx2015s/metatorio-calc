@@ -37,10 +37,9 @@ pub(crate) fn contact(
     Err("原型接口不在设备边缘的格点上。".into())
 }
 
-/// Chute branches store their east-facing dimensions. The same
-/// prototype can appear on perpendicular sides of one inventory.
-pub(crate) fn oriented_size((w, h): Tile, chute: bool, facing: Direction) -> Tile {
-    if chute && matches!(facing, Direction::North | Direction::South) {
+/// Most dimensions are north-oriented. Chute branches are recorded facing east.
+pub(crate) fn oriented_size((w, h): Tile, east_facing: bool, facing: Direction) -> Tile {
+    if matches!(facing, Direction::East | Direction::West) != east_facing {
         (h, w)
     } else {
         (w, h)
@@ -48,10 +47,11 @@ pub(crate) fn oriented_size((w, h): Tile, chute: bool, facing: Direction) -> Til
 }
 
 pub(crate) struct Geometry<'a> {
-    sizes: HashMap<&'a str, (Tile, bool)>,
+    pump: Option<String>,
     devices: HashMap<&'a str, Tile>,
     inventories: Option<&'a BTreeMap<u32, crate::extract::TransferInventory>>,
     splitter: String,
+    underground: String,
     roboport: Option<(String, Tile)>,
     pole: (String, (i32, i32)),
 }
@@ -61,7 +61,6 @@ impl<'a> Geometry<'a> {
     }
 
     pub(crate) fn new_opt(plan: Option<&'a FactoryPlan>, options: &LayoutOptions) -> Self {
-        let mut sizes = HashMap::new();
         let mut devices = HashMap::new();
         if let Some(plan) = plan {
             for device in plan.installations.iter().flat_map(|a| &a.devices) {
@@ -70,19 +69,23 @@ impl<'a> Geometry<'a> {
                 }
             }
             for b in &plan.branches {
-                sizes.insert(b.machine.as_str(), (b.footprint, b.is_direct_drop));
+                devices.entry(b.machine.as_str()).or_insert_with(|| {
+                    oriented_size(b.footprint, b.is_direct_drop, Direction::North)
+                });
                 if let Some(t) = &b.beacon
                     && let Some(g) = t.geometry
                 {
-                    sizes.insert(&t.beacon, (g.beacon_size, false));
+                    devices.entry(t.beacon.as_str()).or_insert(g.beacon_size);
                 }
             }
         }
+        let spec = options.effective_belt_spec();
         Self {
-            sizes,
+            pump: options.pump_name.clone(),
             devices,
             inventories: plan.map(|p| &p.transfer_inventories),
-            splitter: options.effective_belt_spec().splitter_name,
+            splitter: spec.splitter_name,
+            underground: spec.underground_name,
             roboport: options
                 .roboport
                 .as_ref()
@@ -90,13 +93,79 @@ impl<'a> Geometry<'a> {
             pole: (options.pole_name.clone(), options.pole_size()),
         }
     }
+
+    /// Bind each distinct entity once. Collision, reach and flow validation
+    /// must use the same rectangle even for imports without a production plan.
+    pub(crate) fn inspect(
+        bp: &'a Blueprint,
+        plan: Option<&'a FactoryPlan>,
+        options: &LayoutOptions,
+        ports: &FluidPortRegistry,
+        catalog: Option<&metatorio_data::store::PrototypeStore>,
+    ) -> (Self, Vec<String>) {
+        use metatorio_runtime::beacon_strategy::supported_layout_size;
+        let mut geometry = Self::new_opt(plan, options);
+        let mut issues = Vec::new();
+        let spec = options.effective_belt_spec();
+        for entity in &bp.entities {
+            let name = entity.name.as_str();
+            geometry.devices.entry(name).or_insert_with(|| {
+                // The selected belt family and support equipment have explicit
+                // interface shapes, including in partial standalone fixtures.
+                catalog
+                    .and_then(|s| crate::catalog::entity_footprint_from_store(s, name))
+                    .or_else(|| ports.transfer.inventories.get(name).map(|v| v.size))
+                    .or_else(|| {
+                        ports
+                            .roboports
+                            .iter()
+                            .find(|v| v.name == name)
+                            .map(|v| v.footprint)
+                    })
+                    .or_else(|| {
+                        options
+                            .roboport
+                            .as_ref()
+                            .filter(|v| v.name == name)
+                            .map(|v| v.footprint)
+                    })
+                    .or_else(|| {
+                        if name == options.pole_name {
+                            Some(options.pole_size())
+                        } else if name == spec.splitter_name {
+                            Some((2, 1))
+                        } else if name == spec.belt_name
+                            || name == spec.underground_name
+                            || ports.inserter_reach(name).is_some()
+                        {
+                            Some((1, 1))
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default()
+            });
+        }
+        for (&name, size) in &mut geometry.devices {
+            if !supported_layout_size(*size) {
+                issues.push(format!("无法核对实体「{name}」的占地或尺寸超出布局范围"));
+                // The report already fails. Keep collecting unrelated diagnostics
+                // without iterating a malformed or unbounded rectangle.
+                *size = (1, 1);
+            }
+        }
+        issues.sort_unstable();
+        (geometry, issues)
+    }
+
     pub(crate) fn rect(&self, e: &BlueprintEntity) -> (i32, i32, i32, i32) {
-        if let Some(&(w, h)) = self.devices.get(e.name.as_str()) {
-            let size = match dir(e) {
-                Direction::North | Direction::South => (w, h),
-                Direction::East | Direction::West => (h, w),
-            };
-            return crate::verify::top_left(e, size);
+        if let Some(&size) = self.devices.get(e.name.as_str()) {
+            return crate::verify::top_left(e, oriented_size(size, false, dir(e)));
+        }
+        // Only drafts reach this path. An inspected layout has a bound
+        // rectangle or an explicit failure for every emitted entity.
+        if self.pump.as_deref() == Some(&e.name) {
+            return crate::verify::top_left(e, oriented_size((1, 2), false, dir(e)));
         }
         if let Some(buffer) = self.inventories.and_then(|m| m.get(&e.entity_number)) {
             return crate::verify::top_left(e, buffer.footprint);
@@ -109,21 +178,23 @@ impl<'a> Geometry<'a> {
         if e.name == self.pole.0 {
             return crate::verify::top_left(e, self.pole.1);
         }
-        if e.name == self.splitter {
-            let size = if matches!(dir(e), Direction::East | Direction::West) {
-                (1, 2)
-            } else {
-                (2, 1)
-            };
-            return crate::verify::top_left(e, size);
-        }
-        let size = self
-            .sizes
-            .get(e.name.as_str())
-            .copied()
-            .map(|(size, chute)| oriented_size(size, chute, dir(e)))
-            .unwrap_or_else(|| crate::verify::entity_size(e));
-        crate::verify::top_left(e, size)
+        let size = if e.name == self.splitter {
+            (2, 1)
+        } else if (e.io_type.is_some() && e.name != self.underground)
+            || matches!(
+                e.name.as_str(),
+                "arithmetic-combinator" | "decider-combinator"
+            )
+        {
+            // The sandbox emits a 1×2 loader, and the two clock circuits
+            // require a 1×2 component before they can be installed.
+            (1, 2)
+        } else if e.name == "electric-energy-interface" {
+            (2, 2)
+        } else {
+            (1, 1)
+        };
+        crate::verify::top_left(e, oriented_size(size, false, dir(e)))
     }
 }
 
@@ -151,79 +222,108 @@ impl Graph {
     }
 }
 
-// Pumps terminate a pipeline on each side. Check the bounding box of each
-// connected group of surface and underground pipes.
-fn largest_pipe_extent(bp: &Blueprint, graph: &Graph) -> i32 {
-    let mut pipes: HashMap<u32, (Tile, Vec<u32>)> = bp
-        .entities
-        .iter()
-        .filter(|e| matches!(e.name.as_str(), "pipe" | "pipe-to-ground"))
-        .map(|e| {
-            (
+// Check each connected segment against its own strictest fluid box.
+// A short restricted line must not penalize an unrelated long one.
+fn pipeline_extents(
+    bp: &Blueprint,
+    graph: &Graph,
+    g: &Geometry<'_>,
+    registry: &FluidPortRegistry,
+) -> (i32, Option<String>) {
+    struct Segment {
+        x: i32,
+        y: i32,
+        right: i32,
+        bottom: i32,
+        limit: i32,
+        adjacent: Vec<u32>,
+    }
+    let mut conduits = HashMap::new();
+    let mut contacts = HashMap::new();
+    for e in &bp.entities {
+        let name = e.name.as_str();
+        if registry.piping.is_conduit(name) {
+            let x = e.position.x.floor() as i32;
+            let y = e.position.y.floor() as i32;
+            let limit = registry.piping.limit(name).expect("identified conduit");
+            conduits.insert(
                 e.entity_number,
-                (
-                    (e.position.x.floor() as i32, e.position.y.floor() as i32),
-                    Vec::new(),
-                ),
-            )
-        })
-        .collect();
-    // Factorio 2.0/2.1 pipeline extent includes connected crafting machines' fluid boxes (not just pipes).
-    let ent_bounds: HashMap<u32, (i32, i32, i32, i32)> = bp
-        .entities
-        .iter()
-        .filter(|e| e.name != "pump")
-        .map(|e| {
-            let x0 = e.position.x.floor() as i32;
-            let y0 = e.position.y.floor() as i32;
-            // Conservative ±2 tile margin for multi-tile machines when exact footprint isn't cached here.
-            let pad = if matches!(e.name.as_str(), "pipe" | "pipe-to-ground") {
-                0
-            } else {
-                2
-            };
-            (e.entity_number, (x0 - pad, y0 - pad, x0 + pad, y0 + pad))
-        })
-        .collect();
-    let mut attached_machines: HashMap<u32, Vec<(i32, i32, i32, i32)>> = HashMap::new();
+                Segment {
+                    x,
+                    y,
+                    right: x,
+                    bottom: y,
+                    limit,
+                    adjacent: Vec::new(),
+                },
+            );
+        } else if registry.piping.is_pump(name) || !registry.ports_for(name).is_empty() {
+            contacts.insert(e.entity_number, e);
+        }
+    }
     for &(from, to) in &graph.edges {
-        if pipes.contains_key(&to.0)
-            && let Some((_, neighbors)) = pipes.get_mut(&from.0)
-        {
-            neighbors.push(to.0);
-        } else if pipes.contains_key(&from.0)
-            && let Some(&bb) = ent_bounds.get(&to.0)
-        {
-            attached_machines.entry(from.0).or_default().push(bb);
+        let Some(segment) = conduits.get_mut(&from.0) else {
+            continue;
+        };
+        if let Some(e) = contacts.get(&to.0) {
+            if registry.piping.is_pump(&e.name) {
+                // A pump separates two networks. Its opposite side and
+                // body are not an extension of either pipe run.
+                if let Some(n) = registry.piping.limit(&e.name) {
+                    segment.limit = segment.limit.min(n);
+                }
+                continue;
+            }
+            let Some(face) = to.1.checked_sub(16) else {
+                continue;
+            };
+            let limit = registry.box_extent(&e.name, usize::from(face));
+            let Some(n) = limit else {
+                return (0, Some(format!("缺少设备「{}」的管网跨度限制", e.name)));
+            };
+            segment.limit = segment.limit.min(n);
+            let (x, y, w, h) = g.rect(e);
+            segment.x = segment.x.min(x);
+            segment.y = segment.y.min(y);
+            segment.right = segment.right.max(x + w - 1);
+            segment.bottom = segment.bottom.max(y + h - 1);
+        } else {
+            segment.adjacent.push(to.0);
         }
     }
     let mut seen = HashSet::new();
     let mut largest = 0;
-    for (&id, &((x, y), _)) in &pipes {
+    let mut violation = None;
+    for (&id, first) in &conduits {
         if !seen.insert(id) {
             continue;
         }
-        let (mut left, mut top, mut right, mut bottom) = (x, y, x, y);
+        let (mut left, mut top, mut right, mut bottom, mut limit) =
+            (first.x, first.y, first.right, first.bottom, first.limit);
         let mut stack = vec![id];
         while let Some(here) = stack.pop() {
-            let ((x, y), neighbors) = &pipes[&here];
-            left = left.min(*x);
-            right = right.max(*x);
-            top = top.min(*y);
-            bottom = bottom.max(*y);
-            if let Some(mbs) = attached_machines.get(&here) {
-                for &(ml, mt, mr, mb) in mbs {
-                    left = left.min(ml);
-                    top = top.min(mt);
-                    right = right.max(mr);
-                    bottom = bottom.max(mb);
-                }
-            }
-            stack.extend(neighbors.iter().filter(|&&next| seen.insert(next)));
+            let Some(segment) = conduits.get(&here) else {
+                continue;
+            };
+            left = left.min(segment.x);
+            top = top.min(segment.y);
+            right = right.max(segment.right);
+            bottom = bottom.max(segment.bottom);
+            limit = limit.min(segment.limit);
+            stack.extend(segment.adjacent.iter().filter(|&&next| seen.insert(next)));
         }
-        largest = largest.max((right - left + 1).max(bottom - top + 1));
+        let extent = (right - left + 1).max(bottom - top + 1);
+        largest = largest.max(extent);
+        if extent > limit {
+            violation = violation.max(Some((extent, limit)));
+        }
     }
-    largest
+    (
+        largest,
+        violation.map(|(extent, limit)| {
+            format!("pipeline extent {extent} exceeds Factorio limit {limit} (insert pump)")
+        }),
+    )
 }
 
 struct Network {
@@ -242,13 +342,22 @@ pub(crate) fn relative(a: Direction, b: Direction) -> u16 {
 fn belt(e: &BlueprintEntity, spec: &crate::BeltSpec) -> bool {
     crate::belt_routing::BeltPort::from_entity(e, spec).is_some()
 }
-pub(crate) fn fluid_face(e: &BlueprintEntity, face: Direction) -> Option<u16> {
-    match e.name.as_str() {
-        "pipe" => Some(0),
-        "pipe-to-ground" if dir(e) == face => Some(1),
-        "pump" if dir(e) == face => Some(2),
-        "pump" if dir(e).opposite() == face => Some(3),
-        _ => None,
+pub(crate) fn fluid_face(
+    ports: &FluidPortRegistry,
+    e: &BlueprintEntity,
+    face: Direction,
+) -> Option<u16> {
+    let p = &ports.piping;
+    if p.is_pipe(&e.name) {
+        Some(0)
+    } else if p.is_underground(&e.name) && dir(e) == face {
+        Some(1)
+    } else if p.is_pump(&e.name) && dir(e) == face {
+        Some(2)
+    } else if p.is_pump(&e.name) && dir(e).opposite() == face {
+        Some(3)
+    } else {
+        None
     }
 }
 pub(crate) fn same_axis(a: Direction, b: Direction) -> bool {
@@ -281,7 +390,7 @@ fn connect_pipes(
     let id = e.entity_number;
     let d = dir(e);
     for face in [Direction::East, Direction::South] {
-        let Some(a) = fluid_face(e, face) else {
+        let Some(a) = fluid_face(ports, e, face) else {
             continue;
         };
         let tile = if face == Direction::East {
@@ -290,22 +399,20 @@ fn connect_pipes(
             (x, y + h)
         };
         if let Some(t) = tiles.get(&tile)
-            && let Some(b) = fluid_face(t, face.opposite())
+            && let Some(b) = fluid_face(ports, t, face.opposite())
         {
             pipes.pipe(Port(id, a), Port(t.entity_number, b));
         }
     }
-    if e.name == "pipe-to-ground" && matches!(d, Direction::West | Direction::North) {
-        for n in 1..=ports.underground_pipe_span() {
+    if let Some(span) = ports.piping.span(&e.name)
+        && matches!(d, Direction::West | Direction::North)
+    {
+        for n in 1..=span {
             if let Some(t) = tiles.get(&step((x, y), d.opposite(), n))
                 && t.name == e.name
-                && dir(t) == d.opposite()
+                && same_axis(dir(t), d)
             {
-                if !(1..n).any(|k| {
-                    tiles
-                        .get(&step((x, y), d.opposite(), k))
-                        .is_some_and(|p| p.name == e.name && dir(p) == d)
-                }) {
+                if dir(t) == d.opposite() {
                     pipes.pipe(Port(id, 4), Port(t.entity_number, 4));
                 }
                 break;
@@ -316,15 +423,11 @@ fn connect_pipes(
 
 /// Capacity visible to a circuit reader. Stop at pumps and crafting-machine
 /// fluid boxes. Only real, connected pipes contribute to the lower bound.
-pub(crate) fn pipe_volumes(
-    bp: &Blueprint,
-    ports: &FluidPortRegistry,
-    volume: f64,
-) -> HashMap<u32, f64> {
+pub(crate) fn pipe_volumes(bp: &Blueprint, ports: &FluidPortRegistry) -> HashMap<u32, f64> {
     let tiles: HashMap<_, _> = bp
         .entities
         .iter()
-        .filter(|e| matches!(e.name.as_str(), "pipe" | "pipe-to-ground"))
+        .filter(|e| ports.piping.is_conduit(&e.name))
         .map(|e| {
             (
                 (e.position.x.floor() as i32, e.position.y.floor() as i32),
@@ -333,12 +436,13 @@ pub(crate) fn pipe_volumes(
         })
         .collect();
     let mut pipes = Graph::default();
-    let mut ground = HashSet::new();
+    let mut capacity = HashMap::with_capacity(tiles.len());
     for (&(x, y), &e) in &tiles {
         connect_pipes(&mut pipes, &tiles, ports, e, (x, y, 1, 1));
-        if e.name == "pipe-to-ground" {
-            ground.insert(e.entity_number);
-        }
+        capacity.insert(
+            e.entity_number,
+            ports.piping.volume(&e.name).expect("identified conduit"),
+        );
     }
     let mut links: HashMap<u32, Vec<u32>> = HashMap::new();
     for (a, b) in pipes.edges {
@@ -361,11 +465,9 @@ pub(crate) fn pipe_volumes(
             }
             i += 1;
         }
-        let buried = group.iter().filter(|id| ground.contains(id)).count();
-        let capacity =
-            volume * (group.len() - buried) as f64 + ports.underground_pipe_volume * buried as f64;
+        let total = group.iter().map(|id| capacity[id]).sum::<f64>();
         for id in group {
-            volumes.insert(id, capacity);
+            volumes.insert(id, total);
         }
     }
     volumes
@@ -468,14 +570,14 @@ fn network(
                 belts.link(Port(id, RECYCLER_CHUTE), Port(t.entity_number, 0));
             }
         }
-        if matches!(e.name.as_str(), "pipe" | "pipe-to-ground" | "pump") {
+        if ports.piping.contains(&e.name) {
             connect_pipes(&mut pipes, &tiles, ports, e, (x, y, w, h));
         }
         for (i, port) in ports.ports_for(&e.name).iter().enumerate() {
             let (tile, face) =
                 external_pipe_tile_mirrored(x, y, w, h, d, e.mirror == Some(true), port);
             if let Some(t) = tiles.get(&tile)
-                && let Some(p) = fluid_face(t, face.opposite())
+                && let Some(p) = fluid_face(ports, t, face.opposite())
             {
                 pipes.pipe(Port(id, 16 + i as u16), Port(t.entity_number, p));
             }
@@ -485,7 +587,7 @@ fn network(
 }
 
 fn item_matches(item: &str, name: &str, quality: Option<&str>) -> bool {
-    let (item_name, item_quality) = item.split_once('@').unwrap_or((item, "normal"));
+    let (item_name, item_quality) = crate::extract::item_parts(item);
     item_name == name && quality.is_none_or(|q| q == item_quality)
 }
 
@@ -536,17 +638,37 @@ pub(crate) struct TransportChecks {
     pub arm_rate_gaps: Vec<ArmRateGap>,
     pub fluids: Vec<String>,
     pub max_pipe_extent: i32,
+    pub pipeline_extent_exceeded: Option<String>,
 }
 
-/// Reconstruct once from the emitted entities. Never substitute the intended
-/// net list for a missing physical connection.
+#[cfg(test)]
 pub(crate) fn verify_transport(
     bp: &Blueprint,
     generated: Option<(&FactoryPlan, &crate::LayoutReport)>,
     ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> TransportChecks {
-    let geometry = Geometry::new_opt(generated.map(|(plan, _)| plan), options);
+    let (geometry, issues) = Geometry::inspect(
+        bp,
+        generated.map(|(plan, _)| plan),
+        options,
+        ports,
+        ports.catalog.as_ref(),
+    );
+    let mut checks = verify_connections(bp, generated, ports, options, &geometry);
+    checks.items.extend(issues);
+    checks
+}
+
+/// Reconstruct once from the emitted entities. Never substitute the intended
+/// net list for a missing physical connection.
+pub(crate) fn verify_connections(
+    bp: &Blueprint,
+    generated: Option<(&FactoryPlan, &crate::LayoutReport)>,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+    geometry: &Geometry<'_>,
+) -> TransportChecks {
     // Never expand an arbitrary rectangle from an edited plan.
     if let Some((plan, _)) = generated {
         for (&id, inventory) in &plan.transfer_inventories {
@@ -564,7 +686,7 @@ pub(crate) fn verify_transport(
             }
         }
     }
-    let net = match network(bp, &geometry, ports, options) {
+    let net = match network(bp, geometry, ports, options) {
         Ok(net) => net,
         Err(error) => {
             return TransportChecks {
@@ -579,7 +701,7 @@ pub(crate) fn verify_transport(
         .map(|(plan, layout)| {
             let assigned = machines::bind(bp, plan, layout, ports, &mut items);
             let (paths, gaps) =
-                item_errors(bp, plan, layout, options, &geometry, &net, &assigned, ports);
+                item_errors(bp, plan, layout, options, geometry, &net, &assigned, ports);
             items.extend(paths);
             intakes::verify(
                 bp,
@@ -600,9 +722,12 @@ pub(crate) fn verify_transport(
             assigned
         })
         .unwrap_or_default();
+    let (max_pipe_extent, pipeline_extent_exceeded) =
+        pipeline_extents(bp, &net.pipes, geometry, ports);
     TransportChecks {
-        max_pipe_extent: largest_pipe_extent(bp, &net.pipes),
-        fluids: fluids::verify(bp, &geometry, &net.pipes, generated, ports, &assigned),
+        max_pipe_extent,
+        pipeline_extent_exceeded,
+        fluids: fluids::verify(bp, geometry, &net.pipes, generated, ports, &assigned),
         items,
         arm_rate_gaps,
     }

@@ -202,10 +202,10 @@ fn solve(
             open[i] = along && name == spec.belt_name && e.control_behavior.is_none();
             continue;
         }
-        if matches!(name, "pipe" | "pipe-to-ground" | "pump") {
-            pipes.register(r, i, |d| fluid_face(e, d.opposite()).is_some());
-            open[i] = name == "pipe" && e.control_behavior.is_none();
-            if name == "pipe-to-ground" {
+        if ports.pipes.contains(name) {
+            pipes.register(r, i, |d| fluid_face(ports, e, d.opposite()).is_some());
+            open[i] = ports.pipes.is_pipe(name) && e.control_behavior.is_none();
+            if ports.pipes.is_underground(name) {
                 pipe_pairs.add(along, (r.x, r.y), i, -sign);
             }
         }
@@ -220,7 +220,8 @@ fn solve(
         {
             towers.push((i, radius));
             loads.push(i);
-        } else if ports.inserter_reach(name).is_some() || crate::verify::is_electric_consumer(name)
+        } else if ports.inserter_reach(name).is_some()
+            || crate::verify::requires_electricity(name, None, ports)
         {
             loads.push(i);
         }
@@ -293,10 +294,10 @@ fn solve(
         {
             open[j] = false;
         }
-        if matches!(e.name.as_str(), "pipe" | "pipe-to-ground" | "pump") {
+        if ports.pipes.contains(&e.name) {
             let mut straight = 0;
             for face in DIRECTIONS {
-                if fluid_face(e, face).is_none() {
+                if fluid_face(ports, e, face).is_none() {
                     continue;
                 }
                 let (dx, dy) = axis.xy(face.delta());
@@ -316,10 +317,11 @@ fn solve(
                         }
                     } else if dx == 0
                         && row.at(p).is_none()
-                        && e.name == "pipe"
-                        && [-1, 1]
-                            .into_iter()
-                            .all(|k| body.at((u + k, v)).is_some_and(|j| es[j].name == "pipe"))
+                        && ports.pipes.is_pipe(&e.name)
+                        && [-1, 1].into_iter().all(|k| {
+                            body.at((u + k, v))
+                                .is_some_and(|j| ports.pipes.is_pipe(&es[j].name))
+                        })
                     {
                         // The two ends already protect the whole continuous
                         // pipe run from side connections. An interior tile

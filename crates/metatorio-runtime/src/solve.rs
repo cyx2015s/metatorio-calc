@@ -217,7 +217,7 @@ pub struct MechanicSolution {
     pub fuel_draws: Option<Vec<FuelDraw>>,
     pub mechanic: MechanicId,
     pub amount: f64,
-    /// 单台实例成本（机器碰撞箱面积；无数据时 16.0）。
+    /// 单台实例成本（按设备占地格数计算，尺寸缺失时估算每台 16 格）。
     pub cost: f64,
 }
 

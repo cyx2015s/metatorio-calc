@@ -24,7 +24,7 @@ fn item_chest(chest: &BlueprintEntity, key: &str, feed: bool) -> bool {
     let [f] = filters else {
         return false;
     };
-    let (item, quality) = key.split_once('@').unwrap_or((key, "normal"));
+    let (item, quality) = crate::extract::item_parts(key);
     f["index"] == 1
         && f["mode"] == "at-least"
         && f["name"] == item

@@ -105,7 +105,10 @@ pub(crate) fn circuits(
                     flow: &load.flow,
                     rate: load.rate * (placement.load / device.equivalents),
                     rect,
-                    limit: port.extent.unwrap_or_else(|| registry.pipeline_extent()),
+                    limit: port
+                        .extent
+                        .or_else(|| registry.default_pipeline_extent())
+                        .ok_or_else(|| format!("无法核对「{name}」的流体箱跨度限制"))?,
                 });
                 for f in &port.faces {
                     let direction = crate::fluid_ports::rotate_direction(f.direction, dir(e));

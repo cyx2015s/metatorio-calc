@@ -29,6 +29,7 @@ fn family(store: &PrototypeStore) -> Family<'_> {
         allowed_modules: vec![],
         beacons: vec![vec![]],
         slots: Slots::new(0, 0),
+        missing_layout: false,
         omitted: None,
     }
 }

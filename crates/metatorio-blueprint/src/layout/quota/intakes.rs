@@ -46,7 +46,7 @@ fn margins<'a>(
             continue;
         };
         for (key, rate) in &b.item_outputs {
-            let Some(dist) = stats.get(key.split('@').next().unwrap_or(key)) else {
+            let Some(dist) = stats.get(crate::extract::item_parts(key).0) else {
                 continue;
             };
             let (mean, var) = supply.entry((feed.as_str(), key.as_str())).or_default();
@@ -297,8 +297,8 @@ mod tests {
     fn rare_rolls_share_the_reserve_across_cuts_and_require_an_open_balance() {
         let mut ports = FluidPortRegistry::from_raw_dump(&json!({
             "recipe":{"roll":{"results":[
-                {"name":"trace","amount":1,"independent_probability":0.02},
-                {"name":"chaff","amount":1}
+                {"type":"item","name":"trace","amount":1,"independent_probability":0.02},
+                {"type":"item","name":"chaff","amount":1}
             ]}}
         }));
         let mut options = LayoutOptions {

@@ -185,7 +185,7 @@ fn straight_pipe_can_shorten_but_not_across_its_branch_or_reader() {
     let mv = solve(
         &c,
         &LayoutOptions::default(),
-        &FluidPortRegistry::default(),
+        &crate::dense::demand::tests::DATA.1,
         axis,
     )
     .unwrap();

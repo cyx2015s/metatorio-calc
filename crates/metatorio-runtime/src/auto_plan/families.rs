@@ -40,6 +40,7 @@ pub(crate) struct Family<'a> {
     pub allowed_modules: Vec<IdWithQuality>,
     pub beacons: Vec<Vec<BeaconConfig>>,
     pub slots: Slots,
+    missing_layout: bool,
     omitted: Option<OmittedMachine<'a>>,
 }
 
@@ -104,6 +105,9 @@ impl Family<'_> {
     }
 
     pub fn record_machines(&self, machines: &mut CandidateCoverage) {
+        if self.missing_layout && machines.missing_layout.is_none() {
+            machines.missing_layout = Some(self.machine.id.clone());
+        }
         machines.record(self.name, self.omitted);
     }
 
@@ -214,7 +218,7 @@ pub(crate) fn visit_families<'a>(
         }
         let num_slots = host.slots(store, &machine.quality);
         let slots = Slots::new(allowed_modules.len(), num_slots);
-        let beacons = beacon_variants(
+        let (beacons, missing_layout) = beacon_variants(
             store,
             &plans,
             &machine.id,
@@ -229,6 +233,7 @@ pub(crate) fn visit_families<'a>(
             qualities,
             allowed_modules,
             beacons,
+            missing_layout,
             slots,
             omitted: None,
         }

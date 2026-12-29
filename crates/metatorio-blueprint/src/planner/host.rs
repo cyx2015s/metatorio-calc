@@ -80,6 +80,8 @@ fn run(
     options: &LayoutOptions,
     providers: &[(PlannerInfo, &dyn Planner)],
 ) -> Result<GeneratedBlueprint, String> {
+    let resolved = options.with_pipes(&demand.registry.pipes);
+    let options = resolved.as_ref();
     options.check_qualities(demand.store)?;
     if let Some(r) = &options.roboport
         && !demand.registry.roboports.contains(r)

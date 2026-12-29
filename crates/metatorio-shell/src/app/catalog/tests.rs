@@ -289,12 +289,11 @@ async fn blueprint_source_for_a_legacy_alias_is_bound_to_the_installed_store() {
             .unwrap_err()
             .contains("上下文数据不匹配")
     );
+    // A mismatched file must never become the replacement store's geometry.
     assert!(
-        Slot::for_store(&state, alias, &current)
-            .unwrap()
-            .ports
-            .get()
-            .is_none()
+        metatorio_blueprint::FluidPortRegistry::for_store(&current)
+            .recipe_output_stats("iron-gear-other")
+            .is_some()
     );
 }
 
@@ -318,7 +317,7 @@ fn blueprint_local_workspace_without_a_cache_uses_its_own_catalog() {
 
 #[cfg(feature = "blueprint")]
 #[tokio::test]
-async fn blueprint_disabled_service_never_attempts_the_disk_fallback() {
+async fn blueprint_disabled_service_never_attempts_to_read_a_backing_file() {
     use metatorio_blueprint::plugin::Layout;
     use metatorio_games::{Capability, Preference};
     let mut games = AppState::default().games().unwrap();
@@ -332,11 +331,6 @@ async fn blueprint_disabled_service_never_attempts_the_disk_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let id = register(&state, dir.path(), None);
     let store = context_store_arc(&state, &id).await.unwrap();
-    assert!(
-        store
-            .resource::<metatorio_blueprint::FluidPortRegistry>()
-            .is_none()
-    );
     std::fs::remove_file(context_dump_path(&state, &id).unwrap()).unwrap();
     let error = blueprint_ports(&state, &id, &store).unwrap_err();
     assert!(error.contains("已禁用"), "{error}");
@@ -372,9 +366,7 @@ async fn blueprint_readers_share_their_physical_tables_even_after_slot_eviction(
     });
     let first = a.recipe_catalysts("cycle");
     assert_eq!(first, ["part"]);
-    let mounted = store
-        .resource::<metatorio_blueprint::FluidPortRegistry>()
-        .unwrap();
+    let mounted = metatorio_blueprint::FluidPortRegistry::for_store(&store);
     assert!(std::ptr::eq(first, mounted.recipe_catalysts("cycle")));
     assert!(std::ptr::eq(first, b.recipe_catalysts("cycle")));
     assert!(std::ptr::eq(first, read().recipe_catalysts("cycle")));
@@ -389,18 +381,15 @@ async fn blueprint_readers_share_their_physical_tables_even_after_slot_eviction(
     let fresh = read();
     assert_eq!(fresh.recipe_catalysts("cycle"), first);
     assert!(std::ptr::eq(first, fresh.recipe_catalysts("cycle")));
-    assert!(
-        Slot::for_store(&state, &id, &store)
-            .unwrap()
-            .ports
-            .get()
-            .is_none()
-    );
+    assert!(std::ptr::eq(
+        first,
+        metatorio_blueprint::FluidPortRegistry::for_store(&store).recipe_catalysts("cycle")
+    ));
 }
 
 #[cfg(feature = "blueprint")]
 #[tokio::test]
-#[ignore = "reports the time spent reading, parsing and indexing the real vanilla dump"]
+#[ignore = "reports the time spent checking the backing file and indexing vanilla components"]
 async fn blueprint_ports_real_dump_costs() {
     use std::time::Instant;
     let dir = tempfile::tempdir().unwrap();
@@ -426,12 +415,7 @@ async fn blueprint_ports_real_dump_costs() {
     let bytes = std::fs::read(&path).unwrap();
     metatorio_data::profile::check_binding(&id, &bytes).unwrap();
     let verified = Instant::now();
-    let dump = serde_json::from_slice(&bytes).unwrap();
-    let parsed = Instant::now();
-    let raw = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
-    raw.check_profile(Some(&store)).unwrap();
-    let built = Instant::now();
-    drop((dump, bytes));
+    drop(bytes);
     let released = Instant::now();
 
     let read = || blueprint_ports(&state, &id, &store).unwrap();
@@ -440,7 +424,8 @@ async fn blueprint_ports_real_dump_costs() {
     let machine = "assembling-machine-2";
     let sample = first.ports_for(machine);
     assert!(!sample.is_empty());
-    assert_eq!(sample.len(), raw.ports_for(machine).len());
+    let mounted = metatorio_blueprint::FluidPortRegistry::for_store(&store);
+    assert!(std::ptr::eq(sample, mounted.ports_for(machine)));
     let mut warm = std::array::from_fn::<_, 7, _>(|_| {
         let start = Instant::now();
         let next = read();
@@ -450,11 +435,8 @@ async fn blueprint_ports_real_dump_costs() {
     });
     warm.sort();
     eprintln!(
-        "read+hash {:?}, JSON {:?}, ports {:?}, release JSON+bytes {:?}, cold {:?}, warm median {:?}",
+        "read+hash {:?}, cold {:?}, warm median {:?}",
         verified - start,
-        parsed - verified,
-        built - parsed,
-        released - built,
         cold,
         warm[3]
     );

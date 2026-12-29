@@ -213,17 +213,13 @@ fn heating_load(ctx: &Context, fields: &MechanicComponents<'_>, cells: f64) -> f
     0.
 }
 
-/// 实体碰撞箱面积（用于成本）。
-pub(crate) fn entity_area(
-    store: &metatorio_data::store::PrototypeCatalog,
-    name: &str,
-) -> Option<f64> {
-    let bb = store
-        .entity(name)?
-        .component::<EntityComponent>()?
-        .collision_box
-        .as_ref()?;
-    Some((bb.1.0 - bb.0.0).ceil().abs() * (bb.1.1 - bb.0.1).ceil().abs())
+/// Cost estimate only. A missing footprint never licenses a physical placement.
+pub const ESTIMATED_EQUIPMENT_AREA: f64 = 16.;
+
+pub fn equipment_area_cost(entity: Option<&EntityComponent>) -> f64 {
+    entity
+        .and_then(EntityComponent::tile_area)
+        .unwrap_or(ESTIMATED_EQUIPMENT_AREA)
 }
 
 /// 单台实例成本，不含依赖表面环境的蓄电器配置。
@@ -242,7 +238,7 @@ pub fn instance_cost_components(
 
 fn unit_cost(store: &PrototypeStore, fields: &MechanicComponents<'_>, cells: f64) -> f64 {
     if let Some(cost) = equipment_load(store, fields, cells, |name| {
-        entity_area(store, name).unwrap_or(16.)
+        equipment_area_cost(store.entity(name).and_then(|record| record.component()))
     }) {
         return cost;
     }

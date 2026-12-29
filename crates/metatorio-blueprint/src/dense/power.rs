@@ -356,18 +356,16 @@ pub(super) fn power(
     for e in &bp.entities {
         first = first.max(e.entity_number + 1);
         let size = sizes.get(&e.entity_number);
-        let control = matches!(
-            e.name.as_str(),
-            "pump" | "arithmetic-combinator" | "decider-combinator"
-        );
+        let pump = ports.pipes.is_pump(&e.name);
+        let control = pump
+            || matches!(
+                e.name.as_str(),
+                "arithmetic-combinator" | "decider-combinator"
+            );
         let shape = if control {
-            crate::verify::entity_size(e)
+            crate::topology::oriented_size((1, 2), false, crate::topology::dir(e))
         } else if e.name == splitter {
-            if matches!(e.direction, Some(4 | 12)) {
-                (1, 2)
-            } else {
-                (2, 1)
-            }
+            crate::topology::oriented_size((2, 1), false, crate::topology::dir(e))
         } else {
             size.copied().unwrap_or((1, 1))
         };
@@ -448,7 +446,7 @@ pub(super) fn power(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::verify::verify_blueprint;
+    use crate::verify_blueprint_with_prototypes;
 
     fn power(
         bp: &mut Blueprint,
@@ -658,7 +656,7 @@ mod tests {
             assert!((-15.0..15.0).contains(&p.position.x));
             assert!(matches!(p.position.y, -1.5 | 2.5));
         }
-        let report = verify_blueprint(&bp, &options);
+        let report = verify_blueprint_with_prototypes(&bp, &options, &crate::tests::DATA.1);
         assert!(report.tile_collisions.is_empty());
         assert!(report.unpowered_entities.is_empty());
         assert!(report.invalid_wires.is_empty());
@@ -682,7 +680,7 @@ mod tests {
         let p = bp.entities[1].position;
         assert!(p.x == 1. || p.x == 2.);
         assert!(p.y == -1. || p.y == 4.);
-        let report = verify_blueprint(&bp, &options);
+        let report = verify_blueprint_with_prototypes(&bp, &options, &crate::tests::DATA.1);
         assert!(report.tile_collisions.is_empty() && report.unpowered_entities.is_empty());
     }
 

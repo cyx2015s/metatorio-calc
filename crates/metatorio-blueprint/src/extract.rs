@@ -20,7 +20,6 @@ use metatorio_core::GameState;
 use metatorio_core::{Context, DualVar, IdWithQuality, ModuleConfig, NORMAL_QUALITY, Temperature};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::analysis::{EquipmentDelta, SolvedLoads};
-pub use metatorio_runtime::beacon_strategy::entity_footprint as entity_tile_footprint;
 use metatorio_runtime::beacon_strategy::{
     BeaconRow, ResolvedBeaconGeometry, effective_beacon_module_slots,
 };
@@ -240,6 +239,12 @@ pub fn item_key(id: &IdWithQuality) -> String {
     }
 }
 
+/// Inverse of item_key inside the compact router, after handoff::check_names.
+/// Never apply this to a fluid name or to an arbitrary prototype identifier.
+pub(crate) fn item_parts(key: &str) -> (&str, &str) {
+    key.split_once('@').unwrap_or((key, NORMAL_QUALITY))
+}
+
 // Keep the LP and every port on the same scale. For a non-divisible
 // machine count use integer-sized groups where the largest still fits
 // its belts. Equal fractional cuts can otherwise round up every column.
@@ -365,6 +370,12 @@ pub(crate) fn recipe_beacon<'a>(
         .get(metatorio_data::store::PrototypeGroup::Recipe, &recipe.id)
         .and_then(|r| r.component::<metatorio_data::RecipeComponent>());
     let geometry = BeaconRow::for_recipe(store, &machine.id, &bc.beacon, record)
+        .ok_or_else(|| {
+            ExtractError::Mechanic(format!(
+                "无法确认设备「{}」与信标「{}」的布置尺寸，请检查原型占地与信标范围",
+                machine.id, bc.beacon.id
+            ))
+        })?
         .for_config(bc.count, bc.share)
         .ok_or_else(unsupported)?;
     let slots = effective_beacon_module_slots(store, &bc.beacon);
@@ -496,8 +507,14 @@ pub(crate) fn material_plan(
             .map_err(ExtractError::Mechanic)?;
         let is_direct_drop = crate::catalog::is_direct_drop_machine(store, &machine.id);
         let can_mirror = crate::catalog::can_mirror_machine(store, &machine.id);
-        let raw_fp = entity_tile_footprint(store, &machine.id);
-        // Recycler faces East (4), rotating its 2x4 North footprint to 4x2 so its chute drops East!
+        let raw_fp =
+            crate::catalog::entity_footprint_from_store(store, &machine.id).ok_or_else(|| {
+                ExtractError::Mechanic(format!(
+                    "设备「{}」缺少有效占地或尺寸超出布局范围",
+                    machine.id
+                ))
+            })?;
+        // Direct-drop devices face east. Their north-oriented footprint rotates with them.
         let footprint = if is_direct_drop {
             (raw_fp.1, raw_fp.0)
         } else {

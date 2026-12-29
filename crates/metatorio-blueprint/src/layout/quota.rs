@@ -1415,7 +1415,10 @@ mod tests {
         };
         let supplied = |g: &GridBuilder, id: u32| {
             let e = &g.entities[id as usize - 1];
-            let r = crate::verify::top_left(e, crate::verify::entity_size(e));
+            let r = crate::verify::top_left(
+                e,
+                crate::topology::oriented_size((1, 2), false, crate::topology::dir(e)),
+            );
             power.suppliers(r).next().is_some()
         };
         let mut first = grid.clone();

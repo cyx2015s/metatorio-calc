@@ -228,15 +228,20 @@
           {#if data.total_beacons > 0 || data.beacon_adjustments?.length}
             <dt>信标</dt><dd>{data.total_beacons} 座 · {options.fixed_beacons ? "固定覆盖" : data.beacon_adjustments?.length ? "已按产能调整覆盖" : "保持原覆盖"}</dd>
           {/if}
-          {#if !independent}
+          {#if !independent && options.belt_name && options.belt_items_per_sec != null}
             <dt>带速</dt><dd>{entity(options.belt_name)} · {options.stack_size} 层 · {compactNumber(options.belt_items_per_sec)} 件/s</dd>
-            <dt>输送</dt><dd>{entity(options.underground_name)} · {entity(options.splitter_name)}</dd>
-            <dt>机械臂</dt><dd>{#if options.inserter_quality}{runtime.localizedName("quality", options.inserter_quality)} · {/if}{entity(options.inserter_name)} · {entity(options.long_inserter_name)}
+            {#if options.underground_name && options.splitter_name}
+              <dt>输送</dt><dd>{entity(options.underground_name)} · {entity(options.splitter_name)}</dd>
+            {/if}
+          {/if}
+          {#if !independent && (options.inserter_name || options.long_inserter_name || options.output_inserter_name)}
+            <dt>机械臂</dt><dd>{#if options.inserter_quality}{runtime.localizedName("quality", options.inserter_quality)} · {/if}
+              {[options.inserter_name, options.long_inserter_name].flatMap(id => id ? [entity(id)] : []).join(" · ")}
               {#if options.output_inserter_name} · 出料 {entity(options.output_inserter_name)}{/if}</dd>
           {/if}
-          {#if data.total_poles}<dt>电杆</dt><dd>{entity(options.pole_name)}{#if options.pole_quality}（{runtime.localizedName("quality", options.pole_quality)}）{/if}</dd>{/if}
+          {#if data.total_poles && options.pole_name}<dt>电杆</dt><dd>{entity(options.pole_name)}{#if options.pole_quality}（{runtime.localizedName("quality", options.pole_quality)}）{/if}</dd>{/if}
           <dt>导出</dt><dd>{data.bounding_box.width} × {data.bounding_box.height} 格 · {data.total_entities} 实体 · {data.total_poles} 电杆 · {data.total_wires} 接线</dd>
-          <dt>静态校验</dt><dd>电网 {verification.power_grid_components} 个，最长管网 {verification.max_pipe_extent} / {verification.pipeline_limit} 格，蓝图回读{verification.roundtrip_ok ? "通过" : "失败"}</dd>
+          <dt>静态校验</dt><dd>电网 {verification.power_grid_components} 个，{#if verification.max_pipe_extent > 0}最长管网 {verification.max_pipe_extent} 格（按各段上限核验），{/if}蓝图回读{verification.roundtrip_ok ? "通过" : "失败"}</dd>
           <dt>活动覆盖</dt><dd>{data.covers_all_activities ? "全部活动已布置并通过静态校验" : data.offsite.length ? `尚有 ${data.offsite.length} 项场外活动` : "尚未通过全部静态校验"}</dd>
         </dl>
         <p>{data.verification_summary}</p>

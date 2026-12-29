@@ -150,10 +150,7 @@ pub fn attach_with_sources(
         for d in &report.output_chests {
             if let Some(&(name, x, y)) = locations.get(&d.entity) {
                 let (u, v) = origins[name];
-                let (item, quality) = d
-                    .resource
-                    .split_once('@')
-                    .unwrap_or((&d.resource, "normal"));
+                let (item, quality) = crate::extract::item_parts(&d.resource);
                 drains.push(SandboxDrain {
                     x,
                     y,
@@ -287,8 +284,7 @@ pub fn attach_with_sources(
     };
 
     for lane in &report.item_ports {
-        let base_item = lane.resource.split('@').next().unwrap_or(&lane.resource);
-        let quality = lane.resource.split('@').nth(1).unwrap_or("normal");
+        let (base_item, quality) = crate::extract::item_parts(&lane.resource);
         // 2A. External item feed.
         let rate = lane.rate;
         if !lane.output {

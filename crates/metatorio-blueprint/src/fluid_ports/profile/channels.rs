@@ -1,10 +1,11 @@
 //! A neighbouring tower need not appear on any planned branch. Keep the
 //! physical inputs for channel checks even on bare blueprint imports.
-use crate::fluid_ports::CraftingEntity;
-use metatorio_data::{QualityComponent, profile::Restrictions};
+use metatorio_data::{
+    AgriculturalTowerComponent, BeaconComponent, CraftingMachineComponent, LabComponent,
+    MiningDrillComponent, QualityComponent,
+    store::{ForceRules, PrototypeGroup, PrototypeStore},
+};
 use metatorio_runtime::beacon_strategy::beacon_tile_radius;
-use serde::Deserialize;
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
@@ -23,50 +24,51 @@ pub(crate) struct ChannelLayout {
 }
 
 impl ChannelLayout {
-    pub(super) fn new(rules: &Restrictions, dump: &Value) -> Self {
-        let mut towers = BTreeMap::new();
-        for (name, p) in dump["beacon"].as_object().into_iter().flatten() {
-            if rules.has_channel_beacon(name) {
-                towers.insert(
-                    name.clone(),
+    pub(in crate::fluid_ports) fn new(rules: ForceRules<'_>, store: &PrototypeStore) -> Self {
+        let towers = store
+            .query::<BeaconComponent>()
+            .filter(|(r, _)| rules.has_channel_beacon(&r.name))
+            .map(|(r, p)| {
+                (
+                    r.name.clone(),
                     Tower {
-                        size: CraftingEntity::from_raw(p, "beacon").size,
-                        base: p["supply_area_distance"]
-                            .as_f64()
-                            .filter(|d| d.fract() == 0. && (0.0..=64.0).contains(d)),
-                        quality_bonus: p["quality_affects_supply_area_distance"] == true,
+                        size: super::super::footprint(r),
+                        base: (p.supply_area_distance <= 64)
+                            .then_some(f64::from(p.supply_area_distance)),
+                        quality_bonus: p.quality_affects_supply_area_distance,
                     },
-                );
-            }
-        }
-        let mut bonuses = BTreeMap::new();
-        for (name, p) in dump["quality"].as_object().into_iter().flatten() {
-            if let Ok(q) = QualityComponent::deserialize(p) {
-                bonuses.insert(name.clone(), q.beacon_supply_area_distance_bonus());
-            }
-        }
-        if dump["quality"].get("normal").is_none() {
-            bonuses.insert("normal".into(), 0.);
-        }
-
-        // Other effect receivers can occur on an imported blueprint but
-        // must not become crafting machines for inserter or recipe checks.
+                )
+            })
+            .collect();
+        let mut bonuses: BTreeMap<_, _> = store
+            .query::<QualityComponent>()
+            .map(|(r, q)| (r.name.clone(), q.beacon_supply_area_distance_bonus()))
+            .collect();
+        bonuses
+            .entry(metatorio_core::NORMAL_QUALITY.into())
+            .or_insert(0.);
         let mut ignores = BTreeSet::new();
         let mut extra_receivers = BTreeMap::new();
-        for kind in [
-            "assembling-machine",
-            "furnace",
-            "rocket-silo",
-            "lab",
-            "mining-drill",
-            "agricultural-tower",
-        ] {
-            for (name, p) in dump[kind].as_object().into_iter().flatten() {
-                if p["effect_receiver"]["uses_beacon_effects"] == false {
-                    ignores.insert(name.clone());
-                } else if !matches!(kind, "assembling-machine" | "furnace") {
-                    extra_receivers.insert(name.clone(), CraftingEntity::from_raw(p, kind).size);
-                }
+        for r in store.group(PrototypeGroup::Entity) {
+            let (effect, extra) = if let Some(c) = r.component::<CraftingMachineComponent>() {
+                (
+                    c.effect_receiver.as_ref(),
+                    r.component::<metatorio_data::RocketSiloComponent>()
+                        .is_some(),
+                )
+            } else if let Some(c) = r.component::<MiningDrillComponent>() {
+                (c.effect_receiver.as_ref(), true)
+            } else if let Some(c) = r.component::<AgriculturalTowerComponent>() {
+                (c.effect_receiver.as_ref(), true)
+            } else if let Some(c) = r.component::<LabComponent>() {
+                (c.effect_receiver.as_ref(), true)
+            } else {
+                continue;
+            };
+            if effect.is_some_and(|e| !e.uses_beacon_effects) {
+                ignores.insert(r.name.clone());
+            } else if extra {
+                extra_receivers.insert(r.name.clone(), super::super::footprint(r));
             }
         }
         Self {

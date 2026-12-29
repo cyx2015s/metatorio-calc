@@ -1,7 +1,10 @@
 //! Prototypes needed for an inventory-controlled full-hand unload.
 //! Do not infer a general-purpose inventory from an entity's dimensions.
-use super::{CraftingEntity, FluidPortRegistry};
-use serde_json::Value;
+use super::{FluidPortRegistry, combinator, footprint, visible, wire_reach};
+use metatorio_data::{
+    ContainerComponent, CraftingMachineComponent, FurnaceComponent, InserterComponent,
+    ItemComponent, ModuleComponent, store::PrototypeStore, types::EffectType,
+};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Default, Clone)]
@@ -18,80 +21,66 @@ pub(super) struct Sorting {
 }
 
 impl Sorting {
-    pub(super) fn load(dump: &Value) -> Self {
-        let quality_modules = dump["module"]
-            .as_object()
-            .into_iter()
-            .flat_map(|v| v.iter())
-            .filter(|(_, v)| v["effect"]["quality"].as_f64().is_some_and(|q| q > 0.))
-            .map(|(k, _)| k.clone())
+    pub(super) fn load(store: &PrototypeStore) -> Self {
+        let quality_modules = store
+            .query::<ModuleComponent>()
+            .filter(|(_, m)| m.effect.quality > 0.)
+            .map(|(r, _)| r.name.clone())
             .collect();
-        let visible: HashSet<_> = dump
-            .get("item")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flat_map(|v| v.values())
-            .filter(|v| v["hidden"] != true)
-            .filter_map(|v| v["place_result"].as_str())
+        let placeable: HashSet<_> = store
+            .query::<ItemComponent>()
+            .filter(|(_, i)| !i.hidden && !i.place_result.is_empty())
+            .map(|(_, i)| i.place_result.as_str())
             .collect();
-        let wired = |v: &Value| {
-            v["circuit_wire_max_distance"]
-                .as_f64()
-                .is_some_and(|d| d >= 6.)
-        };
-        let unit = |v: &Value, kind: &str| CraftingEntity::from_raw(v, kind).size == Some((1, 1));
-        let constant = &dump["constant-combinator"]["constant-combinator"];
-        let selector = visible.contains("constant-combinator")
-            && wired(constant)
-            && unit(constant, "constant-combinator");
+        let selector = placeable.contains("constant-combinator")
+            && combinator(store, "constant-combinator", (1, 1), 6., false);
         let mut out = Self {
             selector,
             quality_modules,
-            ..Self::default()
+            ..Default::default()
         };
-        for kind in ["container", "furnace", "inserter"] {
-            let Some(data) = dump[kind].as_object() else {
+        for (r, c) in store.query::<ContainerComponent>() {
+            if r.type_ != "container" || !visible(r) || !placeable.contains(r.name.as_str()) {
                 continue;
-            };
-            for (name, v) in data {
-                if kind == "container" && visible.contains(name.as_str()) && v["hidden"] != true {
-                    let slots = v["inventory_size"]
-                        .as_u64()
-                        .filter(|&n| n > 0 && unit(v, kind))
-                        .and_then(|n| usize::try_from(n).ok());
-                    out.containers.insert(name.clone(), slots);
-                }
-                if !wired(v) || v["circuit_connector"].is_null() {
-                    continue;
-                }
-                match kind {
-                    "container" => {
-                        if let Some(&Some(slots)) = out.containers.get(name) {
-                            out.boxes.insert(name.clone(), slots);
-                        }
-                    }
-                    "inserter"
-                        if v["wait_for_full_hand"] == true
-                            && v["filter_count"].as_u64().is_some_and(|n| n > 0) =>
-                    {
-                        if let Some(reach) = super::wire_reach(v) {
-                            out.hands.insert(name.clone(), reach);
-                        }
-                    }
-                    "furnace"
-                        if crate::catalog::parse_vec2(&v["vector_to_place_result"]).is_some()
-                            && !v["effect_receiver"]["base_effect"]["quality"]
-                                .as_f64()
-                                .is_some_and(|q| q > 0.) =>
-                    {
-                        let Some(slots) = v["result_inventory_size"].as_u64().filter(|&n| n > 0)
-                        else {
-                            continue;
-                        };
-                        out.hoppers.insert(name.clone(), slots as usize);
-                    }
-                    _ => {}
-                }
+            }
+            let slots = (c.inventory_size > 0
+                && footprint(r) == Some((1, 1))
+                && !matches!(
+                    c.inventory_type,
+                    Some(metatorio_data::types::InventoryType::WithCustomStackSize)
+                ))
+            .then_some(usize::from(c.inventory_size));
+            out.containers.insert(r.name.clone(), slots);
+            if let Some(slots) = slots
+                && wire_reach(r, c.circuit_wire_max_distance).is_some_and(|v| v >= 6.)
+            {
+                out.boxes.insert(r.name.clone(), slots);
+            }
+        }
+        for (r, i) in store.query::<InserterComponent>() {
+            if i.wait_for_full_hand
+                && i.filter_count.is_some_and(|n| n > 0)
+                && let Some(reach) = wire_reach(r, i.circuit_wire_max_distance).filter(|d| *d >= 6.)
+            {
+                out.hands.insert(r.name.clone(), reach);
+            }
+        }
+        for (r, f) in store.query::<FurnaceComponent>() {
+            if f.result_inventory_size > 0
+                && wire_reach(r, f.circuit_wire_max_distance).is_some_and(|d| d >= 6.)
+                && let Some(c) = r.component::<CraftingMachineComponent>()
+                && c.vector_to_place_result
+                    .as_ref()
+                    .and_then(crate::catalog::parse_vec2)
+                    .is_some()
+                && !c
+                    .effect_receiver
+                    .as_ref()
+                    .and_then(|e| e.base_effect)
+                    .is_some_and(|e| e.quality > 0.)
+            {
+                out.hoppers
+                    .insert(r.name.clone(), usize::from(f.result_inventory_size));
             }
         }
         out
@@ -105,7 +94,7 @@ impl Sorting {
 
 impl FluidPortRegistry {
     pub(crate) fn controlled_hand(&self, arm: &str, tech: crate::TechBonuses) -> Option<u32> {
-        let spec = self.inserters.as_ref()?.get(arm)?;
+        let spec = self.inserters.get(arm)?;
         (self.sorting.selector
             && self.sorting.hands.contains_key(arm)
             && spec.reach == 1
@@ -123,9 +112,20 @@ impl FluidPortRegistry {
         modules: &[(String, String)],
     ) -> bool {
         self.has_quality_module(modules)
-            || self.profile.as_ref().is_some_and(|p| {
-                p.as_ref()
-                    .is_ok_and(|p| p.scripted_quality.contains(machine))
+            || self.catalog.as_ref().is_some_and(|store| {
+                store
+                    .scripted_beacon_effect(machine)
+                    .is_some_and(|effect| effect.quality > 0.)
+                    && store
+                        .entity(machine)
+                        .and_then(|r| r.component::<CraftingMachineComponent>())
+                        .is_some_and(|c| {
+                            c.effect_receiver
+                                .as_ref()
+                                .is_none_or(|e| e.uses_beacon_effects)
+                                && c.allowed_effects
+                                    .is_none_or(|effects| effects[EffectType::Quality])
+                        })
             })
     }
     pub(crate) fn changes_quality(&self, b: &crate::extract::BranchSpec) -> bool {

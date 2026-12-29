@@ -166,6 +166,10 @@ pub struct LayoutOptions {
     pub belt_tier: BeltTier,
     /// Optional custom belt specification (overrides `belt_tier` speed & underground span).
     pub belt_spec: Option<BeltSpec>,
+    /// Resolved by the catalog when entering the router. Carries pump
+    /// orientation to geometry-only consumers without choosing equipment.
+    #[serde(skip)]
+    pub pump_name: Option<String>,
     pub inserter_name: String,
     /// One grade for machine, sorting and cleanup inserters. Hand
     /// capacity and stack height remain tied to the researched bonuses.
@@ -224,6 +228,17 @@ fn default_belt_stack_size() -> u32 {
 }
 
 impl LayoutOptions {
+    pub(crate) fn with_pipes<'a>(
+        &'a self,
+        pipes: &crate::PipeFamily,
+    ) -> std::borrow::Cow<'a, Self> {
+        if self.pump_name.as_deref() == pipes.pump_name() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut placed = self.clone();
+        placed.pump_name = pipes.pump_name().map(str::to_owned);
+        std::borrow::Cow::Owned(placed)
+    }
     pub fn set_pole(&mut self, pole: &crate::PoleSpec) {
         self.pole_name.clone_from(&pole.name);
         self.pole_wire_reach = pole.wire_reach;
@@ -302,12 +317,19 @@ impl LayoutOptions {
         pole_name: Option<&str>,
     ) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
-        let mut opts = Self::default();
+        let mut opts = Self {
+            pump_name: catalog.pipes.pump_name().map(str::to_owned),
+            ..Self::default()
+        };
 
-        let pole = pole_name
-            .and_then(|n| catalog.pole_by_name(n).cloned())
-            .unwrap_or_else(|| catalog.default_pole());
-        opts.set_pole(&pole);
+        if let Some(pole) = pole_name
+            .and_then(|n| catalog.pole_by_name(n))
+            .or_else(|| catalog.default_pole())
+        {
+            opts.set_pole(pole);
+        } else {
+            opts.pole_name.clear();
+        }
 
         let (eff_stack, stack_warn) = catalog.clamp_stack_size(requested_stack_size);
         if let Some(w) = stack_warn {
@@ -319,24 +341,17 @@ impl LayoutOptions {
         let belt_fam = belt_name
             .and_then(|n| catalog.belt_by_name(n))
             .or_else(|| catalog.best_belt());
-        if let Some(fam) = belt_fam {
-            opts.belt_tier = match fam.belt_name.as_str() {
-                "transport-belt" => BeltTier::Yellow,
-                "fast-transport-belt" => BeltTier::Red,
-                "express-transport-belt" => BeltTier::Blue,
-                "turbo-transport-belt" => BeltTier::Turbo,
-                _ => opts.belt_tier,
-            };
-            let spec = fam.to_belt_spec(eff_stack);
-            opts.belt_spec = Some(spec);
-        }
-
-        if let Some(short) = catalog.pick_inserter(1, 2.0, 1, Some(&opts.inserter_name)) {
-            opts.inserter_name = short.name.clone();
-        }
-        if let Some(long) = catalog.pick_inserter(2, 1.0, 1, Some(&opts.long_inserter_name)) {
-            opts.long_inserter_name = long.name.clone();
-        }
+        opts.belt_spec = belt_fam.map(|family| family.to_belt_spec(eff_stack));
+        // A standalone fixture can opt into vanilla defaults. A catalog
+        // never selects equipment by its name or invents a locked arm.
+        opts.inserter_name = catalog
+            .pick_inserter(1, 2.0, 1, None)
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
+        opts.long_inserter_name = catalog
+            .pick_inserter(2, 1.0, 1, None)
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
         if eff_stack > 1
             && let Some(stack_arm) = catalog.pick_inserter(1, 10.0, eff_stack, None)
         {
@@ -352,6 +367,7 @@ impl Default for LayoutOptions {
         Self {
             belt_tier: BeltTier::Red,
             belt_spec: None,
+            pump_name: None,
             inserter_name: "fast-inserter".to_string(),
             inserter_quality: None,
             pole_quality: None,
@@ -1004,21 +1020,23 @@ impl GridBuilder {
         })
     }
 
-    pub(crate) fn place_pipe(&mut self, tx: i32, ty: i32) -> Result<u32, LayoutError> {
-        self.place_rect("pipe", tx, ty, 1, 1, None, |_| {})
+    pub(crate) fn place_pipe(&mut self, name: &str, tx: i32, ty: i32) -> Result<u32, LayoutError> {
+        self.place_rect(name, tx, ty, 1, 1, None, |_| {})
     }
 
     pub(crate) fn place_pipe_to_ground(
         &mut self,
+        name: &str,
         tx: i32,
         ty: i32,
         dir: Direction,
     ) -> Result<u32, LayoutError> {
-        self.place_rect("pipe-to-ground", tx, ty, 1, 1, Some(dir), |_| {})
+        self.place_rect(name, tx, ty, 1, 1, Some(dir), |_| {})
     }
 
     pub(crate) fn place_pump(
         &mut self,
+        name: &str,
         tx: i32,
         ty: i32,
         dir: Direction,
@@ -1027,7 +1045,7 @@ impl GridBuilder {
             Direction::East | Direction::West => (2, 1),
             Direction::North | Direction::South => (1, 2),
         };
-        self.place_rect("pump", tx, ty, w, h, Some(dir), |_| {})
+        self.place_rect(name, tx, ty, w, h, Some(dir), |_| {})
     }
 
     fn place_pole(&mut self, name: &str, tx: i32, ty: i32) -> Result<u32, LayoutError> {
@@ -1045,13 +1063,12 @@ pub(crate) fn pole_footprint(name: &str) -> (i32, i32) {
 }
 
 pub(crate) fn parse_item_signal(item_key: &str) -> SignalId {
-    let mut parts = item_key.splitn(2, '@');
-    let name = parts.next().unwrap_or(item_key).to_string();
-    let quality = parts.next().map(str::to_string);
+    let (name, quality) = crate::extract::item_parts(item_key);
     SignalId {
         signal_type: Some("item".to_string()),
-        name,
-        quality,
+        name: name.to_owned(),
+        quality: (!quality.is_empty() && quality != metatorio_core::NORMAL_QUALITY)
+            .then(|| quality.to_owned()),
     }
 }
 pub(crate) fn target_icons(plan: &FactoryPlan) -> Vec<Icon> {
@@ -1060,20 +1077,17 @@ pub(crate) fn target_icons(plan: &FactoryPlan) -> Vec<Icon> {
         .take(4)
         .enumerate()
         .map(|(i, (name, _))| {
-            let clean = name.strip_prefix("fluid:").unwrap_or(name);
-            let clean = clean.split('@').next().unwrap_or(clean);
-            let sig_type = if name.starts_with("fluid:") {
-                Some("fluid".to_string())
-            } else {
-                Some("item".to_string())
+            let signal = match name.strip_prefix("fluid:") {
+                Some(fluid) => SignalId {
+                    signal_type: Some("fluid".to_string()),
+                    name: fluid.to_owned(),
+                    quality: None,
+                },
+                None => parse_item_signal(name),
             };
             Icon {
                 index: (i + 1) as u32,
-                signal: SignalId {
-                    signal_type: sig_type,
-                    name: clean.to_string(),
-                    quality: None,
-                },
+                signal,
             }
         })
         .collect()
