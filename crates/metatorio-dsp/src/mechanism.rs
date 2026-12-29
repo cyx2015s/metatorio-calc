@@ -59,7 +59,9 @@ impl Context<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Serialize, serde::Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     Feed,
@@ -304,9 +306,9 @@ impl<M: Mechanism> Methods for M {
 
 /// A validated decision in the immutable planning problem.
 #[derive(Debug, Serialize)]
-pub struct Candidate {
+pub struct Candidate<L = Line> {
     pub configured: bool,
-    pub line: Line,
+    pub line: L,
     pub process: Process,
     pub rated_kw: f64,
     pub idle_kw: f64,

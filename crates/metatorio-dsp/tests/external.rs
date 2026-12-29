@@ -299,6 +299,9 @@ fn manual_run_respects_machine_seconds_and_keeps_the_return_loop() {
 #[path = "external/actions.rs"]
 mod actions;
 
+#[path = "external/replay.rs"]
+mod replay;
+
 #[cfg(feature = "highs")]
 mod pricing {
     use super::*;

@@ -15,6 +15,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(feature = "editors")]
+#[path = "replay.rs"]
+mod replay;
+
 fn bare() -> App {
     let app = App::new()
         .add(metatorio_dsp::contracts)
@@ -204,10 +208,13 @@ impl Mechanism for Alternative {
 }
 
 impl Alternative {
-    fn session(self) -> Session {
+    fn app(self) -> App {
         let mut app = bare();
         app.provide::<Provider>(provider(Make::KIND, "替代制造", "独立的设备模型", self));
-        order_with(app)
+        app
+    }
+    fn session(self) -> Session {
+        order_with(self.app())
     }
 }
 

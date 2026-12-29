@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod replay;
+pub use replay::{RecordedLine, Replay};
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
@@ -204,13 +207,16 @@ impl Rules {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Order {
+    /// Absent on legacy orders that had no evidence of the original physics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_format: Option<u32>,
     pub targets: Vec<Target>,
     #[serde(default)]
     pub supplies: Vec<Supply>,
     #[serde(default)]
     pub sites: Vec<Site>,
     #[serde(default)]
-    pub lines: Vec<Line>,
+    pub lines: Vec<RecordedLine<Option<Replay>>>,
     #[serde(default)]
     pub rules: Rules,
     /// Frozen constraints by stable instance ID. Older orders have none.
@@ -355,19 +361,33 @@ pub struct Project {
 }
 
 impl Project {
-    pub fn new(file: Order) -> Self {
+    pub(crate) fn new(file: Order) -> Result<Self, String> {
+        if let Some(version) = file.line_format
+            && version != 1
+        {
+            return Err(format!("不支持的产线格式版本 {version}"));
+        }
         let mut world = World::default();
         let root = world.spawn();
         world.insert(root, file.rules);
         add(&mut world, file.targets);
         add(&mut world, file.supplies);
         add(&mut world, file.sites);
-        add(&mut world, file.lines);
+        for record in file.lines {
+            let (line, replay) = record.into_parts();
+            let entity = world.spawn();
+            if let Some(replay) = replay {
+                world.insert(entity, replay);
+            } else if file.line_format.is_some() {
+                return Err(format!("{} 产线缺少物理回放数据", line.kind));
+            }
+            world.insert(entity, line);
+        }
         for (id, definition) in file.constraints {
             let entity = world.spawn();
             world.insert(entity, Constraint { id, definition });
         }
-        Self { world, root }
+        Ok(Self { world, root })
     }
     pub fn world(&self) -> &World {
         &self.world
@@ -388,10 +408,17 @@ impl Project {
     }
     pub fn save(&self) -> Order {
         Order {
+            line_format: Some(1),
             targets: collect(&self.world),
             supplies: collect(&self.world),
             sites: collect(&self.world),
-            lines: collect(&self.world),
+            lines: self
+                .world
+                .iter::<Line>()
+                .map(|(e, line)| {
+                    RecordedLine::new(line.clone(), self.world.get::<Replay>(e).cloned())
+                })
+                .collect(),
             rules: self.rules().clone(),
             constraints: self
                 .world
@@ -483,6 +510,7 @@ impl Project {
 pub struct Draft {
     project: Project,
     changed: bool,
+    adopting: bool,
 }
 
 impl Draft {
@@ -490,10 +518,11 @@ impl Draft {
         Self {
             project: project.clone(),
             changed: false,
+            adopting: false,
         }
     }
-    pub(crate) fn finish(self) -> Option<Project> {
-        self.changed.then_some(self.project)
+    pub(crate) fn finish(self) -> Option<(Project, bool)> {
+        self.changed.then_some((self.project, self.adopting))
     }
     pub fn project(&self) -> &Project {
         &self.project
@@ -563,6 +592,17 @@ impl Draft {
         let e = self.project.world.spawn();
         self.project.world.insert(e, line);
         self.changed = true;
+    }
+
+    /// Carry the planner's evidence across detached actions. The installed
+    /// families must reproduce this line before the draft can be published.
+    pub fn append_recorded(&mut self, record: RecordedLine) {
+        let (line, replay) = record.into_parts();
+        let e = self.project.world.spawn();
+        self.project.world.insert(e, line);
+        self.project.world.insert(e, replay);
+        self.changed = true;
+        self.adopting = true;
     }
 
     pub fn apply(&mut self, patch: Change) {

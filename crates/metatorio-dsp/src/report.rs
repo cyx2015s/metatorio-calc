@@ -49,6 +49,11 @@ impl Document {
     /// Shared by the base solve and analyses of the same native plan.
     pub fn view(&self, plan: &Answer) -> ReportView {
         let mut view = plan.view();
+        if !plan.origin.ptr_eq(&Arc::downgrade(&self.project)) {
+            view.notes
+                .push("方案来自另一份工程快照，请在当前工程重新规划后采用。".into());
+            return view;
+        }
         for offer in self.offers.iter() {
             if let Err(error) = (offer.0)(self, plan, &mut view) {
                 view.notes.push(format!("无法生成建议修改，{error}"));

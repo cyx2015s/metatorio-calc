@@ -107,8 +107,10 @@ def check_tables(client):
     for recipe in catalog["recipes"]:
         # One complete craft/s. This is independent of the plugin's choice
         # of machine activity units or treatment of repeated material keys.
-        inputs = Counter({s["item"]: s["units"] for s in recipe["inputs"]})
-        outputs = Counter({s["item"]: s["units"] for s in recipe["outputs"]})
+        inputs, outputs = Counter(), Counter()
+        for side, totals in (("inputs", inputs), ("outputs", outputs)):
+            for port in recipe[side]:
+                totals[port["item"]] += port["units"]
         target, bought = outputs - inputs, inputs - outputs
         assert target, recipe["id"]
         for equipment in devices[recipe["department"]]:
@@ -147,10 +149,34 @@ def check_plans(client):
     assert "extract" in client.run(iron, preference="dsp/mechanisms=make", ok=False)
     # The manual zero bound must survive both adoption and a second planning pass.
     frozen = {"targets": goals({1101: 3}), "supplies": supply(1001), "lines": [make(1, 2319, max_machines=0)]}
-    update = client.apply(frozen, client.preview(frozen, automatic))
+    offer = client.preview(frozen, automatic)
+    update = client.apply(frozen, offer)
     assert update["changed"]
     saved = json.loads(update["saved"]["document"])
-    assert saved["lines"][0] == frozen["lines"][0]
+    assert saved["line_format"] == 1
+    assert {k: v for k, v in saved["lines"][0].items() if k != "replay"} == frozen["lines"][0]
+    assert len(saved["lines"]) == 2
+    recipe = next(r for r in client.catalog["recipes"] if r["id"] == 1)
+    for line in saved["lines"]:
+        equipment = next(e for e in client.catalog["equipment"] if e["item"] == line["choice"]["machine"])
+        proof = line["replay"]
+        assert proof["machine"] == equipment["item"] and proof["method"] == 1
+        assert proof["ports"] == [["feed", 1001, 0, 1], ["product", 1101, 0, 1]]
+        close(proof["machine_seconds"], recipe["ticks"] / 60 / equipment["assembler"]["speed"])
+
+    # Keep all ids and candidate choices. Change only the duration in a
+    # disposable catalog beside the export. No game file is edited.
+    altered = client.data.with_name("altered-duration.json")
+    changed = json.loads(client.data.read_bytes())
+    next(r for r in changed["recipes"] if r["id"] == 1)["ticks"] *= 2
+    altered.write_text(text(changed), "utf8")
+    assert "设备秒" in client.run(saved, data=altered, ok=False)
+    edit, = [e for e in offer["view"]["edits"] if e["capability"] == "adopt"]
+    for original in [frozen, {**frozen, "lines": []}]:
+        error = client.call("game-edit", "dsp", "-", "--data", altered, "--capability", "adopt",
+                            "--provider", edit["provider"], "--input", edit["input"], document=original, ok=False)
+        assert "不兼容" in error or "缺少原方案" in error, error
+    assert "缺少物理回放" in client.run({**frozen, "line_format": 1}, ok=False)
     close(client.run(saved)["objective"], 1.5)
     close(client.run(saved, automatic)["objective"], 1.5)
     assert not client.preview(saved, automatic)["view"].get("edits")

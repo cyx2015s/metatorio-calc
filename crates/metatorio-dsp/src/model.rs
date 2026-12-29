@@ -4,7 +4,7 @@
 use crate::{
     Document,
     mechanism::{Candidate, Capacity, Choices, Direction, Material},
-    order::{Project, Site, Supply, Target},
+    order::{Project, RecordedLine, Site, Supply, Target},
 };
 use metatorio_solver::{
     CompensatedSum as Sum, Error, LpSolver,
@@ -198,7 +198,7 @@ fn compile(project: &Project, choices: &Choices) -> Result<Builder<Resource, Act
 
 #[derive(Debug, Serialize)]
 pub struct Running {
-    pub candidate: Candidate,
+    pub candidate: Candidate<RecordedLine>,
     pub machine_name: String,
     pub activity_per_second: f64,
     pub machines: f64,
@@ -298,6 +298,11 @@ pub struct CapacityLoad {
 
 #[derive(Debug, Serialize)]
 pub struct Answer {
+    /// Only the solving snapshot can provide the editor context. Holding
+    /// this report does not keep its World alive. Detached edits carry
+    /// portable physical records instead of a process-local identifier.
+    #[serde(skip)]
+    pub(crate) origin: std::sync::Weak<Project>,
     pub solver: LpSolver,
     pub automatic: bool,
     pub column_generation: bool,
@@ -350,13 +355,6 @@ fn summarize(
         candidates,
         capacities,
     } = choices;
-    let capacities = capacities
-        .into_iter()
-        .map(|(key, capacity)| {
-            let used = plan.totals[&Resource::Capacity(key)];
-            CapacityLoad { capacity, used }
-        })
-        .collect();
     let count = candidates.len();
     let mut lines = Vec::new();
     let mut flows = BTreeMap::<Material, Flows>::new();
@@ -408,12 +406,19 @@ fn summarize(
         }
         let machine_name = catalog.item(candidate.process.machine)?.name.clone();
         lines.push(Running {
-            candidate,
+            candidate: candidate.recorded(&capacities),
             machine_name,
             activity_per_second,
             machines,
         });
     }
+    let capacities = capacities
+        .into_iter()
+        .map(|(key, capacity)| {
+            let used = plan.totals[&Resource::Capacity(key)];
+            CapacityLoad { capacity, used }
+        })
+        .collect();
     let mut balances = Vec::new();
     for (material, f) in flows {
         let delivered = plan.totals[&Resource::Material(material)];
@@ -456,6 +461,7 @@ fn summarize(
             .push("有物料同时流入和流出同一设备，请核对启动库存与回流优先级。".into());
     }
     Ok(Answer {
+        origin: std::sync::Arc::downgrade(&doc.project),
         sites,
         capacities,
         installation_warnings,

@@ -55,12 +55,14 @@ pub fn install(app: &mut App) {
     tools::install(app);
 }
 
+#[derive(Clone)]
 pub struct Document {
     games: Games,
     families: Arc<Families>,
     offers: Arc<[report::Offer]>,
     catalog: Arc<Catalog>,
-    project: Project,
+    project: Arc<Project>,
+    migrated_lines: bool,
 }
 
 impl Document {
@@ -83,9 +85,10 @@ impl Document {
         self.families.describe()
     }
 
-    fn checked(self) -> Result<Self, String> {
+    fn checked(mut self, previous: Option<&Project>) -> Result<Self, String> {
         self.project.check(&self.catalog)?;
-        self.candidates(false)?;
+        let configured = self.candidates(false)?;
+        Arc::make_mut(&mut self.project).bind(&configured, previous)?;
         Ok(self)
     }
 }
@@ -105,7 +108,7 @@ impl metatorio_games::Document for Document {
         source: Source<'_>,
         _: Empty,
     ) -> Result<Self, String> {
-        let file = metatorio_json::parse_record(source.document)
+        let file: order::Order = metatorio_json::parse_record(source.document)
             .map_err(|e| format!("戴森球计划工程无效，{e}"))?;
         let catalog = Catalog::read(source.data.ok_or("缺少戴森球计划原型数据")?)?;
         Self {
@@ -113,9 +116,10 @@ impl metatorio_games::Document for Document {
             families: Arc::new(Families::load(games)?),
             offers: imports.take::<report::Offer>().into(),
             catalog: Arc::new(catalog),
-            project: Project::new(file),
+            migrated_lines: file.lines.iter().any(|line| line.replay.is_none()),
+            project: Arc::new(Project::new(file)?),
         }
-        .checked()
+        .checked(None)
     }
 
     fn solve(&self, input: Self::Solve) -> Result<impl metatorio_games::Response, String> {
@@ -124,7 +128,7 @@ impl metatorio_games::Document for Document {
         }))
     }
     fn warnings(&self) -> Vec<String> {
-        vec![
+        let mut warnings = vec![
             "连续稳态，台数和采集位置允许分数负荷。额定工作功率按各设备实际工作模式计算，不计待机和分拣运输。初装、启停和整机占位需单独检查。".into(),
             if let Some(ids)=&self.project.rules().researched {
                 format!("采用 {} 条科技授权，按已解锁工艺和可制造设备筛选。未自动补齐前置、推算矿速或考虑库存设备。",ids.len())
@@ -132,7 +136,13 @@ impl metatorio_games::Document for Document {
                 "未限定科技进度，工艺与设备默认全部解锁。".into()
             },
             "按无积压、矿机基础档位和指定覆盖计算。仅显式建模的喷涂生效。未计科研哈希、矿脉耗竭和跨星物流。".into()
-        ]
+        ];
+        if self.migrated_lines {
+            warnings.push(
+                "旧工程中的产线缺少物理回放数据，已按当前安装的机制首次展开。请核对后另存。".into(),
+            );
+        }
+        warnings
     }
 }
 
@@ -153,7 +163,7 @@ impl Editable for Document {
     ) -> Result<Option<Self>, String> {
         let mut draft = Draft::new(&self.project);
         apply(&mut draft)?;
-        let Some(project) = draft.finish() else {
+        let Some((project, adopting)) = draft.finish() else {
             return Ok(None);
         };
         Self {
@@ -161,9 +171,10 @@ impl Editable for Document {
             families: self.families.clone(),
             offers: self.offers.clone(),
             catalog: self.catalog.clone(),
-            project,
+            project: Arc::new(project),
+            migrated_lines: self.migrated_lines,
         }
-        .checked()
+        .checked((!adopting).then_some(self.project()))
         .map(Some)
     }
 }

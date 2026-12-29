@@ -3,7 +3,7 @@
 use super::*;
 use metatorio_dsp::{
     Document, GAME,
-    order::{Draft, Line},
+    order::{Draft, RecordedLine},
     report::plan_editor,
 };
 use metatorio_games::{Capability, Editor, Preference, Selected, Service};
@@ -24,7 +24,8 @@ impl Capability for Reserve {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Reservation {
-    device: i32,
+    configured: Vec<RecordedLine>,
+    line: RecordedLine,
     measured: f64,
 }
 
@@ -33,40 +34,48 @@ impl Editor for Reserve {
     type Change = Reservation;
 
     fn edit(
-        _: &Document,
+        doc: &Document,
         draft: &mut Draft,
         policy: Selected<'_, Self>,
         r: Reservation,
     ) -> Result<(), String> {
-        draft.append_line(Line {
-            kind: "jet".into(),
-            choice: json!({"device":r.device}),
+        doc.verify_configured(&r.configured)?;
+        if r.line.kind != "jet" {
+            return Err("only jets can be reserved".into());
+        }
+        draft.append_recorded(RecordedLine {
             max_machines: Some(r.measured * policy.provider),
+            ..r.line
         });
         Ok(())
     }
 }
 
 fn service(calls: Arc<AtomicUsize>) -> Service {
-    plan_editor::<Reserve>("Reserve", "Reserve one more jet", move |_, plan, editor| {
-        calls.fetch_add(1, Relaxed);
-        if *editor.provider <= 0. {
-            return Err("invalid allowance".into());
-        }
-        let extra = plan
-            .lines
-            .iter()
-            .find(|r| !r.candidate.configured && r.candidate.line.kind == "jet");
-        Ok(extra.map(|r| {
-            (
-                editor.label().into(),
-                Reservation {
-                    device: r.candidate.process.machine,
-                    measured: r.machines,
-                },
-            )
-        }))
-    })
+    plan_editor::<Reserve>(
+        "Reserve",
+        "Reserve one more jet",
+        move |doc, plan, editor| {
+            calls.fetch_add(1, Relaxed);
+            if *editor.provider <= 0. {
+                return Err("invalid allowance".into());
+            }
+            let extra = plan
+                .lines
+                .iter()
+                .find(|r| !r.candidate.configured && r.candidate.line.kind == "jet");
+            Ok(extra.map(|r| {
+                (
+                    editor.label().into(),
+                    Reservation {
+                        configured: doc.configured_lines(),
+                        line: r.candidate.line.clone(),
+                        measured: r.machines,
+                    },
+                )
+            }))
+        },
+    )
 }
 
 fn policy(id: &str, factor: f64) -> Provider {
@@ -128,9 +137,18 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
     let [edit]: [_; 1] = query(&active).edits.try_into().unwrap();
     assert_eq!(edit.capability, Reserve::ID);
     assert_eq!(edit.provider, "double");
-    assert_eq!(
-        serde_json::from_str::<Value>(&edit.input).unwrap(),
-        json!({"device":4,"measured":2.})
+    let input = serde_json::from_str::<Value>(&edit.input).unwrap();
+    assert_eq!(input["line"]["choice"]["device"], 4);
+    assert_eq!(input["measured"], 2.);
+    assert_eq!(input["line"]["replay"]["machine"], 4);
+    let mut stale = input.clone();
+    stale["line"]["replay"]["machine_seconds"] = json!(2.);
+    assert!(
+        active
+            .edited(&edit.capability, Some(&edit.provider), &stale.to_string())
+            .err()
+            .unwrap()
+            .contains("不兼容")
     );
     g.set_preference(GAME, Reserve::ID, Preference::Disabled)
         .unwrap();

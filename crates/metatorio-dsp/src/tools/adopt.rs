@@ -1,6 +1,6 @@
 use crate::{
     Document, GAME,
-    order::{Draft, Line},
+    order::{Draft, RecordedLine},
     report::plan_editor,
 };
 use ecs_app::App;
@@ -18,8 +18,10 @@ impl Capability for Adopt {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Additions {
-    /// 手工指定的补充产线，或自动规划结果中尚未配置的活动产线。
-    pub lines: Vec<Line>,
+    /// 原方案依赖的已有产线及其上限。无已有产线时传空列表。
+    pub configured: Vec<RecordedLine>,
+    /// 自动规划结果中尚未配置的活动产线，包含原方案的物理回放数据。
+    pub lines: Vec<RecordedLine>,
 }
 impl Editor for Adopt {
     type Document = Document;
@@ -30,6 +32,7 @@ impl Editor for Adopt {
         selected: Selected<'_, Self>,
         change: Additions,
     ) -> Result<(), String> {
+        doc.verify_configured(&change.configured)?;
         (selected.provider)(doc, draft, change)
     }
 }
@@ -37,8 +40,8 @@ impl Editor for Adopt {
 pub fn service() -> Service {
     plan_editor::<Adopt>(
         "追加产线",
-        "直接追加给定的产线。自动规划结果可直接采纳，原配置和上限保持不变。",
-        |_, plan, _| {
+        "核对原方案的设备、端口和容量后追加产线，保留原配置和上限。手工指定产线请编辑规划输入。",
+        |doc, plan, _| {
             if !plan.automatic {
                 return Ok(None);
             }
@@ -51,7 +54,10 @@ pub fn service() -> Service {
             Ok((!lines.is_empty()).then(|| {
                 (
                     format!("采纳方案 · 追加 {} 条产线", lines.len()),
-                    Additions { lines },
+                    Additions {
+                        configured: doc.configured_lines(),
+                        lines,
+                    },
                 )
             }))
         },
@@ -67,7 +73,7 @@ pub fn install(app: &mut App) {
             "保留所有手工产线",
             Arc::new(|_, draft, change| {
                 for line in change.lines {
-                    draft.append_line(line);
+                    draft.append_recorded(line);
                 }
                 Ok(())
             }),

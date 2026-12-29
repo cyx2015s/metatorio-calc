@@ -15,11 +15,11 @@ fn order_with(app: App) -> Session {
     configured(app, json!({}))
 }
 
-fn configured(app: App, parameters: Value) -> Session {
+fn catalog() -> Vec<u8> {
     let items = (1..=7)
         .map(|id| json!({"id":id,"name":format!("item {id}"),"stack":20,"fluid":false,"productive":id == 1}))
         .collect::<Vec<_>>();
-    let catalog = serde_json::to_vec(&json!({
+    serde_json::to_vec(&json!({
         "format":metatorio_dsp::catalog::FORMAT,"items":items,"technologies":[],"veins":[],
         "equipment":[{"item":3,"belt":{"cargo_per_second":10}},
                      {"item":4,"power":{"work_j_per_tick":100,"idle_j_per_tick":0},
@@ -30,20 +30,26 @@ fn configured(app: App, parameters: Value) -> Session {
         "recipes":[{"id":1,"department":"particle","ticks":60,"name":"work",
             "inputs":[{"item":1,"units":1}],"outputs":[{"item":2,"units":1}],"non_productive":false}],
         "fractionation":[]
-    })).unwrap();
+    })).unwrap()
+}
+
+fn configured(app: App, parameters: Value) -> Session {
     let file = json!({"rules":{"parameters":parameters},"targets":[{"item":2,"per_second":5}],"supplies":[{"item":1,"cost":10},{"item":5,"cost":6}]});
+    read(app, &file.to_string()).unwrap()
+}
+
+fn read(app: App, document: &str) -> Result<Session, String> {
     app.add(metatorio_dsp_logistics::install)
         .try_finish(Games::assemble)
         .unwrap()
         .open(
             "dsp",
             Source {
-                document: &file.to_string(),
-                data: Some(&catalog),
+                document,
+                data: Some(&catalog()),
             },
             "{}",
         )
-        .unwrap()
 }
 
 fn edit(s: &Session, change: Value) -> Result<Session, String> {
