@@ -15,18 +15,31 @@ name = "metatorio_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-default = ["all-lp"]
+# The project editor always needs the workspace contract. Standard providers
+# and other games are release choices, not dependencies of the IPC surface.
+default = ["product", "blueprint", "all-lp"]
+product = ["metatorio-bundle/product"]
+blueprint = ["metatorio-bundle/blueprint", "metatorio-shell/blueprint"]
+browser = ["metatorio-bundle/browser"]
+network = ["metatorio-bundle/network"]
+recommend = ["metatorio-bundle/recommend"]
+insights = ["metatorio-bundle/insights"]
+lua = ["metatorio-bundle/lua"]
+foundry = ["metatorio-bundle/foundry"]
+foundry-layout = ["foundry", "metatorio-bundle/foundry-layout"]
+dsp = ["metatorio-bundle/dsp"]
+dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
-clarabel = ["metatorio-runtime/clarabel", "metatorio-shell/clarabel"]
+clarabel = ["metatorio-bundle/clarabel", "metatorio-runtime/clarabel", "metatorio-shell/clarabel"]
 highs = ["metatorio-bundle/highs", "metatorio-runtime/highs", "metatorio-shell/highs"]
-microlp = ["metatorio-runtime/microlp", "metatorio-shell/microlp"]
-soplex = ["metatorio-runtime/soplex", "metatorio-shell/soplex"]
+microlp = ["metatorio-bundle/microlp", "metatorio-runtime/microlp", "metatorio-shell/microlp"]
+soplex = ["metatorio-bundle/soplex", "metatorio-runtime/soplex", "metatorio-shell/soplex"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-metatorio-bundle = { workspace = true, features = ["product", "blueprint"] }
+metatorio-bundle = { workspace = true, features = ["workspace"] }
 specta = { workspace = true }
 specta-typescript = "=0.0.13"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
@@ -34,7 +47,7 @@ serde = { version = "1", features = ["derive"] }
 # 业务逻辑全在 metatorio-shell（GUI 无关）；这里只留 Tauri 外壳真正用到的东西。
 metatorio-core = { path = "../../crates/metatorio-core", features = ["specta"] }
 metatorio-runtime = { path = "../../crates/metatorio-runtime", default-features = false, features = ["specta"] }
-metatorio-shell = { path = "../../crates/metatorio-shell", default-features = false, features = ["specta", "blueprint"] }
+metatorio-shell = { path = "../../crates/metatorio-shell", default-features = false, features = ["specta"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

@@ -13,10 +13,29 @@ fn extensions(games: Games) -> Extensions {
 }
 
 #[test]
+fn workspace_adapters_require_a_mounted_editor() {
+    let detached = DesktopMount::new(false);
+    assert!(!detached.workspace && !detached.blueprint);
+    let editor = DesktopMount::new(true);
+    assert!(editor.workspace);
+    assert_eq!(editor.blueprint, cfg!(feature = "blueprint"));
+}
+
+#[test]
 fn project_editor_and_mcp_keep_the_same_provider_and_prepare_once() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut app = Default::default();
-    metatorio_bundle::bundled_games(&mut app);
+    // The host must accept external providers even in a distribution
+    // without the standard recommendation or network algorithms.
+    factorio::install(&mut app);
+    factorio::network::install_service(&mut app);
+    metatorio_runtime::suggestion::install_service(&mut app);
+    app.provide::<Provider>(Provider::new::<Recommendations>(
+        "catalog",
+        "Custom catalog",
+        "Disabled in this installation",
+        Arc::new(|_, _| Ok(Vec::new())),
+    ));
     let prepared = calls.clone();
     app.provide::<Provider>(
         Provider::new::<Network>(

@@ -88,7 +88,7 @@ async function seed(page, count, withHeat = false) {
     if(command==='plugin:event|unlisten') return;
     if(command==='plugin:app|version') return '1.5.33';
     if(command==='take_project_open_requests') return [];
-    if(command==='workspace_mounted') return true;
+    if(command==='workspace_mounted') return {workspace:true,blueprint:true};
     if(command==='game_capabilities') {
       const installed={
         plan:['optimize'],candidates:['ranked'],pricing:['fast','expanded'],recommend:['catalog'],

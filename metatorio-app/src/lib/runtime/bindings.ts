@@ -29,13 +29,14 @@ export const commands = {
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
-	workspaceMounted: () => __TAURI_INVOKE<boolean>("workspace_mounted"),
+	workspaceMounted: () => __TAURI_INVOKE<DesktopMount>("workspace_mounted"),
 	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
 	openGameDocument: (runId: string, game: string, document: string, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
 	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
 	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
 	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
 	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
+	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
 	configureActivity: (runId: string, loader: string, json: string, changes: FormChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
 	evaluateActivityCatalog: (runId: string, json: string, request: ActivityRequest_Deserialize, loader: string, expectedRevision: string | null) => __TAURI_INVOKE<ActivityReport_Serialize>("evaluate_activity_catalog", { runId, json, request, loader, expectedRevision }),
@@ -45,7 +46,6 @@ export const commands = {
 	analyzeExchange: (runId: string, project: ProjectId, factory: FactoryId, input: FactoryExchangeInput_Deserialize, expected: EditGuard) => __TAURI_INVOKE<FactoryExchangeOutput_Serialize>("analyze_exchange", { runId, project, factory, input, expected }),
 	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisReport_Serialize>("analyze_factory", { runId, request }),
 	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
-	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 	applyFrontier: (runId: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, index, expected }),
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
 	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
@@ -1692,6 +1692,15 @@ export type CreatedIds_Serialize = {
 };
 
 export type DeleteDecision = "cancel" | "confirm";
+
+/**
+ *  Native document commands remain usable even if this desktop lacks a
+ *  dedicated adapter for the same service in the project editor.
+ */
+export type DesktopMount = {
+	workspace: boolean,
+	blueprint: boolean,
+};
 
 /**
  *  The continuous requirement under this particular equipment choice.

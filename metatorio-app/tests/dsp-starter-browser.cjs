@@ -19,7 +19,7 @@ async function verifyStarter(browser, url) {
   const queries = [];
   let request;
   await page.exposeFunction('starterBridge', (cmd, args) => {
-    if (cmd === 'workspace_mounted') return false;
+    if (cmd === 'workspace_mounted') return {workspace:false,blueprint:false};
     if (cmd === 'game_capabilities') return games;
     if (cmd === 'open_game_document') {
       assert.deepEqual(Object.keys(args).sort(), ['directory','document','game','runId','selection']);

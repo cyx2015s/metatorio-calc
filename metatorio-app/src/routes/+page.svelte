@@ -29,7 +29,6 @@
   import MachineReviewDialog, { type ReviewOwner } from "$lib/ui/MachineReviewDialog.svelte";
   import GameTools from "$lib/ui/analysis/GameTools.svelte";
   import ActivityCatalog from "$lib/ui/analysis/ActivityCatalog.svelte";
-  import BlueprintModal from "$lib/ui/BlueprintModal.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
   import UniverseInputsPanel from "$lib/ui/UniverseInputsPanel.svelte";
@@ -1745,13 +1744,17 @@
 </div>
 
 <!-- The results rail can be hidden by a breakpoint or a workspace toggle. -->
-<BlueprintModal
-  bind:open={blueprintOpen}
-  projectId={runtime.selectedProjectId}
-  factoryId={runtime.selectedFactoryId}
-  factoryName={runtime.selectedFactory?.name ?? ""}
-  timeScale={project?.settings.time_scale ?? "seconds"}
-/>
+{#if factorioSelectable("blueprint")}
+  {#await import("$lib/ui/BlueprintModal.svelte") then modal}
+    <modal.default
+      bind:open={blueprintOpen}
+      projectId={runtime.selectedProjectId}
+      factoryId={runtime.selectedFactoryId}
+      factoryName={runtime.selectedFactory?.name ?? ""}
+      timeScale={project?.settings.time_scale ?? "seconds"}
+    />
+  {/await}
+{/if}
 
 {#if gameToolsOpen}
   <GameTools close={() => (gameToolsOpen = false)} />

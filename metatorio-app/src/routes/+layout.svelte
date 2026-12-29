@@ -2,8 +2,7 @@
   // 全局设计系统：随布局第一时间加载，避免首帧变量未定义。
   import "$lib/app.css";
   import { onMount, type Snippet } from "svelte";
-  import { workspaceMounted } from "$lib/runtime/client";
-  import { discoverGames, nativeGames } from "$lib/runtime/games.svelte";
+  import { discoverDesktop, discoverGames, nativeGames } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
   import GameTools from "$lib/ui/analysis/GameTools.svelte";
 
@@ -17,9 +16,7 @@
     try {
       // Only mount the project page (including its subscriptions, file
       // requests and shortcuts) when the host actually owns a workspace.
-      const mounted = await workspaceMounted();
-      if (typeof mounted !== "boolean") throw new Error("宿主未返回有效的工作区状态");
-      if (mounted) {
+      if (await discoverDesktop()) {
         mode = "workspace";
         return;
       }
