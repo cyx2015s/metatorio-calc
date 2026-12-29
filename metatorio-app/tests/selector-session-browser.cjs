@@ -236,10 +236,27 @@ async function checkProcessEdits(browser, url) {
     const placed = {id:101,enabled:true,location:{kind:'planet',name:'fulgora'}, mechanic:structuredClone(row.mechanic)};
     project.universes = [{id:7,name:'外星',external_inputs:[],targets:[],target_expressions:[],
       strict_source:true,strict_sink:false,mechanics:[placed]}];
-    const game = window.game = {revision:3, writes:[], row, placed};
+    const game = window.game = {revision:3, writes:[], reads:[], row, placed};
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     ipc.invoke = async (command,args) => {
       if (command === 'sync_document') return {...await invoke(command,args), revision:game.revision, context_generations:[[1,20]]};
+      if (command === 'process_preview') {
+        game.reads.push(structuredClone(args));
+        const key = args.process;
+        const mode = game.runtime.catalogIndex.processes.find(({process:p}) =>
+          p.provider === key.provider && p.revision === key.revision && p.id === key.id);
+        if (!mode) throw Error('no such operating point');
+        const plate = {Item:{id:'iron-plate',quality:'rare'}};
+        const water = {Fluid:{name:'water',temperature:[15,15]}};
+        const result = {machine:mode.machine,net:[[plate,-1],['Electricity',-25]],
+          returns:key.id === 'cycle' ? [[plate,-20,19],[water,-2,2]] : []};
+        if (game.hold) {
+          const pending = game.hold;
+          game.hold = null;
+          await pending;
+        }
+        return result;
+      }
       if (command !== 'dispatch') return invoke(command,args);
       const {expected,message} = args;
       game.writes.push({expected,message});
@@ -269,7 +286,18 @@ async function checkProcessEdits(browser, url) {
   assert.equal(await card(15).locator('.machine-button').count(), 0);
   await open(15);
   assert.equal(await dialog.getByLabel('品质').inputValue(),'rare');
+  const point = page.getByRole('region',{name:'单台额定工作点'});
+  const inspect = page.locator('.picker').getByRole('button',{name:'查看',exact:true});
+  const reads = () => page.evaluate(() => game.reads);
+  assert.deepEqual(await reads(), [], 'opening a menu does not read physics for every choice');
+  await inspect.focus();
+  await page.keyboard.press('Enter');
+  await point.getByText('-25 W',{exact:true}).waitFor();
+  assert.match(await point.textContent(), /不含地点供暖/);
+  assert.deepEqual(await reads(), [{request:{...guard(3),scope:{factory:2}},
+    process:{provider:'field/test',revision:3,id:'{"serial":9007199254740992}'}}]);
   await dialog.getByLabel('设备').selectOption('boiler');
+  await point.waitFor({state:'detached'});
   assert.match(await dialog.locator('.choice').textContent(),/锅炉 · 稀有/);
   await dialog.getByLabel('地格').selectOption({label:'盐湖'});
   assert.equal(await dialog.locator('.choice').count(),0,'incompatible sets have no submission button');
@@ -323,6 +351,11 @@ async function checkProcessEdits(browser, url) {
   await add.click();
   await chooseProcess.click();
   await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
+  await inspect.click();
+  await point.getByText('-1/s',{exact:true}).waitFor();
+  assert.deepEqual((await reads()).at(-1), {request:{...guard(6),scope:{universe:7}},
+    process:{provider:'external',revision:4,id:'closed'}});
+  assert.equal((await writes()).length,2,'a preview does not add a row');
   await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'space'}}));
   await page.locator('.picker .choice').click();
   await committed(3);
@@ -377,6 +410,54 @@ async function checkProcessEdits(browser, url) {
     }}},
   }}});
   assert.match(await card(101).getAttribute('aria-label'), /驱动 静音 · 筛网 细筛/);
+
+  // Two modes share their caption, equipment, grade, facet display text
+  // and net rates. Only one needs a return pipe and a circulating input.
+  await page.evaluate(() => {
+    const mode = (id, value) => ({
+      title:'冲压', machine:{id:'press',quality:'normal'}, tile:null,
+      process:{provider:'press',revision:3,id},
+      facets:[{key:'profile',label:'档位',value,text:'节能'}],
+    });
+    const catalog = game.runtime.catalogIndex;
+    game.runtime.catalogIndex = {...catalog, processes:[...catalog.processes,
+      mode('single','eco-a'), mode('cycle','eco-b')]};
+  });
+  const press = async () => {
+    await open(101);
+    await dialog.getByLabel('来源').selectOption({label:'press @3'});
+    assert.equal(await dialog.locator('.choice').count(), 2);
+  };
+  const inspectStamp = id => dialog.locator('.mode').filter({has:page.getByText(id,{exact:true})})
+    .getByRole('button',{name:'查看',exact:true}).click();
+  await press();
+  await page.evaluate(() => { game.hold = new Promise(resolve => game.release = resolve); });
+  await inspectStamp('single');
+  await point.getByText(/正在读取工作点/).waitFor();
+  await page.waitForFunction(() => !game.hold);
+  // A replaced catalog ends the entire picker session, even with the same keys.
+  await page.evaluate(() => { game.runtime.catalogIndex = {...game.runtime.catalogIndex}; });
+  await dialog.waitFor({state:'detached'});
+  await press();
+  await inspectStamp('cycle');
+  await point.getByText('输入 20/s · 返还 19/s',{exact:true}).waitFor();
+  await page.evaluate(async () => { game.release(); await new Promise(resolve => requestAnimationFrame(resolve)); });
+  assert.deepEqual((await reads()).slice(-2).map(call => call.process.id), ['single','cycle']);
+  assert.match(await point.textContent(), /输入 2\/s · 返还 2\/s/);
+  assert.match(await point.textContent(), /15℃/);
+  assert.equal((await writes()).length,5, 'a stale reply cannot change the preview or commit a mode');
+  await dialog.getByRole('searchbox').fill('profile eco-b');
+  assert.equal(await dialog.locator('.choice').count(),1);
+  await dialog.locator('.choice').click();
+  await committed(6);
+  assert.deepEqual((await writes()).at(-1).message.action.action.mechanic.action,
+    {'set-process':{provider:'press',revision:3,id:'cycle'}});
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  const filter = page.getByRole('region',{name:'机制流筛选'});
+  for (const [term,count] of [['profile eco-a',0],['profile eco-b',1]]) {
+    await filter.getByLabel('即时搜索机制').fill(term);
+    await filter.getByText('显示 '+count+' / 1 个机制',{exact:true}).waitFor();
+  }
   assert.deepEqual(errors,[]);
   await page.close();
 }

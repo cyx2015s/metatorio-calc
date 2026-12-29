@@ -1826,8 +1826,9 @@ use flow::mechanic_flow_from_snapshot;
 #[cfg(test)]
 pub(crate) use flow::request as preview_request;
 pub use flow::{
-    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PreviewRequest, mechanic_columns,
-    mechanic_options, mechanic_preview_batch, preview_local_edit, universe_sources,
+    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PreviewRequest, ProcessPreview,
+    mechanic_columns, mechanic_options, mechanic_preview_batch, preview_local_edit, process_preview,
+    universe_sources,
 };
 pub(crate) use flow::{factory_row_preview, read_options, universe_row_preview};
 

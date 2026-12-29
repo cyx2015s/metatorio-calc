@@ -184,6 +184,16 @@ async fn mechanic_preview_batch(
 
 #[tauri::command]
 #[specta::specta]
+async fn process_preview(
+    host: HostState<'_>,
+    request: metatorio_shell::app::PreviewRequest,
+    process: metatorio_core::ProcessKey,
+) -> Result<metatorio_shell::app::ProcessPreview, String> {
+    metatorio_shell::app::process_preview(&host_of(&host), request, process).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn preview_local_edit(
     host: HostState<'_>,
     message: metatorio_runtime::AppMessage,

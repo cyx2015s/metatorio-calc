@@ -6,28 +6,28 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type { MechanicEntry } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
+  import ProcessPreview from "./ProcessPreview.svelte";
 
   let { scope, entry, close }: { scope: MechanicScope; entry?: MechanicEntry; close: () => void } = $props();
 
   // A choice is one guarded edit. Filters only inspect complete catalog rows.
   const session = untrack(() => ({
     commands: runtime.mechanicCommands(scope, runtime.captureEdit(scope.project)),
+    request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, generation: runtime.prototypeKey,
     owner: runtime.settingsOwner, location: runtime.universeAddLocation,
     id: entry?.id, key: entry?.mechanic.process, machine: entry?.mechanic.machine,
   }));
+  const active = $derived(runtime.settingsOwner === session.owner && entry?.id === session.id
+    && runtime.prototypeKey === session.generation && runtime.catalogIndex === session.catalog);
   $effect(() => {
-    if (runtime.settingsOwner !== session.owner || entry?.id !== session.id) close();
+    if (!active) close();
   });
 
   const current = $derived(session.key && runtime.processes.get(processKey(session.key)));
   const matches = $derived(current && matchesProcess(current, session.machine));
-  const catalog = $derived.by(() => {
-    const aliases = new Map<string, string>();
-    for (const { kind, name, tile } of runtime.catalogIndex?.entries ?? []) {
-      if (kind === "tile" && tile?.fluid) aliases.set(name, tile.fluid + " " + runtime.localizedName("fluid", tile.fluid));
-    }
-    return processMenu(runtime.processes, (kind, id) => runtime.localizedName(kind, id), aliases);
-  });
+  const catalog = $derived(processMenu(runtime.processes, (kind, id) => runtime.localizedName(kind, id)));
+  const previewId = $props.id();
+  let inspected = $state<string>();
   let filters = $state.raw<Record<string, string>>(untrack(() => catalog.initial(matches ? current : undefined)));
   let last = $state<string>();
   let search = $state("");
@@ -37,6 +37,7 @@
   const recent = $derived(fields.find(f => f.id === last && filters[f.id]));
 
   function chooseFilter(id: string, value: string) {
+    inspected = undefined;
     // A different provider has its own vocabulary and physical choices.
     filters = id === "source" ? {source: value} : {...filters, [id]: value};
     last = id;
@@ -44,6 +45,7 @@
   }
 
   function reset(id?: string) {
+    inspected = undefined;
     filters = id ? {source: filters.source ?? "", [id]: filters[id]} : {};
     last = undefined;
     search = "";
@@ -51,6 +53,7 @@
   }
 
   function choose({ process }: ProcessOption) {
+    if (!active) return;
     close();
     const { commands, id, location } = session;
     const result = id == null
@@ -82,23 +85,34 @@
       {/each}
     </div>
     <div class="search">
-      <input type="search" aria-label="搜索生产方式" placeholder="名称、来源或 ID" bind:value={search} />
+      <input type="search" aria-label="搜索生产方式" placeholder="名称、参数、来源或 ID" bind:value={search}
+        oninput={() => inspected = undefined} />
       <button class="btn ghost" onclick={() => reset()}>全部组合</button>
       <small>{rows.length} 项</small>
     </div>
     <div class="choices">
-      {#each rows.slice(0, limit) as row (row.key)}
+      {#each rows.slice(0, limit) as row, i (row.key)}
         {@const selected = matches && row.option === current}
-        <button class="choice" disabled={selected} title={processLabel(row.option.process)} onclick={() => choose(row.option)}>
-          <HoverIcon type="entity" name={row.value.machine} size={24} quality={row.value.quality} />
-          <span>
-            <strong>{row.option.caption}</strong>{selected ? "（当前）" : ""}
-            <small>{row.machine} · {row.quality} · {row.source}</small>
-            {#if (catalog.titles.get(row.title) ?? 0) > 1}
-              <small>{row.option.process.id}</small>
-            {/if}
-          </span>
-        </button>
+        {@const expanded = active && inspected === row.key}
+        {@const label = previewId + "-choice-" + i}
+        <div class="mode">
+          <button type="button" class="choice" disabled={selected} title={processLabel(row.option.process)} onclick={() => choose(row.option)}>
+            <HoverIcon type="entity" name={row.value.machine} size={24} quality={row.value.quality} />
+            <span id={label}>
+              <strong>{row.option.caption}</strong>{selected ? "（当前）" : ""}
+              <small>{row.machine} · {row.quality} · {row.source}</small>
+              {#if (catalog.titles.get(row.title) ?? 0) > 1}
+                <small>{row.option.process.id}</small>
+              {/if}
+            </span>
+          </button>
+          <button type="button" class="btn ghost" aria-expanded={expanded} aria-describedby={label}
+            aria-controls={expanded ? previewId : undefined}
+            onclick={() => inspected = expanded ? undefined : row.key}>{expanded ? "收起" : "查看"}</button>
+        </div>
+        {#if expanded}
+          <ProcessPreview id={previewId} request={session.request} option={row.option} />
+        {/if}
       {:else}
         <small>没有符合条件的组合，请调整筛选或查看全部组合。</small>
         {#if recent}
@@ -121,7 +135,9 @@
   label, .search, .choice { display: flex; gap: 6px; align-items: center; }
   select, input { flex: 1; min-width: 0; font-size: inherit; }
   .choices { max-height: min(18rem, 44dvh); overflow: auto; }
+  .mode { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
   .choice { min-width: 0; background: var(--panel-elev); padding: 6px; text-align: left; }
+  .choice span { min-width: 0; overflow-wrap: anywhere; }
   .choice:hover:not(:disabled) { border-color: var(--accent); }
   small { display: block; color: var(--muted); }
 </style>

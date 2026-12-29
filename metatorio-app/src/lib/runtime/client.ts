@@ -58,6 +58,7 @@ export const pickModDir = commands.pickModDir;
 export const catalogIndex = commands.catalogIndex;
 export const implicitSources = commands.implicitSources;
 export const mechanicPreviewBatch = commands.mechanicPreviewBatch;
+export const processPreview = commands.processPreview;
 export const openProjectFile = commands.openProjectFile;
 export const takeProjectOpenRequests = commands.takeProjectOpenRequests;
 export const pickProjectFile = commands.pickProjectFile;

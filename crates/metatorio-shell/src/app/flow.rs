@@ -162,6 +162,35 @@ pub async fn universe_sources(
     .await
 }
 
+/// A single installed operating point at rated load, before site-specific
+/// heating. Returns retain their signed input and output even at zero net.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, serde::Serialize)]
+pub struct ProcessPreview {
+    pub machine: metatorio_core::IdWithQuality,
+    pub net: Vec<(DualVar, f64)>,
+    pub returns: Vec<(DualVar, f64, f64)>,
+}
+
+pub async fn process_preview(
+    host: &Arc<dyn Host>,
+    request: PreviewRequest,
+    process: metatorio_core::ProcessKey,
+) -> Result<ProcessPreview, String> {
+    // Unlike a saved row, a menu option can only originate from an
+    // installed catalog. Never silently substitute a cold/new installation.
+    if request.context_generation.is_none() {
+        return Err("生产方式目录尚未同步，请刷新后重新选择".into());
+    }
+    let task = request.pin_rows(host.state(), []).await?;
+    let mode = process.get(task.store())?;
+    Ok(ProcessPreview {
+        machine: mode.machine().clone(),
+        net: mode.net().iter().map(|(k, v)| (k.clone(), *v)).collect(),
+        returns: mode.returns().to_vec(),
+    })
+}
+
 /// Trial exactly the requested field edit. Check the editor's original
 /// precondition and capture both inputs in one read. Never upgrade a stale
 /// guard to the latest revision, even when the trial would be harmless.

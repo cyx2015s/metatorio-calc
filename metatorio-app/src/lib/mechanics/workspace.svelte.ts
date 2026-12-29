@@ -6,7 +6,7 @@ import type { MechanicSolutionMap } from './workspace';
 import { normalizeSearch } from '../rich-text';
 import { locationKey, locationLabel } from './located';
 import { machineKind, mechanicKindLabels, mechanicPrimary } from './presentation';
-import { processKey, processLabel, type ProcessIndex } from './processes';
+import { addProcessTerms, matchesProcess, processKey, type ProcessIndex } from './processes';
 
 export interface MechanicWorkspaceSource {
   project: number | null;
@@ -27,12 +27,14 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
   const parts: string[] = [m.type, mechanicKindLabels[m.type] ?? ''];
   const primary = mechanicPrimary(m, processes);
   if (m.process) {
-    parts.push(processLabel(m.process), primary.mode ?? "", processes?.get(processKey(m.process))?.tile ?? "");
+    parts.push(primary.mode ?? "");
+    const option = processes?.get(processKey(m.process));
+    if (option && matchesProcess(option, m.machine)) addProcessTerms(parts, option);
   }
   if (primary.name) {
     parts.push(primary.name, localize(primary.kind, primary.name));
   }
-  if (primary.quality && primary.quality !== 'normal') {
+  if (primary.quality && (m.process || primary.quality !== 'normal')) {
     parts.push(primary.quality, localize('quality', primary.quality));
   }
   if (m.machine?.id && !m.process && primary.role !== 'machine') {

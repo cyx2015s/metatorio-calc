@@ -94,6 +94,114 @@ fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<dyn Host> {
 }
 
 #[tokio::test]
+async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_exists() {
+    use ecs_app::App;
+    use metatorio_core::{Process, ProcessKey};
+    use metatorio_games::{Games, Provider};
+    use metatorio_runtime::factorio::{self, processes};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn item(name: &str) -> DualVar {
+        DualVar::Item(IdWithQuality::new(name, "normal"))
+    }
+    let imports = Arc::new(AtomicUsize::new(0));
+    let count = imports.clone();
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Provider>(processes::compiled_provider(
+        "press",
+        3,
+        "Press",
+        "Two modes with identical labels and net coefficients",
+        move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let mode = |id: &str, ports| processes::Declaration {
+                id: id.into(),
+                title: "Stamping".into(),
+                facets: vec![],
+                process: Process {
+                    machine: "press".into(),
+                    watts: 25.,
+                    ports,
+                },
+            };
+            Ok(vec![
+                mode("single", vec![(item("plate"), -1.)]),
+                mode(
+                    "cycle",
+                    vec![
+                        (item("plate"), -20.),
+                        (item("plate"), 19.),
+                        (item("die"), -2.),
+                        (item("die"), 2.),
+                    ],
+                ),
+            ])
+        },
+    ));
+    let document = serde_json::from_value(json!({
+        "projects":[{"id":1,"context_id":"modes","factories":[{"id":2}],"universes":[{"id":3}]}]
+    }))
+    .unwrap();
+    let mut runtime = Runtime::from_document(document).unwrap();
+    runtime
+        .install_games(app.try_finish(Games::assemble).unwrap())
+        .unwrap();
+    let dump = json!({
+        "item":{"plate":{"stack_size":10}, "die":{"stack_size":1}},
+        "container":{"press":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}
+    });
+    let store = PrototypeStore::load_with(&dump, |b| runtime.catalog_passes().attach(b)).unwrap();
+    runtime.install_context("modes".into(), store).unwrap();
+    let state = AppState::default();
+    *state.runtime.lock().unwrap() = runtime;
+    let host: Arc<dyn Host> = Arc::new(MemoryHost(state));
+    let factory = request(host.state(), PROJECT, FACTORY);
+    let universe = request(host.state(), PROJECT, UniverseId(3));
+    let key = |id: &str| ProcessKey {
+        provider: "press".into(),
+        revision: 3,
+        id: id.into(),
+    };
+    let single = process_preview(&host, factory.clone(), key("single"))
+        .await
+        .unwrap();
+    let cycle = process_preview(&host, universe, key("cycle"))
+        .await
+        .unwrap();
+    assert_eq!(cycle.machine, IdWithQuality::new("press", "normal"));
+    assert_eq!(single.machine, cycle.machine);
+    assert_eq!(single.net, cycle.net);
+    assert_eq!(cycle.net.len(), 2);
+    assert!(cycle.net.contains(&(item("plate"), -1.)));
+    assert!(cycle.net.contains(&(DualVar::Electricity, -25.)));
+    assert!(single.returns.is_empty());
+    assert_eq!(cycle.returns.len(), 2);
+    assert!(cycle.returns.contains(&(item("plate"), -20., 19.)));
+    assert!(cycle.returns.contains(&(item("die"), -2., 2.)));
+
+    let mut obsolete = key("cycle");
+    obsolete.revision += 1;
+    assert!(
+        process_preview(&host, factory.clone(), obsolete)
+            .await
+            .is_err()
+    );
+    let mut stale = factory.clone();
+    stale.session.push('x');
+    assert!(process_preview(&host, stale, key("cycle")).await.is_err());
+    let mut stale = factory;
+    stale.context_generation = stale.context_generation.map(|g| g + 1);
+    assert!(
+        process_preview(&host, stale.clone(), key("cycle"))
+            .await
+            .is_err()
+    );
+    stale.context_generation = None;
+    assert!(process_preview(&host, stale, key("cycle")).await.is_err());
+    assert_eq!(imports.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn a_configured_converter_at_the_default_grade_is_not_an_unfinished_draft() {
     let host = with_heat_input(4, Some(15));
     let page = mechanic_preview_batch(

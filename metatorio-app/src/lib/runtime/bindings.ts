@@ -32,6 +32,7 @@ export const commands = {
 	suggest: (contextId: string, flow: DualVar_Deserialize, provider: string | null) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow, provider }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
+	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process }),
 	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker) => __TAURI_INVOKE<MechanicOptions | null>("mechanic_options", { request, mechanic, field }),
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
@@ -4117,6 +4118,32 @@ export type ProcessOption_Serialize = {
 	title: string,
 	tile: string | null,
 	facets?: Facet[],
+};
+
+/**
+ *  A single installed operating point at rated load, before site-specific
+ *  heating. Returns retain their signed input and output even at zero net.
+ */
+export type ProcessPreview = ProcessPreview_Serialize | ProcessPreview_Deserialize;
+
+/**
+ *  A single installed operating point at rated load, before site-specific
+ *  heating. Returns retain their signed input and output even at zero net.
+ */
+export type ProcessPreview_Deserialize = {
+	machine: IdWithQuality,
+	net: ([DualVar_Deserialize, number | null])[],
+	returns: ([DualVar_Deserialize, number | null, number | null])[],
+};
+
+/**
+ *  A single installed operating point at rated load, before site-specific
+ *  heating. Returns retain their signed input and output even at zero net.
+ */
+export type ProcessPreview_Serialize = {
+	machine: IdWithQuality,
+	net: ([DualVar_Serialize, number | null])[],
+	returns: ([DualVar_Serialize, number | null, number | null])[],
 };
 
 /**

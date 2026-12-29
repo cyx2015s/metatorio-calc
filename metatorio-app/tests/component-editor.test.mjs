@@ -151,7 +151,7 @@ test('script parameters are per source, distinct from equipment roles and never 
     option(4, 'A', 'v4', 'normal', 'rare'),
   ];
   const index = indexProcesses(modes, localize);
-  const picker = processMenu(index, localize, new Map());
+  const picker = processMenu(index, localize);
   assert.deepEqual(picker.visible({}).map(f => f.label), ['来源', '品质']);
   const selected = picker.initial(modes[1]);
   const fields = picker.visible(selected);
@@ -165,4 +165,14 @@ test('script parameters are per source, distinct from equipment roles and never 
   assert.deepEqual(picker.matching({...selected, [fields[2].id]:'quick'}, ''), []);
   assert.deepEqual(picker.visible(picker.initial(modes[3])).map(f=>f.label), ['来源','品质']);
   assert.deepEqual(picker.matching({}, 'demo __proto__ v4').map(r=>r.option.process.revision), [4]);
+});
+
+test('a process tile contributes its native fluid alias without scanning for unrelated modes', () => {
+  const mode = {process:{provider:'intake',revision:1,id:'K'},title:'取水',machine:rated('pump'),tile:'lake'};
+  const localize = (_, id) => id === 'brine' ? '卤水' : id;
+  const entries = [{kind:'tile',name:'lake',tile:{fluid:'brine'}}];
+  const picker = processMenu(indexProcesses([mode],localize,entries),localize);
+  assert.equal(picker.matching({},'lake brine 卤水').length,1);
+  const noScan = { [Symbol.iterator]() { throw Error('unexpected catalog walk'); } };
+  indexProcesses([{...mode,tile:null}],localize,noScan);
 });

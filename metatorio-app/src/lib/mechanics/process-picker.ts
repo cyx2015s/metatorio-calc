@@ -1,5 +1,5 @@
 import { normalizeSearch } from "../rich-text.ts";
-import { processLabel, type ProcessIndex, type ProcessOption } from "./processes.ts";
+import { addProcessTerms, type ProcessIndex, type ProcessOption } from "./processes.ts";
 import type { Localize } from "../display-labels";
 
 type Filters = Record<string, string>;
@@ -29,7 +29,7 @@ function attributes(option: ProcessOption) {
 
 /** Built only for the open menu. Each row is one admitted key. At no
  * point do we combine, invent, or infer a legal tuple from its fields. */
-export function processMenu(index: ProcessIndex, localize: Localize, aliases: ReadonlyMap<string, string>) {
+export function processMenu(index: ProcessIndex, localize: Localize) {
   const groups = new Map<string, number>();
   const axes = new Map<string, Axis>();
   const titles = new Map<string, number>();
@@ -52,15 +52,14 @@ export function processMenu(index: ProcessIndex, localize: Localize, aliases: Re
     add("tile", "地格", value.tile, option.tile ? localize("tile", option.tile) : "无地格");
     add("machine", "设备", value.machine, machine);
     add("quality", "品质", value.quality, quality);
-    const tags: string[] = [];
     for (const f of option.facets ?? []) {
       add(JSON.stringify([value.source, f.key]), f.label, f.value, f.text, value.source, f.key);
-      tags.push(f.key, f.value);
     }
     const title = [option.caption, machine, quality, source].join(" · ");
     titles.set(title, (titles.get(title) ?? 0) + 1);
-    const text = normalizeSearch([title, value.machine, value.quality, option.tile, ...tags,
-      option.tile && aliases.get(option.tile), processLabel(option.process)].join(" "));
+    const terms = [title, value.machine, value.quality];
+    addProcessTerms(terms, option);
+    const text = normalizeSearch(terms.join(" "));
     return {key, option, value, machine, quality, source, title, text};
   });
   const fields = [...axes.values()].filter(axis =>
