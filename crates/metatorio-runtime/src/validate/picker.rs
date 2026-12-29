@@ -294,8 +294,11 @@ impl MechanicPicker {
                 names.sort_unstable();
                 list(Role::Tile, names)
             }
-            Self::Prototype(Role::Recipe | Role::Accumulator | Role::Tile) => return Ok(None),
-            Self::Prototype(Role::Process) => return Err(missing()),
+            // A process has no independent name mask. Read complete,
+            // installed tuples (not the names of the machines they own).
+            Self::Prototype(Role::Recipe | Role::Accumulator | Role::Tile | Role::Process) => {
+                return Ok(None);
+            }
             Self::Prototype(Role::Fluid) => {
                 if matches!(row.kind, MechanicKind::FluidFuel | MechanicKind::FluidHeat) {
                     let mut names = inputs(PrototypeGroup::Fluid);

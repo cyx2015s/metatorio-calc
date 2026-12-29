@@ -455,7 +455,7 @@ impl Processes {
             .map(|(name, reason)| (name.as_str(), reason.as_str()))
     }
 
-    pub fn options(store: &PrototypeStore) -> impl Iterator<Item = ProcessOption> + '_ {
+    pub fn options(store: &PrototypeStore) -> impl ExactSizeIterator<Item = ProcessOption> + '_ {
         Self::modes(store).map(|(process, def)| {
             let mut items = std::collections::BTreeSet::new();
             let mut fluids = std::collections::BTreeSet::new();
@@ -551,7 +551,9 @@ impl Processes {
         builder.attach_resource(self)
     }
 
-    pub fn modes(store: &PrototypeStore) -> impl Iterator<Item = (&ProcessKey, &FrozenProcess)> {
+    pub fn modes(
+        store: &PrototypeStore,
+    ) -> impl ExactSizeIterator<Item = (&ProcessKey, &FrozenProcess)> {
         Self::active(store).modes.iter()
     }
 

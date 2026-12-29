@@ -200,13 +200,31 @@ pub(super) async fn picker(
         PlanningRead::query(state, Some(project), Some(target), Some(mechanic), page).await?;
     let guard = read.guard.as_ref().expect("project guard");
     let row = row.expect("mechanic address");
+    // Only the desktop already has the full process catalog. A headless
+    // caller gets one page from the exact installation that owns this row.
+    let processes = matches!(
+        field,
+        metatorio_runtime::validate::MechanicPicker::Prototype(
+            metatorio_runtime::PrototypeRole::Process
+        )
+    )
+    .then(|| row.task.store().clone());
     let mut options = crate::app::read_options(row.task, row.id, field)
         .await
         .map_err(|e| McpError::invalid_params(e, None))?;
     let mut report = PageReport::default();
-    if let Some(options) = &mut options {
-        report.trim(options.names_mut(), "options.names", page);
-    }
+    let options = if let Some(store) = processes {
+        let iter = metatorio_core::Processes::options(&store);
+        let total = iter.len();
+        let choices: Vec<_> = iter.skip(page.offset.min(total)).take(page.limit).collect();
+        report.record("options.choices", total, choices.len());
+        json!({"kind":"process", "choices":choices})
+    } else {
+        if let Some(options) = &mut options {
+            report.trim(options.names_mut(), "options.names", page);
+        }
+        json!(options)
+    };
     super::verify_expansion_read(host, guard)?;
     Ok(
         json!({"project":project,"target":target,"mechanic":mechanic,"picker":field,

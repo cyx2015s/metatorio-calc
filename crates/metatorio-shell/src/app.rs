@@ -1771,6 +1771,48 @@ pub(crate) fn filter_index_entries<'a>(
         .collect()
 }
 
+/// A process is a whole operating point, not a prototype name. Preserve
+/// catalog order and aliases, including choices with identical captions.
+pub(crate) fn filter_processes<'a>(
+    index: &'a CatalogIndex,
+    needle: Option<&str>,
+) -> Vec<&'a metatorio_core::process::ProcessOption> {
+    let Some(needle) = needle.filter(|v| !v.trim().is_empty()) else {
+        return index.processes.iter().collect();
+    };
+    let needle = normalize_for_match(needle);
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let labels = catalog_label_map(&index.entries);
+    let matches = |s: &str| normalize_for_match(s).contains(&needle);
+    let reference = |kind: &str, name: &str| {
+        matches(name)
+            || labels.get(&(kind, name)).is_some_and(|label| {
+                matches(label) || normalized_catalog_label(label, &labels).contains(&needle)
+            })
+    };
+    index
+        .processes
+        .iter()
+        .filter(|p| {
+            matches(&p.title)
+                || matches(&p.process.provider)
+                || matches(&p.process.id)
+                || reference("entity", &p.machine.id)
+                || reference("quality", &p.machine.quality)
+                || p.tile.as_deref().is_some_and(|s| reference("tile", s))
+                || p.items.iter().any(|s| reference("item", s))
+                || p.fluids.iter().any(|s| reference("fluid", s))
+                || p.facets.iter().any(|f| {
+                    [&f.key, &f.label, &f.value, &f.text]
+                        .iter()
+                        .any(|v| matches(v))
+                })
+        })
+        .collect()
+}
+
 /// 解析「查询用的上下文 id」：显式给出优先，否则用当前激活上下文。
 ///
 /// MCP 的只读工具（list_prototypes / suggest）因此不必让 agent 先 list_contexts

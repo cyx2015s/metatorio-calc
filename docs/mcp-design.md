@@ -52,6 +52,12 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 
 在种植机制上，查 `{"project":1,"factory":2,"mechanic":7,"picker":{"prototype":"item"}}` 可取得种子名，用 `select` 的 `item` 角色提交名称和品质。`item` 也适用于变质、物品燃料、发射产物、虚拟科研。运输和地格销毁行允许任意物品。`{"prototype":"fluid"}` 用于锅炉、流体发电机、流体燃料和提热行。若 `options.inherited_name` 存在，可用 `{"inherit":"fluid"}` 跟随设备，显式选择该名称则会固定它。提热行保留了入口温度时，候选也要能在该温度提热。要选机器供能口的具体燃料，请查 `fuel`，结果用 `options.inlet` 说明是物品还是流体。这些查询可以在停用或未填完的行上执行，只核对字段自身的条件。科技、温度、发射井和整厂供需仍须分别检查。
 
+### 查询扩展提供的生产方式
+
+新建行前用 `list_prototypes` 的 `{"kind":"process"}` 取当前目录，可加 `context_id`，也可以用 `name_contains` 查找设备、材料、标题和工作参数。默认的原型列表仍按原型计数，不按每台设备有多少种选择展开。已有行用 `get_planning_state` 的 `{"project":1,"factory":2,"mechanic":7,"picker":{"prototype":"process"}}`。宇宙工厂改用 `universe`。它从项目绑定的安装返回 `options.choices`、分页和本次 `edit_guard`。两种查询都不依赖推荐器。
+
+每个选项是一组不可拆分的已安装参数。展示 `machine`、`title` 和 `facets`，提交时把该项的整个 `process` 放入 `{"select":{"role":"process","value":…}}`。不要把其中的 `id` 再当 JSON 解析或当数字转换。不要按标题或设备名去重。设备和品质随选择一起写入，地点和供需可行性仍需单独核对。
+
 ### 使用游戏规则副本
 
 `list_contexts` 可查原始游戏数据、已安装的 `profile_compilers` 和已有副本。`preview_profile` 的 `input` 需要原始 `base_context`，并且只选 `capture`（UTF-8 采集原文）或 `source_context`（可重放的副本 ID）之一。每次请求都从指定的输入开始，`changes` 需包含这一轮希望保留的所有修改。查看 `blocked` 和 `notes`。预览返回 `rules_revision` 后，可调用 `publish_profile`，传入相同的 `input`，把 `expected_revision` 设为该值。搜索和分页仅影响预览显示。

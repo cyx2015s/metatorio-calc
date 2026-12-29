@@ -162,6 +162,32 @@ struct SuggestFlow {
     page: PageParams,
 }
 
+fn prototype_page<T: serde::Serialize>(
+    index: &CatalogIndex,
+    total: usize,
+    matched: Vec<&T>,
+    page: Page,
+) -> CallToolResult {
+    let entries = &matched[page.window(matched.len())];
+    let matched_total = matched.len();
+    let mut report = PageReport::default();
+    report.record("entries", matched_total, entries.len());
+    let mut value = serde_json::json!({
+        "context_id": index.context_id,
+        "qualities": index.qualities,
+        "total": total,
+        "matched": matched_total,
+        "returned": entries.len(),
+        "entries": entries,
+        "page": report.value(page),
+    });
+    if entries.len() < matched_total {
+        // 与嵌套集合同一措辞：被截断就说清怎么收窄，别让调用方以为「就这么多」。
+        value["entries_hint"] = serde_json::json!(truncation_hint(matched_total, entries.len()));
+    }
+    CallToolResult::structured(value)
+}
+
 /// `list_prototypes` 的参数：某个游戏上下文里的领域词表，可按 kind 与名字子串收窄。
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct ListPrototypesParams {
@@ -171,7 +197,8 @@ struct ListPrototypesParams {
     /// 按条目 kind 精确过滤，例如 `item` / `fluid` / `recipe` / `technology` /
     /// `machine` / `mining-machine` / `generator` / `boiler` / `reactor` /
     /// `solar-panel` / `accumulator` / `beacon` / `resource` / `module` /
-    /// `planet` / `surface`。省略 = 全部 kind。
+    /// `planet` / `surface`。省略列出原型。用 `process` 单独列出可选的生产方式，
+    /// 返回完整的 process 键、设备、材料和可选参数组合。
     #[serde(default)]
     kind: Option<String>,
     /// 名字包含（大小写不敏感子串）；同时匹配 `name` 与 `localized_name`。
@@ -334,6 +361,7 @@ impl MetatorioMcp {
         独立分页。查 `page.totals` 获取各集合总数，查 `page.truncated` 了解哪些集合被截断。\
         字段名清单、单行内的配置和表达式项保持完整。  \
         `picker` 需要 project、factory 或 universe、mechanic。仅查该行当前字段的物理候选，支持未完成的行。\
+        查 picker={\"prototype\":\"process\"} 时 options.choices 列出已安装的完整选项，select 的 value 用其中的 process 原键。\
         options=null 表示无需名称过滤，options.names 为空且总数为零表示没有候选。返回时的 edit_guard 用于提交。  \
         `check_machines=true` 只检查启用的设备配置，需 project 及 factory 或 universe。\
         结果 issues 分页，确认后以原 edit_guard 作为 expected 提交 disable-incompatible。  \
@@ -1077,6 +1105,7 @@ impl MetatorioMcp {
         description = "列出某个游戏上下文里的原型（领域词表）：物品 / 流体 / 配方 / \
         科技 / 机器 / 资源 / 品质…… 每条含 name、localized_name、group/subgroup、\
         categories、燃料信息与插件槽。省略 `context_id` = 当前激活上下文。  \
+        `kind=process` 单独列出生产方式，含设备、材料和已注册的参数组合。用 entries[].process 原键作为 select 的 value，勿拆装参数。  \
         用 `kind`（精确）与/或 `name_contains`（名字或本地化名的大小写不敏感子串，\
         忽略 `-`/`_`/空格）收窄。  \
         **返回始终有界**：`entries` 按 `limit`（默认 50、上限 1000）+ `offset` 翻页；\
@@ -1101,28 +1130,19 @@ impl MetatorioMcp {
             .map_err(|error| {
                 McpError::invalid_params(format!("list_prototypes 执行失败: {error}"), None)
             })?;
-        let total = index.entries.len();
-        let matched = filter_index_entries(&index.entries, kind.as_deref(), needle.as_deref());
-        let matched_total = matched.len();
-        // 分页在这里做（并在 page 元信息里如实上报），调用方不需要替我们兜底。
-        let (entries, _) = page.slice(&matched);
-        let mut report = PageReport::default();
-        report.record("entries", matched_total, entries.len());
-        let mut value = serde_json::json!({
-            "context_id": context_id,
-            "qualities": index.qualities,
-            "total": total,
-            "matched": matched_total,
-            "returned": entries.len(),
-            "entries": entries,
-            "page": report.value(page),
-        });
-        if entries.len() < matched_total {
-            // 与嵌套集合同一措辞：被截断就说清怎么收窄，别让调用方以为「就这么多」。
-            value["entries_hint"] =
-                serde_json::json!(truncation_hint(matched_total, entries.len()));
+        if kind
+            .as_deref()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case("process"))
+        {
+            return Ok(prototype_page(
+                &index,
+                index.processes.len(),
+                filter_processes(&index, needle.as_deref()),
+                page,
+            ));
         }
-        Ok(CallToolResult::structured(value))
+        let matched = filter_index_entries(&index.entries, kind.as_deref(), needle.as_deref());
+        Ok(prototype_page(&index, index.entries.len(), matched, page))
     }
 
     /// 名字 ↔ 本地化名互查：把求解结果里的 id 换成人话，或把群友口述的名字换成 id。

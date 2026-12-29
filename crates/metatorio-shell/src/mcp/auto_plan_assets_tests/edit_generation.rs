@@ -1,4 +1,6 @@
 use super::*;
+
+mod processes;
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, ApplicationAction, FactoryAction, HistoryAction, ScopeAction, TableAction,
