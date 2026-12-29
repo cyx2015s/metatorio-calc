@@ -736,3 +736,110 @@ fn bootstrap_requires_a_catalyst_but_only_net_product_unlocks_a_downstream_machi
             .any(|row| row.local().unwrap().process.is_some())
     );
 }
+
+#[test]
+fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
+    use metatorio_core::accessibility::Accessible;
+    // Each machine takes two dies, then either returns both or produces
+    // an extra one. Neither route can provide its *first* die. Both can
+    // run indefinitely after priming without a continuous die purchase.
+    for returned in [2_u32, 3] {
+        for scripted in [false, true] {
+            let mut data = raw();
+            data["recipe"] = json!({});
+            data["item"]["plate"]["place_result"] = json!("downstream");
+            data["container"]["downstream"] = json!({"inventory_size":1});
+            let mut app = App::new().add(factorio::install);
+            if scripted {
+                app.provide::<Provider>(processes::compiled_provider(
+                    "cycle",
+                    1,
+                    "Cycle",
+                    "Die return",
+                    move |_| {
+                        Ok(vec![processes::Declaration {
+                            id: "one".into(),
+                            title: "Cycle".into(),
+                            facets: vec![],
+                            process: Process {
+                                machine: "sorter".into(),
+                                watts: 0.,
+                                ports: vec![
+                                    (item("ore"), -1.),
+                                    (item("plate"), 1.),
+                                    (item("die"), -2.),
+                                    (item("die"), f64::from(returned)),
+                                ],
+                            },
+                        }])
+                    },
+                ));
+            } else {
+                data["recipe"]["cycle"] = json!({
+                    "enabled":true, "energy_required":1,
+                    "ingredients":[{"type":"item","name":"ore","amount":1},
+                                   {"type":"item","name":"die","amount":2}],
+                    "results":[{"type":"item","name":"plate","amount":1},
+                               {"type":"item","name":"die","amount":returned}]
+                });
+            }
+            let games = app.try_finish(Games::assemble).unwrap();
+            let mut doc = document();
+            let project = &mut doc["projects"][0];
+            project["settings"]["all_accessible"] = json!(false);
+            let machine = if scripted { "sorter" } else { "press" };
+            project["settings"]["milestones"] = json!([
+                {"node":Accessible::Entity(machine.into()),"unlocked":true},
+                {"node":Accessible::Item("ore".into()),"unlocked":true}
+            ]);
+            project["planning"]["enumerate_modules"] = json!([]);
+            for (scope, id) in [("factories", 10), ("universes", 11)] {
+                let flow = |name| {
+                    if scope == "factories" {
+                        json!(item(name))
+                    } else {
+                        json!(LocatedDualVar::new(Location::planet("nauvis"), item(name)))
+                    }
+                };
+                let targets = project[scope][0]["targets"].as_array_mut().unwrap();
+                targets[0]["flow"] = flow("plate");
+                if returned > 2 {
+                    targets.push(json!({"id":id,"flow":flow("die"),"amount":6}));
+                }
+            }
+            for mode in [PlanMode::Physical, PlanMode::Optimized] {
+                let mut rt = setup(doc.clone(), games.clone(), data.clone());
+                mode.install(&mut rt);
+                let graph = rt.project_accessibility(P).unwrap();
+                assert!(!graph.is_item_accessible("plate"));
+                assert!(!graph.is_item_accessible("die"));
+                assert!(!graph.is_accessible(&Accessible::Entity("downstream".into())));
+                // Six machines and six ore at 0.5, also in the located model.
+                close(
+                    rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
+                    9.,
+                );
+                close(
+                    rt.auto_plan_universe(P, U)
+                        .unwrap()
+                        .report
+                        .plan
+                        .unwrap()
+                        .objective,
+                    9.,
+                );
+                let game = GameState::default();
+                let ctx = Context::new(rt.context_store_by_id("book").unwrap(), &game);
+                for scope in [F.into(), U.into()] {
+                    let rows = rt.state().read_scope(P, scope).unwrap();
+                    assert_eq!(rows.len(), 1);
+                    let row = rows.rows().next().unwrap().local().unwrap();
+                    assert_eq!(row.process.is_some(), scripted);
+                    let gross = port_flows_components(row, &ctx).unwrap();
+                    close(gross[0][&item("die")], -2.);
+                    close(gross[1][&item("die")], f64::from(returned));
+                }
+            }
+        }
+    }
+}
