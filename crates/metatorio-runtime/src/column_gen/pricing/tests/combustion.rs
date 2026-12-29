@@ -30,6 +30,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
             &mut EffectCache(0),
             priced,
         )
+        .unwrap()
     };
     let priced = make(&doc, true);
     assert!(priced.unavailable.is_none());

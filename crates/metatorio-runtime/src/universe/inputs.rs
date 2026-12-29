@@ -89,9 +89,9 @@ impl<'a> UniverseInputs<'a> {
         &'s self,
         measured: MeasuredGrades<'s>,
     ) -> Result<CandidateSites<'s>, crate::RuntimeError> {
-        let generator = candidates::selected(&self.snapshot.games)?;
+        let providers = candidates::selected(&self.snapshot.games)?;
         Ok(CandidateSites {
-            generator,
+            providers,
             inputs: self,
             measured,
             options: crate::solve::planning_options(self.snapshot, self.base()),
@@ -120,7 +120,7 @@ pub(super) fn game_at(store: &PrototypeStore, base: &GameState, location: &Locat
 /// The potentially large machine and module lists are copied once per search.
 pub(crate) struct CandidateSites<'a> {
     inputs: &'a UniverseInputs<'a>,
-    generator: &'a dyn candidates::Generator,
+    providers: candidates::Providers<'a>,
     options: EnumerateOptions,
     measured: MeasuredGrades<'a>,
 }
@@ -154,7 +154,7 @@ impl CandidateSites<'_> {
             game_at(store, self.inputs.base(), location),
             &self.options,
             candidates::Source {
-                generator: self.generator,
+                providers: self.providers.clone(),
                 inputs: local,
             },
         )

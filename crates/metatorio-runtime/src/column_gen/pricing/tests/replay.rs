@@ -20,7 +20,8 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
         Default::default(),
         &mut EffectCache(0),
         false,
-    );
+    )
+    .unwrap();
     let mut remaining = set.seeds.clone();
     let thermal_keys: HashSet<_> = expand(set.seeds.iter().enumerate(), &ctx)
         .variables
@@ -155,6 +156,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
             &mut EffectCache(budget),
             false,
         )
+        .unwrap()
         .groups
         .into_iter()
         .find(|g| grid(&g.materialize(0)))
@@ -325,6 +327,7 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
             &mut EffectCache(cache),
             false,
         )
+        .unwrap()
         .groups
         .into_iter()
         .find(|g| g.machine.id == "grid")
@@ -416,6 +419,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
                 &mut EffectCache(bound),
                 false,
             )
+            .unwrap()
             .groups
             .into_iter()
             .find(|g| g.machine.id == "grid")

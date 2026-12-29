@@ -381,7 +381,7 @@ pub(super) fn bind(
     fixed: &mut Vec<Mechanic>,
     inputs: &mut LocalInputs<'_>,
     enumeration: &mut Enumeration,
-) {
+) -> Result<(), String> {
     let store = ctx.prototype;
     let mut thermal = Vec::new();
     for r in store.group(PrototypeGroup::Entity) {
@@ -400,6 +400,8 @@ pub(super) fn bind(
     let basis = if !thermal.is_empty() && fixed.is_empty() {
         // Item launch conversions are never fluid or heat producers.
         enumerate_simple(store, ctx, options, environment, None, &mut quote_basis);
+        // Panels cannot supply hot fluid. A recipe quote must not depend
+        // on an unrelated storage provider just because a heater exists.
         enumerate_energy(store, ctx, options, environment, inputs, &mut quote_basis);
         quote_basis.as_slice()
     } else {
@@ -410,16 +412,19 @@ pub(super) fn bind(
     // spent fluid). Eligible grades and fuel choices grow monotonically over
     // the finite set of local, declared outlets. Stop at the least fixed point.
     let mut grew = !thermal.is_empty();
+    if grew && let Some(site) = &mut environment.variants {
+        site.cache_revisited_pairs();
+    }
     while grew {
         if metatorio_tasks::check_cancelled().is_err() {
-            return;
+            return Ok(());
         }
         let mut producers: Vec<_> = basis.iter().filter(|m| is_producer(m)).cloned().collect();
         environment.fuels.bind_fixed(&mut producers);
         inputs.observe_fixed(ctx, &producers);
         families::visit_families(store, ctx, options, environment, access, |family| {
             enumeration.probe_grades(ctx, &family, inputs)
-        });
+        })?;
         grew = false;
         for &(id, s) in &thermal {
             let count = environment.fuels.choices(id).len();
@@ -429,4 +434,5 @@ pub(super) fn bind(
     }
     environment.fuels.bind_fixed(fixed);
     inputs.observe_fixed(ctx, fixed);
+    Ok(())
 }

@@ -248,6 +248,7 @@ pub fn enumerate_with_coverage(
         Default::default(),
         None,
     )
+    .expect("standalone enumeration has no fallible equipment providers")
 }
 
 pub(crate) fn enumerate_with_inputs(
@@ -258,10 +259,10 @@ pub(crate) fn enumerate_with_inputs(
     enumeration: &mut Enumeration,
     source: candidates::Source<'_>,
     location: Option<&metatorio_core::Location>,
-) -> CandidateSet {
+) -> Result<CandidateSet, String> {
     let recipes_only = enumeration.recipes_only();
     let (environment, fixed, mut local) =
-        prepare_candidates(store, ctx, options, accessibility, enumeration, source);
+        prepare_candidates(store, ctx, options, accessibility, enumeration, source)?;
     let mut set = CandidateSet::default();
     enumeration.exclude_recipes(local.disabled(), location);
     set.coverage.skipped_locked_recipes =
@@ -277,15 +278,21 @@ pub(crate) fn enumerate_with_inputs(
                     family.enumerate(ctx, &mut set.mechanics);
                 }
             }
-        });
+        })?;
     set.coverage.merge(environment.fixed_search);
     set.mechanics.extend(fixed);
     local.filter_generated(&mut set.mechanics);
     if !recipes_only {
         local.add_converters(ctx, &mut set.mechanics);
     }
-    set
+    Ok(set)
 }
+
+type Prepared<'a> = (
+    SurfaceEnvironment<'a>,
+    Vec<Mechanic>,
+    fluids::LocalInputs<'a>,
+);
 
 /// Prepare the local fixed columns and each machine's admissible fuels once,
 /// before either enumerating the full product or compiling delayed groups.
@@ -296,16 +303,12 @@ pub(crate) fn prepare_candidates<'a>(
     accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
     source: candidates::Source<'a>,
-) -> (
-    SurfaceEnvironment<'a>,
-    Vec<Mechanic>,
-    fluids::LocalInputs<'a>,
-) {
+) -> Result<Prepared<'a>, String> {
     let candidates::Source {
-        generator,
+        providers,
         mut inputs,
     } = source;
-    let mut environment = SurfaceEnvironment::new(store, options, generator);
+    let mut environment = SurfaceEnvironment::new(store, options, providers);
     environment.exclusions = inputs.exclusions.clone();
     // A pinned user outlet may have no corresponding prototype temperature.
     // It must be visible before building the fixed columns or quoting recipes.
@@ -328,8 +331,8 @@ pub(crate) fn prepare_candidates<'a>(
             &mut fixed,
         );
         environment.fixed_aliases = batches.aliases;
-        environment.fixed_search =
-            enumerate_energy(store, ctx, options, &environment, &inputs, &mut fixed);
+        let solar = enumerate_energy(store, ctx, options, &environment, &inputs, &mut fixed);
+        environment.fixed_search = solar.emit(ctx, options, &environment, &mut fixed)?;
         enumerate_tiles(
             store,
             ctx,
@@ -338,7 +341,7 @@ pub(crate) fn prepare_candidates<'a>(
             inputs.disabled(),
             enumeration.exhaustive_physical(),
             &mut fixed,
-        );
+        )?;
     }
     fluids::bind(
         ctx,
@@ -348,8 +351,8 @@ pub(crate) fn prepare_candidates<'a>(
         &mut fixed,
         &mut inputs,
         enumeration,
-    );
-    (environment, fixed, inputs)
+    )?;
+    Ok((environment, fixed, inputs))
 }
 
 /// 地格抽取机制（抽水 / 抽岩浆 / 抽油…）。
@@ -373,12 +376,12 @@ fn enumerate_tiles(
     disabled: &[&Mechanic],
     exhaustive: bool,
     out: &mut Vec<Mechanic>,
-) {
+) -> Result<(), String> {
     let major_quality = quality_name(ctx, options.major_quality);
     // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
     let generated = environment.available_tiles.as_ref();
     if generated.is_some_and(|tiles| tiles.is_empty()) {
-        return;
+        return Ok(());
     }
     // Rank unpinned alternatives at the quality that will actually be used.
     // An incompatible or unpowered pump must not consume an alternative slot.
@@ -395,7 +398,7 @@ fn enumerate_tiles(
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
         if metatorio_tasks::check_cancelled().is_err() {
-            return;
+            return Ok(());
         }
         if generated.is_some_and(|tiles| !tiles.contains(&record.name)) {
             continue;
@@ -429,7 +432,7 @@ fn enumerate_tiles(
             },
             // A pump has exactly one configuration per tile and grade.
             |_| false,
-        );
+        )?;
         environment.fixed_search.record(&record.name, omitted);
         for machine in machines {
             out.push(Mechanic::TileExtract(metatorio_core::TileExtractMechanic {
@@ -440,7 +443,7 @@ fn enumerate_tiles(
     }
 
     if disposals.is_empty() {
-        return;
+        return Ok(());
     }
 
     // Only blocked destinations at this site need storage. Each rejected
@@ -448,7 +451,7 @@ fn enumerate_tiles(
     let mut blocked = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
     for (index, &row) in disabled.iter().enumerate() {
         if index.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
-            return;
+            return Ok(());
         }
         if let Mechanic::TileDispose(d) = row
             && disposals.contains(d.tile.as_str())
@@ -464,7 +467,7 @@ fn enumerate_tiles(
     };
     for record in store.group(PrototypeGroup::Item) {
         if metatorio_tasks::check_cancelled().is_err() {
-            return;
+            return Ok(());
         }
         // 机器主品质不能代替配方或采矿产生的副产品品质。
         for quality in 0..=options.quality_limit {
@@ -477,7 +480,7 @@ fn enumerate_tiles(
             if exhaustive && disposals.len() > 1 {
                 for (index, tile) in allowed.enumerate() {
                     if index.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
-                        return;
+                        return Ok(());
                     }
                     emit(tile, item.clone());
                 }
@@ -488,11 +491,13 @@ fn enumerate_tiles(
             }
         }
     }
+    Ok(())
 }
 
 /// 同一次枚举共享地形闭包，避免为每个机器/配方重复计算铺地可达性。
 pub(crate) struct SurfaceEnvironment<'a> {
     generator: &'a dyn candidates::Generator,
+    variants: Option<Box<candidates::AtSite<'a>>>,
     exclusions: existing::Exclusions<'a>,
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
@@ -509,7 +514,7 @@ impl<'a> SurfaceEnvironment<'a> {
     pub(crate) fn new(
         store: &PrototypeStore,
         options: &EnumerateOptions,
-        generator: &'a dyn candidates::Generator,
+        providers: candidates::Providers<'a>,
     ) -> Self {
         let mut env = Self::at(
             store,
@@ -517,28 +522,35 @@ impl<'a> SurfaceEnvironment<'a> {
             options.surface.as_deref(),
             options.ignore_surface_conditions,
         );
-        env.generator = generator;
-        // Check grades once per location. A legacy dump without a quality
-        // table has only the implicit normal grade.
+        env.generator = providers.generator;
+        if options.machine_preferences.is_empty() && providers.variants.is_empty() {
+            return env;
+        }
+        // Preferences and contributions share the same unlocked domain.
+        // Legacy dumps without a quality table have only implicit normal.
         let order = store.quality_order();
-        let mut seen = std::collections::HashSet::new();
-        for machine in &options.machine_preferences {
-            let allowed = if order.is_empty() {
-                machine.quality == NORMAL_QUALITY
-            } else {
-                order
-                    .iter()
-                    .position(|q| q == &machine.quality)
-                    .is_some_and(|i| i <= options.quality_limit)
-                    && options
+        let allowed: Vec<String> = if order.is_empty() {
+            vec![NORMAL_QUALITY.into()]
+        } else {
+            order
+                .iter()
+                .take(options.quality_limit.saturating_add(1))
+                .filter(|q| {
+                    options
                         .accessibility
                         .as_ref()
-                        .is_none_or(|a| a.allows_preferred_quality(&machine.quality))
-            };
-            if allowed && seen.insert(machine) {
+                        .is_none_or(|a| a.allows_preferred_quality(q))
+                })
+                .cloned()
+                .collect()
+        };
+        let mut seen = std::collections::HashSet::new();
+        for machine in &options.machine_preferences {
+            if allowed.contains(&machine.quality) && seen.insert(machine) {
                 env.machine_preferences.push(machine.clone());
             }
         }
+        env.variants = candidates::AtSite::new(allowed, providers.variants);
         env
     }
 
@@ -566,6 +578,7 @@ impl<'a> SurfaceEnvironment<'a> {
             });
         Self {
             generator: &candidates::Ranked,
+            variants: None,
             exclusions: Default::default(),
             fuels: Default::default(),
             machine_preferences: Vec::new(),
@@ -735,17 +748,28 @@ fn pick_machines<'a>(
     records: impl Iterator<Item = PrototypeRecord<'a>>,
     score: impl Fn(PrototypeRecord<'a>) -> Option<f64>,
     has_other_configuration: impl Fn(IdWithQuality) -> bool,
-) -> (Vec<IdWithQuality>, Option<OmittedMachine<'a>>) {
+) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
     let mut candidates: Vec<_> = records
         .filter_map(|record| {
             Some(candidates::Machine {
                 record,
                 score: score(record)?,
+                variants: Vec::new(),
             })
         })
         .collect();
     let blocked = |id: &str, quality: &str| environment.exclusions.affects(operation, id, quality);
+    // Grades travel with their machine through ranking. Reject disabled
+    // configurations before they can displace another device type.
+    if let Some(site) = &environment.variants {
+        for m in &mut candidates {
+            m.variants = site.for_device(context, options, operation, m.record)?;
+            m.variants
+                .retain(|id| !blocked(&id.id, &id.quality) || has_other_configuration(id.clone()));
+        }
+    }
     let mut out: Vec<IdWithQuality> = Vec::new();
+    let mut pinned_variants = Vec::new();
     let before = candidates.len();
     for pref in &environment.machine_preferences {
         let index = candidates.iter().position(|m| m.record.name == pref.id);
@@ -756,7 +780,7 @@ fn pick_machines<'a>(
             continue;
         }
         if let Some(index) = index {
-            candidates.remove(index);
+            pinned_variants.extend(candidates.remove(index).variants);
         }
         out.push(pref.clone());
     }
@@ -764,14 +788,19 @@ fn pick_machines<'a>(
     let major = quality_name(context, options.major_quality);
     // An excluded physical family cannot occupy a preferred or ranked slot.
     // A rejected preference of a different grade must not disqualify this one.
-    candidates.retain(|m| {
+    candidates.retain_mut(|m| {
         let id = &m.record.name;
-        !blocked(id, &major)
+        let include_major = !blocked(id, &major)
             || (!environment
                 .machine_preferences
                 .iter()
                 .any(|p| p.id == *id && p.quality == major)
-                && has_other_configuration(IdWithQuality::new(id.clone(), major.clone())))
+                && has_other_configuration(IdWithQuality::new(id.clone(), major.clone())));
+        if include_major && !m.variants.is_empty() {
+            m.variants.retain(|q| q.quality != major);
+            m.variants.insert(0, IdWithQuality::new(id, &major));
+        }
+        include_major || !m.variants.is_empty()
     });
     let available = preferred + candidates.len();
     let remaining = options.shortlist(available).saturating_sub(preferred);
@@ -783,6 +812,7 @@ fn pick_machines<'a>(
                 options,
                 preferred: &out,
                 remaining,
+                major: &major,
             },
             &mut candidates,
         );
@@ -792,13 +822,19 @@ fn pick_machines<'a>(
         selected: preferred + remaining,
         available,
     });
-    out.extend(
-        candidates
-            .into_iter()
-            .take(remaining)
-            .map(|m| IdWithQuality::new(m.record.name.clone(), major.clone())),
-    );
-    (out, omitted)
+    for id in pinned_variants {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    for m in candidates.into_iter().take(remaining) {
+        if m.variants.is_empty() {
+            out.push(IdWithQuality::new(&m.record.name, &major));
+        } else {
+            out.extend(m.variants);
+        }
+    }
+    Ok((out, omitted))
 }
 
 /// 机器打分（复刻原版 recipe.rs::measure_crafter）：
@@ -894,6 +930,10 @@ pub fn install_services(app: &mut ecs_app::App) {
     app.provide::<Service>(Service::new::<candidates::Candidates>(
         "候选生成",
         "从合法机器中补充未指定的生产族",
+    ));
+    app.provide::<Service>(Service::new::<candidates::Variants>(
+        "扩展设备候选",
+        "为同一工艺补充不同品质的设备及其完整装填方案",
     ));
     #[cfg(feature = "highs")]
     app.provide::<Service>(Service::new::<crate::column_gen::Pricing>(
@@ -1045,14 +1085,14 @@ fn enumerate_simple(
 
 // ── 能量机制（发电机/锅炉/反应堆） ───────────────────────────────
 
-pub(crate) fn enumerate_energy(
-    store: &PrototypeStore,
+fn enumerate_energy<'a>(
+    store: &'a PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     inputs: &fluids::LocalInputs<'_>,
     out: &mut Vec<Mechanic>,
-) -> CandidateCoverage {
+) -> solar::Devices<'a> {
     let energy_start = out.len();
     let mut heat_temperatures = options.heat_temperatures.clone();
     heat_temperatures.extend_from_slice(&inputs.heat_temperatures);
@@ -1062,7 +1102,7 @@ pub(crate) fn enumerate_energy(
     // 能量设备同样受表面条件约束（如只能建在特定星球的发电机/锅炉）。
     for record in store.group(PrototypeGroup::Entity) {
         if metatorio_tasks::check_cancelled().is_err() {
-            return CandidateCoverage::default();
+            return solar::Devices::default();
         }
         // 能量机器（发电机/锅炉/反应堆）可达性过滤：当前项目科技未解锁的机器不枚举。
         if let Some(accessibility) = &options.accessibility
@@ -1196,7 +1236,7 @@ pub(crate) fn enumerate_energy(
             }
         }
     }
-    solar.emit(ctx, options, &major_quality, &environment.exclusions, out)
+    solar
 }
 
 /// 判定一个候选机制在当前项目可达性下是否可用。

@@ -148,7 +148,7 @@ pub(crate) fn visit_families<'a>(
     environment: &'a SurfaceEnvironment,
     accessibility: Option<&Accessibility>,
     mut visit: impl FnMut(Family<'_>),
-) -> usize {
+) -> Result<usize, String> {
     let mut skipped = 0;
     let major_quality = quality_name(ctx, options.major_quality);
     // Equipment has its own optional access input on raw enumerators. Low-level
@@ -209,7 +209,7 @@ pub(crate) fn visit_families<'a>(
         .collect();
     for record in store.group(PrototypeGroup::Recipe) {
         if metatorio_tasks::check_cancelled().is_err() {
-            return skipped;
+            return Ok(skipped);
         }
         let Some(recipe) = record.component::<RecipeComponent>() else {
             continue;
@@ -285,7 +285,7 @@ pub(crate) fn visit_families<'a>(
                 )
             },
             |id| craft(id).is_some_and(|f| f.available(ctx, &environment.exclusions)),
-        );
+        )?;
         for id in machines {
             if let Some(mut f) = craft(id) {
                 f.omitted = omitted.take();
@@ -296,11 +296,11 @@ pub(crate) fn visit_families<'a>(
 
     // Asteroids are space inputs, not ground resources.
     if !environment.allows_ground() {
-        return skipped;
+        return Ok(skipped);
     }
     for record in store.group(PrototypeGroup::Entity) {
         if metatorio_tasks::check_cancelled().is_err() {
-            return skipped;
+            return Ok(skipped);
         }
         if record.type_ != "resource" || !buildable_on_surface(store, record, environment) {
             continue;
@@ -345,7 +345,7 @@ pub(crate) fn visit_families<'a>(
                 )
             },
             |id| drill(id).is_some_and(|f| f.available(ctx, &environment.exclusions)),
-        );
+        )?;
         for id in machines {
             if let Some(mut f) = drill(id) {
                 f.omitted = omitted.take();
@@ -353,5 +353,5 @@ pub(crate) fn visit_families<'a>(
             }
         }
     }
-    skipped
+    Ok(skipped)
 }

@@ -383,10 +383,10 @@ pub(super) fn enumerate_cached(
     source: Source<'_>,
     cache: &mut EffectCache,
     price_emissions: bool,
-) -> SeedSet {
+) -> Result<SeedSet, String> {
     let mut probe = crate::auto_plan::Enumeration::for_solve();
     let (environment, mut seeds, mut local) =
-        prepare_candidates(store, ctx, options, Some(accessibility), &mut probe, source);
+        prepare_candidates(store, ctx, options, Some(accessibility), &mut probe, source)?;
     let mut groups = Vec::new();
     let mut recipe_seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
@@ -609,14 +609,14 @@ pub(super) fn enumerate_cached(
                 }
             });
         },
-    );
+    )?;
 
     let before = seeds.len();
     coverage.merge(environment.fixed_search);
     local.add_converters(ctx, &mut seeds);
     raw_full_candidates = raw_full_candidates.saturating_add(seeds.len() - before);
     total_unique_candidates = total_unique_candidates.saturating_add(seeds.len() - before);
-    SeedSet {
+    Ok(SeedSet {
         seeds,
         unavailable,
         groups,
@@ -624,7 +624,7 @@ pub(super) fn enumerate_cached(
         raw_full_candidates,
         total_unique_candidates,
         coverage,
-    }
+    })
 }
 
 fn separate_item_flows(inputs: &[(DualVar, f64)], outputs: &[RecipeItemOut]) -> bool {

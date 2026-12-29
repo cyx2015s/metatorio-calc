@@ -1,27 +1,26 @@
 //! Apply the same site and unlock filters as the rest of energy planning.
 //! A shortlist counts usable device types, not individual quality pairs.
 use super::{
-    CandidateCoverage, EnumerateOptions, OmittedMachine, existing::Exclusions, quality_name,
+    CandidateCoverage, EnumerateOptions, OmittedMachine, SurfaceEnvironment, quality_name,
 };
 use metatorio_core::{Context, IdWithQuality, Mechanic};
 use metatorio_data::{AccumulatorComponent, SolarPanelComponent, store::PrototypeRecord};
 
 #[derive(Default)]
 pub(super) struct Devices<'a> {
-    panels: Vec<(&'a str, f64)>,
-    cells: Vec<(&'a str, f64)>,
+    panels: Vec<(PrototypeRecord<'a>, f64)>,
+    cells: Vec<(PrototypeRecord<'a>, f64)>,
 }
 
 impl<'a> Devices<'a> {
     pub fn collect(&mut self, ctx: &Context, record: PrototypeRecord<'a>, quality: &str) {
         if let Some(panel) = record.component::<SolarPanelComponent>() {
-            self.panels
-                .push((&record.identity().name, panel.production.amount));
+            self.panels.push((record, panel.production.amount));
         }
         if let Some(cell) = record.component::<AccumulatorComponent>()
             && let Some(joules) = metatorio_core::expand::accumulator_capacity(ctx, cell, quality)
         {
-            self.cells.push((&record.identity().name, joules));
+            self.cells.push((record, joules));
         }
     }
 
@@ -29,41 +28,41 @@ impl<'a> Devices<'a> {
         self,
         ctx: &Context,
         options: &EnumerateOptions,
-        major_quality: &str,
-        exclusions: &Exclusions,
+        environment: &SurfaceEnvironment,
         out: &mut Vec<Mechanic>,
-    ) -> CandidateCoverage {
+    ) -> Result<CandidateCoverage, String> {
         let Self {
             mut panels,
             mut cells,
         } = self;
         if panels.is_empty() {
-            return CandidateCoverage::default();
+            return Ok(CandidateCoverage::default());
         }
-        let rank = |list: &mut [(&str, f64)]| {
-            list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)))
+        let rank = |list: &mut [(PrototypeRecord<'_>, f64)]| {
+            list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)))
         };
         rank(&mut panels);
         rank(&mut cells);
+        let major_quality = quality_name(ctx, options.major_quality);
         let storage: Vec<_> = cells
             .into_iter()
-            .map(|(name, _)| IdWithQuality::new(name, major_quality))
+            .map(|(r, _)| (Some(r), IdWithQuality::new(&r.name, &major_quality)))
             .collect();
-        let no_storage = IdWithQuality::new("", major_quality);
+        let no_storage = (None, IdWithQuality::new("", major_quality));
         // The cycle depends on the panel and the site, not on the
         // capacity. Every stored cell has positive effective capacity.
-        let cell = storage.first().unwrap_or(&no_storage);
+        let cell = &storage.first().unwrap_or(&no_storage).1;
         let mut search = CandidateCoverage::default();
         let mut eligible = Vec::new();
         let max_panels = options.shortlist(panels.len());
-        for (panel, _) in &panels {
+        for (panel, _) in panels {
             if metatorio_tasks::check_cancelled().is_err() {
-                return CandidateCoverage::default();
+                return Ok(CandidateCoverage::default());
             }
             let mut grades = Vec::new();
             let mut cycles = false;
             for q in 0..=options.quality_limit {
-                let id = IdWithQuality::new(*panel, quality_name(ctx, q));
+                let id = IdWithQuality::new(&panel.name, quality_name(ctx, q));
                 let Some(balance) = metatorio_core::solar_balance(
                     ctx,
                     &metatorio_core::SolarMechanic {
@@ -88,37 +87,56 @@ impl<'a> Devices<'a> {
             } else {
                 std::slice::from_ref(&no_storage)
             };
-            let mut viable = cells
-                .iter()
-                .filter(|cell| {
-                    grades
-                        .iter()
-                        .any(|id| !exclusions.blocks_solar(id, cycles.then_some(*cell)))
-                })
-                .peekable();
-            if viable.peek().is_none() {
-                continue;
-            }
-            eligible.push(*panel);
-            if eligible.len() > max_panels {
-                continue;
-            }
             let limit = options.shortlist(cells.len());
             let mut omitted = None;
             let mut available = 0;
-            for cell in viable {
-                available += 1;
-                if available > limit {
-                    omitted.get_or_insert(cell.id.as_str());
+            for &(record, ref base) in cells {
+                let mut additional = Vec::new();
+                if let (Some(device), Some(site)) = (record, &environment.variants) {
+                    additional = site.for_device(ctx, options, panel, device)?;
+                    additional.retain(|other| other != base);
+                    let cell = device
+                        .component::<AccumulatorComponent>()
+                        .expect("collected accumulator");
+                    for other in &additional {
+                        if metatorio_core::expand::accumulator_capacity(ctx, cell, &other.quality)
+                            .is_none()
+                        {
+                            return Err(format!(
+                                "蓄电器 {} / {} 的有效容量无效",
+                                other.id, other.quality
+                            ));
+                        }
+                    }
+                }
+                let mut pairs = std::iter::once(base)
+                    .chain(&additional)
+                    .flat_map(|cell| grades.iter().map(move |id| (id, cell)))
+                    .filter(|(id, cell)| {
+                        !environment
+                            .exclusions
+                            .blocks_solar(id, cycles.then_some(*cell))
+                    })
+                    .peekable();
+                if pairs.peek().is_none() {
                     continue;
                 }
-                for id in &grades {
-                    if !exclusions.blocks_solar(id, cycles.then_some(cell)) {
-                        out.push(Mechanic::Solar(metatorio_core::SolarMechanic {
-                            solar_panel: id.clone(),
-                            accumulator: cell.clone(),
-                        }));
+                if available == 0 {
+                    eligible.push(panel.identity().name.as_str());
+                    if eligible.len() > max_panels {
+                        break;
                     }
+                }
+                available += 1;
+                if available > limit {
+                    omitted.get_or_insert(base.id.as_str());
+                    continue;
+                }
+                for (id, cell) in pairs {
+                    out.push(Mechanic::Solar(metatorio_core::SolarMechanic {
+                        solar_panel: id.clone(),
+                        accumulator: cell.clone(),
+                    }));
                 }
             }
             search.record(
@@ -138,6 +156,6 @@ impl<'a> Devices<'a> {
                 available: eligible.len(),
             }),
         );
-        search
+        Ok(search)
     }
 }

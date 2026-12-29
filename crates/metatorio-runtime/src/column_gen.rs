@@ -605,7 +605,8 @@ pub(crate) fn solve_factory_columns(
         source,
         &mut pricing::EffectCache::default(),
         price_emissions,
-    );
+    )
+    .map_err(Failure::Pricing)?;
     if let Some(reason) = unavailable {
         return Err(Failure::unsupported(reason));
     }
@@ -1294,6 +1295,7 @@ pub(crate) fn plan_universe_selected(
                 &mut cache,
                 price_emissions(location),
             )
+            .map_err(Failure::Pricing)?
         };
         crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
         if let Some(reason) = unavailable {

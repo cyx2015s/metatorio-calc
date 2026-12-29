@@ -1055,7 +1055,8 @@ pub(crate) fn enumerate_universe_rows(
             enumeration,
             local,
             Some(location),
-        );
+        )
+        .map_err(RuntimeError::InvalidValue)?;
         coverage.merge(candidates.coverage);
         for mechanic in candidates.mechanics {
             let id = MechanicId(next_mechanic);
@@ -1783,7 +1784,8 @@ pub(crate) fn enumerate_factory_candidates(
         enumeration,
         crate::auto_plan::candidates::Source::factory(snapshot, measured)?,
         None,
-    );
+    )
+    .map_err(RuntimeError::InvalidValue)?;
     check_solve_cancelled()?;
     phase("enumerated", candidates.mechanics.len());
     let extras =

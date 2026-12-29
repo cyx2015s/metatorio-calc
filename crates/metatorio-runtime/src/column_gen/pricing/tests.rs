@@ -20,6 +20,7 @@ fn enumerate_seed_and_groups(
         &mut EffectCache::default(),
         false,
     )
+    .unwrap()
 }
 
 fn item_var(name: &str) -> DualVar {
