@@ -300,14 +300,18 @@ impl ProductionDemand<'_> {
         &self,
         options: &crate::LayoutOptions,
     ) -> Result<FactoryPlan, ExtractError> {
-        let mut plan = if !self.activities().any(|row| row.mechanic.recipe.is_some()) {
-            self.equipment_plan(self.registry.output_container())?
+        let material = self.activities().any(|row| row.mechanic.recipe.is_some());
+        let selected =
+            self.automatic_fluid_fuels(|row| !material || row.mechanic.recipe.is_some())?;
+        let demand = selected.as_ref().unwrap_or(self);
+        let mut plan = if material {
+            demand.material_plan(options)?
         } else {
-            self.material_plan(options)?
+            demand.equipment_plan(demand.registry.output_container())?
         };
-        plan.record_utilities(self, None);
-        let loads = SolvedLoads::new(self.factory, self.status, self.context());
-        if let Err(reason) = plan.check_loads(self, &loads, &[]) {
+        plan.record_utilities(demand, None);
+        let loads = SolvedLoads::new(demand.factory, demand.status, demand.context());
+        if let Err(reason) = plan.check_loads(demand, &loads, &[]) {
             plan.unverified_production.push(reason);
         }
         Ok(plan)
@@ -438,6 +442,7 @@ pub(crate) fn material_plan(
         }
         // The material router indexes pipes by name and direction. Its
         // limits must not reject the demand for a different planner.
+        row.require_single_fluid_fuel()?;
         for (flow, rate) in &row.flows.fuel {
             if *rate < 0.
                 && let DualVar::Fluid { name, .. } = flow
@@ -475,6 +480,12 @@ pub(crate) fn material_plan(
                     } else {
                         fluid_outputs.push((name.clone(), total_rate));
                     }
+                }
+                DualVar::FluidFuel { .. } | DualVar::FluidHeat { .. } if total_rate < 0. => {
+                    return Err(ExtractError::Fuel(format!(
+                        "机制 #{} 的实际流体燃料或温度尚未确定，无法布置物料入口。",
+                        sol.mechanic.0
+                    )));
                 }
                 _ => {}
             }
@@ -1012,6 +1023,7 @@ pub(crate) struct PhysicalRows<'a> {
     pub rows: Vec<crate::ProductionRow<'a>>,
     pub inferred_fuels: Vec<(String, f64)>,
     pub fuel_assignments: Vec<crate::FuelAssignment>,
+    pub fluid_groups: Vec<crate::FluidFuelGroup>,
 }
 
 // Empty and normal serialize as the default. Any other grade is a
@@ -1173,11 +1185,13 @@ pub(crate) fn physical_rows<'a>(
     ctx: &Context<'_>,
 ) -> Result<PhysicalRows<'a>, ExtractError> {
     let mut fuel_assignments = Vec::new();
-    fuel::restore_fluid_inputs(&mut active, witness, ctx, &mut fuel_assignments)?;
+    let fluid_groups =
+        fuel::restore_fluid_inputs(&mut active, witness, ctx, &mut fuel_assignments)?;
     let inferred_fuels = fuel::assign(&mut active, factory, balances, ctx, &mut fuel_assignments)?;
     Ok(PhysicalRows {
         rows: active,
         inferred_fuels,
         fuel_assignments,
+        fluid_groups,
     })
 }

@@ -4,7 +4,10 @@
 //! Preserve the original row, gross ports and balances before a planner
 //! chooses devices, shared pipes, lot sizes, or an off-site boundary.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use metatorio_core::{
     AIndexMap, Context, DualVar, GameState, expand::PhysicalFlows, mechanic::MechanicComponents,
@@ -22,8 +25,12 @@ use metatorio_solver::CompensatedSum;
 use serde::Serialize;
 
 use crate::{
-    ExtractError, FluidPortRegistry,
-    extract::{check_profile_recipes, expanded_rows, physical_rows},
+    ExtractError, FluidFuelGroup, FluidPortRegistry,
+    extract::{
+        check_profile_recipes, expanded_rows,
+        fuel::{FluidDraws, absorbed_transfers, within},
+        physical_rows,
+    },
 };
 
 /// Physical fuel proposed for a receiver. A source ID names an active
@@ -51,7 +58,8 @@ pub enum PortRole {
     Fuel,
 }
 
-/// A row of the solved document, with material fuel allocated to its consumer.
+/// A solved row. Unresolved fluid energy appears as a signed abstract
+/// inlet until a planner chooses a compatible physical conversion.
 /// Access the stable identity and *unscaled* activity through `sol`.
 #[derive(Debug)]
 pub struct ProductionRow<'a> {
@@ -81,7 +89,17 @@ impl ProductionRow<'_> {
             .iter()
             .flatten()
             .filter(|(flow, rate)| !(matches!(flow, DualVar::ItemFuel { .. }) && **rate < 0.))
-            .map(|(flow, rate)| (PortRole::Operation, flow, rate * self.remaining))
+            .map(|(flow, rate)| {
+                let role = if *rate < 0.
+                    && matches!(self.mechanic.fuel, Some(None))
+                    && matches!(flow, DualVar::FluidHeat { .. } | DualVar::FluidFuel { .. })
+                {
+                    PortRole::Fuel
+                } else {
+                    PortRole::Operation
+                };
+                (role, flow, rate * self.remaining)
+            })
             .chain(
                 self.flows
                     .fuel
@@ -94,6 +112,26 @@ impl ProductionRow<'_> {
                     .map(|(flow, rate)| (PortRole::Operation, flow, *rate)),
             )
             .filter(|(_, _, rate)| *rate != 0.)
+    }
+
+    /// A split is valid for a continuous off-site load. These two layout
+    /// adapters currently connect every installed receiver to the same
+    /// inlet, so they must not claim mixed loads on site.
+    pub(crate) fn require_single_fluid_fuel(&self) -> Result<(), ExtractError> {
+        if self
+            .flows
+            .fuel
+            .iter()
+            .filter(|(flow, rate)| *rate < 0. && matches!(flow, DualVar::Fluid { .. }))
+            .nth(1)
+            .is_some()
+        {
+            return Err(ExtractError::Fuel(format!(
+                "机制 #{} 的燃料分摊需要分组接入不同设备，当前现场布局只支持单一流体燃料。",
+                self.sol.mechanic.0
+            )));
+        }
+        Ok(())
     }
 
     /// A conversion row is still available for attribution, but its physical
@@ -149,7 +187,8 @@ pub struct ProductionDemand<'a> {
     pub(crate) game: &'a GameState,
     pub(crate) balances: &'a [FlowBalance],
     transfers: Option<&'a [ResourceTransfer]>,
-    settlement: FactoryBoundary,
+    settlement: Arc<FactoryBoundary>,
+    fluid_groups: Vec<FluidFuelGroup>,
     rows: Vec<ProductionRow<'a>>,
     pub(crate) inferred_fuels: Vec<(String, f64)>,
     fuel_assignments: Vec<FuelAssignment>,
@@ -304,7 +343,8 @@ impl<'a> ProductionDemand<'a> {
             game,
             balances: flows,
             transfers,
-            settlement,
+            settlement: Arc::new(settlement),
+            fluid_groups: active.fluid_groups,
             rows: active.rows,
             inferred_fuels: active.inferred_fuels,
             fuel_assignments: active.fuel_assignments,
@@ -336,6 +376,106 @@ impl<'a> ProductionDemand<'a> {
 
     pub fn fuel_assignments(&self) -> &[FuelAssignment] {
         &self.fuel_assignments
+    }
+
+    /// Unassigned fluid energy and its physical alternatives. A group may
+    /// span the site boundary. Its candidate IDs are local to this solve.
+    pub fn fluid_fuel_groups(&self) -> &[FluidFuelGroup] {
+        &self.fluid_groups
+    }
+
+    /// The compact and direct-connect layouts need one grade per row.
+    /// Run their local elimination policy only for groups touching the site.
+    pub(crate) fn automatic_fluid_fuels(
+        &self,
+        onsite: impl Fn(&ProductionRow<'_>) -> bool,
+    ) -> Result<Option<Self>, ExtractError> {
+        let mut draws = FluidDraws::new();
+        for group in &self.fluid_groups {
+            if !group
+                .inlets
+                .values()
+                .any(|inlet| onsite(&self.rows[inlet.row]))
+            {
+                continue;
+            }
+            if self.transfers.is_none()
+                && group.inlets.values().any(|inlet| inlet.sources.len() > 1)
+            {
+                return Err(ExtractError::Fuel(
+                    "存在多个流体来源或供给温区，缺少已解转移记录。".into(),
+                ));
+            }
+            draws.extend(group.whole_rows()?);
+        }
+        self.resolve_fluid_fuels(draws)
+    }
+
+    pub(crate) fn resolve_fluid_fuels(
+        &self,
+        draws: FluidDraws,
+    ) -> Result<Option<Self>, ExtractError> {
+        if draws.is_empty() {
+            return Ok(None);
+        }
+        let mut groups = Vec::new();
+        let mut pending = Vec::new();
+        let mut covered = 0;
+        for group in &self.fluid_groups {
+            if group.inlets.keys().any(|id| draws.contains_key(id)) {
+                group.validate(&draws)?;
+                groups.push(group);
+                covered += group.inlets.len();
+            } else {
+                pending.push(group.clone());
+            }
+        }
+        if covered != draws.len() {
+            return Err(ExtractError::Fuel(
+                "分配包含未知或已确定来源的流体入口。".into(),
+            ));
+        }
+        // Only a checked alternative needs its own mutable port data.
+        // The frame, solutions and settlement remain shared with the root.
+        let mut resolved = Self {
+            label: self.label,
+            factory: self.factory,
+            status: self.status,
+            store: self.store,
+            registry: self.registry,
+            game: self.game,
+            balances: self.balances,
+            transfers: self.transfers,
+            settlement: Arc::clone(&self.settlement),
+            rows: self
+                .rows
+                .iter()
+                .map(|row| ProductionRow {
+                    sol: row.sol,
+                    mechanic: row.mechanic,
+                    flows: PhysicalFlows {
+                        working: row.flows.working.clone(),
+                        fuel: row.flows.fuel.clone(),
+                    },
+                    remaining: row.remaining,
+                    supplemental: row.supplemental.clone(),
+                })
+                .collect(),
+            inferred_fuels: self.inferred_fuels.clone(),
+            fuel_assignments: self.fuel_assignments.clone(),
+            fluid_groups: pending,
+            unplaced_heat: self.unplaced_heat,
+        };
+        for group in groups {
+            group.apply(
+                &mut resolved.rows,
+                &self.context(),
+                &draws,
+                &mut resolved.fuel_assignments,
+            )?;
+        }
+        resolved.reconcile()?;
+        Ok(Some(resolved))
     }
 
     pub fn transfers(&self) -> Option<&[ResourceTransfer]> {
@@ -596,12 +736,25 @@ impl ProductionDemand<'_> {
                     | DualVar::Heat
             )
         };
+        let mut absorbed = absorbed_transfers(&self.rows, &self.fuel_assignments);
         for edge in self.transfers.unwrap_or_default() {
             if thermal(&edge.from) || thermal(&edge.to) {
-                for (flow, value) in [(&edge.from, -edge.amount), (&edge.to, edge.amount)] {
+                let mut amount = edge.amount;
+                if edge.released_heat_watts == 0.
+                    && let Some(used) = absorbed.remove(&(&edge.from, &edge.to))
+                {
+                    if !within(used.value(), amount) {
+                        return Err(invalid("实际燃料用量超过已解温区转移量。".into()));
+                    }
+                    amount = (amount - used.value()).max(0.);
+                }
+                for (flow, value) in [(&edge.from, -amount), (&edge.to, amount)] {
                     rates.entry(flow).or_default().add(value);
                 }
             }
+        }
+        if !absorbed.is_empty() {
+            return Err(invalid("实际燃料温度缺少已解的定温转移凭据。".into()));
         }
 
         #[cfg(test)]

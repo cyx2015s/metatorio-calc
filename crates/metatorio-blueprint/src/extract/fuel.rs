@@ -4,6 +4,8 @@ mod fluid;
 mod import;
 mod replay;
 pub(super) use fluid::restore_fluid_inputs;
+pub(crate) use fluid::{FluidDraws, absorbed_transfers, within};
+pub use fluid::{FluidFuelGroup, FluidInlet, FluidSupply};
 
 use std::collections::{BTreeMap, VecDeque};
 

@@ -11,6 +11,7 @@ pub use host::{build_with_planner, build_with_planners};
 pub(crate) mod equipment;
 mod utility;
 
+use crate::extract::fuel::FluidDraws;
 use std::sync::Arc;
 
 use metatorio_runtime::{MechanicId, analysis::SolvedLoads};
@@ -67,12 +68,70 @@ pub fn standard_planners() -> Vec<Arc<dyn Planner>> {
 /// supplied by the planner.
 pub struct Proposal<'a> {
     source: &'a ProductionDemand<'a>,
+    resolved: Option<Box<ProductionDemand<'a>>>,
     blueprint: Blueprint,
     plan: FactoryPlan,
     layout: LayoutReport,
 }
 
 impl<'a> Proposal<'a> {
+    /// Submit (consumer ID, supply pool ID, fraction of the row's power).
+    /// Each chosen group needs full coverage, including any off-site loads.
+    /// A split proves a continuous material balance. Layouts must separately
+    /// support each installed fuel inlet. Other groups can remain off site.
+    /// The callback may delegate to another planner or use any constructor
+    /// on this type with the resolved view. Return None to decline the site.
+    pub fn with_fluid_fuels(
+        source: &'a ProductionDemand<'_>,
+        choices: impl IntoIterator<Item = (MechanicId, MechanicId, f64)>,
+        propose: impl for<'d> FnOnce(&'d ProductionDemand<'a>) -> Result<Option<Proposal<'d>>, String>,
+    ) -> Result<Option<Self>, String> {
+        let mut draws = FluidDraws::new();
+        for (consumer, supply, fraction) in choices {
+            if draws
+                .entry(consumer)
+                .or_default()
+                .insert(supply, fraction)
+                .is_some()
+            {
+                return Err(format!("机制 #{} 的同一流体来源重复分配。", consumer.0));
+            }
+        }
+        let resolved = source
+            .resolve_fluid_fuels(draws)
+            .map_err(|e| e.to_string())?;
+        Self::on_view(source, resolved, propose)
+    }
+
+    fn on_view(
+        source: &'a ProductionDemand<'_>,
+        resolved: Option<ProductionDemand<'a>>,
+        propose: impl for<'d> FnOnce(&'d ProductionDemand<'a>) -> Result<Option<Proposal<'d>>, String>,
+    ) -> Result<Option<Self>, String> {
+        let Some(view) = resolved else {
+            return propose(source);
+        };
+        let (blueprint, plan, layout) = {
+            let Some(candidate) = propose(&view)? else {
+                return Ok(None);
+            };
+            if !std::ptr::eq(candidate.source, &view) {
+                return Err("蓝图布局与已核验的燃料分配不属于同一输入快照。".into());
+            }
+            if candidate.resolved.is_some() {
+                return Err("请一次提供布局涉及的全部流体供能组。".into());
+            }
+            (candidate.blueprint, candidate.plan, candidate.layout)
+        };
+        Ok(Some(Self {
+            source,
+            resolved: Some(Box::new(view)),
+            blueprint,
+            plan,
+            layout,
+        }))
+    }
+
     /// Place the entire canonical material plan using a different algorithm.
     /// The host derives the original unsplit branches, their loads and the
     /// boundary from the solve, not from the proposed geometry.
@@ -169,6 +228,7 @@ impl<'a> Proposal<'a> {
         }
         Self {
             source,
+            resolved: None,
             blueprint,
             plan,
             layout,
@@ -195,6 +255,11 @@ impl Planner for Dense {
         if !demand.activities().any(|row| row.mechanic.recipe.is_some()) {
             return Ok(None);
         }
-        dense::search(demand, options).map(Some)
+        let resolved = demand
+            .automatic_fluid_fuels(|row| row.mechanic.recipe.is_some())
+            .map_err(|e| e.to_string())?;
+        Proposal::on_view(demand, resolved, |view| {
+            dense::search(view, options).map(Some)
+        })
     }
 }

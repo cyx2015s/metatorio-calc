@@ -171,6 +171,7 @@ impl ProductionDemand<'_> {
                 plan.offsite.push(activity);
                 continue;
             }
+            row.require_single_fluid_fuel()?;
             match (row.mechanic.kind, row.mechanic.item) {
                 (MechanicKind::Spoil, Some(item)) => {
                     inventory = true;

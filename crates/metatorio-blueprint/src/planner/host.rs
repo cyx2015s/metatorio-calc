@@ -87,13 +87,21 @@ fn run(
         return Err(format!("无效的机器人指令平台或建筑范围参数「{}」", r.name));
     }
     for (info, planner) in providers {
-        let Some(proposal) = planner.propose(demand, options)? else {
+        let Some(mut proposal) = planner.propose(demand, options)? else {
             continue;
         };
         if !std::ptr::eq(demand, proposal.source) {
             return Err("蓝图布局与当前求解不属于同一输入快照。".into());
         }
-        return accept(demand, options, info.clone(), proposal);
+        // Authenticate the original input first. A physical alternative is
+        // created solely by the host and used for every subsequent audit.
+        let resolved = proposal.resolved.take();
+        return accept(
+            resolved.as_deref().unwrap_or(demand),
+            options,
+            info.clone(),
+            proposal,
+        );
     }
     let subject = match providers {
         [(info, _)] => format!("蓝图规划器「{}」", info.id),

@@ -266,10 +266,40 @@ fn a_wildcard_inlet_cannot_take_the_dedicated_draw_even_when_it_comes_first() {
     assert!(error.to_string().contains("燃料转换"), "{error}");
 }
 
+// This planner supplies only stable row IDs, not self-reported fluids,
+// flow rates, capacities or an unchecked geometry.
+struct Feed<'a>(&'a [(u64, u64)]);
+
+impl Planner for Feed<'_> {
+    fn id(&self) -> &str {
+        "example.burners"
+    }
+    fn label(&self) -> &str {
+        "独立锅炉供给"
+    }
+    fn propose<'a>(
+        &self,
+        d: &'a ProductionDemand<'_>,
+        options: &LayoutOptions,
+    ) -> Result<Option<Proposal<'a>>, String> {
+        Proposal::with_fluid_fuels(
+            d,
+            self.0
+                .iter()
+                .map(|&(consumer, source)| (MechanicId(consumer), MechanicId(source), 1.)),
+            |resolved| FluidPower.propose(resolved, options),
+        )
+    }
+}
+
 #[test]
-fn two_wildcard_inlets_need_proof_of_a_unique_working_fluid_per_burner() {
+fn wildcard_supply_is_selected_by_the_layout_and_checked_against_both_accounts() {
     for oil_burn in [1., 2.] {
         let (raw, mut f) = two_burners(false, oil_burn);
+        // Let the smaller receiver come first both in ID order and in
+        // reverse file order, so local elimination needs a second pass.
+        f.targets[0].amount = 0.5;
+        f.targets[1].amount = 0.5 * oil_burn;
         f.mechanics.reverse();
         let store = PrototypeStore::load(&raw).unwrap();
         let ports = FluidPortRegistry::from_raw_dump(&raw);
@@ -277,22 +307,606 @@ fn two_wildcard_inlets_need_proof_of_a_unique_working_fluid_per_burner() {
         let SolveStatus::Solved { mechanics, .. } = &mut result.status else {
             panic!()
         };
-        // Ask the smaller receiving load first. It could use either fuel
-        // until the larger load claims the only source with 150 W.
-        mechanics.sort_by_key(|m| m.mechanic != MechanicId(8));
-        let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game);
+        mechanics.sort_by_key(|m| m.mechanic != MechanicId(5));
+        let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+        let [group] = d.fluid_fuel_groups() else {
+            panic!()
+        };
+        assert!(d.fuel_assignments().is_empty());
+        assert_eq!(group.inlets.len(), 2);
+        let oil = &group.supplies[&MechanicId(6)];
+        assert_eq!(oil.liquid, fluid("oil", 15));
+        assert_eq!((oil.rate, oil.joules), (oil_burn, 75.));
+        assert_eq!((oil.named_watts, oil.wildcard_watts), (0., 75. * oil_burn));
+        for inlet in group.inlets.values() {
+            assert_eq!(inlet.sources.as_ref(), [MechanicId(6), MechanicId(9)]);
+            assert!(!inlet.has_abstract_supply);
+        }
+        let opts = LayoutOptions::default();
+        let direct = build_with_planner(&d, &opts, &FluidPower);
         if oil_burn == 1. {
-            let error = d.err().unwrap();
-            assert!(error.to_string().contains("无法确认唯一归属"), "{error}");
+            let error = direct.err().unwrap();
+            assert!(error.contains("无法确认唯一归属"), "{error}");
+            for (first, second) in [(6, 9), (9, 6)] {
+                let bp = build_with_planner(&d, &opts, &Feed(&[(5, first), (8, second)])).unwrap();
+                assert!(bp.verification.routing_passed(), "{:?}", bp.verification);
+                assert_eq!(bp.plan.circuits.len(), 6);
+                assert!(bp.boundary.offsite.is_empty());
+                assert_eq!(bp.boundary.allocated.len(), 2);
+                for (consumer, source) in [(5, first), (8, second)] {
+                    let receipt = bp
+                        .boundary
+                        .fuel_assignments
+                        .iter()
+                        .find(|r| r.consumer == MechanicId(consumer))
+                        .unwrap();
+                    assert_eq!(receipt.source, Some(MechanicId(source)));
+                    let expected = fluid(if source == 6 { "oil" } else { "gas" }, 15);
+                    assert_eq!(receipt.fuel, expected);
+                    assert_eq!((receipt.rate, receipt.watts), (1., 75.));
+                    let unit = bp
+                        .plan
+                        .installations
+                        .iter()
+                        .find(|a| a.mechanic == receipt.consumer)
+                        .unwrap();
+                    assert!(unit.ports.iter().any(|p| p.role == crate::PortRole::Fuel
+                        && p.flow == expected
+                        && p.rate == -1.));
+                }
+            }
+            for choices in [
+                &[(5, 6), (8, 6)][..],      // double spend
+                &[(5, 6)], // consumes a share without accounting for the second load
+                &[(5, 6), (5, 6), (8, 9)], // duplicate consumer
+                &[(5, 6), (8, 9), (91, 9)], // extraneous consumer
+                &[(5, 999), (8, 6)], // invented supply
+            ] {
+                assert!(
+                    build_with_planner(&d, &opts, &Feed(choices)).is_err(),
+                    "{choices:?}"
+                );
+            }
+            assert!(d.fuel_assignments().is_empty());
+            assert_eq!(d.fluid_fuel_groups().len(), 1);
         } else {
-            let d = d.unwrap();
-            let draw = d
-                .fuel_assignments()
+            let direct = direct.unwrap();
+            let draw = direct
+                .boundary
+                .fuel_assignments
                 .iter()
-                .find(|a| a.consumer == MechanicId(8))
+                .find(|a| a.consumer == MechanicId(5))
                 .unwrap();
             assert_eq!(draw.fuel, fluid("gas", 15));
             assert_eq!(draw.rate, 1.);
         }
     }
+}
+
+fn third_product(raw: &mut Value, f: &mut FactoryDocument, explicit: bool, output: f64) {
+    raw["fluid"]["fog"] = raw["fluid"]["steam"].clone();
+    raw["boiler"]["other"] = raw["boiler"]["heater"].clone();
+    raw["boiler"]["other"]["output_fluid_box"]["filter"] = json!("fog");
+    let mut entry = heater(explicit).mechanics[0].clone();
+    entry.id = MechanicId(13);
+    *entry.mechanic.components_mut().machine.unwrap() = id("other");
+    f.mechanics.push(entry);
+    f.targets.push(FlowTarget {
+        id: TargetId(14),
+        flow: fluid("fog", 165),
+        amount: output,
+    });
+}
+
+#[test]
+fn whole_row_solution_can_be_unique_without_a_locally_forced_choice() {
+    // Fuel budgets 3 and 4 (75 W each), loads 2, 2, 3. Every row fits
+    // both fuels initially. The only unsplit solution gives oil to #13.
+    let (mut raw, mut f) = two_burners(false, 2.);
+    third_product(&mut raw, &mut f, false, 1.5);
+    f.targets[1].amount = 1.;
+    f.targets[2].amount = -6.5; // 3.5 working + 3 burning
+    f.targets[3].amount = -4.;
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let (game, result, snapshot) = solve_using(&f, &store);
+    let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+    let opts = LayoutOptions::default();
+    let error = build_with_planner(&d, &opts, &FluidPower).err().unwrap();
+    assert!(error.contains("无法确认唯一归属"), "{error}");
+    let bp = build_with_planner(&d, &opts, &Feed(&[(5, 9), (8, 9), (13, 6)])).unwrap();
+    let mut amounts: Vec<_> = bp
+        .boundary
+        .fuel_assignments
+        .iter()
+        .map(|r| (r.consumer.0, r.source.unwrap().0, r.watts))
+        .collect();
+    amounts.sort_by_key(|a| a.0);
+    assert_eq!(amounts, [(5, 9, 150.), (8, 9, 150.), (13, 6, 225.)]);
+    assert!(bp.verification.routing_passed());
+    assert!(build_with_planner(&d, &opts, &Feed(&[(5, 6), (8, 9), (13, 9)])).is_err());
+}
+
+#[test]
+fn a_mixed_load_retains_both_partial_sources_without_claiming_a_single_inlet() {
+    let (raw, mut f) = two_burners(false, 2.);
+    f.targets[0].amount = 2.;
+    f.targets[1].amount = 0.;
+    f.targets[2].amount = -4.; // 2 working + 2 burning
+    f.targets[3].amount = -2.;
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let (game, result, snapshot) = solve_using(&f, &store);
+    let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+    let [group] = d.fluid_fuel_groups() else {
+        panic!()
+    };
+    assert_eq!(group.inlets.len(), 1);
+    let inlet = &group.inlets[&MechanicId(5)];
+    assert_eq!(inlet.watts, 300.);
+    assert_eq!(inlet.sources.len(), 2);
+    for supply in group.supplies.values() {
+        assert_eq!(supply.rate * supply.joules, 150.);
+        assert_eq!(supply.share(&inlet.energy), 150.);
+    }
+    let opts = LayoutOptions::default();
+    let error = build_with_planner(&d, &opts, &FluidPower).err().unwrap();
+    assert!(error.contains("单一来源"), "{error}");
+    for supply in [6, 9] {
+        assert!(build_with_planner(&d, &opts, &Feed(&[(5, supply)])).is_err());
+    }
+    assert!(d.fuel_assignments().is_empty());
+    assert_eq!(d.activities().count(), 3);
+}
+
+struct IndependentHeater;
+impl Planner for IndependentHeater {
+    fn id(&self) -> &str {
+        "example.independent"
+    }
+    fn label(&self) -> &str {
+        "独立锅炉"
+    }
+    fn propose<'a>(
+        &self,
+        d: &'a ProductionDemand<'_>,
+        _: &LayoutOptions,
+    ) -> Result<Option<Proposal<'a>>, String> {
+        let mut bp = Blueprint::new("separate", None, vec![]);
+        bp.entities.push(BlueprintEntity::new(1, "other", 1.5, 1.5));
+        let id = MechanicId(13);
+        Proposal::assigned(
+            d,
+            None,
+            [id],
+            bp,
+            [(
+                id,
+                crate::DevicePlacement {
+                    entity: 1,
+                    load: 0.5,
+                },
+            )],
+        )
+        .map(Some)
+    }
+}
+
+#[test]
+fn independent_site_keeps_unresolved_fuel_and_conversion_loads_offsite() {
+    let (mut raw, mut f) = two_burners(false, 1.);
+    third_product(&mut raw, &mut f, true, 0.5);
+    f.targets[2].amount -= 1.5; // #13: 0.5 working oil plus 1 oil fuel
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let (game, result, snapshot) = solve_using(&f, &store);
+    let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+    let bp = build_with_planner(&d, &LayoutOptions::default(), &IndependentHeater).unwrap();
+    assert!(bp.verification.routing_passed());
+    assert!(!bp.covers_all_activities());
+    assert_eq!(bp.boundary.onsite, [MechanicId(13)]);
+    assert_eq!(bp.boundary.offsite.len(), 4);
+    assert!(bp.boundary.allocated.is_empty() && bp.boundary.fuel_assignments.is_empty());
+    let oil = bp
+        .boundary
+        .flows
+        .iter()
+        .find(|f| f.flow == fluid("oil", 15))
+        .unwrap();
+    assert_eq!((oil.input, oil.offsite), (1.5, -2.));
+    for id in [5, 8] {
+        let row = bp
+            .plan
+            .offsite
+            .iter()
+            .find(|a| a.mechanic == MechanicId(id))
+            .unwrap();
+        assert!(row.ports.iter().any(|p| p.role == crate::PortRole::Fuel
+            && p.rate == -75.
+            && matches!(&p.flow, DualVar::FluidFuel { filter } if filter.is_empty())));
+    }
+    assert_eq!(
+        bp.boundary.transfers.as_ref().unwrap(),
+        &result.report.transfers
+    );
+}
+
+#[test]
+fn imported_watts_are_not_a_physical_oil_inlet() {
+    let raw = catalog();
+    let mut f = heater(false);
+    f.mechanics[1].enabled = false;
+    f.targets.push(FlowTarget {
+        id: TargetId(21),
+        flow: DualVar::FluidFuel {
+            filter: "oil".into(),
+        },
+        amount: -75.,
+    });
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let (game, result, snapshot) = solve_using(&f, &store);
+    let demand = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+    let [group] = demand.fluid_fuel_groups() else {
+        panic!()
+    };
+    assert!(group.supplies.is_empty());
+    let inlet = &group.inlets[&MechanicId(5)];
+    assert_eq!(inlet.watts, 75.);
+    assert!(inlet.has_abstract_supply);
+    assert!(inlet.sources.is_empty());
+    let opts = LayoutOptions::default();
+    let err = build_with_planner(&demand, &opts, &FluidPower)
+        .err()
+        .unwrap();
+    assert!(err.contains("无物料凭据"), "{err}");
+    assert!(build_with_planner(&demand, &opts, &Feed(&[(5, 6)])).is_err());
+    assert!(demand.fuel_assignments().is_empty());
+}
+
+#[test]
+fn a_planner_cannot_replace_the_checked_view_with_another_solved_site() {
+    // Even a different, static solve (whose lifetime can escape the
+    // callback) with perfectly valid geometry cannot stand in for this one.
+    use std::sync::LazyLock;
+    static OTHER: LazyLock<(GameState, SolveResult, SolveSnapshot, FluidPortRegistry)> =
+        LazyLock::new(|| {
+            let raw = catalog();
+            let store = PrototypeStore::load(&raw).unwrap();
+            let (game, solved, snapshot) = solve_using(&heater(true), &store);
+            (
+                game,
+                solved,
+                snapshot,
+                FluidPortRegistry::from_raw_dump(&raw),
+            )
+        });
+    static FOREIGN: LazyLock<ProductionDemand<'static>> = LazyLock::new(|| {
+        let (game, solved, snapshot, ports) = &*OTHER;
+        ProductionDemand::from_snapshot(snapshot, solved, ports, game).unwrap()
+    });
+    let (raw, f) = two_burners(false, 1.);
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let (game, result, snapshot) = solve_using(&f, &store);
+    let demand = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+    let error = Proposal::with_fluid_fuels(
+        &demand,
+        [
+            (MechanicId(5), MechanicId(6), 1.),
+            (MechanicId(8), MechanicId(9), 1.),
+        ],
+        |_| FluidPower.propose(&FOREIGN, &LayoutOptions::default()),
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("同一输入快照"), "{error}");
+}
+
+struct SplitSite<'a>(&'a [(u64, u64, f64)]);
+impl Planner for SplitSite<'_> {
+    fn id(&self) -> &str {
+        "example.split-site"
+    }
+    fn label(&self) -> &str {
+        "独立供给切口"
+    }
+    fn propose<'a>(
+        &self,
+        d: &'a ProductionDemand<'_>,
+        _: &LayoutOptions,
+    ) -> Result<Option<Proposal<'a>>, String> {
+        let shares = self
+            .0
+            .iter()
+            .map(|&(c, s, f)| (MechanicId(c), MechanicId(s), f));
+        Proposal::with_fluid_fuels(d, shares, |view| {
+            let mut bp = Blueprint::new("boiler", None, vec![]);
+            bp.entities
+                .push(BlueprintEntity::new(1, "heater", 1.5, 1.5));
+            let id = MechanicId(5);
+            Proposal::assigned(
+                view,
+                None,
+                [id],
+                bp,
+                [(
+                    id,
+                    crate::DevicePlacement {
+                        entity: 1,
+                        load: 0.5,
+                    },
+                )],
+            )
+            .map(Some)
+        })
+    }
+}
+
+#[test]
+fn a_shared_supply_can_reserve_fractional_loads_offsite_but_not_mix_an_installed_box() {
+    let (raw, mut f) = two_burners(false, 2.);
+    for (row, amount) in f.targets.iter_mut().zip([0.5, 1.5, -4., -2.]) {
+        row.amount = amount;
+    }
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let (game, result, snapshot) = solve_using(&f, &store);
+    let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+    let opts = LayoutOptions::default();
+    // 150 W of each fuel. The site uses 75 W oil. The other row needs
+    // all 225 W of the remaining supply, with one third from oil.
+    let plan = build_with_planner(
+        &d,
+        &opts,
+        &SplitSite(&[(5, 6, 1.), (8, 6, 1. / 3.), (8, 9, 2. / 3.)]),
+    )
+    .unwrap();
+    assert!(plan.verification.routing_passed());
+    assert!(!plan.covers_all_activities());
+    assert_eq!(plan.boundary.onsite, [MechanicId(5)]);
+    assert_eq!(plan.boundary.offsite, [MechanicId(8)]);
+    let mut actual: Vec<_> = plan
+        .boundary
+        .fuel_assignments
+        .iter()
+        .map(|a| (a.consumer.0, a.source.unwrap().0, a.rate, a.watts))
+        .collect();
+    actual.sort_by_key(|&(c, s, _, _)| (c, s));
+    assert_eq!(actual, [(5, 6, 1., 75.), (8, 6, 1., 75.), (8, 9, 2., 150.)]);
+    for (fluid_name, local, remote) in [("oil", 1.5, -2.5), ("gas", 0., -2.)] {
+        let p = plan
+            .boundary
+            .flows
+            .iter()
+            .find(|f| f.flow == fluid(fluid_name, 15))
+            .unwrap();
+        assert_eq!((p.input, p.offsite), (local, remote));
+    }
+    let remote = &plan.plan.offsite[0];
+    assert_eq!(
+        remote
+            .ports
+            .iter()
+            .filter(|p| p.role == crate::PortRole::Fuel)
+            .count(),
+        2
+    );
+    for (oil, gas) in [
+        (0.5, 0.5),
+        (0.25, 0.75),
+        (0.25, 0.5),
+        (f64::NAN, 0.5),
+        (0., 1.),
+        (-1., 2.),
+    ] {
+        let split = SplitSite(&[(5, 6, 1.), (8, 6, oil), (8, 9, gas)]);
+        assert!(build_with_planner(&d, &opts, &split).is_err());
+    }
+    let split = SplitSite(&[(5, 6, 0.5), (5, 9, 0.5), (8, 6, 0.5), (8, 9, 0.5)]);
+    let error = build_with_planner(&d, &opts, &split).err().unwrap();
+    assert!(error.contains("分组接入"), "{error}");
+    assert!(d.fuel_assignments().is_empty());
+}
+
+#[test]
+fn real_oil_still_proves_a_burner_when_abstract_gas_serves_an_energy_order() {
+    let mut raw = catalog();
+    raw["fluid"]["gas"] = raw["fluid"]["oil"].clone();
+    raw["boiler"]["heater"]["energy_source"]["fluid_box"]
+        .as_object_mut()
+        .unwrap()
+        .remove("filter");
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    for real in [1., 0.5] {
+        let mut f = heater(false);
+        f.external_inputs.clear();
+        f.targets.extend([
+            FlowTarget {
+                id: TargetId(10),
+                flow: fluid("oil", 15),
+                amount: -(0.5 + real),
+            },
+            FlowTarget {
+                id: TargetId(11),
+                flow: DualVar::FluidFuel {
+                    filter: "gas".into(),
+                },
+                amount: -(150. - real * 75.),
+            },
+            FlowTarget {
+                id: TargetId(12),
+                flow: DualVar::FluidFuel {
+                    filter: String::new(),
+                },
+                amount: 75.,
+            },
+        ]);
+        let (game, result, snapshot) = solve_using(&f, &store);
+        let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+        let [group] = d.fluid_fuel_groups() else {
+            panic!()
+        };
+        assert!(group.inlets[&MechanicId(5)].has_abstract_supply);
+        assert_eq!(group.supplies[&MechanicId(6)].wildcard_watts, real * 75.);
+        let built = build_with_planner(&d, &LayoutOptions::default(), &Feed(&[(5, 6)]));
+        if real < 1. {
+            assert!(built.is_err());
+        } else {
+            let bp = built.unwrap();
+            let [draw] = bp.boundary.fuel_assignments.as_slice() else {
+                panic!()
+            };
+            assert_eq!(draw.fuel, fluid("oil", 15));
+            assert_eq!((draw.rate, draw.watts), (1., 75.));
+            assert_eq!(
+                bp.boundary.transfers.as_ref().unwrap(),
+                &result.report.transfers
+            );
+            assert_eq!(bp.plan.circuits.len(), 3);
+        }
+    }
+}
+
+#[test]
+fn a_fixed_fuel_transfer_can_narrow_an_interval_once_and_preserve_the_residual() {
+    let mut raw = catalog();
+    raw["fluid"]["oil"]["max_temperature"] = json!(100);
+    raw["boiler"]["heater"]["energy_source"]["minimum_input_temperature"] = json!(50);
+    for residual in [0., 1.] {
+        let mut f = heater(false);
+        f.external_inputs.clear();
+        f.targets.extend([
+            FlowTarget {
+                id: TargetId(10),
+                flow: fluid("oil", 15),
+                amount: -0.5,
+            },
+            FlowTarget {
+                id: TargetId(11),
+                flow: fluid("oil", 80),
+                amount: -(1. + residual),
+            },
+            FlowTarget {
+                id: TargetId(12),
+                flow: DualVar::FluidFuel {
+                    filter: "oil".into(),
+                },
+                amount: 75. * residual,
+            },
+        ]);
+        let store = PrototypeStore::load(&raw).unwrap();
+        let ports = FluidPortRegistry::from_raw_dump(&raw);
+        let (game, result, snapshot) = solve_using(&f, &store);
+        let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+        let [draw] = d.fuel_assignments() else {
+            panic!(
+                "missing draw: {:?}, {:?}",
+                d.fluid_fuel_groups(),
+                result.report.transfers
+            )
+        };
+        assert_eq!(draw.fuel, fluid("oil", 80));
+        assert_eq!((draw.rate, draw.watts), (1., 75.));
+        let wide = DualVar::Fluid {
+            name: "oil".into(),
+            temperature: [15.into(), 100.into()],
+        };
+        let transfer = result
+            .report
+            .transfers
+            .iter()
+            .find(|e| e.from == draw.fuel && e.to == wide)
+            .unwrap();
+        assert_eq!(transfer.amount, 1. + residual);
+        assert_eq!(transfer.released_heat_watts, 0.);
+        let out = build_with_planner(&d, &LayoutOptions::default(), &FluidPower).unwrap();
+        assert!(out.verification.routing_passed());
+        let balance = out
+            .boundary
+            .flows
+            .iter()
+            .find(|b| b.flow == draw.fuel)
+            .unwrap();
+        assert_eq!(
+            (balance.input, balance.solved),
+            (1., Some(-(1. + residual)))
+        );
+        if residual != 0. {
+            let broad = out.boundary.flows.iter().find(|b| b.flow == wide).unwrap();
+            assert_eq!(broad.offsite, -residual);
+            assert_eq!(out.boundary.offsite, [MechanicId(6)]);
+        }
+        assert_eq!(
+            out.boundary.transfers.as_ref().unwrap(),
+            &result.report.transfers
+        );
+    }
+
+    // Only one of the two required fuel units is hot. The two identical
+    // minimum-temperature inlets cannot both spend the receipt for 80 °C.
+    let mut f = heater(false);
+    third_product(&mut raw, &mut f, false, 0.5);
+    f.external_inputs.clear();
+    f.targets.extend([
+        FlowTarget {
+            id: TargetId(10),
+            flow: fluid("oil", 15),
+            amount: -2.,
+        },
+        FlowTarget {
+            id: TargetId(11),
+            flow: fluid("oil", 80),
+            amount: -1.,
+        },
+    ]);
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let (game, result, snapshot) = solve_using(&f, &store);
+    let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+    assert!(d.fuel_assignments().is_empty());
+    let err = build_with_planner(&d, &LayoutOptions::default(), &FluidPower)
+        .err()
+        .unwrap();
+    assert!(err.contains("定温转移凭据"), "{err}");
+}
+
+#[test]
+fn identical_controls_share_compatibility_without_coalescing_inlet_loads() {
+    let (raw, mut f) = two_burners(false, 1.);
+    let mut same = f.mechanics[0].clone();
+    same.id = MechanicId(20);
+    f.mechanics.push(same);
+    let store = PrototypeStore::load(&raw).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    let (game, mut result, snapshot) = solve_using(&f, &store);
+    // Repartition identical columns without changing a single LP total.
+    let SolveStatus::Solved { mechanics, .. } = &mut result.status else {
+        panic!()
+    };
+    let duplicate = |m: &metatorio_runtime::solve::MechanicSolution| matches!(m.mechanic.0, 5 | 20);
+    let base = mechanics.iter().find(|r| duplicate(r)).unwrap().clone();
+    mechanics.retain(|r| !duplicate(r));
+    for (id, amount) in [(5, 0.125), (20, 0.375)] {
+        let mut row = base.clone();
+        row.mechanic = MechanicId(id);
+        row.amount = amount;
+        mechanics.push(row);
+    }
+    let d = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+    let [group] = d.fluid_fuel_groups() else {
+        panic!()
+    };
+    let a = &group.inlets[&MechanicId(5)];
+    let b = &group.inlets[&MechanicId(20)];
+    assert!(Arc::ptr_eq(&a.sources, &b.sources));
+    assert_eq!((a.watts, b.watts), (18.75, 56.25));
+    let bp = build_with_planner(
+        &d,
+        &LayoutOptions::default(),
+        &Feed(&[(5, 6), (20, 6), (8, 9)]),
+    )
+    .unwrap();
+    assert_eq!(bp.boundary.fuel_assignments.len(), 3);
 }

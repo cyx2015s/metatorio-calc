@@ -10,6 +10,7 @@ pub use demand::{
     BoundaryFlow, FuelAssignment, PortRole, ProductionBoundary, ProductionDemand, ProductionRow,
 };
 pub mod extract;
+pub use extract::fuel::{FluidFuelGroup, FluidInlet, FluidSupply};
 pub mod fluid_ports;
 pub mod layout;
 mod planner;

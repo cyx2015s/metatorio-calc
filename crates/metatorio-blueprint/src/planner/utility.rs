@@ -58,6 +58,9 @@ impl Planner for FluidPower {
         if !d.activities().any(|r| thermal(r.mechanic.kind)) {
             return Ok(None);
         }
-        strips::pack(d, options).map(Some)
+        let resolved = d
+            .automatic_fluid_fuels(|row| thermal(row.mechanic.kind))
+            .map_err(|e| e.to_string())?;
+        Proposal::on_view(d, resolved, |view| strips::pack(view, options).map(Some))
     }
 }
