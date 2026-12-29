@@ -103,8 +103,8 @@ impl Round<'_> {
     }
 
     /// Multiply the entire native price (including any item throughput
-    /// charge) by this factor. A hard cost cap can charge a column even
-    /// when searching for feasibility. scan() already includes the factor.
+    /// charge) by this signed factor. A cost floor can make it negative,
+    /// including with zero local prices. scan() already includes the factor.
     pub fn cost_factor(&self) -> f64 {
         self.prices.objective.factor
     }

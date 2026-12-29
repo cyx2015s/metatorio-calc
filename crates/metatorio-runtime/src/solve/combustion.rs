@@ -535,22 +535,17 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
     }
 }
 
-// Omit fuel assignment only when no observable can see the allocation.
-// A saved pollution budget prices all sites, including retained rows
-// outside the automatic generator's list of candidate planets.
+// A global pollution budget sees retained sites as well. Located meters
+// and targets only pin fuel assignments at the specified sites. Build this
+// index once, before selecting either seed or delayed burner configurations.
 #[cfg(feature = "highs")]
-pub(crate) fn meters_emissions(budgets: &[crate::analysis::Budget]) -> bool {
-    budgets
-        .iter()
-        .any(|b| matches!(b.metric, crate::analysis::Indicator::Pollution(_)))
-}
-
-#[cfg(feature = "highs")]
-pub(crate) fn emission_targets<'a, K: Key>(
+pub(crate) fn emission_sites<'a, K: Key>(
+    budgets: &'a [crate::analysis::Budget],
     targets: &'a [crate::FlowTarget<K>],
     expressions: &'a [crate::TargetExpression<K>],
-) -> impl Iterator<Item = &'a K> {
-    targets
+) -> impl Fn(Option<&metatorio_core::Location>) -> bool + 'a {
+    use crate::analysis::{Indicator, Measure};
+    let mut sites = targets
         .iter()
         .map(|t| &t.flow)
         .chain(
@@ -560,4 +555,28 @@ pub(crate) fn emission_targets<'a, K: Key>(
                 .map(|t| &t.flow),
         )
         .filter(|k| matches!(k.flow(), DualVar::Pollution { .. }))
+        .map(|k| k.location())
+        .collect::<std::collections::HashSet<_>>();
+    for b in budgets {
+        match &b.metric {
+            Indicator::Pollution(_) => {
+                sites.insert(None);
+                break;
+            }
+            Indicator::Linear(def) => {
+                for term in &def.terms {
+                    if matches!(
+                        term.measure,
+                        Measure::NetInput(DualVar::Pollution { .. })
+                            | Measure::NetOutput(DualVar::Pollution { .. })
+                    ) {
+                        sites.insert(term.location.as_ref());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let global = sites.contains(&None);
+    move |site| global || sites.contains(&site)
 }

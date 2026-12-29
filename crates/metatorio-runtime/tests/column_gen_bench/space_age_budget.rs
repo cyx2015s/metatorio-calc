@@ -345,6 +345,33 @@ fn compare_plans() {
         "{error:?}"
     );
     assert_eq!(rt.state().revision(), rev);
+    // Replacing 0.1 orbital purchases and drops at 31 by local purchases
+    // at 100 provides a feasible witness costing 60.35 + 0.1 * 69. The
+    // lower bound proves optimality, but does not force this particular
+    // shipment mix. The committed physical plan must meet it as well.
+    let mut floor = document(3);
+    let spend = &mut floor.projects[0].universes[0].budgets[2];
+    spend.min = Some(67.25);
+    spend.max = None;
+    let mut rt = installed(&store, floor);
+    let plan = rt.auto_plan_universe(P, U).unwrap();
+    let record = plan.report.plan.as_ref().unwrap();
+    assert!(
+        matches!(
+            record.method,
+            metatorio_runtime::solve::PlanMethod::ColumnGeneration { .. }
+        ),
+        "{record:?} {:?}",
+        plan.report.planning_notices
+    );
+    near(record.objective, 67.25);
+    for result in [plan, rt.solve_universe(P, U).unwrap()] {
+        let UniverseSolveStatus::Solved { cost, .. } = &result.status else {
+            panic!("{result:?}");
+        };
+        near(*cost, 67.25);
+        near(result.report.budgets[2].value, 67.25);
+    }
     // The flag alone cannot make a zero-load recycling plant necessary.
     // No active hand-built configuration is present in this empty table.
     let mut preserve = document(0);

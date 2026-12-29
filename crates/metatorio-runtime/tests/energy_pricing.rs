@@ -319,6 +319,9 @@ fn a_power_minimum_can_pay_for_a_site_without_material_prices() {
     compare(fixture(budget, "0W", true), 1., 2., 0., Some(Phase::Cost));
 }
 
+#[path = "energy_pricing/combinations.rs"]
+mod combinations;
+
 fn linear(terms: impl IntoIterator<Item = (Measure, f64)>) -> Indicator {
     Indicator::Linear(Box::new(LinearIndicator {
         version: 1,

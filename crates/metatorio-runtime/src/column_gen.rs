@@ -425,7 +425,7 @@ fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, crate
     Ok(&snapshot.games)
 }
 
-/// Some requests (e.g. lower bounds on cost) require the complete model by
+/// Some requests (e.g. unpriced signed meters) require the complete model by
 /// construction. This is a normal choice, reported in PlanMethod.
 pub(crate) fn selected<'a>(
     source: PlanSource<'a>,
@@ -583,10 +583,10 @@ pub(crate) fn solve_factory_columns(
         crate::analysis::metrics::MeasuredGrades::saved(budgets),
     )
     .map_err(|e| Failure::Pricing(e.to_string()))?;
-    let price_emissions = crate::solve::combustion::meters_emissions(budgets)
-        || crate::solve::combustion::emission_targets(&doc.targets, &doc.target_expressions)
-            .next()
-            .is_some();
+    let price_emissions =
+        crate::solve::combustion::emission_sites(budgets, &doc.targets, &doc.target_expressions)(
+            None,
+        );
     let retained = source.inputs.retained().to_vec();
     let t_enum = Instant::now();
     let pricing::SeedSet {
@@ -857,6 +857,8 @@ struct LocationPricing {
     first_group: usize,
 }
 
+const MIN_ROUTE_BATCH: usize = 128;
+
 /// Early Phase I duals are often degenerate. Admitting thousands of tied
 /// offers at once can leave a much more expensive basis for Phase II.
 /// Reserve separate batches for production and routes. Even a single tiny
@@ -867,7 +869,7 @@ fn select_feasibility_columns(
     routes: &mut Vec<(metatorio_core::LocatedMechanic, f64)>,
     rows: usize,
 ) {
-    let batch = (rows / 8).max(128);
+    let batch = (rows / 8).max(MIN_ROUTE_BATCH);
     if local.len() > batch {
         local.sort_by(|a, b| a.3.total_cmp(&b.3));
         local.truncate(batch);
@@ -1235,16 +1237,12 @@ pub(crate) fn plan_universe_selected(
     let budgets = &universe_doc.budgets;
     crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
     let t_enum = Instant::now();
-    let emission_sites = {
-        crate::solve::combustion::emission_targets(
-            &universe_doc.targets,
-            &universe_doc.target_expressions,
-        )
-        .map(|flow| &flow.location)
-        .collect::<HashSet<_>>()
-    };
-    let global = crate::solve::combustion::meters_emissions(budgets);
-    let price_emissions = |site: &Location| global || emission_sites.contains(site);
+    let emission_sites = crate::solve::combustion::emission_sites(
+        budgets,
+        &universe_doc.targets,
+        &universe_doc.target_expressions,
+    );
+    let price_emissions = |site: &Location| emission_sites(Some(site));
     let mut sites = inputs
         .sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))
         .map_err(|e| Failure::Pricing(e.to_string()))?;
@@ -1512,7 +1510,10 @@ pub(crate) fn plan_universe_selected(
                     .with_local_prices(Some(&lp.location), local_duals, side_duals, |prices| {
                         // A load tariff or a machine minimum can pay for a
                         // site whose material rows have zero marginal value.
-                        if prices.is_empty() && local_prices.iter().all(|v| *v == 0.) {
+                        if objective.factor >= 0.
+                            && prices.is_empty()
+                            && local_prices.iter().all(|v| *v == 0.)
+                        {
                             return Ok(Vec::new());
                         }
                         price_using(
@@ -1771,7 +1772,7 @@ pub(crate) fn plan_universe_selected(
                         .filter_map(|(var, _)| var_to_mechanic.get(var))
                         .map(|id| &active_entries[id.0 as usize - 1].mechanic);
                     select_local_columns(&mut local_w, batch_size, &loc_pricings, used);
-                    let trans_batch = batch_size.max(128);
+                    let trans_batch = batch_size.max(MIN_ROUTE_BATCH);
                     if routes.len() > 2 * trans_batch {
                         routes.sort_by(|a, b| a.1.total_cmp(&b.1));
                         routes.truncate(trans_batch);

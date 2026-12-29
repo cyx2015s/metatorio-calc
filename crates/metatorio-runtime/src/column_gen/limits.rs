@@ -16,15 +16,7 @@ use std::borrow::Cow;
 
 pub(super) fn check(budgets: &[Budget]) -> Result<(), &'static str> {
     for budget in budgets {
-        // A floor can make an expensive route profitable with no
-        // material price to trigger it. The lazy route index is one-sided.
-        if budget.metric == Indicator::Cost {
-            if budget.min.is_some() {
-                return Err("成本下限预算需要完整候选模型");
-            }
-        } else {
-            Evaluator::new(&budget.metric).meter_key()?;
-        }
+        Evaluator::new(&budget.metric).meter_keys()?;
     }
     Ok(())
 }
@@ -43,9 +35,14 @@ pub(super) fn check_price(value: f64) -> Result<(), String> {
 pub(super) struct GroupRows<'a> {
     width: usize,
     coefficients: Vec<f64>,
-    meters: AIndexMap<DualVar, Vec<Meter<'a>>>,
-    ceilings: Vec<usize>,
+    meters: Vec<Meter<'a>>,
+    rates: AIndexMap<Option<Location>, SiteRates>,
+    cost_rows: Vec<usize>,
 }
+
+// Per site and flow, the rows contributing to the local shadow price.
+// No per-loadout copies or tests in the inner pricing loop.
+type SiteRates = AIndexMap<DualVar, Vec<(usize, f64)>>;
 
 struct Meter<'a> {
     row: usize,
@@ -61,7 +58,7 @@ pub(super) struct Quote<'a, K> {
 }
 
 /// In Phase I only the direct cost vanishes. The complete original
-/// cost still occurs in each active ceiling. Never let its shadow charge
+/// cost still occurs in each active cost row. Never let its shadow charge
 /// increase the tolerance used to certify a partial search.
 #[derive(Clone, Copy)]
 pub(super) struct Objective {
@@ -99,14 +96,14 @@ impl<'b> GroupRows<'b> {
         if phase == Phase::Cost {
             sum.add(1.);
         }
-        for &i in &self.ceilings {
+        for &i in &self.cost_rows {
             sum.add(-duals[i]);
         }
         let factor = sum.value();
-        // A hard upper bound has nonpositive dual. A negative factor
-        // invalidates sparse route discovery, including zero-priced sites.
-        if !factor.is_finite() || factor < 0. {
-            return Err("成本上限的边际价格无法用于稀疏运输定价".into());
+        // A binding minimum can pay for a column independently of every
+        // material price. Local and cargo searches both handle that sign.
+        if !factor.is_finite() {
+            return Err("总成本的边际价格超出浮点范围".into());
         }
         Ok(Objective { phase, factor })
     }
@@ -122,8 +119,9 @@ impl<'b> GroupRows<'b> {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
         }
-        let mut meters: AIndexMap<_, Vec<_>> = AIndexMap::default();
-        let mut ceilings = Vec::new();
+        let mut meters = Vec::new();
+        let mut rates = AIndexMap::<_, SiteRates>::default();
+        let mut cost_rows = Vec::new();
         Budget::validate_all(budgets).map_err(|e| e.to_string())?;
         seed.sources
             .values()
@@ -145,18 +143,16 @@ impl<'b> GroupRows<'b> {
                 .metric
                 .check_supplies(&seed.sources)
                 .map_err(|e| e.to_string())?;
-            // A ceiling is one copy of the original objective in
+            // A cost row is one copy of the original objective in
             // native units. The master also includes every paid slack
             // and delayed column. No dense copies of those costs here.
             if budget.metric == Indicator::Cost {
-                if budget.min.is_some() {
-                    return Err("成本下限预算需要完整候选模型".into());
+                for bound in budget.min.into_iter().chain(budget.max) {
+                    check_price(bound)?;
                 }
-                if let Some(max) = budget.max {
-                    check_price(max)?;
-                }
-                ceilings.push(i);
+                cost_rows.push(i);
                 rows.push(SideRow {
+                    min: budget.min,
                     max: budget.max,
                     cost_weight: 1.,
                     ..Default::default()
@@ -164,7 +160,8 @@ impl<'b> GroupRows<'b> {
                 continue;
             }
             let evaluator = Evaluator::new(&budget.metric);
-            let meter = evaluator.meter_key()?;
+            let keys = evaluator.meter_keys()?;
+            let mut slopes = AIndexMap::default();
             let mut activities = Flow::default();
             for (id, spec) in &seed.flows {
                 let amount = evaluator
@@ -185,15 +182,23 @@ impl<'b> GroupRows<'b> {
             for ((location, group), chunk) in
                 groups.clone().zip(coefficients.chunks_exact_mut(width))
             {
-                if meter == Some(DualVar::Electricity)
-                    && !group.electricity_is_load()
-                    && group.has_pending_combos()
-                    && evaluator.rate_weight(location).is_some()
-                {
-                    return Err(format!(
-                        "{} 的延迟列无法确认用电方向，需要完整候选模型",
-                        group.machine.id
-                    ));
+                if !keys.is_empty() && group.has_pending_combos() {
+                    for key in &keys {
+                        let Some(weights) = evaluator.slopes(location, key) else {
+                            continue;
+                        };
+                        let Some(weight) = group.meter_slope(key, weights)? else {
+                            continue;
+                        };
+                        if slopes
+                            .insert((location, key), weight)
+                            .is_some_and(|old| old != weight)
+                        {
+                            return Err(format!(
+                                "{location:?} 的 {key:?} 在不同延迟列上分向计量，无法共用价格，需要完整候选模型"
+                            ));
+                        }
+                    }
                 }
                 let recipe = match &group.activity {
                     Activity::Recipe(id) => Some(id),
@@ -231,8 +236,23 @@ impl<'b> GroupRows<'b> {
             if let Some(price) = penalty {
                 check_price(price)?;
             }
-            if let Some(key) = meter {
-                meters.entry(key).or_default().push(Meter {
+            if !keys.is_empty() {
+                for ((site, key), weight) in slopes {
+                    if weight == 0. {
+                        continue;
+                    }
+                    let scaled = weight * scale;
+                    if !scaled.is_finite() || scaled == 0. {
+                        return Err(format!("{key:?} 预算权重超出浮点范围"));
+                    }
+                    rates
+                        .entry(site.cloned())
+                        .or_default()
+                        .entry(key.clone())
+                        .or_default()
+                        .push((i, scaled));
+                }
+                meters.push(Meter {
                     row: i,
                     scale,
                     evaluator,
@@ -253,7 +273,8 @@ impl<'b> GroupRows<'b> {
                 width,
                 coefficients,
                 meters,
-                ceilings,
+                rates,
+                cost_rows,
             },
         ))
     }
@@ -270,21 +291,21 @@ impl<'b> GroupRows<'b> {
         side: &[f64],
         run: impl FnOnce(&Flow<DualVar>) -> R,
     ) -> Result<R, String> {
-        if self.meters.is_empty() {
+        if self.rates.is_empty() {
             return Ok(run(prices));
         }
+        let Some(rates) = self.rates.get(&site.cloned()) else {
+            return Ok(run(prices));
+        };
         let mut changes = Vec::new();
-        for (key, meters) in &self.meters {
+        for (key, terms) in rates {
             let original = prices.get(key).copied();
             let mut sum = CompensatedSum::default();
             sum.add(original.unwrap_or_default());
-            for meter in meters {
-                let Some(weight) = meter.evaluator.rate_weight(site) else {
-                    continue;
-                };
-                let dual = side[meter.row];
-                let price = dual * (meter.scale * weight);
-                if !price.is_finite() || (price == 0. && dual != 0. && weight != 0.) {
+            for &(row, weight) in terms {
+                let dual = side[row];
+                let price = dual * weight;
+                if !price.is_finite() || (price == 0. && dual != 0.) {
                     return Err(format!("{key:?} 预算的边际价格超出浮点范围"));
                 }
                 sum.add(price);
@@ -325,8 +346,8 @@ impl<'b> GroupRows<'b> {
     ) -> Result<(), Failure<K>> {
         let mut side =
             Cow::Borrowed(&self.coefficients[group * self.width..(group + 1) * self.width]);
-        if !self.meters.is_empty() || !self.ceilings.is_empty() {
-            for meter in self.meters.values().flatten() {
+        if !self.meters.is_empty() || !self.cost_rows.is_empty() {
+            for meter in &self.meters {
                 side.to_mut()[meter.row] = meter.scale
                     * meter
                         .evaluator
@@ -340,7 +361,7 @@ impl<'b> GroupRows<'b> {
             };
             let mut rc = CompensatedSum::default();
             rc.add(cost);
-            for &i in &self.ceilings {
+            for &i in &self.cost_rows {
                 rc.add(-quote.side[i] * spec.cost);
             }
             for (key, &value) in &spec.coefficients {

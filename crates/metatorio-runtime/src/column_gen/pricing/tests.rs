@@ -684,12 +684,16 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                             _ => ((index * 43 + sample * 7) % 17) as f64 - 8.,
                         };
                 }
-                for (phase_one, shadow, adjustment) in
-                    [(true, 0.), (false, 0.), (true, 1.75), (false, 0.25)]
-                        .into_iter()
-                        .flat_map(|(phase, shadow)| {
-                            [0., -7., 3.].map(|delta| (phase, shadow, delta))
-                        })
+                for (phase_one, shadow, adjustment) in [
+                    (true, 0.),
+                    (false, 0.),
+                    (true, 1.75),
+                    (false, 0.25),
+                    (true, -0.75),
+                    (false, -1.75),
+                ]
+                .into_iter()
+                .flat_map(|(phase, shadow)| [0., -7., 3.].map(|delta| (phase, shadow, delta)))
                 {
                     let mut quotes = vec![None; vars.len()];
                     let mut objective = Objective::uncapped(phase_one);
@@ -717,7 +721,7 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                                 let extra = rate.abs() * penalty;
                                 let charge = if phase_one { 0. } else { extra } + shadow * extra;
                                 expected += charge;
-                                scale += charge;
+                                scale += charge.abs();
                             }
                         }
                         let close = quotes[i].map_or(expected >= -1e-11 * scale, |rc| {

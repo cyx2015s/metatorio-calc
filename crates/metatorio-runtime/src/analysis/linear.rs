@@ -234,28 +234,15 @@ impl<'a> WeightsByKind<'a> {
         weights
     }
 
-    /// Inspect the same rate indices used by activity(), including units.
-    /// A new equipment or supply selector needs no pricing allow-list.
+    /// Slopes against the signed physical flow on each side of zero.
+    /// A missing term contributes zero, including an output-only meter
+    /// on an absorbing column. Keep both until the family signs are known.
     #[cfg(feature = "highs")]
-    pub(super) fn needs_power_price(&self) -> Result<bool, &'static str> {
-        if self
-            .inputs
-            .keys()
-            .chain(self.outputs.keys())
-            .any(|(_, key)| !matches!(key, DualVar::Electricity))
-        {
-            return Err("自定义预算含依赖具体生产流的项，需要完整候选模型");
-        }
-        Ok(!self.inputs.is_empty() || !self.outputs.is_empty())
-    }
-
-    #[cfg(feature = "highs")]
-    pub(super) fn draw_weight(&self, loc: Option<&Location>) -> Option<f64> {
-        let key = (loc, &DualVar::Electricity);
-        self.inputs
-            .get(&key)
-            .copied()
-            .or_else(|| self.outputs.contains_key(&key).then_some(0.))
+    pub(super) fn slopes(&self, loc: Option<&Location>, key: &DualVar) -> Option<[f64; 2]> {
+        let input = self.inputs.get(&(loc, key)).copied();
+        let output = self.outputs.get(&(loc, key)).copied();
+        (input.is_some() || output.is_some())
+            .then_some([-input.unwrap_or_default(), output.unwrap_or_default()])
     }
 
     pub(super) fn equipment(

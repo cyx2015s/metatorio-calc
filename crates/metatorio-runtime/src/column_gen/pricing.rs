@@ -129,6 +129,51 @@ impl PricingGroup {
         }
     }
 
+    /// A single local price is exact for both signs only if their slopes
+    /// agree. Otherwise the complete pending family must certify one side.
+    /// Pollution from a scalable recipe is the signed operating term times
+    /// nonnegative consumption and pollution multipliers. Expanded families
+    /// have already recorded both directions over every physical loadout.
+    pub(super) fn meter_slope(
+        &self,
+        key: &DualVar,
+        [input, output]: [f64; 2],
+    ) -> Result<Option<f64>, String> {
+        if input == output {
+            return Ok(Some(input));
+        }
+        let directions = match key {
+            DualVar::Electricity if self.electricity_is_load() => (true, false),
+            DualVar::Electricity => {
+                return Err(format!(
+                    "{} 的延迟列无法确认用电方向，需要完整候选模型",
+                    self.machine.id
+                ));
+            }
+            DualVar::Pollution { .. } => match &self.kernel {
+                PricingKernel::Scalable(recipe) => {
+                    let Some((_, rate)) = recipe.energy.iter().find(|(k, _)| k == key) else {
+                        return Ok(None);
+                    };
+                    (*rate < 0., *rate > 0.)
+                }
+                PricingKernel::Expanded(support) => {
+                    (support.inputs.contains(key), support.outputs.contains(key))
+                }
+            },
+            _ => return Err(format!("延迟列无法为 {key:?} 计价，需要完整候选模型")),
+        };
+        match directions {
+            (false, false) => Ok(None),
+            (true, false) => Ok(Some(input)),
+            (false, true) => Ok(Some(output)),
+            (true, true) => Err(format!(
+                "{} 的 {key:?} 可正可负，分向计量需要完整候选模型",
+                self.machine.id
+            )),
+        }
+    }
+
     pub(super) fn materialize(&self, combo_idx: usize) -> Mechanic {
         self.materialize_loadout(combo_idx, None)
     }
@@ -756,7 +801,10 @@ fn scan_recipe_prices(
         + fast.energy.len()
         + quality_count(ctx);
     let guard = (64. + 4. * width as f64) * f64::EPSILON;
-    if fixed.nonnegative(guard)
+    // Zero item prices cannot rule out profit from the output throughput
+    // charge itself when a cost minimum reverses its sign.
+    if item_penalty >= 0.
+        && fixed.nonnegative(guard)
         && power.nonnegative(guard)
         && emissions.nonnegative(guard)
         && fast.base_rate >= 0.0

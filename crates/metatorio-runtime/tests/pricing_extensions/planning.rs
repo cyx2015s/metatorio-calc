@@ -397,7 +397,7 @@ fn an_imported_unavailable_backend_cannot_pass_as_a_trivial_solution() {
 }
 
 #[test]
-fn soft_machine_caps_use_the_selected_pricer_but_a_cost_floor_needs_the_full_model() {
+fn soft_machine_caps_and_hard_cost_floors_use_the_selected_pricer() {
     let provider = Arc::new(First::default());
     let mut rt = fixture(custom(provider.clone()), false, false);
     use super::budget_proof::install;
@@ -418,7 +418,7 @@ fn soft_machine_caps_use_the_selected_pricer_but_a_cost_floor_needs_the_full_mod
     assert_eq!(cost, 6.);
     assert!(stats.added_columns > 0 && provider.cost.load(Ordering::SeqCst) > before);
 
-    let check = |rt: &mut Runtime, eligible: bool| {
+    let check = |rt: &mut Runtime| {
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             mode.install(rt);
             for report in [
@@ -441,7 +441,7 @@ fn soft_machine_caps_use_the_selected_pricer_but_a_cost_floor_needs_the_full_mod
                         report.plan.method,
                         solve::PlanMethod::ColumnGeneration { .. }
                     ),
-                    eligible && mode == PlanMode::Optimized,
+                    mode == PlanMode::Optimized,
                     "{report:?}"
                 );
                 assert_eq!(
@@ -450,13 +450,13 @@ fn soft_machine_caps_use_the_selected_pricer_but_a_cost_floor_needs_the_full_mod
                         .iter()
                         .filter(|n| n.contains("预算") && n.contains("列生成"))
                         .count(),
-                    usize::from(!eligible && mode == PlanMode::Optimized),
+                    0,
                     "{report:?}"
                 );
             }
         }
     };
-    check(&mut rt, true);
+    check(&mut rt);
     // A cap is a test on the *minimum* penalized cost.
     install(
         &mut rt,
@@ -470,7 +470,7 @@ fn soft_machine_caps_use_the_selected_pricer_but_a_cost_floor_needs_the_full_mod
             },
         ],
     );
-    check(&mut rt, true);
+    check(&mut rt);
     // A floor changes that minimum (four would be feasible without it).
     // Neither explicit call may silently substitute another model.
     install(
@@ -482,6 +482,12 @@ fn soft_machine_caps_use_the_selected_pricer_but_a_cost_floor_needs_the_full_mod
             penalty: None,
         }],
     );
-    rejected_before_master(&rt, "成本");
-    check(&mut rt, false);
+    let f = rt.solve_snapshot_inputs(P, F).unwrap();
+    let u = rt.universe_snapshot_inputs(P, U).unwrap();
+    assert_eq!(solve_autoplan_column_gen(&f, |_, _| {}).unwrap().1, 6.);
+    assert_eq!(
+        solve_universe_autoplan_column_gen(&u, |_, _| {}).unwrap().1,
+        6.
+    );
+    check(&mut rt);
 }

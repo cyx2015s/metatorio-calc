@@ -1,5 +1,5 @@
-//! Delayed pricing of orbital cargo. A negative reduced cost needs at least
-//! one positive contribution to the dual dot product (costs are nonnegative).
+//! With nonnegative effective cost, an improving cargo route needs at least
+//! one positive contribution to the dual dot product.
 //! Visit only those directions. A negative launch-capacity dual is special:
 //! even an item absent from all rows could improve the objective.
 
@@ -92,54 +92,85 @@ impl CargoRoutes {
         duals: &AIndexMap<LocatedDualVar, f64>,
         objective: super::limits::Objective,
     ) -> Result<Vec<(LocatedMechanic, f64)>, String> {
-        let mut winners = Vec::new();
-        for (trigger, &pi) in duals {
-            crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-            if pi == 0.0 {
-                continue;
+        let quote = |trigger: Option<&LocatedDualVar>,
+                     planet: &Location,
+                     item: &IdWithQuality,
+                     route: Route|
+         -> Result<Option<f64>, String> {
+            let Some(&data) = self.items.get(&item.id) else {
+                return Ok(None);
+            };
+            let Some(&mult) = self.qualities.get(&item.quality) else {
+                return Ok(None);
+            };
+            if !self.pending(route, planet, item, data) {
+                return Ok(None);
             }
-            let offer =
-                |planet: &Location, item: &IdWithQuality, route: Route| -> Result<(), String> {
-                    let Some(&data) = self.items.get(&item.id) else {
-                        return Ok(());
-                    };
-                    let Some(&mult) = self.qualities.get(&item.quality) else {
-                        return Ok(());
-                    };
-                    if !self.pending(route, planet, item, data) {
-                        return Ok(());
-                    }
-                    let (terms, cost) = data.column(route, planet, item, mult, &self.costs)?;
-                    let weighted = objective.factor * cost;
-                    let mut scale = 1.0 + weighted.abs();
-                    let mut reduced = metatorio_solver::CompensatedSum::default();
-                    reduced.add(weighted);
-                    let mut owner = false;
-                    for (key, coefficient) in terms {
-                        let value = duals.get(&key).copied().unwrap_or(0.0) * coefficient;
-                        // Several terms can trigger the same route. Price it only
-                        // from the first favorable term, in column order.
-                        if !owner && value > 0.0 {
-                            if &key != trigger {
-                                return Ok(());
+            let (terms, cost) = data.column(route, planet, item, mult, &self.costs)?;
+            let weighted = objective.factor * cost;
+            let mut scale = 1.0 + weighted.abs();
+            let mut reduced = metatorio_solver::CompensatedSum::default();
+            reduced.add(weighted);
+            let mut owner = trigger;
+            for (key, coefficient) in terms {
+                let value = duals.get(&key).copied().unwrap_or(0.0) * coefficient;
+                // Several terms can trigger the same route. Price it only
+                // from the first favorable term, in column order.
+                if value > 0.
+                    && let Some(expected) = owner.take()
+                    && &key != expected
+                {
+                    return Ok(None);
+                }
+                reduced.add(-value);
+                scale += value.abs();
+            }
+            let rc = reduced.value();
+            if !scale.is_finite() || !rc.is_finite() {
+                return Err("运输检验数溢出".into());
+            }
+            Ok(super::improves(rc, objective.direct(cost)).then_some(rc / scale))
+        };
+        let mut winners = Vec::new();
+        if objective.factor < 0.
+            && (self.costs.rocket_export_per_kg > 0.
+                || self.costs.orbital_drop_per_stack > 0.
+                || self.costs.orbital_drop_spoil_penalty > 0.)
+        {
+            // A cost floor can give a negative quote even when the item,
+            // both sites and the lift class all have zero price. Stream
+            // pending routes, stopping early only with actual improvements.
+            // Only admitted columns are removed; an empty result therefore
+            // certifies a complete scan, including the last rare quality.
+            for planet in &self.planets {
+                for name in self.items.keys() {
+                    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+                    for quality in self.qualities.keys() {
+                        let item = IdWithQuality::new(name, quality);
+                        for route in [Route::Drop, Route::Export] {
+                            if let Some(rc) = quote(None, planet, &item, route)? {
+                                winners.push((route.mechanic(planet, item.clone()), rc));
+                                if winners.len() >= super::MIN_ROUTE_BATCH {
+                                    return Ok(winners);
+                                }
                             }
-                            owner = true;
                         }
-                        reduced.add(-value);
-                        scale += value.abs();
                     }
-                    let rc = reduced.value();
-                    if !scale.is_finite() || !rc.is_finite() {
-                        return Err("运输检验数溢出".into());
-                    }
-                    if super::improves(rc, objective.direct(cost)) {
-                        let mechanic = route.mechanic(planet, item.clone());
-                        winners.push((mechanic, rc / scale));
+                }
+            }
+        } else {
+            for (trigger, &pi) in duals {
+                crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+                if pi == 0.0 {
+                    continue;
+                }
+                self.visit_direction(trigger, pi > 0., |planet, item, route| {
+                    if let Some(rc) = quote(Some(trigger), planet, item, route)? {
+                        winners.push((route.mechanic(planet, item.clone()), rc));
                     }
                     Ok(())
-                };
-
-            self.visit_direction(trigger, pi > 0., offer)?;
+                })?;
+            }
         }
         Ok(winners)
     }
@@ -198,6 +229,56 @@ fn signed_sparse_pricing_matches_every_route_exactly_once() {
     ];
     // 3^5 assignments. Missing rows (including every rare item) have zero dual.
     check_sparse_prices(&pool, &columns, &rows);
+}
+
+#[test]
+fn negative_cost_reprices_every_pending_quality_across_batches() {
+    use metatorio_data::store::PrototypeStore;
+    let count = super::MIN_ROUTE_BATCH + 1;
+    let mut data = serde_json::json!({
+        "quality":{"normal":{"level":0},"rare":{"level":2}},
+        "item":{}
+    });
+    for i in 0..count {
+        data["item"][format!("part-{i}")] = serde_json::json!({"weight":1000,"stack_size":1});
+    }
+    let store = PrototypeStore::load(&data).unwrap();
+    let lifts = crate::solve::rockets::Lifts::compile(&store, &crate::UniverseFrame::default());
+    let site = Location::planet("test");
+    let mut pool = CargoRoutes::new(
+        &store,
+        vec![site.clone()],
+        &["normal".into(), "rare".into()],
+        crate::document::OrbitalTransportCosts {
+            rocket_export_per_kg: 1.,
+            orbital_drop_per_stack: 1.,
+            ..Default::default()
+        },
+        &lifts,
+    );
+    let disabled = Route::Drop.mechanic(&site, IdWithQuality::new("part-0", "rare"));
+    assert!(pool.remove(&disabled));
+    let mut objective = super::limits::Objective::uncapped(true);
+    objective.factor = -1.;
+    let mut seen = 0;
+    while seen < 4 * count - 1 {
+        let batch = pool
+            .price_candidates(&AIndexMap::default(), objective)
+            .unwrap();
+        assert!(!batch.is_empty() && batch.len() <= super::MIN_ROUTE_BATCH);
+        for (mechanic, rc) in batch {
+            assert_eq!(rc, -0.5);
+            assert!(pool.remove(&mechanic), "duplicate or disabled {mechanic:?}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 4 * count - 1);
+    assert!(pool.at(&site).next().is_none());
+    assert!(
+        pool.price_candidates(&AIndexMap::default(), objective)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -324,7 +405,14 @@ fn check_sparse_prices(
                 duals.insert(row.clone(), price * scale);
             }
         }
-        for (phase_one, shadow) in [(false, 0.), (true, 0.), (false, 0.25), (true, 2.)] {
+        for (phase_one, shadow) in [
+            (false, 0.),
+            (true, 0.),
+            (false, 0.25),
+            (true, 2.),
+            (false, -1.75),
+            (true, -0.75),
+        ] {
             let mut objective = super::limits::Objective::uncapped(phase_one);
             objective.factor += shadow;
             let mut quotes = pool.price_candidates(&duals, objective).unwrap();

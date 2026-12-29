@@ -393,40 +393,37 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Separate the family constant from the signed flow that remains on
-    /// delayed loads. Generators, fuel assignments and purchases are seeds.
-    /// The electrical input uses a sign proof. Pollution measures the
-    /// signed coefficient directly, including absorption.
+    /// Only meter rates for which every delayed activity can prove a
+    /// common price at each site. Cargo and auxiliary conversions do not
+    /// carry these resources. Retain physical columns for other selectors.
     #[cfg(feature = "highs")]
-    pub(crate) fn meter_key(&self) -> Result<Option<DualVar>, &'static str> {
+    pub(crate) fn meter_keys(&self) -> Result<Vec<DualVar>, &'static str> {
         use Indicator::*;
         Ok(match self.kind {
-            Cost | ExternalCost | Supply(_) | Machines | Machine(_) => None,
-            Pollution(name) => Some(DualVar::Pollution { name: name.clone() }),
-            Power => Some(DualVar::Electricity),
-            Linear(_) => self
-                .weights
-                .as_ref()
-                .unwrap()
-                .needs_power_price()?
-                .then_some(DualVar::Electricity),
+            Cost | ExternalCost | Supply(_) | Machines | Machine(_) => vec![],
+            Pollution(name) => vec![DualVar::Pollution { name: name.clone() }],
+            Power => vec![DualVar::Electricity],
+            Linear(metric) => {
+                let mut keys = metatorio_solver::AIndexSet::default();
+                for term in &metric.terms {
+                    if let Measure::NetInput(key) | Measure::NetOutput(key) = &term.measure {
+                        if !matches!(key, DualVar::Electricity | DualVar::Pollution { .. }) {
+                            return Err("自定义预算含依赖具体生产流的项，需要完整候选模型");
+                        }
+                        keys.insert(key);
+                    }
+                }
+                keys.into_iter().cloned().collect()
+            }
         })
     }
 
-    /// Multiplier of the signed flow at this site. For electrical loads
-    /// E <= 0, a measurement of w MW input is -w E. Some(0) still needs
-    /// the sign proof for an output-only measurement at this site.
     #[cfg(feature = "highs")]
-    pub(crate) fn rate_weight(&self, location: Option<&Location>) -> Option<f64> {
+    pub(crate) fn slopes(&self, location: Option<&Location>, key: &DualVar) -> Option<[f64; 2]> {
         match self.kind {
-            Indicator::Power => Some(-1. / WATTS_PER_MW),
-            Indicator::Linear(_) => self
-                .weights
-                .as_ref()
-                .unwrap()
-                .draw_weight(location)
-                .map(|w| -w),
-            Indicator::Pollution(_) => Some(1.),
+            Indicator::Power => Some([-1. / WATTS_PER_MW, 0.]),
+            Indicator::Linear(_) => self.weights.as_ref().unwrap().slopes(location, key),
+            Indicator::Pollution(_) => Some([1., 1.]),
             _ => None,
         }
     }
