@@ -28,6 +28,10 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn browsing_processes(&self) -> bool {
+        self.modes.is_some()
+    }
+
     pub(super) fn open(state: &View, scope: Scope) -> Option<Self> {
         let store = state.context_store(scope.project);
         let location = matches!(scope.target, AnalysisScope::Universe(_)).then(|| {
@@ -90,6 +94,7 @@ impl Panel {
                     ui.colored_label(WARN, error);
                 }
                 let store = state.context_store(self.scope.project);
+                let labels = state.labels(self.scope.project);
                 if let Some(at) = &mut self.location {
                     if let Some(store) = store {
                         let local = self.selected.is_none_or(|f| !f.cargo);
@@ -109,7 +114,7 @@ impl Panel {
                 action = ScrollArea::vertical()
                     .id_salt(("new-production", self.selected.is_some()))
                     .max_height(height)
-                    .show(ui, |ui| self.choose(ui, store))
+                    .show(ui, |ui| self.choose(ui, store, labels))
                     .inner;
             });
         let close = !submitting && action.is_none() && (close || modal.should_close());
@@ -141,7 +146,12 @@ impl Panel {
         })
     }
 
-    fn choose(&mut self, ui: &mut Ui, store: Option<&PrototypeStore>) -> Option<AppMessage> {
+    fn choose(
+        &mut self,
+        ui: &mut Ui,
+        store: Option<&PrototypeStore>,
+        labels: Option<&metatorio_shell::app::CatalogLabels>,
+    ) -> Option<AppMessage> {
         let Some(form) = self.selected else {
             let form = menu(ui, store, self.location.as_ref())?;
             self.error = None;
@@ -180,7 +190,7 @@ impl Panel {
         let store = store?;
         match form.kind {
             ActivityKind::Local(kind) => {
-                let edit = self.modes.as_mut()?.show(ui, store, None)?;
+                let edit = self.modes.as_mut()?.show(ui, store, None, labels)?;
                 self.local(NewMechanic::new(kind).with(edit))
             }
             ActivityKind::Cargo(direction) => {

@@ -36,11 +36,11 @@ impl Axis {
     /// satisfies a filter, even if the key names a built-in field.
     fn value<'a>(&self, m: &'a FrozenProcess) -> Option<(&'a str, &'a str)> {
         let device = m.machine();
-        let id = match self {
+        let id: &'a str = match self {
             Self::Machine => &device.id,
             Self::Quality => &device.quality,
-            Self::Tile => match m.intake() {
-                Some(i) => &i.tile,
+            Self::Tile => match m.required_tile() {
+                Some(tile) => tile,
                 None => return Some(("", "无地格")),
             },
             Self::Parameter(key) => {
@@ -140,7 +140,7 @@ impl Filters {
             if !in_source(source.as_ref(), key) {
                 continue;
             }
-            tiles |= mode.intake().is_some();
+            tiles |= mode.required_tile().is_some();
             if source.is_some() {
                 for f in mode.facets() {
                     params.insert(&f.key, &f.label);

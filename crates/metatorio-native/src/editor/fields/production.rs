@@ -159,6 +159,10 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    pub(super) fn browsing_processes(&self) -> bool {
+        matches!(self.choices, Choices::Modes(_))
+    }
+
     pub(super) fn open(ui: &mut Ui, store: &PrototypeStore, row: Row<'_>) -> Option<Self> {
         let field = ui
             .horizontal_wrapped(|ui| {
@@ -185,11 +189,12 @@ impl Picker {
         store: &PrototypeStore,
         rows: Rows<'_>,
         row: Row<'_>,
+        labels: Option<&metatorio_shell::app::CatalogLabels>,
     ) -> Option<Edit> {
         ui.separator();
         match &mut self.choices {
             Choices::Names(names, trial) => names.show(ui, store, rows, row, trial),
-            Choices::Modes(modes) => modes.show(ui, store, Some((rows, row))),
+            Choices::Modes(modes) => modes.show(ui, store, Some((rows, row)), labels),
         }
     }
 }

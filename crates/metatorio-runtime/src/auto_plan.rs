@@ -391,7 +391,11 @@ fn enumerate_processes(
     out: &mut Vec<LocalActivity>,
 ) -> Result<(), String> {
     for (key, mode) in metatorio_core::Processes::modes(store) {
-        if mode.intake().is_some() || !mode.grades().all(|q| grades.iter().any(|grade| grade == q))
+        if mode.intake_rate().is_some()
+            || mode
+                .required_tile()
+                .is_some_and(|tile| !environment.site.permits_tile(tile))
+            || !mode.grades().all(|q| grades.iter().any(|grade| grade == q))
         {
             continue;
         }
@@ -421,8 +425,11 @@ fn enumerate_tiles<'a>(
     out: &mut Vec<LocalActivity>,
 ) -> Result<metatorio_solver::AIndexSet<&'a str>, String> {
     // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
-    let generated = environment.site.terrain();
-    if generated.is_some_and(|tiles| tiles.is_empty()) {
+    if environment
+        .site
+        .terrain()
+        .is_some_and(|tiles| tiles.is_empty())
+    {
         return Ok(Default::default());
     }
     let processes = metatorio_core::Processes::active(store);
@@ -431,7 +438,7 @@ fn enumerate_tiles<'a>(
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
         metatorio_tasks::check_cancelled()?;
-        if generated.is_some_and(|tiles| !tiles.contains(&record.name)) {
+        if !environment.site.permits_tile(&record.name) {
             continue;
         }
         let Some(tile) = record.component::<TileComponent>() else {
@@ -488,7 +495,7 @@ fn pick_intake<'a>(
     let major = quality_at(ctx, options.major_quality);
     let rate = |id: &str, grade: &str| {
         let (key, mode) = family.get(id, grade)?;
-        (!environment.exclusions.blocks_process(key)).then_some(mode.intake()?.rate)
+        (!environment.exclusions.blocks_process(key)).then_some(mode.intake_rate()?)
     };
     let candidates = family
         .machines()

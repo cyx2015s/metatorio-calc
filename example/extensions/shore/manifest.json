@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "kind": "factorio-processes",
+  "id": "shore",
+  "revision": 1,
+  "title": "沿岸收集器",
+  "description": "按水域和网具选择采藻、捕鱼或采珠，同一台设备每次只用一种网具",
+  "script": "shore.lua"
+}

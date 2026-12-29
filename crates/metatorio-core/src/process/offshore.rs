@@ -1,7 +1,7 @@
 //! Water, lava and other shore intakes. The tile supplies the fluid,
 //! equipment supplies flow, power, drain and emissions. The identity
 //! carries no cached coefficients. All hosts use the same choice codec.
-use super::{FrozenProcess, Intake, Mechanism, Physical, ProcessKey, ProcessMechanic, Support};
+use super::{FrozenProcess, Mechanism, Physical, ProcessKey, ProcessMechanic, Support, Terrain};
 use crate::{DualVar, Flow, LocalActivity, NORMAL_QUALITY, Temperature, energy::pump_load};
 use metatorio_data::{
     OffshorePumpComponent, QualityComponent, TileComponent,
@@ -131,9 +131,9 @@ impl Physical for Choice {
             facets: Box::new([]),
             net,
             items_per_second: 0.,
-            intake: Some(Intake {
+            terrain: Some(Terrain {
                 tile: self.tile,
-                rate,
+                intake_rate: Some(rate),
             }),
             returns: Box::new([]),
         }))

@@ -477,8 +477,7 @@ impl<'s> Sites<'s> {
 
     fn for_device(&self, machine: PrototypeRecord<'_>, tile: Option<&str>) -> Requirement {
         let supports = |site: &crate::planet::BuildSite| {
-            tile.is_none_or(|t| site.terrain().is_some_and(|terrain| terrain.contains(t)))
-                && site.allows(machine)
+            tile.is_none_or(|t| site.permits_tile(t)) && site.allows(machine)
         };
         let orbit = supports(&self.platform);
         Requirement::Sites(
@@ -521,12 +520,9 @@ fn device_outputs(store: &PrototypeStore) -> HashMap<Accessible, Vec<Requirement
                 .filter_map(|(flow, ..)| Accessible::from_flow(flow)),
         );
         let mut needs: Vec<_> = needs.into_iter().map(Requirement::Node).collect();
-        let tile = mode.intake().map(|site| site.tile.as_str());
+        let tile = mode.required_tile();
         if let Some(machine) = store.entity(&mode.machine.id)
-            && (tile.is_some()
-                || machine.component::<EntityComponent>().is_some_and(|e| {
-                    !e.surface_conditions.is_empty() || !e.tile_buildability_rules.is_empty()
-                }))
+            && (tile.is_some() || crate::planet::BuildSite::constrained(machine))
         {
             needs.push(
                 sites

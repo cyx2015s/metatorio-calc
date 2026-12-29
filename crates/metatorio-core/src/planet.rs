@@ -161,6 +161,24 @@ impl<'s> BuildSite<'s> {
         self.available_tiles.as_ref()
     }
 
+    /// Unknown terrain on an explicit site cannot supply a required tile.
+    /// Ignoring surface conditions disables the terrain check as well.
+    pub fn permits_tile(&self, tile: &str) -> bool {
+        self.terrain().is_none_or(|set| set.contains(tile))
+    }
+
+    /// Conditions which require a concrete location witness in the
+    /// accessibility graph, even when a mode does not name a tile.
+    pub(crate) fn constrained(record: PrototypeRecord<'_>) -> bool {
+        record.component::<EntityComponent>().is_some_and(|e| {
+            !e.surface_conditions.is_empty()
+                || !e.tile_buildability_rules.is_empty()
+                || e.collision_mask
+                    .as_ref()
+                    .is_some_and(|m| !m.layers.is_empty())
+        })
+    }
+
     pub fn allows_ground(&self) -> bool {
         !self.is_platform || self.available_tiles.is_none()
     }

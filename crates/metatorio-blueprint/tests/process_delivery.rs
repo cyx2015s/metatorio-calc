@@ -36,6 +36,7 @@ impl Mechanism for Loop {
     fn expand(&self, _: &PrototypeCatalog, id: &Self::Choice) -> Result<Process, String> {
         assert_eq!(id, "recycle");
         Ok(Process {
+            required_tile: None,
             machine: "sieve".into(),
             watts: 1_000.,
             ports: vec![

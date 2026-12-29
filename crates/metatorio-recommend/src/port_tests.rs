@@ -590,6 +590,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
             let die = DualVar::Item("die".into());
             Ok(Process {
                 machine: "screen".into(),
+                required_tile: None,
                 watts: 25.,
                 ports: vec![(die.clone(), -2.), (die, returns), (steam(165), 1.)],
             })

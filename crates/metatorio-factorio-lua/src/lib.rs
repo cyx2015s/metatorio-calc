@@ -1,9 +1,9 @@
 //! Compile finite Factorio modes at catalog publication. Scripts can name
-//! public material ports and electrical demand. The native physical checks
-//! still own equipment, surface heat, cost, and the accepted resource set.
+//! public material ports, a required tile and electrical demand. The native
+//! checks still own placement, surface heat, cost and the accepted resources.
 use ecs_app::App;
 use metatorio_data::{
-    FluidComponent, ItemComponent, QualityComponent,
+    FluidComponent, ItemComponent, QualityComponent, TileComponent,
     store::{PrototypeCatalog, PrototypeGroup},
 };
 use metatorio_games::Provider;
@@ -70,6 +70,9 @@ fn lookup(store: &PrototypeCatalog, table: &str, key: &str) -> Result<Value, Str
         "fluid" => store.get(PrototypeGroup::Fluid, key)
             .and_then(|r| r.component::<FluidComponent>())
             .map(|f| json!({"default_temperature": f.default_temperature, "max_temperature": f.max_temperature()})),
+        "tile" => store.get(PrototypeGroup::Tile, key)
+            .and_then(|r| r.component::<TileComponent>())
+            .map(|tile| json!({"fluid":tile.fluid})),
         "quality" => store.get(PrototypeGroup::Quality, key)
             .and_then(|r| r.component::<QualityComponent>())
             .map(|q| json!({"level":q.level, "default_multiplier":q.default_multiplier()})),
@@ -89,12 +92,20 @@ struct Mode {
     machine: String,
     #[serde(default = "normal")]
     quality: String,
+    #[serde(default, deserialize_with = "required_tile")]
+    required_tile: Option<String>,
     watts: Number,
     ports: Vec<Port>,
 }
 
 fn normal() -> String {
     "normal".into()
+}
+
+// Only omission means unrestricted. A failed api.lookup returns api.null,
+// which must never turn a missing site into permission to operate anywhere.
+fn required_tile<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 // A declaration is deliberately narrower than the internal DualVar enum.
@@ -164,6 +175,7 @@ impl Mode {
             facets: self.facets,
             process: Process {
                 machine: IdWithQuality::new(self.machine, self.quality),
+                required_tile: self.required_tile,
                 watts: scalar(self.watts)?,
                 ports: self
                     .ports

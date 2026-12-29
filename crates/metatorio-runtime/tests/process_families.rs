@@ -7,6 +7,8 @@
 mod facets;
 #[path = "support/planner.rs"]
 mod planner;
+#[path = "process_families/terrain.rs"]
+mod terrain;
 
 use ecs_app::App;
 use metatorio_core::{
@@ -64,6 +66,7 @@ fn item(name: &str) -> DualVar {
 struct Sorter {
     calls: Arc<AtomicUsize>,
     fault: &'static str,
+    tile: Option<&'static str>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Copy)]
@@ -98,6 +101,7 @@ impl Mechanism for Sorter {
             Drive::Quiet => (1., 0.5e6),
         };
         let mut p = Process {
+            required_tile: self.tile.map(str::to_owned),
             machine: "sorter".into(),
             watts,
             ports: vec![
@@ -550,6 +554,7 @@ impl Mechanism for Heater {
     }
     fn expand(&self, _: &PrototypeCatalog, _: &Self::Choice) -> Result<Process, String> {
         Ok(Process {
+            required_tile: None,
             machine: "sorter".into(),
             watts: 0.,
             ports: vec![
@@ -634,6 +639,7 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
         fn expand(&self, _: &PrototypeCatalog, _: &Self::Choice) -> Result<Process, String> {
             let rare = DualVar::Item(metatorio_core::IdWithQuality::new("die", "rare"));
             Ok(Process {
+                required_tile: None,
                 machine: "sorter".into(),
                 watts: 0.,
                 ports: vec![
@@ -765,6 +771,7 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
                             title: "Cycle".into(),
                             facets: vec![],
                             process: Process {
+                                required_tile: None,
                                 machine: "sorter".into(),
                                 watts: 0.,
                                 ports: vec![

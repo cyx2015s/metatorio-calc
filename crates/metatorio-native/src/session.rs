@@ -18,7 +18,11 @@ use metatorio_shell::{
 };
 use std::{
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -53,6 +57,7 @@ struct NativeHost {
     state: AppState,
     temp: tempfile::TempDir,
     tx: mpsc::Sender<Event>,
+    labels_changed: AtomicBool,
     ctx: Context,
 }
 
@@ -88,7 +93,12 @@ impl Host for NativeHost {
                 });
                 self.notify(Event::Errors(errors));
             }
-            "contexts-changed" | "document-changed" => self.ctx.request_repaint(),
+            "contexts-changed" => {
+                // A locale can be installed without replacing the game store.
+                self.labels_changed.store(true, Ordering::Release);
+                self.ctx.request_repaint();
+            }
+            "document-changed" => self.ctx.request_repaint(),
             _ => {}
         }
     }
@@ -166,6 +176,7 @@ impl Session {
             state,
             temp: tempfile::tempdir().map_err(|e| e.to_string())?,
             tx,
+            labels_changed: AtomicBool::new(false),
             ctx: ctx.clone(),
         });
         Ok(Self {
@@ -395,6 +406,9 @@ impl Session {
             }
         }
         let host = self.host.clone();
+        if host.labels_changed.swap(false, Ordering::AcqRel) {
+            self.view.discard_labels();
+        }
         self.waiting.extend(self.rx.try_iter());
         let available = host.state.try_read(|runtime| {
             if self.view.version != runtime.input_version() {
@@ -411,7 +425,8 @@ impl Session {
             Ok(Some(next)) => {
                 // Dropping the previous view can release the last references
                 // to old component pages or game data. Keep it off the lock.
-                if let Some(view) = next {
+                if let Some(mut view) = next {
+                    view.retain_labels(&mut self.view);
                     if self.show_processes {
                         // The editor won't render this frame, but its published
                         // readings are still accessible through Editor::cost.
@@ -456,6 +471,15 @@ impl Session {
             return None;
         }
         let intent = self.editor.show(ctx, &self.view);
+        if let Some(project) = self.editor.search_project()
+            && let Some(load) = self.view.request_labels(project)
+        {
+            let host = self.host.clone();
+            self.workers.spawn_blocking(move || {
+                load(&host.state);
+                host.ctx.request_repaint();
+            });
+        }
         // At most one expansion in flight. Coalesce rapid selections to
         // the latest row rather than queueing a BFS for every click.
         if !self.preview_running

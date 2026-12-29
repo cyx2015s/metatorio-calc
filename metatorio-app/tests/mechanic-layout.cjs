@@ -29,14 +29,14 @@ async function seed(page, count, withHeat = false) {
     legendary: "传说",
   };
   const config={modules:[q('quality-module-3','rare'),q('quality-module-3','rare'),q('speed-module-3','legendary')],beacons:[{beacon:q('beacon','rare'),count:8,share:8,modules:[[q('speed-module-3','legendary'),16]]}]};
-  const mode=(id,tile,device='assembling-machine-2',quality='rare')=>({
-    process:{provider:'field/test',revision:3,id},title:'循环抽取',tile,machine:q(device,quality),
+  const mode=(id,tile,fluids,device='assembling-machine-2',quality='rare')=>({
+    process:{provider:'field/test',revision:3,id},title:'循环抽取',tile,machine:q(device,quality),fluids,
   });
   const processes=[
-    mode('{"serial":9007199254740992}', 'water'),
-    mode('{"serial":9007199254740993}', 'brine'),
-    mode('alt', 'water', 'boiler'),
-    mode('high', 'water', 'assembling-machine-2','legendary'),
+    mode('{"serial":9007199254740992}', 'water', ['water']),
+    mode('{"serial":9007199254740993}', 'brine', ['brine']),
+    mode('alt', 'water', ['water'], 'boiler'),
+    mode('high', 'water', ['water'], 'assembling-machine-2','legendary'),
     {...mode('closed', null),title:'循环回收',process:{provider:'external',revision:4,id:'closed'}},
   ];
   const variants=[
@@ -468,7 +468,7 @@ async function run() {
       await selector.getByRole('button',{name:'全部组合'}).click();
       const calls=await page.evaluate(()=>window.__layoutCalls.filter(call=>call.command==='prototype_detail').length);
       await selector.getByRole('searchbox').fill('水');
-      assert.equal(await selector.locator('.choice').count(),3,'tile search includes its native fluid name');
+      assert.equal(await selector.locator('.choice').count(),3,'search includes the localized fluid of each operating point');
       assert.ok((await selector.locator('.choice').allTextContents()).every(text=>text.includes('湖面')));
       await selector.getByRole('searchbox').fill('土地');
       assert.equal(await selector.locator('.choice').count(),0);

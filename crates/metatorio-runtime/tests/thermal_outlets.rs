@@ -52,6 +52,7 @@ impl Mechanism for Device {
     }
     fn expand(&self, _: &PrototypeCatalog, _: &String) -> Result<Process, String> {
         Ok(Process {
+            required_tile: None,
             machine: "bath".into(),
             watts: 0.,
             ports: self.0.clone(),

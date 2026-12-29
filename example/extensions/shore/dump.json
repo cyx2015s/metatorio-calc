@@ -1,0 +1,14 @@
+{
+  "planet": {
+    "nauvis": {"map_gen_settings":{"autoplace_settings":{"tile":{"settings":{"water":{}}}}}}
+  },
+  "quality": {"normal":{"level":0}},
+  "fluid": {"water":{"default_temperature":15,"max_temperature":100,"heat_capacity":"200J"}},
+  "tile": {"water":{"fluid":"water"}, "deepwater":{"fluid":"water"}},
+  "item": {
+    "algae":{"stack_size":50},
+    "raw-fish":{"stack_size":100},
+    "pearl":{"stack_size":10}
+  },
+  "container": {"shore-basket":{"inventory_size":4,"collision_box":[[0,0],[1,1]]}}
+}

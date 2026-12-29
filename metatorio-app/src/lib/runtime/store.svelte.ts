@@ -368,7 +368,7 @@ class RuntimeStore {
   /** 匹配本地化缓存的生命周期。整份替换，避免为每个目录与工序选项建立深层代理。 */
   catalogIndex = $state.raw<PublishedCatalog | null>(null);
   readonly processes = $derived(indexProcesses(this.catalogIndex?.processes ?? [],
-    (kind, name) => this.localizedName(kind, name), this.catalogIndex?.entries));
+    (kind, name) => this.localizedName(kind, name)));
 
   /**
    * 当前选中项目的可达性快照（选择器过滤用）。

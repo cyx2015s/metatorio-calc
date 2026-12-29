@@ -1,14 +1,16 @@
 //! Borrowed views over the two existing document scopes. A transport row
 //! is never presented to the local mechanic editor as a fictitious recipe.
+use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::state::read::ReadSnapshot;
 pub(crate) use metatorio_runtime::state::read::{
     ReadContent as Content, ReadRow as Row, ReadScope as Rows,
 };
 use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_shell::app::{self, AppState, CatalogLabels};
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::Arc,
+    sync::{Arc, OnceLock, Weak},
 };
 
 /// Captured while the lock is held, then rendered without a lock. If a
@@ -19,11 +21,20 @@ pub struct View {
     pub dirty_projects: BTreeSet<ProjectId>,
     pub history: HistoryStatus,
     projects: HashMap<ProjectId, ProjectInputs>,
+    // One open search at a time. Older workers may only fill their own
+    // detached slot, never the replacement catalog's label table.
+    labels: Option<LabelSlot>,
 }
 
 struct ProjectInputs {
     guard: EditGuard,
     store: Option<Arc<PrototypeStore>>,
+    catalog: Option<(String, u64)>,
+}
+
+struct LabelSlot {
+    store: Weak<PrototypeStore>,
+    ready: Arc<OnceLock<CatalogLabels>>,
 }
 
 impl View {
@@ -34,6 +45,7 @@ impl View {
             version: runtime.input_version(),
             dirty_projects: state.dirty_projects().clone(),
             history: state.history_status(),
+            labels: None,
             projects: document
                 .projects()
                 .map(|(id, _)| {
@@ -42,6 +54,11 @@ impl View {
                         ProjectInputs {
                             guard: runtime.edit_guard(id).expect("published project"),
                             store: runtime.context_arc(id).ok(),
+                            catalog: document.project(id).and_then(|project| {
+                                let key =
+                                    project.context_id().or_else(|| runtime.active_context())?;
+                                Some((key.to_owned(), runtime.installation_generation(key)?))
+                            }),
                         },
                     )
                 })
@@ -49,6 +66,54 @@ impl View {
             document,
         }
     }
+    pub(crate) fn retain_labels(&mut self, previous: &mut View) {
+        if previous.version.workspace_id() == self.version.workspace_id() {
+            self.labels = previous.labels.take();
+        }
+    }
+
+    pub(crate) fn discard_labels(&mut self) {
+        self.labels = None;
+    }
+
+    fn label_slot(&self, store: &Arc<PrototypeStore>) -> Option<&LabelSlot> {
+        self.labels
+            .as_ref()
+            .filter(|s| s.store.ptr_eq(&Arc::downgrade(store)))
+    }
+
+    pub(crate) fn labels(&self, project: ProjectId) -> Option<&CatalogLabels> {
+        let store = self.projects.get(&project)?.store.as_ref()?;
+        self.label_slot(store)?.ready.get()
+    }
+
+    /// Capture the installed store, not the active context of a later frame.
+    /// The worker has no borrow of the editor, document or runtime lock.
+    pub(crate) fn request_labels(
+        &mut self,
+        project: ProjectId,
+    ) -> Option<impl FnOnce(&AppState) + Send + use<>> {
+        let owner = self.projects.get(&project)?;
+        let store = owner.store.as_ref()?;
+        if self.label_slot(store).is_some() {
+            return None;
+        }
+        let (id, installation) = owner.catalog.clone()?;
+        let store = store.clone();
+        let ready = Arc::new(OnceLock::new());
+        self.labels = Some(LabelSlot {
+            store: Arc::downgrade(&store),
+            ready: ready.clone(),
+        });
+        Some(move |state: &AppState| {
+            if let Ok(labels) = app::catalog_labels(state, &id, &store)
+                && labels.stamp.installation == installation
+            {
+                let _ = ready.set(labels);
+            }
+        })
+    }
+
     pub fn guard(&self, project: ProjectId) -> Option<&EditGuard> {
         Some(&self.projects.get(&project)?.guard)
     }
@@ -151,7 +216,12 @@ impl Scope {
 pub(crate) trait RowText<'a> {
     fn title(self) -> &'a str;
     fn detail(self, store: Option<&PrototypeStore>) -> String;
-    fn matches(self, store: Option<&PrototypeStore>, needle: &str) -> bool;
+    fn matches(
+        self,
+        store: Option<&PrototypeStore>,
+        labels: Option<&CatalogLabels>,
+        needle: &str,
+    ) -> bool;
 }
 
 fn label(content: Content<'_>) -> &'static str {
@@ -218,8 +288,8 @@ impl<'a> RowText<'a> for Row<'a> {
                 if let Some(key) = m.process {
                     if let Some(mode) = store.and_then(|s| key.get(s).ok()) {
                         parts.push(mode.caption());
-                        if let Some(site) = mode.intake() {
-                            parts.push(format!("地格 {}", site.tile));
+                        if let Some(tile) = mode.required_tile() {
+                            parts.push(format!("地格 {tile}"));
                         }
                         parts.push(format!("{} @{}", key.provider, key.revision));
                     } else {
@@ -257,7 +327,12 @@ impl<'a> RowText<'a> for Row<'a> {
         parts.join("  ·  ")
     }
 
-    fn matches(self, store: Option<&PrototypeStore>, needle: &str) -> bool {
+    fn matches(
+        self,
+        store: Option<&PrototypeStore>,
+        labels: Option<&CatalogLabels>,
+        needle: &str,
+    ) -> bool {
         let contains = |s: &str| s.contains(needle) || s.to_lowercase().contains(needle);
         if contains(self.title())
             || contains(label(self.content))
@@ -273,7 +348,7 @@ impl<'a> RowText<'a> for Row<'a> {
                     .flatten()
                     .any(|s| contains(s))
                     || m.process.is_some_and(|key| {
-                        matches_process(key, store.and_then(|s| key.get(s).ok()), needle)
+                        matches_process(key, store.and_then(|s| key.get(s).ok()), labels, needle)
                     })
                     || m.references()
                         .quality_ids()
@@ -288,12 +363,36 @@ impl<'a> RowText<'a> for Row<'a> {
 pub(crate) fn matches_process(
     key: &metatorio_core::ProcessKey,
     mode: Option<&metatorio_core::process::FrozenProcess>,
+    labels: Option<&CatalogLabels>,
     query: &str,
 ) -> bool {
+    let names = labels.map(|l| &l.names).filter(|m| !m.is_empty());
+    let mut path = String::new();
     query.split_whitespace().all(|word| {
         let hit = |s: &str| {
             s.contains(word)
                 || (s.chars().any(char::is_uppercase) && s.to_lowercase().contains(word))
+        };
+        // A tile and a fluid may share a name. Only match translations for
+        // the actual kind, never a fallback from a different prototype group.
+        let mut named = |kind: &str, id: &str| {
+            if hit(id) {
+                return true;
+            }
+            let Some(names) = names else {
+                return false;
+            };
+            path.clear();
+            path.push_str(kind);
+            path.push('/');
+            path.push_str(id);
+            names.get(&path).is_some_and(|text| {
+                if text.contains('[') {
+                    hit(&metatorio_data::locale::plain_text(text))
+                } else {
+                    hit(text)
+                }
+            })
         };
         hit(&key.provider)
             || hit(&key.id)
@@ -302,9 +401,16 @@ pub(crate) fn matches_process(
                 .is_some_and(|n| n.parse::<u32>() == Ok(key.revision))
             || mode.is_some_and(|m| {
                 hit(m.title())
-                    || hit(&m.machine().id)
-                    || hit(&m.machine().quality)
-                    || m.intake().is_some_and(|site| hit(&site.tile))
+                    || named("entity", &m.machine().id)
+                    || named("quality", &m.machine().quality)
+                    || m.required_tile().is_some_and(|tile| named("tile", tile))
+                    || m.materials().any(|flow| match flow {
+                        DualVar::Item(item) => {
+                            named("item", &item.id) || named("quality", &item.quality)
+                        }
+                        DualVar::Fluid { name, .. } => named("fluid", name),
+                        _ => false,
+                    })
                     || m.facets()
                         .iter()
                         .any(|f| hit(&f.label) || hit(&f.text) || hit(&f.key) || hit(&f.value))
@@ -337,6 +443,67 @@ fn process_row_keeps_opaque_key_searchable_without_an_installed_catalog() {
     assert_eq!(row.title(), "device");
     assert!(row.detail(None).contains(&key));
     for needle in ["device", "rare", "external", "18446744073709551615"] {
-        assert!(row.matches(None, needle));
+        assert!(row.matches(None, None, needle));
     }
+}
+
+#[test]
+fn label_workers_follow_the_pinned_installation_and_cannot_fill_a_new_language_slot() {
+    let mut rt = Runtime::new();
+    let new = |runtime: &mut Runtime, name: &str| {
+        runtime
+            .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+                name: name.into(),
+            }))
+            .unwrap()
+            .created
+            .projects[0]
+    };
+    let pinned = new(&mut rt, "pinned");
+    let following = new(&mut rt, "following");
+    assert!(View::capture(&rt).request_labels(pinned).is_none());
+    let install = |runtime: &mut Runtime, id: &str| {
+        let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
+        runtime.install_context(id.to_owned(), store).unwrap();
+    };
+    install(&mut rt, "A");
+    install(&mut rt, "B");
+    rt.dispatch(AppMessage::Project {
+        project: pinned,
+        action: ProjectAction::SetContext {
+            context: Some("A".into()),
+        },
+    })
+    .unwrap();
+    rt.set_active_context(Some("B".into()));
+    let mut view = View::capture(&rt);
+    let old = view.request_labels(pinned).unwrap();
+    assert!(view.request_labels(pinned).is_none());
+
+    // A reinstallation does not reuse an in-flight table, even under the same ID.
+    install(&mut rt, "A");
+    let mut current = View::capture(&rt);
+    current.retain_labels(&mut view);
+    let previous_language = current.request_labels(pinned).unwrap();
+    current.discard_labels();
+    let load = current.request_labels(pinned).unwrap();
+    let mut next = View::capture(&rt);
+    next.retain_labels(&mut current);
+    assert!(next.request_labels(pinned).is_none());
+    let installation = rt.installation_generation("A").unwrap();
+    let other = rt.installation_generation("B").unwrap();
+    let state = AppState::from_runtime(rt).unwrap();
+    old(&state);
+    previous_language(&state);
+    assert!(next.labels(pinned).is_none());
+    load(&state);
+    assert_eq!(
+        next.labels(pinned).unwrap().stamp.installation,
+        installation
+    );
+    assert!(next.labels(following).is_none());
+    assert!(next.request_labels(pinned).is_none());
+    next.request_labels(following).unwrap()(&state);
+    assert_eq!(next.labels(following).unwrap().stamp.installation, other);
+    assert!(next.labels(pinned).is_none());
 }

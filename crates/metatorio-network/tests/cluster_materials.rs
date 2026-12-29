@@ -762,3 +762,124 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
     );
     assert!(!g.nodes.iter().any(|m| m.name == "expensive"));
 }
+
+/// The display title and the required terrain deliberately coincide.
+/// Only the pump abstracts a natural source. The washer still needs the
+/// pump's shipment and must remain eligible for factory partitioning.
+#[cfg(feature = "highs")]
+#[test]
+fn a_tiled_processor_still_receives_the_real_intake_shipment() {
+    use metatorio_core::{
+        DualVar, Process, ProcessKey, Temperature,
+        process::{Declaration, offshore},
+    };
+    use metatorio_games::{Games, Provider};
+    use metatorio_runtime::{
+        AppMessage, ApplicationAction, FactoryAction, MechanicAction, MechanicKind, NewMechanic,
+        ScopeAction, SelectionEdit, TableAction, TargetAction,
+        factorio::{self, processes},
+    };
+
+    let raw = json!({
+        "quality":{"normal":{"level":0}},
+        "tile":{"lake":{"fluid":"water"}},
+        "fluid":{"water":{"default_temperature":15,"max_temperature":100}},
+        "item":{"wire":{"stack_size":50}},
+        "offshore-pump":{"pump":{"pumping_speed":1,"energy_source":{"type":"void"}}},
+        "container":{"washer":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}
+    });
+    let mut app = ecs_app::App::new()
+        .add(factorio::install)
+        .add(metatorio_network::install);
+    app.provide::<Provider>(processes::compiled_provider(
+        "tidal",
+        1,
+        "washing",
+        "test",
+        |_| {
+            Ok(vec![Declaration {
+                id: "job".into(),
+                title: "地格抽取".into(),
+                facets: vec![],
+                process: Process {
+                    machine: "washer".into(),
+                    required_tile: Some("lake".into()),
+                    watts: 0.,
+                    ports: vec![
+                        (
+                            DualVar::Fluid {
+                                name: "water".into(),
+                                temperature: Temperature::from(15).point(),
+                            },
+                            -2.,
+                        ),
+                        (DualVar::Item("wire".into()), 1.),
+                    ],
+                },
+            }])
+        },
+    ));
+    let mut rt = Runtime::new();
+    rt.install_games(app.try_finish(Games::assemble).unwrap())
+        .unwrap();
+    let store =
+        PrototypeStore::load_with(&raw, |builder| rt.catalog_passes().attach(builder)).unwrap();
+    rt.install_context("test".into(), store).unwrap();
+    rt.set_active_context(Some("test".into()));
+    let new = rt
+        .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+            name: "shore".into(),
+        }))
+        .unwrap()
+        .created;
+    let (project, factory) = (new.projects[0], new.factories[0]);
+    let add = |action| AppMessage::Factory {
+        project,
+        factory,
+        action,
+    };
+    rt.dispatch(AppMessage::edit(
+        project,
+        factory,
+        ScopeAction::SetStrictSource { strict: true },
+    ))
+    .unwrap();
+    let [pump, washer] = [
+        offshore::Choice {
+            tile: "lake".into(),
+            machine: "pump".into(),
+        }
+        .key(),
+        ProcessKey::new("tidal", 1, &"job".to_owned()).unwrap(),
+    ]
+    .map(|key| {
+        let row = NewMechanic::new(MechanicKind::Process)
+            .with(MechanicAction::Select(SelectionEdit::Process(key)));
+        rt.dispatch(add(FactoryAction::AddMechanic(row)))
+            .unwrap()
+            .created
+            .mechanics[0]
+    });
+    rt.dispatch(add(FactoryAction::Table(TableAction::Target(
+        TargetAction::Add {
+            id: None,
+            flow: DualVar::Item("wire".into()),
+            amount: 1.,
+        },
+    ))))
+    .unwrap();
+    let g = graph(&rt.solve_snapshot_inputs(project, factory).unwrap());
+    let node = |id| g.nodes.iter().find(|n| n.mechanic_id == Some(id)).unwrap();
+    let (source, processor) = (node(pump), node(washer));
+    assert_eq!(source.name, "地格抽取 · lake");
+    assert_eq!(processor.name, source.name);
+    assert!(source.is_external_source);
+    assert!(!processor.is_external_source);
+    assert_eq!(
+        (source.setup_complexity, processor.setup_complexity),
+        (0., 1.)
+    );
+    let supply = g.edges.iter().find(|e| e.item == "water").unwrap();
+    assert_eq!((supply.from, supply.to), (source.id, processor.id));
+    assert!((supply.rate - 2.).abs() < 1e-9);
+}

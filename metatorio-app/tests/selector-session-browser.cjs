@@ -411,16 +411,19 @@ async function checkProcessEdits(browser, url) {
   }}});
   assert.match(await card(101).getAttribute('aria-label'), /驱动 静音 · 筛网 细筛/);
 
-  // Two modes share their caption, equipment, grade, facet display text
-  // and net rates. Only one needs a return pipe and a circulating input.
+  // Same coastal site, caption, equipment, grade, facet text and net rates.
+  // Only one needs the 15°C water loop, whose net rate is zero.
   await page.evaluate(() => {
     const mode = (id, value) => ({
-      title:'冲压', machine:{id:'press',quality:'normal'}, tile:null,
+      title:'冲压', machine:{id:'press',quality:'normal'}, tile:'coast',
+      items:['iron-plate'], fluids:id === 'cycle' ? ['water'] : [],
       process:{provider:'press',revision:3,id},
       facets:[{key:'profile',label:'档位',value,text:'节能'}],
     });
     const catalog = game.runtime.catalogIndex;
-    game.runtime.catalogIndex = {...catalog, processes:[...catalog.processes,
+    const shore = {...catalog.entries.find(e => e.kind === 'tile' && e.name === 'water'),
+      name:'coast',localized_name:'海岸'};
+    game.runtime.catalogIndex = {...catalog, entries:[...catalog.entries,shore], processes:[...catalog.processes,
       mode('single','eco-a'), mode('cycle','eco-b')]};
   });
   const press = async () => {
@@ -446,6 +449,13 @@ async function checkProcessEdits(browser, url) {
   assert.match(await point.textContent(), /输入 2\/s · 返还 2\/s/);
   assert.match(await point.textContent(), /15℃/);
   assert.equal((await writes()).length,5, 'a stale reply cannot change the preview or commit a mode');
+  const previewCount = (await reads()).length;
+  await dialog.getByRole('searchbox').fill('海岸 iron-plate 铁板');
+  assert.equal(await dialog.locator('.choice').count(),2);
+  await dialog.getByRole('searchbox').fill('coast water 水');
+  assert.equal(await dialog.locator('.choice').count(),1);
+  assert.equal(await dialog.locator('.choice').getAttribute('title'),'press/cycle@3');
+  assert.equal((await reads()).length,previewCount, 'search never expands the candidate list');
   await dialog.getByRole('searchbox').fill('profile eco-b');
   assert.equal(await dialog.locator('.choice').count(),1);
   await dialog.locator('.choice').click();
@@ -454,10 +464,21 @@ async function checkProcessEdits(browser, url) {
     {select:{role:'process',value:{provider:'press',revision:3,id:'cycle'}}});
   await page.getByRole('button',{name:'筛选',exact:true}).click();
   const filter = page.getByRole('region',{name:'机制流筛选'});
-  for (const [term,count] of [['profile eco-a',0],['profile eco-b',1]]) {
+  async function rowMatches(term,count) {
     await filter.getByLabel('即时搜索机制').fill(term);
     await filter.getByText('显示 '+count+' / 1 个机制',{exact:true}).waitFor();
   }
+  await rowMatches('profile eco-a',0);
+  await rowMatches('profile eco-b',1);
+  await rowMatches('海岸 iron-plate 铁板',1);
+  await rowMatches('coast water 水',1);
+  // Replacing the catalog may leave a reference without a translated entry.
+  await page.evaluate(() => {
+    const catalog = game.runtime.catalogIndex;
+    game.runtime.catalogIndex = {...catalog,entries:catalog.entries.filter(e => !(e.kind === 'fluid' && e.name === 'water'))};
+  });
+  await rowMatches('水',0);
+  await rowMatches('water',1);
   assert.deepEqual(errors,[]);
   await page.close();
 }

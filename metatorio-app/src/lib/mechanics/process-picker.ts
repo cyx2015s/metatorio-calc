@@ -58,7 +58,7 @@ export function processMenu(index: ProcessIndex, localize: Localize) {
     const title = [option.caption, machine, quality, source].join(" · ");
     titles.set(title, (titles.get(title) ?? 0) + 1);
     const terms = [title, value.machine, value.quality];
-    addProcessTerms(terms, option);
+    addProcessTerms(terms, option, localize);
     const text = normalizeSearch(terms.join(" "));
     return {key, option, value, machine, quality, source, title, text};
   });

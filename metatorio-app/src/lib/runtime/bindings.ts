@@ -4161,6 +4161,9 @@ export type ProcessOption_Deserialize = {
 	machine: IdWithQuality,
 	title: string,
 	tile?: string | null,
+	/**  Names for localized search, not hints inferred from terrain. */
+	items: string[],
+	fluids: string[],
 	facets: Facet[],
 };
 
@@ -4169,6 +4172,9 @@ export type ProcessOption_Serialize = {
 	machine: IdWithQuality,
 	title: string,
 	tile: string | null,
+	/**  Names for localized search, not hints inferred from terrain. */
+	items?: string[],
+	fluids?: string[],
 	facets?: Facet[],
 };
 

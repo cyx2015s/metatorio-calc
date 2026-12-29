@@ -392,7 +392,7 @@ fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
     ui.events(vec![]);
     ui.events(vec![]);
     assert!(ui.editor.visible_range().contains(&9_999));
-    ui.click("搜索配方、机器、品质、地点或插件");
+    ui.click("搜索配方、机器、物料、品质、地点或插件");
     for event in [
         ImeEvent::Enabled,
         ImeEvent::Preedit("tong".into()),

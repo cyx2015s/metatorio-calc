@@ -1,5 +1,9 @@
 //! Exercise the public host registration, catalog import and saved-key
-//! boundaries. No optimizer, game installation or operating-system settings.
+//! boundaries, including HiGHS planning for the independent shore example.
+//! No game installation or operating-system settings.
+
+#[path = "processes/shore.rs"]
+mod shore;
 
 use ecs_app::App;
 use metatorio_data::store::PrototypeStore;
@@ -81,6 +85,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
             unreachable!()
         };
         let mode = key.get(&basic).unwrap();
+        assert_eq!(mode.required_tile(), None);
         assert_eq!(mode.title(), "矿料分拣");
         assert_eq!(mode.machine(), &IdWithQuality::new("sorter", "normal"));
         assert_eq!(
@@ -222,6 +227,11 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         "bad.id='ok'",
         "bad.cost=0",
         "bad.machine='press'",
+        "bad.required_tile=''",
+        "bad.required_tile='ore'",
+        "bad.required_tile=api.lookup('tile','missing')",
+        "bad.required_tile=false",
+        "bad.required_tiles=api.array{'water'}",
         "bad.watts=-1",
         "bad.watts=0/0",
         "bad.watts=9007199254740993",

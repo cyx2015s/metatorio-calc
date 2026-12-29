@@ -216,6 +216,12 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    pub(super) fn browsing_processes(&self) -> bool {
+        self.picker
+            .as_ref()
+            .is_some_and(production::Picker::browsing_processes)
+    }
+
     pub fn current(&self, view: &crate::project::View, index: usize) -> bool {
         view.current_row(&self.base, self.scope, self.id, index)
     }
@@ -279,6 +285,7 @@ impl Draft {
         &mut self,
         ui: &mut Ui,
         source: Option<(&PrototypeStore, Rows<'_>, Row<'_>)>,
+        labels: Option<&metatorio_shell::app::CatalogLabels>,
     ) -> Option<AppMessage> {
         let mut action = None;
         ui.colored_label(ACCENT, RichText::new(&self.title).strong().size(17.));
@@ -286,7 +293,7 @@ impl Draft {
         if let Some(picker) = &mut self.picker {
             let (store, rows, row) = source?;
             return picker
-                .show(ui, store, rows, row)
+                .show(ui, store, rows, row, labels)
                 .map(|edit| self.scope.edit(self.id, edit));
         }
         if let Some((store, _, row)) = source {

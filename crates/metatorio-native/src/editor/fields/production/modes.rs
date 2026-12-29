@@ -4,6 +4,7 @@ use super::{Edit, PrototypeStore, Row, Rows, Trial, Ui, WARN};
 use crate::{editor::catalog::show_results, project::matches_process};
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
 use metatorio_runtime::SelectionEdit;
+use metatorio_shell::app::{CatalogLabels, CatalogStamp};
 
 mod filters;
 use filters::{Filters, Source};
@@ -12,6 +13,7 @@ pub(in crate::editor) struct Modes {
     trial: Trial,
     filters: Filters,
     search: String,
+    language: Option<CatalogStamp>,
     matches: Option<Vec<usize>>,
     staged: Option<ProcessKey>,
 }
@@ -19,9 +21,9 @@ pub(in crate::editor) struct Modes {
 fn caption(mode: &FrozenProcess) -> String {
     let machine = mode.machine();
     let mut text = mode.caption();
-    if let Some(site) = mode.intake() {
+    if let Some(tile) = mode.required_tile() {
         text.push_str(" · ");
-        text.push_str(&site.tile);
+        text.push_str(tile);
     }
     format!("{text} · {} · {}", machine.id, machine.quality)
 }
@@ -65,17 +67,35 @@ impl Modes {
                 key.filter(|k| k.get(store).is_ok()).map(Source::from),
             ),
             search: String::new(),
+            language: None,
             matches: None,
             staged: None,
         }
     }
 
-    fn refresh(&mut self, store: &PrototypeStore, changed: bool) -> bool {
-        if !changed && self.matches.is_some() {
+    fn refresh(
+        &mut self,
+        store: &PrototypeStore,
+        changed: bool,
+        labels: Option<&CatalogLabels>,
+    ) -> bool {
+        let stamp = labels.map(|l| l.stamp);
+        let relabel = self.language != stamp && !self.search.trim().is_empty();
+        self.language = stamp;
+        if !changed && !relabel && self.matches.is_some() {
             return false;
         }
-        self.staged = None;
         let query = self.search.trim().to_lowercase();
+        // A late language table may add hits. Preserve an explicit choice
+        // if it still matches; never silently select a new result.
+        if changed
+            || self
+                .staged
+                .as_ref()
+                .is_some_and(|key| !matches_process(key, key.get(store).ok(), labels, &query))
+        {
+            self.staged = None;
+        }
         let rows = self.matches.get_or_insert_with(Vec::new);
         rows.clear();
         rows.extend(
@@ -83,7 +103,7 @@ impl Modes {
                 .enumerate()
                 .filter_map(|(i, (key, mode))| {
                     (self.filters.matches(key, mode)
-                        && (query.is_empty() || matches_process(key, Some(mode), &query)))
+                        && (query.is_empty() || matches_process(key, Some(mode), labels, &query)))
                     .then_some(i)
                 }),
         );
@@ -97,6 +117,7 @@ impl Modes {
         ui: &mut Ui,
         store: &PrototypeStore,
         editing: Option<(Rows<'_>, Row<'_>)>,
+        labels: Option<&CatalogLabels>,
     ) -> Option<Edit> {
         let current = if let Some((_, row)) = editing {
             let m = row.local()?;
@@ -113,15 +134,15 @@ impl Modes {
         changed |= ui
             .add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("搜索工艺、参数、设备、地格或来源"),
+                    .hint_text("搜索工艺、参数、设备、地格、物料或来源"),
             )
             .changed();
-        let mut reset = self.refresh(store, changed);
+        let mut reset = self.refresh(store, changed, labels);
         if self.matches.as_ref().is_some_and(Vec::is_empty) {
             ui.weak("目录中没有符合条件的完整组合。");
             if self.filters.recover(ui) {
                 self.search.clear();
-                reset = self.refresh(store, true);
+                reset = self.refresh(store, true, labels);
             }
         }
         if reset {

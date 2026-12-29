@@ -501,7 +501,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
         let mut f = Frame::new(&rt);
         assert!(!visible(&mut f, "选择机器"));
         f.click("选择生产方式");
-        f.type_in("搜索工艺、参数、设备、地格或来源", "LAKE");
+        f.type_in("搜索工艺、参数、设备、地格、物料或来源", "LAKE");
         assert!(visible(&mut f, "匹配 2 项"));
         f.click("地格抽取 · lake · pump · rare");
         assert!(visible(&mut f, "换用 pump · rare"));
@@ -575,6 +575,7 @@ fn install_stir(rt: &mut Runtime, next: &'static str) {
                     .into(),
                 process: Process {
                     machine: "box".into(),
+                    required_tile: None,
                     watts,
                     ports: vec![(DualVar::Item("plate".into()), 1.)],
                 },

@@ -29,7 +29,7 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
   if (m.process) {
     parts.push(primary.mode ?? "");
     const option = processes?.get(processKey(m.process));
-    if (option && matchesProcess(option, m.machine)) addProcessTerms(parts, option);
+    if (option && matchesProcess(option, m.machine)) addProcessTerms(parts, option, localize);
   }
   if (primary.name) {
     parts.push(primary.name, localize(primary.kind, primary.name));

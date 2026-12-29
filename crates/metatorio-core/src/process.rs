@@ -12,7 +12,7 @@
 
 use crate::{AIndexMap, DualVar, Flow, IdWithQuality, NORMAL_QUALITY};
 use metatorio_data::{
-    EntityComponent, FluidComponent,
+    EntityComponent, FluidComponent, TileComponent,
     store::{
         Annotation, CatalogBuilder, Projection, PrototypeCatalog, PrototypeGroup, PrototypeStore,
     },
@@ -77,13 +77,12 @@ pub trait Physical {
     fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String>;
 }
 
-/// A site constraint and ranking criterion, expressed by the family.
-/// At a given tile all machine alternatives of this family compete for
-/// the equipment shortlist. The rate is measured at the selected quality.
+/// A site may be required without offering a ranked extraction alternative.
+/// For example, a shoreline device can run multiple nets on the same tile.
 #[derive(Debug)]
-pub struct Intake {
-    pub tile: String,
-    pub rate: f64,
+struct Terrain {
+    tile: String,
+    intake_rate: Option<f64>,
 }
 
 /// Stable identity owned by one installed family. A revision change
@@ -153,6 +152,10 @@ pub struct ProcessMechanic {
 #[derive(Debug)]
 pub struct Process {
     pub machine: IdWithQuality,
+    /// A terrain prerequisite for discovery and automatic planning. Like
+    /// other surface conditions it can be relaxed by the planner. A tile
+    /// does not imply a particular fluid, product or ranking policy.
+    pub required_tile: Option<String>,
     pub watts: f64,
     pub ports: Vec<(DualVar, f64)>,
 }
@@ -203,7 +206,7 @@ fn quality(store: &PrototypeCatalog, q: &str) -> bool {
 pub struct FrozenProcess {
     pub(crate) title: String,
     facets: Box<[Facet]>,
-    pub(crate) intake: Option<Intake>,
+    terrain: Option<Terrain>,
     pub(crate) machine: IdWithQuality,
     pub(crate) net: Flow,
     pub(crate) items_per_second: f64,
@@ -236,8 +239,29 @@ impl FrozenProcess {
     pub fn net(&self) -> &Flow {
         &self.net
     }
-    pub fn intake(&self) -> Option<&Intake> {
-        self.intake.as_ref()
+    pub fn required_tile(&self) -> Option<&str> {
+        Some(&self.terrain.as_ref()?.tile)
+    }
+
+    /// Only extractions with interchangeable equipment participate in
+    /// the intake shortlist. Ordinary modes remain distinct even when
+    /// they have identical machines, grades and terrain prerequisites.
+    pub fn intake_rate(&self) -> Option<f64> {
+        self.terrain.as_ref()?.intake_rate
+    }
+
+    /// Actual material keys, including returned catalysts. A nonzero net
+    /// return occurs in both records but represents one material.
+    pub fn materials(&self) -> impl Iterator<Item = &DualVar> {
+        self.net
+            .keys()
+            .chain(
+                self.returns
+                    .iter()
+                    .map(|(k, ..)| k)
+                    .filter(|&k| !self.net.contains_key(k)),
+            )
+            .filter(|k| matches!(k, DualVar::Item(_) | DualVar::Fluid { .. }))
     }
     pub fn returns(&self) -> &[(DualVar, f64, f64)] {
         &self.returns
@@ -245,15 +269,12 @@ impl FrozenProcess {
 
     /// Include item grades that disappear from the balance after netting.
     pub fn grades(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.machine.quality.as_str()).chain(
-            self.net
-                .keys()
-                .chain(self.returns.iter().map(|(flow, ..)| flow))
-                .filter_map(|flow| match flow {
-                    DualVar::Item(item) => Some(item.quality.as_str()),
-                    _ => None,
-                }),
-        )
+        std::iter::once(self.machine.quality.as_str()).chain(self.materials().filter_map(|flow| {
+            match flow {
+                DualVar::Item(item) => Some(item.quality.as_str()),
+                _ => None,
+            }
+        }))
     }
 }
 
@@ -261,9 +282,19 @@ impl Physical for Process {
     fn freeze(self, store: &PrototypeCatalog) -> Result<Support, String> {
         let Process {
             machine,
+            required_tile,
             watts,
             ports,
         } = self;
+        if let Some(tile) = required_tile.as_deref()
+            && (tile.trim().is_empty()
+                || store
+                    .get(PrototypeGroup::Tile, tile)
+                    .and_then(|r| r.component::<TileComponent>())
+                    .is_none())
+        {
+            return Err(format!("设备 {} 要求的地格 {tile:?} 不存在", machine.id));
+        }
         let device = store
             .entity(&machine.id)
             .filter(|_| quality(store, &machine.quality))
@@ -332,7 +363,10 @@ impl Physical for Process {
             machine,
             title: String::new(),
             facets: Box::new([]),
-            intake: None,
+            terrain: required_tile.map(|tile| Terrain {
+                tile,
+                intake_rate: None,
+            }),
             net,
             items_per_second,
             returns: returns.into_boxed_slice(),
@@ -391,6 +425,11 @@ pub struct ProcessOption {
     pub machine: IdWithQuality,
     pub title: String,
     pub tile: Option<String>,
+    /// Names for localized search, not hints inferred from terrain.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fluids: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub facets: Vec<Facet>,
 }
@@ -415,12 +454,29 @@ impl Processes {
     }
 
     pub fn options(store: &PrototypeStore) -> impl Iterator<Item = ProcessOption> + '_ {
-        Self::modes(store).map(|(process, def)| ProcessOption {
-            process: process.clone(),
-            machine: def.machine.clone(),
-            title: def.title.clone(),
-            facets: def.facets.to_vec(),
-            tile: def.intake.as_ref().map(|p| p.tile.clone()),
+        Self::modes(store).map(|(process, def)| {
+            let mut items = std::collections::BTreeSet::new();
+            let mut fluids = std::collections::BTreeSet::new();
+            for key in def.materials() {
+                match key {
+                    DualVar::Item(item) => {
+                        items.insert(&item.id);
+                    }
+                    DualVar::Fluid { name, .. } => {
+                        fluids.insert(name);
+                    }
+                    _ => {}
+                }
+            }
+            ProcessOption {
+                process: process.clone(),
+                machine: def.machine.clone(),
+                title: def.title.clone(),
+                facets: def.facets.to_vec(),
+                tile: def.required_tile().map(str::to_owned),
+                items: items.into_iter().cloned().collect(),
+                fluids: fluids.into_iter().cloned().collect(),
+            }
         })
     }
 
@@ -454,10 +510,14 @@ impl Processes {
         };
         mode.title = title;
         mode.facets = facets.into_boxed_slice();
-        if let Some(site) = &mode.intake {
+        if let Some(Terrain {
+            tile,
+            intake_rate: Some(_),
+        }) = &mode.terrain
+        {
             let slots = &mut self
                 .intakes
-                .entry(site.tile.clone())
+                .entry(tile.clone())
                 .or_default()
                 .entry(key.provider.clone())
                 .or_default()

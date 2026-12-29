@@ -5,6 +5,7 @@ import { controls, selected, machineKind, mechanicUnit, mechKindGroups, isCargoK
 import { mechanicPrimary } from '../src/lib/mechanics/presentation.ts';
 import { acceptsQuality, catalogLabels, deviceCatalogs, prototypeGroup } from '../src/lib/catalog.ts';
 import { accessibleKindFor } from '../src/lib/runtime/types.ts';
+import { CatalogNameIndex } from '../src/lib/runtime/catalog-names.ts';
 import { productionGroup } from '../src/lib/mechanics/located.ts';
 import { indexProcesses } from '../src/lib/mechanics/processes.ts';
 import { processMenu } from '../src/lib/mechanics/process-picker.ts';
@@ -167,14 +168,41 @@ test('script parameters are per source, distinct from equipment roles and never 
   assert.deepEqual(picker.matching({}, 'demo __proto__ v4').map(r=>r.option.process.revision), [4]);
 });
 
-test('a process tile contributes its native fluid alias without scanning for unrelated modes', () => {
-  const mode = {process:{provider:'intake',revision:1,id:'K'},title:'取水',machine:rated('pump'),tile:'lake'};
-  const localize = (_, id) => id === 'brine' ? '卤水' : id;
-  const entries = [{kind:'tile',name:'lake',tile:{fluid:'brine'}}];
-  const picker = processMenu(indexProcesses([mode],localize,entries),localize);
-  assert.equal(picker.matching({},'lake brine 卤水').length,1);
-  const noScan = { [Symbol.iterator]() { throw Error('unexpected catalog walk'); } };
-  indexProcesses([{...mode,tile:null}],localize,noScan);
+test('material search follows each declared mode, including a shore fishery that never handles water', () => {
+  const names = new CatalogNameIndex();
+  names.sync({entries: [
+    {kind:'tile',name:'lake',localized_name:'湖面',tile:{fluid:'brine'}},
+    {kind:'item',name:'catch',localized_name:'鲜鱼'},
+    {kind:'item',name:'brine',localized_name:'盐晶'},
+    {kind:'fluid',name:'brine',localized_name:'卤水'},
+  ]});
+  const localize = (kind, id) => names.localizedName(kind, id);
+  const mode = (id, materials) => ({
+    process:{provider:'coastal',revision:1,id},title:'收集',machine:rated('platform'),tile:'lake',...materials,
+  });
+  const modes = [
+    mode('A',{items:['catch','unlisted-bait']}),
+    mode('B',{fluids:['brine']}),
+    mode('C',{items:['brine'],fluids:['unlisted-coolant']}),
+    mode('D',{}),
+  ];
+  const picker = processMenu(indexProcesses(modes,localize),localize);
+  const matches = query => picker.matching({},query).map(row => row.option.process.id);
+  assert.deepEqual(picker.visible({}), [], 'material references are search terms, not selection axes');
+  assert.deepEqual(matches('lake 湖面'), ['A','B','C','D']);
+  assert.deepEqual(matches('鲜鱼 catch unlisted-bait'), ['A']);
+  assert.deepEqual(matches('湖面 鲜鱼 卤水'), []);
+  assert.deepEqual(matches('lake brine 卤水'), ['B']);
+  assert.deepEqual(matches('brine 盐晶 unlisted-coolant'), ['C']);
+  assert.deepEqual(matches('brine'), ['B','C']);
+});
+
+test('opening a process index does not eagerly localize material references', () => {
+  const mode = {process:{provider:'demo',revision:1,id:'X'},title:'循环',machine:rated('press'),
+    tile:null,items:['ore'],fluids:['coolant']};
+  const index = indexProcesses([mode], () => { throw Error('unexpected material lookup'); });
+  const picker = processMenu(index, (kind, name) => name);
+  assert.equal(picker.matching({},'ore coolant').length,1);
 });
 
 test('a fixed working fluid is displayed as inherited without updating the persisted reference', () => {

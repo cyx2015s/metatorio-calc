@@ -85,7 +85,7 @@
       {/each}
     </div>
     <div class="search">
-      <input type="search" aria-label="搜索生产方式" placeholder="名称、参数、来源或 ID" bind:value={search}
+      <input type="search" aria-label="搜索生产方式" placeholder="名称、物料、参数、来源或 ID" bind:value={search}
         oninput={() => inspected = undefined} />
       <button class="btn ghost" onclick={() => reset()}>全部组合</button>
       <small>{rows.length} 项</small>

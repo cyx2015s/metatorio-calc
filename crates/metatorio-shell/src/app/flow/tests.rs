@@ -119,6 +119,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
                 title: "Stamping".into(),
                 facets: vec![],
                 process: Process {
+                    required_tile: None,
                     machine: "press".into(),
                     watts: 25.,
                     ports,

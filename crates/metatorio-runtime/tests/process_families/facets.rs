@@ -33,6 +33,7 @@ fn batch(calls: Arc<AtomicUsize>, fault: &'static str) -> Games {
                         attr("screen", "筛网", "coarse", "粗筛"),
                     ],
                     process: Process {
+                        required_tile: None,
                         machine: "sorter".into(),
                         watts,
                         ports: vec![

@@ -16,4 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
+# Exercise the installed Lua family with real planning. The compiler itself
+# selects no backend, even in an all-features host.
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false, features = ["highs"] }
 tempfile = "3"

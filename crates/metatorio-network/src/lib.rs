@@ -272,20 +272,22 @@ fn mechanic_display(
             );
         }
         if let Some(process) = row.process {
-            // A named intake remains a source even if its provider or
-            // choice format changes. Never classify by key text.
-            let mode = process.get(ctx.prototype).ok();
-            let site = mode.and_then(|def| def.intake());
-            let name = match (mode, site) {
-                (Some(def), Some(site)) => format!("{} · {}", def.caption(), site.tile),
-                (Some(def), None) => def.caption(),
-                _ => process.to_string(),
+            // Terrain can constrain ordinary processing too. Only an
+            // explicitly measured intake is a natural source for routing.
+            let Ok(mode) = process.get(ctx.prototype) else {
+                return (process.to_string(), machine.id.clone(), false, 1.);
             };
+            let mut name = mode.caption();
+            if let Some(tile) = mode.required_tile() {
+                name.push_str(" · ");
+                name.push_str(tile);
+            }
+            let source = mode.intake_rate().is_some();
             return (
                 name,
                 machine.id.clone(),
-                site.is_some(),
-                if site.is_some() { 0. } else { 1. },
+                source,
+                if source { 0. } else { 1. },
             );
         }
         if let Some(resource) = row.resource {

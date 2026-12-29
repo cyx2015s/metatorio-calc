@@ -111,7 +111,7 @@
           type="text"
           class="text-filter-input"
           aria-label="即时搜索机制"
-          placeholder="搜索配方、物品、机器、内部 ID 或地点…"
+          placeholder="搜索配方、物料、机器、内部 ID 或地点…"
           bind:value={workspace.textQuery}
           onkeydown={handleTextKeydown}
         />
