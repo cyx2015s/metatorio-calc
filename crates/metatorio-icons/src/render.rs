@@ -25,7 +25,6 @@
 //! is not defined"），实测两个上下文里也没有任何一个物品缺图标定义，所以不实现。
 
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
-use metatorio_data::types::Product;
 use metatorio_data::{IconComponent, IconData, RecipeComponent, TileComponent};
 
 use std::path::Path;
@@ -261,7 +260,7 @@ pub fn has_icon_definition(record: PrototypeRecord<'_>) -> bool {
 }
 
 /// 官方文档写明的图标推导：**配方**没有 `icons`/`icon` 时，用 `main_product` 或**唯一产物**
-/// 的图标（item 优先，其次 fluid）。返回被借用的产物原型。
+/// 的图标。按配方结果声明的类别查找物品或流体。
 ///
 /// 出处：`RecipePrototype::icon` —— "If given, this determines the recipe's icon. Otherwise,
 /// the icon of `main_product` or the singular product is used. … Mandatory if `icons` is not
@@ -275,20 +274,7 @@ pub fn derived_product<'a>(
     if record.type_ != "recipe" {
         return None;
     }
-    let recipe = record.component::<RecipeComponent>()?;
-    let product = match recipe
-        .main_product
-        .as_deref()
-        .filter(|name| !name.is_empty())
-    {
-        Some(main) => main,
-        // 没有 main_product 时只有「唯一产物」能推导；多产物必须显式给 icon。
-        None if recipe.results.len() == 1 => product_name(recipe.results.first()?),
-        None => return None,
-    };
-    store
-        .get(PrototypeGroup::Item, product)
-        .or_else(|| store.get(PrototypeGroup::Fluid, product))
+    store.recipe_product(record.component::<RecipeComponent>()?)
 }
 
 /// 渲染一个原型的图标，**含官方写明的推导**（配方 → 主产物/唯一产物）。
@@ -390,13 +376,6 @@ fn render_tile_icon(tile: &TileComponent, sources: &IconSources) -> Result<Rgba8
     Ok(image.scaled_bilinear(64, 64))
 }
 
-fn product_name(product: &Product) -> &str {
-    match product {
-        Product::Item(item) => &item.name,
-        Product::Fluid(fluid) => &fluid.name,
-    }
-}
-
 /// 说明「为什么推不出来」，让失败信息可定位。
 fn no_icon_detail(record: PrototypeRecord<'_>) -> String {
     if record.type_ != "recipe" {
@@ -405,14 +384,11 @@ fn no_icon_detail(record: PrototypeRecord<'_>) -> String {
     let Some(recipe) = record.component::<RecipeComponent>() else {
         return "没有 RecipeComponent".to_string();
     };
-    let main = recipe
-        .main_product
-        .as_deref()
-        .filter(|name| !name.is_empty());
-    match (main, recipe.results.len()) {
+    match (recipe.main_product.as_deref(), recipe.results.len()) {
+        (Some(""), _) => "配方的 main_product 为空，须提供独立图标".to_string(),
         (None, 0) => "配方没有产物".to_string(),
         (None, count) if count > 1 => format!("配方有 {count} 个产物且没有 main_product"),
-        (Some(name), _) => format!("main_product {name} 在仓库里找不到"),
+        (Some(name), _) => format!("无法为 main_product {name} 确定唯一的产物原型"),
         (None, _) => "唯一产物在仓库里找不到".to_string(),
     }
 }
@@ -1013,6 +989,44 @@ mod tests {
             .get(metatorio_data::store::PrototypeGroup::Item, "iron-plate")
             .expect("物品存在");
         assert!(derived_product(&store, item).is_none());
+    }
+
+    #[test]
+    fn recipe_icons_never_borrow_an_unrelated_same_named_product() {
+        let item = serde_json::json!({"type":"item","name":"shared","amount":1});
+        let fluid = serde_json::json!({"type":"fluid","name":"shared","amount":1});
+        let store = crate::test_support::store_from_json(serde_json::json!({
+            "item":{"shared":{}, "dry":{}},
+            "fluid":{"shared":{}, "wet":{}},
+            "recipe":{
+                "single-item":{"results":[item]},
+                "single-fluid":{"results":[fluid]},
+                "main-fluid":{"main_product":"shared","results":[
+                    {"type":"item","name":"dry","amount":1},fluid
+                ]},
+                "missing-fluid":{"results":[{"type":"fluid","name":"dry","amount":1}]},
+                "missing-item":{"results":[{"type":"item","name":"wet","amount":1}]},
+                "ambiguous":{"main_product":"shared","results":[item,fluid]},
+                "opt-out":{"main_product":"","results":[fluid]},
+                "unrelated":{"main_product":"dry","results":[fluid]}
+            }
+        }));
+        let target = |name| {
+            let recipe = store.get(PrototypeGroup::Recipe, name).unwrap();
+            derived_product(&store, recipe).map(|record| record.group)
+        };
+        assert_eq!(target("single-item"), Some(PrototypeGroup::Item));
+        assert_eq!(target("single-fluid"), Some(PrototypeGroup::Fluid));
+        assert_eq!(target("main-fluid"), Some(PrototypeGroup::Fluid));
+        for name in [
+            "missing-fluid",
+            "missing-item",
+            "ambiguous",
+            "opt-out",
+            "unrelated",
+        ] {
+            assert_eq!(target(name), None, "{name}");
+        }
     }
 
     /// 绘制尺寸口径：没给 `scale` 时画布边长；给了 `scale` 时「层边长 × scale × 2」。

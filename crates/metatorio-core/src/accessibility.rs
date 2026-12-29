@@ -318,13 +318,12 @@ impl GraphData<'_> {
 
 /// 依赖图构建的辅助反向表（一次遍历缓存，避免每次查询全量扫描）。
 #[derive(Debug)]
-struct Sources {
-    /// Exact item/fluid namespaces for installed device modes.
-    device_outputs: HashMap<Accessible, Vec<Requirement>>,
-    /// 物品/流体名 → 产出它的配方名。
-    recipes_by_product: HashMap<String, Vec<String>>,
-    /// 物品名 → 可采出它的矿藏实体名（minable 产出）。
-    resources_by_product: HashMap<String, Vec<String>>,
+struct Sources<'a> {
+    /// Extraction and other installed devices can produce the same material.
+    physical_outputs: HashMap<Accessible, Vec<Requirement>>,
+    /// Borrow the resolved recipe entity while compiling. Identical names in
+    /// two material groups are different products, even in a single recipe.
+    recipes_by_product: HashMap<Accessible, Vec<(&'a str, &'a RecipeComponent)>>,
     /// 变质产物名 → 可变质成它的物品名（`item.spoil_result`，隐含 `"spoil.<item>"` 配方）。
     spoil_sources: HashMap<String, Vec<String>>,
     /// 燃烧产物 → 可燃烧成它的燃料物品（ItemFuel 机制）。
@@ -338,10 +337,8 @@ struct Sources {
     tech_units: HashMap<String, Vec<String>>,
     /// 带类别的品质/地点节点 → 解锁科技；不同原型类别允许同名。
     techs_by_unlock: HashMap<Accessible, Vec<String>>,
-    /// 资源实体/物品名 → 生成它的星球列表（autoplace +
-    /// seed_available_on_planet）。星球经解锁效果可达（或为默认起点）后，
-    /// 其资源可作为后续生产的来源。
-    resource_planets: HashMap<String, Vec<String>>,
+    /// 自动生成的实体或掉落物品 → 所在星球。
+    resource_planets: HashMap<Accessible, Vec<String>>,
     /// 实体名 → 会产生它的触发实体（反查生成的实体）。如星岩碎片 ← 小星岩。
     generated_by: HashMap<String, Vec<String>>,
     /// 星岩/小行星实体名 → 生成它的空间地点（SpaceLocation 自带星岩：
@@ -360,16 +357,16 @@ struct Sources {
     boiler_outputs: HashMap<String, Vec<(String, String)>>,
 }
 
-/// 资源实体/物品名 → 生成它的星球列表。
+/// 生成实体或掉落物品 → 所在星球。
 /// 收集**所有**在该星球自动放置的可采集实体（不限 resource 类）：
-/// - 可挖掘实体（矿藏/岩石/卵筏等）→ 实体本身 + minable 产物；
+/// - 可挖掘实体（矿藏/岩石/卵筏等），采掘产物另由实体和所需流体推导；
 /// - 击杀掉落（loot）实体 → 实体本身 + loot 产物；
 /// - 虫巢（unit-spawner）→ 捕获产物（captured_spawner_entity 产卵器）；
 /// - 植物（seed_available_on_planet）。
 ///
 /// 星球解锁（[`Accessible::Planet`] 节点可达）后资源可自由移动到任何星球。
-fn build_resource_planets(store: &PrototypeStore) -> HashMap<String, Vec<String>> {
-    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+fn build_resource_planets(store: &PrototypeStore) -> HashMap<Accessible, Vec<String>> {
+    let mut map: HashMap<Accessible, Vec<String>> = HashMap::new();
     for planet_record in store.group(PrototypeGroup::Planet) {
         let planet = &planet_record.name;
         let map_gen = crate::planet::planet_map_gen(store, planet);
@@ -395,44 +392,24 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<String, Vec<String>
                     continue;
                 }
                 // 可采集内容：可挖掘 / 击杀掉落 / 可捕获虫巢
-                let minable = entity.minable();
-                let loot_items: Vec<String> = record
+                let loot_items = record
                     .component::<EntityWithHealthComponent>()
-                    .map(|health| health.loot.iter().map(|loot| loot.name.clone()).collect())
+                    .map(|health| health.loot.as_slice())
                     .unwrap_or_default();
-                let is_spawner = record.component::<EnemySpawnerComponent>().is_some();
-                if minable.is_some() || !loot_items.is_empty() || is_spawner {
-                    map.entry(record.name.clone())
+                let spawner = record.component::<EnemySpawnerComponent>();
+                if entity.minable().is_some() || !loot_items.is_empty() || spawner.is_some() {
+                    map.entry(Accessible::Entity(record.name.clone()))
                         .or_default()
                         .push(planet.clone());
                 }
-                if let Some(minable) = minable {
-                    if let Some(result) = &minable.result {
-                        map.entry(result.clone()).or_default().push(planet.clone());
-                    }
-                    for product in &minable.results {
-                        match product {
-                            Product::Item(item) => {
-                                map.entry(item.name.clone())
-                                    .or_default()
-                                    .push(planet.clone());
-                            }
-                            Product::Fluid(fluid) => {
-                                map.entry(fluid.name.clone())
-                                    .or_default()
-                                    .push(planet.clone());
-                            }
-                        }
-                    }
-                }
                 for loot in loot_items {
-                    map.entry(loot).or_default().push(planet.clone());
+                    map.entry(Accessible::Item(loot.name.clone()))
+                        .or_default()
+                        .push(planet.clone());
                 }
                 // 捕获虫巢 → 产卵器实体（biter-egg 获取途径）
-                if let Some(spawner) = record.component::<EnemySpawnerComponent>()
-                    && let Some(captured) = &spawner.captured_spawner_entity
-                {
-                    map.entry(captured.clone())
+                if let Some(captured) = spawner.and_then(|s| s.captured_spawner_entity.as_ref()) {
+                    map.entry(Accessible::Entity(captured.clone()))
                         .or_default()
                         .push(planet.clone());
                 }
@@ -456,7 +433,7 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<String, Vec<String>
                 })
             });
             if seed_available {
-                map.entry(plant_entity.clone())
+                map.entry(Accessible::Entity(plant_entity.clone()))
                     .or_default()
                     .push(planet.clone());
             }
@@ -505,9 +482,39 @@ fn device_outputs(store: &PrototypeStore) -> HashMap<Accessible, Vec<Requirement
     rules
 }
 
-fn sources(store: &PrototypeStore) -> Sources {
-    let mut recipes_by_product: HashMap<String, Vec<String>> = HashMap::new();
-    let mut resources_by_product: HashMap<String, Vec<String>> = HashMap::new();
+fn product_node(product: &Product) -> Accessible {
+    match product {
+        Product::Item(item) => Accessible::Item(item.name.clone()),
+        Product::Fluid(fluid) => Accessible::Fluid(fluid.name.clone()),
+    }
+}
+
+fn minable_sources(
+    store: &PrototypeStore,
+) -> impl Iterator<Item = (&str, &metatorio_data::MinableProperties)> {
+    store
+        .query::<EntityComponent>()
+        .filter_map(|(r, entity)| Some((r.identity().name.as_str(), entity.minable()?)))
+        .chain(
+            store
+                .query::<AsteroidChunkComponent>()
+                .filter_map(|(r, chunk)| {
+                    Some((r.identity().name.as_str(), chunk.minable.as_ref()?))
+                }),
+        )
+}
+
+fn mine_products(mine: &metatorio_data::MinableProperties) -> impl Iterator<Item = Accessible> {
+    mine.result
+        .iter()
+        .cloned()
+        .map(Accessible::Item)
+        .chain(mine.results.iter().map(product_node))
+}
+
+fn sources(store: &PrototypeStore) -> Sources<'_> {
+    let mut recipes_by_product: HashMap<Accessible, Vec<_>> = HashMap::new();
+    let mut physical_outputs = device_outputs(store);
     let mut spoil_sources: HashMap<String, Vec<String>> = HashMap::new();
     let mut burnt_sources: HashMap<String, Vec<String>> = HashMap::new();
     let mut tile_fluid_sources: HashMap<String, Vec<Accessible>> = HashMap::new();
@@ -578,72 +585,28 @@ fn sources(store: &PrototypeStore) -> Sources {
             }
         }
     }
-    for record in store.group(PrototypeGroup::Recipe) {
-        let Some(recipe) = record.component::<RecipeComponent>() else {
-            continue;
-        };
+    for (record, recipe) in store.query::<RecipeComponent>() {
         for result in &recipe.results {
-            match result {
-                Product::Item(product) => recipes_by_product
-                    .entry(product.name.clone())
-                    .or_default()
-                    .push(record.name.clone()),
-                Product::Fluid(product) => recipes_by_product
-                    .entry(product.name.clone())
-                    .or_default()
-                    .push(record.name.clone()),
-            }
+            recipes_by_product
+                .entry(product_node(result))
+                .or_default()
+                .push((record.identity().name.as_str(), recipe));
         }
     }
-    for record in store.group(PrototypeGroup::Entity) {
-        let Some(entity) = record.component::<EntityComponent>() else {
-            continue;
-        };
-        let Some(minable) = &entity.minable else {
-            continue;
-        };
-        let mut products: Vec<String> = Vec::new();
-        if let Some(result) = &minable.result {
-            products.push(result.clone());
-        }
-        for product in &minable.results {
-            match product {
-                Product::Item(item) => products.push(item.name.clone()),
-                Product::Fluid(fluid) => products.push(fluid.name.clone()),
-            }
-        }
-        for name in products {
-            resources_by_product
-                .entry(name)
-                .or_default()
-                .push(record.name.clone());
-        }
-    }
-    // 太空小行星（asteroid-chunk，AsteroidChunk 组）：星岩收集器在空间平台
-    // 采集 chunk 实体 → 同名物品（minable.result/results）。收集该来源，
-    // 使星岩物品（如 promethium-asteroid-chunk）可达 ⟸ 星岩实体可达。
-    for record in store.group(PrototypeGroup::AsteroidChunk) {
-        let Some(chunk) = record.component::<AsteroidChunkComponent>() else {
-            continue;
-        };
-        let Some(minable) = &chunk.minable else {
-            continue;
-        };
-        let mut products: Vec<String> = Vec::new();
-        if let Some(result) = &minable.result {
-            products.push(result.clone());
-        }
-        for product in &minable.results {
-            match product {
-                Product::Item(item) => products.push(item.name.clone()),
-                Product::Fluid(fluid) => products.push(fluid.name.clone()),
-            }
-        }
-        for name in products {
-            resources_by_product
-                .entry(name)
-                .or_default()
-                .push(record.name.clone());
+    for (source, mine) in minable_sources(store) {
+        for product in mine_products(mine) {
+            let entity = Requirement::Node(Accessible::Entity(source.to_owned()));
+            let route = if mine.fluid_amount > 0.
+                && let Some(fluid) = &mine.required_fluid
+            {
+                Requirement::All(vec![
+                    entity,
+                    Requirement::Node(Accessible::Fluid(fluid.clone())),
+                ])
+            } else {
+                entity
+            };
+            physical_outputs.entry(product).or_default().push(route);
         }
     }
     for record in store.group(PrototypeGroup::Technology) {
@@ -782,9 +745,8 @@ fn sources(store: &PrototypeStore) -> Sources {
     }
 
     Sources {
-        device_outputs: device_outputs(store),
+        physical_outputs,
         recipes_by_product,
-        resources_by_product,
         spoil_sources,
         burnt_sources,
         tile_fluid_sources,
@@ -904,8 +866,29 @@ fn ordered(milestones: &[Accessible], rules: &compiled::Program) -> Vec<Accessib
     out
 }
 
+impl Sources<'_> {
+    // Recipe grants control unlocks. A route to a material additionally
+    // requires all of its ingredients, including a returned catalyst.
+    fn material_routes(&self, node: &Accessible) -> Vec<Requirement> {
+        let mut any = self.physical_outputs.get(node).cloned().unwrap_or_default();
+        for &(name, recipe) in self.recipes_by_product.get(node).into_iter().flatten() {
+            let inputs = &recipe.ingredients;
+            let mut needs = Vec::with_capacity(inputs.len() + 1);
+            needs.push(Requirement::Node(Accessible::Recipe(name.to_owned())));
+            needs.extend(inputs.iter().map(|input| {
+                Requirement::Node(match input {
+                    Ingredient::Item(item) => Accessible::Item(item.name.clone()),
+                    Ingredient::Fluid(fluid) => Accessible::Fluid(fluid.name.clone()),
+                })
+            }));
+            any.push(Requirement::All(needs));
+        }
+        any
+    }
+}
+
 /// 对象 → 依赖声明（按类型 match 分发）。
-fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> Requirement {
+fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) -> Requirement {
     match node {
         Accessible::Tech(name) => {
             let tech = store
@@ -950,41 +933,7 @@ fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> R
             )
         }
         Accessible::Item(name) => {
-            let mut any = graph.device_outputs.get(node).cloned().unwrap_or_default();
-            if let Some(recipes) = graph.recipes_by_product.get(name) {
-                for recipe_name in recipes {
-                    // 物品 C 可经配方 R 制造：需要配方 R 可用 + 它的全部原料可用
-                    // （并非解锁就能制造）。
-                    let mut all = vec![Requirement::Node(Accessible::Recipe(recipe_name.clone()))];
-                    if let Some(recipe) = store
-                        .get(PrototypeGroup::Recipe, recipe_name)
-                        .and_then(|record| record.component::<RecipeComponent>())
-                    {
-                        for ingredient in &recipe.ingredients {
-                            match ingredient {
-                                Ingredient::Item(item) => {
-                                    all.push(Requirement::Node(Accessible::Item(
-                                        item.name.clone(),
-                                    )));
-                                }
-                                Ingredient::Fluid(fluid) => {
-                                    all.push(Requirement::Node(Accessible::Fluid(
-                                        fluid.name.clone(),
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                    any.push(Requirement::All(all));
-                }
-            }
-            if let Some(resources) = graph.resources_by_product.get(name) {
-                any.extend(
-                    resources
-                        .iter()
-                        .map(|entity| Requirement::Node(Accessible::Entity(entity.clone()))),
-                );
-            }
+            let mut any = graph.material_routes(node);
             if let Some(spoils) = graph.spoil_sources.get(name) {
                 // 变质来源：可变质成该物品的任一物品（隐含 spoil.<item> 配方）
                 any.extend(
@@ -1000,8 +949,8 @@ fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> R
                         .map(|fuel| Requirement::Node(Accessible::Item(fuel.clone()))),
                 );
             }
-            // 星球资源（可挖掘/loot/捕获产物）：星球解锁即可获取
-            if let Some(planets) = graph.resource_planets.get(name) {
+            // 击杀掉落。矿藏产物须通过对应矿藏实体的采掘路径。
+            if let Some(planets) = graph.resource_planets.get(node) {
                 any.extend(
                     planets
                         .iter()
@@ -1020,21 +969,7 @@ fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> R
             Requirement::Any(any)
         }
         Accessible::Fluid(name) => {
-            let mut any = graph.device_outputs.get(node).cloned().unwrap_or_default();
-            if let Some(recipes) = graph.recipes_by_product.get(name) {
-                any.extend(
-                    recipes
-                        .iter()
-                        .map(|recipe| Requirement::Node(Accessible::Recipe(recipe.clone()))),
-                );
-            }
-            if let Some(resources) = graph.resources_by_product.get(name) {
-                any.extend(
-                    resources
-                        .iter()
-                        .map(|entity| Requirement::Node(Accessible::Entity(entity.clone()))),
-                );
-            }
+            let mut any = graph.material_routes(node);
             // 初始生成或递归铺设可达的地格流体：对应星球/轨道地点解锁即可获取。
             if let Some(locations) = graph.tile_fluid_sources.get(name) {
                 any.extend(
@@ -1086,17 +1021,13 @@ fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> R
             // 无地点/连接/死亡来源：星岩严格按数据来源判定，无来源 → 不可达
             // （不引入"初始轨道恒有"等额外假设）。以下是普通实体的原逻辑。
             let record = store.get(PrototypeGroup::Entity, name);
-            if graph.resource_planets.contains_key(name) {
+            if let Some(planets) = graph.resource_planets.get(node) {
                 // 星球刷新的可采集实体（矿藏/植物/可挖掘/loot/产卵器）：
                 // 任一生成星球解锁即可采集（星球解锁后资源可自由移动）。
-                let planets = graph
-                    .resource_planets
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_default();
                 Requirement::Any(
                     planets
-                        .into_iter()
+                        .iter()
+                        .cloned()
                         .map(|planet| Requirement::Node(Accessible::Planet(planet)))
                         .collect(),
                 )

@@ -87,6 +87,29 @@ impl<'a> PrototypeRecord<'a> {
         self.component()
             .unwrap_or_else(|| panic!("原型 {:?} 缺少组件 {}", self.id, std::any::type_name::<T>()))
     }
+
+    /// Only look up a source when needed. A missing subgroup does not
+    /// invalidate the prototype's explicit order, or vice versa.
+    fn order_with<'b>(
+        self,
+        source: impl FnOnce() -> Option<PrototypeRecord<'b>>,
+    ) -> (Option<String>, String) {
+        let base = self.component::<PrototypeBaseComponent>();
+        let mut subgroup = base.and_then(|b| b.subgroup.clone());
+        let mut order = base.map(|b| b.order.clone()).unwrap_or_default();
+        if (subgroup.is_none() || order.is_empty())
+            && let Some(other) =
+                source().and_then(PrototypeRecord::component::<PrototypeBaseComponent>)
+        {
+            if subgroup.is_none() {
+                subgroup.clone_from(&other.subgroup);
+            }
+            if order.is_empty() {
+                order.clone_from(&other.order);
+            }
+        }
+        (subgroup, order)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -157,10 +180,10 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-fn product_name(product: &Product) -> &str {
+fn product_identity(product: &Product) -> (PrototypeGroup, &str) {
     match product {
-        Product::Item(item) => &item.name,
-        Product::Fluid(fluid) => &fluid.name,
+        Product::Item(item) => (PrototypeGroup::Item, &item.name),
+        Product::Fluid(fluid) => (PrototypeGroup::Fluid, &fluid.name),
     }
 }
 
@@ -637,46 +660,38 @@ impl PrototypeCatalog {
         })
     }
 
-    /// 复刻原始实现：recipe 自身缺 order/subgroup 时，从主产物派生
-    /// （单产物 → main_product → 与配方同名的产物），优先 item，其次 fluid。
-    pub(crate) fn recipe_derived_order(
-        &self,
-        record: PrototypeRecord<'_>,
-    ) -> (Option<String>, String) {
-        let Some(recipe) = record.component::<RecipeComponent>() else {
-            return (None, String::new());
+    /// RecipePrototype.main_product names an actual output. Empty explicitly
+    /// disables inheritance, even for a single result. A name shared by both
+    /// kinds of result cannot identify a unique source for a missing field.
+    pub fn recipe_product(&self, recipe: &RecipeComponent) -> Option<PrototypeRecord<'_>> {
+        let (group, name) = match recipe.main_product.as_deref() {
+            Some("") => return None,
+            Some(main) => {
+                let mut matches = recipe
+                    .results
+                    .iter()
+                    .map(product_identity)
+                    .filter(|(_, name)| *name == main);
+                let first = matches.next()?;
+                if matches.any(|other| other != first) {
+                    return None;
+                }
+                first
+            }
+            None => {
+                let [only] = recipe.results.as_slice() else {
+                    return None;
+                };
+                product_identity(only)
+            }
         };
-        let candidate: Option<&str> = if recipe.results.len() == 1 {
-            recipe.results.first().map(product_name)
-        } else if let Some(main) = recipe
-            .main_product
-            .as_deref()
-            .filter(|name| !name.is_empty())
-        {
-            Some(main)
-        } else {
-            recipe
-                .results
-                .iter()
-                .find(|product| product_name(product) == record.name)
-                .map(product_name)
-        };
-        let Some(candidate) = candidate else {
-            return (None, String::new());
-        };
-        if let Some(base) = self
-            .get(PrototypeGroup::Item, candidate)
-            .and_then(|item| item.component::<PrototypeBaseComponent>())
-        {
-            return (base.subgroup.clone(), base.order.clone());
-        }
-        if let Some(base) = self
-            .get(PrototypeGroup::Fluid, candidate)
-            .and_then(|fluid| fluid.component::<PrototypeBaseComponent>())
-        {
-            return (base.subgroup.clone(), base.order.clone());
-        }
-        (None, String::new())
+        self.get(group, name)
+    }
+
+    /// Menu ordering and the tie-break between cargo-weight recipes must
+    /// resolve each explicitly supplied field independently.
+    pub(crate) fn recipe_order(&self, record: PrototypeRecord<'_>) -> (Option<String>, String) {
+        record.order_with(|| self.recipe_product(record.component::<RecipeComponent>()?))
     }
 
     /// 构建某组的排序信息（参考原始 get_order_info 的三层结构）。
@@ -712,9 +727,8 @@ impl PrototypeCatalog {
         }
 
         // 条目分组：大组 → 小组 → Vec<(order, name)>
-        // order/subgroup 支持 fallback（复刻原始 get_order_info 前的派生逻辑）：
-        // - recipe：自身 order/subgroup 为空时，从主产物（单产物 → main_product →
-        //   同名产物）的 item/fluid 派生
+        // order/subgroup 缺失时逐字段派生：
+        // - recipe：从主产物或唯一产物对应的 item/fluid 派生
         // - entity：从 place_result 指向该实体的 item 派生
         let other = "other".to_string();
         let place_result_map: Option<AIndexMap<String, String>> = if group == PrototypeGroup::Entity
@@ -735,23 +749,10 @@ impl PrototypeCatalog {
         {
             for r in self.group(group) {
                 let name = &r.name;
-                let base = r.component::<PrototypeBaseComponent>();
-                let own_subgroup = base.and_then(|b| b.subgroup.clone());
-                let own_order = base.map(|b| b.order.clone()).unwrap_or_default();
-                let (subgroup, order) = if own_order.is_empty() || own_subgroup.is_none() {
-                    match group {
-                        PrototypeGroup::Recipe => self.recipe_derived_order(r),
-                        PrototypeGroup::Entity => place_result_map
-                            .as_ref()
-                            .and_then(|map| map.get(name))
-                            .and_then(|item_name| self.get(PrototypeGroup::Item, item_name))
-                            .and_then(|item| item.component::<PrototypeBaseComponent>())
-                            .map(|base| (base.subgroup.clone(), base.order.clone()))
-                            .unwrap_or_else(|| (own_subgroup, own_order)),
-                        _ => (own_subgroup, own_order),
-                    }
+                let (subgroup, order) = if group == PrototypeGroup::Recipe {
+                    self.recipe_order(r)
                 } else {
-                    (own_subgroup, own_order)
+                    r.order_with(|| self.item(place_result_map.as_ref()?.get(name)?))
                 };
                 let (g, sg) = match &subgroup {
                     Some(sg_name) => (

@@ -163,6 +163,102 @@ fn tile_outputs_follow_recursive_terrain_reachability_on_ground_and_platforms() 
 }
 
 #[test]
+fn recipe_grants_do_not_supply_any_of_their_item_or_fluid_reagents() {
+    let store = PrototypeStore::load(&json!({
+        "item":{"ore":{},"water":{},"salt":{},"slurry":{}},
+        "fluid":{"ore":{},"water":{},"salt":{},"slurry":{}},
+        "recipe":{
+            "misleading-solid":{"enabled":true,"results":[{"type":"item","name":"water","amount":1}]},
+            "wash":{"enabled":true,"ingredients":[
+                {"type":"item","name":"ore","amount":1},
+                {"type":"fluid","name":"water","amount":5}
+            ],"results":[
+                {"type":"item","name":"salt","amount":1},
+                {"type":"fluid","name":"slurry","amount":5}
+            ]}
+        },
+        "technology":{"brine":{"unit":{"count":1,"time":1,"ingredients":[["salt",1]]}}}
+    })).unwrap();
+    let graph = build_graph(&store);
+    let water = Accessible::Fluid("water".into());
+    let ore = Accessible::Item("ore".into());
+    for mask in 0..4 {
+        let mut options = AccessibilityOptions::default();
+        if mask & 1 != 0 {
+            options.forced_accessible.insert(ore.clone());
+        }
+        if mask & 2 != 0 {
+            options.forced_accessible.insert(water.clone());
+        }
+        let a = graph.compute(&options);
+        assert!(a.is_accessible(&Accessible::Recipe("wash".into())));
+        assert!(a.is_item_accessible("water"));
+        assert_eq!(a.is_accessible(&water), mask & 2 != 0);
+        assert_eq!(a.is_item_accessible("salt"), mask == 3);
+        assert_eq!(
+            a.is_accessible(&Accessible::Fluid("slurry".into())),
+            mask == 3
+        );
+        assert_eq!(
+            a.is_accessible(&Accessible::Tech("brine".into())),
+            mask == 3
+        );
+        assert!(!a.is_item_accessible("slurry"));
+        assert!(!a.is_accessible(&Accessible::Fluid("salt".into())));
+    }
+}
+
+#[test]
+fn a_deposit_its_products_and_the_required_fluid_keep_their_own_namespaces() {
+    let store = PrototypeStore::load(&json!({
+        "planet":{"nauvis":{"map_gen_settings":{"autoplace_controls":{"field":{}}}}},
+        "resource":{
+            "spring":{"autoplace":{"control":"field"},"minable":{
+                "mining_time":1,"required_fluid":"acid","fluid_amount":10,
+                "results":[{"type":"fluid","name":"oil","amount":1}]
+            }},
+            "patch":{"autoplace":{"control":"field"},"minable":{"mining_time":1,"result":"ore"}}
+        },
+        "asteroid-chunk":{"chunk":{"minable":{"mining_time":1,"results":[
+            {"type":"item","name":"rock","amount":2}
+        ]}}},
+        "container":{"oil":{"inventory_size":2},"ore":{"inventory_size":1}},
+        "item":{"acid":{},"spring":{},"patch":{},"ore":{},"oil":{},"rock":{}},
+        "fluid":{"acid":{},"ore":{},"oil":{},"rock":{}}
+    }))
+    .unwrap();
+    let graph = build_graph(&store);
+    let mut options = AccessibilityOptions::default();
+    options.forced_accessible.extend([
+        Accessible::Item("acid".into()),
+        Accessible::Entity("chunk".into()),
+    ]);
+    let dry = graph.compute(&options);
+    for deposit in ["spring", "patch"] {
+        assert!(dry.is_accessible(&Accessible::Entity(deposit.into())));
+        assert!(!dry.is_item_accessible(deposit));
+    }
+    for solid in ["ore", "rock"] {
+        assert!(dry.is_item_accessible(solid));
+        assert!(!dry.is_accessible(&Accessible::Fluid(solid.into())));
+    }
+    assert!(!dry.is_accessible(&Accessible::Entity("ore".into())));
+    let oil = Accessible::Fluid("oil".into());
+    assert!(!dry.is_accessible(&oil));
+    options
+        .forced_accessible
+        .insert(Accessible::Fluid("acid".into()));
+    let wet = graph.compute(&options);
+    assert!(wet.is_accessible(&oil));
+    assert!(!wet.is_item_accessible("oil"));
+    assert!(!wet.is_accessible(&Accessible::Entity("oil".into())));
+    options
+        .forced_inaccessible
+        .insert(Accessible::Entity("patch".into()));
+    assert!(!graph.compute(&options).is_item_accessible("ore"));
+}
+
+#[test]
 fn real_assets_expose_burnt_fuel_products_and_nauvis_water() {
     for raw in [
         include_str!("../../../assets/data-raw-dump.json"),

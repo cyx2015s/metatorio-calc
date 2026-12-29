@@ -87,13 +87,8 @@ struct RecipeOrderKey {
 
 fn recipe_key(store: &PrototypeCatalog, record: PrototypeRecord<'_>, item: &str) -> RecipeOrderKey {
     let recipe = record.component_required::<RecipeComponent>();
-    let base = record.component_required::<PrototypeBaseComponent>();
-    let (derived_subgroup, derived_order) = store.recipe_derived_order(record);
-    let subgroup = base
-        .subgroup
-        .clone()
-        .or(derived_subgroup)
-        .unwrap_or_default();
+    let (subgroup, order) = store.recipe_order(record);
+    let subgroup = subgroup.unwrap_or_default();
     let subgroup_order = store
         .get(PrototypeGroup::ItemSubgroup, &subgroup)
         .and_then(|r| r.component::<PrototypeBaseComponent>())
@@ -108,11 +103,7 @@ fn recipe_key(store: &PrototypeCatalog, record: PrototypeRecord<'_>, item: &str)
         not_intermediate: !recipe.allow_as_intermediate,
         categories: recipe.categories().to_vec(),
         subgroup: (subgroup_order, subgroup),
-        order: if base.order.is_empty() {
-            derived_order
-        } else {
-            base.order.clone()
-        },
+        order,
         name: record.name.clone(), // deterministic tie-break, independent of dump iteration
     }
 }

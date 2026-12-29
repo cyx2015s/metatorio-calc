@@ -16,6 +16,50 @@ fn w(store: &PrototypeStore, name: &str) -> f64 {
 }
 
 #[test]
+fn menu_and_weight_recipe_use_the_actual_fluid_output_and_independent_overrides() {
+    let fluid = json!({"type":"fluid","name":"same","amount":1});
+    let out = json!({"type":"item","name":"out","amount":1});
+    let store = PrototypeStore::load(&json!({
+        "item-group": {"g":{}},
+        "item-subgroup": {
+            "early":{"group":"g","order":"a"},
+            "middle":{"group":"g","order":"b"},
+            "late":{"group":"g","order":"c"}
+        },
+        "item": {
+            "same":{"subgroup":"late","stack_size":1},
+            "out":{"subgroup":"middle","stack_size":1},
+            "raw":{"stack_size":1,"weight":100}
+        },
+        "fluid": {"same":{"subgroup":"early","order":"b"}},
+        "recipe": {
+            "fluid-priority": {
+                "main_product":"same",
+                "ingredients":[{"type":"item","name":"raw","amount":1}],
+                "results":[out,fluid]
+            },
+            "fallback":{
+                "ingredients":[{"type":"item","name":"raw","amount":2}],
+                "results":[out]
+            },
+            "z-first":{"order":"a","results":[fluid]},
+            "own-group":{"subgroup":"late","results":[fluid]},
+            "same":{"results":[{"type":"item","name":"raw","amount":1},fluid]},
+            "opt-out":{"main_product":"","results":[fluid]}
+        }
+    }))
+    .unwrap();
+    let menu = &store.order_info()[&PrototypeGroup::Recipe];
+    assert_eq!(menu["g"]["early"], ["z-first", "fluid-priority"]);
+    assert_eq!(menu["g"]["middle"], ["fallback"]);
+    assert_eq!(menu["g"]["late"], ["own-group"]);
+    assert_eq!(
+        store.item_weight("out").unwrap().recipe.as_deref(),
+        Some("fluid-priority")
+    );
+}
+
+#[test]
 fn official_circuit_example_and_raw_weight_preservation() {
     let s = store(
         json!({"iron-plate":{"stack_size":100,"weight":1000},"copper-cable":{"stack_size":200,"weight":250},"electronic-circuit":{"stack_size":200,"ingredient_to_weight_coefficient":0.28}}),
