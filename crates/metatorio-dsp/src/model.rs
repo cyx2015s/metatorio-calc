@@ -3,13 +3,12 @@
 //! rows in every solve and both pricing phases.
 use crate::{
     Document,
-    catalog::Catalog,
     mechanism::{Candidate, Capacity, Choices, Direction, Material},
     order::{Project, Site, Supply, Target},
 };
 use metatorio_solver::{
-    CompensatedSum as Sum, LpSolver,
-    activities::{Builder, Plan, Program, Row},
+    CompensatedSum as Sum, Error, LpSolver,
+    activities::{Builder, Plan, Row},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -59,7 +58,7 @@ pub struct Solve {
     /// 留空使用默认定价。指定实现时需启用列生成。
     #[schemars(title = "定价实现")]
     pub pricing: Option<String>,
-    /// 含分馏时按长期期望值和理想回流计算。
+    /// 默认排除自动生成的估算候选。工程中已配置的估算产线需要显式允许。
     #[schemars(title = "允许估算")]
     #[serde(default)]
     pub allow_approximate: bool,
@@ -70,11 +69,57 @@ fn without_columns(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type":"string","enum":["default","full"],"default":"default"})
 }
 
-fn compile(
-    project: &Project,
-    choices: &Choices,
-    relevant: bool,
-) -> Result<Program<Resource, Activity>, String> {
+#[derive(Debug, Serialize)]
+pub struct ExcludedApproximation {
+    pub kind: String,
+    pub reason: String,
+    pub count: usize,
+}
+
+impl ExcludedApproximation {
+    pub(crate) fn note(&self) -> String {
+        format!(
+            "已排除 {} 的 {} 个估算候选。{}。如接受估算，请启用“允许估算”（allow_approximate）。",
+            self.kind, self.count, self.reason
+        )
+    }
+}
+
+/// Run only after validation and deduplication. A generated copy cannot
+/// turn a configured line into an optional alternative. Keep the order of
+/// all admitted decisions before assigning LP and pricing indices.
+fn retain_exact(choices: &mut Choices) -> Result<Vec<ExcludedApproximation>, String> {
+    let mut groups = BTreeMap::new();
+    for c in &choices.candidates {
+        let Some(reason) = &c.process.approximation else {
+            continue;
+        };
+        if c.configured {
+            return Err(format!(
+                "工程中已配置 {} 产线。{reason}。如接受估算，请启用“允许估算”（allow_approximate）。",
+                c.line.kind
+            ));
+        }
+        *groups.entry((&c.line.kind, reason)).or_insert(0) += 1;
+    }
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let excluded = groups
+        .into_iter()
+        .map(|((kind, reason), count)| ExcludedApproximation {
+            kind: kind.clone(),
+            reason: reason.clone(),
+            count,
+        })
+        .collect();
+    choices
+        .candidates
+        .retain(|c| c.process.approximation.is_none());
+    Ok(excluded)
+}
+
+fn compile(project: &Project, choices: &Choices) -> Result<Builder<Resource, Activity>, String> {
     let mut input = Builder::new();
     let candidates = &choices.candidates;
     for (key, cap) in &choices.capacities {
@@ -148,11 +193,7 @@ fn compile(
         let cost = seconds * (1.0 + rules.cost_per_kw * c.rated_kw);
         input.activity(Activity::Run(i), cost, terms)?;
     }
-    if relevant {
-        input.finish_relevant().map_err(|e| e.to_string())
-    } else {
-        input.finish()
-    }
+    Ok(input)
 }
 
 #[derive(Debug, Serialize)]
@@ -262,6 +303,7 @@ pub struct Answer {
     pub column_generation: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing: Option<String>,
+    /// Eligible decisions before the solver's support reduction.
     pub candidates: usize,
     pub retained_activities: usize,
     pub submitted: usize,
@@ -275,7 +317,10 @@ pub struct Answer {
     pub sites: Vec<SiteLoad>,
     pub capacities: Vec<CapacityLoad>,
     pub installation_warnings: Vec<String>,
+    /// Assumptions used by running lines only.
     pub approximation: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded_approximations: Vec<ExcludedApproximation>,
     /// These items occur on both sides of the same running process. Their
     /// steady-state balance says nothing about how to prime it.
     pub recirculated: Vec<Material>,
@@ -291,14 +336,16 @@ struct Flows {
 }
 
 fn summarize(
-    catalog: &Catalog,
-    project: &Project,
+    doc: &Document,
     choices: Choices,
+    excluded_approximations: Vec<ExcludedApproximation>,
     plan: Plan<Resource, Activity>,
     automatic: bool,
     pricing: Option<String>,
     retained_activities: usize,
 ) -> Result<Answer, String> {
+    let catalog = doc.catalog();
+    let project = doc.project();
     let Choices {
         candidates,
         capacities,
@@ -427,6 +474,7 @@ fn summarize(
         lines,
         balances,
         approximation: approximation.into_iter().collect(),
+        excluded_approximations,
         recirculated: recirculated.into_iter().collect(),
     })
 }
@@ -457,20 +505,36 @@ impl Document {
         if !generate && input.pricing.is_some() {
             return Err("全量 LP 不接受定价提供者".into());
         }
-        let choices = self.candidates(input.automatic)?;
-        let candidates = &choices.candidates;
-        if !input.allow_approximate
-            && let Some(message) = candidates
-                .iter()
-                .find_map(|c| c.process.approximation.as_ref())
-        {
-            return Err(format!(
-                "{message}。如接受估算，请显式设置 allow_approximate"
-            ));
+        let mut choices = self.candidates(input.automatic)?;
+        let excluded = if input.allow_approximate {
+            Vec::new()
+        } else {
+            retain_exact(&mut choices)?
+        };
+        let solver_error = |error: Error| {
+            let mut message = error.to_string();
+            if matches!(error, Error::Infeasible) {
+                for group in &excluded {
+                    message.push('\n');
+                    message.push_str(&group.note());
+                }
+            }
+            message
+        };
+        // Orders always have a positive delivery. An empty model cannot
+        // supply it, and the full LP builder requires at least one activity.
+        if choices.candidates.is_empty() && self.project.world().iter::<Supply>().next().is_none() {
+            return Err(solver_error(Error::Infeasible));
         }
         // Full is the independent unpruned reference. A reduced program
         // retains original activity keys, so it can borrow the same ports.
-        let model = compile(&self.project, &choices, generate)?;
+        let builder = compile(&self.project, &choices)?;
+        let model = if generate {
+            builder.finish_relevant()
+        } else {
+            builder.finish().map_err(Error::Str)
+        }
+        .map_err(solver_error)?;
         let retained = model.activities().len();
         let (plan, pricing) = if generate {
             #[cfg(feature = "highs")]
@@ -480,8 +544,8 @@ impl Document {
                     .select::<crate::pricing::Pricing>(input.pricing.as_deref())?;
                 let search = provider.shared();
                 let plan = model
-                    .solve_generated_by(Default::default(), |r| search(candidates, r))
-                    .map_err(|e| e.to_string())?;
+                    .solve_generated_by(Default::default(), |r| search(&choices.candidates, r))
+                    .map_err(solver_error)?;
                 (plan, Some(provider.id().to_owned()))
             }
             #[cfg(not(feature = "highs"))]
@@ -489,12 +553,12 @@ impl Document {
                 return Err("当前戴森球计划插件未编译 HiGHS 定价".into());
             }
         } else {
-            (model.solve(input.solver).map_err(|e| e.to_string())?, None)
+            (model.solve(input.solver).map_err(solver_error)?, None)
         };
         summarize(
-            &self.catalog,
-            &self.project,
+            self,
             choices,
+            excluded,
             plan,
             input.automatic,
             pricing,

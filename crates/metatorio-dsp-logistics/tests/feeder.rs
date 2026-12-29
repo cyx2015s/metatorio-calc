@@ -448,6 +448,107 @@ mod planning {
     }
 
     #[test]
+    fn exact_plans_skip_optional_loops_before_pricing_and_preserve_the_feed_meter() {
+        let s = edited(&start());
+        let saved = s.save().unwrap().document;
+        for method in ["full", "columns"] {
+            let input = json!({"automatic":true,"method":method});
+            let result = s.run(None, None, &input.to_string()).unwrap().result;
+            // The fractionator sorts before the assembler. Removing it must
+            // leave the assembler's identity, gross use and price intact.
+            assert_eq!(result["candidates"], 1);
+            assert_eq!(result["column_generation"], method == "columns");
+            assert_eq!(result["lines"][0]["candidate"]["line"]["kind"], "make");
+            assert_eq!(result["approximation"], json!([]));
+            let skipped = &result["excluded_approximations"][0];
+            assert_eq!(skipped["kind"], "fractionate");
+            assert_eq!(skipped["count"], 1);
+            assert!(skipped["reason"].as_str().unwrap().contains("长期期望"));
+            // Three batches consume 6/s and occupy 9 machines.
+            assert!((result["objective"].as_f64().unwrap() - 69.).abs() < 1e-8);
+            assert!((result["capacities"][0]["used"].as_f64().unwrap() - 6.).abs() < 1e-8);
+
+            let delivery = s
+                .query(
+                    Some("transport"),
+                    None,
+                    &json!({"solve":input,"transport":{"belt":3}}).to_string(),
+                )
+                .unwrap();
+            let raw: Value = serde_json::from_str(&delivery.raw).unwrap();
+            assert_eq!(
+                raw["result"]["plan"]["excluded_approximations"][0],
+                *skipped
+            );
+            assert!(
+                delivery
+                    .view
+                    .unwrap()
+                    .notes
+                    .iter()
+                    .any(|note| note.contains("fractionate") && note.contains("allow_approximate"))
+            );
+
+            // With consent, each loop saves 12 but consumes 2 more feed.
+            // The original 9/s cap admits exactly 1.5 loops.
+            let accepted = solve(&s, method, None).unwrap();
+            assert_eq!(accepted["candidates"], 2);
+            assert!(accepted.get("excluded_approximations").is_none());
+            assert_eq!(accepted["approximation"][0], skipped["reason"]);
+            assert!((accepted["objective"].as_f64().unwrap() - 51.).abs() < 1e-8);
+        }
+        assert_eq!(s.save().unwrap().document, saved);
+    }
+
+    #[test]
+    fn a_saved_loop_still_requires_consent_even_at_zero_load() {
+        let mut configured = lines();
+        configured[1]["max_machines"] = json!(0);
+        let s = patch(&start(), &json!({"lines":configured}))
+            .unwrap()
+            .unwrap();
+        let s = read(&studio(), &catalog(), &s.save().unwrap().document).unwrap();
+        for automatic in [false, true] {
+            let error = s
+                .run(None, None, &json!({"automatic":automatic}).to_string())
+                .unwrap_err();
+            assert!(error.contains("已配置") && error.contains("fractionate"));
+            assert!(error.contains("allow_approximate"));
+        }
+        let allowed = solve(&s, "columns", None).unwrap();
+        assert_eq!(allowed["approximation"], json!([]));
+        assert!(allowed.get("excluded_approximations").is_none());
+        assert!((allowed["objective"].as_f64().unwrap() - 69.).abs() < 1e-8);
+    }
+
+    #[test]
+    fn infeasible_exact_orders_explain_the_exclusions_without_lifting_line_limits() {
+        let mut batch = lines()[0].clone();
+        batch["max_machines"] = json!(6); // At most two of three batches.
+        for change in [
+            json!({"lines":[batch]}),
+            json!({"rules":{"exclude":[1]}}),
+            json!({"rules":{"exclude":[1]},"supplies":[]}),
+        ] {
+            let s = patch(&start(), &change).unwrap().unwrap();
+            for method in ["full", "columns"] {
+                let input = json!({"automatic":true,"method":method});
+                let error = s.run(None, None, &input.to_string()).unwrap_err();
+                assert!(error.contains("infeasible"), "{error}");
+                assert!(
+                    error.contains("fractionate") && error.contains("长期期望"),
+                    "{error}"
+                );
+                assert!(error.contains("allow_approximate"));
+                if change.get("supplies").is_none() {
+                    let accepted = solve(&s, method, None).unwrap();
+                    assert!((accepted["objective"].as_f64().unwrap() - 33.).abs() < 1e-8);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn both_pricers_and_full_lp_match_piecewise_optimum_without_any_compilers() {
         let mut bare = app();
         let quotes = Arc::new(Mutex::new(Vec::new()));

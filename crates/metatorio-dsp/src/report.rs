@@ -104,6 +104,8 @@ impl Answer {
             ),
         );
         v.notes.extend(self.approximation.iter().cloned());
+        v.notes
+            .extend(self.excluded_approximations.iter().map(|e| e.note()));
         v.notes.extend(self.installation_warnings.iter().cloned());
         v.table(
             "生产线",
