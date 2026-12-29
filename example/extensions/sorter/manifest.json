@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "kind": "factorio-processes",
+  "id": "sorter",
+  "revision": 3,
+  "title": "矿料分拣机",
+  "description": "按筛网和驱动方式选择矿料分拣模式，保留模具回流及工作功率",
+  "script": "sorter.lua"
+}

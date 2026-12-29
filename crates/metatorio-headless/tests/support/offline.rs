@@ -1,5 +1,4 @@
 //! Invoke the real binary. No server, inherited extensions or shared cache.
-use metatorio_shell::extensions::{LUA_ADAPTERS, LUA_INSPECTORS};
 use serde_json::Value;
 use std::{
     io::Write,
@@ -39,9 +38,18 @@ pub fn run_configured(
         .env("HOME", &data)
         .env("APPDATA", &data)
         .env("XDG_DATA_HOME", &data)
-        .env_remove(metatorio_games::PROVIDERS)
-        .env_remove(LUA_ADAPTERS)
-        .env_remove(LUA_INSPECTORS);
+        .env_remove(metatorio_games::PROVIDERS);
+    // The CLI can be built without a workspace. Never let a test install
+    // local code from the user's profile, including in that configuration.
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("METATORIO_LUA_")
+        {
+            command.env_remove(name);
+        }
+    }
     configure(&mut command);
     let mut child = command
         .stdin(Stdio::piped())

@@ -1,0 +1,16 @@
+{
+    "planet":{"nauvis":{"surface_properties":{"pressure":1}}},
+    "surface":{"space-platform":{"surface_properties":{"pressure":0}}},
+    "quality":{"normal":{"level":0}},
+    "item":{"ore":{"stack_size":20}, "plate":{"stack_size":20}, "fine-plate":{"stack_size":20}, "die":{"stack_size":20}, "gear":{"stack_size":20}},
+    "container":{"sorter":{"inventory_size":1, "collision_box":[[0,0],[1,1]],
+        "surface_conditions":[{"property":"pressure","min":1}]}},
+    "module":{"fast":{"stack_size":1,"tier":1,"category":"speed","effect":{"speed":1}}},
+    "assembling-machine":{"press":{"crafting_categories":["crafting"],
+        "crafting_speed":1,"module_slots":1, "energy_source":{"type":"void"},
+        "allowed_effects":["speed"],"allowed_module_categories":["speed"],
+        "collision_box":[[0,0],[1,1]]}},
+    "recipe":{"gear":{"enabled":true,"energy_required":1,
+        "ingredients":[{"type":"item","name":"plate","amount":1}],
+        "results":[{"type":"item","name":"gear","amount":1}]}}
+}

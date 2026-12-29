@@ -2318,7 +2318,7 @@ impl ServerConfig {
         {
             return Ok(AppState::configured(distribution));
         }
-        let games = distribution.configured_games();
+        let games = (distribution.configured_games)();
         let game_tools = MetatorioMcp::game_tools();
         let loaders = names.iter().any(|n| !game_tools.has_route(n)).then(|| {
             games

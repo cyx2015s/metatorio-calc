@@ -6,6 +6,7 @@ use metatorio_extensions::Distribution;
 
 pub const BUNDLED: Distribution = Distribution {
     games: bundled_games,
+    configured_games: super::configured_games,
     catalog: bundled_catalog,
     inspectors: bundled_inspectors,
     #[cfg(feature = "foundry")]

@@ -117,7 +117,7 @@ impl AppState {
     /// The caller chooses the distribution. Only this path reads host plugin settings.
     pub fn configured(distribution: metatorio_extensions::Distribution) -> Self {
         use crate::extensions::Extensions;
-        let games = distribution.configured_games();
+        let games = (distribution.configured_games)();
         let loaders = games
             .as_ref()
             .map_err(Clone::clone)

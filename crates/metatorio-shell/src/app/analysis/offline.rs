@@ -41,7 +41,7 @@ pub(super) fn read(
     project: Option<u64>,
     scope: Option<AnalysisScope>,
 ) -> Result<Project, String> {
-    let games = distribution.configured_games()?;
+    let games = (distribution.configured_games)()?;
     let providers =
         distribution.inspectors_for(&games, std::iter::empty::<std::path::PathBuf>())?;
     read_with(project_path, dump_path, project, scope, &providers)
@@ -95,7 +95,7 @@ pub fn analyze_window(
                 .into(),
         );
     }
-    let games = distribution.configured_games()?;
+    let games = (distribution.configured_games)()?;
     let inspections = distribution.configured_inspections(&games)?;
     let project = read_with(
         project_path,

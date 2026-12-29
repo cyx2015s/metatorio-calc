@@ -23,7 +23,7 @@ MCP = packages("game-mcp") | {"rmcp"}
 HOST = GUI | SHELL | MCP
 HTTP = {"axum", "reqwest", "hyper", "ureq"}
 LIBRARY = HOST | HTTP | packages("bundle")
-FACTORIO = packages("data data-codegen core runtime icons extensions insights browser blueprint network recommend")
+FACTORIO = packages("data data-codegen core runtime icons factorio-lua extensions insights browser blueprint network recommend")
 # A facade with no selected solver must not pull in a default backend.
 # In particular the portable profile works without either native toolchain.
 BACKENDS = {"good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs", "soplex-sys"}
@@ -34,7 +34,7 @@ FOUNDRY = packages("foundry foundry-layout")
 ADAPTERS = packages("activity-io lua") | FOUNDRY | DSP
 STANDALONE = SHELL | MCP | FACTORIO | packages("bundle")
 PROVIDERS = packages("blueprint browser insights network recommend")
-SCRIPTS = packages("lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
+SCRIPTS = packages("lua factorio-lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
 # Webview transports may themselves use HTTP. The independent adapter and
 # window must not install the product services or its update lifecycle.
 DESKTOP_EXTRAS = STANDALONE | SCRIPTS | FOUNDRY | packages("app native activity-io") | {
@@ -72,6 +72,7 @@ CHECKS = [
     *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)))
       for name in ("insights", "network", "recommend", "browser", "blueprint")),
     ("browser", None, LIBRARY | BACKENDS),
+    ("factorio-lua", "*", LIBRARY | DEFAULTS | BACKENDS | packages("forms activity-io extensions icons blueprint")),
     ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS | packages("blueprint")),
     ("extensions", "*", LIBRARY | DEFAULTS | packages("blueprint")),
     ("bundle", "*", HOST | HTTP),
@@ -98,6 +99,7 @@ CHECKS = [
     ("headless", "dsp,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | OTHER_BACKENDS | packages("shell dsp-logistics")),
     ("headless", "dsp-logistics,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io")),
     ("headless", "foundry-layout,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | DSP | OTHER_BACKENDS | packages("shell")),
+    ("headless", "factorio-lua,highs", GUI | HTTP | MCP | DSP | FOUNDRY | PROVIDERS | packages("forms icons extensions shell activity-io")),
     ("headless", "factorio,highs", GUI | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions shell")),
     ("native", "desktop,dsp-logistics,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io")),
 ]

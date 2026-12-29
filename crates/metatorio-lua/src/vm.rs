@@ -1,11 +1,13 @@
 //! Shared VM limits and strict argument checks for explicitly installed scripts.
 
-use crate::bridge::charge;
+use crate::Lookup;
+use crate::bridge::{Bridge, charge};
 use metatorio_tasks::check_cancelled;
 use mlua::{
     Error, HookTriggers, Lua, LuaOptions, MultiValue, Result, StdLib, Table, Value, VmState,
     chunk::ChunkMode,
 };
+use serde_json::Value as Json;
 use std::cell::Cell;
 
 pub(super) fn state() -> Result<Lua> {
@@ -57,6 +59,67 @@ pub(super) fn environment(lua: &Lua) -> Result<Table> {
         },
     )?;
     Ok(env)
+}
+
+/// A form and a catalog compiler have different entry points, but the
+/// same read budget, lifetime, result contract and cancellation checks.
+pub(super) fn run(
+    id: &str,
+    source: &str,
+    lookup: &Lookup<'_>,
+    invoke: impl FnOnce(&Lua, &Bridge, mlua::Function, Table, &mut usize) -> Result<MultiValue>,
+) -> std::result::Result<Json, String> {
+    let result = (|| {
+        check_cancelled().map_err(Error::runtime)?;
+        let lua = state()?;
+        let env = environment(&lua)?;
+        let api = lua.create_table()?;
+        let bridge = Bridge::install(&lua, &api)?;
+        lua.scope(|scope| {
+            let mut left = 16 << 20;
+            let encoder = &bridge;
+            api.raw_set(
+                "lookup",
+                scope.create_function_mut(move |lua, args: MultiValue| {
+                    check_cancelled().map_err(Error::runtime)?;
+                    let mut args = Args(args);
+                    let table = args.text(&mut left)?;
+                    let key = args.text(&mut left)?;
+                    if !args.0.is_empty() || table.is_empty() || key.is_empty() {
+                        return Err(Error::runtime("lookup 需要表名和键"));
+                    }
+                    charge(&mut left, 64)?;
+                    let answer = lookup(&table, &key).map_err(Error::runtime)?;
+                    charge(
+                        &mut left,
+                        serde_json::to_vec(&answer).map_err(Error::runtime)?.len(),
+                    )?;
+                    encoder.input(lua, answer)
+                })?,
+            )?;
+            let script = lua
+                .load(source)
+                .set_name(id)
+                .set_mode(ChunkMode::Text)
+                .set_environment(env)
+                .into_function()?;
+            let mut left = 16 << 20;
+            let mut output = invoke(&lua, &bridge, script, api, &mut left)?;
+            if output.len() != 1 {
+                return Err(Error::runtime("编译函数必须返回一个 JSON 值"));
+            }
+            check_cancelled().map_err(Error::runtime)?;
+            bridge.output(output.pop_front().unwrap(), 0, &mut left)
+        })
+    })();
+    result.map_err(|error| {
+        let mut message = error.to_string();
+        if message.len() > 4096 {
+            message.truncate(message.floor_char_boundary(4096));
+            message.push('…');
+        }
+        format!("{id} — {message}")
+    })
 }
 
 pub(super) struct Args(pub MultiValue);

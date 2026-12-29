@@ -84,17 +84,16 @@ impl Extensions {
 /// Embedders may instead supply a complete App to Extensions::assemble.
 #[derive(Clone, Copy)]
 pub struct Distribution {
+    /// Embedded hosts explicitly install code, ignoring machine preferences.
     pub games: fn(&mut App),
+    /// Desktop, shell and detached hosts share one product-owned installer.
+    pub configured_games: fn() -> Result<Games, String>,
     pub catalog: fn(&mut App),
     pub inspectors: fn() -> Result<App, String>,
     pub startup_example: Option<&'static str>,
 }
 
 impl Distribution {
-    pub fn configured_games(&self) -> Result<Games, String> {
-        finish(App::new().add(self.games), Games::assemble)?.with_provider_env()
-    }
-
     /// Install only the declared groups, without reading the environment.
     pub fn install(&self) -> Result<Extensions, String> {
         self.with_lua(std::iter::empty::<PathBuf>())
@@ -103,7 +102,7 @@ impl Distribution {
     /// Single-shot activity commands must not install unrelated analysis
     /// scripts. A loaded document or a remote request never picks the path.
     pub fn configured_loaders(&self) -> Result<Loaders, String> {
-        self.loaders_for_installation(&self.configured_games()?)
+        self.loaders_for_installation(&(self.configured_games)()?)
     }
 
     pub fn loaders_for_installation(&self, games: &Games) -> Result<Loaders, String> {

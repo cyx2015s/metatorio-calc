@@ -171,7 +171,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     const TITLE: &str = "Metatorio · 原生实验编辑器";
     let options = Options::parse();
     if options.games {
-        return desktop::run_games(TITLE, metatorio_bundle::BUNDLED.configured_games()?);
+        return desktop::run_games(TITLE, metatorio_bundle::configured_games()?);
     }
     let profile = options.dump.clone().zip(options.capture.clone());
     let projects = if options.processes || profile.is_some() {

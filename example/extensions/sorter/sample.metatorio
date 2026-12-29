@@ -1,0 +1,38 @@
+{
+  "schema_version": 8,
+  "projects": [{
+    "id": 1,
+    "name": "矿料分拣",
+    "settings": {"all_accessible":true,"solver":"highs"},
+    "planning": {
+      "preserve_existing_mechanics":false,
+      "ignore_surface_conditions":false,
+      "enumerate_modules":[{"id":"fast","quality":"normal"}]
+    },
+    "factories": [{
+      "id": 2,
+      "name": "地面车间",
+      "settings": {"planet":"nauvis"},
+      "strict_source": true,
+      "strict_sink": true,
+      "targets": [{"id":4,"flow":{"Item":{"id":"gear","quality":"normal"}},"amount":6}],
+      "external_inputs": [
+        {"id":5,"flow":{"Item":{"id":"ore","quality":"normal"}},"penalty":0.5},
+        {"id":6,"flow":"Electricity","penalty":0}
+      ],
+      "budgets": [{"metric":"power","max":4.5}]
+    }],
+    "universes": [{
+      "id": 3,
+      "name": "带地点的相同需求",
+      "strict_source": true,
+      "strict_sink": true,
+      "targets": [{"id":7,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"gear","quality":"normal"}}},"amount":6}],
+      "external_inputs": [
+        {"id":8,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0.5},
+        {"id":9,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"penalty":0}
+      ],
+      "budgets": [{"metric":"power","max":4.5}]
+    }]
+  }]
+}

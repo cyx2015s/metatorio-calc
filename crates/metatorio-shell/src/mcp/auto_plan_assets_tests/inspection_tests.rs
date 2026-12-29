@@ -356,7 +356,7 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     let state = AppState::from_groups(
         metatorio_bundle::BUNDLED.loaders([se_exposure().with_file_name("missing.json")]),
         metatorio_bundle::BUNDLED.inspection_group_for(
-            &metatorio_bundle::BUNDLED.configured_games().unwrap(),
+            &metatorio_bundle::configured_games().unwrap(),
             &paths,
         ),
     );
@@ -472,7 +472,7 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
         let (mcp, request, before) = fixture(AppState::from_groups(
             metatorio_bundle::BUNDLED.loaders([&twin]),
             metatorio_bundle::BUNDLED.inspection_group_for(
-                &metatorio_bundle::BUNDLED.configured_games().unwrap(),
+                &metatorio_bundle::configured_games().unwrap(),
                 &paths,
             ),
         ));

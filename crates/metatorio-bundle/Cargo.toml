@@ -14,7 +14,8 @@ product = [
     "foundry-layout", "dsp-logistics",
 ]
 workspace = ["factorio", "dep:metatorio-extensions", "dep:metatorio-activity-io"]
-lua = ["workspace", "metatorio-extensions/lua"]
+lua = ["workspace", "factorio-lua", "metatorio-extensions/lua"]
+factorio-lua = ["factorio", "dep:metatorio-factorio-lua"]
 factorio = ["dep:metatorio-runtime"]
 blueprint = ["factorio", "dep:metatorio-blueprint"]
 network = ["factorio", "dep:metatorio-network"]
@@ -36,6 +37,7 @@ soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-runti
 [dependencies]
 ecs-app.workspace = true
 metatorio-games.workspace = true
+metatorio-factorio-lua = { path = "../metatorio-factorio-lua", optional = true }
 metatorio-extensions = { workspace = true, optional = true }
 metatorio-browser = { workspace = true, optional = true }
 metatorio-recommend = { workspace = true, optional = true }

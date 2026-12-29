@@ -42,12 +42,10 @@ fn main() {
         mcp: !cli.no_mcp,
     };
     if cli.games {
-        let games = metatorio_bundle::BUNDLED
-            .configured_games()
-            .unwrap_or_else(|error| {
-                eprintln!("无法安装游戏加载器：{error}");
-                std::process::exit(2)
-            });
+        let games = metatorio_bundle::configured_games().unwrap_or_else(|error| {
+            eprintln!("无法安装游戏加载器：{error}");
+            std::process::exit(2)
+        });
         metatorio_app_lib::run_games(options, games)
     } else {
         metatorio_app_lib::run_with_project_files(options, cli.files)

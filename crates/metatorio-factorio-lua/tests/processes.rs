@@ -1,0 +1,256 @@
+//! Exercise the public host registration, catalog import and saved-key
+//! boundaries. No optimizer, game installation or operating-system settings.
+
+use ecs_app::App;
+use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_lua::install_processes;
+use metatorio_games::{Games, select_providers};
+use metatorio_runtime::{
+    MechanicAction::SetProcess,
+    factorio::{
+        self, ProjectLoader,
+        processes::{DualVar, IdWithQuality, Temperature},
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn fixture() -> Value {
+    json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "item":{
+            "ore":{"stack_size":20}, "plate":{"stack_size":20}, "die":{"stack_size":20}
+        },
+        "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}},
+        "container":{"sorter":{"inventory_size":1, "collision_box":[[0,0],[1,1]]}},
+        "assembling-machine":{"press":{"crafting_speed":1, "energy_source":{"type":"void"},
+                                         "collision_box":[[0,0],[1,1]]}}
+    })
+}
+
+fn example() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/sorter/manifest.json")
+}
+
+fn install(path: &Path) -> Result<Games, String> {
+    let mut app = App::new().add(factorio::install);
+    install_processes(&mut app, [path])?;
+    app.try_finish(Games::assemble)
+}
+
+fn load(games: &Games, dump: &Value) -> Result<PrototypeStore, String> {
+    let loader = ProjectLoader::for_games(games)?;
+    PrototypeStore::load_with(dump, |b| loader.catalog_passes().attach(b))
+        .map_err(|e| e.to_string())
+}
+
+fn selection(provider: &str, revision: u32, id: &str) -> metatorio_runtime::MechanicAction {
+    serde_json::from_value(json!({"set-process":{
+        "provider":provider, "revision":revision, "id":id
+    }}))
+    .unwrap()
+}
+
+fn script(dir: &Path, source: &str) -> PathBuf {
+    let path = dir.join("manifest.json");
+    fs::write(
+        &path,
+        json!({
+            "api":1, "kind":"factorio-processes", "id":"trial", "revision":7,
+            "title":"Trial", "description":"Test compiler", "script":"main.lua"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(dir.join("main.lua"), source).unwrap();
+    path
+}
+
+#[test]
+fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
+    let games = install(&example()).unwrap();
+    let mut dump = fixture();
+    let basic = load(&games, &dump).unwrap();
+    let item = |id: &str| DualVar::Item(id.into());
+    for (id, rate, watts) in [("fast", 3., 3e6), ("quiet", 1., 5e5)] {
+        let SetProcess(key) = selection("sorter", 3, id) else {
+            unreachable!()
+        };
+        let mode = key.get(&basic).unwrap();
+        assert_eq!(mode.title(), "矿料分拣");
+        assert_eq!(mode.machine(), &IdWithQuality::new("sorter", "normal"));
+        assert_eq!(
+            mode.facets()
+                .iter()
+                .map(|f| (f.key.as_str(), f.value.as_str()))
+                .collect::<Vec<_>>(),
+            [("drive", id), ("screen", "coarse")]
+        );
+        assert_eq!(mode.net()[&DualVar::Electricity], -watts);
+        assert_eq!(mode.net()[&item("ore")], -rate);
+        assert_eq!(mode.net()[&item("plate")], rate);
+        assert!(!mode.net().contains_key(&item("die")));
+        assert_eq!(mode.returns(), &[(item("die"), -2. * rate, 2. * rate)]);
+    }
+    let SetProcess(fine) = selection("sorter", 3, "quiet-fine") else {
+        unreachable!()
+    };
+    assert!(fine.get(&basic).is_err());
+    dump["item"]["fine-plate"] = json!({"stack_size":50});
+    let extended = load(&games, &dump).unwrap();
+    let mode = fine.get(&extended).unwrap();
+    assert_eq!(mode.net()[&item("fine-plate")], 0.75);
+    assert_eq!(mode.facets()[1].value, "fine");
+    assert!(fine.get(&basic).is_err());
+    for action in [
+        selection("sorter", 3, "fast-fine"),
+        selection("sorter", 4, "quiet-fine"),
+        selection("other", 3, "quiet-fine"),
+    ] {
+        let SetProcess(key) = action else {
+            unreachable!()
+        };
+        assert!(key.get(&extended).is_err());
+    }
+    let no_mod = load(&games, &json!({})).unwrap();
+    assert!(fine.get(&no_mod).is_err());
+}
+
+#[test]
+fn registration_snapshots_code_but_every_import_gets_a_fresh_bounded_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script(
+        dir.path(),
+        r#"
+        local api = ...
+        assert(io == nil and os == nil and require == nil and dofile == nil and debug == nil)
+        assert(math.random == nil and load == nil and string.dump == nil)
+        assert(not seen)
+        seen = true
+        assert(api.lookup("entity", "missing") == api.null)
+        assert(api.lookup("item", "ore").stack_size == 20)
+        local steam = api.lookup("fluid", "steam")
+        local rare = api.lookup("quality", "rare")
+        assert(rare.level == 2)
+        return api.array{{
+            id="boil", title="Steam", machine="sorter", quality="rare", watts=0,
+            ports=api.array{
+                {kind="fluid", name="steam", temperature=api.array{steam.default_temperature, 79.25}, rate=-1},
+                {kind="fluid", name="steam", temperature=api.array{steam.max_temperature, steam.max_temperature}, rate=1},
+                {kind="item", name="plate", quality="rare", rate=rare.default_multiplier}
+            }
+        }}
+    "#,
+    );
+    let games = install(&path).unwrap();
+    fs::write(dir.path().join("main.lua"), "error('new revision')").unwrap();
+    let SetProcess(key) = selection("trial", 7, "boil") else {
+        unreachable!()
+    };
+    for _ in 0..2 {
+        let store = load(&games, &fixture()).unwrap();
+        let mode = key.get(&store).unwrap();
+        assert_eq!(mode.machine().quality, "rare");
+        for (range, expected) in [([15., 79.25], -1.), ([500., 500.], 1.)] {
+            assert_eq!(
+                mode.net()[&DualVar::Fluid {
+                    name: "steam".into(),
+                    temperature: Temperature::range(range).unwrap()
+                }],
+                expected
+            );
+        }
+        assert_eq!(
+            mode.net()[&DualVar::Item(IdWithQuality::new("plate", "rare"))],
+            1.6
+        );
+    }
+    let newer = install(&path).unwrap();
+    let error = load(&newer, &fixture()).err().unwrap();
+    assert!(error.contains("new revision"), "{error}");
+    for preference in ["factorio/processes=-", "factorio/processes=offshore"] {
+        let selected = select_providers(newer.clone(), preference).unwrap();
+        let store = load(&selected, &fixture()).unwrap();
+        assert!(key.get(&store).is_err());
+    }
+}
+
+#[test]
+fn a_bad_manifest_cannot_install_a_prefix_or_silently_claim_other_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script(dir.path(), "local api = ...; return api.array()");
+    let original: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for (field, value) in [
+        ("revision", json!(0)),
+        ("revision", json!(1.5)),
+        ("api", json!(2)),
+        ("kind", json!("factorio-profile")),
+        ("script", json!("../outside.lua")),
+        ("reads", json!(["other"])),
+        ("environment", json!(true)),
+    ] {
+        let mut spec = original.clone();
+        spec[field] = value;
+        fs::write(&path, spec.to_string()).unwrap();
+        assert!(install(&path).is_err(), "{spec}");
+    }
+    assert!(install(Path::new("relative.json")).is_err());
+    let mut app = App::new().add(factorio::install);
+    assert!(install_processes(&mut app, [example(), path]).is_err());
+    install_processes(&mut app, [example()]).unwrap();
+    app.try_finish(Games::assemble).unwrap();
+}
+
+#[test]
+fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = r#"
+        local api = ...
+        local function mode(id)
+            return {id=id, title="Sort", machine="sorter", watts=10,
+                facets=api.array{{key="grade", label="Grade", value="a", text="A"}},
+                ports=api.array{{kind="item", name="plate", rate=1}}}
+        end
+        local rows = api.array{mode("ok"), mode("test")}
+        local bad = rows[2]
+    "#;
+    for change in [
+        "bad.id='ok'",
+        "bad.cost=0",
+        "bad.machine='press'",
+        "bad.watts=-1",
+        "bad.watts=0/0",
+        "bad.watts=9007199254740993",
+        "bad.watts=nil",
+        "bad.ports[1].rate=0",
+        "bad.ports[1].kind='electricity'",
+        "bad.ports[1].amount=1",
+        "bad.ports[1].quality='absent'",
+        "bad.ports[2]=bad.ports[1]",
+        "bad.ports[1]={kind='fluid', name='steam', rate=1, temperature=api.array{15,500}}",
+        "bad.facets[1].label='other'",
+        "bad.facets[1].text='other'",
+        "bad.facets[2]=bad.facets[1]",
+        "bad.facets[1].default=true",
+        "bad.facets[1]=api.array{'grade','Grade','a','A'}",
+        "api.lookup('file', 'C:/data')",
+        "api.lookup('project', 'anything')",
+        "rows[2]=function() end",
+        "rows[3]=rows",
+        "rows.extra=true",
+        "rows={}",
+        "rows=api.null",
+        "rows=nil",
+        "rows[2]=nil; rows[3]=bad",
+    ] {
+        let path = script(dir.path(), &format!("{header}\n{change}\nreturn rows"));
+        let games = install(&path).unwrap();
+        let error = load(&games, &fixture())
+            .err()
+            .unwrap_or_else(|| panic!("accepted {change}"));
+        assert!(error.contains("trial"), "{change}: {error}");
+    }
+}

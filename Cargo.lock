@@ -3517,6 +3517,7 @@ dependencies = [
  "metatorio-dsp",
  "metatorio-dsp-logistics",
  "metatorio-extensions",
+ "metatorio-factorio-lua",
  "metatorio-foundry",
  "metatorio-foundry-layout",
  "metatorio-games",
@@ -3628,6 +3629,21 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "tempfile",
+]
+
+[[package]]
+name = "metatorio-factorio-lua"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-json",
+ "metatorio-lua",
+ "metatorio-runtime",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
