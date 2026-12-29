@@ -52,6 +52,10 @@ pub struct DeviceLoad {
 pub struct BlueprintActivity {
     pub mechanic: MechanicId,
     pub kind: MechanicKind,
+    /// Independent of the equipment checker. Several scripted modes can
+    /// use the same device, ports or normalized production rates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<metatorio_core::ProcessKey>,
     /// Stable identity of the installed manual-equipment checker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract: Option<String>,
@@ -68,6 +72,7 @@ impl BlueprintActivity {
         let mut activity = Self {
             mechanic: row.sol.mechanic,
             kind: MechanicKind::of(row.mechanic),
+            process: row.mechanic.components().process.cloned(),
             contract: None,
             amount: row.remaining(),
             ports: row

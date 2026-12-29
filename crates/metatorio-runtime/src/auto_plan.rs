@@ -333,6 +333,7 @@ pub(crate) fn prepare_candidates<'a>(
         environment.fixed_aliases = batches.aliases;
         let solar = enumerate_energy(store, ctx, options, &environment, &inputs, &mut fixed);
         environment.fixed_search = solar.emit(ctx, options, &environment, &mut fixed)?;
+        enumerate_processes(store, options, &environment, &mut fixed)?;
         enumerate_tiles(
             store,
             ctx,
@@ -353,6 +354,33 @@ pub(crate) fn prepare_candidates<'a>(
         enumeration,
     )?;
     Ok((environment, fixed, inputs))
+}
+
+/// Finite, scripted device modes. Bind before computing temperature
+/// reachability, including in the recipe-only quoting probe.
+fn enumerate_processes(
+    store: &PrototypeStore,
+    options: &EnumerateOptions,
+    environment: &SurfaceEnvironment,
+    out: &mut Vec<Mechanic>,
+) -> Result<(), String> {
+    let Some(processes) = store.resource::<metatorio_core::Processes>() else {
+        return Ok(());
+    };
+    // An automatically discovered device is not a hand-picked machine.
+    let grades = allowed_qualities(store, options, |a, q| {
+        a.is_accessible(&Accessible::Quality(q.to_owned()))
+    });
+    for mode in processes.selectable(|q| grades.iter().any(|grade| grade == q)) {
+        metatorio_tasks::check_cancelled()?;
+        if store
+            .entity(&mode.machine.id)
+            .is_some_and(|r| entity_available(store, r, options, environment))
+        {
+            out.push(Mechanic::Process(mode));
+        }
+    }
+    Ok(())
 }
 
 /// 地格抽取机制（抽水 / 抽岩浆 / 抽油…）。
@@ -510,6 +538,30 @@ pub(crate) struct SurfaceEnvironment<'a> {
     is_space_platform: bool,
 }
 
+fn allowed_qualities(
+    store: &PrototypeStore,
+    options: &EnumerateOptions,
+    unlocked: impl Fn(&Accessibility, &str) -> bool,
+) -> Vec<String> {
+    // Legacy dumps without a quality table have only implicit normal.
+    let order = store.quality_order();
+    if order.is_empty() {
+        vec![NORMAL_QUALITY.into()]
+    } else {
+        order
+            .iter()
+            .take(options.quality_limit.saturating_add(1))
+            .filter(|q| {
+                options
+                    .accessibility
+                    .as_ref()
+                    .is_none_or(|a| unlocked(a, q))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 impl<'a> SurfaceEnvironment<'a> {
     pub(crate) fn new(
         store: &PrototypeStore,
@@ -526,24 +578,7 @@ impl<'a> SurfaceEnvironment<'a> {
         if options.machine_preferences.is_empty() && providers.variants.is_empty() {
             return env;
         }
-        // Preferences and contributions share the same unlocked domain.
-        // Legacy dumps without a quality table have only implicit normal.
-        let order = store.quality_order();
-        let allowed: Vec<String> = if order.is_empty() {
-            vec![NORMAL_QUALITY.into()]
-        } else {
-            order
-                .iter()
-                .take(options.quality_limit.saturating_add(1))
-                .filter(|q| {
-                    options
-                        .accessibility
-                        .as_ref()
-                        .is_none_or(|a| a.allows_preferred_quality(q))
-                })
-                .cloned()
-                .collect()
-        };
+        let allowed = allowed_qualities(store, options, Accessibility::allows_preferred_quality);
         let mut seen = std::collections::HashSet::new();
         for machine in &options.machine_preferences {
             if allowed.contains(&machine.quality) && seen.insert(machine) {

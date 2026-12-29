@@ -1,5 +1,6 @@
 //! Trusted native import passes. They share application ordering, not the
 //! solve loop. A pass only receives a builder for the unpublished catalog.
+use super::processes;
 use ecs_app::{Slot, Slots, order::Node};
 use metatorio_data::store::{Annotation, CatalogBuilder, PrototypeCatalog};
 use std::sync::{Arc, Weak};
@@ -24,16 +25,23 @@ type NamedPass = (&'static str, Box<dyn CatalogPass>);
 // A weak identity survives address reuse without keeping plugins or
 // captured host services alive. An ID or even a Rust type can be shared
 // by installations with different configuration.
-struct Installed(Weak<[NamedPass]>);
+struct Installed(Weak<Pipeline>);
 impl Annotation for Installed {}
 
+#[derive(Default)]
+struct Pipeline {
+    passes: Vec<NamedPass>,
+    processes: Vec<processes::Registration>,
+}
+
 #[derive(Clone, Default)]
-pub struct CatalogPasses(Arc<[NamedPass]>);
+pub struct CatalogPasses(Arc<Pipeline>);
 
 impl std::fmt::Debug for CatalogPasses {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
-            .entries(self.0.iter().map(|(id, _)| id))
+            .entries(self.0.passes.iter().map(|(id, _)| id))
+            .entries(self.0.processes.iter().map(|p| &p.id))
             .finish()
     }
 }
@@ -47,16 +55,20 @@ impl CatalogPasses {
         let passes = slots
             .take_ordered_with_ids::<dyn CatalogPass>()
             .map_err(|e| e.to_string())?;
-        Ok(Self(passes.into()))
+        Ok(Self(Arc::new(Pipeline {
+            passes,
+            processes: slots.take::<processes::Registration>(),
+        })))
     }
 
     /// Supply this callback to PrototypeStore::load_with or
     /// profile::prepare_with. A failed pass discards the whole draft.
     pub fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
-        for (id, pass) in self.0.iter() {
+        for (id, pass) in &self.0.passes {
             pass.attach(builder).map_err(|e| format!("{id}: {e}"))?;
         }
-        if !self.0.is_empty() {
+        processes::freeze(&self.0.processes, builder)?;
+        if !self.0.passes.is_empty() || !self.0.processes.is_empty() {
             builder.attach_resource(Installed(Arc::downgrade(&self.0)))?;
         }
         Ok(())
@@ -80,7 +92,15 @@ impl CatalogPasses {
         {
             return Ok(());
         }
-        for (id, pass) in self.0.iter() {
+        // Extra production changes the feasible set even for an otherwise
+        // empty installation. Never inherit disabled or replaced providers.
+        if !self.0.processes.is_empty() || catalog.resource::<metatorio_core::Processes>().is_some()
+        {
+            return Err(
+                "生产方式与当前插件组不匹配，请用同一组 CatalogPasses::attach 重新加载".into(),
+            );
+        }
+        for (id, pass) in &self.0.passes {
             if !pass.accepts_preloaded(catalog) {
                 return Err(format!(
                     "原型目录缺少当前插件组的 {id}，请用同一组 CatalogPasses::attach 重新加载"

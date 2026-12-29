@@ -19,6 +19,7 @@ pub mod mechanic;
 pub mod modules;
 pub mod planet;
 pub mod prim_var;
+pub mod process;
 pub mod productivity;
 pub mod quality;
 pub mod science;
@@ -44,4 +45,5 @@ pub use mechanic::{
 };
 pub use metatorio_data::Temperature;
 pub use prim_var::{AIndexMap, ExpandedVariable, Expansion, Flow};
+pub use process::{Process, ProcessKey, ProcessMechanic, Processes};
 pub use productivity::{InfiniteTechLevel, ProductivityResult, compute_productivity};

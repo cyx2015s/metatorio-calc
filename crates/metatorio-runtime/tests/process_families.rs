@@ -1,0 +1,676 @@
+//! An independent producer with two modes on the same mod-owned chest.
+//! The game dump has no recipe to make plates. Only the downstream press
+//! is a native recipe and eligible for delayed module pricing.
+#![cfg(feature = "highs")]
+
+#[path = "support/planner.rs"]
+mod planner;
+
+use ecs_app::App;
+use metatorio_core::{
+    Context, DualVar, GameState, LocatedDualVar, Location, Mechanic, Process, ProcessKey,
+    Processes,
+    expand::{expand, port_flows},
+};
+use metatorio_data::store::{CatalogBuilder, PrototypeStore};
+use metatorio_games::{Games, Preference, Provider, Source};
+use metatorio_runtime::{
+    analysis::{Budget, Indicator},
+    factorio::{
+        self,
+        processes::{self, Family},
+    },
+    solve::PlanMethod,
+    *,
+};
+use planner::PlanMode;
+use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+
+fn raw() -> Value {
+    json!({
+        "planet":{"nauvis":{"surface_properties":{"pressure":1}}},
+        "surface":{"space-platform":{"surface_properties":{"pressure":0}}},
+        "quality":{"normal":{"level":0}},
+        "item":{"ore":{"stack_size":20}, "plate":{"stack_size":20}, "die":{"stack_size":20}, "gear":{"stack_size":20}},
+        "container":{"sorter":{"inventory_size":1, "collision_box":[[0,0],[1,1]],
+            "surface_conditions":[{"property":"pressure","min":1}]}},
+        "module":{"fast":{"stack_size":1,"tier":1,"category":"speed","effect":{"speed":1}}},
+        "assembling-machine":{"press":{"crafting_categories":["crafting"],
+            "crafting_speed":1,"module_slots":1, "energy_source":{"type":"void"},
+            "allowed_effects":["speed"],"allowed_module_categories":["speed"],
+            "collision_box":[[0,0],[1,1]]}},
+        "recipe":{"gear":{"enabled":true,"energy_required":1,
+            "ingredients":[{"type":"item","name":"plate","amount":1}],
+            "results":[{"type":"item","name":"gear","amount":1}]}}
+    })
+}
+
+fn item(name: &str) -> DualVar {
+    DualVar::Item(name.into())
+}
+
+#[derive(Default)]
+struct Sorter {
+    calls: Arc<AtomicUsize>,
+    fault: &'static str,
+}
+
+impl Family for Sorter {
+    fn modes(&self, source: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+        if source.catalog().entity("sorter").is_none() {
+            return Ok(vec![]);
+        }
+        let second = if self.fault == "duplicate" {
+            "fast"
+        } else {
+            "quiet"
+        };
+        Ok(vec!["fast".into(), second.into()])
+    }
+
+    fn expand(&self, _: &CatalogBuilder<'_>, id: &str) -> Result<Process, String> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let (q, watts) = match id {
+            "fast" => (3., 3e6),
+            "quiet" if self.fault == "missing" => return Err("incomplete".into()),
+            "quiet" => (1., 0.5e6),
+            _ => return Err("unknown".into()),
+        };
+        let mut p = Process {
+            machine: "sorter".into(),
+            watts,
+            ports: vec![
+                (item("ore"), -q),
+                (item("plate"), q),
+                (item("die"), -2. * q),
+                (item("die"), 2. * q),
+            ],
+        };
+        match self.fault {
+            "free" => p.machine = "press".into(),
+            "grade" => p.machine.quality = "missing".into(),
+            "cost" => p.watts = -1.,
+            "hidden" => p.ports.push((DualVar::Electricity, 1.)),
+            "private" => p.ports.push((DualVar::HeatSupply, 1.)),
+            "unknown" => p.ports.push((item("missing"), 1.)),
+            "twice" => p.ports.push((item("die"), 1.)),
+            "nan" => p.ports[0].1 = f64::NAN,
+            _ => (),
+        }
+        Ok(p)
+    }
+}
+
+fn installed(producer: Sorter, revision: u32) -> Games {
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Provider>(processes::provider(
+        "sorter",
+        revision,
+        "Sorting",
+        "Scripted press feed",
+        producer,
+    ));
+    app.try_finish(Games::assemble).unwrap()
+}
+
+fn document() -> Value {
+    let here = |x| LocatedDualVar::new(Location::planet("nauvis"), x);
+    let cap = Budget {
+        metric: Indicator::Power,
+        min: None,
+        max: Some(4.5),
+        penalty: None,
+    };
+    json!({"projects":[{"id":P,"context_id":"book",
+        "settings":{"all_accessible":true,"solver":LpSolver::Highs},
+        "planning":{"preserve_existing_mechanics":false,
+            "ignore_surface_conditions":false,"enumerate_modules":[metatorio_core::IdWithQuality::from("fast")]},
+        "factories":[{"id":F,"strict_source":true,"strict_sink":true,"settings":{"planet":"nauvis"},
+            "targets":[{"id":4,"flow":item("gear"),"amount":6}],
+            "external_inputs":[
+                {"id":5,"flow":item("ore"),"penalty":0.5},
+                {"id":6,"flow":DualVar::Electricity,"penalty":0}],
+            "budgets":[cap]}],
+        "universes":[{"id":U,"strict_source":true,"strict_sink":true,
+            "targets":[{"id":7,"flow":here(item("gear")),"amount":6}],
+            "external_inputs":[
+                {"id":8,"flow":here(item("ore")),"penalty":0.5},
+                {"id":9,"flow":here(DualVar::Electricity),"penalty":0}],
+            "budgets":[cap]}]
+    }]})
+}
+
+fn setup(doc: Value, games: Games, dump: Value) -> Runtime {
+    let mut rt = Runtime::from_document(serde_json::from_value(doc).unwrap()).unwrap();
+    rt.install_games(games).unwrap();
+    let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
+    rt.install_context("book".into(), store).unwrap();
+    rt
+}
+
+fn close(cost: f64, expected: f64) {
+    assert!((cost - expected).abs() < 1e-8, "{cost} != {expected}");
+}
+
+fn check_replay(rt: &mut Runtime) {
+    let SolveStatus::Solved {
+        cost, mechanics, ..
+    } = rt.solve_factory(P, F).unwrap().status
+    else {
+        panic!()
+    };
+    close(cost, 10.);
+    let factory = rt.state().read_scope(P, F.into()).unwrap();
+    for m in mechanics {
+        let local = factory
+            .rows()
+            .find(|r| r.id == m.mechanic)
+            .unwrap()
+            .local()
+            .unwrap();
+        close(m.cost, 1.);
+        let id = local.process.map(|p| p.id.as_str()).unwrap_or("gear");
+        close(
+            m.amount,
+            match id {
+                "fast" => 1.,
+                "quiet" | "gear" => 3.,
+                _ => panic!(),
+            },
+        );
+    }
+    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status else {
+        panic!()
+    };
+    close(cost, 10.);
+    for scope in [F.into(), U.into()] {
+        let rows = rt.state().read_scope(P, scope).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows.rows()
+                .filter(|r| r.local().unwrap().process.is_some())
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn installed_processes_survive_planning_pricing_and_document_round_trip() {
+    // 3x + y = 6 at minimum cost. The 4.5 MW cap implies x <= 1,
+    // so x + y >= 4. Three fast-module presses plus six purchased
+    // ore at 0.5 each give a lower bound of 10, attained at (1,3).
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let family = Sorter::default();
+        let calls = family.calls.clone();
+        let games = installed(family, 3);
+        let mut rt = setup(document(), games.clone(), raw());
+        mode.install(&mut rt);
+        let local = rt.auto_plan(P, F).unwrap();
+        let joint = rt.auto_plan_universe(P, U).unwrap();
+        for plan in [local.report.plan.unwrap(), joint.report.plan.unwrap()] {
+            close(plan.objective, 10.);
+            match mode {
+                PlanMode::Physical => assert_eq!(plan.method, PlanMethod::Enumerated),
+                PlanMode::Optimized => assert!(
+                    matches!(plan.method, PlanMethod::ColumnGeneration{added_columns,..} if added_columns>0),
+                    "{:?}",
+                    plan.method
+                ),
+            }
+        }
+        check_replay(&mut rt);
+        rt.undo().unwrap();
+        assert!(rt.state().read_scope(P, U.into()).unwrap().is_empty());
+        rt.redo().unwrap();
+        check_replay(&mut rt);
+        let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
+        assert!(!saved.to_string().contains("watts"));
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            2,
+            "exactly one physical expansion per key"
+        );
+        let mut reloaded = setup(saved.clone(), games.clone(), raw());
+        check_replay(&mut reloaded);
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+        for alternative in [factorio::bundled(), installed(Sorter::default(), 4)] {
+            let mut broken = setup(saved.clone(), alternative, raw());
+            let msg = broken.solve_factory(P, F).unwrap_err().to_string();
+            assert!(msg.contains("sorter/"), "{msg}");
+            assert!(broken.solve_universe(P, U).is_err());
+            assert!(broken.auto_plan(P, F).is_err());
+            assert!(broken.auto_plan_universe(P, U).is_err());
+            assert_eq!(broken.state().read_scope(P, F.into()).unwrap().len(), 3);
+        }
+    }
+}
+
+#[test]
+fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
+    let mut doc = document();
+    // Existing disabled rows are exclusions only in preserve mode.
+    doc["projects"][0]["planning"]["preserve_existing_mechanics"] = json!(true);
+    let mut rt = setup(doc, installed(Default::default(), 3), raw());
+    let key = |id: &str| ProcessKey {
+        provider: "sorter".into(),
+        id: id.into(),
+        revision: 3,
+    };
+    let add = AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::AddMechanic(NewMechanic {
+            kind: MechanicKind::Process,
+            initial: Some(MechanicAction::SetProcess(key("quiet"))),
+        }),
+    };
+    let id = rt.dispatch(add).unwrap().created.mechanics[0];
+    let edit = |action| {
+        AppMessage::edit(
+            P,
+            F,
+            ScopeAction::Mechanic {
+                mechanic: id,
+                action,
+            },
+        )
+    };
+    rt.dispatch(edit(MechanicAction::SetProcess(key("fast"))))
+        .unwrap();
+    for action in [
+        MechanicAction::SetMachine("press".into()),
+        MechanicAction::SetProcess(key("bogus")),
+    ] {
+        assert!(rt.dispatch(edit(action)).is_err());
+    }
+    let before = rt.state().read_snapshot();
+    assert!(
+        rt.dispatch(AppMessage::edit(
+            P,
+            F,
+            ScopeAction::ReplaceMechanic(MechanicReplacement {
+                mechanic: id,
+                kind: MechanicKind::Process,
+                fields: vec![
+                    MechanicAction::SetProcess(key("quiet")),
+                    MechanicAction::SetProcess(key("fast"))
+                ],
+            })
+        ))
+        .is_err()
+    );
+    assert!(before.is_current(rt.state()));
+    let row = rt
+        .state()
+        .read_scope(P, F.into())
+        .unwrap()
+        .row(0)
+        .local()
+        .unwrap();
+    assert_eq!(row.machine.unwrap().id, "sorter");
+    assert_eq!(row.process.unwrap().id, "fast");
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+            mechanic: id,
+            enabled: false,
+        }),
+    ))
+    .unwrap();
+    let plan = rt.auto_plan(P, F).unwrap().report.plan.unwrap();
+    close(plan.objective, 12.); // Six quiet lanes, three presses and ore.
+    let rows = rt.state().read_scope(P, F.into()).unwrap();
+    assert_eq!(
+        rows.rows()
+            .filter(|r| r.enabled)
+            .filter_map(|r| r.local().unwrap().process.map(|p| p.id.as_str()))
+            .collect::<Vec<_>>(),
+        ["quiet"]
+    );
+}
+
+#[test]
+fn editor_and_delivery_share_equipment_and_gross_returns() {
+    let mut data = raw();
+    data["container"]["sorter"]["heating_energy"] = json!("2kJ");
+    let rt = setup(document(), installed(Default::default(), 3), data);
+    let store = rt.context_store_by_id("book").unwrap();
+    let selected = Processes::choices(store)
+        .find(|m| m.process.id == "fast")
+        .unwrap();
+    let row = Mechanic::Process(selected);
+    let game = GameState {
+        entities_require_heating: true,
+        ..Default::default()
+    };
+    let ctx = Context::new(store, &game);
+    let [column] = expand([((), &row)], &ctx)
+        .variables
+        .try_into()
+        .unwrap_or_else(|_: Vec<_>| panic!());
+    assert_eq!(column.cost, 1.);
+    assert_eq!(column.flow[&DualVar::Electricity], -3e6);
+    assert_eq!(column.flow[&item("plate")], 3.);
+    assert!(!column.flow.contains_key(&item("die")));
+    let gross = port_flows(&row, &ctx).unwrap();
+    assert_eq!(gross[0][&item("die")], -6.);
+    assert_eq!(gross[1][&item("die")], 6.);
+    assert_eq!(gross[0][&DualVar::Electricity], -3e6);
+    assert_eq!(gross[0][&DualVar::Heat], -120_000.);
+    assert_eq!(column.flow[&DualVar::Heat], gross[0][&DualVar::Heat]);
+}
+
+#[test]
+fn invalid_or_incomplete_declarations_never_publish_a_partial_catalog() {
+    for fault in [
+        "duplicate",
+        "missing",
+        "free",
+        "grade",
+        "cost",
+        "hidden",
+        "private",
+        "unknown",
+        "twice",
+        "nan",
+    ] {
+        let games = installed(
+            Sorter {
+                fault,
+                ..Default::default()
+            },
+            3,
+        );
+        let rt = Runtime::with_games(games).unwrap();
+        let error = PrototypeStore::load_with(&raw(), |b| rt.catalog_passes().attach(b))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("sorter"), "{fault} {error}");
+    }
+}
+
+#[test]
+fn preferences_and_receipts_bind_the_actual_provider_set_in_both_hosts() {
+    let games = installed(Default::default(), 3);
+    let mut disabled = games.clone();
+    disabled
+        .set_preference("factorio", "processes", Preference::Disabled)
+        .unwrap();
+    let mut rt = setup(document(), games.clone(), raw());
+    let before = rt.solve_snapshot_inputs(P, F).unwrap();
+    assert!(rt.install_games(disabled.clone()).is_err());
+    assert!(rt.install_games(installed(Default::default(), 3)).is_err());
+    assert!(before.current(&rt));
+    let mut other = Runtime::with_games(disabled.clone()).unwrap();
+    assert!(
+        other
+            .install_context(
+                "other".into(),
+                rt.context_store_by_id("book").unwrap().clone()
+            )
+            .is_err()
+    );
+    let data = serde_json::to_vec(&raw()).unwrap();
+    let mut doc = document();
+    doc["projects"][0]["context_id"] = json!(metatorio_data::dump::Source::new(&data).id());
+    let doc = doc.to_string();
+    let source = || Source {
+        document: &doc,
+        data: Some(&data),
+    };
+    for (games, expected) in [(games, 2), (disabled, 0)] {
+        let open = games.open("factorio", source(), "{}").unwrap();
+        let project = open.read::<factorio::Project>().unwrap();
+        assert_eq!(Processes::choices(project.store()).count(), expected);
+        let workspace = setup(document(), games, raw());
+        assert_eq!(
+            Processes::choices(workspace.context_store_by_id("book").unwrap()).count(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn disabled_contributions_do_not_execute_or_leak_into_another_family() {
+    let mut app = App::new().add(factorio::install);
+    let disabled = Sorter {
+        fault: "missing",
+        ..Default::default()
+    };
+    let calls = disabled.calls.clone();
+    for (id, family) in [
+        ("disabled", disabled),
+        ("a", Sorter::default()),
+        ("b", Sorter::default()),
+    ] {
+        app.provide::<Provider>(processes::provider(id, 1, id, id, family));
+    }
+    let mut games = app.try_finish(Games::assemble).unwrap();
+    let rt = Runtime::with_games(games.clone()).unwrap();
+    assert!(PrototypeStore::load_with(&raw(), |b| rt.catalog_passes().attach(b)).is_err());
+    let rejected = calls.load(Ordering::Relaxed);
+    assert!(rejected > 0);
+    for subset in [vec!["a"], vec!["b"], vec!["a", "b"]] {
+        games
+            .set_preference(
+                "factorio",
+                "processes",
+                Preference::Contributors(subset.iter().map(|id| id.to_string()).collect()),
+            )
+            .unwrap();
+        let rt = setup(document(), games.clone(), raw());
+        let list = Processes::choices(rt.context_store_by_id("book").unwrap())
+            .map(|m| m.process.provider)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            list,
+            subset
+                .iter()
+                .flat_map(|id| [id.to_string(), id.to_string()])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), rejected);
+    }
+}
+
+struct Heater;
+impl Family for Heater {
+    fn modes(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+        Ok(vec!["vapor".into()])
+    }
+    fn expand(&self, _: &CatalogBuilder<'_>, _: &str) -> Result<Process, String> {
+        Ok(Process {
+            machine: "sorter".into(),
+            watts: 0.,
+            ports: vec![
+                (item("ore"), -1.),
+                (
+                    DualVar::Fluid {
+                        name: "steam".into(),
+                        temperature: [165.into(), 165.into()],
+                    },
+                    1.,
+                ),
+            ],
+        })
+    }
+}
+
+#[test]
+fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
+    let mut data = raw();
+    data["fluid"] =
+        json!({"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1kJ"}});
+    data["recipe"]["gear"]["ingredients"] = json!([]);
+    data["assembling-machine"]["press"] = json!({
+        "crafting_speed":1,"crafting_categories":["crafting"],
+        "collision_box":[[0,0],[1,1]],"energy_usage":"150kW",
+        "energy_source":{"type":"fluid","fluid_box":{"filter":"steam"},
+            "scale_fluid_usage":true,"minimum_input_temperature":120,"maximum_input_temperature":300}
+    });
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Provider>(processes::provider(
+        "heat",
+        1,
+        "Heat",
+        "Steam from ore",
+        Heater,
+    ));
+    let games = app.try_finish(Games::assemble).unwrap();
+    let sees_grade = |rt: &Runtime| {
+        solve::factory_candidates(&rt.solve_snapshot_inputs(P,F).unwrap()).unwrap().iter()
+            .any(|row|matches!(row,Mechanic::Recipe(r) if r.machine.id=="press" &&
+                matches!(&r.fuel,Some(metatorio_core::Fuel::Fluid{fluid,temperature:Some(t)}) if fluid=="steam" && f64::from(*t)==165.)))
+    };
+    assert!(!sees_grade(&setup(
+        document(),
+        factorio::bundled(),
+        data.clone()
+    )));
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = setup(document(), games.clone(), data.clone());
+        mode.install(&mut rt);
+        assert!(sees_grade(&rt));
+        // Each press needs 150 kW. One unit of steam/s carries exactly
+        // (165 - 15) kJ/s. Six screens plus six presses plus ore cost 15.
+        close(
+            rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
+            15.,
+        );
+        close(
+            rt.auto_plan_universe(P, U)
+                .unwrap()
+                .report
+                .plan
+                .unwrap()
+                .objective,
+            15.,
+        );
+    }
+}
+
+#[test]
+fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
+    struct RareReturn;
+    impl Family for RareReturn {
+        fn modes(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+            Ok(vec!["precise".into()])
+        }
+        fn expand(&self, _: &CatalogBuilder<'_>, _: &str) -> Result<Process, String> {
+            let rare = DualVar::Item(metatorio_core::IdWithQuality::new("die", "rare"));
+            Ok(Process {
+                machine: "sorter".into(),
+                watts: 0.,
+                ports: vec![
+                    (item("ore"), -1.),
+                    (item("plate"), 1.),
+                    (rare.clone(), -1.),
+                    (rare, 1.),
+                ],
+            })
+        }
+    }
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Provider>(processes::provider(
+        "precision",
+        1,
+        "Precision",
+        "Needs a rare die",
+        RareReturn,
+    ));
+    let games = app.try_finish(Games::assemble).unwrap();
+    let mut data = raw();
+    data["quality"]["normal"]["next"] = json!("rare");
+    data["quality"]["rare"] = json!({"level":2});
+    let rt = setup(document(), games.clone(), data.clone());
+    let store = rt.context_store_by_id("book").unwrap();
+    let modes = store.resource::<Processes>().unwrap();
+    assert_eq!(modes.selectable(|q| q == "normal").count(), 0);
+    let mut selected = modes.selectable(|_| true).next().unwrap();
+    selected.machine = "press".into();
+    let mut doc = document();
+    doc["projects"][0]["factories"][0]["mechanics"] =
+        json!([{"id":11,"enabled":true,"mechanic":Mechanic::Process(selected)}]);
+    let mut forged = setup(doc, games.clone(), data.clone());
+    assert!(forged.solve_factory(P, F).is_err());
+    assert!(forged.auto_plan(P, F).is_err());
+    data["planet"]["nauvis"]["surface_properties"]["pressure"] = json!(0);
+    let restricted = setup(document(), games, data.clone());
+    let includes = |rt: &Runtime| {
+        solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap())
+            .unwrap()
+            .iter()
+            .any(|row| matches!(row, Mechanic::Process(_)))
+    };
+    assert!(includes(&rt));
+    assert!(!includes(&restricted));
+    let mut dangling = data.clone();
+    dangling["quality"].as_object_mut().unwrap().remove("rare");
+    assert!(PrototypeStore::load_with(&dangling, |b| rt.catalog_passes().attach(b)).is_err());
+    data["container"]["sorter"]["collision_box"] = json!([[1, 1], [0, 0]]);
+    assert!(PrototypeStore::load_with(&data, |b| rt.catalog_passes().attach(b)).is_err());
+}
+
+#[test]
+fn bootstrap_requires_a_catalyst_but_only_net_product_unlocks_a_downstream_machine() {
+    use metatorio_core::accessibility::{AccessibilityOptions, Accessible, compute_accessibility};
+    let mut data = raw();
+    data["item"]["plate"]["place_result"] = json!("press");
+    data["fluid"] =
+        json!({"plate":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1kJ"}});
+    let games = installed(Default::default(), 3);
+    let rt = setup(document(), games.clone(), data.clone());
+    let store = rt.context_store_by_id("book").unwrap();
+    let machine = Accessible::Entity("sorter".into());
+    let press = Accessible::Entity("press".into());
+    let ore = Accessible::Item("ore".into());
+    let die = Accessible::Item("die".into());
+    let mut access = AccessibilityOptions::default();
+    access
+        .forced_accessible
+        .extend([machine.clone(), ore.clone()]);
+    let empty = compute_accessibility(store, &access);
+    assert!(!empty.is_accessible(&die));
+    assert!(!empty.is_item_accessible("plate"));
+    assert!(!empty.is_accessible(&press));
+    access.forced_accessible.insert(die.clone());
+    let seeded = compute_accessibility(store, &access);
+    assert!(seeded.is_item_accessible("plate"));
+    assert!(seeded.is_accessible(&press));
+    assert!(seeded.is_item_accessible("gear"));
+    assert!(!seeded.is_accessible(&Accessible::Fluid("plate".into())));
+    access.forced_inaccessible.insert(Accessible::Electricity);
+    assert!(!compute_accessibility(store, &access).is_accessible(&press));
+
+    // A real proposal needs an unlocked press. A non-recipe source can
+    // provide its placement item, without changing the LP's steady debt.
+    let mut doc = document();
+    doc["projects"][0]["settings"]["all_accessible"] = json!(false);
+    doc["projects"][0]["settings"]["milestones"] = json!([
+        {"node":machine,"unlocked":true},
+        {"node":ore,"unlocked":true},
+        {"node":die,"unlocked":true},
+        {"node":Accessible::Item("fast".into()),"unlocked":true}
+    ]);
+    let mut rt = setup(doc, games, data);
+    let plan = rt.auto_plan(P, F).unwrap();
+    let report = plan.report.plan.unwrap();
+    close(report.objective, 10.);
+    assert!(
+        rt.state()
+            .read_scope(P, F.into())
+            .unwrap()
+            .rows()
+            .any(|row| row.local().unwrap().process.is_some())
+    );
+}

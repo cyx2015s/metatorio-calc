@@ -10,6 +10,7 @@ pub use loader::ProjectLoader;
 pub mod browse;
 pub mod network;
 mod parameters;
+pub mod processes;
 pub use parameters::{Parameter, Parameters};
 mod project;
 pub use project::{Answer, Project, ScopeDraft, Selection};
@@ -26,6 +27,7 @@ pub fn install_game(app: &mut App) {
 /// Register the typed contracts without requiring the bundled algorithms.
 pub fn install_services(app: &mut App) {
     parameters::install_service(app);
+    processes::install_service(app);
     crate::auto_plan::install_services(app);
     crate::solve::planning::install_service(app);
 }

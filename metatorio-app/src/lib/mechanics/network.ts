@@ -6,7 +6,7 @@ import type { MechanicSolutionMap } from './workspace';
 import { mechanicPrototype, type Localize } from '../display-labels.ts';
 import { presentFlow, isEnergyFlow, isHeatFlow } from '../dual-var.ts';
 import { compactNumber } from '../format.ts';
-import { isCargoKind, mechanicKindLabels } from './presentation.ts';
+import { isCargoKind, mechanicKindLabels, processLabel } from './presentation.ts';
 
 export interface NetworkNode {
   location?: Location;
@@ -50,7 +50,7 @@ export function networkIconQualities(node: NetworkNode): string[] {
     return quality ? [quality] : [];
   }
   return [...new Set(node.entries.flatMap(({mechanic: m}) => {
-    const prototype = m.type === 'recipe' ? m.recipe : m.type === 'solar' ? m.solar_panel
+    const prototype = m.process ? m.machine : m.type === 'recipe' ? m.recipe : m.type === 'solar' ? m.solar_panel
       : (m.type === 'generator' || m.type === 'fusion-generator') ? m.generator : m.type === 'boiler' ? m.boiler
       : (m.type === 'reactor' || m.type === 'fusion-reactor') ? m.reactor : m.type === 'plant' ? m.seed
       : isCargoKind(m.type) || ['spoil', 'item-fuel', 'item-launch', 'virtual-science'].includes(m.type) ? m.item : undefined;
@@ -175,7 +175,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     const id = `m:${group}`;
     let node = nodes.get(id);
     if (!node) {
-      const ref = mechanicPrototype(m), name = source.localize(ref.kind, ref.name) || m.type;
+      const ref = mechanicPrototype(m), name = m.process ? processLabel(m.process) : source.localize(ref.kind, ref.name) || m.type;
       node = {id, kind: 'mechanic', label: name, search: '', utility: false, entries: [], location:entry.location};
       nodes.set(id, node);
     }

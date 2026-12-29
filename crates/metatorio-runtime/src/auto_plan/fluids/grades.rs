@@ -153,7 +153,8 @@ impl LocalInputs<'_> {
 pub(super) fn is_producer(m: &Mechanic) -> bool {
     matches!(
         m,
-        Mechanic::Boiler(_)
+        Mechanic::Process(_)
+            | Mechanic::Boiler(_)
             | Mechanic::Reactor(_)
             | Mechanic::FusionReactor(_)
             | Mechanic::Generator(_)

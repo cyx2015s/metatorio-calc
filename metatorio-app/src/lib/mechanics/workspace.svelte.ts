@@ -31,6 +31,7 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
   const m = entry.mechanic;
   const parts: string[] = [m.type, mechanicKindLabels[m.type] ?? ''];
   const primary = mechanicPrimary(m);
+  if (primary.mode) parts.push(primary.mode);
   if (primary.name) {
     parts.push(primary.name, localize(primary.kind, primary.name));
   }

@@ -12,13 +12,14 @@ export function isCargoKind(kind: Mechanic["type"]): kind is CargoKind {
 
 export function mechanicUnit(kind: Mechanic["type"]) {
   if (isCargoKind(kind)) return "件/s";
-  return ["recipe", "mining", "tile-extract", "generator", "fusion-generator",
+  return ["recipe", "process", "mining", "tile-extract", "generator", "fusion-generator",
     "boiler", "reactor", "fusion-reactor", "solar"].includes(kind) ? "台" : "系数";
 }
 
 export const mechanicKindLabels: Record<string, string> = {
     ...cargoLabels,
     recipe: "配方",
+    process: "脚本设备",
     mining: "采矿",
     spoil: "变质",
     plant: "种植",
@@ -40,6 +41,7 @@ export const mechanicKindLabels: Record<string, string> = {
 // 目录选择器类别、主原型字段名以及（当不同时的）本地化命名空间。
 const primaryPrototypes = {
   recipe: ["recipe", "recipe"],
+  process: ["entity", "machine", "entity"],
   mining: ["resource", "resource"],
   spoil: ["item", "item"],
   plant: ["item", "seed"],
@@ -60,18 +62,23 @@ const primaryPrototypes = {
   "tile-dispose": ["item", "item"],
 } as const satisfies Record<Mechanic["type"], readonly [CatalogKind, keyof Mechanic, (CatalogKind | "entity")?]>;
 
+export function processLabel(mode: NonNullable<Mechanic["process"]>) {
+  return mode.provider + "/" + mode.id + "@" + mode.revision;
+}
+
 /** One primary identity for editor selection, icons, quality and group headings. */
 export function mechanicPrimary(mechanic: Mechanic) {
   const [kind, field, prototypeKind = kind] = primaryPrototypes[mechanic.type];
   const value = mechanic[field];
   return {
     kind, prototypeKind,
+    ...(mechanic.process ? { mode: processLabel(mechanic.process) } : {}),
     name: typeof value === "string" ? value : value?.id ?? "",
     quality: typeof value === "object" ? value?.quality ?? "normal" : "normal",
   };
 }
 
-type PrototypeField = (typeof primaryPrototypes)[keyof typeof primaryPrototypes][1] | "machine" | "accumulator";
+type PrototypeField = (typeof primaryPrototypes)[keyof typeof primaryPrototypes][1] | "machine" | "accumulator" | "process";
 
 function selectionKey(kind: string, field: PrototypeField, value: string | IdWithQuality) {
   return JSON.stringify([kind, field, typeof value === "string" ? value : [value.id, value.quality]]);
@@ -79,7 +86,7 @@ function selectionKey(kind: string, field: PrototypeField, value: string | IdWit
 
 /** A recommendation can initialise a secondary slot, and its display name
  * need not be the chosen prototype. Never infer a selection from the name. */
-export function suggestionSelection({ kind, initial }: Suggestion) {
+export function suggestionSelection({ kind, initial }: Suggestion, machines?: ReadonlyMap<string, IdWithQuality>) {
   function pick(catalog: CatalogKind, field: PrototypeField, value: string | IdWithQuality, label?: string) {
     return {
       catalog, field, label, kind, key: selectionKey(kind, field, value),
@@ -87,9 +94,16 @@ export function suggestionSelection({ kind, initial }: Suggestion) {
       quality: typeof value === "string" ? undefined : value.quality,
     };
   }
+  if (initial["set-process"]) {
+    const mode = processLabel(initial["set-process"]);
+    const machine = machines?.get(mode);
+    return machine
+      ? { ...pick("entity", "process", machine, "设备"), key: selectionKey(kind, "process", mode) }
+      : undefined;
+  }
   if (initial["set-recipe"]) return pick("recipe", "recipe", initial["set-recipe"], "配方");
   if (initial["set-item"]) return pick("item", kind === "plant" ? "seed" : "item", initial["set-item"], "物品");
-  if (initial["set-machine"] && kind !== "unsupported") {
+  if (initial["set-machine"] && kind !== "unsupported" && kind !== "process") {
     const machine = initial["set-machine"];
     if (kind === "recipe") return pick("machine", "machine", machine, "设备");
     if (kind === "mining") return pick("mining-machine", "machine", machine, "设备");
@@ -129,8 +143,8 @@ export function existingSelections(entries: readonly MechanicEntry[],
     const fields = slots.get(m.type);
     if (!fields || (target && locationKey(entry.location) !== target)) continue;
     for (const field of fields) {
-      const value = m[field];
-      if (!value || !names.has(typeof value === "string" ? value : value.id)) continue;
+      const value = field === "process" ? m.process && processLabel(m.process) : m[field];
+      if (!value || (field !== "process" && !names.has(typeof value === "string" ? value : value.id))) continue;
       const key = selectionKey(m.type, field, value);
       if (!wanted.delete(key)) continue;
       existing.add(key);

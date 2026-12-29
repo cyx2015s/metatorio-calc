@@ -23,8 +23,12 @@ impl Edit<'_> {
         // A scalar machine switch repairs an old inlet. A replacement has
         // no old inlet: validate every explicit choice against the final
         // machine and never clear it as a side effect of field ordering.
-        let selects_machine =
-            |field: &MechanicAction| matches!(field, MechanicAction::SetMachine(_));
+        let selects_machine = |field: &MechanicAction| {
+            matches!(
+                field,
+                MechanicAction::SetMachine(_) | MechanicAction::SetProcess(_)
+            )
+        };
         if let Some(index) = fields.iter().position(selects_machine) {
             if fields[index + 1..].iter().any(selects_machine) {
                 return Err(RuntimeError::InvalidValue(

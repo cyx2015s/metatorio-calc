@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProcessChoices from "./ProcessChoices.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import { iconTypeForKind } from "./icon-types";
   // 跨普通/宇宙工作区共享的机制配置与编辑动作；不负责流展开或流量区渲染。
@@ -121,7 +122,7 @@
   const deviceKind = $derived(device?.kind);
   const deviceId = $derived(device?.id);
   const prototypeKey = $derived(runtime.prototypeKey);
-  let menus = $state({ modules: false, settings: false, actions: false });
+  let menus = $state({ process: false, modules: false, settings: false, actions: false });
   // Undefined is a pending lookup. Null is a draft without a matching
   // prototype, where the same saved roles remain editable as in native.
   let detail = $state.raw<EditorFacts | null>();
@@ -164,7 +165,7 @@
   const primaryQuality = $derived(primary.quality);
   let machineQuality = $derived(entry.mechanic.machine?.quality ?? "normal");
   // 本地化显示名（无翻译回退内部 id）
-  let primaryLabel = $derived(primaryName ? runtime.localizedName(primary.kind, primaryName) : "");
+  let primaryLabel = $derived(primary.mode ?? (primaryName ? runtime.localizedName(primary.kind, primaryName) : ""));
   const neighbourEstimate = $derived(
     kind === "reactor" || kind === "fusion-reactor"
       ? (runtime.projectFor(actions.commands.scope)?.settings.reactor_neighbours?.[primaryName] ?? 3)
@@ -175,7 +176,7 @@
   function machineKind(): CatalogKind {
     if (kind === "mining") return "mining-machine";
     // 抽水机（offshore pump）不在制造机目录里，按实体名做本地化。
-    if (kind === "tile-extract") return "entity";
+    if (kind === "tile-extract" || kind === "process") return "entity";
     return "machine";
   }
 
@@ -205,7 +206,7 @@
     ];
   }
 
-  function menuChanged(menu: "modules" | "settings", open: boolean) {
+  function menuChanged(menu: "modules" | "settings" | "process", open: boolean) {
     if (!open && menus[menu]) actions.cancelPending(entry.id);
     menus[menu] = open;
   }
@@ -257,16 +258,32 @@
 <div class="identity" class:off={!entry.enabled} data-mechanic-editor={entry.id} aria-label={`${kindText}：${primaryLabel}`}>
     <div class="title-row">
       <span class="primary-title" title={displayTitle}>{displayTitle}</span>
-      <span class="kind-label" title={kindText}>{hasMachine && machineLabel ? machineLabel : kindText}</span>
+      <span class="kind-label" title={kindText}>{(hasMachine || primary.mode) && machineLabel ? machineLabel : kindText}</span>
     </div>
     <div class="configuration">
       {#if entry.location}
         <LocationPicker {project} value={entry.location} planetsOnly={isCargoKind(kind)} label="机制地点"
           onChange={(location, expected) => actions.setLocation(entry.id, location, expected).catch(() => {})} />
       {/if}
-      <button class="icon-btn primary" aria-label={`更换${kindText}：${primaryLabel || "未设置"}`} onclick={() => onPick(primary.kind)}>
-        <HoverIcon type={primaryIcon} name={primaryName || "+"} size={24} detailKind={primaryName ? primary.kind : undefined} quality={primaryQuality} hint={primaryName ? `点击更换${kindText}` : undefined} />
-      </button>
+      {#if entry.mechanic.process}
+        <SecondaryMenu title="选择脚本生产方式" onOpenChange={(open) => menuChanged("process", open)}>
+          {#snippet trigger(toggle, open)}
+            <button class="icon-btn primary" aria-label="更换脚本生产方式" aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
+              <HoverIcon type="entity" name={primaryName || "+"} size={24} quality={primaryQuality} hint="点击更换脚本生产方式" />
+            </button>
+          {/snippet}
+          {#snippet children(close)}
+            <ProcessChoices choose={key => {
+              close();
+              actions.commands.setProcess(entry.id, key).catch(() => {});
+            }} />
+          {/snippet}
+        </SecondaryMenu>
+      {:else}
+        <button class="icon-btn primary" aria-label={`更换${kindText}：${primaryLabel || "未设置"}`} onclick={() => onPick(primary.kind)}>
+          <HoverIcon type={primaryIcon} name={primaryName || "+"} size={24} detailKind={primaryName ? primary.kind : undefined} quality={primaryQuality} hint={primaryName ? `点击更换${kindText}` : undefined} />
+        </button>
+      {/if}
       {#if hasMachine}
         <button class="icon-btn machine-button" aria-label={`更换机器：${machineLabel || "未选择"}`}
           onclick={() => onPick(kind === "tile-extract" ? "offshore-pump" : machineKind())}>

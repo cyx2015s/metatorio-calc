@@ -765,7 +765,7 @@
     const ref = mechanicPrototype(entry.mechanic);
     const primary = mechanicPrimary(entry.mechanic);
     const kind = mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
-    const name = ref.name ? runtime.localizedName(ref.kind, ref.name) : kind;
+    const name = primary.mode ?? (ref.name ? runtime.localizedName(ref.kind, ref.name) : kind);
     return {
       name,
       kind,

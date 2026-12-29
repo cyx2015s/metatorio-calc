@@ -102,6 +102,13 @@ impl BlueprintActivity {
             .devices
             .first()
             .ok_or_else(|| format!("机制 #{} 缺少主体设备", self.mechanic.0))?;
+        match (self.kind, &self.process) {
+            (MechanicKind::Process, Some(key)) => key.check(store, &first.entity)?,
+            (MechanicKind::Process, None) | (_, Some(_)) => {
+                return Err(format!("机制 #{} 的生产方式与类型不匹配", self.mechanic.0));
+            }
+            _ => {}
+        }
         let proto = store
             .entity(&first.entity.id)
             .ok_or_else(|| format!("缺少设备原型「{}」", first.entity.id))?;

@@ -138,7 +138,7 @@
     if (entry) {
       const ref = mechanicPrototype(entry.mechanic);
       const primary = mechanicPrimary(entry.mechanic);
-      const label = ref.name ? localize(ref.kind, ref.name) : parseClusterKey(member.name, localize).label;
+      const label = primary.mode ?? (ref.name ? localize(ref.kind, ref.name) : parseClusterKey(member.name, localize).label);
       const quality = primary.quality && primary.quality !== "normal" ? primary.quality : null;
       const machineId = entry.mechanic.machine?.id;
       const machineKind =

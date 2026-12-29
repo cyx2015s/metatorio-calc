@@ -279,7 +279,7 @@ const BOTH: [AnalysisScope; 2] = [
 ];
 
 #[test]
-fn every_kind_accepts_exactly_the_roles_present_on_its_native_record() {
+fn every_kind_accepts_exactly_its_independently_editable_roles_without_a_catalog() {
     use MechanicAction::*;
     let base = session();
     for kind in MechanicKind::ALL {
@@ -287,7 +287,13 @@ fn every_kind_accepts_exactly_the_roles_present_on_its_native_record() {
         let row = template.components();
         // An empty but present slot is editable even when clearing the value is a no-op.
         for (action, accepts) in [
-            (SetMachine("machine".into()), row.machine.is_some()),
+            // A scripted mode owns its equipment. The machine still has
+            // a normal read role, but both must change in one catalog edit.
+            (
+                SetMachine("machine".into()),
+                row.machine.is_some() && row.process.is_none(),
+            ),
+            (SetProcess(Default::default()), false),
             (SetRecipe("recipe".into()), row.recipe.is_some()),
             (SetResource("ore".into()), row.resource.is_some()),
             (SetFuel(None), row.fuel.is_some()),

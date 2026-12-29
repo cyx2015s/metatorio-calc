@@ -591,7 +591,8 @@ pub(crate) fn check(
                 .ok_or_else(|| format!("缺少设备原型「{name}」"))?;
             if device.footprint.is_none()
                 || device.footprint != crate::catalog::entity_footprint_from_store(store, name)
-                || (prototype.type_ == "container" && registry.storage_slots(name).is_none())
+                || (prototype.type_ == "container" && !registry.available_container(name))
+                || (task.kind == MechanicKind::Spoil && registry.storage_slots(name).is_none())
             {
                 return Err(format!("当前原型或可达性无法实现「{name}」。"));
             }

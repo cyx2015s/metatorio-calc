@@ -44,6 +44,7 @@
   import CommandPalette, { type PaletteCommand } from "$lib/ui/CommandPalette.svelte";
   import PlanningPreferencesModal from "$lib/ui/PlanningPreferencesModal.svelte";
   import SuggestionsModal, { type SuggestionsState } from "$lib/ui/SuggestionsModal.svelte";
+  import ProcessChoices from "$lib/ui/ProcessChoices.svelte";
   import WorkspaceDialogs, {
     type CloseProjectState,
     type ConfirmState,
@@ -1047,9 +1048,9 @@
 
     for (const entry of mechanics) {
       const primary = mechanicPrimary(entry.mechanic);
-      const primaryLabel = primary.name
+      const primaryLabel = primary.mode ?? (primary.name
         ? runtime.localizedName(primary.prototypeKind, primary.name)
-        : "未设置";
+        : "未设置");
       const kindText = mechanicKindLabels[entry.mechanic.type] ?? entry.mechanic.type;
       const locText = entry.location
         ? locationLabel(entry.location, (k, n) => runtime.localizedName(k, n))
@@ -1443,6 +1444,15 @@
               {/snippet}
               {#snippet children(close)}
                 <div class="mech-add-menu">
+                  {#if runtime.catalogIndex?.processes?.length}
+                    <div class="mech-add-group">
+                      <div class="menu-label">{mechanicKindLabels.process}</div>
+                      <ProcessChoices choose={key => {
+                        close();
+                        actions?.commands.addMechanic("process", { "set-process": key }).catch(() => {});
+                      }} />
+                    </div>
+                  {/if}
                   {#each mechKindGroups as group (group.label)}
                     <div class="mech-add-group">
                       <div class="menu-label">{group.label}</div>

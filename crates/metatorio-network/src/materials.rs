@@ -32,6 +32,9 @@ fn material(flow: &DualVar) -> bool {
 /// Extract a transport estimate from the result and environment of one
 /// [SolveSnapshot::solve_with_environment] call. Physical item and fluid
 /// amounts use the same enabled row IDs and active transfers as the LP.
+/// Edges estimate transfers between distinct activities. Internal returns
+/// such as a recirculating catalyst are netted at their own device. Delivery
+/// planners must use metatorio_core::expand::port_flows for gross loads.
 /// Energy, emissions and rocket capacity are not belt or pipe shipments.
 ///
 /// Purchases, explicit disposals and transfers come from the solved columns.

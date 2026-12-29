@@ -74,7 +74,8 @@ export function usageLabel(entry: Usage, name: Localize) {
   const m = located ? located.mechanic : entry.column.factory!;
   const proto = mechanicPrimary(m);
   const pieces = [qualityName(proto.prototypeKind, { id: proto.name, quality: proto.quality }, name)];
-  if ("machine" in m) pieces.push(qualityName("machine", m.machine, name));
+  if (proto.mode) pieces.unshift(proto.mode);
+  else if ("machine" in m) pieces.push(qualityName("machine", m.machine, name));
   if ("module_config" in m) pieces.push(modulesLabel(m.module_config, name));
   return prefix + pieces.filter(Boolean).join(" · ");
 }

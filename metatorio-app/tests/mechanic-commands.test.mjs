@@ -250,3 +250,21 @@ test('new mechanism selection uses the receipt even when the list grows again', 
   host.send = async () => ({created:{mechanics:[]}});
   assert.equal(await commands.addMechanic('recipe'), undefined);
 });
+
+test('a process selection is one keyed edit, with no separately supplied device or rates', async () => {
+  const selected = { provider:'wet', id:'recycle', revision:1 };
+  const initial = { 'set-process':selected };
+  const location = { kind:'planet', name:'nauvis' };
+  for (const kind of ['factory', 'universe']) {
+    const { host, scope, messages } = fixture();
+    const commands = new MechanicCommands(host, {...scope, kind});
+    const id = await commands.addMechanic('process', initial, location);
+    const mechanic = {kind:'process', initial};
+    assert.deepEqual(messages[0].action.action['add-mechanic'],
+      kind === 'universe' ? { location, mechanic } : mechanic);
+    const second = { ...selected, id:'clean' };
+    await commands.setProcess(id, second);
+    assert.deepEqual(messages[1].action.action.mechanic, {mechanic:id, action:{'set-process':second}});
+    assert.equal(messages.length, 2);
+  }
+});

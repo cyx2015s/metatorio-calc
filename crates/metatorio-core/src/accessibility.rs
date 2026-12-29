@@ -303,6 +303,8 @@ impl GraphData {
 /// 依赖图构建的辅助反向表（一次遍历缓存，避免每次查询全量扫描）。
 #[derive(Debug)]
 struct Sources {
+    /// Exact item/fluid namespaces for installed device modes.
+    device_outputs: HashMap<Accessible, Vec<Requirement>>,
     /// 物品/流体名 → 产出它的配方名。
     recipes_by_product: HashMap<String, Vec<String>>,
     /// 物品名 → 可采出它的矿藏实体名（minable 产出）。
@@ -445,6 +447,42 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<String, Vec<String>
         }
     }
     map
+}
+
+/// Bootstrap uses actual ingredients, including a first charge of a catalyst,
+/// just as for a native recipe. A circulating intermediate is not a source.
+/// Only net products unlock downstream technology or placement items.
+/// The steady-state LP still charges only net flows. Accessibility is at
+/// prototype granularity, so one rule can serve multiple outlet grades.
+fn device_outputs(store: &PrototypeStore) -> HashMap<Accessible, Vec<Requirement>> {
+    let mut rules = HashMap::<Accessible, Vec<Requirement>>::new();
+    for (_, mode) in crate::Processes::modes(store) {
+        let mut needs = AIndexSet::default();
+        needs.insert(Accessible::Entity(mode.machine.id.clone()));
+        if !store.quality_order().is_empty() {
+            needs.extend(mode.grades().map(|q| Accessible::Quality(q.to_owned())));
+        }
+        let mut outputs = AIndexSet::default();
+        for (flow, &rate) in &mode.net {
+            if let Some(node) = Accessible::from_flow(flow) {
+                if rate > 0. {
+                    outputs.insert(node);
+                } else {
+                    needs.insert(node);
+                }
+            }
+        }
+        needs.extend(
+            mode.returns
+                .iter()
+                .filter_map(|(flow, ..)| Accessible::from_flow(flow)),
+        );
+        let route = Requirement::All(needs.into_iter().map(Requirement::Node).collect());
+        for output in outputs {
+            rules.entry(output).or_default().push(route.clone());
+        }
+    }
+    rules
 }
 
 fn sources(store: &PrototypeStore) -> Sources {
@@ -724,6 +762,7 @@ fn sources(store: &PrototypeStore) -> Sources {
     }
 
     Sources {
+        device_outputs: device_outputs(store),
         recipes_by_product,
         resources_by_product,
         spoil_sources,
@@ -891,7 +930,7 @@ fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> R
             )
         }
         Accessible::Item(name) => {
-            let mut any: Vec<Requirement> = Vec::new();
+            let mut any = graph.device_outputs.get(node).cloned().unwrap_or_default();
             if let Some(recipes) = graph.recipes_by_product.get(name) {
                 for recipe_name in recipes {
                     // 物品 C 可经配方 R 制造：需要配方 R 可用 + 它的全部原料可用
@@ -961,7 +1000,7 @@ fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> R
             Requirement::Any(any)
         }
         Accessible::Fluid(name) => {
-            let mut any: Vec<Requirement> = Vec::new();
+            let mut any = graph.device_outputs.get(node).cloned().unwrap_or_default();
             if let Some(recipes) = graph.recipes_by_product.get(name) {
                 any.extend(
                     recipes

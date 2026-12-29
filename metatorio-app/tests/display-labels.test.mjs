@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existingSelections, mechanicPrimary, suggestionSelection } from '../src/lib/mechanics/presentation.ts';
+import { existingSelections, mechanicPrimary, mechanicUnit, processLabel, suggestionSelection } from '../src/lib/mechanics/presentation.ts';
 import { lookupName, flowName, mechanicPrototype } from '../src/lib/display-labels.ts';
 
 const names = new Map(Object.entries({
@@ -119,4 +119,24 @@ test('disposal uses the item identity even when a destruction tile is configured
   const mechanic = { type: 'tile-dispose', item: { id: 'spoilage', quality: 'epic' }, tile: 'lava' };
   assert.deepEqual(mechanicPrimary(mechanic), { kind: 'item', prototypeKind: 'item', name: 'spoilage', quality: 'epic' });
   assert.deepEqual(mechanicPrototype(mechanic), { kind: 'item', name: 'spoilage' });
+});
+
+test('scripted operating modes on the same device have distinct selections', () => {
+  const mode = { provider:'screen', id:'fast', revision:1 };
+  const machine = { id:'chest', quality:'rare' };
+  const row = { type:'process', process:mode, machine };
+  assert.equal(mechanicPrimary(row).mode, 'screen/fast@1');
+  assert.equal(mechanicUnit('process'), '台');
+  const machines = new Map();
+  const select = process => {
+    machines.set(processLabel(process), machine);
+    const selection = suggestionSelection({kind:'process', initial:{'set-process':process}}, machines);
+    assert.equal(selection.catalog, 'entity');
+    assert.equal(selection.quality, 'rare');
+    return selection;
+  };
+  const fast = select(mode);
+  const all = [fast, select({...mode,id:'slow'}), select({...mode,revision:2}), select({...mode,provider:'other'})];
+  assert.deepEqual([...existingSelections([{mechanic:row}], all)], [fast.key]);
+  assert.equal(suggestionSelection({kind:'process', initial:{'set-machine':machine}}), undefined);
 });

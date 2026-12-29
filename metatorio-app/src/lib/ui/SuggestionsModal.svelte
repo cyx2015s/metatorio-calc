@@ -18,7 +18,7 @@
   import { suggest } from "$lib/runtime/client";
   import { factorioService } from "$lib/runtime/games.svelte";
   import ReferenceProvider from "./ReferenceProvider.svelte";
-  import { existingSelections, mechanicKindLabels, suggestionSelection } from "$lib/mechanics/presentation";
+  import { existingSelections, mechanicKindLabels, processLabel, suggestionSelection } from "$lib/mechanics/presentation";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
@@ -43,8 +43,10 @@
   let items = $state.raw<Suggestion[]>([]);
   let loading = $state(false);
   let error = $state<string>();
+  const processMachines = $derived(new Map((runtime.catalogIndex?.processes ?? [])
+    .map(({ process, machine }) => [processLabel(process), machine] as const)));
   const rows = $derived(items.map(candidate => {
-    const selection = suggestionSelection(candidate);
+    const selection = suggestionSelection(candidate, processMachines);
     const label = selection ? runtime.localizedName(selection.catalog, selection.name) : candidate.name;
     return { candidate, selection, label };
   }));

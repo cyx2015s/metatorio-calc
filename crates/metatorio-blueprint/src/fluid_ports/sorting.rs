@@ -6,8 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct Sorting {
-    // Finished goods require storage, but no circuit connector.
-    storage: BTreeMap<String, usize>,
+    // Presence means an accessible, visible container. Only eligible
+    // one-tile stores carry a slot count for logistics and aging. Larger
+    // devices may have an independent use under an equipment contract.
+    containers: BTreeMap<String, Option<usize>>,
     boxes: BTreeMap<String, usize>,
     hoppers: BTreeMap<String, usize>,
     selector: bool,
@@ -52,20 +54,19 @@ impl Sorting {
                 continue;
             };
             for (name, v) in data {
-                if kind == "container"
-                    && visible.contains(name.as_str())
-                    && unit(v, kind)
-                    && v["hidden"] != true
-                    && let Some(slots) = v["inventory_size"].as_u64().filter(|&n| n > 0)
-                {
-                    out.storage.insert(name.clone(), slots as usize);
+                if kind == "container" && visible.contains(name.as_str()) && v["hidden"] != true {
+                    let slots = v["inventory_size"]
+                        .as_u64()
+                        .filter(|&n| n > 0 && unit(v, kind))
+                        .and_then(|n| usize::try_from(n).ok());
+                    out.containers.insert(name.clone(), slots);
                 }
                 if !wired(v) || v["circuit_connector"].is_null() {
                     continue;
                 }
                 match kind {
                     "container" => {
-                        if let Some(&slots) = out.storage.get(name) {
+                        if let Some(&Some(slots)) = out.containers.get(name) {
                             out.boxes.insert(name.clone(), slots);
                         }
                     }
@@ -97,7 +98,7 @@ impl Sorting {
     }
     pub(super) fn restrict(&mut self, available: impl Fn(&str) -> bool) {
         self.selector &= available("constant-combinator");
-        self.storage.retain(|name, _| available(name));
+        self.containers.retain(|name, _| available(name));
         self.boxes.retain(|name, _| available(name));
     }
 }
@@ -146,15 +147,20 @@ impl FluidPortRegistry {
     }
     pub fn output_container(&self) -> Option<&str> {
         self.sorting
-            .storage
+            .containers
             .iter()
-            .max_by_key(|(_, slots)| **slots)
-            .map(|(k, _)| k.as_str())
+            .filter_map(|(name, slots)| Some((name.as_str(), (*slots)?)))
+            .max_by_key(|(_, slots)| *slots)
+            .map(|(name, _)| name)
     }
 
     /// Accessible, visible 1×1 storage, independent of any circuit capability.
     pub fn storage_slots(&self, name: &str) -> Option<usize> {
-        self.sorting.storage.get(name).copied()
+        self.sorting.containers.get(name).copied().flatten()
+    }
+
+    pub(crate) fn available_container(&self, name: &str) -> bool {
+        self.sorting.containers.contains_key(name)
     }
 
     pub(crate) fn buffer_slots(&self, name: &str) -> Option<usize> {

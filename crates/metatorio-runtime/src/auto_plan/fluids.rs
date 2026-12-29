@@ -400,6 +400,7 @@ pub(super) fn bind(
     let basis = if !thermal.is_empty() && fixed.is_empty() {
         // Item launch conversions are never fluid or heat producers.
         enumerate_simple(store, ctx, options, environment, None, &mut quote_basis);
+        super::enumerate_processes(store, options, environment, &mut quote_basis)?;
         // Panels cannot supply hot fluid. A recipe quote must not depend
         // on an unrelated storage provider just because a heater exists.
         enumerate_energy(store, ctx, options, environment, inputs, &mut quote_basis);

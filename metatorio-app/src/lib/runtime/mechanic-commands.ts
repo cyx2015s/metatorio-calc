@@ -1,6 +1,6 @@
 import { reorderIds } from '../reorder.ts';
 import { mechanicView } from '../mechanics/located.ts';
-import type { AnalysisScope, LaunchChoice, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
+import type { AnalysisScope, LaunchChoice, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
   AppMessage, DispatchResult, FactoryDocument, FactoryId, Location, MechanicAction,
   MechanicId, MechanicKind, ModuleAction, ProjectId, ScopeAction, UniverseDocument,
@@ -125,6 +125,10 @@ export class MechanicCommands {
 
   resourceEdit(mechanic: MechanicId, resource: string) {
     return this.proposal(mechanic, { "set-resource": resource });
+  }
+
+  async setProcess(mechanic: MechanicId, key: ProcessKey) {
+    await this.commitMechanic(mechanic, { "set-process": key });
   }
 
   async setItem(mechanic: MechanicId, id: string, quality = "normal"): Promise<void> {

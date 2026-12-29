@@ -368,6 +368,10 @@ pub(crate) fn configured_components(
     id: MechanicId,
     row: metatorio_core::mechanic::MechanicComponents<'_>,
 ) -> Result<(), RuntimeError> {
+    if let (Some(key), Some(machine)) = (row.process, row.machine) {
+        key.check(store, machine)
+            .map_err(|e| RuntimeError::InvalidValue(format!("机制 {} 的{e}", id.0)))?;
+    }
     profile::check_refs(store, id, row.references())?;
     category::check(store, id, row)?;
     if let (Some(launch), Some(item)) = (row.launch, row.item) {
@@ -892,6 +896,10 @@ pub(crate) fn validate_mechanic(
         SetTemperature(TemperatureEdit::Heat(t)) => validate_heat_temperature(*t, 15.),
         SetMachine(machine) => require_id(store, PrototypeGroup::Entity, "机器", machine),
         SetRecipe(recipe) => require_id(store, PrototypeGroup::Recipe, "配方", recipe),
+        SetProcess(key) => key
+            .machine(store)
+            .map(drop)
+            .map_err(RuntimeError::InvalidValue),
         SetResource(resource) => {
             require(store, PrototypeGroup::Entity, "资源", resource)?;
             category::resource(store, resource).map(|_| ())

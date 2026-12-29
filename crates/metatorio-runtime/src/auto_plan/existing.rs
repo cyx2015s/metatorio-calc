@@ -97,6 +97,7 @@ pub(crate) enum Bucket<'a> {
         item: Option<&'a IdWithQuality>,
         modules: &'a [IdWithQuality],
     },
+    Process(Option<&'a Location>, &'a metatorio_core::ProcessKey),
     Export(&'a Location, &'a IdWithQuality),
     Drop(&'a Location, &'a IdWithQuality),
 }
@@ -105,6 +106,9 @@ pub(crate) fn local<'a>(
     mechanic: MechanicComponents<'a>,
     location: Option<&'a Location>,
 ) -> Bucket<'a> {
+    if let Some(key) = mechanic.process {
+        return Bucket::Process(location, key);
+    }
     let refs = mechanic.references();
     Bucket::Local {
         location,

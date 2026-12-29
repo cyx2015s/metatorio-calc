@@ -43,7 +43,8 @@ pub fn install_provider(app: &mut ecs_app::App) {
 
 /// 生成编辑器的供需建议。自动规划按可达性、地点和配置独立枚举。
 ///
-/// 物品和流体按两侧端口分别收集，能量只列生产者。
+/// 物品和流体按两侧端口分别收集，能量只列生产者。已知确切回流量的脚本
+/// 设备按净供需推荐，两侧相等时只报告回流，不能修复供给不足。
 pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion> {
     let mut out = Vec::new();
     let mut push_item = |kind, name: &str| {
@@ -57,7 +58,11 @@ pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion
     };
     match flow {
         DualVar::VirtualScience(name) => push_item(Kind::VirtualScience, &name),
-        DualVar::Item(item) => return item_suggestions(store, &item),
+        DualVar::Item(ref item) => {
+            let mut suggestions = item_suggestions(store, item);
+            ports::scripted(store, &flow, &mut suggestions);
+            return suggestions;
+        }
         DualVar::Fluid { .. } | DualVar::Electricity => return ports::suggest(store, &flow),
         DualVar::ItemFuel { .. } | DualVar::ItemFuelSupply { .. } => {
             for record in store.group(PrototypeGroup::Item) {

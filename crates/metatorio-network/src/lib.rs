@@ -264,6 +264,7 @@ fn mechanic_display(m: &Mechanic) -> (String, String, bool, f64) {
             };
             (name, rm.machine.id.clone(), false, complexity)
         }
+        Mechanic::Process(m) => (m.process.to_string(), m.machine.id.clone(), false, 1.0),
         Mechanic::Mining(mm) => (
             format!("mine:{}", mm.resource),
             mm.machine.id.clone(),

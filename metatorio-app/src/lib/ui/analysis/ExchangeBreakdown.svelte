@@ -25,7 +25,7 @@
     if (!m) return "#" + id;
     const r = mechanicPrimary(m);
     return ["#" + id, qualityName(r.prototypeKind, { id: r.name, quality: r.quality }, name),
-      m.machine && qualityName("machine", m.machine, name)].filter(Boolean).join(" · ");
+      r.mode || (m.machine && qualityName("machine", m.machine, name))].filter(Boolean).join(" · ");
   }
 
   function portLabel(flow: Port["flow"]) {

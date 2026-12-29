@@ -157,6 +157,9 @@ impl Production<'_> {
                 crate::validate::machine_pair(store, self.id, row, &machine.id)?;
             }
             match row.kind {
+                Kind::Process => {
+                    return Err(RuntimeError::InvalidOperation("请通过选择生产方式更换设备"));
+                }
                 // Reselecting a burner also fixes an obsolete inlet in a saved row.
                 Kind::Generator if self.burns_items(&machine) => {
                     changed |= self.set(Fluid(String::new()))?;
@@ -200,6 +203,17 @@ impl Production<'_> {
             MechanicAction::SetTemperature(edit) => self.temperature(edit),
             MechanicAction::SetMachine(machine) => self.machine(machine),
             MechanicAction::SetRecipe(recipe) => self.set(Recipe(recipe)),
+            MechanicAction::SetProcess(key) => {
+                let store = self
+                    .store
+                    .ok_or(RuntimeError::InvalidOperation("选择生产方式需要游戏数据"))?;
+                let machine = key
+                    .machine(store)
+                    .map_err(RuntimeError::InvalidValue)?
+                    .clone();
+                let changed = self.set(Process(key))?;
+                Ok(self.set(Machine(machine))? || changed)
+            }
             MechanicAction::SetResource(resource) => self.set(Resource(resource)),
             MechanicAction::SetFuel(fuel) => self.set_fuel(fuel),
             MechanicAction::Module(action) => self.modules(action),

@@ -45,6 +45,9 @@ impl ProjectLoader {
             for pass in imports.take::<dyn CatalogPass>() {
                 host.provide::<dyn CatalogPass>(pass)?;
             }
+            for producer in imports.take::<super::processes::Registration>() {
+                host.provide::<super::processes::Registration>(producer)?;
+            }
             for field in imports.take::<InspectionRegistry>() {
                 host.provide::<InspectionRegistry>(field)?;
             }

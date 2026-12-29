@@ -169,6 +169,7 @@ impl<'a> RowText<'a> for Row<'a> {
             Content::Local(m) => m,
         };
         let name = match m.kind {
+            MechanicKind::Process => m.process.map(|p| &p.id),
             MechanicKind::Mining => m.resource,
             MechanicKind::FluidFuel | MechanicKind::FluidHeat => m.fluid,
             MechanicKind::TileExtract | MechanicKind::TileDispose => m.tile,
@@ -190,6 +191,9 @@ impl<'a> RowText<'a> for Row<'a> {
                 }
             }
             Content::Local(m) => {
+                if let Some(process) = m.process {
+                    parts.push(format!("{} @{}", process.provider, process.revision));
+                }
                 let refs = m.references();
                 if let Some(machine) = refs.machine {
                     if machine.id != self.title() {

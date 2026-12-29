@@ -756,6 +756,11 @@ export type BlueprintActivity = BlueprintActivity_Serialize | BlueprintActivity_
 export type BlueprintActivity_Deserialize = {
 	mechanic: MechanicId,
 	kind: MechanicKind,
+	/**
+	 *  Independent of the equipment checker. Several scripted modes can
+	 *  use the same device, ports or normalized production rates.
+	 */
+	process?: ProcessKey | null,
 	/**  Stable identity of the installed manual-equipment checker. */
 	contract?: string | null,
 	amount: number | null,
@@ -770,6 +775,11 @@ export type BlueprintActivity_Deserialize = {
 export type BlueprintActivity_Serialize = {
 	mechanic: MechanicId,
 	kind: MechanicKind,
+	/**
+	 *  Independent of the equipment checker. Several scripted modes can
+	 *  use the same device, ports or normalized production rates.
+	 */
+	process?: ProcessKey,
 	/**  Stable identity of the installed manual-equipment checker. */
 	contract?: string,
 	amount: number | null,
@@ -1571,6 +1581,8 @@ export type CatalogIndex_Deserialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Deserialize[],
+	/**  仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。 */
+	processes: ProcessMechanic[],
 };
 
 export type CatalogIndex_Serialize = {
@@ -1583,6 +1595,8 @@ export type CatalogIndex_Serialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Serialize[],
+	/**  仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。 */
+	processes?: ProcessMechanic[],
 };
 
 export type CleanupAction =
@@ -3578,13 +3592,17 @@ export type MechanicAction = MechanicAction_Serialize | MechanicAction_Deseriali
  *  修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
  *  普通生产、带地点的生产和轨道货运共用这组操作。
  */
-export type MechanicAction_Deserialize = ({ "set-temperature": TemperatureEdit_Deserialize }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-tile"?: never; module?: never } | ({ "set-machine": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-recipe": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-resource": string }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-fuel": Fuel_Deserialize | null }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ module: ModuleAction_Deserialize }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never } | ({ "set-item": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-fluid": string }) & { "set-accumulator"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-tile": string }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; module?: never } | ({ "set-accumulator": IdWithQuality }) & { "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-neighbours"?: number | null }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-launch": LaunchChoice }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never };
+export type MechanicAction_Deserialize = ({ "set-temperature": TemperatureEdit_Deserialize }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-tile"?: never; module?: never } | ({ "set-machine": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-recipe": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-resource": string }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } |
+/**  同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。 */
+({ "set-process": ProcessKey }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-fuel": Fuel_Deserialize | null }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ module: ModuleAction_Deserialize }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never } | ({ "set-item": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-fluid": string }) & { "set-accumulator"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-tile": string }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; module?: never } | ({ "set-accumulator": IdWithQuality }) & { "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-neighbours"?: number | null }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-launch": LaunchChoice }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never };
 
 /**
  *  修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
  *  普通生产、带地点的生产和轨道货运共用这组操作。
  */
-export type MechanicAction_Serialize = ({ "set-temperature": TemperatureEdit_Serialize }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-tile"?: never; module?: never } | ({ "set-machine": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-recipe": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-resource": string }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-fuel": Fuel_Serialize | null }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ module: ModuleAction_Serialize }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never } | ({ "set-item": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-fluid": string }) & { "set-accumulator"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-tile": string }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; module?: never } | ({ "set-accumulator": IdWithQuality }) & { "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-neighbours": number | null }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-launch": LaunchChoice }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never };
+export type MechanicAction_Serialize = ({ "set-temperature": TemperatureEdit_Serialize }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-tile"?: never; module?: never } | ({ "set-machine": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-recipe": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-resource": string }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } |
+/**  同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。 */
+({ "set-process": ProcessKey }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-fuel": Fuel_Serialize | null }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ module: ModuleAction_Serialize }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never } | ({ "set-item": IdWithQuality }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-fluid": string }) & { "set-accumulator"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-tile": string }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; module?: never } | ({ "set-accumulator": IdWithQuality }) & { "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-neighbours": number | null }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-launch"?: never; "set-machine"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never } | ({ "set-launch": LaunchChoice }) & { "set-accumulator"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-item"?: never; "set-machine"?: never; "set-neighbours"?: never; "set-process"?: never; "set-recipe"?: never; "set-resource"?: never; "set-temperature"?: never; "set-tile"?: never; module?: never };
 
 /**
  *  一条有序的、面向用户的机制。core 里的枚举仍然只是「一个机制」；顺序与稳定身份
@@ -3614,7 +3632,7 @@ export type MechanicEntry_Serialize<M = Mechanic_Serialize | Mechanic_Deserializ
 
 export type MechanicId = number;
 
-export type MechanicKind = "recipe" | "mining" | "spoil" | "plant" | "item-fuel" | "item-launch" | "generator" | "boiler" | "reactor" | "fusion-reactor" | "fusion-generator" | "solar" | "fluid-fuel" | "fluid-heat" | "tile-extract" | "tile-dispose" | "virtual-science" | "unsupported";
+export type MechanicKind = "recipe" | "mining" | "spoil" | "plant" | "item-fuel" | "item-launch" | "generator" | "boiler" | "reactor" | "fusion-reactor" | "fusion-generator" | "solar" | "fluid-fuel" | "fluid-heat" | "tile-extract" | "tile-dispose" | "virtual-science" | "process" | "unsupported";
 
 export type MechanicListAction =
 /**  One exact permutation, used when dragging a merged group. */
@@ -3750,7 +3768,9 @@ export type Mechanic_Deserialize = {
 	type: "tile-dispose",
 } & TileDisposeMechanic_Deserialize | {
 	type: "virtual-science",
-} & VirtualScienceMechanic_Deserialize;
+} & VirtualScienceMechanic_Deserialize | {
+	type: "process",
+} & ProcessMechanic;
 
 export type Mechanic_Serialize = {
 	type: "recipe",
@@ -3786,7 +3806,9 @@ export type Mechanic_Serialize = {
 	type: "tile-dispose",
 } & TileDisposeMechanic_Serialize | {
 	type: "virtual-science",
-} & VirtualScienceMechanic_Serialize;
+} & VirtualScienceMechanic_Serialize | {
+	type: "process",
+} & ProcessMechanic;
 
 export type Milestone = Milestone_Serialize | Milestone_Deserialize;
 
@@ -4302,6 +4324,25 @@ export type PriceReport_Serialize = {
 	recipes: RecipePrice_Serialize[],
 	max_complementarity: number | null,
 	max_dual_violation: number | null,
+};
+
+/**
+ *  Stable identity owned by one installed family. A revision change
+ *  requires an explicit new selection in an existing document.
+ */
+export type ProcessKey = {
+	provider: string,
+	id: string,
+	revision: number,
+};
+
+/**
+ *  The machine is a normal World role. On replay, require the same
+ *  equipment the author associated with this mode.
+ */
+export type ProcessMechanic = {
+	process: ProcessKey,
+	machine: IdWithQuality,
 };
 
 /**

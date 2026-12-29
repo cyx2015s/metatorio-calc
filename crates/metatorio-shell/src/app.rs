@@ -489,6 +489,9 @@ pub struct CatalogIndex {
     /// 包含分组、燃料/插件/配方/资源类别、表面属性等辅助原型，严格保留所属命名空间。
     pub names: std::collections::BTreeMap<String, String>,
     pub entries: Vec<IndexEntry>,
+    /// 仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<metatorio_core::ProcessMechanic>,
 }
 
 /// 一次「名字 ↔ 本地化名」查询命中的条目。

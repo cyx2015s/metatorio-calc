@@ -2811,6 +2811,7 @@ mod tests {
             ..Default::default()
         };
         let index = CatalogIndex {
+            processes: vec![],
             context_id: "c".to_string(),
             qualities: vec!["normal".to_string()],
             names: Default::default(),
@@ -2891,6 +2892,7 @@ mod tests {
             ..Default::default()
         };
         let index = CatalogIndex {
+            processes: vec![],
             context_id: "c".to_string(),
             qualities: vec!["normal".to_string()],
             names: Default::default(),
@@ -2958,6 +2960,7 @@ mod tests {
             ..Default::default()
         };
         let index = CatalogIndex {
+            processes: vec![],
             context_id: "c".to_string(),
             qualities: vec!["normal".to_string()],
             names: Default::default(),

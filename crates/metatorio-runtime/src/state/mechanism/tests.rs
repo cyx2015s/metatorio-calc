@@ -19,6 +19,7 @@ fn sample(kind: MechanicKind) -> Mechanic {
             "tile" | "resource" | "fluid" => json!(key),
             "neighbours" => json!(2),
             "launch" => json!({"silo":"silo"}),
+            "process" => json!({"provider":"owner","id":"sort","revision":3}),
             "temperature" => json!(-4),
             "output_temperature" => json!(212),
             "fuel" => json!({"kind":"fluid","fluid":"steam","temperature":121}),

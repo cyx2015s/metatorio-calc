@@ -148,6 +148,7 @@ columns! {
     tile: Tile(String),
     resource: Resource(String),
     launch: Launch(metatorio_core::LaunchChoice),
+    process: Process(metatorio_core::ProcessKey),
 }
 
 #[cfg(test)]

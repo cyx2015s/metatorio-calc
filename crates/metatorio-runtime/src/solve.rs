@@ -1230,6 +1230,21 @@ fn planning_backend(
     Ok(Vec::new())
 }
 
+// A missing production family changes the available physics even if
+// replanning would normally replace the old equipment. Require explicit
+// repair, disable or removal before discarding an active scripted choice.
+fn check_planning_row(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: &Mechanic,
+    preserve: bool,
+) -> Result<(), RuntimeError> {
+    if preserve || matches!(row, Mechanic::Process(_)) {
+        crate::validate::configured_machine(store, id, row)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn check_universe_plan(snapshot: &UniverseSnapshot) -> Result<(), RuntimeError> {
     use metatorio_core::LocatedMechanic;
     let effective = &snapshot.selected;
@@ -1237,13 +1252,12 @@ pub(crate) fn check_universe_plan(snapshot: &UniverseSnapshot) -> Result<(), Run
     let universe_doc = snapshot.frame();
     crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)?;
     crate::validate::universe_profile(store, universe_doc, false, &[])?;
-    if effective.planning.preserve_existing_mechanics {
-        for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
-            if let LocatedMechanic::Local(local) = &entry.mechanic {
-                crate::validate::configured_machine(store, entry.id, &local.mechanic)?;
-            } else {
-                crate::validate::check_located_profile_row(store, entry.id, &entry.mechanic)?;
-            }
+    let preserve = effective.planning.preserve_existing_mechanics;
+    for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
+        if let LocatedMechanic::Local(local) = &entry.mechanic {
+            check_planning_row(store, entry.id, &local.mechanic, preserve)?;
+        } else if preserve {
+            crate::validate::check_located_profile_row(store, entry.id, &entry.mechanic)?;
         }
     }
     Ok(())
@@ -1867,10 +1881,13 @@ impl<'a> FactoryPlan<'a> {
         crate::validate::factory_profile(store, factory_doc, false, &[])?;
         // In preserve mode every enabled row survives the commit, even if the
         // optimizer never uses its column. Do not wait for replay to reject it.
-        if effective.planning.preserve_existing_mechanics {
-            for entry in factory_doc.mechanics.iter().filter(|e| e.enabled) {
-                crate::validate::configured_machine(store, entry.id, &entry.mechanic)?;
-            }
+        for entry in factory_doc.mechanics.iter().filter(|e| e.enabled) {
+            check_planning_row(
+                store,
+                entry.id,
+                &entry.mechanic,
+                effective.planning.preserve_existing_mechanics,
+            )?;
         }
         let game = snapshot.game_state();
         let options = factory_options(snapshot, &game);

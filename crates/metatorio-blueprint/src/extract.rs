@@ -1115,21 +1115,9 @@ pub(crate) fn expanded_rows<'a>(
                 .check_energy(rm, ctx.prototype)
                 .map_err(ExtractError::Fuel)?;
         }
-        let flows = match mechanic {
-            Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, ctx)
-                .map(|(inputs, products)| vec![inputs, products])
-                .ok_or_else(|| {
-                    ExtractError::Mechanic(format!(
-                        "cannot expand recipe {} on {}",
-                        rm.recipe.id, rm.machine.id
-                    ))
-                })?,
-            _ => metatorio_core::expand::expand([((), mechanic)], ctx)
-                .variables
-                .into_iter()
-                .map(|v| v.flow)
-                .collect(),
-        };
+        let flows = metatorio_core::expand::port_flows(mechanic, ctx).ok_or_else(|| {
+            ExtractError::Mechanic(format!("机制 #{} 无法展开实际端口", sol.mechanic.0))
+        })?;
         if flows.is_empty()
             || flows
                 .iter()

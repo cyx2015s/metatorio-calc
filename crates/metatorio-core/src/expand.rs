@@ -40,6 +40,7 @@ pub fn expand<'a, C>(
     let mut expansion = Expansion::default();
     for (config, mechanic) in mechanics {
         let flow = match mechanic {
+            Mechanic::Process(row) => row.net(ctx.prototype),
             Mechanic::VirtualScience(mechanic) => {
                 if ctx.prototype.is_science_pack(&mechanic.item.id) {
                     crate::science::science_value(ctx.prototype, &mechanic.item).map(|value| {
@@ -134,7 +135,10 @@ pub fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
 }
 
 /// 实体碰撞箱面积（用于成本，复科旧实现）。
-fn entity_area(store: &PrototypeStore, name: &str) -> Option<f64> {
+pub(crate) fn entity_area(
+    store: &metatorio_data::store::PrototypeCatalog,
+    name: &str,
+) -> Option<f64> {
     let bb = store
         .entity(name)?
         .component::<EntityComponent>()?
@@ -494,6 +498,28 @@ fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
     let mut net = TempFlow::new();
     expand_recipe_into(mechanic, ctx, &mut net, None)?;
     Some(net.into_flow())
+}
+
+/// Recover physical ports for delivery without cancelling catalysts.
+/// Recipe ports keep their existing material/equipment convention
+/// (ambient room heating is audited separately by the layout adapter).
+/// A declared process includes the full operating bill of its device.
+pub fn port_flows(mechanic: &Mechanic, ctx: &Context) -> Option<Vec<Flow>> {
+    match mechanic {
+        Mechanic::Recipe(row) => {
+            let (inputs, outputs) = recipe_port_flows(row, ctx)?;
+            Some(vec![inputs, outputs])
+        }
+        Mechanic::Process(row) => {
+            let (mut inputs, outputs) = row.ports(ctx.prototype)?;
+            let heat = mechanic_heating(ctx, mechanic);
+            if heat > 0. {
+                inputs.insert(DualVar::Heat, -heat);
+            }
+            Some(vec![inputs, outputs])
+        }
+        _ => Some(vec![expand([((), mechanic)], ctx).variables.pop()?.flow]),
+    }
 }
 
 /// Physical machine ports before the solver cancels returned ingredients. The first

@@ -235,3 +235,17 @@ test('fuel adjustments follow the consuming site, allow a missing nominal specie
   const unit = buildNetwork(base({entries, index: previews, locationFilter: a, solved: false}));
   assert.deepEqual(unit.edges.map(e => e.label), ['单位 0.2/s', '单位 0.1/s']);
 });
+
+test('scripted modes on the same device stay distinct when merging recipes', () => {
+  const entries = ['quiet', 'fast'].map((id,i) => ({
+    id:i+1, enabled:true, mechanic:{type:'process', machine:{id:'screen', quality:'rare'},
+      process:{provider:'wet', id, revision:1}},
+  }));
+  const {nodes} = buildNetwork(base({entries, mergeRecipes:true}));
+  assert.equal(nodes.length, 2);
+  for (const node of nodes) {
+    assert.equal(node.entries.length, 1);
+    assert.match(node.label, new RegExp('wet/' + node.entries[0].mechanic.process.id + '@1'));
+    assert.deepEqual(networkIconQualities(node), ['rare']);
+  }
+});

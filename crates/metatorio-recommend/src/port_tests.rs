@@ -337,3 +337,85 @@ fn an_impossible_catalog_inlet_hides_both_item_and_fluid_suggestions() {
         }
     }
 }
+
+#[test]
+fn returned_catalysts_never_claim_a_net_source_or_sink() {
+    use metatorio_core::Process;
+    use metatorio_data::store::CatalogBuilder;
+    use metatorio_runtime::{
+        Runtime,
+        factorio::{
+            self,
+            processes::{self, Family},
+        },
+    };
+
+    struct Screen;
+    impl Family for Screen {
+        fn modes(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+            Ok(["neutral", "enrich", "exhaust"].map(String::from).into())
+        }
+        fn expand(&self, _: &CatalogBuilder<'_>, id: &str) -> Result<Process, String> {
+            let returns = match id {
+                "neutral" => 2.,
+                "enrich" => 3.,
+                "exhaust" => 1.,
+                _ => return Err(id.into()),
+            };
+            let die = DualVar::Item("die".into());
+            Ok(Process {
+                machine: "screen".into(),
+                watts: 25.,
+                ports: vec![(die.clone(), -2.), (die, returns), (steam(165), 1.)],
+            })
+        }
+    }
+
+    let mut app = ecs_app::App::new().add(factorio::install);
+    app.provide::<Provider>(processes::provider(
+        "screen",
+        1,
+        "Screen",
+        "Three operating modes",
+        Screen,
+    ));
+    let rt = Runtime::with_games(app.try_finish(Games::assemble).unwrap()).unwrap();
+    let store = PrototypeStore::load_with(
+        &json!({
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+            "container":{"screen":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}},
+            "item":{"die":{"stack_size":1}},
+            "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1kJ"}}
+        }),
+        |b| rt.catalog_passes().attach(b),
+    )
+    .unwrap();
+    let suggestions = suggest_for_flow(&store, DualVar::Item("die".into()));
+    assert_eq!(suggestions.len(), 3);
+    for (id, role) in [
+        ("neutral", "return"),
+        ("enrich", "producer"),
+        ("exhaust", "consumer"),
+    ] {
+        let choice = pick(&suggestions, &format!("screen/{id}@1"), role).unwrap();
+        assert!(matches!(&choice.initial,Field::SetProcess(key) if key.id==id));
+        assert!(choice.note.as_deref().unwrap().contains("返还"));
+    }
+    assert!(
+        suggest_for_flow(
+            &store,
+            DualVar::Item(IdWithQuality {
+                id: "die".into(),
+                quality: "rare".into()
+            })
+        )
+        .is_empty()
+    );
+    let cold = suggest_for_flow(&store, steam(120));
+    assert_eq!(cold.len(), 3);
+    assert!(
+        cold.iter()
+            .all(|s| s.role == "producer" && s.note.as_deref().unwrap().contains("降温"))
+    );
+    assert!(suggest_for_flow(&store, steam(200)).is_empty());
+}

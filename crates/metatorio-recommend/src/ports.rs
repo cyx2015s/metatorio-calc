@@ -62,36 +62,47 @@ impl Ports {
     fn probe(&mut self, ctx: &Context, wanted: &DualVar, row: Mechanic, setup: &str) {
         for column in expand([((), &row)], ctx).variables {
             for (key, amount) in column.flow {
-                if amount == 0.0 || !amount.is_finite() {
-                    continue;
-                }
-                let produces = amount > 0.;
-                let path = match (&key, wanted) {
-                    (DualVar::Electricity, DualVar::Electricity) if produces => Some(Route::Direct),
-                    (
-                        DualVar::Fluid {
-                            name,
-                            temperature: port,
-                        },
-                        DualVar::Fluid {
-                            name: id,
-                            temperature: demand,
-                        },
-                    ) if name == id => {
-                        if produces {
-                            route(*port, *demand)
-                        } else {
-                            route(*demand, *port)
-                        }
-                    }
-                    _ => continue,
-                };
-                self.record(produces, path, setup);
+                self.flow(&key, amount, wanted, setup);
             }
         }
     }
 
-    fn append(self, out: &mut Vec<Suggestion>, kind: Kind, name: &str) {
+    fn flow(&mut self, key: &DualVar, amount: f64, wanted: &DualVar, setup: &str) {
+        if amount == 0.0 || !amount.is_finite() {
+            return;
+        }
+        let produces = amount > 0.;
+        let path = match (key, wanted) {
+            (DualVar::Item(a), DualVar::Item(b)) if a == b => Some(Route::Direct),
+            (DualVar::Electricity, DualVar::Electricity) if produces => Some(Route::Direct),
+            (
+                DualVar::Fluid {
+                    name,
+                    temperature: port,
+                },
+                DualVar::Fluid {
+                    name: id,
+                    temperature: demand,
+                },
+            ) if name == id => {
+                if produces {
+                    route(*port, *demand)
+                } else {
+                    route(*demand, *port)
+                }
+            }
+            _ => return,
+        };
+        self.record(produces, path, setup);
+    }
+
+    fn append(
+        self,
+        out: &mut Vec<Suggestion>,
+        kind: Kind,
+        name: &str,
+        initial: impl Fn() -> Field,
+    ) {
         for (role, found) in [("producer", self.producer), ("consumer", self.consumer)] {
             let Some((path, mut note)) = found else {
                 continue;
@@ -103,11 +114,7 @@ impl Ports {
             });
             out.push(Suggestion {
                 kind,
-                initial: if kind == Kind::Recipe {
-                    Field::SetRecipe(name.into())
-                } else {
-                    Field::SetMachine(name.into())
-                },
+                initial: initial(),
                 name: name.to_string(),
                 role: role.into(),
                 note: (!note.is_empty()).then_some(note),
@@ -116,12 +123,52 @@ impl Ports {
     }
 }
 
+// Known, fixed execution modes can distinguish a net change from an
+// internal return. Use the same directional temperature matching as native
+// devices. A balanced catalyst is neither a source nor a disposal route.
+pub(super) fn scripted(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<Suggestion>) {
+    for (key, mode) in metatorio_core::Processes::modes(store) {
+        let mut ports = Ports::default();
+        for (flow, &rate) in &mode.net {
+            ports.flow(flow, rate, wanted, "");
+        }
+        let returning = mode.returns.iter().find(|(flow, ..)| flow == wanted);
+        if ports.producer.is_none() && ports.consumer.is_none() && returning.is_none() {
+            continue;
+        }
+        let mut note = format!("每台 {}（{}）。", mode.machine.id, mode.machine.quality);
+        if let Some((_, input, output)) = returning {
+            note.push_str(&format!("每秒输入 {}、返还 {}。", -input, output));
+            if ports.producer.is_none() && ports.consumer.is_none() {
+                note.push_str("仅内部回流，不能提供净供给或消耗。");
+                out.push(Suggestion {
+                    kind: Kind::Process,
+                    initial: Field::SetProcess(key.clone()),
+                    name: key.to_string(),
+                    role: "return".into(),
+                    note: Some(note),
+                });
+                continue;
+            }
+        }
+        for (_, detail) in ports.producer.iter_mut().chain(&mut ports.consumer) {
+            detail.push_str(&note);
+        }
+        ports.append(out, Kind::Process, &key.to_string(), || {
+            Field::SetProcess(key.clone())
+        });
+    }
+}
+
 pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestion> {
     let mut out = Vec::new();
     let game = catalog_game(store);
     let ctx = Context::new(store, &game);
     let fluid = match wanted {
-        DualVar::Fluid { name, temperature } => Some((name.as_str(), *temperature)),
+        DualVar::Fluid { name, temperature } => {
+            scripted(store, wanted, &mut out);
+            Some((name.as_str(), *temperature))
+        }
         DualVar::Electricity => None,
         _ => unreachable!(),
     };
@@ -228,7 +275,7 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
         } else {
             continue;
         };
-        ports.append(&mut out, kind, id);
+        ports.append(&mut out, kind, id, || Field::SetMachine(id.into()));
     }
     if let Some((name, range)) = fluid {
         recipes(&ctx, name, range, &mut out);
@@ -408,6 +455,8 @@ fn recipes(ctx: &Context, name: &str, range: [Temperature; 2], out: &mut Vec<Sug
                 ports.record(false, path, "");
             }
         }
-        ports.append(out, Kind::Recipe, &record.name);
+        ports.append(out, Kind::Recipe, &record.name, || {
+            Field::SetRecipe(record.name.as_str().into())
+        });
     }
 }

@@ -5,6 +5,7 @@
 //! boundary where a solver or serializer needs ownership.
 
 use super::*;
+use crate::{ProcessKey, ProcessMechanic};
 use metatorio_data::store::PrototypeRecord;
 use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::BoilerMode;
@@ -126,6 +127,7 @@ define_mechanics! {
         tile: String,
         resource: String,
         launch: LaunchChoice,
+        process: ProcessKey,
     }
     #[default]
     Recipe(RecipeMechanic) {
@@ -152,6 +154,7 @@ define_mechanics! {
     TileExtract(TileExtractMechanic) { tile: tile, machine: machine },
     TileDispose(TileDisposeMechanic) { tile: tile, item: item },
     VirtualScience(VirtualScienceMechanic) { item: item },
+    Process(ProcessMechanic) { machine: machine, process: process },
 }
 
 /// References chosen on one document entry. The primary machine is the one
