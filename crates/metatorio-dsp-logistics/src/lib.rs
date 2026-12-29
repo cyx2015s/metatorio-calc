@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 
 pub mod delivery;
 pub mod energy;
+pub mod spray;
 
 fn single() -> u8 {
     1
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Transport {
     pub belt: i32,
@@ -32,7 +33,7 @@ impl Transport {
         }
         let belt = ctx
             .catalog
-            .equipment::<Belt>(self.belt)
+            .item_component::<Belt>(self.belt)
             .ok_or_else(|| format!("{} 不是传送带", self.belt))?;
         if !ctx.equipment_unlocked(self.belt) {
             return Err(format!("传送带 {} 未解锁", self.belt));
@@ -96,7 +97,11 @@ impl Mechanism for ReturnLoop {
             belt,
             stack,
         } = *choice;
-        if ctx.catalog.equipment::<Fractionator>(machine).is_none() {
+        if ctx
+            .catalog
+            .item_component::<Fractionator>(machine)
+            .is_none()
+        {
             return Err(format!("设备 {machine} 不允许执行分馏 {method}"));
         }
         let f = ctx
@@ -110,6 +115,7 @@ impl Mechanism for ReturnLoop {
             "分馏按独立满带回路、无喷涂和长期期望计算，需要预充和回流优先，瞬时产量及实际耗电会波动"
         };
         Ok(Process {
+            work_multiplier: 1.,
             method: Some(method),
             title: format!("{} · {} × {stack}", f.name, ctx.catalog.item(belt)?.name),
             machine,
@@ -117,21 +123,9 @@ impl Mechanism for ReturnLoop {
             machine_seconds: f64::from(f.trials) / flow,
             site: None,
             ports: vec![
-                Port {
-                    item: f.feed,
-                    direction: Direction::Feed,
-                    units: f64::from(f.trials),
-                },
-                Port {
-                    item: f.feed,
-                    direction: Direction::Return,
-                    units: f64::from(f.trials - f.successes),
-                },
-                Port {
-                    item: f.product,
-                    direction: Direction::Product,
-                    units: f64::from(f.successes),
-                },
+                Port::plain(f.feed, Direction::Feed, f64::from(f.trials)),
+                Port::plain(f.feed, Direction::Return, f64::from(f.trials - f.successes)),
+                Port::plain(f.product, Direction::Product, f64::from(f.successes)),
             ],
             draws: Vec::new(),
             approximation: Some(message.into()),
@@ -150,5 +144,7 @@ pub fn install_loops(app: &mut App) {
 pub fn install(app: &mut App) {
     install_loops(app);
     energy::install(app);
+    spray::install(app);
+    spray::controls::install(app);
     delivery::install(app);
 }

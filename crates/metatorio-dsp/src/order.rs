@@ -70,7 +70,7 @@ impl Deposit {
                 if !seen.insert(c.machine)
                     || c.nodes == 0
                     || !catalog
-                        .equipment::<Miner>(c.machine)
+                        .item_component::<Miner>(c.machine)
                         .is_some_and(|m| m.source == Extraction::Vein)
                 {
                     return Err(format!("矿区机型 {} 重复、不匹配或覆盖数无效", c.machine));
@@ -430,7 +430,7 @@ impl Project {
             }
         }
         if let Some(ids) = &rules.machines
-            && let Some(id) = ids.iter().find(|&&id| c.equipment::<Power>(id).is_none())
+            && let Some(id) = ids.iter().find(|&&id| c.item_component::<Power>(id).is_none())
         {
             return Err(format!("设备白名单中 {id} 没有可用的生产设备参数"));
         }

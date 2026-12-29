@@ -44,8 +44,8 @@ def make(recipe, machine, **caps):
     return {"kind": "make", "choice": {"recipe": recipe, "machine": machine}, **caps}
 
 
-def balance(report, item):
-    return next(b for b in report["balances"] if b["item"] == item)
+def balance(report, item, points=0):
+    return next(b for b in report["balances"] if b["item"] == item and b["points"] == points)
 
 
 class Client:
@@ -176,7 +176,7 @@ def check_plans(client):
         report = client.run({"targets": goals(targets), "supplies": supply(*inputs), "lines": [make(recipe, 2308)]})
         row = balance(report, cycle)
         assert (row["feed"], row["product"], row["purchase"]) == (2, 3, 0)
-        assert cycle in report["recirculated"]
+        assert {"item": cycle, "points": 0} in report["recirculated"]
 
     # All medium-scale goals with primary inputs available, compared against
     # the unpruned all-column problem, including coupled coproduct chains.
@@ -323,6 +323,121 @@ def check_outlets(client, iron):
     print("Outlets: one drill by load, two positions by direct port, independent station path")
 
 
+def check_spraying(client):
+    """Compute the lower envelope independently, per *delivered* ingot."""
+    belt = {"belt": 2003}
+    agents = {a["item"]: (a["points"], a["charges"]) for a in client.catalog["proliferators"]}
+    assert agents == {1141: (1, 12), 1142: (2, 24), 1143: (4, 60)}
+    coater = next(m for m in client.catalog["equipment"] if m["item"] == 2313)
+    assert coater["connections"] == {"direct": 0, "inserters": 0, "station": False, "attachments": 2}
+    assert coater["power"]["work_j_per_tick"] == 1500 and coater["coater"]["buffer"] == 600
+
+    def coat(item, agent=1143, own=False):
+        return {"kind": "spray", "choice": {"operation": "coat", "coater": 2313, "transport": belt,
+                "item": item, "agent": agent, "self_spray": own}}
+
+    def process(mode, points=4, recipe=1, machine=2302):
+        return {"kind": "spray", "choice": {"operation": "manufacture", "mode": mode,
+                "machine": machine, "recipe": recipe, "points": points}}
+
+    def iron(agent, lines):
+        return {"targets": goals({1101: 3}), "lines": lines, "rules": {"machines": [2302, 2313]},
+                "supplies": [{"item": 1001, "cost": 10}, {"item": agent, "cost": 6}]}
+
+    # (extra output, speed, active power, whole self-coated charge count)
+    effects = {1: (Fraction(9, 8), Fraction(5, 4), Fraction(13, 10), 13),
+               2: (Fraction(6, 5), Fraction(3, 2), Fraction(17, 10), 28),
+               4: (Fraction(5, 4), Fraction(2), Fraction(5, 2), 75)}
+    for agent, (points, uses) in agents.items():
+        extra, speed, load, treated = effects[points]
+        for own in (False, True):
+            for mode in ("speed", "extra"):
+                ore = 3 / extra if mode == "extra" else Fraction(3)
+                smelters = ore if mode == "extra" else ore / speed
+                # One charge goes to closing the replenishment loop itself.
+                bought = ore / (treated - 1 if own else uses)
+                coaters = (ore + (bought if own else 0)) / 30
+                lines = [coat(1001, agent, own), process(mode, points)]
+                if own:
+                    lines.append(coat(agent, agent, True))
+                order = iron(agent, lines)
+                result = client.run(order)
+                close(balance(result, 1001)["purchase"], ore)
+                close(balance(result, agent)["purchase"], bought)
+                close(balance(result, 1001, points)["feed"], ore)
+                close(result["active_machines"], smelters + coaters)
+                close(result["rated_kw"], 360 * smelters * load + 90 * coaters)
+                close(result["objective"], smelters + coaters + ore * 10 + bought * 6)
+                assert result["recirculated"] == ([{"item": agent, "points": points}] if own else [])
+    manual = iron(1143, [coat(1001), process("extra")])
+    assert "spray" in client.run(manual, preference="dsp/mechanisms=make+extract", ok=False)
+    assert client.run(iron(1143, [coat(1001), process("extra", 2)]), ok=False)
+    delivery = client.run(manual, {"transport": belt}, "transport")
+    feeds = {(c["item"], c["points"]): c["per_second"] for c in delivery["cuts"] if c["direction"] == "feed"}
+    close(feeds[1001, 0], 2.4)
+    close(feeds[1001, 4], 2.4)
+    close(feeds[1143, 0], .04)
+    for t in delivery["trunks"]:
+        assert len({(delivery["cuts"][i]["item"], delivery["cuts"][i]["points"]) for i in t["cuts"]}) == 1
+
+    auto = iron(1143, [])
+    change = {"mode": "both", "agent": "1143", "belt": "2003"}
+    edited = client.run(auto, change, cap="spray-settings", edit=True)
+    assert edited["changed"]
+    assert client.run(auto, change, cap="spray-settings", edit=True,
+                      preference="dsp/mechanisms=make+extract", ok=False)
+    auto = json.loads(edited["saved"]["document"])
+    settings = auto["rules"]["parameters"]["spray"]
+    assert settings == {"coater": 2313, "transport": {"belt": 2003, "stack": 1},
+                        "agents": [1143], "modes": ["speed", "extra"], "self_spray": False}
+    # At cost 10 per ore and 6 per agent the speed point lies strictly
+    # above the segment between raw and productive. A halfway power cap
+    # forces half of the *output* from each, not half the machine count.
+    for cap, expected, kw in ((None, 26.72, 2167.2), (1623.6, 29.86, 1623.6), (1080, 33, 1080)):
+        order = {**auto, "rules": {**auto["rules"], "max_rated_kw": cap}}
+        for method in ("full", "columns"):
+            preview = client.preview(order, {"automatic": True, "method": method})
+            result = json.loads(preview["raw"])["result"]
+            close(result["objective"], expected)
+            close(result["rated_kw"], kw)
+            assert result["column_generation"] == (method == "columns")
+            applied = json.loads(client.apply(order, preview)["saved"]["document"])
+            close(client.run(applied)["objective"], expected)
+    # Item flags constrain ingredients, not products. The basic belt can be
+    # made productively despite belts not qualifying as productive inputs.
+    specs = {r["id"]: r for r in client.catalog["recipes"]}
+    belts = {m["item"]: m["belt"]["cargo_per_second"] for m in client.catalog["equipment"] if "belt" in m}
+    assert [belts[k] for k in (2001, 2002, 2003)] == [6, 12, 30]
+    for code, item in ((84, 2001), (89, 2002), (92, 2003)):
+        needs = [x["item"] for x in specs[code]["inputs"]]
+        order = {"targets": goals({item: 3.75}), "supplies": supply(*needs, 1143),
+                 "lines": [coat(i) for i in needs] + [process("extra", recipe=code, machine=2304)]}
+        if code == 84:
+            result = client.run(order)
+            close(balance(result, 1101)["purchase"], 2)
+            close(balance(result, 1201)["purchase"], 1)
+            close(balance(result, 1143)["purchase"], .05)
+            close(result["active_machines"], 1.1)
+            # Neither excess purchases nor coating the other input twice
+            # can replace the missing separate coating of the gear.
+            assert client.run({**order, "lines": order["lines"][::2]}, ok=False)
+        else:
+            assert "额外产出" in client.run(order, ok=False)
+        order["lines"][-1] = process("speed", recipe=code, machine=2304)
+        report = client.run(order)
+        assembly = next(line for line in report["lines"] if line["candidate"]["process"]["machine"] == 2304)
+        close(assembly["machines"], .625)
+        close(balance(report, item)["product"], 3.75)
+    # Recipe and ingredient restrictions are independent gates.
+    for recipe, machine in ((40, 2310), (46, 2304)):
+        bad = {"targets": goals({1101: 1}), "supplies": supply(1101),
+               "lines": [process("extra", recipe=recipe, machine=machine)]}
+        assert "额外产出" in client.run(bad, ok=False)
+        bad["lines"] = [process("speed", recipe=recipe, machine=machine)]
+        client.run(bad)
+    print("Spray: 12 physical settings, mixed power envelope, adoption, separate cargo states and blocked modes")
+
+
 def check_exchange(client):
     order = json.loads((ROOT / "crates/metatorio-dsp-logistics/examples/collector.json").read_text("utf8"))
     assert "exchange" in client.run(order, preference="dsp/mechanisms=make+extract", ok=False)
@@ -429,6 +544,7 @@ def main():
         check_transport(client)
         check_outlets(client, iron)
         check_exchange(client)
+        check_spraying(client)
         if args.stdio:
             check_stdio(client, iron)
         if args.all_devices:

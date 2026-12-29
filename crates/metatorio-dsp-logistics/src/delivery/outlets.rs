@@ -65,7 +65,7 @@ pub(super) fn check(doc: &Document, plan: &Answer, strict: bool) -> Result<Vec<S
             let machine = group.machine;
             let mut amount = group.minimum;
             let name = &ctx.catalog.item(machine)?.name;
-            let outlet = match ctx.catalog.equipment::<Connections>(machine) {
+            let outlet = match ctx.catalog.item_component::<Connections>(machine) {
                 Some(c) if c.station => {
                     notes.push(format!(
                         "{} 的{name}自带物流站，只核对设备占位，未验证运输机吞吐。",

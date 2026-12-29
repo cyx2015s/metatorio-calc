@@ -85,6 +85,23 @@ pub struct Exchanger {
     pub joules_per_tick: i64,
 }
 
+/// These counts come from item metadata *only* for consumables explicitly
+/// accepted by a coater. Ammunition also has HP and ability fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proliferator {
+    pub item: i32,
+    pub points: u8,
+    pub charges: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coater {
+    pub buffer: i32,
+    pub agents: Vec<i32>,
+}
+
 /// Physical connection sites on one device, not a routing certificate.
 /// Station transport is an additional path, not another direct belt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +109,10 @@ pub struct Exchanger {
 pub struct Connections {
     pub direct: u32,
     pub inserters: u32,
+    /// Add-on anchors with local offsets. They never increase generic
+    /// throughput. A coater mounts over cargo and a separate agent belt.
+    #[serde(default)]
+    pub attachments: u32,
     pub station: bool,
 }
 
@@ -179,6 +200,8 @@ pub struct Equipment {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fractionator: Option<Fractionator>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub coater: Option<Coater>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub power: Option<Power>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exchanger: Option<Exchanger>,
@@ -188,6 +211,10 @@ pub struct Equipment {
 
 impl Equipment {
     pub(crate) fn production(&self) -> bool {
+        self.requires_ports() || self.coater.is_some()
+    }
+
+    fn requires_ports(&self) -> bool {
         self.assembler.is_some()
             || self.miner.is_some()
             || self.fractionator.is_some()
@@ -202,6 +229,8 @@ pub struct Data {
     pub technologies: Vec<Technology>,
     pub items: Vec<Item>,
     pub equipment: Vec<Equipment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proliferators: Vec<Proliferator>,
     pub recipes: Vec<Recipe>,
     pub fractionation: Vec<Fractionation>,
     pub veins: Vec<Vein>,
@@ -266,6 +295,16 @@ impl Catalog {
                 item,
             )?;
         }
+        for agent in data.proliferators {
+            let entity = catalog.item_entity(agent.item)?;
+            if !(1..=4).contains(&agent.points)
+                || agent.charges <= 0
+                || catalog.world.get::<Proliferator>(entity).is_some()
+            {
+                return Err(format!("增产剂 {} 点数、次数无效或重复定义", agent.item));
+            }
+            catalog.world.insert(entity, agent);
+        }
         let mut equipped = BTreeSet::new();
         for spec in data.equipment {
             let id = spec.item;
@@ -277,7 +316,10 @@ impl Catalog {
                 return Err(format!("设备 {id} 缺少功耗"));
             }
             if let Some(c) = spec.connections {
-                if spec.production() && c.direct == 0 && c.inserters == 0 && !c.station {
+                if spec.coater.is_some() && c.attachments < 2 {
+                    return Err(format!("喷涂机 {id} 缺少货物或增产剂挂接点"));
+                }
+                if spec.requires_ports() && c.direct == 0 && c.inserters == 0 && !c.station {
                     return Err(format!("设备 {id} 没有可用的物料接口"));
                 }
                 catalog.world.insert(entity, c);
@@ -299,6 +341,18 @@ impl Catalog {
                     return Err(format!("传送带 {id} 运力无效"));
                 }
                 catalog.world.insert(entity, b);
+            }
+            if let Some(coater) = spec.coater {
+                let mut seen = BTreeSet::new();
+                if coater.buffer <= 0
+                    || coater.agents.is_empty()
+                    || coater.agents.iter().any(|&a| {
+                        !seen.insert(a) || catalog.item_component::<Proliferator>(a).is_none()
+                    })
+                {
+                    return Err(format!("喷涂机 {id} 的缓存或增产剂清单无效"));
+                }
+                catalog.world.insert(entity, coater);
             }
             if let Some(f) = spec.fractionator {
                 if f.feed_buffer <= 0 || f.product_buffer <= 0 || f.return_buffer <= 0 {
@@ -444,7 +498,7 @@ impl Catalog {
     pub fn item(&self, id: i32) -> Result<&Item, String> {
         Ok(self.world.get(self.item_entity(id)?).expect("item index"))
     }
-    pub fn equipment<T: Send + Sync + 'static>(&self, item: i32) -> Option<&T> {
+    pub fn item_component<T: Send + Sync + 'static>(&self, item: i32) -> Option<&T> {
         self.world.get(*self.items.get(&item)?)
     }
     pub fn technology(&self, id: i32) -> Result<&Technology, String> {
@@ -495,6 +549,7 @@ mod tests {
                     ..Default::default()
                 }],
                 technologies: vec![],
+                proliferators: vec![],
                 recipes: vec![],
                 fractionation: vec![],
                 veins: vec![],
@@ -507,9 +562,9 @@ mod tests {
             joules_per_tick: 2,
         };
         let c = load(Some(e), 0).unwrap();
-        assert_eq!(c.equipment::<Exchanger>(3), Some(&e));
-        assert_eq!(c.equipment::<Power>(3).unwrap().work_j_per_tick, 0);
-        assert!(c.equipment::<Connections>(3).is_none());
+        assert_eq!(c.item_component::<Exchanger>(3), Some(&e));
+        assert_eq!(c.item_component::<Power>(3).unwrap().work_j_per_tick, 0);
+        assert!(c.item_component::<Connections>(3).is_none());
         assert!(load(None, 0).is_err());
         assert!(load(Some(e), -1).is_err());
         for invalid in [

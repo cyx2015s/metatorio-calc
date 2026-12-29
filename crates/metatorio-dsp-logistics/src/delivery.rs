@@ -6,7 +6,7 @@ mod outlets;
 use ecs_app::App;
 use metatorio_dsp::{
     Document, GAME,
-    mechanism::Direction,
+    mechanism::{Direction, Material},
     model::{Answer, Solve},
 };
 use metatorio_games::{Capability, Operation, Provider, Selected, Service};
@@ -32,7 +32,8 @@ pub struct Request {
 pub struct Cut {
     pub line: usize,
     pub port: usize,
-    pub item: i32,
+    #[serde(flatten)]
+    pub material: Material,
     pub direction: Direction,
     pub per_second: f64,
     pub minimum_lanes: u64,
@@ -118,9 +119,9 @@ impl Operation for DeliveryAnalysis {
                 ["物品", "方向", "件/秒", "最少带数"],
                 &d.cuts,
                 |c| {
-                    let item = doc.catalog().item(c.item).expect("validated port");
+                    let label = c.material.label(doc.catalog()).expect("validated port");
                     [
-                        item.name.clone(),
+                        label,
                         match c.direction {
                             Direction::Feed => "进料",
                             Direction::Return => "回流",
@@ -144,7 +145,7 @@ impl Operation for DeliveryAnalysis {
                 &d.trunks,
                 |t| {
                     let first = &d.cuts[t.cuts[0]];
-                    let name = &doc.catalog().item(first.item).expect("validated port").name;
+                    let label = first.material.label(doc.catalog()).expect("validated port");
                     let members = t
                         .cuts
                         .iter()
@@ -152,7 +153,7 @@ impl Operation for DeliveryAnalysis {
                         .collect::<Vec<_>>()
                         .join("、");
                     [
-                        name.clone(),
+                        label,
                         match first.direction {
                             Direction::Feed => "进料",
                             Direction::Return => "回流",
@@ -213,7 +214,7 @@ fn verify(cuts: &[Cut], capacity: f64, groups: Vec<Vec<usize>>) -> Result<Vec<Tr
                 return Err("重复分配端口".into());
             }
             if cut.direction != first.direction
-                || cut.item != first.item
+                || cut.material != first.material
                 || (cut.independent && indices.len() != 1)
             {
                 return Err("不能合并不同物品、相反方向或独立回路的端口".into());
@@ -253,11 +254,11 @@ pub fn requirements(
             let per_second = p.units * running.activity_per_second;
             let independent = ports
                 .iter()
-                .any(|q| q.item == p.item && q.direction == Direction::Return);
+                .any(|q| q.material == p.material && q.direction == Direction::Return);
             cuts.push(Cut {
                 line,
                 port,
-                item: p.item,
+                material: p.material,
                 direction: p.direction,
                 per_second,
                 minimum_lanes: lanes(per_second, capacity)?,
@@ -275,7 +276,7 @@ pub fn requirements(
             if per_second > 0. {
                 boundary.push(Boundary {
                     exchange,
-                    item: b.item,
+                    item: b.material.item,
                     per_second,
                     minimum_lanes: lanes(per_second, capacity)?,
                 });
@@ -291,7 +292,7 @@ fn shared(cuts: &[Cut], _: f64) -> Result<Vec<Vec<usize>>, String> {
     let mut groups = BTreeMap::<_, Vec<usize>>::new();
     for (i, c) in cuts.iter().enumerate() {
         groups
-            .entry((c.item, c.direction, c.independent.then_some(i)))
+            .entry((c.material, c.direction, c.independent.then_some(i)))
             .or_default()
             .push(i);
     }
@@ -337,7 +338,7 @@ mod tests {
         let cut = |direction, independent| Cut {
             line: 0,
             port: 0,
-            item: 1,
+            material: Material::raw(1),
             direction,
             per_second: 6.,
             minimum_lanes: 1,
@@ -362,5 +363,10 @@ mod tests {
         let normal = [cut(Direction::Feed, false), cut(Direction::Feed, false)];
         let plan = verify(&normal, 10., shared(&normal, 10.).unwrap()).unwrap();
         assert_eq!(plan[0].minimum_lanes, 2);
+
+        let mut distinct = normal;
+        distinct[1].material.points = 4;
+        assert_eq!(shared(&distinct, 10.).unwrap().len(), 2);
+        assert!(verify(&distinct, 10., vec![vec![0, 1]]).is_err());
     }
 }

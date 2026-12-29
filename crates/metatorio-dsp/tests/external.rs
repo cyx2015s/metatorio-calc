@@ -82,6 +82,7 @@ impl Mechanism for Jet {
     fn expand(&self, _: Context<'_>, m: &Machine) -> Result<Process, String> {
         let (feed, product) = if m.inverted { (2, 1) } else { (1, 2) };
         Ok(Process {
+            work_multiplier: 1.,
             machine: m.device,
             title: "Jet".into(),
             unit: "shot".into(),
@@ -90,21 +91,9 @@ impl Mechanism for Jet {
             machine_seconds: if m.device == 3 { 0.5 } else { 1. },
             // Three parts pass through and two return. Only one is consumed.
             ports: vec![
-                Port {
-                    item: feed,
-                    units: 3.,
-                    direction: Direction::Feed,
-                },
-                Port {
-                    item: feed,
-                    units: 2.,
-                    direction: Direction::Return,
-                },
-                Port {
-                    item: product,
-                    units: 1.,
-                    direction: Direction::Product,
-                },
+                Port::plain(feed, Direction::Feed, 3.),
+                Port::plain(feed, Direction::Return, 2.),
+                Port::plain(product, Direction::Product, 1.),
             ],
             draws: vec![Draw {
                 key: "compressed".into(),
@@ -257,7 +246,7 @@ fn manual_run_respects_machine_seconds_and_keeps_the_return_loop() {
     assert_eq!(a["balances"][0]["returned"], 2.);
     assert_eq!(a["balances"][0]["purchase"], 1.);
     assert_eq!(a["capacities"][0]["used"], 1.);
-    assert_eq!(a["recirculated"], json!([1]));
+    assert_eq!(a["recirculated"], json!([{"item":1,"points":0}]));
 }
 
 #[cfg(feature = "highs")]

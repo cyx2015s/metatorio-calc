@@ -4,7 +4,7 @@
 use crate::{
     Document,
     catalog::Catalog,
-    mechanism::{Candidate, Capacity, Choices, Direction},
+    mechanism::{Candidate, Capacity, Choices, Direction, Material},
     order::{Project, Site, Supply, Target},
 };
 use metatorio_solver::{
@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Resource {
-    Material(i32),
+    Material(Material),
     Site(String),
     RatedPower,
     PurchaseLimit(i32),
@@ -85,18 +85,18 @@ fn compile(
     let mut balances = BTreeSet::new();
     let mut targets = BTreeMap::new();
     for (_, t) in w.iter::<Target>() {
-        balances.insert(t.item);
-        targets.insert(t.item, t.per_second);
+        balances.insert(Material::raw(t.item));
+        targets.insert(Material::raw(t.item), t.per_second);
     }
     for (_, s) in w.iter::<Supply>() {
-        balances.insert(s.item);
+        balances.insert(Material::raw(s.item));
     }
     for candidate in candidates {
-        balances.extend(candidate.process.ports.iter().map(|p| p.item));
+        balances.extend(candidate.process.ports.iter().map(|p| p.material));
     }
     for id in balances {
         let rate = targets.get(&id).copied().unwrap_or(0.);
-        let bound = if rules.allow_surplus.contains(&id) {
+        let bound = if id.points == 0 && rules.allow_surplus.contains(&id.item) {
             Row::AtLeast(rate)
         } else {
             Row::Equal(rate)
@@ -113,7 +113,7 @@ fn compile(
         input.row(Resource::RatedPower, Row::AtMost(cap))?;
     }
     for (_, s) in w.iter::<Supply>() {
-        let mut terms = vec![(Resource::Material(s.item), 1.)];
+        let mut terms = vec![(Resource::Material(Material::raw(s.item)), 1.)];
         if let Some(cap) = s.max_per_second {
             let key = Resource::PurchaseLimit(s.item);
             input.row(key.clone(), Row::AtMost(cap))?;
@@ -165,7 +165,8 @@ pub struct Running {
 
 #[derive(Debug, Serialize)]
 pub struct Balance {
-    pub item: i32,
+    #[serde(flatten)]
+    pub material: Material,
     pub name: String,
     pub feed: f64,
     pub product: f64,
@@ -277,7 +278,7 @@ pub struct Answer {
     pub approximation: Vec<String>,
     /// These items occur on both sides of the same running process. Their
     /// steady-state balance says nothing about how to prime it.
-    pub recirculated: Vec<i32>,
+    pub recirculated: Vec<Material>,
 }
 
 #[derive(Default)]
@@ -311,17 +312,17 @@ fn summarize(
         .collect();
     let count = candidates.len();
     let mut lines = Vec::new();
-    let mut flows = BTreeMap::<i32, Flows>::new();
+    let mut flows = BTreeMap::<Material, Flows>::new();
     let mut active = Sum::default();
     let mut power = Sum::default();
     let mut approximation = BTreeSet::new();
     let mut recirculated = BTreeSet::new();
     for (_, target) in project.world().iter::<Target>() {
-        flows.entry(target.item).or_default().target = target.per_second;
+        flows.entry(Material::raw(target.item)).or_default().target = target.per_second;
     }
     for (&activity, &rate) in &plan.amounts {
         if let Activity::Purchase(item) = activity {
-            flows.entry(item).or_default().purchase = rate;
+            flows.entry(Material::raw(item)).or_default().purchase = rate;
         }
     }
     for (i, candidate) in candidates.into_iter().enumerate() {
@@ -338,7 +339,7 @@ fn summarize(
             approximation.insert(message.clone());
         }
         for port in &candidate.process.ports {
-            let flow = flows.entry(port.item).or_default();
+            let flow = flows.entry(port.material).or_default();
             let amount = port.units * activity_per_second;
             if !amount.is_finite() || amount <= 0. {
                 return Err(format!("产线 {} 无法表示端口通量", i + 1));
@@ -353,9 +354,9 @@ fn summarize(
                     .process
                     .ports
                     .iter()
-                    .any(|p| p.item == port.item && p.direction == Direction::Feed)
+                    .any(|p| p.material == port.material && p.direction == Direction::Feed)
             {
-                recirculated.insert(port.item);
+                recirculated.insert(port.material);
             }
         }
         let machine_name = catalog.item(candidate.process.machine)?.name.clone();
@@ -367,21 +368,23 @@ fn summarize(
         });
     }
     let mut balances = Vec::new();
-    for (item, f) in flows {
-        let delivered = plan.totals[&Resource::Material(item)];
+    for (material, f) in flows {
+        let delivered = plan.totals[&Resource::Material(material)];
         let amounts = [f.feed.value(), f.product.value(), f.returned.value()];
         if amounts.iter().any(|x| !x.is_finite()) {
-            return Err(format!("物品 {item} 总流量溢出"));
+            return Err(format!("物品 {material:?} 总流量溢出"));
         }
         balances.push(Balance {
-            item,
-            name: catalog.item(item)?.name.clone(),
+            material,
+            name: material.label(catalog)?,
             feed: amounts[0],
             product: amounts[1],
             returned: amounts[2],
             purchase: f.purchase,
             target: f.target,
-            surplus: if project.rules().allow_surplus.contains(&item) {
+            surplus: if material.points == 0
+                && project.rules().allow_surplus.contains(&material.item)
+            {
                 (delivered - f.target).max(0.)
             } else {
                 0.

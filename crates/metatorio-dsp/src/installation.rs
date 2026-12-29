@@ -87,6 +87,7 @@ fn read(root: &DataRoot) -> Result<Data> {
     let label = |n: &str| labels.get(n).cloned().unwrap_or_else(|| n.into());
     let mut items = Vec::new();
     let mut prefabs = Vec::new();
+    let mut ability = HashMap::new();
     assets.table("Item", |c, name, id| {
         c.skip(8)?; // type and sub-ID
         c.string()?;
@@ -105,7 +106,11 @@ fn read(root: &DataRoot) -> Result<Data> {
         if entity && model != 0 {
             prefabs.push((id, model));
         }
-        c.skip(12 + 8 + 8 + 4 + 10 * 4)?; // hp, heat, potential, fuel, build fields
+        c.skip(4)?; // model count
+        let hp = c.i32()?;
+        let effect = c.i32()?;
+        ability.insert(id, (hp, effect));
+        c.skip(8 + 8 + 4 + 10 * 4)?; // heat, potential, fuel, build fields
         let productive = c.flag()?;
         c.skip(8 * 4)?;
         c.skip_integers()?;
@@ -138,6 +143,25 @@ fn read(root: &DataRoot) -> Result<Data> {
         if let Some(parts) = equipment_for(&mut assets, item, path)? {
             equipment.push(parts);
         }
+    }
+    // Resolve references only after reading the coater descriptors. Values
+    // like the 60 charges of Mk.III are neither belt speeds nor recipe data.
+    let agents = equipment
+        .iter()
+        .filter_map(|m| m.coater.as_ref())
+        .flat_map(|c| c.agents.iter().copied())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut proliferators = Vec::new();
+    for item in agents {
+        let &(charges, value) = ability
+            .get(&item)
+            .ok_or_else(|| invalid(format!("喷涂机引用未知物品 {item}")))?;
+        let points = u8::try_from(value).map_err(|_| invalid("增产能力无效"))?;
+        proliferators.push(Proliferator {
+            item,
+            charges,
+            points,
+        });
     }
     let mut recipes = Vec::new();
     let mut fractionation = Vec::new();
@@ -251,6 +275,7 @@ fn read(root: &DataRoot) -> Result<Data> {
         format: FORMAT.into(),
         items,
         equipment,
+        proliferators,
         recipes,
         fractionation,
         veins,

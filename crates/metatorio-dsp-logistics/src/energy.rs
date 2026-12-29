@@ -75,13 +75,14 @@ impl Mechanism for Storage {
         let Exchange { machine, mode } = *choice;
         let e = ctx
             .catalog
-            .equipment::<Exchanger>(machine)
+            .item_component::<Exchanger>(machine)
             .ok_or_else(|| format!("{machine} 不能为物流中的蓄电器充放电"))?;
         let (title, input, output) = match mode {
             Mode::Charge => ("蓄电器充电", e.empty, e.full),
             Mode::Discharge => ("蓄电器放电", e.full, e.empty),
         };
         Ok(Process {
+            work_multiplier: 1.,
             title: title.into(),
             machine,
             method: None,
@@ -89,16 +90,8 @@ impl Mechanism for Storage {
             unit: "只".into(),
             machine_seconds: e.joules as f64 / (e.joules_per_tick as f64 * TICKS_PER_SECOND),
             ports: vec![
-                Port {
-                    item: input,
-                    direction: Direction::Feed,
-                    units: 1.,
-                },
-                Port {
-                    item: output,
-                    direction: Direction::Product,
-                    units: 1.,
-                },
+                Port::plain(input, Direction::Feed, 1.),
+                Port::plain(output, Direction::Product, 1.),
             ],
             draws: vec![Draw {
                 key: mode.key().into(),

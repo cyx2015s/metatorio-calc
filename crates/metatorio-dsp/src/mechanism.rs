@@ -39,10 +39,12 @@ impl Context<'_> {
     /// Construction access is independent of whether the planner should
     /// *produce* buildings. Non-machine infrastructure uses this too.
     pub fn equipment_unlocked(self, item: i32) -> bool {
-        self.catalog.equipment::<BuiltBy>(item).is_some_and(|b| {
-            self.project.rules().researched.is_none()
-                || b.0.iter().any(|&method| self.researched(method))
-        })
+        self.catalog
+            .item_component::<BuiltBy>(item)
+            .is_some_and(|b| {
+                self.project.rules().researched.is_none()
+                    || b.0.iter().any(|&method| self.researched(method))
+            })
     }
 
     pub fn permits_machine(self, item: i32) -> bool {
@@ -58,13 +60,48 @@ pub enum Direction {
     Return,
 }
 
+/// A homogeneous stream, identified before any ports are netted. In the
+/// base game proliferation points belong to the cargo, not the recipe or
+/// the item prototype. Two differently coated streams are not fungible.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, PartialOrd, Ord, Serialize)]
+pub struct Material {
+    pub item: i32,
+    pub points: u8,
+}
+
+impl Material {
+    pub const fn raw(item: i32) -> Self {
+        Self { item, points: 0 }
+    }
+
+    pub fn label(self, catalog: &Catalog) -> Result<String, String> {
+        let name = &catalog.item(self.item)?.name;
+        Ok(if self.points == 0 {
+            name.clone()
+        } else {
+            format!("{name} · {} 点", self.points)
+        })
+    }
+}
+
 /// Amount per native activity, in items. The activity can be a craft,
 /// an extracted item, a conversion group or any other conserved batch.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Port {
-    pub item: i32,
+    #[serde(flatten)]
+    pub material: Material,
     pub direction: Direction,
     pub units: f64,
+}
+
+impl Port {
+    pub const fn plain(item: i32, direction: Direction, units: f64) -> Self {
+        Self {
+            material: Material::raw(item),
+            direction,
+            units,
+        }
+    }
 }
 
 /// One aggregate throughput limit supplied by an installed mechanism.
@@ -76,6 +113,27 @@ pub struct Capacity {
     pub label: String,
     pub unit: String,
     pub maximum: f64,
+}
+
+impl Capacity {
+    pub(crate) fn declare(
+        self,
+        capacities: &mut BTreeMap<String, Self>,
+        owner: &str,
+    ) -> Result<(), String> {
+        if self.key.trim().is_empty()
+            || self.unit.trim().is_empty()
+            || self.label.trim().is_empty()
+            || !crate::order::nonnegative(self.maximum)
+        {
+            return Err(format!("{owner} 声明了无效的可用量"));
+        }
+        let key = self.key.clone();
+        if capacities.insert(key.clone(), self).is_some() {
+            return Err(format!("多个来源重复声明容量 {key}"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -105,6 +163,9 @@ pub struct Process {
     /// Machine time required for one unit of activity. Multiplying by
     /// units/second gives the equivalent working machine count.
     pub machine_seconds: f64,
+    /// Draw while running, relative to the nominal device rating. Active
+    /// duration and active power are independent physical quantities.
+    pub work_multiplier: f64,
     /// All choices that use this site compete for the same positions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
@@ -121,10 +182,10 @@ impl Process {
     /// LP aggregation is deliberately downstream of the physical record.
     /// A 100-in, 99-return, 1-out loop contributes -1 and +1. Reducing
     /// the ports first would lose the transport and startup obligations.
-    pub(crate) fn contributions(&self) -> impl Iterator<Item = (i32, f64)> + '_ {
+    pub(crate) fn contributions(&self) -> impl Iterator<Item = (Material, f64)> + '_ {
         self.ports.iter().map(|p| {
             (
-                p.item,
+                p.material,
                 if p.direction == Direction::Feed {
                     -p.units
                 } else {
@@ -257,7 +318,7 @@ impl Candidate {
         }
         let power = ctx
             .catalog
-            .equipment::<Power>(machine)
+            .item_component::<Power>(machine)
             .ok_or_else(|| format!("设备 {machine} 缺少额定功耗"))?;
         if let Some(id) = &process.site {
             ctx.project.site(id)?;
@@ -265,6 +326,7 @@ impl Candidate {
         if process.title.trim().is_empty()
             || process.unit.trim().is_empty()
             || !positive(process.machine_seconds)
+            || !positive(process.work_multiplier)
             || process.ports.is_empty()
             || process
                 .approximation
@@ -274,17 +336,27 @@ impl Candidate {
             return Err(format!("{} 没有有效的物理定义", line.kind));
         }
         for port in &process.ports {
-            ctx.catalog.item(port.item)?;
+            ctx.catalog.item(port.material.item)?;
+            if port.material.points > 4 {
+                return Err(format!("{} 端口增产点数超出原版范围", line.kind));
+            }
             if !positive(port.units) {
-                return Err(format!("{} 物品 {} 端口速率无效", line.kind, port.item));
+                return Err(format!(
+                    "{} 物品 {} 端口速率无效",
+                    line.kind, port.material.item
+                ));
             }
         }
         let kw = |v: i64| v as f64 * TICKS_PER_SECOND / 1000.;
+        let rated_kw = kw(power.work_j_per_tick) * process.work_multiplier;
+        if !rated_kw.is_finite() || (power.work_j_per_tick > 0 && rated_kw == 0.) {
+            return Err(format!("设备 {machine} 运行功率超出可表示范围"));
+        }
         Ok(Self {
             configured,
             line,
             process,
-            rated_kw: kw(power.work_j_per_tick),
+            rated_kw,
             idle_kw: kw(power.idle_j_per_tick),
         })
     }
@@ -334,17 +406,7 @@ impl Families {
                 .configure(ctx, value)
                 .map_err(|e| format!("{kind} 参数无效，{e}"))?
             {
-                if supply.key.trim().is_empty()
-                    || supply.unit.trim().is_empty()
-                    || supply.label.trim().is_empty()
-                    || !crate::order::nonnegative(supply.maximum)
-                {
-                    return Err(format!("机制 {kind} 声明了无效的可用量"));
-                }
-                let key = supply.key.clone();
-                if capacities.insert(key.clone(), supply).is_some() {
-                    return Err(format!("多个来源重复声明容量 {key}"));
-                }
+                supply.declare(&mut capacities, kind)?;
             }
         }
         let mut result: Vec<Candidate> = Vec::new();

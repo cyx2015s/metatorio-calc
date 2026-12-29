@@ -86,7 +86,7 @@ impl Answer {
         );
         v.table(
             "共享额度",
-            ["名称", "已用", "上限", "单位"],
+            ["名称", "已用", "上限", "单位", "标识"],
             &self.capacities,
             |row| {
                 [
@@ -94,6 +94,7 @@ impl Answer {
                     number(row.used),
                     number(row.capacity.maximum),
                     row.capacity.unit.clone(),
+                    row.capacity.key.clone(),
                 ]
             },
         );

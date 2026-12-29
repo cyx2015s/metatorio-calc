@@ -59,7 +59,7 @@ fn power(c: &mut Cursor<'_>, spec: &mut Equipment) -> Result<()> {
 /// The first array contains direct belt anchors (e.g. a pump's single outlet).
 /// The second contains inserter attachments (e.g. the twelve on a smelter).
 /// Other entities also have add-on transforms and matching local offsets.
-fn slots(c: &mut Cursor<'_>, class: impl Fn(i64) -> Result<i32>) -> Result<(u32, u32)> {
+fn slots(c: &mut Cursor<'_>, class: impl Fn(i64) -> Result<i32>) -> Result<(u32, u32, u32)> {
     c.skip(48)?;
     let mut seen = HashSet::new();
     let mut group = || -> Result<u32> {
@@ -80,7 +80,7 @@ fn slots(c: &mut Cursor<'_>, class: impl Fn(i64) -> Result<i32>) -> Result<(u32,
         return Err(invalid("设备附加接口与偏移数量不一致"));
     }
     c.skip(offsets * 12)?;
-    Ok((direct, inserters))
+    Ok((direct, inserters, extra))
 }
 
 fn set<T>(slot: &mut Option<T>, value: T) -> Result<()> {
@@ -159,6 +159,13 @@ pub(super) fn equipment_for(
                     },
                 )?;
             }
+            "SpraycoaterDesc" => set(
+                &mut spec.coater,
+                Coater {
+                    buffer: c.i32()?,
+                    agents: c.integers()?,
+                },
+            )?,
             "PowerDesc" => power(&mut c, &mut spec)?,
             "SlotConfig" => set(&mut anchors, slots(&mut c, |id| archive.class(id))?)?,
             "StationDesc" => {
@@ -181,11 +188,12 @@ pub(super) fn equipment_for(
             return Err(invalid(format!("设备 {item} 物流站与矿机类型不符")));
         }
     }
-    let (direct, inserters) =
+    let (direct, inserters, attachments) =
         anchors.ok_or_else(|| invalid(format!("设备 {item} 缺少接口定义")))?;
     spec.connections = Some(Connections {
         direct,
         inserters,
+        attachments,
         station: station_desc.is_some(),
     });
     Ok(Some(spec))
@@ -225,7 +233,7 @@ mod tests {
             c.finish()?;
             Ok(pair)
         };
-        assert_eq!(parse(&data).unwrap(), (1, 1));
+        assert_eq!(parse(&data).unwrap(), (1, 1, 1));
         for (offset, bad) in [(48, 255), (52, 1), (56, 0), (56, 3), (72, 7), (96, 0)] {
             let mut corrupt = data.clone();
             corrupt[offset] = bad;

@@ -20,8 +20,6 @@ metatorio-solver = { path = "../metatorio-solver", default-features = false }
 ecs-app.workspace = true
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
-
-[dev-dependencies]
 serde_json.workspace = true
 
 [[example]]

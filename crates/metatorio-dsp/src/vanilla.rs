@@ -61,22 +61,23 @@ impl Mechanism for Manufacture {
             .ok_or_else(|| format!("{recipe} 不是定时制造工艺"))?;
         let a = ctx
             .catalog
-            .equipment::<Assembler>(machine)
+            .item_component::<Assembler>(machine)
             .ok_or_else(|| format!("{machine} 不是生产设备"))?;
         if a.department != r.department {
             return Err(format!("设备 {machine} 不允许执行工艺 {recipe}"));
         }
         let mut ports = Vec::new();
         let mut append = |stacks: &[Stack], direction| {
-            ports.extend(stacks.iter().map(|s| Port {
-                item: s.item,
-                direction,
-                units: f64::from(s.units),
-            }));
+            ports.extend(
+                stacks
+                    .iter()
+                    .map(|s| Port::plain(s.item, direction, f64::from(s.units))),
+            );
         };
         append(&r.inputs, Direction::Feed);
         append(&r.outputs, Direction::Product);
         Ok(Process {
+            work_multiplier: 1.,
             method: Some(recipe),
             title: r.name.clone(),
             machine,
@@ -121,7 +122,7 @@ impl Mechanism for Extraction {
         let site = ctx.project.site(&choice.site)?;
         let m = ctx
             .catalog
-            .equipment::<Miner>(machine)
+            .item_component::<Miner>(machine)
             .ok_or_else(|| format!("{machine} 不是采集设备"))?;
         if m.source != site.deposit.source() {
             return Err(format!("设备 {machine} 与采集地点 {} 不匹配", site.id));
@@ -130,6 +131,7 @@ impl Mechanism for Extraction {
         let machine_seconds = f64::from(m.period_ticks)
             / (TICKS_PER_SECOND * units * ctx.project.rules().mining_speed);
         Ok(Process {
+            work_multiplier: 1.,
             method: None,
             title: format!("{} · {}", site.id, ctx.catalog.item(item)?.name),
             machine,
@@ -138,11 +140,7 @@ impl Mechanism for Extraction {
             site: Some(site.id.clone()),
             draws: Vec::new(),
             approximation: None,
-            ports: vec![Port {
-                item,
-                direction: Direction::Product,
-                units: 1.,
-            }],
+            ports: vec![Port::plain(item, Direction::Product, 1.)],
         })
     }
 }
