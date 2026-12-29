@@ -7,17 +7,42 @@ license = "MIT"
 publish = false
 
 [features]
-blueprint = ["dep:metatorio-blueprint"]
-highs = ["metatorio-foundry/highs", "metatorio-runtime/highs", "metatorio-blueprint?/highs"]
+# No implicit games, backends, scripts, UI or servers. Keep the product
+# selection separate from the capability graph of each game's SDK.
+product = [
+    "workspace", "lua", "network", "browser", "recommend", "insights",
+    "foundry-layout", "dsp-logistics",
+]
+workspace = ["factorio", "dep:metatorio-extensions", "dep:metatorio-activity-io"]
+lua = ["workspace", "metatorio-extensions/lua"]
+factorio = ["dep:metatorio-runtime"]
+blueprint = ["factorio", "dep:metatorio-blueprint"]
+network = ["factorio", "dep:metatorio-network"]
+browser = ["factorio", "dep:metatorio-browser"]
+recommend = ["factorio", "dep:metatorio-recommend"]
+insights = ["factorio", "dep:metatorio-insights"]
+foundry = ["dep:metatorio-foundry"]
+foundry-layout = ["foundry", "dep:metatorio-foundry-layout"]
+dsp = ["dep:metatorio-dsp", "metatorio-dsp/installation"]
+dsp-logistics = ["dsp", "dep:metatorio-dsp-logistics"]
+
+highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-runtime?/highs", "metatorio-blueprint?/highs", "metatorio-activity-io?/highs"]
+microlp = ["metatorio-dsp?/microlp", "metatorio-foundry?/microlp", "metatorio-runtime?/microlp", "metatorio-activity-io?/microlp"]
+clarabel = ["metatorio-dsp?/clarabel", "metatorio-foundry?/clarabel", "metatorio-runtime?/clarabel", "metatorio-activity-io?/clarabel"]
+soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-runtime?/soplex", "metatorio-activity-io?/soplex"]
 
 [dependencies]
-metatorio-network = { path = "../metatorio-network", default-features = false }
 ecs-app.workspace = true
-metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }
-metatorio-extensions = { workspace = true, features = ["lua"] }
-metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
-metatorio-browser = { workspace = true, features = ["details"] }
-metatorio-recommend.workspace = true
+metatorio-games.workspace = true
+metatorio-extensions = { workspace = true, optional = true }
+metatorio-browser = { workspace = true, features = ["details"], optional = true }
+metatorio-recommend = { workspace = true, optional = true }
+metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false, optional = true }
 metatorio-blueprint = { path = "../metatorio-blueprint", default-features = false, optional = true }
-metatorio-insights = { path = "../metatorio-insights" }
-metatorio-foundry = { path = "../metatorio-foundry", default-features = false }
+metatorio-network = { path = "../metatorio-network", default-features = false, optional = true }
+metatorio-insights = { path = "../metatorio-insights", default-features = false, optional = true }
+metatorio-foundry = { path = "../metatorio-foundry", default-features = false, optional = true }
+metatorio-foundry-layout = { path = "../metatorio-foundry-layout", default-features = false, optional = true }
+metatorio-dsp = { path = "../metatorio-dsp", default-features = false, optional = true }
+metatorio-dsp-logistics = { path = "../metatorio-dsp-logistics", default-features = false, optional = true }

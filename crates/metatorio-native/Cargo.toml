@@ -1,5 +1,6 @@
 [package]
 name = "metatorio-native"
+default-run = "metatorio-native"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,6 +9,11 @@ description = "Experimental native editor for Metatorio projects"
 [[bin]]
 name = "metatorio-native"
 required-features = ["desktop", "workspace"]
+
+[[bin]]
+name = "metatorio-workbench"
+path = "src/bin/workbench.rs"
+required-features = ["desktop", "games"]
 
 [[example]]
 name = "workshop"
@@ -30,13 +36,16 @@ name = "offscreen"
 required-features = ["workspace"]
 
 [features]
-default = ["highs"]
+default = ["workspace", "highs"]
 # The standalone panel uses whichever solver (if any) its games install.
-workspace = ["dep:metatorio-bundle", "dep:metatorio-core", "dep:metatorio-data", "dep:metatorio-runtime", "dep:metatorio-solver", "dep:metatorio-shell", "dep:clap"]
+workspace = ["metatorio-bundle/product", "dep:metatorio-bundle", "dep:metatorio-core", "dep:metatorio-data", "dep:metatorio-runtime", "dep:metatorio-solver", "dep:metatorio-shell", "dep:clap"]
 workshop = ["dep:metatorio-foundry"]
 workshop-highs = ["workshop", "metatorio-foundry/highs"]
-highs = ["metatorio-bundle/highs", "workspace", "metatorio-shell/highs"]
-microlp = ["workspace", "metatorio-shell/microlp"]
+games = ["dep:metatorio-bundle"]
+dsp = ["games", "metatorio-bundle/dsp"]
+dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
+highs = ["metatorio-bundle?/highs", "metatorio-shell?/highs"]
+microlp = ["metatorio-bundle?/microlp", "metatorio-shell?/microlp"]
 desktop = ["dep:eframe", "dep:rfd"]
 
 [dependencies]

@@ -26,7 +26,7 @@ soplex = ["metatorio-runtime/soplex", "metatorio-shell/soplex"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-metatorio-bundle = { workspace = true, features = ["blueprint"] }
+metatorio-bundle = { workspace = true, features = ["product", "blueprint"] }
 specta = { workspace = true }
 specta-typescript = "=0.0.13"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }

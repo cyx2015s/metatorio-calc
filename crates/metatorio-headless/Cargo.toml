@@ -8,18 +8,53 @@ description = "切向量化：纯 MCP 服务（无 GUI，不链接 tauri/webview
 # 链接 GTK，也不需要 xvfb——这是「真 headless」的关键。
 
 [features]
-default = ["all-lp"]
-blueprint = ["metatorio-shell/blueprint", "metatorio-bundle/blueprint"]
+default = ["product", "all-lp"]
+product = ["workspace", "metatorio-bundle/product", "stdio"]
+workspace = ["dep:metatorio-shell", "metatorio-bundle/workspace"]
+stdio = ["dep:metatorio-game-mcp", "dep:rmcp", "dep:tokio"]
+factorio = ["metatorio-bundle/factorio"]
+blueprint = ["metatorio-shell?/blueprint", "metatorio-bundle/blueprint"]
+foundry = ["metatorio-bundle/foundry"]
+foundry-layout = ["foundry", "metatorio-bundle/foundry-layout"]
+dsp = ["metatorio-bundle/dsp"]
+dsp-logistics = ["dsp", "metatorio-bundle/dsp-logistics"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
-clarabel = ["metatorio-shell/clarabel"]
-highs = ["metatorio-bundle/highs", "metatorio-shell/highs"]
-microlp = ["metatorio-shell/microlp"]
-soplex = ["metatorio-shell/soplex"]
+clarabel = ["metatorio-bundle/clarabel", "metatorio-shell?/clarabel"]
+highs = ["metatorio-bundle/highs", "metatorio-shell?/highs"]
+microlp = ["metatorio-bundle/microlp", "metatorio-shell?/microlp"]
+soplex = ["metatorio-bundle/soplex", "metatorio-shell?/soplex"]
 
 [dependencies]
 metatorio-bundle.workspace = true
-metatorio-shell = { path = "../metatorio-shell", default-features = false }
+metatorio-shell = { path = "../metatorio-shell", default-features = false, optional = true }
 metatorio-games = { workspace = true, features = ["cli"] }
+metatorio-game-mcp = { path = "../metatorio-game-mcp", optional = true }
+rmcp = { version = "3.2", default-features = false, features = ["server","transport-io"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread","io-std"], optional = true }
 serde = "1"
 serde_json.workspace = true
 clap = { version = "4.6.6", features = ["derive", "env"] }
+
+[[test]]
+name = "activities"
+required-features = ["product"]
+
+[[test]]
+name = "analysis"
+required-features = ["product"]
+
+[[test]]
+name = "exchange"
+required-features = ["product"]
+
+[[test]]
+name = "foundry_catalog"
+required-features = ["product"]
+
+[[test]]
+name = "games"
+required-features = ["product"]
+
+[[test]]
+name = "profile"
+required-features = ["product"]

@@ -1,0 +1,343 @@
+"""Exercise a vanilla DSP installation without shipping or changing its data.
+
+Use a headless build with dsp-logistics,highs,stdio. Supply --root and
+--headless, or METATORIO_DSP_ROOT and METATORIO_HEADLESS. The reference
+calculations use exact rational arithmetic over the frozen local tables.
+"""
+
+import argparse
+from collections import Counter, defaultdict
+from fractions import Fraction
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import subprocess
+import tempfile
+import threading
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def text(value):
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def close(got, expected):
+    if not math.isclose(got, expected, rel_tol=1e-8, abs_tol=1e-10):
+        raise AssertionError((got, expected))
+
+
+def goals(d):
+    return [{"item": item, "per_second": amount} for item, amount in d.items()]
+
+
+def supply(*ids):
+    return [{"item": item, "cost": 0} for item in ids]
+
+
+def make(recipe, machine, **caps):
+    return {"kind": "make", "choice": {"recipe": recipe, "machine": machine}, **caps}
+
+
+def balance(report, item):
+    return next(b for b in report["balances"] if b["item"] == item)
+
+
+class Client:
+    def __init__(self, exe, root, directory):
+        self.exe = str(exe)
+        self.root = str(root)
+        self.env = os.environ.copy()
+        self.env.pop("METATORIO_PROVIDERS", None)
+        self.env["RAYON_NUM_THREADS"] = "2"
+        self.data = directory / "catalog.json"
+        self.data.write_bytes(self.call("game-data", "dsp", self.root, raw=True))
+        self.catalog = json.loads(self.data.read_bytes())
+
+    def call(self, *args, document="", ok=True, raw=False, preference=None):
+        env = self.env.copy()
+        if preference:
+            env["METATORIO_PROVIDERS"] = preference
+        result = subprocess.run([self.exe, *map(str, args)], input=text(document).encode(),
+                                capture_output=True, timeout=45, env=env)
+        if (result.returncode == 0) != ok:
+            raise AssertionError((args, result.returncode, result.stderr.decode(errors="replace")[:500]))
+        if not ok:
+            error = json.loads(result.stderr)
+            assert error["code"] == "game-error", error
+            return error["message"]
+        return result.stdout if raw else json.loads(result.stdout)
+
+    def run(self, document, options=None, cap=None, *, data=None, edit=False, ok=True, preference=None):
+        extra = ["--capability", cap] if cap else []
+        result = self.call("game-edit" if edit else "game", "dsp", "-", "--data", data or self.data,
+                           "--input", text(options or {}), *extra, document=document, ok=ok, preference=preference)
+        return result if edit or not ok else result["result"]
+
+
+def check_tables(client):
+    catalog = client.catalog
+    devices = defaultdict(list)
+    for machine in catalog["equipment"]:
+        if "assembler" in machine:
+            devices[machine["assembler"]["department"]].append(machine)
+    assert {"smelt", "assemble", "chemical", "refine", "particle", "matrix"} <= set(devices)
+    assert len(catalog["veins"]) >= 14 and len(catalog["recipes"]) >= 161
+    tested = 0
+    for recipe in catalog["recipes"]:
+        # One complete craft/s. This is independent of the plugin's choice
+        # of machine activity units or treatment of repeated material keys.
+        inputs = Counter({s["item"]: s["units"] for s in recipe["inputs"]})
+        outputs = Counter({s["item"]: s["units"] for s in recipe["outputs"]})
+        target, bought = outputs - inputs, inputs - outputs
+        assert target, recipe["id"]
+        for equipment in devices[recipe["department"]]:
+            line = make(recipe["id"], equipment["item"])
+            order = {"targets": goals(target), "supplies": supply(*bought), "lines": [line]}
+            report = client.run(order, {"solver": "highs", "method": "full"})
+            expected = Fraction(recipe["ticks"], 60) / Fraction(str(equipment["assembler"]["speed"]))
+            close(report["objective"], expected)
+            close(report["rated_kw"], expected * equipment["power"]["work_j_per_tick"] * Fraction(60, 1000))
+            assert len(report["lines"]) == 1
+            for item in inputs.keys() | outputs.keys():
+                row = balance(report, item)
+                close(row["feed"], inputs[item])
+                close(row["product"], outputs[item])
+                close(row["purchase"], bought[item])
+                close(row["target"], target[item])
+            tested += 1
+    print(f"Native tables: {len(catalog['items'])} items, {len(catalog['recipes'])} timed processes, "
+          f"{tested} machine/process pairs, {len(catalog['veins'])} vein types")
+
+
+def check_plans(client):
+    iron = json.loads((ROOT / "crates/metatorio-dsp/examples/iron.json").read_text("utf8"))
+    reference = client.run(iron, data=client.root)
+    assert reference == client.run(iron)
+    close(reference["active_machines"], 4)
+    close(reference["rated_kw"], 1500)
+    automatic = {"automatic": True, "solver": "highs"}
+    plan = client.run(iron, automatic)
+    close(plan["objective"], 1.5)
+    assert plan["column_generation"] and plan["submitted"] <= plan["retained_activities"] < plan["candidates"]
+    report = client.run(iron, {"solver": "highs", "method": "columns"})
+    close(report["objective"], 4)
+    reduced = client.run(iron, automatic, preference="dsp/mechanisms=extract+make")
+    close(reduced["objective"], plan["objective"])
+    assert "extract" in client.run(iron, preference="dsp/mechanisms=make", ok=False)
+    # The manual zero bound must survive both adoption and a second planning pass.
+    frozen = {"targets": goals({1101: 3}), "supplies": supply(1001), "lines": [make(1, 2319, max_machines=0)]}
+    update = client.run(frozen, {}, "adopt", edit=True)
+    assert update["changed"]
+    saved = json.loads(update["saved"]["document"])
+    assert saved["lines"][0] == frozen["lines"][0]
+    close(client.run(saved)["objective"], 1.5)
+    close(client.run(saved, automatic)["objective"], 1.5)
+    assert not client.run(saved, {}, "adopt", edit=True)["changed"]
+    assert client.run({**frozen, "supplies": supply(1001, 1001)}, ok=False)
+    assert client.run({**iron, "targets": iron["targets"] * 2}, ok=False)
+    assert client.run(iron, {"method": "full", "pricing": "throughput"}, ok=False)
+
+    # No fictional disposal for unrequested oil coproducts.
+    oil = {"targets": goals({1114: 2}), "supplies": supply(1007), "lines": [make(16, 2308)]}
+    assert client.run(oil, ok=False)
+    oil["rules"] = {"allow_surplus": [1120]}
+    close(balance(client.run(oil), 1120)["surplus"], 1)
+    for recipe, cycle, targets, inputs in [(58, 1120, {1120: 1, 1109: 1}, [1114]),
+                                            (121, 1114, {1114: 1}, [1120, 1006])]:
+        report = client.run({"targets": goals(targets), "supplies": supply(*inputs), "lines": [make(recipe, 2308)]})
+        row = balance(report, cycle)
+        assert (row["feed"], row["product"], row["purchase"]) == (2, 3, 0)
+        assert cycle in report["recirculated"]
+
+    # All medium-scale goals with primary inputs available, compared against
+    # the unpruned all-column problem, including coupled coproduct chains.
+    sources = sorted({i["id"] for i in client.catalog["items"]} -
+                     {o["item"] for r in client.catalog["recipes"] for o in r["outputs"]})
+    checked = 0
+    for goal in (1101, 1202, 1301, 1106, 1511, 1801, 1121, 6001, 6002, 6003, 6004, 6005, 6006):
+        if goal in sources or not any(goal == i["id"] for i in client.catalog["items"]):
+            continue
+        order = {"targets": goals({goal: 1}), "supplies": [{"item": i, "cost": 1} for i in sources],
+                 "rules": {"allow_surplus": [i["id"] for i in client.catalog["items"]], "cost_per_kw": 0.0001}}
+        full = client.run(order, {**automatic, "method": "full"})
+        generated = client.run(order, {**automatic, "method": "columns"})
+        close(generated["objective"], full["objective"])
+        assert generated["max_violation"] < 1e-6
+        checked += 1
+    assert checked >= 10
+    print(f"Iron: {plan['candidates']} candidates, {plan['retained_activities']} retained, "
+          f"{plan['submitted']} submitted. {checked} full/columns comparisons")
+    return iron
+
+
+def check_progress(client, iron):
+    gates = {m: t["id"] for t in client.catalog["technologies"] for m in t["unlocks"]}
+    assert 1 not in gates and (gates[40], gates[115]) == (1142, 1134)
+    early = {**iron, "rules": {"researched": [1, 1001, 1401]}}
+    for method in ["full", "columns"]:
+        close(client.run(early, {"automatic": True, "method": method})["objective"], 4)
+    for ids in ([1, 1001], [1, 1001, 1401, 1401], [1, 1001, 1401, 999999]):
+        assert client.run({**iron, "rules": {"researched": ids}}, ok=False)
+
+    # The two routes to the same product do not share an unlock, input
+    # ratio, physical limit or interpretation of their output rate.
+    for tech, family, hydrogen in [(1134, "fractionate", 1), (1142, "make", 2)]:
+        options = {"automatic": True, "allow_approximate": True}
+        order = {"targets": goals({1121: 1}), "supplies": supply(1120),
+                 "rules": {"researched": [tech, 1604], "parameters": {"fractionate": {"belt": 2003}}}}
+        for method in ["full", "columns"]:
+            report = client.run(order, {**options, "method": method})
+            close(balance(report, 1120)["purchase"], hydrogen)
+            assert [l["candidate"]["line"]["kind"] for l in report["lines"]] == [family]
+        saved = json.loads(client.run(order, {"allow_approximate": True}, "adopt", edit=True)["saved"]["document"])
+        assert saved["rules"]["researched"] == [tech, 1604]
+        close(balance(client.run(saved, {"allow_approximate": True}), 1120)["purchase"], hydrogen)
+        saved["rules"]["researched"] = [1604, 1142 if tech == 1134 else 1134]
+        assert "未解锁" in client.run(saved, options, ok=False)
+        order["rules"]["researched"] = [tech]  # tower research does not unlock the belt
+        assert "2003" in client.run(order, options, ok=False)
+    print("Technology: explicit grants, both deuterium routes, equipment and belt gates")
+
+
+def check_transport(client):
+    loop = json.loads((ROOT / "crates/metatorio-dsp-logistics/examples/deuterium.json").read_text("utf8"))
+    assert "allow_approximate" in client.run(loop, ok=False)
+    assert "fractionate" in client.run(loop, preference="dsp/mechanisms=make+extract", ok=False)
+    belt = {"belt": 2003}
+
+    def transport(doc, solve, ok=True, **extra):
+        return client.run(doc, {"solve": solve, "transport": belt, **extra}, "transport", ok=ok)
+
+    def mining(machine):
+        return {"kind": "extract", "choice": {"machine": machine, "site": "mine"}}
+
+    mine = {"targets": goals({1001: 4.5}), "rules": {"max_rated_kw": 1680, "machines": [2301, 2316]},
+            "sites": [{"id": "mine", "positions": 1, "deposit": {"kind": "ore", "vein": 1,
+                         "coverage": [{"machine": m, "nodes": 6} for m in (2301, 2316)]}}],
+            "lines": [mining(2301), mining(2316)]}
+    for method in ("full", "columns"):
+        for auto in (False, True):
+            options = {"method": method, "automatic": auto, "solver": "highs"}
+            mixed = transport(mine, options)["plan"]
+            assert mixed["sites"][0]["shortfall"] == 1
+            for line in mixed["lines"]:
+                close(line["machines"], 0.5)
+            assert transport(mine, options, ok=False, require_site_capacity=True)
+            result = transport(loop, {**options, "allow_approximate": True})
+            answer = result["plan"]
+            close(answer["objective"], Fraction(13, 3))
+            close(answer["active_machines"], Fraction(10, 3))
+            row = balance(answer, 1120)
+            for key, expected in [("feed", 100), ("purchase", 1), ("returned", 99)]:
+                close(row[key], expected)
+            assert [c["minimum_lanes"] for c in result["cuts"]] == [4, 4, 1]
+        for target, count in ((30, 12), (30.0000001, 13)):
+            pressure = {"targets": goals({2211: target}), "supplies": supply(1107, 1205, 1124, 1303),
+                        "lines": [make(113, 2304)]}
+            result = transport(pressure, {"method": method})
+            assert result["cuts"][0]["minimum_lanes"] == count
+            assert next(b for b in result["boundary"] if b["item"] == 1107)["minimum_lanes"] == count
+        for goal, count in [(3.5, 7), (5.5, 11), (math.nextafter(3.5, math.inf), 8)]:
+            press = {"targets": goals({2211: goal}), "supplies": supply(1107, 1205, 1124, 1303),
+                     "lines": [make(113, 2303)]}
+            result = client.run(press, {"solve": {"method": method}, "transport": {"belt": 2001}}, "transport")
+            for side in ("cuts", "boundary"):
+                row = next(c for c in result[side] if c["item"] == 1107)
+                assert row["minimum_lanes"] == count, (goal, method, side, row)
+        water = {"targets": goals({1000: 50 / 60}),
+                 "sites": [{"id": "mine", "positions": 1, "deposit": {"kind": "ocean", "item": 1000}}],
+                 "lines": [mining(2306)]}
+        result = transport(water, {"method": method}, require_site_capacity=True)
+        assert result["plan"]["sites"][0]["minimum_installed"] == 1
+        close(result["plan"]["active_machines"], 1)
+        # A site has a *different* set of suitable placements for each miner.
+        selective = {"targets": goals({1001: 1}), "lines": [],
+                     "sites": [{"id": "mine", "positions": 1, "deposit": {"kind": "ore", "vein": 1,
+                                "coverage": [{"machine": 2301, "nodes": 2}, {"machine": 2316, "nodes": 1}]}}]}
+        close(client.run(selective, {"method": method, "automatic": True})["active_machines"], 1)
+        selective["sites"][0]["deposit"]["coverage"].pop()
+        selective["lines"] = [mining(2316)]
+        assert "2316" in client.run(selective, {"method": method}, ok=False)
+    purchased = transport({"targets": goals({1101: 70}), "supplies": supply(1101)}, {})
+    assert purchased["cuts"] == [] and [r["minimum_lanes"] for r in purchased["boundary"]] == [3, 3]
+    print("Transport: closed-loop feed 100/s, return 99/s, purchase 1/s. Site and integer boundaries passed")
+
+
+def check_stdio(client, iron):
+    proc = subprocess.Popen([client.exe, "game-stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=client.env)
+    responses = queue.Queue()
+
+    def pump():
+        for line in proc.stdout:
+            responses.put(line)
+        responses.put(None)
+
+    def rpc(method, params, seq=None):
+        req = {"jsonrpc": "2.0", "method": method, "params": params}
+        if seq is not None:
+            req["id"] = seq
+        proc.stdin.write((text(req) + "\n").encode())
+        proc.stdin.flush()
+        if seq is not None:
+            while True:
+                answer = json.loads(responses.get(timeout=20))
+                if answer.get("id") == seq:
+                    return answer
+
+    threading.Thread(target=pump, daemon=True).start()
+    try:
+        params = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "local", "version": "1"}}
+        assert "result" in rpc("initialize", params, 1)
+        rpc("notifications/initialized", {})
+        tools = rpc("tools/list", {}, 2)["result"]["tools"]
+        assert {t["name"] for t in tools} == {"game_capabilities", "evaluate_game", "copy_game_document",
+                                              "edit_game_copy", "cancel_analysis"}
+        args = {"run_id": "iron", "request": {"game": "dsp", "input": '{"automatic":true}'},
+                "document": text(iron), "data": client.data.read_text("utf8")}
+        call = {"name": "evaluate_game", "arguments": args}
+        report = rpc("tools/call", call, 3)["result"]["structuredContent"]
+        assert report["result"] == client.run(iron, {"automatic": True})
+        args.update(run_id="raw-path", data=client.root)
+        assert "error" in rpc("tools/call", call, 4)
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 0, proc.stderr.read().decode(errors="replace")
+    print("MCP stdio: exact CLI match. Inline directory path rejected")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=os.getenv("METATORIO_DSP_ROOT"), type=Path)
+    parser.add_argument("--headless", default=os.getenv("METATORIO_HEADLESS"), type=Path)
+    parser.add_argument("--all-devices", action="store_true", help="solve every timed process on each compatible machine")
+    parser.add_argument("--stdio", action="store_true", help="exercise a detached stdio MCP server too")
+    args = parser.parse_args()
+    if not args.headless or not args.root or not __debug__:
+        parser.error("provide a local DSP installation and a headless binary, run without -O")
+    with tempfile.TemporaryDirectory(prefix="metatorio-dsp-") as temp:
+        client = Client(args.headless.resolve(), args.root.resolve(), Path(temp))
+        descriptor = next(g for g in client.call("games")["games"] if g["id"] == "dsp")
+        assert descriptor["document"]["data_directory"]
+        iron = check_plans(client)
+        check_progress(client, iron)
+        check_transport(client)
+        if args.stdio:
+            check_stdio(client, iron)
+        if args.all_devices:
+            check_tables(client)
+
+
+if __name__ == "__main__":
+    main()

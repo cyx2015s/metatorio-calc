@@ -50,7 +50,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time",
 
 [dev-dependencies]
 metatorio-network = { path = "../metatorio-network", default-features = false }
-metatorio-bundle.workspace = true
+metatorio-bundle = { workspace = true, features = ["product"] }
 metatorio-browser = { workspace = true, features = ["details"] }
 metatorio-recommend.workspace = true
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false }

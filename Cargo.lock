@@ -3516,8 +3516,12 @@ dependencies = [
  "metatorio-activity-io",
  "metatorio-blueprint",
  "metatorio-browser",
+ "metatorio-dsp",
+ "metatorio-dsp-logistics",
  "metatorio-extensions",
  "metatorio-foundry",
+ "metatorio-foundry-layout",
+ "metatorio-games",
  "metatorio-insights",
  "metatorio-network",
  "metatorio-recommend",
@@ -3689,10 +3693,13 @@ version = "1.7.5"
 dependencies = [
  "clap",
  "metatorio-bundle",
+ "metatorio-game-mcp",
  "metatorio-games",
  "metatorio-shell",
+ "rmcp",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
