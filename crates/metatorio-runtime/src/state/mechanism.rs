@@ -9,7 +9,7 @@ use crate::{FactoryId, MechanicId, ProjectId, UniverseId, analysis::AnalysisScop
 #[cfg(test)]
 use metatorio_core::LocalActivity;
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
-use metatorio_core::{Fuel, IdWithQuality, ModuleConfig, Temperature};
+use metatorio_core::{Fuel, IdWithQuality, ModuleConfig};
 use metatorio_ecs::{Entity, World};
 use std::sync::{Arc, LazyLock};
 
@@ -76,20 +76,42 @@ impl InstalledModules {
     }
 }
 
-// Different meanings of IdWithQuality (or String, Option<Temperature>, ...) must
-// never address the same column. Associate each role with its concrete
-// column once. This layer does not know which kinds use that column.
-macro_rules! columns {
-    ($( $field:ident: $column:ident $(($ty:ty))? ),+ $(,)?) => {
-        $( $(
-            #[doc = concat!("Stored ", stringify!($field), " of a production row.")]
-            #[derive(Clone, Debug, PartialEq)]
-            pub struct $column($ty);
-            impl $column {
-                pub(super) fn new(value: $ty) -> Self { Self(value) }
-                pub fn value(&self) -> &$ty { &self.0 }
+// A module column uses the shared representation above. Other role
+// columns are distinct newtypes even when their value types coincide.
+macro_rules! column {
+    (modules: InstalledModules($ty:ty)) => {};
+    ($field:ident: $column:ident($ty:ty)) => {
+        #[doc = concat!("Stored ", stringify!($field), " of a production row.")]
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct $column($ty);
+        impl $column {
+            pub(super) fn new(value: $ty) -> Self {
+                Self(value)
             }
-        )? )+
+            pub fn value(&self) -> &$ty {
+                &self.0
+            }
+        }
+    };
+}
+
+macro_rules! world_roles {
+    (
+        graded { $( $grade:ident: $g:ident, )+ }
+        named { $( $name:ident: $n:ident, )+ }
+        $( $class:ident { $( $slot:ident: $s:ident($ty:ty), )+ } )+
+    ) => {
+        columns! {
+            $( $grade: $g(IdWithQuality), )+
+            $( $name: $n(String), )+
+            $( $( $slot: $s($ty), )+ )+
+        }
+    };
+}
+
+macro_rules! columns {
+    ($( $field:ident: $column:ident($ty:ty), )+) => {
+        $( column!($field: $column($ty)); )+
 
         /// Borrow installed roles without cloning the row or its module
         /// vectors. A stale handle or a cargo row has no local components.
@@ -150,23 +172,7 @@ fn write(world: &mut World, entity: Entity, value: &LocalActivity) {
     write_components(world, entity, value.components());
 }
 
-columns! {
-    machine: Machine(IdWithQuality),
-    recipe: Recipe(IdWithQuality),
-    modules: InstalledModules,
-    fuel: FuelSlot(Option<Fuel>),
-    item: Item(IdWithQuality),
-    accumulator: Accumulator(IdWithQuality),
-    fluid: Fluid(String),
-    input: InputTemperature(Option<Temperature>),
-    output: OutputTemperature(Option<Temperature>),
-    heat: HeatTemperature(Option<f64>),
-    neighbours: Neighbours(Option<u8>),
-    tile: Tile(String),
-    resource: Resource(String),
-    launch: Launch(metatorio_core::LaunchChoice),
-    process: Process(metatorio_core::ProcessKey),
-}
+metatorio_core::production_roles!(world_roles);
 
 #[cfg(test)]
 mod tests;

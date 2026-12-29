@@ -4,7 +4,7 @@
 //! Only the decoder dispatches on the historical record names.
 
 use super::*;
-use crate::{ProcessKey, ProcessMechanic};
+use crate::ProcessMechanic;
 use metatorio_data::store::PrototypeRecord;
 use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::BoilerMode;
@@ -195,7 +195,7 @@ macro_rules! write_field {
 // Vary loadouts independently of the activity they are installed on.
 // The planner can share a single immutable selection across every ordinal
 // in a family. This storage decision never changes role availability.
-macro_rules! production_roles {
+macro_rules! storage {
     (
         selection { $( $fixed:ident: $fty:ty ),+ $(,)? }
         loadout { $( $config:ident: $cty:ty ),+ $(,)? }
@@ -285,27 +285,103 @@ impl LocalActivity {
     }
 }
 
+// Native roles are independent of the layouts below. A typed role is
+// defined here exactly once, even when several roles carry the same type.
+// The editor and document crates consume the same declaration. It contains
+// no UI, validation, or storage policy.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! production_roles {
+    ($emit:ident $($args:tt)*) => {
+        $emit! {
+            graded {
+                machine: Machine,
+                recipe: Recipe,
+                item: Item,
+                accumulator: Accumulator,
+            }
+            named {
+                fluid: Fluid,
+                tile: Tile,
+                resource: Resource,
+            }
+            fixed {
+                input: InputTemperature(Option<$crate::Temperature>),
+                output: OutputTemperature(Option<$crate::Temperature>),
+                heat: HeatTemperature(Option<f64>),
+                neighbours: Neighbours(Option<u8>),
+                launch: Launch($crate::LaunchChoice),
+                process: Process($crate::ProcessKey),
+            }
+            loadout {
+                modules: InstalledModules($crate::ModuleConfig),
+                fuel: FuelSlot(Option<$crate::Fuel>),
+            }
+            $($args)*
+        }
+    };
+}
+
+// A prototype can carry a quality independently of whether it is active.
+// Include dormant components when checking a proposed quality ceiling.
+macro_rules! native_roles {
+    (
+        graded { $( $grade:ident: $g:ident, )+ }
+        named { $( $name:ident: $n:ident, )+ }
+        fixed { $( $field:ident: $f:ident($ty:ty), )+ }
+        loadout { $( $slot:ident: $s:ident($st:ty), )+ }
+        $( $layouts:tt )+
+    ) => {
+        storage! {
+            selection {
+                $( $grade: IdWithQuality, )+
+                $( $name: String, )+
+                $( $field: $ty, )+
+            }
+            loadout { $( $slot: $st, )+ }
+            $( $layouts )+
+        }
+
+        /// Prototype references for physics, pricing and quality checks.
+        /// Beacons and storage are not additional primary machines.
+        #[derive(Clone, Copy, Default)]
+        pub struct MechanicRefs<'a> {
+            $( pub $grade: Option<&'a IdWithQuality>, )+
+            pub modules: Option<&'a ModuleConfig>,
+            pub fuel: Option<&'a Fuel>,
+            pub silo: Option<&'a str>,
+        }
+
+        impl<'a> MechanicComponents<'a> {
+            #[inline]
+            pub fn references(self) -> MechanicRefs<'a> {
+                MechanicRefs {
+                    $( $grade: self.$grade, )+
+                    modules: self.modules,
+                    fuel: self.fuel.and_then(Option::as_ref),
+                    silo: self.launch.and_then(LaunchChoice::silo),
+                }
+            }
+        }
+
+        impl<'a> MechanicRefs<'a> {
+            pub fn quality_ids(self) -> impl Iterator<Item = &'a IdWithQuality> {
+                let fuel = match self.fuel {
+                    Some(Fuel::Item { item }) => Some(item),
+                    _ => None,
+                };
+                [$( self.$grade, )+ fuel]
+                    .into_iter()
+                    .flatten()
+                    .chain(self.modules.into_iter().flat_map(ModuleConfig::quality_ids))
+            }
+        }
+    };
+}
+
 // Native field on the left, shared component role on the right.
 production_roles! {
-    selection {
-        machine: IdWithQuality,
-        recipe: IdWithQuality,
-        item: IdWithQuality,
-        accumulator: IdWithQuality,
-        fluid: String,
-        input: Option<Temperature>,
-        output: Option<Temperature>,
-        heat: Option<f64>,
-        neighbours: Option<u8>,
-        tile: String,
-        resource: String,
-        launch: LaunchChoice,
-        process: ProcessKey,
-    }
-    loadout {
-        modules: ModuleConfig,
-        fuel: Option<Fuel>,
-    }
+    native_roles
     #[default]
     Recipe(RecipeMechanic as recipe) {
         recipe: recipe, machine: machine, module_config: modules, fuel: fuel
@@ -333,51 +409,7 @@ production_roles! {
     Process(ProcessMechanic as process) { machine: machine, process: process },
 }
 
-/// References chosen on one document entry. The primary machine is the one
-/// counted by a continuous activity. Beacons and accumulators can contribute
-/// to cost and heating, but are not additional instances of that machine.
-/// No prototype lookup, allocation or second copy of the document is needed.
-#[derive(Clone, Copy, Default)]
-pub struct MechanicRefs<'a> {
-    pub machine: Option<&'a IdWithQuality>,
-    pub recipe: Option<&'a IdWithQuality>,
-    pub modules: Option<&'a ModuleConfig>,
-    pub fuel: Option<&'a Fuel>,
-    pub item: Option<&'a IdWithQuality>,
-    pub accumulator: Option<&'a IdWithQuality>,
-    pub silo: Option<&'a str>,
-}
-
-impl<'a> MechanicRefs<'a> {
-    /// Include explicitly selected items even when a setting disables their
-    /// contribution to the current LP. A subsequent plan can enable them again.
-    pub fn quality_ids(self) -> impl Iterator<Item = &'a IdWithQuality> {
-        let fuel = match self.fuel {
-            Some(Fuel::Item { item }) => Some(item),
-            _ => None,
-        };
-        [self.machine, self.recipe, self.item, self.accumulator, fuel]
-            .into_iter()
-            .flatten()
-            .chain(self.modules.into_iter().flat_map(ModuleConfig::quality_ids))
-    }
-}
-
 impl<'a> MechanicComponents<'a> {
-    /// The narrow view used by expansion, pricing and quality checks.
-    #[inline]
-    pub fn references(self) -> MechanicRefs<'a> {
-        MechanicRefs {
-            machine: self.machine,
-            recipe: self.recipe,
-            modules: self.modules,
-            fuel: self.fuel.and_then(Option::as_ref),
-            item: self.item,
-            accumulator: self.accumulator,
-            silo: self.launch.and_then(LaunchChoice::silo),
-        }
-    }
-
     fn device<'p>(self, store: Option<&'p PrototypeStore>) -> Device<'p> {
         Device {
             kind: self.kind,
