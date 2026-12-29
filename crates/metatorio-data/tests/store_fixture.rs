@@ -122,6 +122,45 @@ fn load_error_reports_failures() {
 }
 
 #[test]
+fn a_malformed_recipe_lock_never_unlocks_a_machine() {
+    use metatorio_data::RecipeComponent;
+    use serde_json::json;
+    for kind in ["assembling-machine", "rocket-silo"] {
+        let load = |mut source: Value| {
+            source["crafting_categories"] = json!(["crafting"]);
+            source["crafting_speed"] = json!(1);
+            PrototypeStore::load(&json!({(kind):{"mill":source}}))
+        };
+        for (source, unrestricted) in [
+            (json!({}), true),
+            (json!({"fixed_recipe":""}), true),
+            (json!({"fixed_recipe":"only"}), false),
+        ] {
+            let store = load(source).unwrap();
+            let host = store.entity("mill").unwrap();
+            let eligible = |name| {
+                host.candidate_for_recipe(name, &RecipeComponent::default())
+                    .is_some()
+            };
+            assert!(eligible("only"));
+            assert_eq!(eligible("other"), unrestricted);
+        }
+        for lock in [
+            json!(false),
+            json!(0),
+            json!(null),
+            json!({"name":"only"}),
+            json!(["only"]),
+        ] {
+            let error = load(json!({"fixed_recipe":lock})).expect_err("malformed recipe lock");
+            assert!(
+                matches!(error.failures.as_slice(), [(category,name,_)] if category==kind && name=="mill")
+            );
+        }
+    }
+}
+
+#[test]
 fn order_info_three_levels() {
     let store = PrototypeStore::load(&load_fixture()).expect("fixture 加载失败");
     let order_info = store.order_info();

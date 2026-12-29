@@ -1138,6 +1138,13 @@ pub const DEFAULT_FIELD_RULES: &[FieldRule] = &[
         field_name: "fluid_boxes",
         action: FieldAction::DefaultType("crate::crafting::FluidBoxes"),
     },
+    // Only omission defaults to "". A malformed lock must never turn
+    // a fixed machine into an unrestricted one.
+    FieldRule {
+        struct_name: "AssemblingMachinePrototype",
+        field_name: "fixed_recipe",
+        action: FieldAction::DefaultType("String"),
+    },
     ty!("BoilerPrototype", "mode", "crate::types::BoilerMode"),
     skip!("BoilerPrototype", "fire_flicker_enabled"),
     skip!("EntityPrototype", "map_color"),
