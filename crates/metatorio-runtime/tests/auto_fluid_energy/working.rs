@@ -35,10 +35,15 @@ fn inspect(d: &Value, kind: MechanicKind, machine: &str, usable: &[&str], automa
     let mut activity = kind.default_activity().unwrap();
     *activity.components_mut().machine.unwrap() = machine.into();
     let expected: BTreeSet<_> = usable.iter().map(|v| v.to_string()).collect();
-    let choices = MechanicPicker::WorkingFluid
+    let choices = MechanicPicker::Prototype(metatorio_runtime::PrototypeRole::Fluid)
         .options(&store, activity.components())
         .unwrap();
-    let Some(MechanicOptions::Fluid { names }) = choices else {
+    let Some(MechanicOptions::Prototype {
+        role: metatorio_runtime::PrototypeRole::Fluid,
+        names,
+        ..
+    }) = choices
+    else {
         panic!("installed port must report its permitted names")
     };
     assert_eq!(

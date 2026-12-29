@@ -4,6 +4,7 @@
 use super::{ModuleSite, RuntimeError, allowed_machines, category, module_edit};
 use crate::prototype::{AllowedFuels, allowed_fuels, conversion_input};
 use crate::state::read::ReadContent;
+use crate::{PrototypeRole as Role, prototype::Inlet};
 use metatorio_core::{
     mechanic::{MechanicComponents, MechanicKind},
     modules::ModuleHost,
@@ -18,17 +19,13 @@ use metatorio_data::{
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MechanicPicker {
-    Machine,
-    Resource,
+    /// Query a single installed component by its edit address.
+    Prototype(Role),
     Module,
     BeaconModule {
         beacon: usize,
     },
     Fuel,
-    /// The row's item (including seeds and cargo), never a machine's fuel.
-    Item,
-    /// Working fluid for a machine or the input of a fluid conversion.
-    WorkingFluid,
     LaunchSilo,
 }
 
@@ -45,26 +42,47 @@ pub struct ModuleOptions {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MechanicOptions {
-    Machine { names: Vec<String> },
+    Prototype {
+        role: Role,
+        names: Vec<String>,
+        /// A separate action. Selecting this very name explicitly pins it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inherited_name: Option<String>,
+    },
     Module(ModuleOptions),
-    Resource { names: Vec<String> },
-    Item { names: Vec<String> },
-    Fluid { names: Vec<String> },
-    LaunchSilo { names: Vec<String> },
+    Fuel {
+        inlet: Inlet,
+        names: Vec<String>,
+    },
+    LaunchSilo {
+        names: Vec<String>,
+    },
 }
 
 impl MechanicOptions {
-    /// All pickers page their prototype IDs the same way, including pickers
-    /// carrying additional information about the receiving equipment.
     pub fn names_mut(&mut self) -> &mut Vec<String> {
         match self {
-            Self::Machine { names }
-            | Self::Resource { names }
-            | Self::Fluid { names }
-            | Self::Item { names }
+            Self::Prototype { names, .. }
+            | Self::Fuel { names, .. }
             | Self::LaunchSilo { names }
             | Self::Module(ModuleOptions { names, .. }) => names,
         }
+    }
+}
+
+impl Role {
+    /// Only a fixed working inlet has an unbound, resolved form. Missing
+    /// prototypes, conversion inputs and open ports cannot supply a default.
+    pub(crate) fn inherited_name<'s>(
+        self,
+        store: &'s PrototypeStore,
+        row: MechanicComponents<'_>,
+    ) -> Option<&'s str> {
+        if self != Self::Fluid || row.fluid.is_none() {
+            return None;
+        }
+        let name = row.inlet_filter(store)?;
+        row.accepts_working_fluid(store, name).then_some(name)
     }
 }
 
@@ -142,7 +160,7 @@ impl MechanicPicker {
         match content {
             ReadContent::Local(row) => self.options(store, row),
             ReadContent::RocketExport(_) | ReadContent::OrbitalDrop(_) => match self {
-                Self::Item => Ok(None),
+                Self::Prototype(Role::Item) => Ok(None),
                 _ => Err(RuntimeError::InvalidOperation("运输机制没有此字段")),
             },
         }
@@ -157,6 +175,16 @@ impl MechanicPicker {
     ) -> Result<Option<MechanicOptions>, RuntimeError> {
         use MechanicOptions as Choices;
         let missing = || RuntimeError::InvalidOperation("该机制没有此选择字段");
+        if let Self::Prototype(role) = self
+            && (!row.valid_shape() || !Role::on(row).any(|present| present == role))
+        {
+            return Err(missing());
+        }
+        let list = |role: Role, names| Choices::Prototype {
+            role,
+            names,
+            inherited_name: role.inherited_name(store, row).map(str::to_owned),
+        };
         let machine = || row.machine.map(|m| m.id.as_str()).ok_or_else(missing);
         let inputs = |group| {
             let mut names: Vec<_> = store
@@ -168,20 +196,17 @@ impl MechanicPicker {
             names
         };
         Ok(Some(match self {
-            Self::Machine => {
-                if !row.valid_shape() {
-                    return Err(missing());
-                }
+            Self::Prototype(Role::Machine) => {
                 let work = row
                     .recipe
                     .map(|r| r.id.as_str())
                     .or(row.resource.map(String::as_str));
-                Choices::Machine {
-                    names: allowed_machines(store, row.kind, work.unwrap_or(""))?,
-                }
+                list(
+                    Role::Machine,
+                    allowed_machines(store, row.kind, work.unwrap_or(""))?,
+                )
             }
-            Self::Resource => {
-                row.resource.ok_or_else(missing)?;
+            Self::Prototype(Role::Resource) => {
                 let Some(drill) = store
                     .entity(machine()?)
                     .and_then(|r| r.component::<MiningDrillComponent>())
@@ -210,7 +235,7 @@ impl MechanicPicker {
                     .map(|(r, _)| r.name.clone())
                     .collect();
                 names.sort_unstable();
-                Choices::Resource { names }
+                list(Role::Resource, names)
             }
             Self::Module => return Ok(module_options(store, row, None)?.map(Choices::Module)),
             Self::BeaconModule { beacon } => {
@@ -221,12 +246,17 @@ impl MechanicPicker {
                 match allowed_fuels(store, row.kind, machine()?)
                     .ok_or(RuntimeError::InvalidOperation("当前设备没有可选的燃料入口"))?
                 {
-                    AllowedFuels::Item(names) => Choices::Item { names },
-                    AllowedFuels::Fluid(names) => Choices::Fluid { names },
+                    AllowedFuels::Item(names) => Choices::Fuel {
+                        inlet: Inlet::Item,
+                        names,
+                    },
+                    AllowedFuels::Fluid(names) => Choices::Fuel {
+                        inlet: Inlet::Fluid,
+                        names,
+                    },
                 }
             }
-            Self::Item => {
-                row.item.ok_or_else(missing)?;
+            Self::Prototype(Role::Item) => {
                 if row.kind == MechanicKind::TileDispose {
                     return Ok(None);
                 }
@@ -237,7 +267,7 @@ impl MechanicPicker {
                         metatorio_core::expand::launch_batch(store, item, silo).is_some()
                     });
                 }
-                Choices::Item { names }
+                list(Role::Item, names)
             }
             Self::LaunchSilo => {
                 row.launch.ok_or_else(missing)?;
@@ -255,12 +285,26 @@ impl MechanicPicker {
                 names.sort_unstable();
                 Choices::LaunchSilo { names }
             }
-            Self::WorkingFluid => {
-                row.fluid.ok_or_else(missing)?;
+            Self::Prototype(Role::Tile) if row.kind == MechanicKind::TileDispose => {
+                let mut names: Vec<_> = store
+                    .group(PrototypeGroup::Tile)
+                    .filter(|r| super::can_dispose(store, &r.name))
+                    .map(|r| r.name.clone())
+                    .collect();
+                names.sort_unstable();
+                list(Role::Tile, names)
+            }
+            Self::Prototype(Role::Recipe | Role::Accumulator | Role::Tile) => return Ok(None),
+            Self::Prototype(Role::Process) => return Err(missing()),
+            Self::Prototype(Role::Fluid) => {
                 if matches!(row.kind, MechanicKind::FluidFuel | MechanicKind::FluidHeat) {
-                    return Ok(Some(Choices::Fluid {
-                        names: inputs(PrototypeGroup::Fluid),
-                    }));
+                    let mut names = inputs(PrototypeGroup::Fluid);
+                    if row.kind == MechanicKind::FluidHeat
+                        && let Some(t) = row.input.copied().flatten()
+                    {
+                        names.retain(|name| super::heat_grade(store, name, t).is_ok());
+                    }
+                    return Ok(Some(list(Role::Fluid, names)));
                 }
                 let name = machine()?;
                 if row.kind == MechanicKind::Generator
@@ -271,7 +315,7 @@ impl MechanicPicker {
                 return Ok(row.working_fluids(store).map(|carriers| {
                     let mut names: Vec<_> = carriers.map(str::to_owned).collect();
                     names.sort_unstable();
-                    Choices::Fluid { names }
+                    list(Role::Fluid, names)
                 }));
             }
         }))

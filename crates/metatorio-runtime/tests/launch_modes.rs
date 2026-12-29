@@ -481,8 +481,12 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
             })
         );
         assert_eq!(
-            MechanicPicker::Item.options(&catalog, local).unwrap(),
-            Some(MechanicOptions::Item {
+            MechanicPicker::Prototype(metatorio_runtime::PrototypeRole::Item)
+                .options(&catalog, local)
+                .unwrap(),
+            Some(MechanicOptions::Prototype {
+                role: metatorio_runtime::PrototypeRole::Item,
+                inherited_name: None,
                 names: vec!["payload".into()]
             })
         );

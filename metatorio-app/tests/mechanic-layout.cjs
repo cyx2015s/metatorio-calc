@@ -172,12 +172,13 @@ async function seed(page, count, withHeat = false) {
      const table='universe' in scope?p?.universes?.find(u=>u.id===scope.universe):p?.factories?.find(f=>f.id===scope.factory);
      const row=table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
      if(!row) throw Error('missing picker row');
-     if(args.field==='item'&&row.type==='item-fuel') return {kind:'item',names:['coal']};
-     if(args.field==='item'&&['tile-dispose','rocket-export','orbital-drop'].includes(row.type)) return null;
-     if(args.field==='machine') {
+     if(args.field?.prototype==='item'&&row.type==='item-fuel') return {kind:'prototype',role:'item',names:['coal']};
+     if(args.field?.prototype==='item'&&['tile-dispose','rocket-export','orbital-drop'].includes(row.type)) return null;
+     if(args.field?.prototype==='tile'&&row.type==='tile-dispose') return {kind:'prototype',role:'tile',names:['lava']};
+     if(args.field?.prototype==='machine') {
        if(!row.machine || row.process) throw Error('not an independently selectable machine');
        const catalog=({recipe:'machine', mining:'mining-machine', solar:'solar-panel'})[row.type]??row.type;
-       return {kind:'machine',names:index.entries.filter(entry=>entry.kind===catalog).map(entry=>entry.name)};
+       return {kind:'prototype',role:'machine',names:index.entries.filter(entry=>entry.kind===catalog).map(entry=>entry.name)};
      }
      if(args.field==='module'||args.field?.['beacon-module']){
        const config=row.modules;
@@ -185,7 +186,7 @@ async function seed(page, count, withHeat = false) {
        return {kind:'module',names:['speed-module-3','quality-module-3'],
          slots:tower?2*tower.count:3,used:tower?tower.modules.reduce((n,[,count])=>n+count,0):config.modules.length};
      }
-     if(args.field==='resource'||args.field==='working-fluid') return null;
+     if(args.field?.prototype==='resource'||args.field?.prototype==='fluid') return null;
      throw Error('unexpected fixture picker '+JSON.stringify(args));
     }
     if(command==='universe_sources')return [];
@@ -272,7 +273,7 @@ async function checkFluidFuel(browser, url) {
       if (command === 'mechanic_options' && args.field === 'fuel') {
         const row = factory.mechanics.find(row => row.id === args.mechanic);
         if (args.request.scope.factory !== factory.id || !row) throw Error('wrong fuel inlet: ' + JSON.stringify(args));
-        return {kind:'fluid', names:[row.mechanic.type === 'mining' ? 'water' : 'steam']};
+        return {kind:'fuel',inlet:'fluid', names:[row.mechanic.type === 'mining' ? 'water' : 'steam']};
       }
       const result = await invoke(command, args);
       if (command === 'catalog_index') {

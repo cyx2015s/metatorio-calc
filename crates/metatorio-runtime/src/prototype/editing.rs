@@ -73,6 +73,8 @@ pub struct DeviceControls {
     /// from the fuel filter, even when both are present on one device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed_fluid: Option<String>,
+    /// The device consumes a fuel conversion, even without a direct inlet.
+    pub converted_fuel: bool,
     pub input: bool,
     pub output: bool,
     pub heat: Option<f64>,
@@ -112,6 +114,7 @@ impl DeviceControls {
         Self {
             fluid: fields.has_working_fluid(Some(store)),
             fixed_fluid: fields.inlet_filter(store).map(str::to_owned),
+            converted_fuel: fields.converted_fuel(store).is_some(),
             input: limits.input.is_some(),
             output: limits.output.is_some(),
             heat: limits.heat.map(|(_, min)| min),

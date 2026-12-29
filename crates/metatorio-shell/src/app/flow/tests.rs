@@ -119,7 +119,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
                 title: "Stamping".into(),
                 facets: vec![],
                 process: Process {
-                    required_tile: None,
+                    required_tile: Some("coast".into()),
                     machine: "press".into(),
                     watts: 25.,
                     ports,
@@ -140,7 +140,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         },
     ));
     let document = serde_json::from_value(json!({
-        "projects":[{"id":1,"context_id":"modes","factories":[{"id":2}],"universes":[{"id":3}]}]
+        "projects":[{"id":1,"context_id":"modes","factories":[{"id":2,"settings":{"planet":"cold"}}],"universes":[{"id":3}]}]
     }))
     .unwrap();
     let mut runtime = Runtime::from_document(document).unwrap();
@@ -149,7 +149,13 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         .unwrap();
     let dump = json!({
         "item":{"plate":{"stack_size":10}, "die":{"stack_size":1}},
-        "container":{"press":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}
+        "container":{"press":{"inventory_size":1,"collision_box":[[0,0],[1,1]],
+            "collision_mask":{"layers":{"blocked":true}},"heating_energy":"3kW"}},
+        "tile":{"coast":{},"land":{"collision_mask":{"layers":{"blocked":true}}}},
+        "planet":{
+            "cold":{"entities_require_heating":true,"map_gen_settings":{"autoplace_settings":{"tile":{"settings":{"land":{}}}}}},
+            "warm":{"map_gen_settings":{"autoplace_settings":{"tile":{"settings":{"coast":{}}}}}}
+        }
     });
     let store = PrototypeStore::load_with(&dump, |b| runtime.catalog_passes().attach(b)).unwrap();
     runtime.install_context("modes".into(), store).unwrap();
@@ -163,12 +169,37 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
         revision: 3,
         id: id.into(),
     };
-    let single = process_preview(&host, factory.clone(), key("single"))
+    let single = process_preview(&host, factory.clone(), key("single"), None)
         .await
         .unwrap();
-    let cycle = process_preview(&host, universe, key("cycle"))
+    assert_eq!(single.site.planet.as_deref(), Some("cold"));
+    assert_eq!(single.site.heating_watts, 3000.);
+    assert_eq!(single.site.missing_tile.as_deref(), Some("coast"));
+    assert!(!single.site.machine_allowed);
+    assert!(!single.site.ignore_surface_conditions);
+    let warm = Some(Location::planet("warm"));
+    assert!(
+        process_preview(&host, factory.clone(), key("single"), warm.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        process_preview(&host, universe.clone(), key("cycle"), None)
+            .await
+            .is_err()
+    );
+    let orbit = process_preview(&host, universe.clone(), key("cycle"), Some(Location::Space))
         .await
         .unwrap();
+    assert_eq!(orbit.site.surface.as_deref(), Some("space-platform"));
+    assert_eq!(orbit.site.heating_watts, 0.);
+    let cycle = process_preview(&host, universe, key("cycle"), warm)
+        .await
+        .unwrap();
+    assert_eq!(cycle.site.heating_watts, 0.);
+    assert_eq!(cycle.site.planet.as_deref(), Some("warm"));
+    assert_eq!(cycle.site.missing_tile, None);
+    assert!(cycle.site.machine_allowed);
     assert_eq!(cycle.machine, IdWithQuality::new("press", "normal"));
     assert_eq!(single.machine, cycle.machine);
     assert_eq!(single.net, cycle.net);
@@ -183,22 +214,30 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     let mut obsolete = key("cycle");
     obsolete.revision += 1;
     assert!(
-        process_preview(&host, factory.clone(), obsolete)
+        process_preview(&host, factory.clone(), obsolete, None)
             .await
             .is_err()
     );
     let mut stale = factory.clone();
     stale.session.push('x');
-    assert!(process_preview(&host, stale, key("cycle")).await.is_err());
+    assert!(
+        process_preview(&host, stale, key("cycle"), None)
+            .await
+            .is_err()
+    );
     let mut stale = factory;
     stale.context_generation = stale.context_generation.map(|g| g + 1);
     assert!(
-        process_preview(&host, stale.clone(), key("cycle"))
+        process_preview(&host, stale.clone(), key("cycle"), None)
             .await
             .is_err()
     );
     stale.context_generation = None;
-    assert!(process_preview(&host, stale, key("cycle")).await.is_err());
+    assert!(
+        process_preview(&host, stale, key("cycle"), None)
+            .await
+            .is_err()
+    );
     assert_eq!(imports.load(Ordering::Relaxed), 1);
 }
 

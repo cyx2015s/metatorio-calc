@@ -48,9 +48,9 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 
 读多页时核对 `revision` 和随项目返回的 `edit_guard`。期间发生切换或编辑就从头读取。不要把一页机制、里程碑或价格误当成完整列表写回。普通工厂的预算随 `factory_document.budgets` 分页，检查 `page.totals.budgets`。宇宙预算随 `universe.budgets` 一次返回。空预算可能省略。
 
-例如 `{"project":1,"universe":6,"mechanic":7,"picker":"machine","offset":0,"limit":20}`。普通工厂改用 `factory`。只选其中一个工厂。`picker` 还支持 `resource`、`module`、`{"beacon-module":{"beacon":0}}`、`item`、`fuel` 和 `working-fluid`。不得同时传 `recompute` 或 `check_machines` 为真。`options` 为 `null` 时没有附加筛选。`options.names` 按 `page.totals["options.names"]` 翻页，空列表和未筛选含义不同。择定后带这次的 `edit_guard` 提交。见[选项分页和过期提交](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
+例如 `{"project":1,"universe":6,"mechanic":7,"picker":{"prototype":"machine"},"offset":0,"limit":20}`。普通工厂改用 `factory`。只选其中一个工厂。`prototype` 与 `select` 使用相同的组件角色，可查询 `machine`、`resource`、`item`、`tile`、`fluid` 等。`picker` 也支持 `module`、`{"beacon-module":{"beacon":0}}`、`fuel` 和 `launch-silo`。不得同时传 `recompute` 或 `check_machines` 为真。`options` 为 `null` 时没有附加筛选。`options.names` 按 `page.totals["options.names"]` 翻页，空列表和未筛选含义不同。择定后带这次的 `edit_guard` 提交。见[选项分页和过期提交](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
 
-在种植机制上，查 `{"project":1,"factory":2,"mechanic":7,"picker":"item"}` 可取得种子名，用 `select` 的 `item` 角色提交名称和品质。`item` 也适用于变质、物品燃料、发射产物、虚拟科研。运输和地格销毁行允许任意物品。`working-fluid` 用于锅炉、流体发电机、流体燃料和提热行。要选机器供能口的具体燃料，请查 `fuel`。这些查询可以在停用或未填完的行上执行，只核对字段自身的条件。科技、温度、发射井和整厂供需仍须分别检查。
+在种植机制上，查 `{"project":1,"factory":2,"mechanic":7,"picker":{"prototype":"item"}}` 可取得种子名，用 `select` 的 `item` 角色提交名称和品质。`item` 也适用于变质、物品燃料、发射产物、虚拟科研。运输和地格销毁行允许任意物品。`{"prototype":"fluid"}` 用于锅炉、流体发电机、流体燃料和提热行。若 `options.inherited_name` 存在，可用 `{"inherit":"fluid"}` 跟随设备，显式选择该名称则会固定它。提热行保留了入口温度时，候选也要能在该温度提热。要选机器供能口的具体燃料，请查 `fuel`，结果用 `options.inlet` 说明是物品还是流体。这些查询可以在停用或未填完的行上执行，只核对字段自身的条件。科技、温度、发射井和整厂供需仍须分别检查。
 
 ### 使用游戏规则副本
 

@@ -179,7 +179,11 @@ fn device_picker_and_edit_accept_exactly_the_physical_family() {
     ];
     assert_eq!(EQUIPMENT.len(), expected.len());
     for (kind, accepted) in expected {
-        let Some(MechanicOptions::Machine { names }) = MechanicPicker::Machine
+        let Some(MechanicOptions::Prototype {
+            role: PrototypeRole::Machine,
+            names,
+            ..
+        }) = MechanicPicker::Prototype(PrototypeRole::Machine)
             .options(&store, kind.defaults().unwrap())
             .unwrap()
         else {
@@ -198,18 +202,22 @@ fn device_picker_and_edit_accept_exactly_the_physical_family() {
     }
     assert!(store.entity("script").is_some());
     assert!(
-        MechanicPicker::Machine
+        MechanicPicker::Prototype(PrototypeRole::Machine)
             .options(&store, Process.defaults().unwrap())
             .is_err()
     );
     let test = |kind: MechanicKind, role, group, name| {
-        form(kind.into())
+        let selector = form(kind.into())
             .unwrap()
             .selectors
             .iter()
             .find(|s| s.role == role)
-            .unwrap()
-            .accepts(store.get(group, name).unwrap())
+            .unwrap();
+        let admitted = selector
+            .picker
+            .and_then(|p| p.options(&store, kind.defaults().unwrap()).unwrap());
+        selector.accepts(store.get(group, name).unwrap())
+            && admitted.is_none_or(|mut o| o.names_mut().iter().any(|n| n == name))
     };
     assert!(test(
         TileDispose,
@@ -258,9 +266,9 @@ fn a_selected_device_can_disable_part_of_a_layout_without_dropping_the_role() {
         native
     };
     let a = limits(Generator, "wheel");
-    assert!(!a.fluid && !a.input && a.fuel.is_none());
+    assert!(a.converted_fuel && !a.fluid && !a.input && a.fuel.is_none());
     let b = limits(Generator, "engine");
-    assert!(b.fluid && b.input && !b.output);
+    assert!(!b.converted_fuel && b.fluid && b.input && !b.output);
     assert_eq!(b.fixed_fluid.as_deref(), Some("steam"));
     assert_eq!(a.fixed_fluid, None);
     assert!(form(Reactor.into()).unwrap().allows_fluid_fuel);

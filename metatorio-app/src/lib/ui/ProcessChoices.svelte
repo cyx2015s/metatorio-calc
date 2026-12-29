@@ -14,7 +14,8 @@
   const session = untrack(() => ({
     commands: runtime.mechanicCommands(scope, runtime.captureEdit(scope.project)),
     request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, generation: runtime.prototypeKey,
-    owner: runtime.settingsOwner, location: runtime.universeAddLocation,
+    owner: runtime.settingsOwner,
+    location: scope.kind === "universe" ? entry?.location ?? runtime.universeAddLocation : undefined,
     id: entry?.id, key: entry?.mechanic.process, machine: entry?.mechanic.machine,
   }));
   const active = $derived(runtime.settingsOwner === session.owner && entry?.id === session.id
@@ -111,7 +112,7 @@
             onclick={() => inspected = expanded ? undefined : row.key}>{expanded ? "收起" : "查看"}</button>
         </div>
         {#if expanded}
-          <ProcessPreview id={previewId} request={session.request} option={row.option} />
+          <ProcessPreview id={previewId} request={session.request} option={row.option} location={session.location ?? null} />
         {/if}
       {:else}
         <small>没有符合条件的组合，请调整筛选或查看全部组合。</small>

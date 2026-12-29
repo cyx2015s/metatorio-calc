@@ -2,8 +2,9 @@
 //! A filter is a query. Only a click on a result can stage a guarded edit.
 use super::{Edit, PrototypeStore, Row, Rows, Trial, Ui, WARN};
 use crate::{editor::catalog::show_results, project::matches_process};
+use metatorio_core::Location;
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
-use metatorio_runtime::SelectionEdit;
+use metatorio_runtime::{SelectionEdit, editor::ProcessSite};
 use metatorio_shell::app::{CatalogLabels, CatalogStamp};
 
 mod filters;
@@ -16,6 +17,15 @@ pub(in crate::editor) struct Modes {
     language: Option<CatalogStamp>,
     matches: Option<Vec<usize>>,
     staged: Option<ProcessKey>,
+    // Only one staged mode in a guarded editor. A location change in the
+    // add dialog can change the environment without editing the World.
+    site: Option<Inspection>,
+}
+
+struct Inspection {
+    location: Option<Location>,
+    revision: u64,
+    site: Result<ProcessSite, String>,
 }
 
 fn caption(mode: &FrozenProcess) -> String {
@@ -37,11 +47,34 @@ fn details(ui: &mut Ui, key: &ProcessKey, mode: &FrozenProcess) {
     }
 }
 
-fn operating_point(ui: &mut Ui, mode: &FrozenProcess) {
+fn operating_point(ui: &mut Ui, mode: &FrozenProcess, site: &Result<ProcessSite, String>) {
     use crate::solution::{label, unit};
 
+    match site {
+        Ok(site) => {
+            if let Some(tile) = &site.missing_tile {
+                ui.colored_label(WARN, format!("此地点缺少地格 {tile}。"));
+            }
+            if !site.machine_allowed {
+                ui.colored_label(WARN, "此地点不满足设备的建造条件。");
+            }
+            if site.missing_tile.is_some() || !site.machine_allowed {
+                ui.weak(if site.ignore_surface_conditions {
+                    "自动规划已放宽地表条件。"
+                } else {
+                    "手工可试算，自动规划不会在此新增这个工作点。"
+                });
+            }
+            if site.heating_watts > 0. {
+                ui.label(format!("每台还需供暖 {} W", site.heating_watts));
+            }
+        }
+        Err(error) => {
+            ui.colored_label(WARN, error);
+        }
+    }
     ui.collapsing("候选工艺 · 每台流量", |ui| {
-        ui.weak("目录净流量，不含环境供暖。");
+        ui.weak("额定净流量");
         for (flow, rate) in mode.net() {
             ui.label(format!("{}  {rate:+} {}", label(flow), unit(flow)));
         }
@@ -70,6 +103,7 @@ impl Modes {
             language: None,
             matches: None,
             staged: None,
+            site: None,
         }
     }
 
@@ -116,10 +150,12 @@ impl Modes {
         &mut self,
         ui: &mut Ui,
         store: &PrototypeStore,
-        editing: Option<(Rows<'_>, Row<'_>)>,
+        rows: Rows<'_>,
+        location: Option<&Location>,
+        editing: Option<Row<'_>>,
         labels: Option<&CatalogLabels>,
     ) -> Option<Edit> {
-        let current = if let Some((_, row)) = editing {
+        let current = if let Some(row) = editing {
             let m = row.local()?;
             let key = m.process?;
             if let Err(error) = key.check(store, m.machine?) {
@@ -153,9 +189,22 @@ impl Modes {
             let mode = key.get(store).ok()?;
             ui.strong(caption(mode));
             details(ui, key, mode);
-            operating_point(ui, mode);
+            let revision = rows.inputs_version().max(rows.planning_version());
+            if self
+                .site
+                .as_ref()
+                .is_some_and(|i| i.location.as_ref() != location || i.revision != revision)
+            {
+                self.site = None;
+            }
+            let current_site = self.site.get_or_insert_with(|| Inspection {
+                location: location.cloned(),
+                revision,
+                site: rows.process_site(store, mode, location),
+            });
+            operating_point(ui, mode, &current_site.site);
             let select = || Edit::Select(SelectionEdit::Process(key.clone()));
-            if let Some((rows, row)) = editing {
+            if let Some(row) = editing {
                 let changed = current != Some(key) || mode.machine() != row.local()?.machine?;
                 if let Some(edit) = self.trial.apply(ui, store, rows, row, changed, select) {
                     return Some(edit);
@@ -191,6 +240,7 @@ impl Modes {
                     .clicked()
                 {
                     self.staged = Some(key.clone());
+                    self.site = None;
                     self.trial.0 = None;
                 }
             },

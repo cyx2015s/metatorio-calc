@@ -274,12 +274,10 @@
           </button>
         {/if}
       {/each}
-      {#if entry.mechanic.fluid !== undefined && !fields.fluid}
-        {#if fields.pending}
-          <span class="sub">等待设备原型</span>
-        {:else}
-          <span class="sub" title="使用对应类别的燃料转换机制供能">燃料 · {detail?.burner_fuel_categories.join(" / ")}</span>
-        {/if}
+      {#if fields.convertedFuel}
+        <span class="sub" title="使用对应类别的燃料转换机制供能">燃料 · {detail?.burner_fuel_categories.join(" / ")}</span>
+      {:else if fields.pending && entry.mechanic.fluid !== undefined && !fields.fluid}
+        <span class="sub">等待设备原型</span>
       {/if}
       {#if fields.modules}
         <SecondaryMenu title="插件与插件塔" onOpenChange={(open) => menuChanged("modules", open)}>

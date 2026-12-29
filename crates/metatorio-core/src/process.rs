@@ -323,7 +323,7 @@ impl Physical for Process {
             return Err(format!("设备 {} 缺少有效占地", machine.id));
         }
         let area = crate::expand::entity_area(store, &machine.id).unwrap_or(0.);
-        let heat = entity.heating_energy().amount * 60.;
+        let heat = crate::expand::entity_heating(device);
         if !area.is_finite() || area <= 0. || !heat.is_finite() || heat < 0. {
             return Err(format!("设备 {} 的占地或供暖无效", machine.id));
         }

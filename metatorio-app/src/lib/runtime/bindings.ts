@@ -37,8 +37,8 @@ export const commands = {
 	suggest: (contextId: string, flow: DualVar_Deserialize, provider: string | null) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow, provider }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
-	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process }),
-	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker) => __TAURI_INVOKE<MechanicOptions | null>("mechanic_options", { request, mechanic, field }),
+	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey, location: Location | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
+	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
@@ -104,7 +104,7 @@ export const events = {
 /* Constants */
 export const MECHANIC_FLOW_BATCH_LIMIT = 512 as const;
 
-export const PRODUCTION_FORMS = [{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"recipe","label":"配方","selectors":[{"catalog":"recipe","graded":true,"label":"配方","picker":null,"role":"recipe","title":"选择配方"},{"catalog":"machine","graded":true,"label":"制造机","picker":"machine","role":"machine","title":"选择机器"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"mining","label":"采矿","selectors":[{"catalog":"resource","graded":false,"label":"资源","picker":"resource","role":"resource","title":"选择资源"},{"catalog":"mining-machine","graded":true,"label":"采矿机","picker":"machine","role":"machine","title":"选择采矿机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"spoil","label":"变质","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":"item","role":"item","title":"选择会变质的物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"plant","label":"种植","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":"item","role":"item","title":"选择种子"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"item-fuel","label":"物品燃料","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":"item","role":"item","title":"选择燃料"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"太空物流","kind":"item-launch","label":"火箭发射","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":"item","role":"item","title":"选择发射物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"generator","label":"发电机","selectors":[{"catalog":"generator","graded":true,"label":"发电机","picker":"machine","role":"machine","title":"选择发电机"},{"catalog":"fluid","graded":false,"label":"流体","picker":"working-fluid","role":"fluid","title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"boiler","label":"锅炉","selectors":[{"catalog":"boiler","graded":true,"label":"锅炉","picker":"machine","role":"machine","title":"选择锅炉"},{"catalog":"fluid","graded":false,"label":"流体","picker":"working-fluid","role":"fluid","title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"reactor","label":"反应堆","selectors":[{"catalog":"reactor","graded":true,"label":"反应堆","picker":"machine","role":"machine","title":"选择反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"fusion-reactor","label":"聚变反应堆","selectors":[{"catalog":"fusion-reactor","graded":true,"label":"聚变反应堆","picker":"machine","role":"machine","title":"选择聚变反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fusion-generator","label":"聚变发电机","selectors":[{"catalog":"fusion-generator","graded":true,"label":"聚变发电机","picker":"machine","role":"machine","title":"选择聚变发电机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"solar","label":"太阳能","selectors":[{"catalog":"solar-panel","graded":true,"label":"太阳能板","picker":"machine","role":"machine","title":"选择太阳能板"},{"catalog":"accumulator","graded":true,"label":"蓄电器","picker":null,"role":"accumulator","title":"选择蓄电器"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-fuel","label":"流体燃料","selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":"working-fluid","role":"fluid","title":"选择热值流体（燃料）"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-heat","label":"流体热","selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":"working-fluid","role":"fluid","title":"选择提热流体"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"地格处理","kind":"tile-dispose","label":"地格销毁","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":"item","role":"item","title":"选择物品"},{"catalog":"tile","graded":false,"label":"地格","picker":null,"role":"tile","title":"选择可销毁物品的地格"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"virtual-science","label":"虚拟科研","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":"item","role":"item","title":"选择科研包"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"","kind":"process","label":"生产方式","selectors":[{"catalog":"entity","graded":false,"label":"生产方式","picker":null,"role":"process","title":"选择生产方式"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"rocket-export","label":"火箭发运","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":"item","role":"item","title":"选择火箭发运物品"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"orbital-drop","label":"轨道投送","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":"item","role":"item","title":"选择轨道投送物品"}]}] as const;
+export const PRODUCTION_FORMS = [{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"recipe","label":"配方","selectors":[{"catalog":"recipe","graded":true,"label":"配方","picker":null,"role":"recipe","selects_work":true,"title":"选择配方"},{"catalog":"machine","graded":true,"label":"制造机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择机器"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"mining","label":"采矿","selectors":[{"catalog":"resource","graded":false,"label":"资源","picker":{"prototype":"resource"},"role":"resource","selects_work":true,"title":"选择资源"},{"catalog":"mining-machine","graded":true,"label":"采矿机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择采矿机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"spoil","label":"变质","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择会变质的物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"plant","label":"种植","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择种子"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"item-fuel","label":"物品燃料","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择燃料"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"太空物流","kind":"item-launch","label":"火箭发射","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择发射物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"generator","label":"发电机","selectors":[{"catalog":"generator","graded":true,"label":"发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择发电机"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"boiler","label":"锅炉","selectors":[{"catalog":"boiler","graded":true,"label":"锅炉","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择锅炉"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"reactor","label":"反应堆","selectors":[{"catalog":"reactor","graded":true,"label":"反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"fusion-reactor","label":"聚变反应堆","selectors":[{"catalog":"fusion-reactor","graded":true,"label":"聚变反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fusion-generator","label":"聚变发电机","selectors":[{"catalog":"fusion-generator","graded":true,"label":"聚变发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变发电机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"solar","label":"太阳能","selectors":[{"catalog":"solar-panel","graded":true,"label":"太阳能板","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择太阳能板"},{"catalog":"accumulator","graded":true,"label":"蓄电器","picker":null,"role":"accumulator","selects_work":false,"title":"选择蓄电器"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-fuel","label":"流体燃料","selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择热值流体（燃料）"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-heat","label":"流体热","selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择提热流体"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"地格处理","kind":"tile-dispose","label":"地格销毁","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择物品"},{"catalog":"tile","graded":false,"label":"地格","picker":{"prototype":"tile"},"role":"tile","selects_work":false,"title":"选择可销毁物品的地格"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"virtual-science","label":"虚拟科研","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择科研包"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"","kind":"process","label":"生产方式","selectors":[{"catalog":"entity","graded":false,"label":"生产方式","picker":null,"role":"process","selects_work":false,"title":"选择生产方式"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"rocket-export","label":"火箭发运","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择火箭发运物品"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"orbital-drop","label":"轨道投送","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择轨道投送物品"}]}] as const;
 
 export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
 
@@ -1764,6 +1764,8 @@ export type DeviceControls_Deserialize = {
 	 *  from the fuel filter, even when both are present on one device.
 	 */
 	fixed_fluid?: string | null,
+	/**  The device consumes a fuel conversion, even without a direct inlet. */
+	converted_fuel: boolean,
 	input: boolean,
 	output: boolean,
 	heat?: number | null,
@@ -1782,6 +1784,8 @@ export type DeviceControls_Serialize = {
 	 *  from the fuel filter, even when both are present on one device.
 	 */
 	fixed_fluid?: string,
+	/**  The device consumes a fuel conversion, even without a direct inlet. */
+	converted_fuel: boolean,
 	input: boolean,
 	output: boolean,
 	heat: number | null,
@@ -3563,13 +3567,17 @@ export type MechanicAction = MechanicAction_Serialize | MechanicAction_Deseriali
  *  修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
  *  普通生产、带地点的生产和轨道货运共用这组操作。
  */
-export type MechanicAction_Deserialize = ({ "set-temperature": TemperatureEdit_Deserialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; module?: never; select?: never } | ({ select: SelectionEdit_Deserialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; module?: never } | ({ "set-fuel": Fuel_Deserialize | null }) & { "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; module?: never; select?: never } | ({ module: ModuleAction_Deserialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; select?: never } | ({ "set-neighbours"?: number | null }) & { "set-fuel"?: never; "set-launch"?: never; "set-temperature"?: never; module?: never; select?: never } | ({ "set-launch": LaunchChoice }) & { "set-fuel"?: never; "set-neighbours"?: never; "set-temperature"?: never; module?: never; select?: never };
+export type MechanicAction_Deserialize =
+/**  恢复从设备继承。仅当相应选择器提供有效的默认原型时可用。 */
+({ inherit: PrototypeRole }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; module?: never; select?: never } | ({ "set-temperature": TemperatureEdit_Deserialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; inherit?: never; module?: never; select?: never } | ({ select: SelectionEdit_Deserialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; inherit?: never; module?: never } | ({ "set-fuel": Fuel_Deserialize | null }) & { "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; inherit?: never; module?: never; select?: never } | ({ module: ModuleAction_Deserialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; inherit?: never; select?: never } | ({ "set-neighbours"?: number | null }) & { "set-fuel"?: never; "set-launch"?: never; "set-temperature"?: never; inherit?: never; module?: never; select?: never } | ({ "set-launch": LaunchChoice }) & { "set-fuel"?: never; "set-neighbours"?: never; "set-temperature"?: never; inherit?: never; module?: never; select?: never };
 
 /**
  *  修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
  *  普通生产、带地点的生产和轨道货运共用这组操作。
  */
-export type MechanicAction_Serialize = ({ "set-temperature": TemperatureEdit_Serialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; module?: never; select?: never } | ({ select: SelectionEdit_Serialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; module?: never } | ({ "set-fuel": Fuel_Serialize | null }) & { "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; module?: never; select?: never } | ({ module: ModuleAction_Serialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; select?: never } | ({ "set-neighbours": number | null }) & { "set-fuel"?: never; "set-launch"?: never; "set-temperature"?: never; module?: never; select?: never } | ({ "set-launch": LaunchChoice }) & { "set-fuel"?: never; "set-neighbours"?: never; "set-temperature"?: never; module?: never; select?: never };
+export type MechanicAction_Serialize =
+/**  恢复从设备继承。仅当相应选择器提供有效的默认原型时可用。 */
+({ inherit: PrototypeRole }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; module?: never; select?: never } | ({ "set-temperature": TemperatureEdit_Serialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; inherit?: never; module?: never; select?: never } | ({ select: SelectionEdit_Serialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; inherit?: never; module?: never } | ({ "set-fuel": Fuel_Serialize | null }) & { "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; inherit?: never; module?: never; select?: never } | ({ module: ModuleAction_Serialize }) & { "set-fuel"?: never; "set-launch"?: never; "set-neighbours"?: never; "set-temperature"?: never; inherit?: never; select?: never } | ({ "set-neighbours": number | null }) & { "set-fuel"?: never; "set-launch"?: never; "set-temperature"?: never; inherit?: never; module?: never; select?: never } | ({ "set-launch": LaunchChoice }) & { "set-fuel"?: never; "set-neighbours"?: never; "set-temperature"?: never; inherit?: never; module?: never; select?: never };
 
 export type MechanicId = number;
 
@@ -3591,18 +3599,26 @@ export type MechanicListAction =
 	enabled: boolean,
 } }) & { "set-order"?: never; clone?: never; remove?: never; reorder?: never };
 
-export type MechanicOptions = { kind: "machine"; names: string[] } | {
+export type MechanicOptions = MechanicOptions_Serialize | MechanicOptions_Deserialize;
+
+export type MechanicOptions_Deserialize = ({ kind: "prototype"; role: PrototypeRole; names: string[];
+/**  A separate action. Selecting this very name explicitly pins it. */
+inherited_name?: string | null }) & { inlet?: never } | {
 	kind: "module",
-} & ModuleOptions | { kind: "resource"; names: string[] } | { kind: "item"; names: string[] } | { kind: "fluid"; names: string[] } | { kind: "launch-silo"; names: string[] };
+} & ModuleOptions | ({ kind: "fuel"; inlet: Inlet; names: string[] }) & { inherited_name?: never; role?: never } | ({ kind: "launch-silo"; names: string[] }) & { inherited_name?: never; inlet?: never; role?: never };
+
+export type MechanicOptions_Serialize = ({ kind: "prototype"; role: PrototypeRole; names: string[];
+/**  A separate action. Selecting this very name explicitly pins it. */
+inherited_name?: string }) & { inlet?: never } | {
+	kind: "module",
+} & ModuleOptions | ({ kind: "fuel"; inlet: Inlet; names: string[] }) & { inherited_name?: never; role?: never } | ({ kind: "launch-silo"; names: string[] }) & { inherited_name?: never; inlet?: never; role?: never };
 
 /**  A field address, independent of the host UI, machine ID and location. */
-export type MechanicPicker = "machine" | "resource" | "module" | { "beacon-module": {
+export type MechanicPicker =
+/**  Query a single installed component by its edit address. */
+({ prototype: PrototypeRole }) & { "beacon-module"?: never } | "module" | ({ "beacon-module": {
 	beacon: number,
-} } | "fuel" |
-/**  The row's item (including seeds and cargo), never a machine's fuel. */
-"item" |
-/**  Working fluid for a machine or the input of a fluid conversion. */
-"working-fluid" | "launch-silo";
+} }) & { prototype?: never } | "fuel" | "launch-silo";
 
 export type MechanicPreview = MechanicPreview_Serialize | MechanicPreview_Deserialize;
 
@@ -4179,29 +4195,63 @@ export type ProcessOption_Serialize = {
 };
 
 /**
- *  A single installed operating point at rated load, before site-specific
- *  heating. Returns retain their signed input and output even at zero net.
+ *  A single installed operating point at rated load. Keep ambient heating
+ *  separate from the rated column, and gross returns even at zero net.
  */
 export type ProcessPreview = ProcessPreview_Serialize | ProcessPreview_Deserialize;
 
 /**
- *  A single installed operating point at rated load, before site-specific
- *  heating. Returns retain their signed input and output even at zero net.
+ *  A single installed operating point at rated load. Keep ambient heating
+ *  separate from the rated column, and gross returns even at zero net.
  */
 export type ProcessPreview_Deserialize = {
+	site: ProcessSite_Deserialize,
 	machine: IdWithQuality,
 	net: ([DualVar_Deserialize, number | null])[],
 	returns: ([DualVar_Deserialize, number | null, number | null])[],
 };
 
 /**
- *  A single installed operating point at rated load, before site-specific
- *  heating. Returns retain their signed input and output even at zero net.
+ *  A single installed operating point at rated load. Keep ambient heating
+ *  separate from the rated column, and gross returns even at zero net.
  */
 export type ProcessPreview_Serialize = {
+	site: ProcessSite_Serialize,
 	machine: IdWithQuality,
 	net: ([DualVar_Serialize, number | null])[],
 	returns: ([DualVar_Serialize, number | null, number | null])[],
+};
+
+/**
+ *  Check the physical site even in a relaxed search. An explicit
+ *  relaxation changes admission, never the site's heating requirement.
+ */
+export type ProcessSite = ProcessSite_Serialize | ProcessSite_Deserialize;
+
+/**
+ *  Check the physical site even in a relaxed search. An explicit
+ *  relaxation changes admission, never the site's heating requirement.
+ */
+export type ProcessSite_Deserialize = {
+	planet?: string | null,
+	surface?: string | null,
+	heating_watts: number | null,
+	missing_tile?: string | null,
+	machine_allowed: boolean,
+	ignore_surface_conditions: boolean,
+};
+
+/**
+ *  Check the physical site even in a relaxed search. An explicit
+ *  relaxation changes admission, never the site's heating requirement.
+ */
+export type ProcessSite_Serialize = {
+	planet: string | null,
+	surface: string | null,
+	heating_watts: number | null,
+	missing_tile: string | null,
+	machine_allowed: boolean,
+	ignore_surface_conditions: boolean,
 };
 
 /**
@@ -4727,6 +4777,9 @@ export type PrototypeDetail_Serialize = {
 	quality_module_speed: number | null,
 	quality_module_productivity: number | null,
 } & EditorFacts_Serialize;
+
+/**  Component address shared by the form, eligibility query and edit. */
+export type PrototypeRole = "machine" | "recipe" | "item" | "accumulator" | "fluid" | "tile" | "resource" | "process";
 
 export type ProviderDescriptor = {
 	id: string,

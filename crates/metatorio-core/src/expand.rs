@@ -187,13 +187,18 @@ pub fn mechanic_heating_components(ctx: &Context, fields: MechanicComponents<'_>
     Some(heating_load(ctx, &fields, cells))
 }
 
+/// Per installed entity, on a surface requiring ambient heat.
+pub fn entity_heating(record: metatorio_data::store::PrototypeRecord<'_>) -> f64 {
+    record
+        .component::<EntityComponent>()
+        .map_or(0., |entity| entity.heating_energy().amount * 60.)
+}
+
 fn heating_load(ctx: &Context, fields: &MechanicComponents<'_>, cells: f64) -> f64 {
     if !ctx.game.entities_require_heating {
         return 0.;
     }
-    let entity = |name: &str| {
-        entity_component(ctx, name).map_or(0., |entity| entity.heating_energy().amount * 60.)
-    };
+    let entity = |name: &str| ctx.prototype.entity(name).map_or(0., entity_heating);
     if let Some(heat) = equipment_load(ctx.prototype, fields, cells, entity) {
         return heat;
     }

@@ -1,6 +1,6 @@
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
 import { mechanicKindLabels } from './presentation';
-import { selectors, type PrototypeField } from './editor';
+import { selectors, isCargoKind, type PrototypeField } from './editor';
 import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
@@ -9,7 +9,7 @@ import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
 export type MechanicPickKind = PrototypeField | 'module' | 'beacon' | 'beacon-module';
-type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'disposalTilesOnly' | 'initialName' | 'initialQuality'>>;
+type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'inherit' | 'initialName' | 'initialQuality'>>;
 const preset = (value?: IdWithQuality) => ({ initialName: value?.id, initialQuality: value?.quality });
 
 export interface MechanicFlowSelection {
@@ -72,15 +72,18 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
       options: PickerOptions = {}) {
       if (!ready()) return;
       pending = null;
+      const guarded = async (apply: () => void) => {
+        if (!sameProject()) return showNotice("项目或游戏数据已更换，请重新选择");
+        try {
+          await apply();
+        } catch (error) {
+          showNotice(diagnosticFrom(error).message);
+        }
+      };
+      const inherit = options.inherit;
       ui.select({kind, title, kinds: [], ...options,
-        async onSelect(name, quality) {
-          if (!sameProject()) return showNotice("项目或游戏数据已更换，请重新选择");
-          try {
-            await onSelect(name, quality);
-          } catch (error) {
-            showNotice(diagnosticFrom(error).message);
-          }
-        },
+        inherit: inherit && {...inherit, apply: () => guarded(inherit.apply)},
+        onSelect: (name, quality) => guarded(() => onSelect(name, quality)),
       });
     }
     async function review(edit: FieldChange) {
@@ -152,19 +155,24 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         const options = picker === null ? null
           : await mechanicOptions(runtime.previewRequest(scope), mechanic, picker);
         if (!ready()) return;
-        if (picker === "machine" && !options) return showNotice("机制类型已改变，请刷新后重试");
-        if (options && options.kind !== role) return showNotice("选择条件已改变，请刷新后重试");
-        if (options && !options.names.length) return showNotice("当前目录没有符合条件的" + label);
-        const work = role === "recipe" || role === "resource";
-        return openSelector(catalog, work ? workTitle(title) : title, async (name, quality) => {
+        if (options && (options.kind !== "prototype" || options.role !== role))
+          return showNotice("选择条件已改变，请刷新后重试");
+        if (options && !options.names.length) return showNotice("当前配置下没有可用的" + label);
+        const inherited = options?.inherited_name;
+        // A prototype marked as inherited has no stored name. Choosing
+        // that same name in the grid pins it rather than clearing the slot.
+        const inherit = inherited ? {
+          label: runtime.localizedName(catalog, inherited), active: !value,
+          apply: () => review(commands.inheritPrototype(mechanic, field.role)),
+        } : undefined;
+        return openSelector(catalog, field.selects_work ? workTitle(title) : title, async (name, quality) => {
           const change = commands.prototypeEdit(mechanic, field, name, quality);
-          if (work || role === "machine") await review(change);
-          else await change.apply();
+          if (isCargoKind(m.type)) await change.apply();
+          else await review(change);
         }, {
-          ...(typeof value === "string" ? {initialName: value} : preset(value)),
-          allowedNames: options?.names,
-          disposalTilesOnly: role === "tile",
-          kinds: ["machine", "resource", "tile"].includes(role) ? [{kind: catalog, label}] : [],
+          ...(typeof value === "string" ? {initialName: value || undefined} : preset(value)),
+          allowedNames: options?.names, inherit,
+          kinds: [{kind: catalog, label}],
         });
       }
       switch (role) {
@@ -248,9 +256,9 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     try {
       const inlet = await mechanicOptions(runtime.previewRequest(scope), mechanic, "fuel");
       if (!ready()) return;
-      if (inlet?.kind !== "item" && inlet?.kind !== "fluid")
+      if (inlet?.kind !== "fuel")
         return showNotice("当前设备没有可选的燃料入口");
-      const { kind, names } = inlet;
+      const { inlet: kind, names } = inlet;
       if (!names.length) {
         return showNotice(kind === "item"
           ? "当前目录没有符合设备要求的物品燃料"

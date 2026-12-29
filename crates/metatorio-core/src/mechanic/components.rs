@@ -421,7 +421,19 @@ impl<'a> MechanicComponents<'a> {
     /// Neither an empty fluid name nor a default temperature proves there
     /// is a working-fluid inlet on the installed entity.
     pub fn has_working_fluid(self, store: Option<&PrototypeStore>) -> bool {
-        self.fluid.is_some() && !self.device(store).burner_generator()
+        self.fluid.is_some() && self.device(store).burner_generator().is_none()
+    }
+
+    /// Some machines draw category energy from a separate fuel conversion.
+    /// This is independent of both the working medium and a direct fuel slot.
+    pub fn converted_fuel<'s>(self, store: &'s PrototypeStore) -> Option<&'s [String]> {
+        Some(
+            &self
+                .device(Some(store))
+                .burner_generator()?
+                .burner
+                .fuel_categories,
+        )
     }
 
     /// Positive evidence that this equipment cannot take a direct fuel.
@@ -517,11 +529,11 @@ struct Device<'a> {
 }
 
 impl<'a> Device<'a> {
-    fn burner_generator(&self) -> bool {
-        self.kind == MechanicKind::Generator
-            && self
-                .record
-                .is_some_and(|r| r.component::<BurnerGeneratorComponent>().is_some())
+    fn burner_generator(&self) -> Option<&'a BurnerGeneratorComponent> {
+        if self.kind != MechanicKind::Generator {
+            return None;
+        }
+        self.record?.component()
     }
 
     fn source(&self) -> Option<&'a EnergySource> {
@@ -547,7 +559,7 @@ impl<'a> Device<'a> {
         fluid_fuel: Option<(&str, I)>,
     ) -> TemperatureSlots<I, H> {
         let source = self.source();
-        let input = input.filter(|_| !self.burner_generator());
+        let input = input.filter(|_| self.burner_generator().is_none());
         let output = output.filter(|_| {
             self.record
                 .and_then(|r| r.component::<BoilerComponent>())

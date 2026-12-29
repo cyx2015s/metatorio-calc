@@ -665,6 +665,26 @@ macro_rules! selection_edits {
                 metatorio_core::ProcessKey,
             ),
         }
+
+        /// Component address shared by the form, eligibility query and edit.
+        #[cfg_attr(feature = "specta", derive(specta::Type))]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        #[serde(rename_all = "snake_case")]
+        pub enum PrototypeRole {
+            $( $graded, )+
+            $( $named, )+
+            Process,
+        }
+
+        impl SelectionEdit {
+            pub fn role(&self) -> PrototypeRole {
+                match self {
+                    $( Self::$graded(_) => PrototypeRole::$graded, )+
+                    $( Self::$named(_) => PrototypeRole::$named, )+
+                    Self::Process(_) => PrototypeRole::Process,
+                }
+            }
+        }
     };
 }
 
@@ -676,6 +696,8 @@ metatorio_core::production_roles!(selection_edits);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MechanicAction {
+    /// 恢复从设备继承。仅当相应选择器提供有效的默认原型时可用。
+    Inherit(PrototypeRole),
     SetTemperature(TemperatureEdit),
     Select(
         #[serde(deserialize_with = "named_input")]

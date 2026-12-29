@@ -77,6 +77,7 @@ export function controls(m: Mechanic, detail: EditorFacts | null | undefined, co
   const launch = m.launch !== undefined;
   return {
     pickers, pending, input, output, heat, acceptsFuel, fuelTemperature,
+    convertedFuel: installed?.converted_fuel === true,
     fluid, workingFluid, inheritsFluid, neighbours, defaultNeighbours: template?.default_neighbours, accumulator, launch,
     modules: m.modules !== undefined,
     settings: !!fuel || acceptsFuel || input || output || heat !== null || neighbours || !!accumulator || launch,

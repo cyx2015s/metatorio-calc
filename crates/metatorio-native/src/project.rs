@@ -269,6 +269,14 @@ impl<'a> RowText<'a> for Row<'a> {
                 if let Some(tile) = m.tile {
                     parts.push(format!("地格 {tile}"));
                 }
+                if let Some(categories) = store.and_then(|store| m.converted_fuel(store)) {
+                    parts.push(format!("燃料转换 {}", categories.join(" / ")));
+                }
+                if m.fluid.is_some_and(String::is_empty)
+                    && let Some(default) = store.and_then(|store| m.inlet_filter(store))
+                {
+                    parts.push(format!("流体 {default}（跟随设备）"));
+                }
                 if let Some(fluid) = m.fluid
                     && fluid != self.title()
                     && !fluid.is_empty()

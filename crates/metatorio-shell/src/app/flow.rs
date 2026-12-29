@@ -162,11 +162,12 @@ pub async fn universe_sources(
     .await
 }
 
-/// A single installed operating point at rated load, before site-specific
-/// heating. Returns retain their signed input and output even at zero net.
+/// A single installed operating point at rated load. Keep ambient heating
+/// separate from the rated column, and gross returns even at zero net.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, serde::Serialize)]
 pub struct ProcessPreview {
+    pub site: metatorio_runtime::editor::ProcessSite,
     pub machine: metatorio_core::IdWithQuality,
     pub net: Vec<(DualVar, f64)>,
     pub returns: Vec<(DualVar, f64, f64)>,
@@ -176,6 +177,7 @@ pub async fn process_preview(
     host: &Arc<dyn Host>,
     request: PreviewRequest,
     process: metatorio_core::ProcessKey,
+    location: Option<metatorio_core::Location>,
 ) -> Result<ProcessPreview, String> {
     // Unlike a saved row, a menu option can only originate from an
     // installed catalog. Never silently substitute a cold/new installation.
@@ -183,12 +185,21 @@ pub async fn process_preview(
         return Err("生产方式目录尚未同步，请刷新后重新选择".into());
     }
     let task = request.pin_rows(host.state(), []).await?;
-    let mode = process.get(task.store())?;
-    Ok(ProcessPreview {
-        machine: mode.machine().clone(),
-        net: mode.net().iter().map(|(k, v)| (k.clone(), *v)).collect(),
-        returns: mode.returns().to_vec(),
+    tokio::task::spawn_blocking(move || {
+        let mode = process.get(task.store())?;
+        let rows = task.scope().ok_or(STALE_VIEW)?;
+        if rows.planning_version() > request.revision {
+            return Err(STALE_VIEW.into());
+        }
+        Ok(ProcessPreview {
+            site: rows.process_site(task.store(), mode, location.as_ref())?,
+            machine: mode.machine().clone(),
+            net: mode.net().iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            returns: mode.returns().to_vec(),
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Trial exactly the requested field edit. Check the editor's original

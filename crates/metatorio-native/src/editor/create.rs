@@ -114,7 +114,14 @@ impl Panel {
                 action = ScrollArea::vertical()
                     .id_salt(("new-production", self.selected.is_some()))
                     .max_height(height)
-                    .show(ui, |ui| self.choose(ui, store, labels))
+                    .show(ui, |ui| {
+                        self.choose(
+                            ui,
+                            self.scope.rows(state).expect("guarded scope"),
+                            store,
+                            labels,
+                        )
+                    })
                     .inner;
             });
         let close = !submitting && action.is_none() && (close || modal.should_close());
@@ -149,6 +156,7 @@ impl Panel {
     fn choose(
         &mut self,
         ui: &mut Ui,
+        rows: crate::project::Rows<'_>,
         store: Option<&PrototypeStore>,
         labels: Option<&metatorio_shell::app::CatalogLabels>,
     ) -> Option<AppMessage> {
@@ -190,7 +198,14 @@ impl Panel {
         let store = store?;
         match form.kind {
             ActivityKind::Local(kind) => {
-                let edit = self.modes.as_mut()?.show(ui, store, None, labels)?;
+                let edit = self.modes.as_mut()?.show(
+                    ui,
+                    store,
+                    rows,
+                    self.location.as_ref(),
+                    None,
+                    labels,
+                )?;
                 self.local(NewMechanic::new(kind).with(edit))
             }
             ActivityKind::Cargo(direction) => {

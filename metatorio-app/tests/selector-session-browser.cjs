@@ -118,7 +118,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
       let release, reject, addressed;
       ipc.invoke = (command, args) => {
-        if (command !== 'mechanic_options' || args.field !== 'machine') return invoke(command, args);
+        if (command !== 'mechanic_options' || args.field?.prototype !== 'machine') return invoke(command, args);
         addressed = args;
         return new Promise((resolve, fail) => { release = resolve; reject = fail; });
       };
@@ -134,7 +134,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
           throw Error('missing or unrelated device options for #' + id);
         invalidate?.();
         if (failure) reject(new Error(failure));
-        else release({kind:'machine',names:['allowed-' + id]});
+        else release({kind:'prototype',role:'machine',names:['allowed-' + id]});
         await pending;
       };
       try {
@@ -155,13 +155,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
             throw Error('missing device catalog label: ' + kind);
           return [kind, allowedNames];
         });
-        return {processPickers, disposal:dispose.disposalTilesOnly, requests:prior, machines, messages, notices};
+        return {processPickers, disposal:dispose.allowedNames, requests:prior, machines, messages, notices};
       } finally {
         ipc.invoke = invoke;
       }
     }, deviceCatalogs.map(([id]) => id));
     assert.equal(shared.processPickers, 0, 'a process has no free-standing tile or machine edit');
-    assert.equal(shared.disposal, true);
+    assert.deepEqual(shared.disposal, ['lava']);
     assert.equal(shared.requests, 1, 'a stale asynchronous picker must not open');
     assert.deepEqual(shared.notices, [], 'a retired device query cannot post an error on a new context');
     assert.deepEqual(shared.machines, deviceCatalogs.map(([id, catalog]) => [catalog, ['allowed-' + id]]));
@@ -248,7 +248,12 @@ async function checkProcessEdits(browser, url) {
         if (!mode) throw Error('no such operating point');
         const plate = {Item:{id:'iron-plate',quality:'rare'}};
         const water = {Fluid:{name:'water',temperature:[15,15]}};
-        const result = {machine:mode.machine,net:[[plate,-1],['Electricity',-25]],
+        const site = args.location
+          ? {planet:args.location.name, surface:null, heating_watts:0, missing_tile:'deepwater',
+            machine_allowed:true, ignore_surface_conditions:true}
+          : {planet:'aquilo', surface:null, heating_watts:1500, missing_tile:null,
+            machine_allowed:false, ignore_surface_conditions:false};
+        const result = {site,machine:mode.machine,net:[[plate,-1],['Electricity',-25]],
           returns:key.id === 'cycle' ? [[plate,-20,19],[water,-2,2]] : []};
         if (game.hold) {
           const pending = game.hold;
@@ -293,8 +298,8 @@ async function checkProcessEdits(browser, url) {
   await inspect.focus();
   await page.keyboard.press('Enter');
   await point.getByText('-25 W',{exact:true}).waitFor();
-  assert.match(await point.textContent(), /不含地点供暖/);
-  assert.deepEqual(await reads(), [{request:{...guard(3),scope:{factory:2}},
+  assert.match(await point.textContent(), /aquilo.*不满足设备.*手工可试算.*每台还需供暖\s*1500 W/s);
+  assert.deepEqual(await reads(), [{request:{...guard(3),scope:{factory:2}},location:null,
     process:{provider:'field/test',revision:3,id:'{"serial":9007199254740992}'}}]);
   await dialog.getByLabel('设备').selectOption('boiler');
   await point.waitFor({state:'detached'});
@@ -353,7 +358,10 @@ async function checkProcessEdits(browser, url) {
   await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
   await inspect.click();
   await point.getByText('-1/s',{exact:true}).waitFor();
+  assert.match(await point.textContent(), /fulgora.*缺少地格 deepwater.*已放宽地表条件/s);
+  assert.doesNotMatch(await point.textContent(), /供暖/);
   assert.deepEqual((await reads()).at(-1), {request:{...guard(6),scope:{universe:7}},
+    location:{kind:'planet',name:'fulgora'},
     process:{provider:'external',revision:4,id:'closed'}});
   assert.equal((await writes()).length,2,'a preview does not add a row');
   await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'space'}}));
@@ -368,6 +376,10 @@ async function checkProcessEdits(browser, url) {
   }}});
   await open(101);
   await dialog.getByLabel('品质').selectOption('rare');
+  await inspect.click();
+  await point.getByText('-25 W',{exact:true}).waitFor();
+  assert.deepEqual((await reads()).at(-1).location, {kind:'planet',name:'fulgora'},
+    'editing inspects this row on Fulgora even when a new row would be added in space');
   await page.evaluate(async () => { game.revision++; await game.runtime.refresh(); });
   await dialog.locator('.choice').click();
   await committed(4);
@@ -508,13 +520,16 @@ async function checkMechanicEdits(browser, url) {
         return {...facts, controls: {...facts.controls, fuel: 'item'},
           machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
       }
-      if (command === 'mechanic_options' && ['item','working-fluid'].includes(args.field) && game.conversions) {
+      if (command === 'mechanic_options' && ['item','fluid'].includes(args.field?.prototype) && game.conversions) {
         const {request, mechanic, field} = args;
         if (request.scope.factory !== 2 || request.project !== 1 || request.context_generation !== 20 ||
             request.session !== 'browser' || request.revision !== game.revision)
           throw Error('conversion picker queried the wrong frame');
-        if (field === 'item' && mechanic === 1) return {kind:'item', names:['iron-plate','steel-plate']};
-        if (field === 'working-fluid' && mechanic === 2) return {kind:'fluid', names:['steam']};
+        if (field.prototype === 'item' && mechanic === 1) return {kind:'prototype',role:'item', names:['iron-plate','steel-plate']};
+        if (field.prototype === 'fluid' && mechanic === 2) return {
+          kind:'prototype',role:'fluid', names:['steam'],
+          inherited_name:game.rows[1].mechanic.type === 'generator' ? 'steam' : undefined,
+        };
         throw Error('wrong conversion role');
       }
       if (command === 'mechanic_options' && args.field === 'fuel') {
@@ -525,7 +540,7 @@ async function checkMechanicEdits(browser, url) {
           game.fuelPending = true;
           await game.holdFuel;
         }
-        return {kind:'item', names:game.fuels ?? []};
+        return {kind:'fuel',inlet:'item', names:game.fuels ?? []};
       }
       if (command === 'mechanic_options' && args.field === 'module' && game.noModules)
         return {kind:'module', names:[], used:3, slots:4};
@@ -552,6 +567,7 @@ async function checkMechanicEdits(browser, url) {
       if ('set-fuel' in edit.action) row.fuel = edit.action['set-fuel'];
       if (row.type === 'plant' && edit.action.select?.role === 'item') row.item = edit.action.select.value;
       if (edit.action.select?.role === 'fluid') row.fluid = edit.action.select.value;
+      if (edit.action.inherit === 'fluid') row.fluid = '';
       return {revision: ++game.revision, changed: true, history: {}, commands: [], created: []};
     };
   });
@@ -798,10 +814,34 @@ async function checkMechanicEdits(browser, url) {
   await card(2).locator('.primary').click();
   await modal.waitFor();
   assert.deepEqual(await offered(), ['蒸汽']);
+  assert.equal(await modal.getByText(/跟随设备/).count(), 0, 'an independent conversion cannot inherit');
   await modal.getByRole('button',{name:'蒸汽',exact:true}).click();
   await committed(10);
   assert.deepEqual((await writes())[9], {
     edit:{mechanic:2,action:{select:{role:'fluid',value:'steam'}}},expected:guard(conversionRevision + 1),
+  });
+  const deviceRevision = await page.evaluate(async () => {
+    game.rows[1].mechanic = {type:'generator',machine:{id:'boiler',quality:'normal'},fluid:'steam',input:165};
+    game.revision++;
+    await game.runtime.refresh();
+    return game.revision;
+  });
+  const inlet = card(2).locator('[data-component="fluid"]');
+  await inlet.click();
+  await modal.getByRole('button',{name:/^跟随设备 · 蒸汽/}).click();
+  await committed(11);
+  assert.deepEqual((await writes())[10],{
+    edit:{mechanic:2,action:{inherit:'fluid'}},expected:guard(deviceRevision),
+  });
+  assert.equal(await page.evaluate(() => game.rows[1].mechanic.input),165);
+  await inlet.click();
+  const follows = modal.getByRole('button',{name:/^已跟随设备 · 蒸汽/});
+  await follows.waitFor();
+  assert.equal(await follows.isDisabled(),true);
+  await modal.getByRole('button',{name:'蒸汽',exact:true}).click();
+  await committed(12);
+  assert.deepEqual((await writes())[11],{
+    edit:{mechanic:2,action:{select:{role:'fluid',value:'steam'}}},expected:guard(deviceRevision+1),
   });
   assert.deepEqual(errors, []);
 }

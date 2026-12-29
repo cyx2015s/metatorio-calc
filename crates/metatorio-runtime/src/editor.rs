@@ -1,6 +1,7 @@
 //! Read-only, component-shaped publication for production editors.
 //! This boundary has no deserializer. Edits must use checked commands,
 //! including edits initiated by a host with an older component snapshot.
+pub use crate::PrototypeRole;
 use crate::{
     MechanicAction as Edit, MechanicId, MechanicKind, SelectionEdit,
     document::Workspace,
@@ -13,6 +14,9 @@ use crate::{
 use metatorio_core::{IdWithQuality, Location, mechanic::ComponentValues};
 use metatorio_data::store::PrototypeGroup as Group;
 use serde::Serialize;
+
+mod site;
+pub use site::ProcessSite;
 
 pub type EditorDocument = Workspace<ProductionRow, ProductionRow>;
 
@@ -94,14 +98,6 @@ macro_rules! selector_roles {
         named { $( $n:ident: $named:ident, )+ }
         $($rest:tt)*
     ) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-        #[serde(rename_all = "snake_case")]
-        pub enum PrototypeRole {
-            $( $graded, )+
-            $( $named, )+
-            Process,
-        }
-
         impl PrototypeRole {
             fn graded(self) -> bool {
                 matches!(self, $( Self::$graded )|+)
@@ -112,7 +108,7 @@ macro_rules! selector_roles {
                 self != Self::Machine || row.process.is_none()
             }
 
-            fn on(row: metatorio_core::mechanic::MechanicComponents<'_>) -> impl Iterator<Item = Self> {
+            pub(crate) fn on(row: metatorio_core::mechanic::MechanicComponents<'_>) -> impl Iterator<Item = Self> {
                 [
                     $( row.$g.map(|_| Self::$graded), )+
                     $( row.$n.map(|_| Self::$named), )+
@@ -152,6 +148,8 @@ pub struct Selector {
     /// Only these slots have row-specific eligibility. A missing result
     /// means unrestricted. A present result with no names means none.
     pub picker: Option<Pick>,
+    /// The edit may reselect the machine for the chosen work.
+    pub selects_work: bool,
     pub catalog: &'static str,
     pub label: &'static str,
     pub title: &'static str,
@@ -189,9 +187,7 @@ impl Selector {
             Recipe | Item | Fluid | Machine => true,
             Resource => record.component::<ResourceEntityComponent>().is_some(),
             Accumulator => record.component::<AccumulatorComponent>().is_some(),
-            Tile => record.component::<TileComponent>().is_some_and(|tile| {
-                metatorio_core::planet::tile_disposal(&record.name, tile).is_some()
-            }),
+            Tile => record.component::<TileComponent>().is_some(),
         }
     }
 }
@@ -208,9 +204,16 @@ pub struct Form {
     pub selectors: Vec<Selector>,
 }
 
+impl PrototypeRole {
+    pub(crate) fn selects_work(self) -> bool {
+        matches!(self, Self::Recipe | Self::Resource)
+    }
+}
+
 impl Form {
     fn select(&mut self, role: PrototypeRole, caption: &'static str) {
         use PrototypeRole::*;
+        let query = Some(Pick::Prototype(role));
         let (label, title, catalog, picker) = match role {
             Machine => {
                 let ActivityKind::Local(kind) = self.kind else {
@@ -218,32 +221,31 @@ impl Form {
                 };
                 let device =
                     crate::prototype::equipment(kind).expect("device selector needs a catalog");
-                (
-                    device.label,
-                    device.title,
-                    device.catalog,
-                    Some(Pick::Machine),
-                )
+                (device.label, device.title, device.catalog, query)
             }
             Process => ("生产方式", caption, "entity", None),
             Recipe => ("配方", caption, "recipe", None),
-            Resource => ("资源", caption, "resource", Some(Pick::Resource)),
-            Item => ("物品", caption, "item", Some(Pick::Item)),
+            Resource => ("资源", caption, "resource", query),
+            Item => ("物品", caption, "item", query),
             Fluid => {
                 let title = if self.selectors.is_empty() {
                     caption
                 } else {
                     "选择流体"
                 };
-                ("流体", title, "fluid", Some(Pick::WorkingFluid))
+                ("流体", title, "fluid", query)
             }
-            Tile => ("地格", "选择可销毁物品的地格", "tile", None),
+            Tile if self.kind == ActivityKind::Local(MechanicKind::TileDispose) => {
+                ("地格", "选择可销毁物品的地格", "tile", query)
+            }
+            Tile => ("地格", "选择地格", "tile", None),
             Accumulator => ("蓄电器", "选择蓄电器", "accumulator", None),
         };
         self.selectors.push(Selector {
             role,
             graded: role.graded(),
             picker,
+            selects_work: role.selects_work(),
             catalog,
             label,
             title,

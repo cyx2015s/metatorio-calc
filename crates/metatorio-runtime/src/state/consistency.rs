@@ -122,8 +122,7 @@ pub(super) fn apply_field(
     );
     let selection = matches!(
         action,
-        MechanicAction::Select(SelectionEdit::Recipe(_))
-            | MechanicAction::Select(SelectionEdit::Resource(_))
+        MechanicAction::Select(ref choice) if choice.role().selects_work()
     );
     if !mechanism::apply(w, id, mechanic, action, store)? {
         return Ok(false);

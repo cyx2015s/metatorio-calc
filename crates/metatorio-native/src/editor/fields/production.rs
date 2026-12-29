@@ -32,6 +32,7 @@ struct Names {
     selector: &'static Selector,
     results: Search,
     allowed: Result<Option<Vec<String>>, String>,
+    inherited: Option<String>,
     name: String,
     quality: Option<String>,
     qualities: Vec<String>,
@@ -48,10 +49,24 @@ impl Names {
                 editor_qualities(Some(store)),
             ),
         };
+        let mut inherited = None;
         let allowed = selector.picker.map_or(Ok(None), |p| {
-            p.for_content(store, row.content)
-                .map(|options| options.map(|mut o| std::mem::take(o.names_mut())))
-                .map_err(|e| e.to_string())
+            use metatorio_runtime::validate::MechanicOptions;
+            match p
+                .for_content(store, row.content)
+                .map_err(|e| e.to_string())?
+            {
+                None => Ok(None),
+                Some(MechanicOptions::Prototype {
+                    role,
+                    names,
+                    inherited_name,
+                }) if role == selector.role => {
+                    inherited = inherited_name;
+                    Ok(Some(names))
+                }
+                _ => Err("选择条件已改变，请重新打开".into()),
+            }
         });
         let mut results = Search::new(selector.group());
         results.bind(store);
@@ -59,6 +74,7 @@ impl Names {
             selector,
             results,
             allowed,
+            inherited,
             name,
             quality,
             qualities,
@@ -89,8 +105,16 @@ impl Names {
         let known = store
             .get(self.results.group, &self.name)
             .is_some_and(include);
+        if let Some(default) = &self.inherited
+            && ui
+                .selectable_label(self.name.is_empty(), format!("跟随设备 · {default}"))
+                .clicked()
+        {
+            self.name.clear();
+            trial.0 = None;
+        }
         ui.strong(if self.name.is_empty() {
-            "尚未选择"
+            self.inherited.as_deref().unwrap_or("尚未选择")
         } else {
             &self.name
         });
@@ -115,6 +139,10 @@ impl Names {
         }
         let current = self.selector.reference(row)?;
         let edit = match current {
+            Reference::Name(_, _) if self.name.is_empty() && self.inherited.is_some() => trial
+                .apply(ui, store, rows, row, true, || {
+                    Edit::Inherit(self.selector.role)
+                }),
             Reference::Name(_, edit) => {
                 trial.apply(ui, store, rows, row, valid, || edit(self.name.clone()))
             }
@@ -194,7 +222,7 @@ impl Picker {
         ui.separator();
         match &mut self.choices {
             Choices::Names(names, trial) => names.show(ui, store, rows, row, trial),
-            Choices::Modes(modes) => modes.show(ui, store, Some((rows, row)), labels),
+            Choices::Modes(modes) => modes.show(ui, store, rows, row.location, Some(row), labels),
         }
     }
 }

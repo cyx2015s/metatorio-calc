@@ -69,7 +69,10 @@ test('working inlet, heat, output and matching fluid fuel are independent', () =
     assert.equal(fired.fuelTemperature, fluid === 'oil');
   }
   const wheel = {type:'generator',machine:rated('wheel'),fluid:'obsolete',input:null};
-  const burner = controls(wheel, installed(), false);
+  // An absent fluid inlet alone cannot imply a particular energy source.
+  assert.equal(controls(wheel, installed(), false).convertedFuel, false);
+  const burner = controls(wheel, installed({converted_fuel:true}), false);
+  assert.equal(burner.convertedFuel, true);
   assert.deepEqual(roles(burner), ['machine']);
   assert(!burner.fluid && !burner.input);
   const draft = controls(wheel, null, false);
@@ -107,8 +110,9 @@ test('a primary machine is displayed once, and a secondary machine is still name
 
 test('device selectors share their prototype namespace, accessibility, quality and caption', () => {
   for (const {selectors} of PRODUCTION_FORMS) {
-    for (const {catalog, label, role, picker} of selectors) {
-      assert.equal(picker, ({machine:'machine', fluid:'working-fluid', item:'item', resource:'resource'})[role] ?? null);
+    for (const {catalog, label, role, picker, selects_work} of selectors) {
+      assert.deepEqual(picker, ['machine','fluid','item','resource','tile'].includes(role) ? {prototype:role} : null);
+      assert.equal(selects_work, ['recipe','resource'].includes(role));
       assert.equal(acceptsQuality(catalog), !['fluid', 'resource', 'tile'].includes(role));
       if (role !== 'machine') continue;
       assert(deviceCatalogs.has(catalog));

@@ -5,7 +5,7 @@
     kind: CatalogKind;
     title: string;
     kinds: { kind: CatalogKind; label: string }[];
-    disposalTilesOnly?: boolean;
+    inherit?: { label: string; active: boolean; apply: () => void };
     allowedNames?: string[];
     initialName?: string;
     initialQuality?: string;
@@ -61,7 +61,7 @@
     title,
     kindOptions = [],
     flowMode = false,
-    disposalTilesOnly,
+    inherit,
     allowedNames,
     respectAccessibility = true,
     projectDefaults = false,
@@ -78,7 +78,7 @@
     title: string;
     kindOptions?: { kind: CatalogKind; label: string }[];
     flowMode?: boolean;
-    disposalTilesOnly?: boolean;
+    inherit?: SelectorRequest["inherit"];
     /** 来自当前行的物理选择范围。省略时不过滤，空数组没有候选。 */
     allowedNames?: string[];
     /** 按项目可达性过滤（不可达条目隐藏）；项目"无视可达性"时自动跳过。
@@ -202,7 +202,6 @@
         ? entries.filter((entry) => entry.group === activeGroup)
         : entries
     ).filter((entry) => {
-      if (disposalTilesOnly && entry.kind === "tile" && !entry.tile?.destroys_dropped_items) return false;
       if (allowedNameSet && !allowedNameSet.has(entry.name)) {
         return false;
       }
@@ -660,12 +659,18 @@
     aria-label={title}
     tabindex="-1"
   >
-    {#if disposalTilesOnly}<div class="filter-hint">仅显示允许销毁物品的地格 · {visible.length} 项</div>{/if}
     <div class="modal-head">
       <div class="modal-title">
         {title}
         {#if loading}<span class="spinner"></span>{/if}
       </div>
+      {#if inherit}
+        {@const source = inherit}
+        <button class="btn ghost" disabled={source.active} onclick={() => {
+          source.apply();
+          onClose();
+        }}>{source.active ? "已跟随设备" : "跟随设备"} · {source.label}</button>
+      {/if}
       <button class="btn ghost" title="关闭选择器（Esc）" onclick={onClose}>关闭</button>
     </div>
 
@@ -895,7 +900,6 @@
 <style>
   .tile-use { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
 
-  .filter-hint { font-size: 11px; color: var(--muted); padding-bottom: 8px; }
   .selection-error { color: var(--danger); padding-top: 6px; }
 
   .backdrop {

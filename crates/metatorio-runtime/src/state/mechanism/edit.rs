@@ -204,6 +204,19 @@ impl Production<'_> {
             crate::validate::validate_mechanic_site(store, *kind, &action)?;
         }
         match action {
+            MechanicAction::Inherit(role @ crate::PrototypeRole::Fluid) => {
+                let store = self
+                    .store
+                    .ok_or(RuntimeError::InvalidOperation("恢复继承需要游戏数据"))?;
+                role.inherited_name(store, self.local()?)
+                    .ok_or(RuntimeError::InvalidOperation(
+                        "这个字段没有可继承的有效原型",
+                    ))?;
+                // Empty is the stored representation of an unbound working
+                // fluid. An explicit selection of the same name stays pinned.
+                self.set(Fluid(String::new()))
+            }
+            MechanicAction::Inherit(_) => Err(RuntimeError::InvalidOperation("这个字段不支持继承")),
             MechanicAction::SetTemperature(edit) => self.temperature(edit),
             MechanicAction::Select(SelectionEdit::Machine(machine)) => self.machine(machine),
             MechanicAction::Select(SelectionEdit::Recipe(recipe)) => self.set(Recipe(recipe)),

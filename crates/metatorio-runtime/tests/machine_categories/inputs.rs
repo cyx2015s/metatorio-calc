@@ -98,16 +98,20 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
         let fluid = matches!(kind, Kind::FluidFuel | Kind::FluidHeat);
         let (field, options, select) = if fluid {
             (
-                Pick::WorkingFluid,
-                Choices::Fluid {
+                Pick::Prototype(metatorio_runtime::PrototypeRole::Fluid),
+                Choices::Prototype {
+                    role: metatorio_runtime::PrototypeRole::Fluid,
+                    inherited_name: None,
                     names: vec![allowed.into()],
                 },
                 Select(SelectionEdit::Fluid(allowed.into())),
             )
         } else {
             (
-                Pick::Item,
-                Choices::Item {
+                Pick::Prototype(metatorio_runtime::PrototypeRole::Item),
+                Choices::Prototype {
+                    role: metatorio_runtime::PrototypeRole::Item,
+                    inherited_name: None,
                     names: vec![allowed.into()],
                 },
                 item(allowed),
@@ -438,12 +442,22 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
                 .unwrap()
                 .unwrap()
         };
-        let Choices::Machine { names } = choices(Pick::Machine) else {
+        let Choices::Prototype {
+            role: metatorio_runtime::PrototypeRole::Machine,
+            names,
+            ..
+        } = choices(Pick::Prototype(metatorio_runtime::PrototypeRole::Machine))
+        else {
             panic!()
         };
         assert!(names.contains(&original.id));
         assert!(!names.iter().any(|name| name == "pumpjack"));
-        let Choices::Resource { names } = choices(Pick::Resource) else {
+        let Choices::Prototype {
+            role: metatorio_runtime::PrototypeRole::Resource,
+            names,
+            ..
+        } = choices(Pick::Prototype(metatorio_runtime::PrototypeRole::Resource))
+        else {
             panic!()
         };
         assert!(names.iter().any(|name| name == "crude-oil"), "{names:?}");
@@ -515,11 +529,106 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
         json!({"type":"mining","machine":IdWithQuality::from("drill"),"resource":"modded-node"}),
     );
     assert_eq!(
-        Pick::Resource
+        Pick::Prototype(metatorio_runtime::PrototypeRole::Resource)
             .options(rt.context_store(P).unwrap(), first_row(&rt))
             .unwrap(),
-        Some(Choices::Resource {
+        Some(Choices::Prototype {
+            role: metatorio_runtime::PrototypeRole::Resource,
+            inherited_name: None,
             names: vec!["modded-node".into()]
         })
     );
+}
+
+#[test]
+fn explicit_pin_and_device_default_are_distinct_and_only_a_valid_default_can_be_restored() {
+    use metatorio_runtime::PrototypeRole::{Fluid, Machine};
+    use validate::{MechanicOptions, MechanicPicker};
+    for target in [Factory(F), Universe(U)] {
+        let mut rt = game(json!({"type":"generator","generator":IdWithQuality::from("engine")}));
+        let inspect = |rt: &Runtime| {
+            let row = rt
+                .state()
+                .read_scope(P, target)
+                .unwrap()
+                .row(0)
+                .local()
+                .unwrap();
+            row.fluid.unwrap().clone()
+        };
+        assert_eq!(inspect(&rt), "");
+        rt.dispatch(edit(target, Select(SelectionEdit::Fluid("steam".into()))))
+            .unwrap();
+        let rows = rt.state().read_scope(P, target).unwrap();
+        let row = rows.row(0);
+        let store = rt.context_store(P).unwrap();
+        let options = MechanicPicker::Prototype(Fluid)
+            .for_content(store, row.content)
+            .unwrap();
+        assert!(
+            matches!(options, Some(MechanicOptions::Prototype { role: Fluid, inherited_name: Some(ref name), .. }) if name == "steam")
+        );
+        let reset = MechanicAction::Inherit(Fluid);
+        let trial = rows
+            .preview_local_edit(store, row.id, reset.clone())
+            .unwrap();
+        assert!(trial.changed && trial.cleared_fields.is_empty() && trial.issues.is_empty());
+        assert_eq!(inspect(&rt), "steam");
+        assert!(
+            rt.dispatch(edit(target, MechanicAction::Inherit(Machine)))
+                .is_err()
+        );
+        assert!(
+            rt.dispatch(edit(target, Select(SelectionEdit::Fluid(String::new()))))
+                .is_err()
+        );
+        rt.dispatch(edit(target, reset.clone())).unwrap();
+        assert_eq!(inspect(&rt), "");
+        rt.undo().unwrap();
+        assert_eq!(inspect(&rt), "steam");
+        rt.redo().unwrap();
+        assert_eq!(inspect(&rt), "");
+        rt.dispatch(edit(
+            target,
+            Select(SelectionEdit::Machine("unfiltered-engine".into())),
+        ))
+        .unwrap();
+        rt.dispatch(edit(target, Select(SelectionEdit::Fluid("water".into()))))
+            .unwrap();
+        assert!(rt.dispatch(edit(target, reset)).is_err());
+        assert_eq!(inspect(&rt), "water");
+    }
+}
+
+#[test]
+fn a_working_fluid_picker_preserves_the_heat_grade_until_the_user_resets_it() {
+    use metatorio_runtime::PrototypeRole::Fluid;
+    use validate::MechanicPicker;
+    for target in [Factory(F), Universe(U)] {
+        let mut rt = game(json!({"type":"fluid-heat","fluid":"steam","temperature":165}));
+        let offered = |rt: &Runtime| {
+            let row = rt.state().read_scope(P, target).unwrap().row(0);
+            let store = rt.context_store(P).unwrap();
+            MechanicPicker::Prototype(Fluid)
+                .for_content(store, row.content)
+                .unwrap()
+                .unwrap()
+                .names_mut()
+                .clone()
+        };
+        assert_eq!(offered(&rt), ["steam"]);
+        let water = Select(SelectionEdit::Fluid("water".into()));
+        assert!(rt.dispatch(edit(target, water.clone())).is_err());
+        assert!(
+            rt.dispatch(edit(target, MechanicAction::Inherit(Fluid)))
+                .is_err()
+        );
+        rt.dispatch(edit(
+            target,
+            MechanicAction::SetTemperature(TemperatureEdit::Input(None)),
+        ))
+        .unwrap();
+        assert_eq!(offered(&rt), ["steam", "water"]);
+        rt.dispatch(edit(target, water)).unwrap();
+    }
 }

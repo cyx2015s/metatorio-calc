@@ -19,6 +19,20 @@ use crate::dual_var::DualVar;
 use crate::id::{IdWithQuality, NORMAL_QUALITY};
 use crate::prim_var::Flow;
 
+/// Heating is a property of the physical environment. A planning
+/// preference that relaxes placement cannot turn it off.
+pub fn requires_heating(
+    store: &PrototypeStore,
+    planet: Option<&str>,
+    surface: Option<&str>,
+) -> bool {
+    surface.is_none()
+        && planet
+            .and_then(|name| store.get(PrototypeGroup::Planet, name))
+            .and_then(|record| record.component::<PlanetComponent>())
+            .is_some_and(|planet| planet.entities_require_heating)
+}
+
 /// 地面使用资源实体；太空平台仅使用当前地点轨道可采集的星块物品。
 pub fn implicit_source_flows(store: &PrototypeStore, planet: &str, surface: Option<&str>) -> Flow {
     if is_space_platform(surface) {

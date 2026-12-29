@@ -418,10 +418,10 @@ fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
             }))
         );
         for other in [
-            Pick::Resource,
+            Pick::Prototype(metatorio_runtime::PrototypeRole::Resource),
             Pick::BeaconModule { beacon: 1 },
             Pick::Fuel,
-            Pick::WorkingFluid,
+            Pick::Prototype(metatorio_runtime::PrototypeRole::Fluid),
         ] {
             assert!(other.options(store, row).is_err(), "{other:?}");
         }
@@ -446,8 +446,12 @@ fn world_picker_uses_the_committed_recipient_and_real_quality_capacity() {
         ..Default::default()
     });
     assert_eq!(
-        Pick::Resource.options(store, drill.components()).unwrap(),
-        Some(Choices::Resource {
+        Pick::Prototype(metatorio_runtime::PrototypeRole::Resource)
+            .options(store, drill.components())
+            .unwrap(),
+        Some(Choices::Prototype {
+            role: metatorio_runtime::PrototypeRole::Resource,
+            inherited_name: None,
             names: vec!["ore".into()]
         })
     );
@@ -466,7 +470,9 @@ fn world_picker_keeps_a_boilers_working_fluid_separate_from_its_fuel() {
     for (machine, water, oil) in [
         (
             "b",
-            Some(Choices::Fluid {
+            Some(Choices::Prototype {
+                role: metatorio_runtime::PrototypeRole::Fluid,
+                inherited_name: Some("water".into()),
                 names: vec!["water".into()],
             }),
             vec!["oil".to_string()],
@@ -478,14 +484,17 @@ fn world_picker_keeps_a_boilers_working_fluid_separate_from_its_fuel() {
             ..Default::default()
         });
         assert_eq!(
-            Pick::WorkingFluid
+            Pick::Prototype(metatorio_runtime::PrototypeRole::Fluid)
                 .options(&store, boiler.components())
                 .unwrap(),
             water
         );
         assert_eq!(
             Pick::Fuel.options(&store, boiler.components()).unwrap(),
-            Some(Choices::Fluid { names: oil })
+            Some(Choices::Fuel {
+                inlet: metatorio_runtime::prototype::Inlet::Fluid,
+                names: oil
+            })
         );
     }
 }

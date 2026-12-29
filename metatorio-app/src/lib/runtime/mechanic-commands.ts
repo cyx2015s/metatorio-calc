@@ -118,6 +118,10 @@ export class MechanicCommands {
     return this.proposal(mechanic, { select });
   }
 
+  inheritPrototype(mechanic: MechanicId, role: Selector["role"]): FieldChange {
+    return this.proposal(mechanic, { inherit: role });
+  }
+
   async setProcess(mechanic: MechanicId, key: ProcessKey) {
     await this.commitMechanic(mechanic, { select: { role: "process", value: key } });
   }

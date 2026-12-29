@@ -1767,7 +1767,7 @@
       kind={selector.kind}
       title={selector.title}
       kindOptions={selector.kinds}
-      disposalTilesOnly={selector.disposalTilesOnly}
+      inherit={selector.inherit}
       allowedNames={selector.allowedNames}
       initialName={selector.initialName}
       initialQuality={selector.initialQuality}

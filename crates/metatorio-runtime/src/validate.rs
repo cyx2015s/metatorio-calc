@@ -262,11 +262,14 @@ fn require_tile(store: &PrototypeStore, tile: &str) -> Result<(), RuntimeError> 
 }
 
 /// 手工行允许假想地点，但仍需具备物理销毁能力。
+fn can_dispose(store: &PrototypeStore, tile: &str) -> bool {
+    metatorio_core::planet::tile_capabilities(store, tile)
+        .is_some_and(|tile| tile.destroys_dropped_items)
+}
+
 fn require_disposal_tile(store: &PrototypeStore, tile: &str) -> Result<(), RuntimeError> {
     require_tile(store, tile)?;
-    let can_destroy = metatorio_core::planet::tile_capabilities(store, tile)
-        .is_some_and(|tile| tile.destroys_dropped_items);
-    if can_destroy {
+    if can_dispose(store, tile) {
         Ok(())
     } else {
         Err(RuntimeError::InvalidValue(format!(
@@ -426,22 +429,29 @@ pub(crate) fn check_heat_grade(
     name: &str,
     temperature: Option<metatorio_core::Temperature>,
 ) -> Result<(), RuntimeError> {
-    let Some(t) = temperature else {
-        return Ok(());
-    };
+    if let Some(t) = temperature {
+        heat_grade(store, name, t)
+            .map_err(|e| RuntimeError::InvalidValue(format!("机制 {} 的流体 {name} {e}", id.0)))?;
+    }
+    Ok(())
+}
+
+fn heat_grade(
+    store: &PrototypeStore,
+    name: &str,
+    t: metatorio_core::Temperature,
+) -> Result<(), String> {
     let Some(fluid) = store
         .get(PrototypeGroup::Fluid, name)
         .and_then(|p| p.component::<metatorio_data::FluidComponent>())
     else {
         return Ok(());
     };
-    let [lo, hi] = metatorio_core::energy::fluid_heat_grades(fluid)
-        .map_err(|e| RuntimeError::InvalidValue(format!("机制 {} 的流体 {name} {e}", id.0)))?;
+    let [lo, hi] = metatorio_core::energy::fluid_heat_grades(fluid).map_err(|e| e.to_string())?;
     if t <= lo || t > hi {
-        return Err(RuntimeError::InvalidValue(format!(
-            "机制 {} 的流体 {name} 不能在 {t}℃ 提热，温度必须高于 {lo}℃ 且不超过 {hi}℃",
-            id.0
-        )));
+        return Err(format!(
+            "不能在 {t}℃ 提热，温度必须高于 {lo}℃ 且不超过 {hi}℃"
+        ));
     }
     Ok(())
 }
@@ -921,7 +931,7 @@ pub(crate) fn validate_mechanic(
             require_id(store, PrototypeGroup::Entity, "蓄电器", value)
         }
         SetLaunch(metatorio_core::LaunchChoice::Silo(name)) => launch_silo(store, name).map(drop),
-        SetTemperature(_) | SetLaunch(_) | SetNeighbours(_) => Ok(()),
+        Inherit(_) | SetTemperature(_) | SetLaunch(_) | SetNeighbours(_) => Ok(()),
     }
 }
 

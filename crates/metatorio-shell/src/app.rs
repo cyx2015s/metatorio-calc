@@ -5028,7 +5028,8 @@ mod tests {
                 });
                 if !valid {
                     use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
-                    let machine = MechanicPicker::Machine;
+                    let machine =
+                        MechanicPicker::Prototype(metatorio_runtime::PrototypeRole::Machine);
                     assert!(
                         mechanic_options(&app, empty.clone(), mechanic, machine)
                             .await
@@ -5040,7 +5041,9 @@ mod tests {
                         .unwrap();
                     assert_eq!(
                         offered,
-                        Some(MechanicOptions::Machine {
+                        Some(MechanicOptions::Prototype {
+                            role: metatorio_runtime::PrototypeRole::Machine,
+                            inherited_name: None,
                             names: vec!["blast-furnace".into()]
                         })
                     );

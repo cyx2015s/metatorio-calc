@@ -76,6 +76,7 @@ impl read::ReadScope<'_> {
         mechanic: MechanicId,
         action: MechanicAction,
     ) -> Result<LocalEditPreview, RuntimeError> {
+        let inherit = matches!(action, MechanicAction::Inherit(_));
         self.inspect_local_edit(store, mechanic, action, |old, new| {
             let slots = |row: MechanicComponents<'_>| row.modules.map_or(0, |v| v.modules.len());
             let mut cleared_fields = Vec::new();
@@ -85,7 +86,9 @@ impl read::ReadScope<'_> {
                 }
             };
             let named = |v: Option<&String>| v.is_some_and(|s| !s.is_empty());
-            cleared("工作流体", named(old.fluid), named(new.fluid));
+            if !inherit {
+                cleared("工作流体", named(old.fluid), named(new.fluid));
+            }
             cleared(
                 "输入温度",
                 old.input.copied().flatten().is_some(),

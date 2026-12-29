@@ -192,8 +192,9 @@ async fn process_preview(
     host: HostState<'_>,
     request: metatorio_shell::app::PreviewRequest,
     process: metatorio_core::ProcessKey,
+    location: Option<metatorio_core::Location>,
 ) -> Result<metatorio_shell::app::ProcessPreview, String> {
-    metatorio_shell::app::process_preview(&host_of(&host), request, process).await
+    metatorio_shell::app::process_preview(&host_of(&host), request, process, location).await
 }
 
 #[tauri::command]
