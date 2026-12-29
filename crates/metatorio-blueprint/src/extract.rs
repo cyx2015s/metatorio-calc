@@ -1131,11 +1131,10 @@ pub(crate) fn expanded_rows<'a>(
             metatorio_core::expand::port_flows_components(mechanic, ctx).ok_or_else(|| {
                 ExtractError::Mechanic(format!("机制 #{} 无法展开实际端口", sol.mechanic.0))
             })?;
-        if flows.is_empty()
-            || flows
-                .iter()
-                .flat_map(|flow| flow.values())
-                .any(|r| !r.is_finite())
+        if flows
+            .iter()
+            .flat_map(|flow| flow.values())
+            .any(|r| !r.is_finite())
         {
             return Err(ExtractError::Mechanic(format!(
                 "invalid expansion for {:?}",

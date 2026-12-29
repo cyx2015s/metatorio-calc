@@ -101,9 +101,7 @@ impl Energy {
         let Some(config) = source.mechanic.modules else {
             return Err(err());
         };
-        let [inputs, outputs] = source.flows.as_slice() else {
-            return Err(err());
-        };
+        let [inputs, outputs] = &source.flows;
         let mut installed = ModuleConfig {
             modules: config.modules.clone(),
             beacons: Vec::new(),

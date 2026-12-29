@@ -1,10 +1,10 @@
 //! Rebind solved physical conversions to their energy inlets. Re-expanding
 //! the actual receiver detects temperature limits, capacity caps, emissions
 //! and spent-fluid effects that an abstract power balance cannot establish.
-use super::{ActiveRow, Context, DualVar, ExtractError, Flow, FuelAssignment};
+use super::{ActiveRow, Context, DualVar, ExtractError, FuelAssignment};
 use crate::FluidPortRegistry;
 use metatorio_core::{
-    Fuel,
+    Flow, Fuel,
     expand::recipe_port_flows_components,
     mechanic::{MechanicComponents, MechanicKind},
 };
@@ -58,19 +58,17 @@ pub(crate) fn restore_fluid_inputs(
             MechanicKind::FluidHeat | MechanicKind::FluidFuel
         )
     }) {
-        let [flow] = row.flows.as_slice() else {
-            continue;
-        };
-        let Some((liquid, &quantity)) = flow
+        let [take, make] = &row.flows;
+        let Some((liquid, &quantity)) = take
             .iter()
             .find(|(k, _)| matches!(k, DualVar::Fluid { .. }))
         else {
             continue;
         };
-        let Some((key, &joules)) = flow.iter().find(|(k, _)| energy(k)) else {
+        let Some((key, &joules)) = make.iter().find(|(k, _)| energy(k)) else {
             continue;
         };
-        if flow.len() != 2 || quantity != -1. || joules <= 0. {
+        if take.len() != 1 || make.len() != 1 || quantity != -1. || joules <= 0. {
             continue;
         }
         let index = sources
@@ -98,9 +96,7 @@ pub(crate) fn restore_fluid_inputs(
         let (Some(recipe), Some(machine)) = (row.mechanic.recipe, row.mechanic.machine) else {
             continue;
         };
-        let [input, output] = row.flows.as_slice() else {
-            continue;
-        };
+        let [input, output] = &row.flows;
         let Some((key, &power)) = input.iter().find(|(k, v)| energy(k) && **v < 0.) else {
             continue;
         };
@@ -146,7 +142,7 @@ pub(crate) fn restore_fluid_inputs(
         }
         source.used.add(amount);
         source.demand.push((row.sol.mechanic, amount));
-        row.flows = vec![actual, products];
+        row.flows = [actual, products];
     }
     // All supplies in a group have the same liquid, interval, heat per
     // unit and destination class. Split only the covered amount in source

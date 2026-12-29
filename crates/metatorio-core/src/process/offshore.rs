@@ -130,6 +130,7 @@ impl Physical for Choice {
             title: String::new(),
             facets: Box::new([]),
             net,
+            items_per_second: 0.,
             intake: Some(Intake {
                 tile: self.tile,
                 rate,

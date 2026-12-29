@@ -3,7 +3,7 @@
 //! that will reuse a recipe across combinations needs to cache its terms.
 
 use super::*;
-use crate::energy::{checked_operating_flow, electric_drain_watts};
+use crate::energy::{add_operating_flow, electric_drain_watts};
 use metatorio_data::types::{FluidIngredient, FluidProduct, ItemProduct, Production};
 
 /// Physical port keys before choosing a machine or netting returned fluid.
@@ -110,13 +110,20 @@ impl<'a> RecipeTerms<'a> {
             | EnergySource::Fluid(_) => {}
         }
         let mut fulfillment = 1.0;
-        let flow = self.energy(&Effect::default(), &mut fulfillment)?;
+        let mut flow = Flow::default();
+        self.energy(&mut flow, &Effect::default(), &mut fulfillment)?;
         (fulfillment == 1.0).then_some(flow)
     }
 
-    fn energy(&self, effects: &Effect, fulfillment: &mut f64) -> Option<Flow> {
-        checked_operating_flow(
+    fn energy(
+        &self,
+        flow: &mut impl FlowSink,
+        effects: &Effect,
+        fulfillment: &mut f64,
+    ) -> Option<()> {
+        add_operating_flow(
             self.ctx,
+            flow,
             &self.machine.energy_source,
             self.usage,
             effects,
@@ -194,8 +201,7 @@ impl<'a> RecipeTerms<'a> {
 pub(super) fn expand_recipe_into(
     fields: &MechanicComponents<'_>,
     ctx: &Context,
-    temp: &mut TempFlow,
-    products: Option<&mut TempFlow>,
+    temp: &mut impl FlowSink,
 ) -> Option<()> {
     let terms = RecipeTerms::from_roles(fields, ctx)?;
     let effects = recipe_effects(
@@ -213,9 +219,7 @@ pub(super) fn expand_recipe_into(
         ),
     );
     let mut fulfillment = 1.0;
-    for (flow, rate) in terms.energy(&effects, &mut fulfillment)? {
-        temp.add(flow, rate);
-    }
+    terms.energy(temp, &effects, &mut fulfillment)?;
     if terms.fixed_watts != 0.0 {
         temp.add(DualVar::Electricity, -terms.fixed_watts);
     }
@@ -224,7 +228,6 @@ pub(super) fn expand_recipe_into(
         temp.add(flow, -amount * scale);
     }
 
-    let temp = products.unwrap_or(temp);
     let distribution =
         calc_quality_distribution(ctx, effects.quality, terms.quality, quality_limit(ctx));
     let amount = |p: Production| (p.base + p.productivity * effects.productivity) * scale;

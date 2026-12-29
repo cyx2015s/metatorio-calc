@@ -206,6 +206,7 @@ pub struct FrozenProcess {
     pub(crate) intake: Option<Intake>,
     pub(crate) machine: IdWithQuality,
     pub(crate) net: Flow,
+    pub(crate) items_per_second: f64,
     // Net coefficients already encode every single-direction port. Store
     // only the exceptions, with the original rates (never reconstruct a
     // small return by subtracting two almost equal gross quantities).
@@ -309,7 +310,11 @@ impl Physical for Process {
         }
         let mut net = Flow::default();
         let mut returns = Vec::new();
+        let mut items_per_second = 0.;
         for (key, [input, output]) in gross {
+            if matches!(key, DualVar::Item(_)) {
+                items_per_second += output - input;
+            }
             if input != 0. && output != 0. {
                 returns.push((key.clone(), input, output));
             }
@@ -329,6 +334,7 @@ impl Physical for Process {
             facets: Box::new([]),
             intake: None,
             net,
+            items_per_second,
             returns: returns.into_boxed_slice(),
         }))
     }
@@ -540,21 +546,6 @@ impl ProcessKey {
             ));
         }
         Ok(mode)
-    }
-}
-
-impl FrozenProcess {
-    pub(crate) fn ports(&self) -> (Flow, Flow) {
-        let (mut inputs, mut outputs): (Flow, Flow) = self
-            .net
-            .iter()
-            .map(|(key, rate)| (key.clone(), *rate))
-            .partition(|(_, rate)| *rate < 0.);
-        for (key, input, output) in &self.returns {
-            inputs.insert(key.clone(), *input);
-            outputs.insert(key.clone(), *output);
-        }
-        (inputs, outputs)
     }
 }
 

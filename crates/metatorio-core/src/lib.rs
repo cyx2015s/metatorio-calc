@@ -23,7 +23,7 @@ pub mod process;
 pub mod productivity;
 pub mod quality;
 pub mod science;
-pub mod temp_flow;
+mod temp_flow;
 
 pub use accessibility::{
     Accessibility, AccessibilityOptions, Accessible, GraphData, Requirement, build_graph,

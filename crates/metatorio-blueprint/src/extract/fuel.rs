@@ -8,7 +8,7 @@ pub(super) use fluid::restore_fluid_inputs;
 use std::collections::{BTreeMap, VecDeque};
 
 use metatorio_core::{
-    Context, DualVar, Flow, Fuel, IdWithQuality,
+    Context, DualVar, Fuel, IdWithQuality,
     mechanic::{MechanicComponents, MechanicKind},
 };
 use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
@@ -291,12 +291,11 @@ pub(super) fn assign(
                         rate,
                     });
                     *inferred.entry(super::item_key(&fuel.item)).or_insert(0.0) += rate;
-                    let mut flow = Flow::default();
-                    flow.insert(
+                    extra.push((
+                        d.row,
                         DualVar::Item(fuel.item.clone()),
                         -rate / rows[d.row].sol.amount,
-                    );
-                    extra.push((d.row, flow));
+                    ));
                     continue;
                 }
             };
@@ -315,14 +314,9 @@ pub(super) fn assign(
                 rate,
             });
             let scale = rate / rows[d.row].sol.amount;
-            for flow in &source.flows {
-                let items: Flow = flow
-                    .iter()
-                    .filter(|(k, _)| matches!(k, DualVar::Item(_)))
-                    .map(|(k, v)| (k.clone(), v * scale))
-                    .collect();
-                if !items.is_empty() {
-                    extra.push((d.row, items));
+            for (item, amount) in source.flows.iter().flatten() {
+                if matches!(item, DualVar::Item(_)) {
+                    extra.push((d.row, item.clone(), amount * scale));
                 }
             }
         }
@@ -356,8 +350,12 @@ pub(super) fn assign(
     for (i, amount) in remaining {
         rows[i].remaining = amount;
     }
-    for (i, items) in extra {
-        rows[i].flows.push(items);
+    // Combine only same-direction events. A returned fuel can be a recipe
+    // ingredient and still needs both a physical inlet and an outlet.
+    for (i, item, rate) in extra {
+        *rows[i].flows[usize::from(rate > 0.)]
+            .entry(item)
+            .or_default() += rate;
     }
     Ok(inferred.into_iter().collect())
 }

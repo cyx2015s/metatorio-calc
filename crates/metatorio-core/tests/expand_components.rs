@@ -32,7 +32,7 @@ fn rejected(ctx: &Context, row: Row<'_>) {
 }
 
 #[test]
-fn recipe_with_automatic_fuel_keeps_catalyst_ports_and_site_heat_separate() {
+fn recipe_with_automatic_fuel_includes_catalyst_ports_and_site_heat_once() {
     let store = PrototypeStore::load(&json!({
         "assembling-machine":{"press":{
             "crafting_speed":2,"energy_usage":"0J","energy_source":{"type":"void"},
@@ -86,7 +86,8 @@ fn recipe_with_automatic_fuel_keeps_catalyst_ports_and_site_heat_separate() {
     near(a.flow[&DualVar::Heat], -3000.);
     let (take, make) = recipe_port_flows_components(row, &ctx).unwrap();
     assert_eq!((take[&die], make[&die], make[&foil]), (-2., 2., 6.));
-    assert!(!take.contains_key(&DualVar::Heat));
+    near(take[&DualVar::Heat], -3000.);
+    near(a.items_per_second, 10.);
     assert_eq!(port_flows_components(row, &ctx).unwrap(), [take, make]);
     assert_eq!(
         RecipeTerms::from_components(row, &ctx).unwrap().base_rate,
@@ -221,4 +222,78 @@ fn process_key_cannot_borrow_another_device() {
     let v = &expand_components([((), row)], &ctx).variables[0];
     assert_eq!(v.flow[&DualVar::Heat], ports[0][&DualVar::Heat]);
     assert_eq!(v.flow[&fluid], 600.);
+}
+
+#[test]
+fn returned_seed_does_not_disappear_from_plant_ports_or_handling() {
+    let store = PrototypeStore::load(&json!({
+        "item":{"seed":{"plant_result":"tree"},"fruit":{}},
+        "plant":{"tree":{"growth_ticks":120,"minable":{"results":[
+            {"type":"item","name":"seed","amount":1},
+            {"type":"item","name":"fruit","amount":3}
+        ]}}}
+    }))
+    .unwrap();
+    let game = GameState::default();
+    let ctx = Context::new(&store, &game);
+    let row = Row {
+        kind: Kind::Plant,
+        item: Some(&"seed".into()),
+        ..Default::default()
+    };
+    let v = expand_one((), row, &ctx).unwrap();
+    let [take, make] = port_flows_components(row, &ctx).unwrap();
+    let seed = DualVar::Item("seed".into());
+    assert!(!v.flow.contains_key(&seed));
+    near(take[&seed], -0.5);
+    near(make[&seed], 0.5);
+    near(make[&DualVar::Item("fruit".into())], 1.5);
+    near(v.items_per_second, 2.5);
+}
+
+#[test]
+fn explicit_and_metered_burning_charge_the_same_physical_items() {
+    use metatorio_core::Fuel;
+    // A reusable fuel cell with the same burnt result cancels before
+    // merging with the recipe if energy is first reduced to a net map.
+    let store = PrototypeStore::load(&json!({
+        "item":{"cell":{"fuel_category":"chemical","fuel_value":"600J","burnt_result":"cell"},"foil":{}},
+        "furnace":{"kiln":{"crafting_speed":1,"energy_usage":"600W",
+            "energy_source":{"type":"burner","effectivity":1,"burnt_inventory_size":1}}},
+        "recipe":{"stamp":{"energy_required":1,"results":[{"type":"item","name":"foil","amount":1}]}}
+    })).unwrap();
+    let game = GameState::default();
+    let ctx = Context::new(&store, &game);
+    let cell = DualVar::Item("cell".into());
+    let burner = Row {
+        kind: Kind::Recipe,
+        recipe: Some(&"stamp".into()),
+        machine: Some(&"kiln".into()),
+        modules: Some(&ModuleConfig::default()),
+        fuel: Some(&None),
+        ..Default::default()
+    };
+    let explicit = Row {
+        fuel: Some(&Some(Fuel::Item {
+            item: "cell".into(),
+        })),
+        ..burner
+    };
+    let source = Row {
+        kind: Kind::ItemFuel,
+        item: Some(&"cell".into()),
+        ..Default::default()
+    };
+
+    for row in [explicit, source] {
+        let v = expand_one((), row, &ctx).unwrap();
+        assert!(!v.flow.contains_key(&cell));
+        let [take, make] = port_flows_components(row, &ctx).unwrap();
+        near(take[&cell], -1.);
+        near(make[&cell], 1.);
+    }
+    let handling = |row| expand_one((), row, &ctx).unwrap().items_per_second;
+    near(handling(explicit), 3.);
+    near(handling(burner), 1.);
+    near(handling(source), 2.);
 }

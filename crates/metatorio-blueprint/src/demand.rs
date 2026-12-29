@@ -46,7 +46,7 @@ pub struct ProductionRow<'a> {
     /// Borrow the solved roles, including provider identity. A present
     /// `None` fuel slot still represents an automatic physical inlet.
     pub mechanic: MechanicComponents<'a>,
-    pub(crate) flows: Vec<Flow>,
+    pub(crate) flows: [Flow; 2],
     pub(crate) remaining: f64,
     pub(crate) supplemental: Vec<(DualVar, f64)>,
 }
@@ -78,22 +78,7 @@ impl ProductionRow<'_> {
         self.remaining
     }
 
-    fn finish(&mut self, ctx: &Context<'_>) -> Result<(), ExtractError> {
-        // Gross recipe ports are expanded before the common heating term
-        // in core::expand. For every other mechanism expand added it already.
-        if self.mechanic.recipe.is_some() {
-            let heat = metatorio_core::expand::mechanic_heating_components(ctx, self.mechanic)
-                .ok_or_else(|| {
-                    ExtractError::Mechanic(format!(
-                        "机制 #{} 无法确认环境供热",
-                        self.sol.mechanic.0
-                    ))
-                })?;
-            if heat > 0. {
-                self.supplemental
-                    .push((DualVar::Heat, -heat * self.sol.amount));
-            }
-        }
+    fn finish(&mut self) -> Result<(), ExtractError> {
         // Draw corrections are totals, including a pollutant whose nominal
         // net rate vanished. Never scale the fixed electric part again.
         if let Some(draws) = &self.sol.fuel_draws {
@@ -256,7 +241,7 @@ impl<'a> ProductionDemand<'a> {
         let unplaced_heat = Self::cooling_watts(&rows, flows, transfers)?;
         let mut active = physical_rows(rows, factory, flows, &ctx, registry)?;
         for row in &mut active.rows {
-            row.finish(&ctx)?;
+            row.finish()?;
         }
         let settlement = if let Some(complete) = settlement {
             complete

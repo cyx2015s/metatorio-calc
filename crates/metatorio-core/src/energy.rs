@@ -10,6 +10,7 @@ use crate::Temperature;
 use crate::context::Context;
 use crate::dual_var::DualVar;
 use crate::prim_var::Flow;
+use crate::temp_flow::FlowSink;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::{
     BurnerEnergySource, Effect, ElectricEnergySource, EnergyAmount, EnergySource,
@@ -41,18 +42,6 @@ pub struct FluidFuelSpec<'a> {
     /// Pin a physical inlet grade. Unpinned burning uses the entire inlet;
     /// sensible heat is calculated at the fluid's default grade.
     pub temperature: Option<Temperature>,
-}
-
-fn add(flow: &mut Flow, key: DualVar, value: f64) {
-    if value == 0.0 {
-        return;
-    }
-    let new_value = flow.get(&key).copied().unwrap_or_default() + value;
-    if new_value == 0.0 {
-        flow.shift_remove(&key);
-    } else {
-        flow.insert(key, new_value);
-    }
 }
 
 fn effective_effectivity(effectivity: f64) -> f64 {
@@ -277,13 +266,13 @@ pub fn pump_load(pump: &OffshorePumpComponent, quality: f64) -> Result<PumpLoad<
 }
 
 fn add_electric_load(
-    flow: &mut Flow,
+    flow: &mut impl FlowSink,
     source: &ElectricEnergySource,
     effects: &Effect,
     watts: f64,
     fraction: f64,
 ) {
-    add(flow, DualVar::Electricity, -watts);
+    flow.add(DualVar::Electricity, -watts);
     add_emissions(flow, &source.emissions_per_minute, effects, fraction);
 }
 
@@ -322,10 +311,10 @@ fn burner_generator_watts(generator: &BurnerGeneratorComponent) -> Result<f64, &
 
 /// Factorio 2.1.28 中品质同时缩放输出、燃烧室消耗和排放。
 /// 电口限流在品质之前生效，燃烧室排放随实际负载变化，电侧排放不生效。
-pub(crate) fn burner_generator_flow(
+pub(crate) fn burner_generator_flow<A: FlowSink + Default>(
     generator: &BurnerGeneratorComponent,
     quality: f64,
-) -> Option<Flow> {
+) -> Option<A> {
     let base = burner_generator_watts(generator).ok()?;
     let source = &generator.burner;
     let watts = base * quality;
@@ -333,9 +322,9 @@ pub(crate) fn burner_generator_flow(
     if !watts.is_finite() || watts <= 0. || !demand.is_finite() || demand <= 0. {
         return None;
     }
-    let mut flow = Flow::default();
-    add(&mut flow, DualVar::Electricity, watts);
-    add(&mut flow, burner_demand(source), -demand);
+    let mut flow = A::default();
+    flow.add(DualVar::Electricity, watts);
+    flow.add(burner_demand(source), -demand);
     add_emissions(
         &mut flow,
         &source.emissions_per_minute,
@@ -346,15 +335,14 @@ pub(crate) fn burner_generator_flow(
 }
 
 fn add_emissions(
-    flow: &mut Flow,
+    flow: &mut impl FlowSink,
     emissions_per_minute: &std::collections::BTreeMap<String, f64>,
     effects: &Effect,
     scale: f64,
 ) {
     let multiplier = (1.0 + effects.pollution) * (1.0 + effects.consumption);
     for (name, amount) in emissions_per_minute {
-        add(
-            flow,
+        flow.add(
             DualVar::Pollution { name: name.clone() },
             amount * multiplier * scale / 60.0,
         );
@@ -419,27 +407,17 @@ pub fn heat_load(source: &HeatEnergySource, joules_per_tick: f64, limit: Option<
     }
 }
 
-pub(crate) fn heat_flow(
+pub(crate) fn add_heat(
+    flow: &mut impl FlowSink,
     source: &HeatEnergySource,
     usage: f64,
     effects: &Effect,
     load: HeatLoad,
     fulfillment: &mut f64,
-) -> Flow {
-    let mut flow = Flow::default();
+) {
     *fulfillment = fulfillment.min(load.fraction);
-    add(
-        &mut flow,
-        DualVar::heat_at(load.temperature),
-        -usage * load.fraction,
-    );
-    add_emissions(
-        &mut flow,
-        &source.emissions_per_minute,
-        effects,
-        load.fraction,
-    );
-    flow
+    flow.add(DualVar::heat_at(load.temperature), -usage * load.fraction);
+    add_emissions(flow, &source.emissions_per_minute, effects, load.fraction);
 }
 
 /// 将能源配置转换为每秒流量系数。
@@ -455,8 +433,10 @@ pub fn energy_source_as_flow(
     is_assembling_machine: bool,
     fulfillment: &mut f64,
 ) -> Flow {
-    checked_energy_flow(
+    let mut flow = Flow::default();
+    if add_energy(
         ctx,
+        &mut flow,
         energy_source,
         energy_usage,
         effects,
@@ -464,28 +444,40 @@ pub fn energy_source_as_flow(
         is_assembling_machine,
         fulfillment,
     )
-    .unwrap_or_else(|| {
+    .is_some()
+    {
+        flow
+    } else {
         *fulfillment = 0.;
         Flow::default()
-    })
+    }
 }
 
 /// 展开需要区分不兼容的燃料与正常的空能源流（例如 Void）。
 /// 无效的燃烧室配置不能产生任何列，包括不按 fulfillment 缩放的聚变产物。
-pub(crate) fn checked_energy_flow(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_energy(
     ctx: &Context,
+    flow: &mut impl FlowSink,
     energy_source: &EnergySource,
     energy_usage: EnergyAmount,
     effects: &Effect,
     fuel: Option<&FuelSpec<'_>>,
     is_assembling_machine: bool,
     fulfillment: &mut f64,
-) -> Option<Flow> {
-    let mut flow =
-        checked_operating_flow(ctx, energy_source, energy_usage, effects, fuel, fulfillment)?;
+) -> Option<()> {
+    add_operating_flow(
+        ctx,
+        flow,
+        energy_source,
+        energy_usage,
+        effects,
+        fuel,
+        fulfillment,
+    )?;
     let drain = electric_drain_watts(energy_source, energy_usage, is_assembling_machine);
-    add(&mut flow, DualVar::Electricity, -drain);
-    Some(flow)
+    flow.add(DualVar::Electricity, -drain);
+    Some(())
 }
 
 /// The energy source draws this even while the machine is idle. In
@@ -506,25 +498,25 @@ pub(crate) fn electric_drain_watts(
     }
 }
 
-pub(crate) fn checked_operating_flow(
+pub(crate) fn add_operating_flow(
     ctx: &Context,
+    flow: &mut impl FlowSink,
     energy_source: &EnergySource,
     energy_usage: EnergyAmount,
     effects: &Effect,
     fuel: Option<&FuelSpec<'_>>,
     fulfillment: &mut f64,
-) -> Option<Flow> {
-    let mut flow = Flow::default();
+) -> Option<()> {
     let usage = energy_usage.amount * 60.0 * (1.0 + effects.consumption);
 
     match energy_source {
         EnergySource::Void => {}
         EnergySource::Electric(source) => {
-            add_electric_load(&mut flow, source, effects, usage, 1.0);
+            add_electric_load(flow, source, effects, usage, 1.0);
         }
         EnergySource::Heat(source) => {
             let load = heat_load(source, usage / 60., None);
-            return Some(heat_flow(source, usage, effects, load, fulfillment));
+            add_heat(flow, source, usage, effects, load, fulfillment);
         }
         EnergySource::Burner(source) => {
             let usage = usage / effective_effectivity(source.effectivity);
@@ -534,8 +526,7 @@ pub(crate) fn checked_operating_flow(
                 Some(FuelSpec::Item(item_spec)) => {
                     let item = burner_item(ctx.prototype, source, item_spec.name).ok()?;
                     let burn_rate = usage / item.fuel_value().amount;
-                    add(
-                        &mut flow,
+                    flow.add(
                         DualVar::Item(crate::id::IdWithQuality::new(
                             item_spec.name,
                             item_spec.quality,
@@ -543,8 +534,7 @@ pub(crate) fn checked_operating_flow(
                         -burn_rate,
                     );
                     if !item.burnt_result.is_empty() {
-                        add(
-                            &mut flow,
+                        flow.add(
                             DualVar::Item(crate::id::IdWithQuality::new(
                                 item.burnt_result.clone(),
                                 item_spec.quality,
@@ -555,11 +545,11 @@ pub(crate) fn checked_operating_flow(
                     fuel_emissions_multiplier = item.fuel_emissions_multiplier;
                 }
                 Some(FuelSpec::Fluid(_)) => return None,
-                None => add(&mut flow, burner_demand(source), -usage),
+                None => flow.add(burner_demand(source), -usage),
             }
 
             add_emissions(
-                &mut flow,
+                flow,
                 &source.emissions_per_minute,
                 effects,
                 fuel_emissions_multiplier,
@@ -587,8 +577,7 @@ pub(crate) fn checked_operating_flow(
                     // requested = usage / (capacity * temperature_difference).
                     // A separate FluidHeat demand would require a *second* batch
                     // of fluid. Only the unspecified-fuel branch needs that row.
-                    add(
-                        &mut flow,
+                    flow.add(
                         DualVar::Fluid {
                             name: spec.fuel.to_string(),
                             temperature,
@@ -596,10 +585,10 @@ pub(crate) fn checked_operating_flow(
                         -used,
                     );
                     if let Some(spent) = source.effective_spent_fluid(fluid) {
-                        add(&mut flow, spent_fluid_key(ctx, spent)?, used * spent.amount);
+                        flow.add(spent_fluid_key(ctx, spent)?, used * spent.amount);
                     }
                     add_emissions(
-                        &mut flow,
+                        flow,
                         &source.emissions_per_minute,
                         effects,
                         fluid.emissions_multiplier,
@@ -612,17 +601,17 @@ pub(crate) fn checked_operating_flow(
                     let filter = source.fluid_box.filter.clone().unwrap_or_default();
                     if burns_fluid {
                         // 燃烧流体：消耗"流体燃料"抽象能量（热值流体被燃烧）。
-                        add(&mut flow, DualVar::FluidFuel { filter }, -usage);
+                        flow.add(DualVar::FluidFuel { filter }, -usage);
                     } else {
                         // 利用流体热源：消耗"流体热量"抽象能量。
-                        add(&mut flow, DualVar::FluidHeat { filter }, -usage);
+                        flow.add(DualVar::FluidHeat { filter }, -usage);
                     }
-                    add_emissions(&mut flow, &source.emissions_per_minute, effects, 1.0);
+                    add_emissions(flow, &source.emissions_per_minute, effects, 1.0);
                 }
             }
         }
     }
-    Some(flow)
+    Some(())
 }
 
 pub(crate) fn spent_fluid_key(

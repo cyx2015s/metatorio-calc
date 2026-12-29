@@ -65,13 +65,11 @@ impl Exposure {
 
     pub(super) fn new(
         fields: MechanicComponents<'_>,
-        flows: &[Flow],
+        flows: &[Flow; 2],
         ctx: &Context<'_>,
         field: &metatorio_core::mechanic::BeaconConfig,
     ) -> Option<Self> {
-        let [inputs, outputs] = flows else {
-            return None;
-        };
+        let [inputs, outputs] = flows;
         if fields.fuel?.is_some()
             || field.count == 0
             || field.modules.iter().any(|(_, n)| n % field.count != 0)

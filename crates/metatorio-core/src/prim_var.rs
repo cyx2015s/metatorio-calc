@@ -13,6 +13,8 @@ pub type Flow = AIndexMap<DualVar, f64>;
 pub struct ExpandedVariable<C> {
     pub config: C,
     pub flow: Flow,
+    /// 每秒真实物品吞吐，按输入与输出分别计数，含净值为零的返还物。
+    pub items_per_second: f64,
     /// 该变量的单位成本（LP 目标系数）。不同物品转换流可有不同代价
     /// （如太阳能随表面倍率变化的面积成本）；由展开函数按机制计算写入。
     pub cost: f64,
