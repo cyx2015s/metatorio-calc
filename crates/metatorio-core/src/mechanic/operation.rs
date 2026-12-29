@@ -195,6 +195,18 @@ impl MechanicComponents<'_> {
         if left != right {
             return false;
         }
+        // The same boiler layout can retain an outlet or heat grade that
+        // this prototype cannot use. Resolve the active slots before
+        // comparing defaults. Only the borrowed comparison views change.
+        if a.output != b.output || a.heat != b.heat {
+            let active = self.temperature_fields(Some(store));
+            if active.output.is_none() && a.output.is_some() && b.output.is_some() {
+                a.output = b.output;
+            }
+            if active.heat.is_none() && a.heat.is_some() && b.heat.is_some() {
+                a.heat = b.heat;
+            }
+        }
         if a.input != b.input || a.output != b.output {
             let Some(fluid) = store
                 .get(PrototypeGroup::Fluid, left)

@@ -211,6 +211,78 @@ fn implicit_boiler_endpoints_reuse_the_explicit_candidate() {
 }
 
 #[test]
+fn inactive_boiler_settings_cannot_reintroduce_a_disabled_operation() {
+    // Heat-fluid-inside exposes a configurable outlet. After changing to
+    // this separate-pipe boiler the old setting is retained, but the outlet
+    // is fixed at 165 °C. Likewise a former heat grade has no effect here.
+    let mut d = json!({"planet":{"nauvis":{}},"quality":{"normal":{"level":0}},
+        "fluid":{
+            "water":{"default_temperature":15,"max_temperature":100,"heat_capacity":"1J"},
+            "steam":{"default_temperature":15,"max_temperature":165,"heat_capacity":"1J"}
+        },
+        "boiler":{"heater":{"mode":"output-to-separate-pipe","energy_consumption":"150W",
+          "fluid_box":{"filter":"water"},"output_fluid_box":{"filter":"steam"},
+          "target_temperature":165,"maximum_input_temperature":15,
+          "energy_source":{"type":"void"},"collision_box":[[0,0],[1,1]]}}
+    });
+    d["boiler"]["backup"] = d["boiler"]["heater"].clone();
+    d["boiler"]["backup"]["energy_consumption"] = json!("75W");
+    let p = energy_project(fluid("water", 15), &[(fluid("steam", 165), 1.)]);
+    for (output_temperature, heat_temperature) in [
+        (Some(at(90)), None),
+        (None, Some(400.)),
+        (Some(at(90)), Some(400.)),
+    ] {
+        verify(
+            &d,
+            &p,
+            LocalActivity::boiler(BoilerMechanic {
+                boiler: "heater".into(),
+                fluid: "water".into(),
+                output_temperature,
+                heat_temperature,
+                ..Default::default()
+            }),
+        );
+    }
+}
+
+#[test]
+fn a_fixed_boiler_outlet_does_not_hide_inlet_or_heat_grade_constraints() {
+    let mut d = data();
+    d["boiler"] = json!({"exchanger":{
+        "mode":"output-to-separate-pipe","energy_consumption":"150W",
+        "fluid_box":{"filter":"steam"},"output_fluid_box":{"filter":"steam"},
+        "target_temperature":165,
+        "energy_source":{"type":"heat","min_working_temperature":320,
+            "max_temperature":1000,"specific_heat":"1MJ","max_transfer":"1MW"}
+    }});
+    let store = PrototypeStore::load(&d).unwrap();
+    let game = metatorio_core::GameState::default();
+    let ctx = metatorio_core::Context::new(&store, &game);
+    let row = |input, output, heat| {
+        LocalActivity::boiler(BoilerMechanic {
+            boiler: "exchanger".into(),
+            temperature: input,
+            output_temperature: output,
+            heat_temperature: heat,
+            ..Default::default()
+        })
+    };
+    let saved = row(None, Some(at(90)), Some(400.));
+    let same = |other: LocalActivity| {
+        let a = saved.components();
+        let b = other.components();
+        assert_eq!(a.same_operation(b, &ctx), b.same_operation(a, &ctx));
+        a.same_operation(b, &ctx)
+    };
+    assert!(same(row(Some(at(15)), None, Some(400.))));
+    assert!(!same(row(Some(at(16)), None, Some(400.))));
+    assert!(!same(row(None, None, Some(401.))));
+    assert!(!same(row(None, None, None)));
+}
+
+#[test]
 fn a_default_is_not_an_arbitrary_grade_or_fuel() {
     let mut dump = data();
     dump["boiler"] = json!({"boil":{
