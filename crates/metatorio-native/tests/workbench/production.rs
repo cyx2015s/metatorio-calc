@@ -543,24 +543,18 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
     }
 }
 
-#[test]
-fn scripted_parameters_only_stage_complete_published_modes() {
+#[path = "production/create.rs"]
+mod create;
+
+fn install_stir(rt: &mut Runtime, next: &'static str) {
     use ecs_app::App;
     use metatorio_core::{
-        DualVar, Process, ProcessKey,
+        DualVar, Process,
         process::{Declaration, Facet},
     };
     use metatorio_games::{Games, Provider};
     use metatorio_runtime::factorio::{self, processes};
 
-    let key = |id: &str| ProcessKey::new("stir", 7, &id.to_owned()).unwrap();
-    let next = "batch-18446744073709551615";
-    let doc = serde_json::from_value(json!({"projects":[{"id":P,"context_id":"demo",
-        "factories":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
-            "type":"process","machine":IdWithQuality::from("box"),"process":key("first")}}]}]
-    }]}))
-    .unwrap();
-    let mut rt = Runtime::from_document(doc).unwrap();
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(processes::compiled_provider(
         "stir",
@@ -596,11 +590,26 @@ fn scripted_parameters_only_stage_complete_published_modes() {
         .unwrap();
     let dump = json!({
         "quality":{"normal":{"level":0}},
+        "planet":{"nauvis":{},"vulcanus":{}},
         "item":{"plate":{"stack_size":10}},
         "container":{"box":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}
     });
     let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
     rt.install_context("demo".into(), store).unwrap();
+}
+
+#[test]
+fn scripted_parameters_only_stage_complete_published_modes() {
+    use metatorio_core::ProcessKey;
+    let key = |id: &str| ProcessKey::new("stir", 7, &id.to_owned()).unwrap();
+    let next = "batch-18446744073709551615";
+    let doc = serde_json::from_value(json!({"projects":[{"id":P,"context_id":"demo",
+        "factories":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
+            "type":"process","machine":IdWithQuality::from("box"),"process":key("first")}}]}]
+    }]}))
+    .unwrap();
+    let mut rt = Runtime::from_document(doc).unwrap();
+    install_stir(&mut rt, next);
 
     let mut f = Frame::new(&rt);
     f.click("选择生产方式");

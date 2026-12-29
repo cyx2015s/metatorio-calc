@@ -8,8 +8,8 @@ use crate::{
 };
 use egui::Context;
 use metatorio_runtime::{
-    AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, Runtime,
-    solve::WorkspaceId, state::read::ReadSnapshot,
+    AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, MechanicId,
+    Runtime, solve::WorkspaceId, state::read::ReadSnapshot,
 };
 use metatorio_shell::{
     Host,
@@ -36,6 +36,7 @@ enum Event {
     Finished {
         workspace: WorkspaceId,
         source: Submission,
+        created: Option<MechanicId>,
         status: Result<(u64, bool, Option<HistoryFocus>), Diagnostic>,
     },
     Opened {
@@ -241,15 +242,23 @@ impl Session {
         self.editor.submitting |= source != Submission::Command;
         self.workers.spawn(async move {
             let host: Arc<dyn Host> = native.clone();
-            let status = match base {
+            let receipt = match base {
                 Some(base) => app::dispatch_edit(&host, Some(base), message).await,
                 None => app::dispatch_at(&host, Some(version), message).await,
-            }
-            .map(|receipt| (receipt.revision, receipt.changed, receipt.history.focus));
+            };
+            let created =
+                receipt
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| match r.created.mechanics.as_slice() {
+                        [id] => Some(*id),
+                        _ => None,
+                    });
             native.notify(Event::Finished {
                 workspace: version.workspace_id(),
                 source,
-                status,
+                created,
+                status: receipt.map(|r| (r.revision, r.changed, r.history.focus)),
             });
         });
     }
@@ -311,6 +320,7 @@ impl Session {
                 Event::Finished {
                     workspace,
                     source,
+                    created,
                     status,
                 } => {
                     self.editor.running -= 1;
@@ -323,6 +333,7 @@ impl Session {
                             self.editor.adjusted(
                                 state,
                                 status.as_ref().map(|&(rev, changed, _)| (rev, changed)),
+                                created,
                             );
                         } else if current && status.is_ok() {
                             self.editor.accepted();
@@ -517,6 +528,7 @@ mod tests {
             session.waiting.push(Event::Finished {
                 workspace,
                 source: Submission::Command,
+                created: None,
                 status: Ok((receipt.revision, receipt.changed, receipt.history.focus)),
             });
             session.drain();

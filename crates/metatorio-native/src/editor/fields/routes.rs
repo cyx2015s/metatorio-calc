@@ -14,6 +14,37 @@ fn launch_title(choice: &LaunchChoice) -> &str {
     }
 }
 
+pub(in crate::editor) fn choose_location(
+    ui: &mut Ui,
+    store: &PrototypeStore,
+    location: &Location,
+    allow_space: bool,
+) -> Option<Location> {
+    ComboBox::from_id_salt("location")
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(format!("地点 · {location}"))
+        .show_ui(ui, |ui| {
+            let mut planet = None;
+            if allow_space
+                && ui
+                    .selectable_label(location == &Location::Space, "太空")
+                    .clicked()
+            {
+                planet = Some(Location::Space);
+            }
+            for p in store.group(PrototypeGroup::Planet) {
+                let active = matches!(location, Location::Planet(name) if name == &p.name);
+                if ui.selectable_label(active, &p.name).clicked() {
+                    planet = Some(Location::Planet(p.name.clone()));
+                }
+            }
+            planet
+        })
+        .inner
+        .flatten()
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     store: &PrototypeStore,
@@ -21,29 +52,7 @@ pub(super) fn show(
     row: Row<'_>,
 ) -> Option<AppMessage> {
     if let (AnalysisScope::Universe(universe), Some(location)) = (scope.target, row.location) {
-        let choice = ComboBox::from_id_salt("location")
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(format!("地点 · {location}"))
-            .show_ui(ui, |ui| {
-                let mut planet = None;
-                if row.local().is_some()
-                    && ui
-                        .selectable_label(location == &Location::Space, "太空")
-                        .clicked()
-                {
-                    planet = Some(Location::Space);
-                }
-                for p in store.group(PrototypeGroup::Planet) {
-                    let active = matches!(location, Location::Planet(name) if name == &p.name);
-                    if ui.selectable_label(active, &p.name).clicked() {
-                        planet = Some(Location::Planet(p.name.clone()));
-                    }
-                }
-                planet
-            })
-            .inner
-            .flatten();
+        let choice = choose_location(ui, store, location, row.local().is_some());
         if let Some(chosen) = choice.filter(|v| v != location) {
             return Some(AppMessage::Universe {
                 project: scope.project,

@@ -11,8 +11,8 @@ use metatorio_runtime::{
 };
 
 mod fuel;
-mod production;
-mod routes;
+pub(super) mod production;
+pub(super) mod routes;
 use fuel::FuelDraft;
 
 enum Number {
@@ -78,7 +78,7 @@ impl NumberField {
 
 // A minimal catalogue may omit qualities altogether. Both editors still
 // need the default quality when creating a new item reference.
-fn editor_qualities(store: Option<&PrototypeStore>) -> Vec<String> {
+pub(super) fn editor_qualities(store: Option<&PrototypeStore>) -> Vec<String> {
     match store.map_or(&[][..], |s| s.quality_order()) {
         [] => vec![metatorio_core::NORMAL_QUALITY.to_owned()],
         names => names.to_vec(),

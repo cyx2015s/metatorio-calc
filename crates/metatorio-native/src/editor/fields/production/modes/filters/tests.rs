@@ -57,7 +57,7 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
         if key.id != "job-beta" {
             continue;
         }
-        let mut picker = Modes::new(&store, key);
+        let mut picker = Modes::new(&store, Some(key));
         let params = &mut picker.filters.fields;
         assert!(params.iter().any(|f| matches!(f.axis, Axis::Machine)));
         let authored = params

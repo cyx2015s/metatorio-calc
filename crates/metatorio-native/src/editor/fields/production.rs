@@ -11,7 +11,7 @@ use metatorio_runtime::{
 };
 
 mod modes;
-use modes::Modes;
+pub(in crate::editor) use modes::Modes;
 
 fn selectors<'a>(
     store: &'a PrototypeStore,
@@ -150,13 +150,12 @@ impl Names {
 }
 
 enum Choices {
-    Names(Names),
+    Names(Names, Trial),
     Modes(Modes),
 }
 
 pub(super) struct Picker {
     choices: Choices,
-    trial: Trial,
 }
 
 impl Picker {
@@ -173,14 +172,11 @@ impl Picker {
             })
             .inner?;
         let choices = if field.role == Role::Process {
-            Choices::Modes(Modes::new(store, row.local()?.process?))
+            Choices::Modes(Modes::new(store, Some(row.local()?.process?)))
         } else {
-            Choices::Names(Names::new(store, field, row)?)
+            Choices::Names(Names::new(store, field, row)?, Trial::default())
         };
-        Some(Self {
-            choices,
-            trial: Trial::default(),
-        })
+        Some(Self { choices })
     }
 
     pub(super) fn show(
@@ -192,8 +188,8 @@ impl Picker {
     ) -> Option<Edit> {
         ui.separator();
         match &mut self.choices {
-            Choices::Names(names) => names.show(ui, store, rows, row, &mut self.trial),
-            Choices::Modes(modes) => modes.show(ui, store, rows, row, &mut self.trial),
+            Choices::Names(names, trial) => names.show(ui, store, rows, row, trial),
+            Choices::Modes(modes) => modes.show(ui, store, Some((rows, row))),
         }
     }
 }

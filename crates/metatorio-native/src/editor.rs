@@ -9,6 +9,7 @@ use metatorio_runtime::{analysis::AnalysisScope, solve::WorkspaceId, *};
 use std::ops::Range;
 
 mod catalog;
+mod create;
 mod fields;
 mod list;
 pub(crate) mod preview;
@@ -37,6 +38,7 @@ pub enum Intent {
 }
 
 enum Panel {
+    Create(Box<create::Panel>),
     Settings(Box<settings::Panel>),
     Review(Box<review::Panel>),
 }
@@ -163,8 +165,46 @@ impl Editor {
         self.draft = None;
     }
 
-    pub(crate) fn adjusted(&mut self, state: &View, result: Result<(u64, bool), &Diagnostic>) {
+    pub(crate) fn adjusted(
+        &mut self,
+        state: &View,
+        result: Result<(u64, bool), &Diagnostic>,
+        created: Option<MechanicId>,
+    ) {
         match &mut self.panel {
+            Some(Panel::Create(panel)) => {
+                let (revision, changed) = match result {
+                    Ok(done) => done,
+                    Err(e) => {
+                        panel.error = Some(format!("[{}] {}", e.code, e.message));
+                        return;
+                    }
+                };
+                // Resolve the actual receipt ID, even if another edit has
+                // reordered rows before the next frame. A newer replacement
+                // of that row, its catalog or its workspace cannot take focus.
+                if changed
+                    && self.scope == Some(panel.scope)
+                    && let Some(id) = created
+                    && let Some(index) = panel.scope.rows(state).and_then(|r| r.index(id))
+                    && state.current_row(
+                        &EditGuard {
+                            revision,
+                            ..panel.base.clone()
+                        },
+                        panel.scope,
+                        id,
+                        index,
+                    )
+                {
+                    self.draft = None;
+                    self.search(String::new());
+                    self.selection = Some(id);
+                    self.scroll_to = Some(index);
+                    self.show_flows = false;
+                }
+                self.panel = None;
+            }
             Some(Panel::Settings(panel)) => panel.finish(state, result),
             Some(Panel::Review(panel)) => match result {
                 Ok(_) => self.panel = None,
@@ -201,6 +241,7 @@ impl Editor {
     pub fn show(&mut self, ctx: &Context, state: &View) -> Option<Intent> {
         let intent = self.document(ctx, state);
         let (action, close) = match &mut self.panel {
+            Some(Panel::Create(panel)) => panel.show(ctx, state, self.submitting),
             Some(Panel::Settings(panel)) => panel.show(ctx, state, self.submitting),
             Some(Panel::Review(panel)) => panel.show(ctx, state, self.submitting),
             None => return intent,
@@ -569,6 +610,11 @@ impl Editor {
             list::summary(ui, rows);
             ui.add_space(5.);
             ui.horizontal(|ui| {
+                if ui.add_enabled(editable, Button::new("添加机制…")).clicked()
+                    && let Some(panel) = create::Panel::open(state, scope)
+                {
+                    self.panel = Some(Panel::Create(Box::new(panel)));
+                }
                 let input = ui.add_sized(
                     [(ui.available_width() - 54.).max(100.), 27.],
                     TextEdit::singleline(&mut self.search)

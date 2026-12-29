@@ -8,7 +8,8 @@ use metatorio_runtime::SelectionEdit;
 mod filters;
 use filters::{Filters, Source};
 
-pub(super) struct Modes {
+pub(in crate::editor) struct Modes {
+    trial: Trial,
     filters: Filters,
     search: String,
     matches: Option<Vec<usize>>,
@@ -56,9 +57,13 @@ fn operating_point(ui: &mut Ui, mode: &FrozenProcess) {
 }
 
 impl Modes {
-    pub(super) fn new(store: &PrototypeStore, key: &ProcessKey) -> Self {
+    pub(in crate::editor) fn new(store: &PrototypeStore, key: Option<&ProcessKey>) -> Self {
         Self {
-            filters: Filters::new(store, key.get(store).ok().map(|_| Source::from(key))),
+            trial: Trial::default(),
+            filters: Filters::new(
+                store,
+                key.filter(|k| k.get(store).is_ok()).map(Source::from),
+            ),
             search: String::new(),
             matches: None,
             staged: None,
@@ -85,19 +90,24 @@ impl Modes {
         true
     }
 
-    pub(super) fn show(
+    /// A new row has no prior machine to reconcile. Both paths stage the
+    /// same complete, installed key and expose the same physical preview.
+    pub(in crate::editor) fn show(
         &mut self,
         ui: &mut Ui,
         store: &PrototypeStore,
-        rows: Rows<'_>,
-        row: Row<'_>,
-        trial: &mut Trial,
+        editing: Option<(Rows<'_>, Row<'_>)>,
     ) -> Option<Edit> {
-        let m = row.local()?;
-        let current = m.process?;
-        if let Err(error) = current.check(store, m.machine?) {
-            ui.colored_label(WARN, error);
-        }
+        let current = if let Some((_, row)) = editing {
+            let m = row.local()?;
+            let key = m.process?;
+            if let Err(error) = key.check(store, m.machine?) {
+                ui.colored_label(WARN, error);
+            }
+            Some(key)
+        } else {
+            None
+        };
 
         let mut changed = self.filters.show(ui, store);
         changed |= ui
@@ -115,7 +125,7 @@ impl Modes {
             }
         }
         if reset {
-            trial.0 = None;
+            self.trial.0 = None;
         }
 
         if let Some(key) = &self.staged {
@@ -123,11 +133,14 @@ impl Modes {
             ui.strong(caption(mode));
             details(ui, key, mode);
             operating_point(ui, mode);
-            let changed = current != key || mode.machine() != m.machine?;
-            if let Some(edit) = trial.apply(ui, store, rows, row, changed, || {
-                Edit::Select(SelectionEdit::Process(key.clone()))
-            }) {
-                return Some(edit);
+            let select = || Edit::Select(SelectionEdit::Process(key.clone()));
+            if let Some((rows, row)) = editing {
+                let changed = current != Some(key) || mode.machine() != row.local()?.machine?;
+                if let Some(edit) = self.trial.apply(ui, store, rows, row, changed, select) {
+                    return Some(edit);
+                }
+            } else if ui.button("添加到工厂").clicked() {
+                return Some(select());
             }
         }
 
@@ -146,7 +159,7 @@ impl Modes {
                 cursor = i + 1;
                 let label = caption(mode);
                 let button = egui::Button::new(&label)
-                    .selected(self.staged.as_ref().unwrap_or(current) == key)
+                    .selected(self.staged.as_ref().or(current) == Some(key))
                     .truncate();
                 if ui
                     .add_sized([ui.available_width(), 25.], button)
@@ -157,7 +170,7 @@ impl Modes {
                     .clicked()
                 {
                     self.staged = Some(key.clone());
-                    trial.0 = None;
+                    self.trial.0 = None;
                 }
             },
         );
