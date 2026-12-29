@@ -39,8 +39,8 @@ mod document;
 pub mod host;
 mod preferences;
 pub use document::{
-    CopyRequest, Document, DocumentDescriptor, EditReply, EditRequest, Editable, Editor, Empty,
-    Operation, Reply, Request, SavedDocument, Session, Source, Writable,
+    CopyRequest, DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest,
+    Editable, Editor, Empty, Operation, Reply, Request, SavedDocument, Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
 
@@ -58,6 +58,11 @@ use std::sync::Arc;
 pub trait Capability: 'static {
     const GAME: &'static str;
     const ID: &'static str;
+    /// The consumer combines contributions from *all* installed providers
+    /// in declaration order. A host can instead opt into a single provider
+    /// or disable the contribution. Ordinary services select one default
+    /// and cannot be consumed through [Games::contributors].
+    const COMPOSE: bool = false;
     type Provider: ?Sized + Send + Sync + 'static;
 }
 
@@ -79,6 +84,10 @@ pub struct CapabilityDescriptor {
     pub description: String,
     /// Effective choice in this host. Absent for explicit-only or disabled services.
     pub default_provider: Option<String>,
+    /// Active additive providers in execution order, including the empty
+    /// set when disabled. Absent for single-choice services.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contributors: Option<Vec<String>>,
     /// A reason is present if even an explicit request would fail.
     pub unavailable: Option<String>,
     /// Only explicitly exposed capabilities accept a document command.
@@ -104,6 +113,9 @@ pub enum Preference {
     #[default]
     Default,
     Provider(String),
+    /// Enable this subset of a composable service. Registration order is
+    /// authoritative; the order of a configuration list cannot reorder work.
+    Contributors(std::collections::BTreeSet<String>),
     Disabled,
 }
 
@@ -112,6 +124,7 @@ struct Contract {
     game: &'static str,
     id: &'static str,
     marker: TypeId,
+    compose: bool,
 }
 
 impl Contract {
@@ -120,6 +133,7 @@ impl Contract {
             game: C::GAME,
             id: C::ID,
             marker: TypeId::of::<C>(),
+            compose: C::COMPOSE,
         }
     }
 
@@ -215,6 +229,9 @@ impl Game {
     // the command, never re-evaluates the graph.
     fn check_services(&mut self) -> Result<(), String> {
         use ecs_app::order::{Node, order};
+        if let Some(reader) = self.reader {
+            reader.check(&self.id)?;
+        }
         let mut nodes = Vec::with_capacity(self.services.len());
         for (i, service) in self.services.iter().enumerate() {
             service.validate_document(self)?;
@@ -256,7 +273,7 @@ impl Game {
         }
         self.prepare_order.retain(|&i| {
             let service = &self.services[i];
-            (service.prepare.is_some() || service.providers.iter().any(|p| p.prepare.is_some()))
+            (service.prepare.is_some() || service.active().any(|p| p.prepare.is_some()))
                 && service.check_enabled().is_ok()
         });
         Ok(())
@@ -330,7 +347,7 @@ impl Service {
                 .find(|p| p.preferred)
                 .map(|p| p.info.id.as_str()),
             Preference::Provider(id) => Some(id),
-            Preference::Disabled => None,
+            Preference::Disabled | Preference::Contributors(_) => None,
         }
     }
 
@@ -344,6 +361,24 @@ impl Service {
                     self.contract.game, self.contract.id
                 )
             })
+    }
+
+    // An explicit choice narrows an additive service, including the work
+    // done on import. A single-provider command may still be called by ID.
+    fn included(&self, provider: &Provider) -> bool {
+        if !self.contract.compose {
+            return true;
+        }
+        match &self.preference {
+            Preference::Default => true,
+            Preference::Provider(id) => id == &provider.info.id,
+            Preference::Contributors(ids) => ids.contains(&provider.info.id),
+            Preference::Disabled => false,
+        }
+    }
+
+    fn active(&self) -> impl Iterator<Item = &Provider> {
+        self.providers.iter().filter(|p| self.included(p))
     }
 
     fn check_enabled(&self) -> Result<(), String> {
@@ -366,7 +401,11 @@ impl Service {
         let choice = requested
             .or_else(|| self.default_id())
             .ok_or_else(|| format!("能力 {game}/{id} 没有默认实现，请明确选择"))?;
-        self.named(choice)
+        let selected = self.named(choice)?;
+        if !self.included(selected) {
+            return Err(format!("未启用贡献 {game}/{id}/{choice}"));
+        }
+        Ok(selected)
     }
 }
 
@@ -419,7 +458,9 @@ impl Provider {
     /// service contract. All callable implementations run after the service,
     /// in registration order: a session may later select any of them.
     ///
-    /// Keep this deterministic and cheap. A setup error rejects the whole
+    /// For additive services narrowed to one provider, only that provider
+    /// participates in import and execution. Keep preparation deterministic
+    /// and cheap. A setup error rejects the whole
     /// import, even for a non-default provider. For optional metadata, store
     /// its validation result in the game catalog and report it on invocation.
     #[must_use]
@@ -464,7 +505,7 @@ impl Game {
             let service = &self.services[i];
             let id = service.contract.id;
             let first = service.prepare.iter().map(move |hook| (id, None, hook));
-            first.chain(service.providers.iter().filter_map(move |provider| {
+            first.chain(service.active().filter_map(move |provider| {
                 Some((
                     id,
                     Some(provider.info.id.as_str()),
@@ -656,7 +697,12 @@ impl Games {
             owner.services.push(service);
         }
         for provider in providers {
-            let Contract { game, id, marker } = provider.contract;
+            let Contract {
+                game,
+                id,
+                marker,
+                compose,
+            } = provider.contract;
             let info = &provider.info;
             validate(&info.id, &info.label, &info.description)?;
             let (g, s) = next.locate(game, id)?;
@@ -664,6 +710,9 @@ impl Games {
             owner.contract.check(marker)?;
             if owner.providers.iter().any(|p| p.info.id == info.id) {
                 return Err(format!("重复注册实现 {game}/{id}/{}", info.id));
+            }
+            if compose && provider.preferred {
+                return Err(format!("叠加能力 {game}/{id} 不接受默认实现 {}", info.id));
             }
             if provider.preferred
                 && let Some(previous) = owner.providers.iter().find(|p| p.preferred)
@@ -730,8 +779,7 @@ impl Games {
         service.contract.check(TypeId::of::<C>())?;
         service.check_enabled()?;
         Ok(service
-            .providers
-            .iter()
+            .active()
             .map(|provider| {
                 Binding {
                     game,
@@ -741,6 +789,25 @@ impl Games {
                 .typed()
             })
             .collect())
+    }
+
+    /// Bind all contributors of an additive contract once, before work starts.
+    /// Missing contributions and a deliberate opt-out yield an empty list.
+    /// A broken dependency or a name collision with a different marker must
+    /// fail the whole request, even if the consumer could proceed without it.
+    pub fn contributors<C: Capability>(&self) -> Result<Vec<Selected<'_, C>>, String> {
+        if !C::COMPOSE {
+            return Err(format!("能力 {}/{} 未声明可叠加", C::GAME, C::ID));
+        }
+        let Some((g, s)) = self.position(C::GAME, C::ID) else {
+            return Ok(Vec::new());
+        };
+        let service = &self.entries[g].services[s];
+        service.contract.check(TypeId::of::<C>())?;
+        if service.preference == Preference::Disabled || service.providers.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.alternatives::<C>()
     }
 
     /// Probe a genuinely optional default, e.g. an acceleration path.
@@ -768,8 +835,21 @@ impl Games {
     ) -> Result<(), String> {
         let (g, s) = self.locate(game, capability)?;
         let service = &self.entries[g].services[s];
-        if let Preference::Provider(id) = &preference {
-            service.named(id)?;
+        match &preference {
+            Preference::Provider(id) => {
+                service.named(id)?;
+            }
+            Preference::Contributors(ids) => {
+                if !service.contract.compose || ids.is_empty() {
+                    return Err(format!(
+                        "能力 {game}/{capability} 需要非空且可叠加的实现列表"
+                    ));
+                }
+                for id in ids {
+                    service.named(id)?;
+                }
+            }
+            _ => {}
         }
         if service.preference != preference {
             let entry = &mut Arc::make_mut(&mut self.entries)[g];
@@ -805,6 +885,12 @@ impl Games {
                         label: s.label.clone(),
                         description: s.description.clone(),
                         default_provider: s.default_id().map(str::to_owned),
+                        contributors: s.contract.compose.then(|| {
+                            if s.check_enabled().is_err() {
+                                return Vec::new();
+                            }
+                            s.active().map(|p| p.info.id.clone()).collect()
+                        }),
                         unavailable: s.check_enabled().err(),
                         input_schema: s.operation.as_ref().map(|op| (op.schema)()),
                         editor: s

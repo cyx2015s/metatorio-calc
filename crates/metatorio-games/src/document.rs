@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::any::{Any, TypeId};
 
+mod directory;
+mod schema;
+pub use directory::{DataRoot, DirectoryImport};
 mod arguments;
 use arguments::arguments;
 mod editing;
@@ -33,6 +36,10 @@ pub trait Document: Sized + Send + Sync + 'static {
     const GAME: &'static str;
     /// Label for required companion data. None means a self-contained input.
     const DATA: Option<&'static str> = None;
+    /// Optional local way to build DATA. Never invoked by a document.
+    const DIRECTORY: Option<DirectoryImport> = None;
+    /// Small, directly openable starter document for clients without a file.
+    const EXAMPLE: Option<&'static str> = None;
     type Selection: DeserializeOwned + JsonSchema;
     type Solve: DeserializeOwned + JsonSchema;
 
@@ -71,6 +78,8 @@ pub trait Operation: Capability + Sized {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DocumentDescriptor {
     pub data: Option<String>,
+    pub data_directory: Option<String>,
+    pub example: Option<String>,
     /// A writer can save a migrated copy even with no editors installed.
     pub writable: bool,
     pub selection_schema: Value,
@@ -110,6 +119,7 @@ impl Native {
 pub(super) struct Reader {
     document: TypeId,
     data: Option<&'static str>,
+    directory: Option<DirectoryImport>,
     descriptor: fn(bool) -> DocumentDescriptor,
     open: fn(&Games, &mut Slots<'_>, Source<'_>, &str) -> Result<Native, String>,
     solve: fn(&Native, &str) -> Result<Value, String>,
@@ -117,6 +127,15 @@ pub(super) struct Reader {
 }
 
 impl Reader {
+    pub(super) fn check(&self, game: &str) -> Result<(), String> {
+        if let Some(import) = self.directory
+            && (self.data.is_none() || import.label().trim().is_empty())
+        {
+            return Err(format!("游戏 {game} 的目录导入需要配套数据与目录名称"));
+        }
+        Ok(())
+    }
+
     pub(super) fn descriptor(&self) -> DocumentDescriptor {
         (self.descriptor)(self.save.is_some())
     }
@@ -131,7 +150,9 @@ pub(super) struct Handler {
 }
 
 fn schema<T: JsonSchema>() -> Value {
-    schemars::schema_for!(T).to_value()
+    let mut schema = schemars::schema_for!(T).to_value();
+    schema::expose_string_choices(&mut schema);
+    schema
 }
 
 fn typed<D: Document>(document: &Native) -> Result<&D, String> {
@@ -156,7 +177,10 @@ impl Game {
         game.reader = Some(Reader {
             document: TypeId::of::<D>(),
             data: D::DATA,
+            directory: D::DIRECTORY,
             descriptor: |writable| DocumentDescriptor {
+                data_directory: D::DIRECTORY.map(|d| d.label().to_owned()),
+                example: D::EXAMPLE.map(str::to_owned),
                 writable,
                 data: D::DATA.map(str::to_owned),
                 selection_schema: schema::<D::Selection>(),
@@ -313,6 +337,12 @@ impl Games {
     /// it before opening the document, without requesting any JSON schemas.
     pub fn companion(&self, game: &str) -> Result<Option<&'static str>, String> {
         Ok(self.entries[self.game_index(game)?].document_reader()?.data)
+    }
+
+    pub fn directory_import(&self, game: &str) -> Result<Option<DirectoryImport>, String> {
+        Ok(self.entries[self.game_index(game)?]
+            .document_reader()?
+            .directory)
     }
 
     fn load(&self, index: usize, source: Source<'_>, selection: &str) -> Result<Session, String> {

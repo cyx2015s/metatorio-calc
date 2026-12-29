@@ -3,7 +3,8 @@
 use super::{Games, Preference};
 
 /// A comma-separated list of game/service=provider. A single "-" disables
-/// the capability. Only the locally configured host can select code here.
+/// the capability. For an additive service, a+b includes both in the
+/// installation's order. Only a locally configured host selects code here.
 pub const PROVIDERS: &str = "METATORIO_PROVIDERS";
 
 /// Validate the entire selection before installing it. A typo must not
@@ -27,6 +28,14 @@ pub fn select_providers(mut games: Games, input: &str) -> Result<Games, String> 
         }
         let choice = if id == "-" {
             Preference::Disabled
+        } else if id.contains('+') {
+            let mut set = std::collections::BTreeSet::new();
+            for part in id.split('+') {
+                if part.is_empty() || !set.insert(part.to_owned()) {
+                    return Err(format!("{PROVIDERS} 实现名称为空或重复 {id:?}"));
+                }
+            }
+            Preference::Contributors(set)
         } else {
             Preference::Provider(id.into())
         };

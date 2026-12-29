@@ -25,7 +25,7 @@ pub struct DocumentArgs {
     pub game: String,
     /// 原生文档路径。使用 - 从标准输入读取。
     pub document: PathBuf,
-    /// 游戏声明需要的附加数据文件。
+    /// 游戏声明需要的附加数据文件，部分游戏也支持直接指定安装目录。
     #[arg(long)]
     pub data: Option<PathBuf>,
     /// 选择文档中的目标范围，传入符合游戏 selection_schema 的 JSON 文本。
@@ -37,6 +37,8 @@ pub struct DocumentArgs {
 pub enum Command {
     /// 输出本次启动已注册的游戏、可选功能、提供者及有效选择。
     Games,
+    /// 从用户指定的本地目录提取配套数据，原样写入标准输出。仅供个人本地使用。
+    GameData { game: String, directory: PathBuf },
     /// 只读打开游戏原生工程。省略 --capability 运行基础求解。
     Game {
         #[command(flatten)]
@@ -77,19 +79,33 @@ fn game_error(message: String) -> Value {
 }
 
 fn invoke<T: Serialize>(
+    games: &Games,
+    game: &str,
     document: PathBuf,
     data: Option<PathBuf>,
     prepared: Result<impl FnOnce(Source<'_>) -> Result<T, String>, String>,
 ) -> Result<(), Value> {
     let run = prepared.map_err(game_error)?;
     let document = files::read(&document)?;
-    let data = data.as_deref().map(files::read_bytes).transpose()?;
+    let data = match data {
+        Some(path) if path.is_dir() => Some(import(games, game, &path)?),
+        Some(path) => Some(files::read_bytes(&path)?),
+        None => None,
+    };
     let reply = run(Source {
         document: &document,
         data: data.as_deref(),
     })
     .map_err(game_error)?;
     files::write_json(&reply)
+}
+
+fn import(games: &Games, game: &str, path: &std::path::Path) -> Result<Vec<u8>, Value> {
+    games
+        .directory_import(game)
+        .and_then(|d| d.ok_or_else(|| format!("游戏 {game} 不支持从本地目录导入")))
+        .and_then(|d| d.import(path))
+        .map_err(game_error)
 }
 
 impl Command {
@@ -103,6 +119,14 @@ impl Command {
         })?;
         match self {
             Self::Games => files::write_json(&json!({"games": games.descriptors()})),
+            Self::GameData { game, directory } => {
+                use std::io::{self, Write};
+                let bytes = import(&games, &game, &directory)?;
+                let mut out = io::stdout().lock();
+                out.write_all(&bytes)
+                    .and_then(|()| out.flush())
+                    .map_err(|e| json!({"code":"output-error","message":e.to_string()}))
+            }
             Self::Game {
                 source:
                     DocumentArgs {
@@ -115,10 +139,12 @@ impl Command {
                 provider,
                 input,
             } => invoke(
+                &games,
+                &game,
                 document,
                 data,
                 games.prepare_read(&Request {
-                    game,
+                    game: game.clone(),
                     selection,
                     capability,
                     provider,
@@ -134,9 +160,14 @@ impl Command {
                         selection,
                     },
             } => invoke(
+                &games,
+                &game,
                 document,
                 data,
-                games.prepare_copy(&CopyRequest { game, selection }),
+                games.prepare_copy(&CopyRequest {
+                    game: game.clone(),
+                    selection,
+                }),
             ),
             Self::GameEdit {
                 source:
@@ -150,10 +181,12 @@ impl Command {
                 provider,
                 input,
             } => invoke(
+                &games,
+                &game,
                 document,
                 data,
                 games.prepare_edit(&EditRequest {
-                    game,
+                    game: game.clone(),
                     selection,
                     capability,
                     provider,

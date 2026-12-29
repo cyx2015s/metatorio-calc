@@ -111,6 +111,49 @@ pub struct GameDocumentTicket {
     pub modified: bool,
 }
 
+/// A local UI may offer a folder instead of a prebuilt companion. The
+/// application owns the picker. Its path never crosses the IPC boundary.
+/// Both forms run on the same cancellable open task as in-memory documents.
+pub async fn open_local_game_document(
+    state: &DocumentHost,
+    run_id: String,
+    game: String,
+    document: String,
+    selection: String,
+    directory: bool,
+    pick: impl FnOnce(&str) -> Result<Option<std::path::PathBuf>, String> + Send + 'static,
+) -> Result<Option<GameDocumentTicket>, String> {
+    let import = if directory {
+        let games = state.games()?;
+        let (Some(_), Some(import)) = (games.companion(&game)?, games.directory_import(&game)?)
+        else {
+            return Err(format!("游戏 {game} 不支持从本地目录导入"));
+        };
+        Some(import)
+    } else {
+        None
+    };
+    open_game_document(state, run_id, game, document, selection, move |label| {
+        let label = import.map_or(label, |d| d.label());
+        let Some(path) = pick(label)? else {
+            return Ok(None);
+        };
+        // The native picker can remain open after the panel closes.
+        // Skip potentially large reads if its task has already expired.
+        metatorio_tasks::check_cancelled()?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| label.to_owned());
+        let bytes = match import {
+            Some(import) => import.import(&path)?,
+            None => std::fs::read(path).map_err(|e| format!("读取 {name} 失败：{e}"))?,
+        };
+        Ok(Some(Companion { name, bytes }))
+    })
+    .await
+}
+
 /// The host supplies the picker, including cancellation (None). Never hold
 /// an analysis or editor lock while prompting, reading or running plugins.
 pub async fn open_game_document(

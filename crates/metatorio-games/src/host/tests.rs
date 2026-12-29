@@ -63,6 +63,22 @@ fn host() -> DocumentHost {
     DocumentHost::new(app.try_finish(Games::assemble).unwrap())
 }
 
+#[tokio::test]
+async fn an_unadvertised_directory_cannot_trigger_a_picker_or_use_a_file_instead() {
+    let state = host();
+    let result = open_local_game_document(
+        &state,
+        "open".into(),
+        Note::GAME.into(),
+        "note".into(),
+        "{}".into(),
+        true,
+        |_| panic!("the game has no directory reader"),
+    )
+    .await;
+    assert!(result.unwrap_err().contains("不支持从本地目录导入"));
+}
+
 fn attachment() -> Option<Companion> {
     Some(Companion {
         name: "attachment".into(),
