@@ -28,6 +28,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
       name:'steam-engine', preset:preset('generator', {select:{role:'machine',value:q('steam-engine', quality)}}, {select:{role:'fluid',value:'steam'}}, {'set-temperature':{input:t}}), role, note,
     });
     const items = [
+      {name:'外部运送', role:'producer', preset:preset('orbital-drop',{select:{role:'item',value:q('belt')}})},
       gen('normal','producer','基础方案'), gen('normal','producer','高温方案',500), gen('rare','producer','第一推荐'),
       gen('rare','producer','相同推荐'), gen('rare','consumer','另一角色'),
       ...['normal','rare'].flatMap(quality => [
@@ -49,8 +50,16 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
     let revision = 0;
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.picks = [];
+    window.trials = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {
       if (cmd === 'suggest') return structuredClone(items);
+      if (cmd === 'preview_template') {
+        window.trials.push(structuredClone(args));
+        const t=args.template.fields[2]['set-temperature'].input;
+        if (t===500) await new Promise(resolve => window.releaseTrial = resolve);
+        return {configuration:engine('rare'), expansion:{flows:[[null,'Electricity',t===500?9999:25]]},controls:null,
+          site:null, returns:[[{Item:q('iron-plate')},-2,2]]};
+      }
       if (cmd === 'dispatch' && args.message.action?.action?.['add-mechanic']) {
         const {message, expected} = JSON.parse(JSON.stringify(args));
         const {mechanic:add} = message.action.action['add-mechanic'];
@@ -87,7 +96,10 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   const existing = text => row(text).getByText('已存在',{exact:true}).count();
   const search = modal.getByLabel('搜索建议');
   await search.waitFor();
-  assert.equal(await rows.count(),20);
+  assert.equal(await rows.count(),21);
+  assert.ok(await add('普通工厂不能添加轨道货运').isDisabled());
+  assert.equal(await row('外部运送').getByRole('button',{name:'试配'}).count(),0);
+  assert.deepEqual(await page.evaluate(() => trials),[],'offering a list never expands it eagerly');
   for (const provider of ['press','press/press']) {
     assert.equal(await row('压制 · '+provider+' @1 · 组装机 2 型').count(),1);
   }
@@ -102,6 +114,22 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   await search.fill('steam-engine');
   assert.equal(await rows.count(),5);
   assert.equal(await rows.getByText('设备品质 · 稀有',{exact:true}).count(),3);
+  const trial = text => row(text).getByRole('button',{name:'试配'});
+  await trial('高温方案').click();
+  await page.waitForFunction(() => !!window.releaseTrial);
+  await trial('第一推荐').click();
+  const result = modal.getByRole('region',{name:'试配结果'});
+  await result.getByText('+25 W',{exact:true}).waitFor();
+  assert.match(await result.textContent(),/输入 2\/s · 返还 2\/s/);
+  await page.evaluate(async () => { releaseTrial(); await new Promise(resolve => requestAnimationFrame(resolve)); });
+  assert.doesNotMatch(await result.textContent(),/9999/,'a late preview belongs to its original choice');
+  const lookups = await page.evaluate(() => trials);
+  assert.equal(lookups.length,2);
+  assert.deepEqual(lookups[1].request.scope,{factory:2});
+  assert.equal(lookups[1].request.revision,0);
+  assert.equal(lookups[1].location,null);
+  assert.equal(lookups[1].template.fields[2]['set-temperature'].input,165);
+  assert.deepEqual(await page.evaluate(() => picks),[]);
   await add('第一推荐').click();
   await waitFor(() => page.evaluate(() => !!window.finishPick));
   assert.ok(await source.isDisabled(), 'do not replace the list while inserting a candidate');

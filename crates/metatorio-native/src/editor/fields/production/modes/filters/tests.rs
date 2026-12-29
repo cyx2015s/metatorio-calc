@@ -148,7 +148,7 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
                 .map(|(i, (drive, screen))| Declaration {
                     id: format!("work-{i}"),
                     title: "batch".into(),
-                    facets: [("drive", drive), ("screen", screen)]
+                    facets: [("drive", drive), ("screen", screen), ("protocol", "fixed")]
                         .map(|(k, v)| Facet {
                             key: k.into(),
                             label: k.into(),
@@ -173,6 +173,7 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
     let menu = store.projection::<ProcessMenu>();
     let mut picker = Modes::new(&store, None);
     assert!(picker.filters.source.is_none());
+    assert!(menu.axes.iter().any(|a| a.key == "protocol"));
     assert_eq!(picker.filters.fields.len(), 2);
     assert!(picker.refresh(&store, false, None));
     assert_eq!(picker.matches.as_deref(), Some([0, 1, 2, 3].as_slice()));
@@ -206,14 +207,15 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
 
 #[test]
 fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
-    use metatorio_core::Temperature;
+    use metatorio_core::{IdWithQuality, Temperature};
     use metatorio_shell::app::{CatalogLabels, CatalogStamp};
     use std::{collections::HashMap, sync::Arc};
 
     // The shoreline is a placement condition. This device consumes brine,
     // never the water that an offshore pump could draw from the same tile.
     let dump = json!({
-        "quality":{"normal":{"level":0}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "airborne-pollutant":{"mist":{}},
         "tile":{"shore":{"fluid":"water"}},
         "fluid":{"brine":{"default_temperature":15,"max_temperature":100},
                  "water":{"default_temperature":15,"max_temperature":100}},
@@ -222,6 +224,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     });
     let store = PrototypeStore::load_with(&dump, |builder| {
         let family = Family::compiled("tidal", 1, "script", "test", |_| {
+            let seed = DualVar::Item(IdWithQuality::new("seed", "rare"));
             Ok(vec![
                 Declaration {
                     id: "job".into(),
@@ -232,8 +235,14 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
                         required_tile: Some("shore".into()),
                         watts: 20.,
                         ports: vec![
-                            (DualVar::Item("seed".into()), -1.),
-                            (DualVar::Item("seed".into()), 1.),
+                            (seed.clone(), -1.),
+                            (seed, 1.),
+                            (
+                                DualVar::Pollution {
+                                    name: "mist".into(),
+                                },
+                                -1.,
+                            ),
                             (
                                 DualVar::Fluid {
                                     name: "brine".into(),
@@ -303,6 +312,9 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
         },
         names: Arc::new(HashMap::from([
             ("item/seed".into(), "催[color=red]化[/color]剂".into()),
+            ("quality/rare".into(), "稀有".into()),
+            ("airborne-pollutant/mist".into(), "酸雾".into()),
+            ("item/mist".into(), "错误物品".into()),
             ("fluid/brine".into(), "浓盐水".into()),
             ("fluid/water".into(), "湖水".into()),
             ("fluid/plate".into(), "错误别名".into()),
@@ -311,7 +323,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
         ])),
     };
     assert_eq!(option_label(axis, shore, Some(&labels)), "岸滩 (shore)");
-    picker.search = "seed SHORE brine PLATE".into();
+    picker.search = "seed SHORE brine PLATE rare mist".into();
     assert!(picker.refresh(&store, true, None));
     assert_eq!(picker.matches.as_deref(), Some([0].as_slice()));
     assert!(row.matches(Some(&store), None, &picker.search.to_lowercase()));
@@ -319,14 +331,14 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     assert!(picker.refresh(&store, false, Some(&labels)));
     assert_eq!(picker.staged.as_ref(), Some(key));
 
-    for term in ["water", "湖水", "错误别名"] {
+    for term in ["water", "湖水", "错误别名", "错误物品"] {
         picker.search = term.into();
         assert!(picker.refresh(&store, true, Some(&labels)));
         assert!(picker.matches.as_ref().unwrap().is_empty());
         assert!(!row.matches(Some(&store), Some(&labels), term));
     }
 
-    picker.search = "岸滩 洗选机 催化剂 浓盐水 plate".into();
+    picker.search = "岸滩 洗选机 催化剂 浓盐水 plate 稀有 酸雾".into();
     assert!(picker.refresh(&store, true, None));
     assert!(picker.matches.as_ref().unwrap().is_empty());
     assert!(picker.refresh(&store, false, Some(&labels)));

@@ -1,0 +1,63 @@
+<script lang="ts">
+  import { isEnergyFlow } from "$lib/dual-var";
+  import { runtime } from "$lib/runtime/store.svelte";
+  import type { ProductionPreview_Serialize as Preview } from "$lib/runtime/bindings";
+  import FlowRef from "./FlowRef.svelte";
+
+  let { site, flows, returns, nominal = false }: Pick<Preview, "site" | "returns"> & {
+    flows: NonNullable<Preview["expansion"]["flows"]>;
+    nominal?: boolean;
+  } = $props();
+</script>
+
+{#if site}
+  <p>地点 · {site.surface ?? site.planet ?? "未指定"}</p>
+  {#if site.missing_tile || !site.machine_allowed}
+    <p role="status">
+      {#if site.missing_tile}此地点缺少地格 {site.missing_tile}。{/if}
+      {#if !site.machine_allowed}此地点不满足设备的建造条件。{/if}
+      {site.ignore_surface_conditions ? "自动规划已放宽地表条件。" : "手工可试算，自动规划不会在此新增这个工作点。"}
+    </p>
+  {/if}
+  {#if site.heating_watts === null || site.heating_watts < 0}
+    <p role="alert">无效的环境供暖负荷</p>
+  {:else if nominal && site.heating_watts > 0}
+    <p>每台还需供暖 <span class="mono">{site.heating_watts} W</span></p>
+  {/if}
+{/if}
+<strong>{nominal ? "额定净流量" : "单位负荷净流量"}</strong>
+{#if !flows.length}
+  <p>所有流均已抵消</p>
+{:else}
+  {#each flows as [location, flow, amount]}
+    <div>
+      {#if location}<span class="place">{location.kind === "planet" ? runtime.localizedName("planet", location.name) : "太空"}</span>{/if}
+      <FlowRef {flow} size={18} />
+      {#if amount === null}
+        <span role="alert">无效净流量</span>
+      {:else}
+        <span class="mono">{amount > 0 ? "+" : ""}{amount}{isEnergyFlow(flow) ? " W" : "/s"}</span>
+      {/if}
+    </div>
+  {/each}
+{/if}
+{#if returns.length}
+  <strong>同时输入和返还的流</strong>
+  {#each returns as [flow, input, output]}
+    <div>
+      <FlowRef {flow} size={18} />
+      {#if input !== null && input < 0 && output !== null && output > 0}
+        <span class="mono">输入 {-input}/s · 返还 {output}/s</span>
+      {:else}
+        <span role="alert">无效返还流量</span>
+      {/if}
+    </div>
+  {/each}
+{/if}
+
+<style>
+  p, .place { margin: 0; color: var(--muted); line-height: 1.5; }
+  [role="alert"] { color: var(--danger); }
+  div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px; }
+  .mono { margin-left: auto; font-variant-numeric: tabular-nums; }
+</style>

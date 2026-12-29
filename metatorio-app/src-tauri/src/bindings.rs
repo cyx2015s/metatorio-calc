@@ -55,6 +55,7 @@ macro_rules! desktop_commands {
             implicit_sources,
             mechanic_preview_batch,
             process_preview,
+            preview_template,
             mechanic_options,
             preview_local_edit,
             dispatch,

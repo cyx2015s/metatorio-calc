@@ -1,5 +1,5 @@
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
-import { selectors, isCargoKind, mechanicKindLabels, type PrototypeField, type Selector } from './editor';
+import { selectors, isCargoKind, mechanicKindLabels, placementIssue, type PrototypeField, type Selector } from './editor';
 import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
@@ -146,6 +146,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
       const summary = selectionText ? `${name}「${selectionText}」` : `${name}的空白草稿`;
       ui.confirm({
         title: "确认替换机制", confirmLabel: "确认替换", expected,
+        trial: template.fields?.length && runtime.catalogIndex ? {scope, template, location} : undefined,
         message: `将「${title}」替换为${summary}。原机制的设备、插件、燃料等配置将重置，保留位置、启用状态和行号。`,
         action: () => {
           if (!current()) return showNotice("工厂或游戏数据已更换，操作已取消。");
@@ -160,12 +161,13 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
    * of an unsaved local or cargo row. Provider controls bind a whole tuple. */
   async function reference(source: MechanicEntry | {create: Mechanic["type"]}, field: ReferenceField, replacing?: Replacement) {
     const entry = "id" in source ? source : undefined;
-    const target = "id" in source ? source.id : source;
     const m = entry?.mechanic;
     const {role, catalog, title, label, picker} = field;
     const value = m?.[role];
     if (m && value === undefined) return;
-    const {commands, ready, openSelector, review, place} = beginSelection(entry?.id ?? replacing?.entry.id, replacing);
+    const {commands, ready, openSelector, review, place, location} = beginSelection(entry?.id ?? replacing?.entry.id, replacing);
+    const target = "id" in source ? source.id
+      : {template:{kind:source.create}, ...(location ? {location} : {})};
     try {
       const options = picker === null ? null
         : await mechanicOptions(runtime.previewRequest(scope), target, picker);
@@ -215,7 +217,9 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     if (!first || first.role === "process") return;
     if (isCargoKind(kind)) {
       const site = replacing ? replacing.entry.location : runtime.universeAddLocation;
-      if (scope.kind !== "universe" || site?.kind !== "planet" || draft) return;
+      if (draft) return;
+      const issue = placementIssue(kind, scope.kind === "universe", site);
+      if (issue) return showNotice(issue);
     } else if (draft) {
       const { place } = beginSelection(replacing?.entry.id, replacing);
       await place({kind}).catch(error => showNotice(diagnosticFrom(error).message));

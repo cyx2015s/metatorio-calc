@@ -102,9 +102,10 @@ fn boost(runtime: &mut Runtime, target: AnalysisScope) {
 fn output(snapshot: &UniverseSnapshot, quality: &str) -> f64 {
     let preview = snapshot.preview();
     let m = &preview.mechanics[0];
-    assert!(m.error.is_none(), "{m:?}");
+    assert!(m.expansion.error.is_none(), "{m:?}");
     let item = DualVar::Item(IdWithQuality::new("part", quality));
-    m.flows
+    m.expansion
+        .flows
         .as_ref()
         .unwrap()
         .iter()
@@ -386,6 +387,7 @@ fn universe_pricing_and_full_search_do_not_reinterpret_snapshot_overrides() {
     let preview = snap.preview();
     assert_eq!(
         preview.mechanics[0]
+            .expansion
             .flows
             .as_ref()
             .unwrap()
@@ -453,6 +455,7 @@ fn universe_preview_reuses_only_the_matching_planets_solar_environment() {
         .zip([42_000., 60_000., 8_400., 42_000.])
     {
         let power = row
+            .expansion
             .flows
             .as_ref()
             .unwrap()
@@ -460,7 +463,7 @@ fn universe_preview_reuses_only_the_matching_planets_solar_environment() {
             .find(|f| f.1 == DualVar::Electricity)
             .unwrap();
         assert!((power.2 - expected).abs() < 1e-8, "{row:?}");
-        let balance = row.solar_balance.as_ref().unwrap();
+        let balance = row.expansion.solar_balance.as_ref().unwrap();
         assert_eq!(balance.average_power, power.2);
     }
 }

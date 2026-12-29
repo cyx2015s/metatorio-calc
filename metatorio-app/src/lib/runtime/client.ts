@@ -59,6 +59,7 @@ export const catalogIndex = commands.catalogIndex;
 export const implicitSources = commands.implicitSources;
 export const mechanicPreviewBatch = commands.mechanicPreviewBatch;
 export const processPreview = commands.processPreview;
+export const previewTemplate = commands.previewTemplate;
 export const openProjectFile = commands.openProjectFile;
 export const takeProjectOpenRequests = commands.takeProjectOpenRequests;
 export const pickProjectFile = commands.pickProjectFile;

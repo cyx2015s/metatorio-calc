@@ -8,7 +8,8 @@ use metatorio_runtime::factorio::{
 };
 
 fn install_shop(rt: &mut metatorio_runtime::Runtime) {
-    let raw = json!({"quality":{"normal":{"level":0}},
+    let raw = json!({"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "airborne-pollutant":{"mist":{}},
         "item":{"scrap-ore":{"stack_size":10},"plate":{"stack_size":10}},
         "container":{"box":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}});
     let store = PrototypeStore::load_with(&raw, |b| rt.catalog_passes().attach(b)).unwrap();
@@ -39,10 +40,25 @@ fn workshop() -> MetatorioMcp {
                         required_tile: None,
                         machine: "box".into(),
                         watts: 0.,
-                        ports: vec![
-                            (DualVar::Item("scrap-ore".into()), -1.),
-                            (DualVar::Item("plate".into()), 1. + i as f64),
-                        ],
+                        ports: {
+                            let mut ports = vec![
+                                (DualVar::Item("scrap-ore".into()), -1.),
+                                (DualVar::Item("plate".into()), 1. + i as f64),
+                            ];
+                            // Only the first mode has balanced returns.
+                            // Neither appears in its net production column.
+                            if i == 0 {
+                                for key in [
+                                    DualVar::Item(IdWithQuality::new("plate", "rare")),
+                                    DualVar::Pollution {
+                                        name: "mist".into(),
+                                    },
+                                ] {
+                                    ports.extend([(key.clone(), -1.), (key, 1.)]);
+                                }
+                            }
+                            ports
+                        },
                     },
                 })
                 .collect())
@@ -75,13 +91,13 @@ async fn template_discovery_is_paged_static_and_exclusive() {
     let mcp = workshop();
     let schema = json!(mcp.get_tool("get_planning_state").unwrap().input_schema);
     assert!(schema["properties"]["forms"].is_object());
-    for spelling in [r#""create""#, r#""plant""#, r#""orbital-drop""#] {
+    for spelling in [r#""template""#, r#""plant""#, r#""orbital-drop""#] {
         assert!(schema.to_string().contains(spelling), "{spelling}");
     }
     for invalid in [
         json!({"form":true}),
-        json!({"mechanic":{"create":"plant","id":3}}),
-        json!({"mechanic":{"create":"plant"},"piker":{"prototype":"item"}}),
+        json!({"mechanic":{"template":{"kind":"plant"},"id":3}}),
+        json!({"mechanic":{"template":{"kind":"plant"}},"piker":{"prototype":"item"}}),
     ] {
         assert!(serde_json::from_value::<PlanningStateParams>(invalid).is_err());
     }
@@ -92,9 +108,9 @@ async fn template_discovery_is_paged_static_and_exclusive() {
         json!({"forms":true,"mechanic":3}),
         json!({"forms":true,"recompute":true}),
         json!({"forms":true,"check_machines":true}),
-        json!({"project":1,"factory":2,"mechanic":{"create":"process"}}),
-        json!({"project":1,"universe":6,"mechanic":{"create":"process"},"recompute":true}),
-        json!({"project":1,"factory":2,"mechanic":{"create":"process"},"picker":{"prototype":"machine"}}),
+        json!({"project":1,"factory":2,"mechanic":{"template":{"kind":"process"}}}),
+        json!({"project":1,"universe":6,"mechanic":{"template":{"kind":"process"}},"recompute":true}),
+        json!({"project":1,"factory":2,"mechanic":{"template":{"kind":"process"}},"picker":{"prototype":"machine"}}),
     ] {
         assert!(read(invalid.clone()).await.is_err(), "{invalid}");
     }
@@ -128,7 +144,17 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         .iter()
         .find(|form| form["required_selection"] == "process")
         .unwrap();
-    let template = json!({"create":process["kind"]});
+    assert_eq!(
+        process["selectors"][0]["picker"],
+        json!({"prototype":"process"})
+    );
+    assert!(
+        process["components"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("machine"))
+    );
+    let template = json!({"template":{"kind":process["kind"],"fields":[]}});
     let role = &process["selectors"][0]["role"];
     assert_eq!(role, "process");
     for (kind, scope) in [("factory", 2), ("universe", 6)] {
@@ -148,6 +174,10 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
             json!(metatorio_core::ProcessKey::default())
         );
         assert!(missing["expansion"]["error"].is_string());
+        let mut template = template.clone();
+        if kind == "universe" {
+            template["location"] = json!({"kind":"space"});
+        }
         let choices = || {
             read(json!({"project":1,(kind):scope,"mechanic":template,
             "picker":{"prototype":role},"limit":1,"offset":1}))
@@ -159,9 +189,28 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         let key = &page["options"]["choices"][0]["process"];
         // Keys contain canonical JSON. A string choice must not alias a number.
         assert_eq!(key["id"], r#""9007199254740993""#);
-        let mut add = json!({"mechanic":{"kind":template["create"],"fields":[
-            {"select":{"role":role,"value":key}}
-        ]}});
+        let mut trial = template.clone();
+        trial["template"]["fields"] = json!([{"select":{"role":role,"value":key}}]);
+        let proposed = payload(
+            read(json!({"project":1,(kind):scope,"mechanic":trial}))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(proposed["level"], "template");
+        assert_eq!(proposed["configuration"]["process"], *key);
+        assert!(proposed["configuration"].get("id").is_none());
+        assert_eq!(proposed["edit_guard"], page["edit_guard"]);
+        assert_eq!(proposed["expansion"]["outputs"][0]["amount"], 2.);
+        assert!(proposed["returns"].as_array().unwrap().is_empty());
+        assert!(proposed["site"]["machine_allowed"].is_boolean());
+        if kind == "universe" {
+            assert_eq!(proposed["site"]["surface"], "space-platform");
+            assert_eq!(
+                proposed["expansion"]["inputs"][0]["location"],
+                trial["location"]
+            );
+        }
+        let mut add = json!({"mechanic":trial["template"]});
         if kind == "universe" {
             add["location"] = json!({"kind":"space"});
         }
@@ -193,6 +242,9 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
         assert_eq!(&row["mechanic"]["id"], id);
         let fields = &row["mechanic"]["mechanic"];
         assert_eq!(&fields["process"], key);
+        assert_eq!(row["expansion"], proposed["expansion"]);
+        assert_eq!(row["site"], proposed["site"]);
+        assert_eq!(*fields, proposed["configuration"]);
         assert_eq!(fields["machine"]["id"], "box");
         assert_eq!(row["expansion"]["inputs"][0]["amount"], 1.);
         assert_eq!(row["expansion"]["outputs"][0]["amount"], 2.);
@@ -214,6 +266,29 @@ async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row
     }
 }
 
+#[test]
+fn pollutant_search_uses_the_auxiliary_locale_without_crossing_namespaces() {
+    let mcp = workshop();
+    let rt = mcp.host.state().runtime.lock().unwrap();
+    let store = rt.context_store_by_id("shop").unwrap();
+    let index = crate::app::CatalogIndex {
+        processes: metatorio_core::Processes::options(store).collect(),
+        names: [
+            (
+                "airborne-pollutant/mist".into(),
+                "酸[color=red]雾[/color]".into(),
+            ),
+            ("airborne-pollutant/plate".into(), "错误别名".into()),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let results = crate::app::filter_processes(&index, Some("酸雾"));
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].process, index.processes[0].process);
+    assert!(crate::app::filter_processes(&index, Some("错误别名")).is_empty());
+}
+
 #[tokio::test]
 async fn discover_and_select_whole_operating_points_without_recommendations() {
     let mcp = workshop();
@@ -227,6 +302,23 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
     let fast = payload(list("高速", 0).await.unwrap());
     assert_eq!(first["total"], 2);
     assert_eq!(first["page"]["totals"]["entries"], 2);
+    let entry = &first["entries"][0];
+    assert_eq!(entry["machine"]["quality"], "normal");
+    assert_eq!(
+        entry["items"],
+        json!([
+            {"id":"plate","quality":"normal"},
+            {"id":"plate","quality":"rare"},
+            {"id":"scrap-ore","quality":"normal"}
+        ])
+    );
+    assert_eq!(entry["pollutants"], json!(["mist"]));
+    for needle in ["rare", "mist"] {
+        let page = payload(list(needle, 0).await.unwrap());
+        assert_eq!(page["matched"], 1);
+        assert_eq!(page["entries"], first["entries"]);
+    }
+    assert!(next["entries"][0].get("pollutants").is_none());
     assert_eq!(next["matched"], 2);
     assert_eq!(fast["matched"], 1);
     assert_eq!(next["entries"], fast["entries"]);
@@ -276,4 +368,37 @@ async fn discover_and_select_whole_operating_points_without_recommendations() {
         assert_eq!(&json!(row.process.unwrap()), key);
         assert_eq!(row.machine.unwrap().id, "box");
     }
+}
+
+#[tokio::test]
+async fn an_unbound_process_is_not_a_template_preview_and_returns_are_paged_separately() {
+    let mcp = workshop();
+    let read = |q| mcp.get_planning_state(params(q));
+    let state = mcp.host.state();
+    let before = state.runtime.lock().unwrap().state().checkpoint();
+    let mut request = json!({"project":1,"factory":2,"mechanic":{"template":{"kind":"process"}},
+        "picker":{"prototype":"process"},"limit":1});
+    let options = payload(read(request.clone()).await.unwrap());
+    let key = &options["options"]["choices"][0]["process"];
+    request.as_object_mut().unwrap().remove("picker");
+    assert!(read(request.clone()).await.is_err());
+    request["mechanic"]["template"]["fields"] = json!([{"select":{"role":"process","value":key}}]);
+    let first = payload(read(request.clone()).await.unwrap());
+    assert_eq!(first["edit_guard"], options["edit_guard"]);
+    assert_eq!(first["page"]["totals"]["returns"], 2);
+    assert_eq!(first["page"]["totals"]["expansion.inputs"], 1);
+    assert_eq!(first["page"]["totals"]["expansion.outputs"], 1);
+    assert_eq!(first["returns"].as_array().unwrap().len(), 1);
+    request["offset"] = json!(1);
+    let last = payload(read(request.clone()).await.unwrap());
+    assert_eq!(last["returns"].as_array().unwrap().len(), 1);
+    assert_ne!(first["returns"], last["returns"]);
+    assert!(last["expansion"]["inputs"].as_array().unwrap().is_empty());
+    for page in [first, last] {
+        assert_eq!(page["returns"][0][1], -1.);
+        assert_eq!(page["returns"][0][2], 1.);
+    }
+    request["mechanic"]["template"]["fields"][0]["select"]["value"]["revision"] = json!(44);
+    assert!(read(request).await.is_err());
+    assert_eq!(state.runtime.lock().unwrap().state().checkpoint(), before);
 }

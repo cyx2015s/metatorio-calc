@@ -84,7 +84,10 @@ fn same_tile_and_device_can_have_two_indispensable_working_points() {
             assert_eq!(choices.len(), 2);
             for option in &choices {
                 assert_eq!(option.tile.as_deref(), Some("lake"));
-                assert_eq!(option.items, ["die", "ore", "plate"]);
+                assert_eq!(
+                    option.items.as_ref(),
+                    ["die", "ore", "plate"].map(metatorio_core::IdWithQuality::from)
+                );
                 assert!(option.fluids.is_empty());
                 let op = option.process.get(catalog).unwrap();
                 assert!(op.intake_rate().is_none());

@@ -121,11 +121,11 @@ impl ProcessMenu {
             .into_iter()
             .chain(authored)
             .filter_map(|(source, key, axis)| {
-                // A constant across all rows in scope adds no control. If
-                // some choices lack this field, filtering still has meaning.
-                let total = source.map_or(count, |i| sources[i].rows.len());
+                // A common constant adds no control. Keep authored keys
+                // even if currently constant: a saved planning restriction
+                // may still refer to them after a catalog refresh.
                 let first = axis.choices.first()?.1;
-                (first.rows.len() < total).then(|| ProcessMenuAxis {
+                (source.is_some() || first.rows.len() < count).then(|| ProcessMenuAxis {
                     source,
                     key: key.to_owned(),
                     label: axis.label.to_owned(),
@@ -234,6 +234,12 @@ mod tests {
                     ]},
                     {"source":0,"key":"__proto__","label":"筛网","catalog":null,"choices":[
                         {"value":"fine","text":"细筛","rows":[1,2]}
+                    ]},
+                    {"source":1,"key":"quality","label":"品质","catalog":null,"choices":[
+                        {"value":"other","text":"同名","rows":[3]}
+                    ]},
+                    {"source":1,"key":"__proto__","label":"筛网","catalog":null,"choices":[
+                        {"value":"fine","text":"细筛","rows":[3]}
                     ]}
                 ]
             })

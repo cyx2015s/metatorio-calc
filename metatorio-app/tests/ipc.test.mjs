@@ -35,7 +35,9 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   await client.dispatch(rename, expected);
   const universe = {...request, scope:{universe: 3}};
   await client.mechanicOptions(universe, 19, {prototype:'machine'});
-  await client.mechanicOptions(universe, {create:'plant'}, {prototype:'item'});
+  const template = {kind:'plant'}, location = {kind:'planet',name:'nauvis'};
+  await client.mechanicOptions(universe, {template, location}, {prototype:'item'});
+  await client.previewTemplate(universe, template, location);
   assert.deepEqual(calls, [
     ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate', provider: 'detail-plugin' }],
     ['suggest', { contextId: 'ctx', flow, provider: 'recipe-plugin' }],
@@ -46,7 +48,8 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
     ['dispatch', { message: edit, expected }],
     ['dispatch', { message: rename, expected }],
     ['mechanic_options', {request: universe, mechanic: 19, field: {prototype:'machine'}}],
-    ['mechanic_options', {request: universe, mechanic: {create:'plant'}, field: {prototype:'item'}}],
+    ['mechanic_options', {request: universe, mechanic: {template, location}, field: {prototype:'item'}}],
+    ['preview_template', {request: universe, template, location}],
   ]);
   // The legacy one-argument JS call omits undefined on Tauri's JSON boundary.
   assert.deepEqual(JSON.parse(JSON.stringify(calls[4][1])), {message});

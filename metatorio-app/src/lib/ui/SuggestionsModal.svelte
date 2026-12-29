@@ -19,6 +19,8 @@
   import { factorioService } from "$lib/runtime/games.svelte";
   import ReferenceProvider from "./ReferenceProvider.svelte";
   import { existingSelections, mechanicKindLabels, suggestionView } from "$lib/mechanics/presentation";
+  import TemplatePreview from "./TemplatePreview.svelte";
+  import { placementIssue } from "$lib/mechanics/editor";
   import { processLabel } from "$lib/mechanics/processes";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
@@ -68,6 +70,7 @@
   // including opposite roles and different presets with the same display name.
   let addedItems = $state.raw(new Set<Suggestion>());
   let pendingItem = $state.raw<Suggestion | null>(null);
+  let trial = $state.raw<Suggestion | null>(null);
   function sameCatalog(request: SuggestionsState, now: EditGuard) {
     return runtime.settingsOwner === request.owner
       && runtime.effectiveContextId === request.contextId
@@ -80,6 +83,7 @@
     query = "";
     addedItems = new Set();
     pendingItem = null;
+    trial = null;
     items = [];
     error = undefined;
     loading = false;
@@ -116,6 +120,7 @@
         suggestions = null;
         return;
       }
+      trial = null;
       suggestions = { ...request, expected: now };
       addedItems = new Set([...addedItems, candidate]);
       pendingItem = null;
@@ -166,6 +171,7 @@
                   {@const { candidate, selection, label, named, details, unavailable } = row}
                   {@const added = addedItems.has(candidate)}
                   {@const pending = pendingItem === candidate}
+                  {@const issue = placementIssue(candidate.preset.kind, suggestions.scope.kind === "universe", suggestions.location)}
                   <div class="prefs-item">
                     {#if selection}
                       <HoverIcon type={iconTypeForKind(selection.catalog)} detailKind={selection.catalog}
@@ -176,7 +182,9 @@
                         {named ? candidate.name : label}
                         <span class="muted">（{mechanicKindLabels[candidate.preset.kind] ?? candidate.preset.kind}）</span>
                       </div>
-                      {#if unavailable}
+                      {#if issue}
+                        <div class="catalog-note">{issue}</div>
+                      {:else if unavailable}
                         <div class="muted catalog-note">生产方式不可用</div>
                       {:else if details}
                         <div class="muted catalog-note">{details}</div>
@@ -196,14 +204,22 @@
                     {#if !added && selection && existing.has(selection.key)}
                       <span class="chip muted" title="当前位置已有同类机制采用了建议中明确指定的设置">已存在</span>
                     {/if}
+                    {#if !issue && !unavailable && !added}
+                      <button class="btn ghost" aria-expanded={trial === candidate}
+                        onclick={() => trial = trial === candidate ? null : candidate}>试配</button>
+                    {/if}
                     <button
                       class="btn"
                       class:on={added}
-                      disabled={unavailable || added || !!pendingItem}
-                      title={added ? "已添加到当前工厂" : "添加该机制"}
+                      disabled={!!issue || unavailable || added || !!pendingItem}
+                      title={issue || (added ? "已添加到当前工厂" : "添加该机制")}
                       onclick={() => addCandidate(candidate)}
                     >{pending ? "添加中…" : added ? "✓ 已添加" : "添加"}</button>
                   </div>
+                  {#if trial === candidate}
+                    <TemplatePreview template={candidate.preset} scope={suggestions.scope}
+                      expected={suggestions.expected} location={suggestions.location} />
+                  {/if}
                 {/each}
               </div>
             {/if}

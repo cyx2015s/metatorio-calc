@@ -384,16 +384,24 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
         .unwrap()
         .preview();
     assert_eq!(preview.mechanics.len(), 3);
-    assert!(!preview.mechanics[0].flows.as_ref().unwrap().is_empty());
+    assert!(
+        !preview.mechanics[0]
+            .expansion
+            .flows
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         preview.mechanics[0]
+            .expansion
             .flows
             .as_ref()
             .unwrap()
             .iter()
             .all(|f| f.0 == Some(Location::planet("nauvis")))
     );
-    let transfer = preview.mechanics[1].flows.as_ref().unwrap();
+    let transfer = preview.mechanics[1].expansion.flows.as_ref().unwrap();
     assert_eq!(transfer.len(), 3);
     assert!(
         transfer
@@ -401,8 +409,8 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
             .any(|f| f.0 == Some(Location::Space) && f.2 == 1.0)
     );
     assert!(transfer.iter().any(|f| f.2 == -1000.0));
-    assert!(preview.mechanics[2].error.is_some());
-    assert!(preview.mechanics[2].flows.is_none());
+    assert!(preview.mechanics[2].expansion.error.is_some());
+    assert!(preview.mechanics[2].expansion.flows.is_none());
 }
 
 #[test]
@@ -446,9 +454,10 @@ fn universe_solar_preview_matches_the_same_location_expansion() {
     .preview();
     assert_eq!(preview.mechanics.len(), 2);
     for (i, entry) in preview.mechanics.iter().enumerate() {
-        let balance = entry.solar_balance.as_ref().unwrap();
+        let balance = entry.expansion.solar_balance.as_ref().unwrap();
         assert_eq!(balance.continuous_daylight, i == 1);
         let power = entry
+            .expansion
             .flows
             .as_ref()
             .unwrap()

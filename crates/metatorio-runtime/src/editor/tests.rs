@@ -15,6 +15,22 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
     for (index, template) in forms().iter().enumerate() {
         assert!(!template.selectors.is_empty(), "{:?}", template.kind);
         assert!(!forms()[..index].iter().any(|f| f.kind == template.kind));
+        let initial = template.kind.initial().unwrap().editor_components();
+        let mut wire = serde_json::to_value(initial).unwrap();
+        let slots = wire.as_object_mut().unwrap();
+        slots.remove("type");
+        assert_eq!(template.components.len(), slots.len());
+        assert!(
+            slots
+                .keys()
+                .all(|k| template.components.contains(&k.as_str()))
+        );
+        if template.required_selection == Some(Process) {
+            assert!(matches!(
+                template.selectors[0].picker,
+                Some(crate::validate::MechanicPicker::Prototype(Process))
+            ));
+        }
         if let Some(required) = template.required_selection {
             assert_eq!(template.selectors[0].role, required);
         }

@@ -11,9 +11,9 @@ use metatorio_runtime::universe;
 use metatorio_runtime::{
     AppMessage, Diagnostic, EditGuard, FactoryEnvironment, FactoryId, MechanicId, ProjectId,
     ProjectSnapshot, ScopeAction,
-    editor::ProductionRow,
+    editor::{ProcessSite, UnitExpansion},
     solve::SnapshotTask,
-    state::read::{ReadRow, ReadScope},
+    state::read::{ReadContent, ReadRow, ReadScope},
 };
 use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
 use metatorio_runtime::{editor::PreviewRows, prototype::DeviceControls};
@@ -110,13 +110,10 @@ pub async fn process_preview(
     if request.context_generation.is_none() {
         return Err("生产方式目录尚未同步，请刷新后重新选择".into());
     }
-    let task = request.pin_rows(host.state(), []).await?;
+    let task = request.pin_template(host.state()).await?;
     tokio::task::spawn_blocking(move || {
         let mode = process.get(task.store())?;
         let rows = task.scope().ok_or(STALE_VIEW)?;
-        if rows.planning_version() > request.revision {
-            return Err(STALE_VIEW.into());
-        }
         Ok(ProcessPreview {
             site: rows.process_site(task.store(), mode, location.as_ref())?,
             machine: mode.machine().clone(),
@@ -169,15 +166,17 @@ pub async fn preview_local_edit(
     .map_err(|e| Diagnostic::new("preview-failed", e.to_string()))?
 }
 
-/// An existing row or the exact initial layout used by World insertion.
-/// Looking up a first choice never allocates a row or consumes an ID.
+/// An existing row, or exactly what would be passed to an insertion.
+/// A picker may look up the first selection on an empty template.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum PickerTarget {
     Row(MechanicId),
-    New {
-        create: metatorio_runtime::ActivityKind,
+    Template {
+        template: metatorio_runtime::NewMechanic,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<metatorio_core::Location>,
     },
 }
 
@@ -189,11 +188,10 @@ pub async fn mechanic_options(
     mechanic: PickerTarget,
     field: validate::MechanicPicker,
 ) -> Result<Option<validate::MechanicOptions>, String> {
-    let row = match mechanic {
-        PickerTarget::Row(id) => Some(id),
-        PickerTarget::New { .. } => None,
+    let task = match &mechanic {
+        PickerTarget::Row(id) => request.pin_rows(host.state(), [*id]).await?,
+        PickerTarget::Template { .. } => request.pin_template(host.state()).await?,
     };
-    let task = request.pin_rows(host.state(), row).await?;
     read_options(task, mechanic, field).await
 }
 
@@ -204,20 +202,16 @@ pub(crate) async fn read_options(
 ) -> Result<Option<validate::MechanicOptions>, String> {
     tokio::task::spawn_blocking(move || {
         let scope = task.scope().ok_or(STALE_VIEW)?;
-        let content = match mechanic {
-            PickerTarget::Row(id) => scope.row(scope.index(id).ok_or("机制不存在")?).content,
-            PickerTarget::New { create } => {
-                if matches!(create, metatorio_runtime::ActivityKind::Cargo(_))
-                    && scope.factory_environment().is_some()
-                {
-                    return Err("普通工厂不能添加轨道货运".into());
-                }
-                create.initial().ok_or("该类型不能新建机制")?
+        match mechanic {
+            PickerTarget::Row(id) => {
+                let content = scope.row(scope.index(id).ok_or("机制不存在")?).content;
+                field.for_content(task.store(), content)
             }
-        };
-        field
-            .for_content(task.store(), content)
-            .map_err(|error| error.to_string())
+            PickerTarget::Template { template, location } => {
+                scope.template_options(task.store(), location.as_ref(), template, field)
+            }
+        }
+        .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -242,6 +236,18 @@ impl PreviewRequest {
                 .settings_task(self.project, Some(self.scope))
                 .map_err(|e| e.to_string())
         })
+    }
+
+    async fn pin_template(
+        &self,
+        state: &AppState,
+    ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
+        let task = self.pin_rows(state, []).await?;
+        // Inference can observe planning preferences even in a manual draft.
+        if task.scope().ok_or(STALE_VIEW)?.planning_version() > self.revision {
+            return Err(STALE_VIEW.into());
+        }
+        Ok(task)
     }
 
     async fn pin_rows(
@@ -322,31 +328,102 @@ pub(super) async fn read_factory_environment<T: Send + 'static>(
     .map_err(|error| error.to_string())?
 }
 
-/// One focused row owns its configuration for repair even if it has
-/// no physical column. A page of cards needs only coefficients.
-pub(crate) struct FocusedRow {
-    pub row: ProductionRow,
+/// One inspected row, saved or prospective. A visible page only requests
+/// expansion coefficients. This richer view is computed on demand.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, serde::Serialize)]
+pub struct ProductionPreview {
+    pub configuration: metatorio_core::mechanic::ComponentValues<metatorio_runtime::ActivityKind>,
     pub controls: Option<DeviceControls>,
-    pub preview: MechanicPreview,
+    pub expansion: UnitExpansion,
+    /// A provider can require heat even when placement was relaxed.
+    pub site: Option<ProcessSite>,
+    /// Gross ports which net quantities alone cannot reconstruct.
+    pub returns: Vec<(DualVar, f64, f64)>,
+}
+
+impl ProductionPreview {
+    fn inspect(
+        scope: ReadScope<'_>,
+        store: &metatorio_data::store::PrototypeStore,
+        content: ReadContent<'_>,
+        location: Option<&metatorio_core::Location>,
+        expansion: UnitExpansion,
+    ) -> Result<Self, String> {
+        let mut result = Self {
+            configuration: content.editor_components(),
+            controls: None,
+            expansion,
+            site: None,
+            returns: vec![],
+        };
+        if let ReadContent::Local(row) = content {
+            if let Some(key) = row.process {
+                // A retired point remains readable, with the original
+                // expansion error. Never borrow ports from another provider.
+                if result.expansion.error.is_none() {
+                    let mode = key.get(store)?;
+                    result.site = Some(scope.process_site(store, mode, location)?);
+                    result.returns = mode.returns().to_vec();
+                }
+            } else if row.machine.is_some() {
+                result.controls = Some(DeviceControls::for_row(store, row));
+            }
+        }
+        Ok(result)
+    }
 }
 
 pub(crate) async fn focus_row(
     state: &AppState,
     task: SnapshotTask<ProjectSnapshot>,
     index: usize,
-) -> Result<FocusedRow, String> {
+) -> Result<ProductionPreview, String> {
     preview_rows(state, task, move |scope, page, store| {
         let row = scope.row_reader()(index).ok_or("机制不存在")?;
-        Ok(FocusedRow {
-            row: row.editor_row(),
-            controls: row
-                .local()
-                .filter(|r| r.machine.is_some() && r.process.is_none())
-                .map(|r| DeviceControls::for_row(store, r)),
-            preview: page.row(row),
-        })
+        ProductionPreview::inspect(
+            scope,
+            store,
+            row.content,
+            row.location,
+            page.row(row).expansion,
+        )
     })
     .await
+}
+
+pub(crate) async fn focus_template(
+    state: &AppState,
+    task: SnapshotTask<ProjectSnapshot>,
+    template: metatorio_runtime::NewMechanic,
+    location: Option<metatorio_core::Location>,
+) -> Result<ProductionPreview, String> {
+    preview_rows(state, task, move |scope, page, store| {
+        let location = location.as_ref();
+        scope
+            .inspect_template(store, location, template, |content| {
+                ProductionPreview::inspect(
+                    scope,
+                    store,
+                    content,
+                    location,
+                    page.template(content, location),
+                )
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+}
+
+pub async fn preview_template(
+    host: &Arc<dyn Host>,
+    request: PreviewRequest,
+    template: metatorio_runtime::NewMechanic,
+    location: Option<metatorio_core::Location>,
+) -> Result<ProductionPreview, String> {
+    let state = host.state();
+    let task = request.pin_template(state).await?;
+    focus_template(state, task, template, location).await
 }
 
 /// A valid draft may have no column. Preserve the distinction between an

@@ -2,6 +2,7 @@ use super::{
     ACCENT, Button, Color32, Key, Label, ResolvedSettings, RichText, SettingAction as Edit, Ui,
     WARN, picker::Picker,
 };
+use crate::editor::fields::production::PlanningFilters;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{
@@ -13,6 +14,7 @@ use metatorio_runtime::{
 pub(super) struct Form {
     number: Option<Number>,
     picker: Option<Picker>,
+    processes: PlanningFilters,
 }
 
 #[derive(Hash)]
@@ -171,7 +173,7 @@ impl Number {
 
 impl Form {
     pub(super) fn dirty(&self) -> bool {
-        self.number.is_some()
+        self.number.is_some() || self.processes.dirty()
     }
     fn number(&mut self, ui: &mut Ui, n: Number, active: &ResolvedSettings) -> Option<Edit> {
         ui.horizontal(|ui| {
@@ -350,6 +352,12 @@ impl Form {
             }
             fields::MachinePreferences::KEY | fields::EnumerateModules::KEY => {
                 return self.preferences(ui, key, active, store);
+            }
+            fields::ProcessFilters::KEY => {
+                return self
+                    .processes
+                    .show(ui, store, &active.planning.process_filters)
+                    .map(Edit::replace::<fields::ProcessFilters>);
             }
             fields::EnumerateBeacons::KEY => return beacons(ui, active),
             _ => {

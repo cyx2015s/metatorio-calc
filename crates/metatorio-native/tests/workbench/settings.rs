@@ -155,6 +155,7 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
             "科技里程碑",
             "无限科技",
             "候选机器数量",
+            "工作点限制",
             "运输与流量成本",
         ] {
             assert!(
@@ -202,6 +203,155 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
         assert_localized(restored);
         runtime.undo().unwrap();
         assert_eq!(runtime.state().read_snapshot().export_document(), initial);
+    }
+}
+
+fn process_settings(saved: serde_json::Value) -> Runtime {
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1,"context_id":"demo","planning":{"process_filters":saved},
+        "factories":[{"id":2}],"universes":[{"id":21}]
+    }]}))
+    .unwrap();
+    Runtime::from_document(doc).unwrap()
+}
+
+#[test]
+fn process_filters_require_a_real_tuple_and_follow_the_selected_owner() {
+    let mut runtime = process_settings(json!([]));
+    super::production::install_stir(&mut runtime, "third");
+    let [factory, universe] = scopes();
+    let mut ui = opened(&runtime, factory);
+    for label in [
+        "项目默认",
+        "工作点限制",
+        "参数 · feed · 全部",
+        "A",
+        "参数 · heat · 全部",
+        "Y",
+    ] {
+        ui.click(label);
+    }
+    // A and Y both exist, but only B/Y exists as a pair.
+    assert!(text(&ui.events(vec![]), "没有同时满足这些条件的工作点。").is_some());
+    ui.click("应用限制");
+    assert!(ui.action.is_none());
+    ui.click("参数 · feed · A");
+    ui.click("B");
+    assert!(text(&ui.events(vec![]), "匹配 1 个工作点").is_some());
+    ui.click("应用限制");
+    let Some(Intent::Adjust { message, base }) = ui.action.take() else {
+        panic!("missing guarded process filter edit");
+    };
+    let rule = ProcessFilter {
+        provider: "stir".into(),
+        revision: 7,
+        facets: [("feed".into(), "B".into()), ("heat".into(), "Y".into())].into(),
+    };
+    assert_eq!(
+        message,
+        AppMessage::Settings {
+            project: factory.project,
+            target: None,
+            action: SettingAction::replace::<fields::ProcessFilters>(vec![rule.clone()]),
+        }
+    );
+    assert!(runtime.dispatch_checked(&base, message).unwrap().changed);
+
+    let mut ui = opened(&runtime, universe);
+    ui.click("工作点限制");
+    ui.click("参数 · feed · B");
+    ui.click("全部");
+    ui.click("应用限制");
+    let Some(Intent::Adjust { message, base }) = ui.action.take() else {
+        panic!("missing local process filter edit");
+    };
+    assert!(runtime.dispatch_checked(&base, message).unwrap().changed);
+    let settings = |scope: Scope| {
+        runtime
+            .state()
+            .read_scope(scope.project, scope.target)
+            .unwrap()
+            .setting::<fields::ProcessFilters>()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(settings(factory), [rule.clone()]);
+    let mut local = rule.clone();
+    local.facets.remove("feed");
+    assert_eq!(settings(universe), [local]);
+    let mut ui = opened(&runtime, universe);
+    ui.click("工作点限制");
+    ui.click("恢复跟随");
+    ui.click("确认恢复");
+    submit(&mut ui, &mut runtime);
+    let scope = runtime
+        .state()
+        .read_scope(universe.project, universe.target)
+        .unwrap();
+    assert_eq!(
+        scope
+            .setting::<fields::ProcessFilters>()
+            .unwrap()
+            .as_slice(),
+        [rule]
+    );
+    assert!(
+        !scope
+            .local_fields()
+            .any(|k| k == fields::ProcessFilters::KEY)
+    );
+
+    // Catalog offsets from this draft must not outlive the installation.
+    ui.click("参数 · heat · Y");
+    ui.click("全部");
+    runtime.remove_context("demo");
+    ui.view = View::capture(&runtime);
+    ui.click("放弃草稿");
+    ui.click("重读设置");
+    assert!(ui.action.is_none());
+    assert!(text(&ui.events(vec![]), "heat = Y").is_some());
+}
+
+#[test]
+fn process_filters_can_clear_multiple_retired_sources_even_offline() {
+    for online in [false, true] {
+        let mut runtime = process_settings(json!([
+            {"provider":"stir","revision":6,"facets":{"feed":"A"}},
+            {"provider":"removed","revision":1,"facets":{"drive":"slow"}}
+        ]));
+        if online {
+            super::production::install_stir(&mut runtime, "third");
+        }
+        let [factory, _] = scopes();
+        let mut ui = opened(&runtime, factory);
+        ui.click("项目默认");
+        ui.click("工作点限制");
+        let displayed = ui.events(vec![]);
+        for label in ["stir @6", "feed = A", "removed @1", "drive = slow"] {
+            assert!(text(&displayed, label).is_some(), "{label}");
+        }
+        if online {
+            // An identical parameter on the new revision is not a migration.
+            ui.click("参数 · feed · 全部");
+            ui.click("B");
+            ui.click("应用限制");
+            assert!(ui.action.is_none());
+            ui.click("移除失效限制");
+            ui.click("取消限制修改");
+            assert!(text(&ui.events(vec![]), "stir @6").is_some());
+        }
+        ui.click("清空全部限制");
+        assert_eq!(
+            submit(&mut ui, &mut runtime),
+            AppMessage::Settings {
+                project: factory.project,
+                target: None,
+                action: SettingAction::replace::<fields::ProcessFilters>(vec![]),
+            }
+        );
+        runtime.undo().unwrap();
+        let owner = runtime.state().read_project(factory.project).unwrap();
+        assert_eq!(owner.setting::<fields::ProcessFilters>().unwrap().len(), 2);
     }
 }
 

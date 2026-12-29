@@ -46,11 +46,11 @@ impl Preview {
                 return;
             }
         };
-        if let Some(error) = &preview.error {
+        if let Some(error) = &preview.expansion.error {
             ui.colored_label(WARN, error);
             return;
         }
-        let Some(column) = &preview.flows else {
+        let Some(column) = &preview.expansion.flows else {
             ui.weak("当前配置没有展开出生产列。");
             return;
         };

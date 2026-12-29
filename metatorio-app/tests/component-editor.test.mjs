@@ -117,7 +117,7 @@ test('device selectors share their prototype namespace, accessibility, quality a
   for (const {cargo, selectors} of PRODUCTION_FORMS) {
     for (const {catalog, label, role, picker, selects_work} of selectors) {
       if (cargo) assert.equal(role, 'item', 'cargo takes any item in the catalogue');
-      const restricted = !cargo && ['machine','fluid','item','resource','tile'].includes(role);
+      const restricted = !cargo && ['machine','fluid','item','resource','tile','process'].includes(role);
       assert.deepEqual(picker, restricted ? {prototype:role} : null);
       assert.equal(selects_work, ['recipe','resource'].includes(role));
       assert.equal(acceptsQuality(catalog), !['fluid', 'resource', 'tile'].includes(role));
@@ -193,8 +193,10 @@ test('script parameters are per source, distinct from equipment roles and never 
 
 test('material search follows each declared mode, including a shore fishery that never handles water', () => {
   const names = new CatalogNameIndex();
-  names.sync({entries: [
+  names.sync({names:{'airborne-pollutant/mist':'酸[color=red]雾[/color]'},entries: [
     {kind:'tile',name:'lake',localized_name:'湖面',tile:{fluid:'brine'}},
+    {kind:'quality',name:'rare',localized_name:'稀有'},
+    {kind:'item',name:'mist',localized_name:'雾瓶'},
     {kind:'item',name:'catch',localized_name:'鲜鱼'},
     {kind:'item',name:'brine',localized_name:'盐晶'},
     {kind:'fluid',name:'brine',localized_name:'卤水'},
@@ -204,16 +206,19 @@ test('material search follows each declared mode, including a shore fishery that
     process:{provider:'coastal',revision:1,id},title:'收集',machine:rated('platform'),tile:'lake',...materials,
   });
   const modes = [
-    mode('A',{items:['catch','unlisted-bait']}),
+    mode('A',{items:[rated('catch'),rated('unlisted-bait','rare')]}),
     mode('B',{fluids:['brine']}),
-    mode('C',{items:['brine'],fluids:['unlisted-coolant']}),
-    mode('D',{}),
+    mode('C',{items:[rated('brine')],fluids:['unlisted-coolant']}),
+    mode('D',{pollutants:['mist']}),
   ];
   const picker = processMenu(indexProcesses(modes,localize),{sources:[{provider:'coastal',revision:1,rows:[0,1,2,3]}],axes:[]},localize);
   const matches = query => picker.matching({},query).map(row => row.option.process.id);
   assert.deepEqual(picker.visible({}), [], 'material references are search terms, not selection axes');
   assert.deepEqual(matches('lake 湖面'), ['A','B','C','D']);
   assert.deepEqual(matches('鲜鱼 catch unlisted-bait'), ['A']);
+  assert.deepEqual(matches('rare 稀有'), ['A']);
+  assert.deepEqual(matches('mist 酸雾'), ['D']);
+  assert.deepEqual(matches('雾瓶'), []);
   assert.deepEqual(matches('湖面 鲜鱼 卤水'), []);
   assert.deepEqual(matches('lake brine 卤水'), ['B']);
   assert.deepEqual(matches('brine 盐晶 unlisted-coolant'), ['C']);
@@ -222,10 +227,10 @@ test('material search follows each declared mode, including a shore fishery that
 
 test('opening a process index does not eagerly localize material references', () => {
   const mode = {process:{provider:'demo',revision:1,id:'X'},title:'循环',machine:rated('press'),
-    tile:null,items:['ore'],fluids:['coolant']};
+    tile:null,items:[rated('ore','rare')],fluids:['coolant'],pollutants:['mist']};
   const index = indexProcesses([mode], () => { throw Error('unexpected material lookup'); });
   const picker = processMenu(index, {sources:[{provider:'demo',revision:1,rows:[0]}],axes:[]}, (kind, name) => name);
-  assert.equal(picker.matching({},'ore coolant').length,1);
+  assert.equal(picker.matching({},'ore coolant rare mist').length,1);
 });
 
 test('a fixed working fluid is displayed as inherited without updating the persisted reference', () => {

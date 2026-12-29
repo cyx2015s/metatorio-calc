@@ -22,6 +22,14 @@ pub type MechanicColumn = Vec<(Option<Location>, DualVar, f64)>;
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub struct MechanicPreview {
     pub id: MechanicId,
+    #[serde(flatten)]
+    pub expansion: UnitExpansion,
+}
+
+/// A complete physical preview is independent of document identity.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct UnitExpansion {
     /// None means no physical column. A validation failure also carries
     /// a diagnostic. An unfinished selection can still be edited.
     pub flows: Option<MechanicColumn>,
@@ -55,8 +63,25 @@ impl<'a> PreviewRows<'a> {
     }
 
     pub fn row(&mut self, row: ReadRow<'a>) -> MechanicPreview {
-        let mut result = MechanicPreview {
+        MechanicPreview {
             id: row.id,
+            expansion: self.expand(row),
+        }
+    }
+
+    /// A trial has a shorter lifetime than a page. Reuse the resolved
+    /// inputs without retaining its site or components in the page cache.
+    pub fn template(&self, content: ReadContent<'_>, location: Option<&Location>) -> UnitExpansion {
+        PreviewRows::new(self.store, self.base, self.costs).expand(ReadRow {
+            id: MechanicId(0),
+            enabled: true,
+            location,
+            content,
+        })
+    }
+
+    fn expand(&mut self, row: ReadRow<'a>) -> UnitExpansion {
+        let mut result = UnitExpansion {
             flows: None,
             error: None,
             solar_balance: None,

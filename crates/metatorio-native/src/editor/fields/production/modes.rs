@@ -12,6 +12,7 @@ use metatorio_shell::app::{CatalogLabels, CatalogStamp};
 
 mod filters;
 use filters::Filters;
+pub(in crate::editor) use filters::PlanningFilters;
 
 pub(in crate::editor) struct Modes {
     trial: Trial,

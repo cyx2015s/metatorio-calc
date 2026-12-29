@@ -234,9 +234,9 @@ async function checkInitialChoices(browser, url) {
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     const game = window.first = {requests:[], writes:[]};
     ipc.invoke = async (command,args) => {
-      if (command === 'mechanic_options' && args.mechanic?.create) {
+      if (command === 'mechanic_options' && args.mechanic?.template) {
         game.requests.push(structuredClone(args));
-        if (args.mechanic.create === 'plant' && game.requests.length === 1)
+        if (args.mechanic.template.kind === 'plant' && game.requests.length === 1)
           return {kind:'prototype',role:'item',names:[]};
         await new Promise(resolve => game.release = resolve);
         return {kind:'prototype',role:'item',names:['iron-plate']};
@@ -256,7 +256,7 @@ async function checkInitialChoices(browser, url) {
   await open();
   await page.getByText('当前配置下没有可用的物品',{exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(() => first.requests.map(c => [c.mechanic,c.field])),
-    [[{create:'plant'},{prototype:'item'}]]);
+    [[{template:{kind:'plant'}},{prototype:'item'}]]);
   await open();
   await page.waitForFunction(() => !!first.release);
   await add.click();
@@ -292,6 +292,11 @@ async function checkProcessEdits(browser, url) {
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     ipc.invoke = async (command,args) => {
       if (command === 'sync_document') return {...await invoke(command,args), revision:game.revision, context_generations:[[1,20]]};
+      if (command === 'preview_template') {
+        game.trial = structuredClone(args);
+        return {configuration:{type:'process',machine:{id:'sorter',quality:'normal'}},controls:null,
+          site:null,expansion:{flows:[[args.location,'Electricity',-500000]]},returns:[]};
+      }
       if (command === 'process_preview') {
         game.reads.push(structuredClone(args));
         const key = args.process;
@@ -530,7 +535,7 @@ async function checkProcessEdits(browser, url) {
     const mode = (id, value) => ({
       title:'冲压', machine:{id:'press',quality:'normal'}, tile:'coast',
       required_technology:id === 'cycle' ? 'precision' : undefined,
-      items:['iron-plate'], fluids:id === 'cycle' ? ['water'] : [],
+      items:[{id:'iron-plate',quality:'rare'}], fluids:id === 'cycle' ? ['water'] : [],
       process:{provider:'press',revision:3,id},
       facets:[{key:'profile',label:'档位',value,text:'节能'}],
     });
@@ -578,7 +583,7 @@ async function checkProcessEdits(browser, url) {
   assert.match(await point.textContent(), /15℃/);
   assert.equal((await writes()).length,5, 'a stale reply cannot change the preview or commit a mode');
   const previewCount = (await reads()).length;
-  await dialog.getByRole('searchbox').fill('海岸 iron-plate 铁板');
+  await dialog.getByRole('searchbox').fill('海岸 iron-plate 铁板 rare 稀有');
   assert.equal(await dialog.locator('.choice').count(),2);
   await dialog.getByRole('searchbox').fill('coast water 水');
   assert.equal(await dialog.locator('.choice').count(),1);
@@ -599,7 +604,7 @@ async function checkProcessEdits(browser, url) {
   }
   await rowMatches('profile eco-a',0);
   await rowMatches('profile eco-b',1);
-  await rowMatches('海岸 iron-plate 铁板',1);
+  await rowMatches('海岸 iron-plate 铁板 rare 稀有',1);
   await rowMatches('coast water 水',1);
   // Replacing the catalog may leave a reference without a translated entry.
   await page.evaluate(() => {
@@ -623,6 +628,10 @@ async function checkProcessEdits(browser, url) {
   await replacement.locator('.choice').click();
   const confirm = page.getByRole('dialog',{name:'确认替换机制'});
   assert.match(await confirm.innerText(),/驱动 静音 · 筛网 细筛/);
+  await confirm.getByText('-500000 W',{exact:true}).waitFor();
+  const trial = await page.evaluate(() => game.trial);
+  assert.deepEqual(trial.request,{...captured,scope:{universe:7}});
+  assert.deepEqual(trial.location,{kind:'planet',name:'fulgora'});
   await confirm.getByRole('button',{name:'确认替换'}).click();
   await committed(7);
   assert.deepEqual((await writes())[6],{expected:captured,message:{scope:'edit',action:{

@@ -80,6 +80,13 @@ fn invalidate_inputs(w: &mut World, id: Entity, rev: u64) {
 fn set_default_revision(w: &mut World, id: Entity, key: crate::SettingKey, rev: u64) {
     stored::<Defaults>(w, id).0.insert(key, rev);
 }
+fn scope_key(w: &World, scope: Entity) -> AnalysisScope {
+    match w.get::<FactoryId>(scope) {
+        Some(id) => AnalysisScope::Factory(*id),
+        None => AnalysisScope::Universe(*part(w, scope)),
+    }
+}
+
 fn scope_index(w: &World, project: Entity, scope: AnalysisScope) -> Option<(usize, Entity)> {
     match scope {
         AnalysisScope::Factory(id) => lookup(w, project, id),

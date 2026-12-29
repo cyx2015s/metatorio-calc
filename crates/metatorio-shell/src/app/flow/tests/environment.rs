@@ -13,10 +13,10 @@ pub(super) async fn panel(
         .pop()
         .unwrap()
         .ok_or("机制不存在")?;
-    if let Some(error) = row.error {
+    if let Some(error) = row.expansion.error {
         return Err(error);
     }
-    Ok(row.solar_balance)
+    Ok(row.expansion.solar_balance)
 }
 
 #[tokio::test]

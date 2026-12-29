@@ -16,7 +16,7 @@ use metatorio_data::store::PrototypeGroup as Group;
 use serde::Serialize;
 
 mod preview;
-pub use preview::{MechanicColumn, MechanicPreview, PreviewRows};
+pub use preview::{MechanicColumn, MechanicPreview, PreviewRows, UnitExpansion};
 mod process;
 pub use process::*;
 mod site;
@@ -132,8 +132,8 @@ metatorio_core::production_roles!(selector_roles);
 pub struct Selector {
     pub role: PrototypeRole,
     pub graded: bool,
-    /// Only these slots have row-specific eligibility. A missing result
-    /// means unrestricted. A present result with no names means none.
+    /// Missing means the full prototype catalog. Process selectors request
+    /// whole operating points, never a list of device names.
     pub picker: Option<Pick>,
     /// The edit may reselect the machine for the chosen work.
     pub selects_work: bool,
@@ -185,6 +185,10 @@ pub struct Form {
     pub label: &'static str,
     pub group: &'static str,
     pub cargo: bool,
+    /// All present slots, including launch, fuel, modules and temperatures.
+    /// A process owns its machine. Only the selectors below are references
+    /// that may be chosen independently.
+    pub components: Vec<&'static str>,
     /// The atomic first selection. None allows an empty draft.
     pub required_selection: Option<PrototypeRole>,
     /// A draft without an installed machine still has its layout limits.
@@ -212,7 +216,7 @@ impl Form {
                     crate::prototype::equipment(kind).expect("device selector needs a catalog");
                 (device.label, device.title, device.catalog, query)
             }
-            Process => ("生产方式", caption, "entity", None),
+            Process => ("生产方式", caption, "entity", query),
             Recipe => ("配方", caption, "recipe", None),
             Resource => ("资源", caption, "resource", query),
             Item => (
@@ -275,6 +279,7 @@ impl Form {
         let kind = ActivityKind::Local(kind);
         let mut f = Form {
             kind,
+            components: fields.values::<ActivityKind>().component_names().collect(),
             required_selection: kind.required_selection(),
             label,
             group,
@@ -318,6 +323,12 @@ fn build_forms() -> Vec<Form> {
         let kind = ActivityKind::Cargo(direction);
         let mut f = Form {
             kind,
+            components: kind
+                .initial()
+                .expect("cargo roles")
+                .editor_components()
+                .component_names()
+                .collect(),
             required_selection: kind.required_selection(),
             label,
             group: "太空物流",

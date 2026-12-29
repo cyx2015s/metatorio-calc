@@ -1,6 +1,6 @@
 import type { Selector } from "../catalog.ts";
 import { PRODUCTION_FORMS } from "../runtime/bindings.ts";
-import type { CatalogKind, CargoKind, EditorFacts, IdWithQuality, Mechanic } from "../runtime/types";
+import type { CatalogKind, CargoKind, EditorFacts, IdWithQuality, Location, Mechanic } from "../runtime/types";
 
 type Template = (typeof PRODUCTION_FORMS)[number];
 export type { Selector } from "../catalog.ts";
@@ -10,6 +10,14 @@ type ActiveRole = Exclude<PrototypeField, 'process'>;
 const templates = new Map<Mechanic['type'], Template>(PRODUCTION_FORMS.map(form => [form.kind, form]));
 export function isCargoKind(kind: Mechanic["type"]): kind is CargoKind {
   return templates.get(kind)?.cargo === true;
+}
+
+/** Structural placement only. Surface conditions, inlets, equipment and
+ * detailed eligibility are inspected on the original World snapshot. */
+export function placementIssue(kind: Mechanic["type"], universe: boolean, site?: Location) {
+  if (!isCargoKind(kind)) return undefined;
+  if (!universe) return "普通工厂不能添加轨道货运";
+  return site?.kind === "planet" ? undefined : "轨道货运需要在星球上选择物品";
 }
 
 export const mechanicKindLabels: Record<string, string> =

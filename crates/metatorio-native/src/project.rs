@@ -414,11 +414,12 @@ pub(crate) fn matches_process(
                     || m.required_tile().is_some_and(|tile| named("tile", tile))
                     || m.required_technology()
                         .is_some_and(|tech| named("technology", tech))
-                    || m.materials().any(|flow| match flow {
+                    || m.port_keys().any(|flow| match flow {
                         DualVar::Item(item) => {
                             named("item", &item.id) || named("quality", &item.quality)
                         }
                         DualVar::Fluid { name, .. } => named("fluid", name),
+                        DualVar::Pollution { name } => named("airborne-pollutant", name),
                         _ => false,
                     })
                     || m.facets()

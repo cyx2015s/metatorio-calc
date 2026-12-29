@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { MechanicActions, Replacement } from "$lib/mechanics/actions";
-  import { mechKindGroups } from "$lib/mechanics/editor";
+  import { mechKindGroups, placementIssue } from "$lib/mechanics/editor";
   import { DEFAULT_ORBITAL_TRANSPORT_COSTS } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte";
   import type { Mechanic } from "$lib/runtime/types";
@@ -21,7 +21,8 @@
   let process = $state.raw<ReturnType<MechanicActions["beginProcess"]>>();
 
   function cargoHint(kind: Mechanic["type"]) {
-    if (site?.kind !== "planet") return "轨道货运需要在星球上选择物品";
+    const issue = placementIssue(kind, located, site);
+    if (issue) return issue;
     const costs = runtime.selectedProject?.settings.orbital_transport_costs;
     const defaults = DEFAULT_ORBITAL_TRANSPORT_COSTS;
     return kind === "rocket-export"
@@ -52,7 +53,7 @@
               {option.label} · {runtime.processes.size} 项 {expanded ? "▴" : "▾"}
             </button>
           {:else}
-            <button disabled={option.cargo && site?.kind !== "planet"}
+            <button disabled={!!placementIssue(option.kind, located, site)}
               title={option.cargo ? cargoHint(option.kind) : undefined}
               onclick={() => {
                 close();

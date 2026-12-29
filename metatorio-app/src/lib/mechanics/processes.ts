@@ -26,8 +26,13 @@ export function addProcessTerms(parts: string[], option: ProcessOption, localize
   parts.push(processLabel(option.process));
   if (option.tile) parts.push(option.tile);
   if (option.required_technology) parts.push(option.required_technology, localize("technology", option.required_technology));
-  for (const item of option.items ?? []) parts.push(item, localize("item", item));
+  for (const { id, quality } of option.items ?? []) {
+    parts.push(id, localize("item", id));
+    // Both callers already index the device's own quality.
+    if (quality !== option.machine.quality) parts.push(quality, localize("quality", quality));
+  }
   for (const fluid of option.fluids ?? []) parts.push(fluid, localize("fluid", fluid));
+  for (const pollutant of option.pollutants ?? []) parts.push(pollutant, localize("airborne-pollutant", pollutant));
   for (const f of option.facets ?? []) parts.push(f.key, f.value);
 }
 

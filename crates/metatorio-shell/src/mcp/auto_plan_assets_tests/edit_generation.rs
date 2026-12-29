@@ -347,13 +347,14 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     );
     let guard = state.runtime.lock().unwrap().edit_guard(project).unwrap();
     assert_eq!(full.mechanics.len(), 4);
-    assert!(full.mechanics[0].solar_balance.is_some());
+    assert!(full.mechanics[0].expansion.solar_balance.is_some());
     assert!(
         full.mechanics[1..3]
             .iter()
-            .all(|r| r.error.is_none() && r.flows.as_ref().is_some_and(|v| !v.is_empty()))
+            .all(|r| r.expansion.error.is_none()
+                && r.expansion.flows.as_ref().is_some_and(|v| !v.is_empty()))
     );
-    assert!(full.mechanics[3].error.is_some());
+    assert!(full.mechanics[3].expansion.error.is_some());
     let table = payload(
         mcp.get_planning_state(params(json!({"project":1,"universe":4})))
             .await
@@ -377,10 +378,10 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         assert_eq!(response["mechanic"]["enabled"], index != 0);
         assert_eq!(response["mechanic"], rows[index]);
         let expansion = &response["expansion"];
-        if let Some(error) = &expected.error {
+        if let Some(error) = &expected.expansion.error {
             assert_eq!(expansion["error"], *error);
             assert!(expansion.get("outputs").is_none());
-        } else if let Some(rates) = &expected.flows {
+        } else if let Some(rates) = &expected.expansion.flows {
             for (name, sign) in [("inputs", -1.), ("outputs", 1.)] {
                 let entries:Vec<_>=rates.iter().filter(|(_,_,v)|v*sign>0.)
                     .map(|(location,flow,v)|json!({"location":location,"flow":flow,"amount":v.abs()})).collect();
@@ -390,7 +391,10 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
                     entries.len()
                 );
             }
-            assert_eq!(expansion["solar_balance"], json!(expected.solar_balance));
+            assert_eq!(
+                expansion["solar_balance"],
+                json!(expected.expansion.solar_balance)
+            );
         } else {
             assert!(expansion.is_null());
         }
@@ -419,8 +423,11 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         .install_context("asset".into(), PrototypeStore::load(&json!({})).unwrap())
         .unwrap();
     let detail = focus_row(state, row.task, index).await.unwrap();
-    assert_eq!(detail.row.id.0, 7);
-    assert_eq!(detail.preview, full.mechanics[2]);
+    let saved = read.scope(project, target).unwrap().row(index).editor_row();
+    assert_eq!(saved.id.0, 7);
+    assert_eq!(saved.id, full.mechanics[2].id);
+    assert_eq!(detail.configuration, saved.mechanic);
+    assert_eq!(detail.expansion, full.mechanics[2].expansion);
     let stale = verify_expansion_read(&mcp.host, read.guard.as_ref().unwrap()).unwrap_err();
     assert_eq!(stale.data.unwrap()["code"], "stale-read");
     let current = payload(mcp.get_planning_state(request(7)).await.unwrap());
@@ -905,7 +912,7 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     let seeds = plants["options"]["names"].as_array().unwrap();
     assert!(seeds.contains(&json!("yumako-seed")));
     assert!(!seeds.contains(&json!("yumako")));
-    let template = json!({"create":"plant"});
+    let template = json!({"template":{"kind":"plant","fields":[]}});
     let initial = payload(
         read(json!({"project":1,"factory":2,"mechanic":template,"picker":{"prototype":"item"}}))
             .await
@@ -921,12 +928,22 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     );
     assert_eq!(cargo.get("options"), Some(&Value::Null));
     assert_eq!(plants["edit_guard"], cargo["edit_guard"]);
-    let first_item = |scope: &str| {
+    let first_item = |scope: &str, location: Value| {
         read(json!({"project":1,(scope):2,
-        "mechanic":{"create":"orbital-drop"},"picker":{"prototype":"item"}}))
+        "mechanic":{"template":{"kind":"orbital-drop"},"location":location},"picker":{"prototype":"item"}}))
     };
-    assert!(first_item("factory").await.is_err());
-    let initial_cargo = payload(first_item("universe").await.unwrap());
+    assert!(first_item("factory", Value::Null).await.is_err());
+    assert!(first_item("universe", Value::Null).await.is_err());
+    assert!(
+        first_item("universe", json!({"kind":"space"}))
+            .await
+            .is_err()
+    );
+    let initial_cargo = payload(
+        first_item("universe", json!({"kind":"planet","name":"nauvis"}))
+            .await
+            .unwrap(),
+    );
     assert_eq!(initial_cargo.get("options"), Some(&Value::Null));
     assert_eq!(initial_cargo["edit_guard"], cargo["edit_guard"]);
     let spoil = payload(

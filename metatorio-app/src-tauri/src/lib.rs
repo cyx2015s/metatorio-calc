@@ -188,6 +188,17 @@ async fn mechanic_preview_batch(
 
 #[tauri::command]
 #[specta::specta]
+async fn preview_template(
+    host: HostState<'_>,
+    request: metatorio_shell::app::PreviewRequest,
+    template: metatorio_runtime::NewMechanic,
+    location: Option<metatorio_core::Location>,
+) -> Result<metatorio_shell::app::ProductionPreview, String> {
+    metatorio_shell::app::preview_template(&host_of(&host), request, template, location).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn process_preview(
     host: HostState<'_>,
     request: metatorio_shell::app::PreviewRequest,
@@ -916,3 +927,6 @@ fn launch_host(
 
 #[cfg(test)]
 mod mount_tests;
+
+#[cfg(all(test, windows, not(dev), feature = "factorio-lua", feature = "highs"))]
+mod workspace_smoke;

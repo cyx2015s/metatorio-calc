@@ -361,8 +361,10 @@ impl MetatorioMcp {
         索引、工厂表、设置和偏好中的列表及邻居数映射按相同 `offset` 和 `limit`（默认 50、上限 1000）\
         独立分页。查 `page.totals` 获取各集合总数，查 `page.truncated` 了解哪些集合被截断。\
         字段名清单、单行内的配置和表达式项保持完整。  \
-        单独给 `forms=true` 分页读取编辑器模板。selectors 按界面顺序列出字段，required_selection 非空时新建必须选中该字段。\
-        `picker` 需要 project、factory 或 universe、mechanic。mechanic 可为已有机制 id 或新建模板 {\"create\":\"plant\"}。\
+        单独给 `forms=true` 分页读取模板。components 包含所有配置槽。selectors 按序列出可选引用，required_selection 为必选项。\
+        mechanic 也可为 {\"template\":{\"kind\":\"plant\",\"fields\":[]}}，宇宙工厂须同层提供 location。依照 add-mechanic 规则试配，\
+        不插入行、不求解。返回 configuration、controls 和 expansion。工作点另含 site、returns，返还行是 [流, 负输入, 正输出]。\
+        `picker` 需要 project、factory 或 universe、mechanic。模板可用空 fields 查第一个选择器，或携已选字段查后续候选。\
         用 picker={\"prototype\":\"item\"} 查询种子等，prototype 对应 selector.role。模板查询不创建行。\
         查 picker={\"prototype\":\"process\"} 时 options.choices 列出已安装的完整选项，select 的 value 用其中的 process 原键。\
         查插件塔用 picker={\"beacon\":{\"beacon\":null}}，替换时把 null 换成组序号。options.choices 按型号和品质成对返回。\
@@ -404,11 +406,12 @@ impl MetatorioMcp {
             }
             return Ok(CallToolResult::structured(planning::forms(page)));
         }
-        if params.check_machines || params.picker.is_some() {
+        let trial = matches!(&params.mechanic, Some(PickerTarget::Template { .. }));
+        if params.check_machines || params.picker.is_some() || trial {
             use metatorio_runtime::UniverseId;
             let invalid = || {
-                let message = if params.picker.is_some() {
-                    "picker 需要 project、单个 factory 或 universe 以及 mechanic，不能与 check_machines 或 recompute 合用"
+                let message = if params.picker.is_some() || trial {
+                    "picker 或模板试配需要 project、单个 factory 或 universe 以及 mechanic，不能与 check_machines 或 recompute 合用"
                 } else {
                     "check_machines 需要 project 与单个 factory 或 universe，不能与 recompute 或 mechanic 合用"
                 };
@@ -423,12 +426,14 @@ impl MetatorioMcp {
             if params.recompute {
                 return Err(invalid());
             }
-            if let Some(field) = params.picker {
+            if params.picker.is_some() || trial {
                 let mechanic = params
                     .mechanic
                     .filter(|_| !params.check_machines)
                     .ok_or_else(invalid)?;
-                let value = planning::picker(&host, project, target, mechanic, field, page).await?;
+                let value =
+                    planning::inspect(&host, project, target, mechanic, params.picker, page)
+                        .await?;
                 return Ok(CallToolResult::structured(value));
             }
             if params.mechanic.is_some() {
@@ -448,12 +453,7 @@ impl MetatorioMcp {
         }
         let mechanic = match params.mechanic {
             Some(PickerTarget::Row(id)) => Some(id.0),
-            Some(PickerTarget::New { .. }) => {
-                return Err(McpError::invalid_params(
-                    "新建模板需要 picker，查询产耗请提供已有机制的 id",
-                    None,
-                ));
-            }
+            Some(PickerTarget::Template { .. }) => unreachable!("handled by template inspection"),
             None => None,
         };
         if let Some(id) = params.universe {
@@ -2230,8 +2230,8 @@ struct PlanningStateParams {
     /// 工厂 id；需要 `project`，返回该工厂的文档。
     #[serde(default)]
     factory: Option<u64>,
-    /// 机制 id（取自工厂的 `mechanics`），或查询新建 picker 时传模板，例如 {"create":"plant"}。
-    /// 需要 `project` 与 `factory` 或 `universe`。已有行不带 picker 时返回配置及每秒产耗。
+    /// 机制 id，或待试配的配置，例如 {"template":{"kind":"plant"}}。
+    /// 宇宙工厂的模板还需要 location。不带 picker 时返回生效配置及单位流量。
     #[serde(default)]
     mechanic: Option<PickerTarget>,
     /// 只读物理选择器。插件塔编号从 0 开始。不会执行展开、求解或按科技进度过滤。
@@ -2266,7 +2266,32 @@ async fn mechanic_level_value(
     let detail = focus_row(host.state(), row.task, index)
         .await
         .map_err(|e| McpError::invalid_params(e, None))?;
-    let preview = detail.preview;
+    let (configuration, mut value) = production_detail(detail, page, report);
+    let saved = scope.row(index);
+    let published = metatorio_runtime::editor::ProductionRow {
+        id: saved.id,
+        enabled: saved.enabled,
+        location: saved.location.cloned(),
+        mechanic: configuration,
+    };
+    value.insert("level".into(), json!("mechanic"));
+    value.insert("project".into(), json!(project));
+    value.insert("target".into(), json!(target));
+    value.insert("mechanic".into(), json!(published));
+    Ok(value)
+}
+
+/// Identical rate convention and pagination for a proposed and a saved row.
+fn production_detail(
+    detail: ProductionPreview,
+    page: Page,
+    report: &mut PageReport,
+) -> (
+    metatorio_core::mechanic::ComponentValues<metatorio_runtime::ActivityKind>,
+    serde_json::Map<String, serde_json::Value>,
+) {
+    use serde_json::json;
+    let preview = detail.expansion;
     let expansion = if let Some(error) = preview.error {
         json!({"error":error})
     } else if let Some(flow) = preview.flows {
@@ -2289,15 +2314,18 @@ async fn mechanic_level_value(
     } else {
         serde_json::Value::Null
     };
-    Ok(serde_json::Map::from_iter([
-        ("level".into(), json!("mechanic")),
-        ("project".into(), json!(project)),
-        ("target".into(), json!(target)),
-        ("mechanic".into(), json!(detail.row)),
+    let mut value = serde_json::Map::from_iter([
         ("controls".into(), json!(detail.controls)),
         ("expansion".into(), expansion),
         ("rate_note".into(), json!(PREVIEW_RATES)),
-    ]))
+    ]);
+    if let Some(site) = detail.site {
+        let mut ports = detail.returns;
+        report.trim(&mut ports, "returns", page);
+        value.insert("site".into(), json!(site));
+        value.insert("returns".into(), json!(ports));
+    }
+    (detail.configuration, value)
 }
 
 /// The side of the table carries the sign. Never throw away a small

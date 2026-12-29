@@ -301,17 +301,20 @@ impl FrozenProcess {
         self.terrain.as_ref()?.intake_rate
     }
 
-    /// Actual material keys, including returned catalysts. A nonzero net
-    /// return occurs in both records but represents one material.
+    /// Each declared flow exactly once, including the keys of perfectly
+    /// balanced returns that are absent from the net column.
+    pub fn port_keys(&self) -> impl Iterator<Item = &DualVar> {
+        self.net.keys().chain(
+            self.returns
+                .iter()
+                .map(|(k, ..)| k)
+                .filter(|&k| !self.net.contains_key(k)),
+        )
+    }
+
+    /// Only items and fluids participate in material dependencies.
     pub fn materials(&self) -> impl Iterator<Item = &DualVar> {
-        self.net
-            .keys()
-            .chain(
-                self.returns
-                    .iter()
-                    .map(|(k, ..)| k)
-                    .filter(|&k| !self.net.contains_key(k)),
-            )
+        self.port_keys()
             .filter(|k| matches!(k, DualVar::Item(_) | DualVar::Fluid { .. }))
     }
     pub fn returns(&self) -> &[(DualVar, f64, f64)] {
@@ -480,11 +483,15 @@ pub struct ProcessOption {
     /// Technology checked by automatic discovery, independent of the machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_technology: Option<String>,
-    /// Names for localized search, not hints inferred from terrain.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub fluids: Vec<String>,
+    /// Localized search uses actual ports. An item's grade is independent
+    /// of the device, and two grades of a single item can both be present.
+    /// Rates and temperature intervals stay in the keyed physical preview.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub items: Box<[IdWithQuality]>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub fluids: Box<[String]>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub pollutants: Box<[String]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub facets: Vec<Facet>,
 }
@@ -512,13 +519,17 @@ impl Processes {
         Self::modes(store).map(|(process, def)| {
             let mut items = std::collections::BTreeSet::new();
             let mut fluids = std::collections::BTreeSet::new();
-            for key in def.materials() {
+            let mut pollutants = std::collections::BTreeSet::new();
+            for key in def.port_keys() {
                 match key {
                     DualVar::Item(item) => {
-                        items.insert(&item.id);
+                        items.insert((&item.id, &item.quality));
                     }
                     DualVar::Fluid { name, .. } => {
                         fluids.insert(name);
+                    }
+                    DualVar::Pollution { name } => {
+                        pollutants.insert(name);
                     }
                     _ => {}
                 }
@@ -530,8 +541,12 @@ impl Processes {
                 facets: def.facets.to_vec(),
                 tile: def.required_tile().map(str::to_owned),
                 required_technology: def.required_technology().map(str::to_owned),
-                items: items.into_iter().cloned().collect(),
+                items: items
+                    .into_iter()
+                    .map(|(id, quality)| IdWithQuality::new(id, quality))
+                    .collect(),
                 fluids: fluids.into_iter().cloned().collect(),
+                pollutants: pollutants.into_iter().cloned().collect(),
             }
         })
     }

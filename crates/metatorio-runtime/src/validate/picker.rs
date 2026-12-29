@@ -46,6 +46,9 @@ pub struct ModuleOptions {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MechanicOptions {
+    /// The mode catalog supplies a complete validated selection. Hosts
+    /// with a local index use it directly, others request a page.
+    Process,
     Prototype {
         role: Role,
         names: Vec<String>,
@@ -330,7 +333,8 @@ impl MechanicPicker {
             }
             // A process has no independent name mask. Read complete,
             // installed tuples (not the names of the machines they own).
-            Self::Prototype(Role::Recipe | Role::Accumulator | Role::Tile | Role::Process) => {
+            Self::Prototype(Role::Process) => Choices::Process,
+            Self::Prototype(Role::Recipe | Role::Accumulator | Role::Tile) => {
                 return Ok(None);
             }
             Self::Prototype(Role::Fluid) => {

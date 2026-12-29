@@ -197,12 +197,12 @@ pub(super) fn forms(page: Page) -> Value {
 
 /// Field lookup also works before a row is allocated or has a flow.
 /// Return the edit guard that owns this result, never one read afterwards.
-pub(super) async fn picker(
+pub(super) async fn inspect(
     host: &Arc<dyn crate::host::Host>,
     project: ProjectId,
     target: AnalysisScope,
     mechanic: crate::app::PickerTarget,
-    field: metatorio_runtime::validate::MechanicPicker,
+    field: Option<metatorio_runtime::validate::MechanicPicker>,
     page: Page,
 ) -> Result<Value, McpError> {
     let state = host.state();
@@ -221,28 +221,28 @@ pub(super) async fn picker(
                 .map_err(invalid)?,
         )
     };
-    // Only the desktop already has the full process catalog. A headless
-    // caller gets one page from the exact installation that owns this row.
-    let processes = matches!(
-        field,
-        metatorio_runtime::validate::MechanicPicker::Prototype(
-            metatorio_runtime::PrototypeRole::Process
-        )
-    )
-    .then(|| task.store().clone());
-    let mut options = crate::app::read_options(task, mechanic, field)
-        .await
-        .map_err(|e| McpError::invalid_params(e, None))?;
     let mut report = PageReport::default();
-    let options = if let Some(store) = processes {
-        let iter = metatorio_core::Processes::options(&store);
-        let total = iter.len();
-        let choices: Vec<_> = iter.skip(page.offset.min(total)).take(page.limit).collect();
-        report.record("options.choices", total, choices.len());
-        json!({"kind":"process", "choices":choices})
-    } else {
+    let mut value = json!({
+        "project":project,"target":target,"mechanic":mechanic,
+        "edit_guard":guard,"revision":guard.revision,
+    });
+    if let Some(field) = field {
         use metatorio_runtime::validate::{MechanicOptions::*, ModuleOptions};
+        let store = task.store().clone();
+        let mut options = crate::app::read_options(task, mechanic, field)
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        value["picker"] = json!(field);
+        let mut catalog = None;
         match &mut options {
+            Some(Process) => {
+                // Page through the actual catalog without copying every point.
+                let iter = metatorio_core::Processes::options(&store);
+                let total = iter.len();
+                let choices: Vec<_> = iter.skip(page.offset.min(total)).take(page.limit).collect();
+                report.record("options.choices", total, choices.len());
+                catalog = Some(json!({"kind":"process", "choices":choices}));
+            }
             Some(Beacon { choices }) => report.trim(choices, "options.choices", page),
             Some(
                 Prototype { names, .. }
@@ -252,17 +252,27 @@ pub(super) async fn picker(
             ) => report.trim(names, "options.names", page),
             None => {}
         }
-        json!(options)
-    };
+        value["options"] = catalog.unwrap_or_else(|| json!(options));
+    } else {
+        let crate::app::PickerTarget::Template { template, location } = mechanic else {
+            return Err(McpError::invalid_params("请提供新建模板", None));
+        };
+        let detail = crate::app::focus_template(state, task, template, location)
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        value["level"] = json!("template");
+        let (configuration, details) = super::production_detail(detail, page, &mut report);
+        value["configuration"] = json!(configuration);
+        value
+            .as_object_mut()
+            .expect("response object")
+            .extend(details);
+    }
     super::verify_expansion_read(host, &guard)?;
-    Ok(
-        json!({"project":project,"target":target,"mechanic":mechanic,"picker":field,
-        "options":options,"edit_guard":guard,"revision":guard.revision,"page":report.value(page)}),
-    )
+    value["page"] = report.value(page);
+    Ok(value)
 }
 
-// Count table entries, including disabled rows. An index must never decode
-// a flow or a mechanism, even in the middle of a very large project.
 fn counts<'a>(scopes: impl IntoIterator<Item = ReadScope<'a>>) -> Value {
     let (mut mechanics, mut targets, mut expressions, mut inputs, mut budgets) = (0, 0, 0, 0, 0);
     for scope in scopes {

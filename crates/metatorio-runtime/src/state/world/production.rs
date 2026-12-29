@@ -71,6 +71,68 @@ pub struct LocalEditPreview {
 }
 
 impl read::ReadScope<'_> {
+    /// A first picker sees the still-unbound layout. Every subsequent
+    /// choice uses the real edit rules, including inferred equipment and
+    /// its dependent inlets. Never resolve the same action in a client.
+    pub fn template_options(
+        self,
+        store: &PrototypeStore,
+        location: Option<&Location>,
+        new: crate::NewMechanic,
+        picker: crate::validate::MechanicPicker,
+    ) -> Result<Option<crate::validate::MechanicOptions>, RuntimeError> {
+        if new.fields.is_empty() {
+            crate::validate::validate_destination(
+                Some(store),
+                scope_key(self.w, self.id),
+                location,
+                new.kind,
+            )?;
+            let content = new
+                .kind
+                .initial()
+                .ok_or(RuntimeError::UnsupportedMechanic)?;
+            return picker.for_content(store, content);
+        }
+        self.inspect_template(store, location, new, |content| {
+            picker.for_content(store, content)
+        })?
+    }
+
+    /// Apply an insertion to private component columns. No document key,
+    /// child link, quality count, change stamp or history entry is created.
+    /// The callback cannot borrow the temporary entity beyond this call.
+    pub fn inspect_template<T>(
+        self,
+        store: &PrototypeStore,
+        location: Option<&Location>,
+        new: crate::NewMechanic,
+        inspect: impl FnOnce(ReadContent<'_>) -> T,
+    ) -> Result<T, RuntimeError> {
+        crate::validate::validate_initial(Some(store), scope_key(self.w, self.id), location, &new)?;
+        let content = new
+            .kind
+            .initial()
+            .ok_or(RuntimeError::UnsupportedMechanic)?;
+        if new.fields.is_empty() {
+            return Ok(inspect(content));
+        }
+        let mut trial = self.w.clone();
+        let id = trial.spawn();
+        content.install(&mut trial, id);
+        // Zero is only a diagnostic address. There is no MechanicId or
+        // owner link on the trial entity and no key in the returned data.
+        consistency::configure(
+            &mut trial,
+            id,
+            self.id,
+            MechanicId(0),
+            new.fields,
+            Some(store),
+        )?;
+        Ok(inspect(read::content_reader(&trial)(id)))
+    }
+
     pub fn preview_local_edit(
         self,
         store: &PrototypeStore,

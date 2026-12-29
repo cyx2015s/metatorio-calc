@@ -1787,7 +1787,14 @@ pub(crate) fn filter_processes<'a>(
     if needle.is_empty() {
         return Vec::new();
     }
-    let labels = catalog_label_map(&index.entries);
+    let mut labels = catalog_label_map(&index.entries);
+    // Pollutants are auxiliary prototypes. Resolve the exact section
+    // without falling back to an item or fluid of the same name.
+    for (path, label) in &index.names {
+        if let Some(name) = path.strip_prefix("airborne-pollutant/") {
+            labels.insert(("airborne-pollutant", name), label);
+        }
+    }
     let matches = |s: &str| normalize_for_match(s).contains(&needle);
     let reference = |kind: &str, name: &str| {
         matches(name)
@@ -1808,8 +1815,13 @@ pub(crate) fn filter_processes<'a>(
                 || p.required_technology
                     .as_deref()
                     .is_some_and(|s| reference("technology", s))
-                || p.items.iter().any(|s| reference("item", s))
+                || p.items
+                    .iter()
+                    .any(|item| reference("item", &item.id) || reference("quality", &item.quality))
                 || p.fluids.iter().any(|s| reference("fluid", s))
+                || p.pollutants
+                    .iter()
+                    .any(|s| reference("airborne-pollutant", s))
                 || p.facets.iter().any(|f| {
                     [&f.key, &f.label, &f.value, &f.text]
                         .iter()
@@ -1893,10 +1905,10 @@ use flow::mechanic_flow_from_snapshot;
 pub(crate) use flow::request as preview_request;
 pub use flow::{
     MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PickerTarget, PreviewRequest,
-    ProcessPreview, mechanic_options, mechanic_preview, mechanic_preview_batch, preview_local_edit,
-    process_preview, universe_sources,
+    ProcessPreview, ProductionPreview, mechanic_options, mechanic_preview, mechanic_preview_batch,
+    preview_local_edit, preview_template, process_preview, universe_sources,
 };
-pub(crate) use flow::{focus_row, read_options};
+pub(crate) use flow::{focus_row, focus_template, read_options};
 
 /// 科技的最低等级：名字以 `-<number>` 结尾时取该数字（Factorio 规则），
 /// 否则为 0（非升级档科技）。
@@ -4583,7 +4595,14 @@ mod tests {
         };
         let reference = capture().preview();
         assert_eq!(reference.mechanics.len(), 1);
-        assert!(!reference.mechanics[0].flows.as_ref().unwrap().is_empty());
+        assert!(
+            !reference.mechanics[0]
+                .expansion
+                .flows
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
         let reference = reference
             .mechanics
             .into_iter()
@@ -5046,7 +5065,11 @@ mod tests {
             let empty = preview_request(app.state(), project, target);
             let role = metatorio_runtime::PrototypeRole::Machine;
             let field = metatorio_runtime::validate::MechanicPicker::Prototype(role);
-            let draft = serde_json::from_value(serde_json::json!({"create":"recipe"})).unwrap();
+            let location = universe_mode.then(|| metatorio_core::Location::planet("nauvis"));
+            let draft = serde_json::from_value(
+                serde_json::json!({"template":{"kind":"recipe"},"location":location}),
+            )
+            .unwrap();
             let available = mechanic_options(&app, empty.clone(), draft, field)
                 .await
                 .unwrap();
@@ -5060,14 +5083,32 @@ mod tests {
                 mechanic_options(
                     &app,
                     empty.clone(),
-                    PickerTarget::New {
-                        create: metatorio_runtime::MechanicKind::Plant.into()
+                    PickerTarget::Template {
+                        template: NewMechanic::new(metatorio_runtime::MechanicKind::Plant),
+                        location: location.clone(),
                     },
                     field
                 )
                 .await
                 .is_err()
             );
+            let preset = NewMechanic::new(metatorio_runtime::MechanicKind::Recipe)
+                .with(serde_json::from_value(serde_json::json!({"select":{"role":"recipe","value":{"id":"reduce-iron-chloride","quality":"normal"}}})).unwrap());
+            let conditional = mechanic_options(
+                &app,
+                empty.clone(),
+                PickerTarget::Template {
+                    template: preset.clone(),
+                    location: location.clone(),
+                },
+                field,
+            )
+            .await
+            .unwrap();
+            let preview = preview_template(&app, empty.clone(), preset, location)
+                .await
+                .unwrap();
+            assert_eq!(preview.configuration.machine.unwrap().id, "blast-furnace");
             let now = preview_request(app.state(), project, target);
             assert_eq!(empty.revision, now.revision);
             for (edit, valid) in [
@@ -5100,6 +5141,7 @@ mod tests {
                         mechanic_options(&app, current, PickerTarget::Row(mechanic), machine)
                             .await
                             .unwrap();
+                    assert_eq!(offered, conditional);
                     assert_eq!(
                         offered,
                         Some(MechanicOptions::Prototype {

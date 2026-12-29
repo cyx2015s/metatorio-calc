@@ -293,7 +293,7 @@ impl Panel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().button_padding.y = 2.;
-                ui.spacing_mut().item_spacing.y = 2.;
+                ui.spacing_mut().item_spacing.y = 1.;
                 ui.spacing_mut().interact_size.y = 20.;
                 if self.inspections.available()
                     && ui

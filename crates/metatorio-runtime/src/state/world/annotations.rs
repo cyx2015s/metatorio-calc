@@ -216,13 +216,6 @@ fn scopes(w: &World, project: Entity) -> impl Iterator<Item = Entity> {
     nodes::<FactoryId>(w, project).chain(nodes::<UniverseId>(w, project))
 }
 
-fn target(w: &World, scope: Entity) -> AnalysisScope {
-    match w.get::<FactoryId>(scope) {
-        Some(id) => AnalysisScope::Factory(*id),
-        None => AnalysisScope::Universe(*part(w, scope)),
-    }
-}
-
 pub(super) fn load(w: &mut World, project: Entity, annotations: &[SavedRowAnnotation]) {
     let entity = |w: &World, row: AnnotationRow| {
         // Occurrences are resolved at the file boundary, before mounting.
@@ -256,7 +249,7 @@ pub(super) fn save(w: &World, project: Entity) -> Vec<SavedRowAnnotation> {
         let mechanic = *w.get::<MechanicId>(row)?;
         let scope = part::<ChildOf>(w, row).0;
         Some(AnnotationRow {
-            target: target(w, scope),
+            target: scope_key(w, scope),
             mechanic,
             occurrence: 0,
         })

@@ -464,3 +464,66 @@ fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
         before
     );
 }
+
+#[test]
+fn trial_templates_match_the_world_including_inference_and_unbound_choices() {
+    use metatorio_runtime::validate::{MechanicOptions, MechanicPicker};
+    let machine = MechanicPicker::Prototype(PrototypeRole::Machine);
+    let process = MechanicPicker::Prototype(PrototypeRole::Process);
+    let cargo = NewMechanic::new(metatorio_core::Transport::OrbitalDrop);
+    let home = Location::planet("home");
+    for (scope, site) in [(F, None), (U, Some(&home))] {
+        let mut rt = runtime();
+        let guard = rt.edit_guard(P).unwrap();
+        let template = NewMechanic::new(MechanicKind::Recipe).with(choose());
+        let state = rt.state().read_snapshot();
+        let rows = state.scope(P, scope).unwrap();
+        let store = rt.context_store_by_id("catalog").unwrap();
+        let proposed = rows
+            .inspect_template(store, site, template.clone(), |c| c.editor_components())
+            .unwrap();
+        assert_eq!(proposed.machine, Some("first".into()));
+        let choices = rows
+            .template_options(store, site, template.clone(), machine)
+            .unwrap();
+        let empty = NewMechanic::new(MechanicKind::Process);
+        assert_eq!(
+            rows.template_options(store, site, empty.clone(), process)
+                .unwrap(),
+            Some(MechanicOptions::Process)
+        );
+        assert!(rows.inspect_template(store, site, empty, |_| ()).is_err());
+        assert!(
+            rows.inspect_template(store, site, cargo.clone(), |_| ())
+                .is_err()
+        );
+        let item = MechanicPicker::Prototype(PrototypeRole::Item);
+        let payload = rows.template_options(store, site, cargo.clone(), item);
+        if scope == F {
+            assert!(payload.is_err())
+        } else {
+            assert_eq!(payload.unwrap(), None)
+        }
+        assert!(
+            rows.template_options(store, Some(&Location::Space), cargo.clone(), item)
+                .is_err()
+        );
+        let bad = template
+            .clone()
+            .with(MechanicAction::Select(SelectionEdit::Item("gear".into())));
+        assert!(rows.template_options(store, site, bad, machine).is_err());
+        assert!(state.is_current(rt.state()) && rows.is_empty());
+        let edit = AppMessage::edit(P, scope, template.at(site.cloned()));
+        let added = rt.dispatch_checked(&guard, edit).unwrap().created.mechanics[0];
+        let now = rt.state().read_scope(P, scope).unwrap().row(0);
+        assert_eq!(now.id, added);
+        assert_eq!(now.content.editor_components(), proposed);
+        assert_eq!(
+            machine
+                .for_content(rt.context_store_by_id("catalog").unwrap(), now.content)
+                .unwrap(),
+            choices
+        );
+        assert!(rows.is_empty());
+    }
+}

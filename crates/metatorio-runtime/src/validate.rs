@@ -1009,11 +1009,23 @@ pub(crate) fn validate_heat_temperature(
 }
 
 /// Check the scope and required bindings before reserving a World ID.
-fn validate_initial(
+pub(crate) fn validate_initial(
     store: Option<&PrototypeStore>,
     target: AnalysisScope,
     location: Option<&metatorio_core::Location>,
     new: &crate::NewMechanic,
+) -> Result<(), RuntimeError> {
+    validate_destination(store, target, location, new.kind)?;
+    validate_preset(store, target, new)
+}
+
+/// The first picker already knows whether the destination can accept
+/// this layout, even when its required payload has not been selected.
+pub(crate) fn validate_destination(
+    store: Option<&PrototypeStore>,
+    target: AnalysisScope,
+    location: Option<&metatorio_core::Location>,
+    kind: crate::ActivityKind,
 ) -> Result<(), RuntimeError> {
     match (target, location) {
         (AnalysisScope::Factory(_), Some(_)) => {
@@ -1028,11 +1040,13 @@ fn validate_initial(
     }
     if let Some(site) = location {
         validate_location(store, site)?;
-        if matches!(new.kind, crate::ActivityKind::Cargo(_)) {
+        if matches!(kind, crate::ActivityKind::Cargo(_)) {
             cargo_site(site)?;
         }
+    } else if matches!(kind, crate::ActivityKind::Cargo(_)) {
+        return Err(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"));
     }
-    validate_preset(store, target, new)
+    Ok(())
 }
 
 // Only placement supplies a new location. A replacement reads the

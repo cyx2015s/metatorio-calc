@@ -745,7 +745,7 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
 #[path = "production/create.rs"]
 mod create;
 
-fn install_stir(rt: &mut Runtime, next: &'static str) {
+pub(super) fn install_stir(rt: &mut Runtime, next: &'static str) {
     use ecs_app::App;
     use metatorio_core::{
         DualVar, Process,

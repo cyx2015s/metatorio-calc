@@ -38,7 +38,8 @@ export const commands = {
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey, location: Location | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
-	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: PickerTarget, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
+	previewTemplate: (request: PreviewRequest_Deserialize, template: NewMechanic_Deserialize, location: Location | null) => __TAURI_INVOKE<ProductionPreview_Serialize>("preview_template", { request, template, location }),
+	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: PickerTarget_Deserialize, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
@@ -104,9 +105,9 @@ export const events = {
 /* Constants */
 export const MECHANIC_FLOW_BATCH_LIMIT = 512 as const;
 
-export const PRODUCTION_FORMS = [{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"recipe","label":"配方","required_selection":null,"selectors":[{"catalog":"recipe","graded":true,"label":"配方","picker":null,"role":"recipe","selects_work":true,"title":"选择配方"},{"catalog":"machine","graded":true,"label":"制造机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择机器"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"mining","label":"采矿","required_selection":null,"selectors":[{"catalog":"resource","graded":false,"label":"资源","picker":{"prototype":"resource"},"role":"resource","selects_work":true,"title":"选择资源"},{"catalog":"mining-machine","graded":true,"label":"采矿机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择采矿机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"spoil","label":"变质","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择会变质的物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"plant","label":"种植","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择种子"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"item-fuel","label":"物品燃料","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择燃料"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"太空物流","kind":"item-launch","label":"火箭发射","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择发射物品"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"generator","label":"发电机","required_selection":null,"selectors":[{"catalog":"generator","graded":true,"label":"发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择发电机"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"boiler","label":"锅炉","required_selection":null,"selectors":[{"catalog":"boiler","graded":true,"label":"锅炉","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择锅炉"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"reactor","label":"反应堆","required_selection":null,"selectors":[{"catalog":"reactor","graded":true,"label":"反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":3,"group":"能源与热力","kind":"fusion-reactor","label":"聚变反应堆","required_selection":null,"selectors":[{"catalog":"fusion-reactor","graded":true,"label":"聚变反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fusion-generator","label":"聚变发电机","required_selection":null,"selectors":[{"catalog":"fusion-generator","graded":true,"label":"聚变发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变发电机"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"solar","label":"太阳能","required_selection":null,"selectors":[{"catalog":"solar-panel","graded":true,"label":"太阳能板","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择太阳能板"},{"catalog":"accumulator","graded":true,"label":"蓄电器","picker":null,"role":"accumulator","selects_work":false,"title":"选择蓄电器"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-fuel","label":"流体燃料","required_selection":null,"selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择热值流体（燃料）"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"能源与热力","kind":"fluid-heat","label":"流体热","required_selection":null,"selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择提热流体"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"地格处理","kind":"tile-dispose","label":"地格销毁","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择物品"},{"catalog":"tile","graded":false,"label":"地格","picker":{"prototype":"tile"},"role":"tile","selects_work":false,"title":"选择可销毁物品的地格"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"virtual-science","label":"虚拟科研","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择科研包"}]},{"allows_fluid_fuel":false,"cargo":false,"default_neighbours":null,"group":"生产加工","kind":"process","label":"生产方式","required_selection":"process","selectors":[{"catalog":"entity","graded":false,"label":"生产方式","picker":null,"role":"process","selects_work":false,"title":"选择生产方式"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"rocket-export","label":"火箭发运","required_selection":"item","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":null,"role":"item","selects_work":false,"title":"选择火箭发运物品"}]},{"allows_fluid_fuel":false,"cargo":true,"default_neighbours":null,"group":"太空物流","kind":"orbital-drop","label":"轨道投送","required_selection":"item","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":null,"role":"item","selects_work":false,"title":"选择轨道投送物品"}]}] as const;
+export const PRODUCTION_FORMS = [{"allows_fluid_fuel":true,"cargo":false,"components":["machine","recipe","modules","fuel"],"default_neighbours":null,"group":"生产加工","kind":"recipe","label":"配方","required_selection":null,"selectors":[{"catalog":"recipe","graded":true,"label":"配方","picker":null,"role":"recipe","selects_work":true,"title":"选择配方"},{"catalog":"machine","graded":true,"label":"制造机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择机器"}]},{"allows_fluid_fuel":true,"cargo":false,"components":["machine","resource","modules","fuel"],"default_neighbours":null,"group":"生产加工","kind":"mining","label":"采矿","required_selection":null,"selectors":[{"catalog":"resource","graded":false,"label":"资源","picker":{"prototype":"resource"},"role":"resource","selects_work":true,"title":"选择资源"},{"catalog":"mining-machine","graded":true,"label":"采矿机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择采矿机"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["item"],"default_neighbours":null,"group":"生产加工","kind":"spoil","label":"变质","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择会变质的物品"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["item"],"default_neighbours":null,"group":"生产加工","kind":"plant","label":"种植","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择种子"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["item"],"default_neighbours":null,"group":"能源与热力","kind":"item-fuel","label":"物品燃料","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择燃料"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["item","launch"],"default_neighbours":null,"group":"太空物流","kind":"item-launch","label":"火箭发射","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择发射物品"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["machine","fluid","input"],"default_neighbours":null,"group":"能源与热力","kind":"generator","label":"发电机","required_selection":null,"selectors":[{"catalog":"generator","graded":true,"label":"发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择发电机"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"components":["machine","fluid","input","output","heat","fuel"],"default_neighbours":null,"group":"能源与热力","kind":"boiler","label":"锅炉","required_selection":null,"selectors":[{"catalog":"boiler","graded":true,"label":"锅炉","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择锅炉"},{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择流体"}]},{"allows_fluid_fuel":true,"cargo":false,"components":["machine","neighbours","fuel"],"default_neighbours":3,"group":"能源与热力","kind":"reactor","label":"反应堆","required_selection":null,"selectors":[{"catalog":"reactor","graded":true,"label":"反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["machine","neighbours","fuel"],"default_neighbours":3,"group":"能源与热力","kind":"fusion-reactor","label":"聚变反应堆","required_selection":null,"selectors":[{"catalog":"fusion-reactor","graded":true,"label":"聚变反应堆","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变反应堆"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["machine","input"],"default_neighbours":null,"group":"能源与热力","kind":"fusion-generator","label":"聚变发电机","required_selection":null,"selectors":[{"catalog":"fusion-generator","graded":true,"label":"聚变发电机","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择聚变发电机"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["machine","accumulator"],"default_neighbours":null,"group":"能源与热力","kind":"solar","label":"太阳能","required_selection":null,"selectors":[{"catalog":"solar-panel","graded":true,"label":"太阳能板","picker":{"prototype":"machine"},"role":"machine","selects_work":false,"title":"选择太阳能板"},{"catalog":"accumulator","graded":true,"label":"蓄电器","picker":null,"role":"accumulator","selects_work":false,"title":"选择蓄电器"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["fluid"],"default_neighbours":null,"group":"能源与热力","kind":"fluid-fuel","label":"流体燃料","required_selection":null,"selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择热值流体（燃料）"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["fluid","input"],"default_neighbours":null,"group":"能源与热力","kind":"fluid-heat","label":"流体热","required_selection":null,"selectors":[{"catalog":"fluid","graded":false,"label":"流体","picker":{"prototype":"fluid"},"role":"fluid","selects_work":false,"title":"选择提热流体"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["item","tile"],"default_neighbours":null,"group":"地格处理","kind":"tile-dispose","label":"地格销毁","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择物品"},{"catalog":"tile","graded":false,"label":"地格","picker":{"prototype":"tile"},"role":"tile","selects_work":false,"title":"选择可销毁物品的地格"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["item"],"default_neighbours":null,"group":"生产加工","kind":"virtual-science","label":"虚拟科研","required_selection":null,"selectors":[{"catalog":"item","graded":true,"label":"物品","picker":{"prototype":"item"},"role":"item","selects_work":false,"title":"选择科研包"}]},{"allows_fluid_fuel":false,"cargo":false,"components":["machine","process"],"default_neighbours":null,"group":"生产加工","kind":"process","label":"生产方式","required_selection":"process","selectors":[{"catalog":"entity","graded":false,"label":"生产方式","picker":{"prototype":"process"},"role":"process","selects_work":false,"title":"选择生产方式"}]},{"allows_fluid_fuel":false,"cargo":true,"components":["item"],"default_neighbours":null,"group":"太空物流","kind":"rocket-export","label":"火箭发运","required_selection":"item","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":null,"role":"item","selects_work":false,"title":"选择火箭发运物品"}]},{"allows_fluid_fuel":false,"cargo":true,"components":["item"],"default_neighbours":null,"group":"太空物流","kind":"orbital-drop","label":"轨道投送","required_selection":"item","selectors":[{"catalog":"item","graded":true,"label":"物品","picker":null,"role":"item","selects_work":false,"title":"选择轨道投送物品"}]}] as const;
 
-export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
+export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"停用的配置不会在原地点重新生成。已有同配置的启用行仍可参与。关闭保留后，规划按候选重新选择。","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"process_filters","group":"自动规划","impact":"影响自动规划","label":"工作点限制","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
 
 /* Types */
 /**
@@ -3631,7 +3632,12 @@ export type MechanicListAction =
 
 export type MechanicOptions = MechanicOptions_Serialize | MechanicOptions_Deserialize;
 
-export type MechanicOptions_Deserialize = ({ kind: "prototype"; role: PrototypeRole; names: string[];
+export type MechanicOptions_Deserialize =
+/**
+ *  The mode catalog supplies a complete validated selection. Hosts
+ *  with a local index use it directly, others request a page.
+ */
+({ kind: "process" }) & { choices?: never; inherited_name?: never; inlet?: never; names?: never; role?: never } | ({ kind: "prototype"; role: PrototypeRole; names: string[];
 /**  A separate action. Selecting this very name explicitly pins it. */
 inherited_name?: string | null }) & { choices?: never; inlet?: never } | {
 	kind: "module",
@@ -3639,7 +3645,12 @@ inherited_name?: string | null }) & { choices?: never; inlet?: never } | {
 /**  A quality can change capacity. These are complete admissible pairs. */
 ({ kind: "beacon"; choices: IdWithQuality[] }) & { inherited_name?: never; inlet?: never; names?: never; role?: never } | ({ kind: "fuel"; inlet: Inlet; names: string[] }) & { choices?: never; inherited_name?: never; role?: never } | ({ kind: "launch-silo"; names: string[] }) & { choices?: never; inherited_name?: never; inlet?: never; role?: never };
 
-export type MechanicOptions_Serialize = ({ kind: "prototype"; role: PrototypeRole; names: string[];
+export type MechanicOptions_Serialize =
+/**
+ *  The mode catalog supplies a complete validated selection. Hosts
+ *  with a local index use it directly, others request a page.
+ */
+({ kind: "process" }) & { choices?: never; inherited_name?: never; inlet?: never; names?: never; role?: never } | ({ kind: "prototype"; role: PrototypeRole; names: string[];
 /**  A separate action. Selecting this very name explicitly pins it. */
 inherited_name?: string }) & { choices?: never; inlet?: never } | {
 	kind: "module",
@@ -3676,25 +3687,11 @@ export type MechanicPreview = MechanicPreview_Serialize | MechanicPreview_Deseri
 
 export type MechanicPreview_Deserialize = {
 	id: MechanicId,
-	/**
-	 *  None means no physical column. A validation failure also carries
-	 *  a diagnostic. An unfinished selection can still be edited.
-	 */
-	flows?: ([Location | null, DualVar_Deserialize, number | null])[] | null,
-	error?: string | null,
-	solar_balance?: SolarBalance | null,
-};
+} & UnitExpansion_Deserialize;
 
 export type MechanicPreview_Serialize = {
 	id: MechanicId,
-	/**
-	 *  None means no physical column. A validation failure also carries
-	 *  a diagnostic. An unfinished selection can still be edited.
-	 */
-	flows: ([Location | null, DualVar_Serialize, number | null])[] | null,
-	error?: string,
-	solar_balance?: SolarBalance,
-};
+} & UnitExpansion_Serialize;
 
 /**
  *  在同一实体上重建生产或运输内容。先按模板初始化组件，
@@ -3946,10 +3943,22 @@ export type OrbitalTransportCosts_Serialize = {
 };
 
 /**
- *  An existing row or the exact initial layout used by World insertion.
- *  Looking up a first choice never allocates a row or consumes an ID.
+ *  An existing row, or exactly what would be passed to an insertion.
+ *  A picker may look up the first selection on an empty template.
  */
-export type PickerTarget = MechanicId | { create: ActivityKind };
+export type PickerTarget = PickerTarget_Serialize | PickerTarget_Deserialize;
+
+/**
+ *  An existing row, or exactly what would be passed to an insertion.
+ *  A picker may look up the first selection on an empty template.
+ */
+export type PickerTarget_Deserialize = MechanicId | { template: NewMechanic_Deserialize; location?: Location | null };
+
+/**
+ *  An existing row, or exactly what would be passed to an insertion.
+ *  A picker may look up the first selection on an empty template.
+ */
+export type PickerTarget_Serialize = MechanicId | { template: NewMechanic_Serialize; location?: Location };
 
 export type PlanInspection = {
 	id: string,
@@ -4140,6 +4149,8 @@ export type PlanningPreferences_Deserialize = {
 	/**  未设置上限时保留所有合格机型。显式偏好机型始终保留。 */
 	alternative_count?: number | null,
 	machine_preferences?: IdWithQuality[],
+	/**  仅限制自动生成的工作点。空列表允许所有已安装的来源。 */
+	process_filters?: ProcessFilter_Deserialize[],
 	enumerate_modules?: IdWithQuality[],
 	enumerate_beacons?: AutoBeaconPlan_Deserialize[],
 };
@@ -4156,6 +4167,8 @@ export type PlanningPreferences_Serialize = {
 	/**  未设置上限时保留所有合格机型。显式偏好机型始终保留。 */
 	alternative_count: number | null,
 	machine_preferences: IdWithQuality[],
+	/**  仅限制自动生成的工作点。空列表允许所有已安装的来源。 */
+	process_filters: ProcessFilter_Serialize[],
 	enumerate_modules: IdWithQuality[],
 	enumerate_beacons: AutoBeaconPlan_Serialize[],
 };
@@ -4224,6 +4237,23 @@ export type PriceReport_Serialize = {
 	recipes: RecipePrice_Serialize[],
 	max_complementarity: number | null,
 	max_dual_violation: number | null,
+};
+
+/**  同一工作点必须满足该来源的全部维度。来源版本、键和值均按原文匹配。 */
+export type ProcessFilter = ProcessFilter_Serialize | ProcessFilter_Deserialize;
+
+/**  同一工作点必须满足该来源的全部维度。来源版本、键和值均按原文匹配。 */
+export type ProcessFilter_Deserialize = {
+	provider: string,
+	revision: number,
+	facets: { [key in string]: string },
+};
+
+/**  同一工作点必须满足该来源的全部维度。来源版本、键和值均按原文匹配。 */
+export type ProcessFilter_Serialize = {
+	provider: string,
+	revision: number,
+	facets: { [key in string]: string },
 };
 
 /**
@@ -4319,9 +4349,14 @@ export type ProcessOption_Deserialize = {
 	tile?: string | null,
 	/**  Technology checked by automatic discovery, independent of the machine. */
 	required_technology?: string | null,
-	/**  Names for localized search, not hints inferred from terrain. */
-	items: string[],
+	/**
+	 *  Localized search uses actual ports. An item's grade is independent
+	 *  of the device, and two grades of a single item can both be present.
+	 *  Rates and temperature intervals stay in the keyed physical preview.
+	 */
+	items: IdWithQuality[],
 	fluids: string[],
+	pollutants: string[],
 	facets: Facet[],
 };
 
@@ -4332,9 +4367,14 @@ export type ProcessOption_Serialize = {
 	tile: string | null,
 	/**  Technology checked by automatic discovery, independent of the machine. */
 	required_technology?: string,
-	/**  Names for localized search, not hints inferred from terrain. */
-	items?: string[],
+	/**
+	 *  Localized search uses actual ports. An item's grade is independent
+	 *  of the device, and two grades of a single item can both be present.
+	 *  Rates and temperature intervals stay in the keyed physical preview.
+	 */
+	items?: IdWithQuality[],
 	fluids?: string[],
+	pollutants?: string[],
 	facets?: Facet[],
 };
 
@@ -4458,6 +4498,40 @@ export type ProductionBoundary_Serialize = {
 	 */
 	transfers?: ResourceTransfer_Serialize[],
 	flows: BoundaryFlow_Serialize[],
+};
+
+/**
+ *  One inspected row, saved or prospective. A visible page only requests
+ *  expansion coefficients. This richer view is computed on demand.
+ */
+export type ProductionPreview = ProductionPreview_Serialize | ProductionPreview_Deserialize;
+
+/**
+ *  One inspected row, saved or prospective. A visible page only requests
+ *  expansion coefficients. This richer view is computed on demand.
+ */
+export type ProductionPreview_Deserialize = {
+	configuration: ComponentValues_Deserialize<ActivityKind>,
+	controls?: DeviceControls_Deserialize | null,
+	expansion: UnitExpansion_Deserialize,
+	/**  A provider can require heat even when placement was relaxed. */
+	site?: ProcessSite_Deserialize | null,
+	/**  Gross ports which net quantities alone cannot reconstruct. */
+	returns: ([DualVar_Deserialize, number | null, number | null])[],
+};
+
+/**
+ *  One inspected row, saved or prospective. A visible page only requests
+ *  expansion coefficients. This richer view is computed on demand.
+ */
+export type ProductionPreview_Serialize = {
+	configuration: ComponentValues_Serialize<ActivityKind>,
+	controls: DeviceControls_Serialize | null,
+	expansion: UnitExpansion_Serialize,
+	/**  A provider can require heat even when placement was relaxed. */
+	site: ProcessSite_Serialize | null,
+	/**  Gross ports which net quantities alone cannot reconstruct. */
+	returns: ([DualVar_Serialize, number | null, number | null])[],
 };
 
 export type ProductionRow = ProductionRow_Serialize | ProductionRow_Deserialize;
@@ -5355,7 +5429,7 @@ export type SelectionEdit_Serialize = { role: "machine"; value: IdWithQuality } 
 export type SettingAction = SettingAction_Serialize | SettingAction_Deserialize;
 
 /**  项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
-export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
+export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "process_filters"; value: ProcessFilter_Deserialize[] } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
  *  阻断依赖它的对象，模拟科技树不同分支）。
@@ -5387,7 +5461,7 @@ export type SettingAction_Deserialize = ({ "set-value": { field: "major_quality"
 } }) & { "add-milestone"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; "set-value"?: never; planning?: never } | ({ planning: PlanningAction_Deserialize }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; "set-value"?: never };
 
 /**  项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
-export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
+export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "process_filters"; value: ProcessFilter_Serialize[] } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } }) & { "add-milestone"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-recipe-productivity"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
  *  阻断依赖它的对象，模拟科技树不同分支）。
@@ -5422,7 +5496,7 @@ export type SettingAction_Serialize = ({ "set-value": { field: "major_quality"; 
  *  Only the stable name appears on the wire. Other metadata is provided
  *  by the host, never by an incoming message.
  */
-export type SettingKey = "major_quality" | "quality_limit" | "time_scale" | "solver" | "all_accessible" | "milestones" | "infinite_levels" | "ignore_productivity" | "mining_productivity" | "recipe_productivity" | "preserve_existing_mechanics" | "ignore_surface_conditions" | "alternative_count" | "machine_preferences" | "enumerate_modules" | "enumerate_beacons" | "reactor_neighbours" | "orbital_transport_costs";
+export type SettingKey = "major_quality" | "quality_limit" | "time_scale" | "solver" | "all_accessible" | "milestones" | "infinite_levels" | "ignore_productivity" | "mining_productivity" | "recipe_productivity" | "preserve_existing_mechanics" | "ignore_surface_conditions" | "alternative_count" | "machine_preferences" | "process_filters" | "enumerate_modules" | "enumerate_beacons" | "reactor_neighbours" | "orbital_transport_costs";
 
 /**
  *  Detached frozen value. The type-erased boundary is private; all writes
@@ -5437,7 +5511,7 @@ export type SettingValue = SettingValue_Serialize | SettingValue_Deserialize;
 export type SettingValue_Deserialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Deserialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Deserialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Deserialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "machine_preferences"; value: {
 	id: string,
 	quality: string,
-}[] } | { field: "enumerate_modules"; value: {
+}[] } | { field: "process_filters"; value: ProcessFilter_Deserialize[] } | { field: "enumerate_modules"; value: {
 	id: string,
 	quality: string,
 }[] } | { field: "enumerate_beacons"; value: AutoBeaconPlan_Deserialize[] } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize };
@@ -5449,7 +5523,7 @@ export type SettingValue_Deserialize = { field: "major_quality"; value: string }
 export type SettingValue_Serialize = { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: "seconds" | "minutes" | "hours" } | { field: "solver"; value: "clarabel" | "highs" | "microlp" | "soplex" } | { field: "all_accessible"; value: boolean } | { field: "milestones"; value: Milestone_Serialize[] } | { field: "infinite_levels"; value: InfiniteTechLevel_Serialize[] } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "recipe_productivity"; value: RecipeProductivity_Serialize[] } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number | null } | { field: "machine_preferences"; value: {
 	id: string,
 	quality: string,
-}[] } | { field: "enumerate_modules"; value: {
+}[] } | { field: "process_filters"; value: ProcessFilter_Serialize[] } | { field: "enumerate_modules"; value: {
 	id: string,
 	quality: string,
 }[] } | { field: "enumerate_beacons"; value: AutoBeaconPlan_Serialize[] } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize };
@@ -5909,6 +5983,31 @@ export type TimeScale = "seconds" | "minutes" | "hours";
 
 /**  Direction is shared by the document component, pricing and the public wire tag. */
 export type Transport = "rocket-export" | "orbital-drop";
+
+/**  A complete physical preview is independent of document identity. */
+export type UnitExpansion = UnitExpansion_Serialize | UnitExpansion_Deserialize;
+
+/**  A complete physical preview is independent of document identity. */
+export type UnitExpansion_Deserialize = {
+	/**
+	 *  None means no physical column. A validation failure also carries
+	 *  a diagnostic. An unfinished selection can still be edited.
+	 */
+	flows?: ([Location | null, DualVar_Deserialize, number | null])[] | null,
+	error?: string | null,
+	solar_balance?: SolarBalance | null,
+};
+
+/**  A complete physical preview is independent of document identity. */
+export type UnitExpansion_Serialize = {
+	/**
+	 *  None means no physical column. A validation failure also carries
+	 *  a diagnostic. An unfinished selection can still be edited.
+	 */
+	flows: ([Location | null, DualVar_Serialize, number | null])[] | null,
+	error?: string,
+	solar_balance?: SolarBalance,
+};
 
 export type UniverseAction = UniverseAction_Serialize | UniverseAction_Deserialize;
 

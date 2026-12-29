@@ -4,6 +4,19 @@ use super::{CatalogLabels, ProcessKey, PrototypeStore, Ui};
 use egui::ComboBox;
 use metatorio_runtime::editor::{ProcessMenu, ProcessMenuAxis, ProcessMenuChoice};
 
+mod planning;
+pub(in crate::editor) use planning::PlanningFilters;
+
+// Constant author parameters still have a stable meaning in a saved planning
+// policy. In a picker they cannot distinguish any two operating points.
+fn distinguishes(menu: &ProcessMenu, axis: &ProcessMenuAxis) -> bool {
+    axis.source.is_none_or(|i| {
+        axis.choices
+            .first()
+            .is_some_and(|c| c.rows.len() < menu.sources[i].rows.len())
+    })
+}
+
 /// Even two values within the same filter can legitimately share a name.
 fn caption(code: &str, label: &str) -> String {
     if code.is_empty() || code == label {
@@ -109,7 +122,8 @@ impl Filters {
             .iter()
             .enumerate()
             .filter(|(_, axis)| {
-                menu.sources.len() == 1 || axis.source.is_none() || axis.source == source
+                (menu.sources.len() == 1 || axis.source.is_none() || axis.source == source)
+                    && distinguishes(menu, axis)
             })
             .map(|(axis, _)| Field {
                 axis,
@@ -188,11 +202,24 @@ impl Filters {
             }
             if source.is_none()
                 && menu.sources.len() > 1
-                && menu.axes.iter().any(|a| a.source.is_some())
+                && menu
+                    .axes
+                    .iter()
+                    .any(|a| a.source.is_some() && distinguishes(menu, a))
             {
                 ui.weak("选择来源后可按该版本的参数筛选。");
             }
         }
+        self.show_fields(ui, menu, labels) || changed
+    }
+
+    fn show_fields(
+        &mut self,
+        ui: &mut Ui,
+        menu: &ProcessMenu,
+        labels: Option<&CatalogLabels>,
+    ) -> bool {
+        let mut changed = false;
         for (i, field) in self.fields.iter_mut().enumerate() {
             if field.show(ui, menu, self.source, labels) {
                 self.last = field.selection.map(|_| i);

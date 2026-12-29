@@ -11,7 +11,7 @@ use metatorio_runtime::{
 };
 
 mod modes;
-pub(in crate::editor) use modes::{ModeTarget, Modes};
+pub(in crate::editor) use modes::{ModeTarget, Modes, PlanningFilters};
 
 fn selectors<'a>(
     store: &'a PrototypeStore,

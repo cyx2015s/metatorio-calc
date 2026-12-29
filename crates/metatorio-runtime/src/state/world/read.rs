@@ -249,26 +249,27 @@ impl<'a> ReadScope<'a> {
 
 // Bind the sparse columns once per ordered scan. The closure keeps
 // borrowing the same publication even if another worker starts an edit.
-pub(super) fn row_reader<'a>(world: &'a World) -> impl Fn(Entity) -> ReadRow<'a> + 'a {
-    use mechanism::Item;
+pub(super) fn content_reader<'a>(world: &'a World) -> impl Fn(Entity) -> ReadContent<'a> + 'a {
     let local = mechanism::reader(world);
+    let transport = world.reader::<Transport>();
+    let item = world.reader::<mechanism::Item>();
+    move |entity| match transport(entity) {
+        None => ReadContent::Local(local(entity).expect("installed production roles")),
+        Some(&direction) => {
+            ReadContent::Cargo(direction, item(entity).expect("cargo item").value())
+        }
+    }
+}
+
+pub(super) fn row_reader<'a>(world: &'a World) -> impl Fn(Entity) -> ReadRow<'a> + 'a {
+    let content = content_reader(world);
     let id = world.reader::<MechanicId>();
     let enabled = world.reader::<Enabled>();
     let location = world.reader::<Location>();
-    let transport = world.reader::<Transport>();
-    let item = world.reader::<Item>();
-    move |entity| {
-        let content = match transport(entity) {
-            None => ReadContent::Local(local(entity).expect("committed production row")),
-            Some(&direction) => {
-                ReadContent::Cargo(direction, item(entity).expect("cargo item").value())
-            }
-        };
-        ReadRow {
-            id: *id(entity).expect("committed row id"),
-            enabled: enabled(entity).expect("committed row state").0,
-            location: location(entity),
-            content,
-        }
+    move |entity| ReadRow {
+        id: *id(entity).expect("committed row id"),
+        enabled: enabled(entity).expect("committed row state").0,
+        location: location(entity),
+        content: content(entity),
     }
 }

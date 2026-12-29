@@ -115,8 +115,15 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
         }
     }
     assert_eq!(result.len(), expected.len());
-    assert!(result[0].as_ref().unwrap().solar_balance.is_some());
-    assert!(result[4].as_ref().unwrap().error.is_some());
+    assert!(
+        result[0]
+            .as_ref()
+            .unwrap()
+            .expansion
+            .solar_balance
+            .is_some()
+    );
+    assert!(result[4].as_ref().unwrap().expansion.error.is_some());
     for n in [0, MECHANIC_FLOW_BATCH_LIMIT, MECHANIC_FLOW_BATCH_LIMIT + 1] {
         let batch =
             mechanic_preview_batch(&host, at(&host, U, 0), vec![(0, MechanicId(10)); n]).await;
@@ -170,14 +177,14 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
         let zero = request(0, 7).await.unwrap();
         let unfinished = request(1, 8).await.unwrap();
         let trace = request(2, 9).await.unwrap();
-        assert_eq!(zero.flows, Some(MechanicColumn::new()));
-        assert!(zero.error.is_none());
-        assert!(unfinished.flows.is_none() && unfinished.error.is_none());
+        assert_eq!(zero.expansion.flows, Some(MechanicColumn::new()));
+        assert!(zero.expansion.error.is_none());
+        assert!(unfinished.expansion.flows.is_none() && unfinished.expansion.error.is_none());
         assert!(request(0, 8).await.is_err());
         let expected_location =
             matches!(scope, AnalysisScope::Universe(_)).then_some(Location::Space);
         assert_eq!(
-            trace.flows,
+            trace.expansion.flows,
             Some(vec![(
                 expected_location,
                 DualVar::Item("sample".into()),

@@ -39,8 +39,9 @@ fn local(previews: Vec<Option<MechanicPreview>>) -> Vec<Option<Vec<(DualVar, f64
         .into_iter()
         .map(|p| {
             p.map(|p| {
-                assert_eq!(p.error, None);
-                p.flows
+                assert_eq!(p.expansion.error, None);
+                p.expansion
+                    .flows
                     .unwrap_or_default()
                     .into_iter()
                     .map(|(location, key, amount)| {
@@ -212,6 +213,32 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     assert!(cycle.returns.contains(&(item("plate"), -20., 19.)));
     assert!(cycle.returns.contains(&(item("die"), -2., 2.)));
 
+    // A selected template goes through the physical expansion too. The
+    // cold site requires a separate heating flow even though the nominal
+    // operating point is identical. The return loop survives both views.
+    let before = host.state().runtime.lock().unwrap().state().checkpoint();
+    let planned = metatorio_runtime::NewMechanic::new(metatorio_runtime::MechanicKind::Process)
+        .with(metatorio_runtime::MechanicAction::Select(
+            metatorio_runtime::SelectionEdit::Process(key("cycle")),
+        ));
+    let rated = preview_template(&host, factory.clone(), planned.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(rated.site.unwrap().heating_watts, 3000.);
+    assert!(
+        rated
+            .expansion
+            .flows
+            .unwrap()
+            .contains(&(None, DualVar::Heat, -3000.))
+    );
+    assert_eq!(rated.returns, cycle.returns);
+    assert_eq!(rated.configuration.machine.unwrap(), cycle.machine);
+    assert_eq!(
+        before,
+        host.state().runtime.lock().unwrap().state().checkpoint()
+    );
+
     let mut obsolete = key("cycle");
     obsolete.revision += 1;
     assert!(
@@ -230,6 +257,11 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
     stale.context_generation = stale.context_generation.map(|g| g + 1);
     assert!(
         process_preview(&host, stale.clone(), key("cycle"), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        preview_template(&host, stale.clone(), planned, None)
             .await
             .is_err()
     );
@@ -255,12 +287,13 @@ async fn a_configured_converter_at_the_default_grade_is_not_an_unfinished_draft(
     let rejected = page[0].as_ref().unwrap();
     assert!(
         rejected
+            .expansion
             .error
             .as_deref()
             .is_some_and(|e| e.contains("15℃") && e.contains("water"))
     );
-    assert!(rejected.flows.is_none());
-    assert!(page[1].as_ref().unwrap().error.is_none());
+    assert!(rejected.expansion.flows.is_none());
+    assert!(page[1].as_ref().unwrap().expansion.error.is_none());
 }
 
 #[tokio::test]
@@ -287,7 +320,7 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
         .await
         .unwrap();
     assert_eq!(flows.len(), rows.len());
-    assert!(flows[0].as_ref().unwrap().solar_balance.is_some());
+    assert!(flows[0].as_ref().unwrap().expansion.solar_balance.is_some());
     for (preview, (_, id)) in flows.iter().zip(&rows).take(5) {
         assert_eq!(preview.as_ref().unwrap().id, *id);
     }
@@ -383,18 +416,17 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
     .await
     .unwrap();
     let bad = page[0].as_ref().unwrap();
-    assert!(bad.flows.is_none());
+    assert!(bad.expansion.flows.is_none());
     assert_eq!(bad.id, MechanicId(10));
     let good = page[1].as_ref().unwrap();
-    assert_eq!(good.error, None);
-    assert!(
-        good.flows
-            .as_ref()
-            .unwrap()
-            .contains(&(None, DualVar::Item("part".into()), 1.))
-    );
+    assert_eq!(good.expansion.error, None);
+    assert!(good.expansion.flows.as_ref().unwrap().contains(&(
+        None,
+        DualVar::Item("part".into()),
+        1.
+    )));
     for error in [
-        bad.error.clone().unwrap(),
+        bad.expansion.error.clone().unwrap(),
         mechanic_flow_from_snapshot(&snapshot, MechanicId(10)).unwrap_err(),
         mechanic_preview(
             &host,
@@ -406,6 +438,7 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
         )
         .await
         .unwrap()
+        .expansion
         .error
         .unwrap(),
         mechanic_preview(
@@ -418,6 +451,7 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
         )
         .await
         .unwrap()
+        .expansion
         .error
         .unwrap(),
     ] {
@@ -457,9 +491,12 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
     assert!(read(0).await.is_err());
     // The old task must expand the original setting and publish the
     // corresponding role, even after a new value has been committed.
+    let row = pinned.scope().unwrap().row(1).editor_row();
     let focus = focus_row(host.state(), pinned, 1).await.unwrap();
-    assert_eq!(focus.row.mechanic.input, Some(Some(65.into())));
-    assert_eq!(Some(&focus.preview), old[0].as_ref());
+    assert_eq!(focus.configuration.input, Some(Some(65.into())));
+    assert_eq!(focus.configuration, row.mechanic);
+    assert_eq!(row.id, old[0].as_ref().unwrap().id);
+    assert_eq!(focus.expansion, old[0].as_ref().unwrap().expansion);
     let new = read(changed).await.unwrap();
     assert_ne!(new, old);
     let undo = edit(AppMessage::History(HistoryAction::Undo));

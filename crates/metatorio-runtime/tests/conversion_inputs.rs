@@ -277,11 +277,12 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
     let view = u.preview();
     assert!(
         view.mechanics[0]
+            .expansion
             .error
             .as_ref()
             .is_some_and(|e| e.contains("part"))
     );
-    assert!(view.mechanics[0].flows.is_none());
+    assert!(view.mechanics[0].expansion.flows.is_none());
     // Reactivating an exact match is a new decision even when its ECS row
     // and all the attached metadata can be retained.
     assert!(f.publish(&mut rt, vec![item_fuel("inert")]).is_err());

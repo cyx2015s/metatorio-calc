@@ -10,6 +10,11 @@
     confirmLabel?: string;
     danger?: boolean;
     expected?: EditGuard;
+    trial?: {
+      scope: MechanicScope;
+      template: import("$lib/runtime/bindings").NewMechanic_Deserialize;
+      location?: import("$lib/runtime/types").Location;
+    };
   };
 
   export type RenameContextState = {
@@ -31,6 +36,7 @@
 </script>
 
 <script lang="ts">
+  import TemplatePreview from "./TemplatePreview.svelte";
   import { tick } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { createBackdropClose, focusDialog } from "$lib/ui/modal-backdrop";
@@ -187,10 +193,13 @@
 {#if confirmState}
   {@const confirm = confirmState}
   <div class="backdrop" role="button" tabindex="0" {...confirmBackdrop}>
-    <div class="mini-modal" role="dialog" aria-modal="true"
+    <div class="mini-modal" class:trial={!!confirm.trial} role="dialog" aria-modal="true"
       aria-label={confirm.title ?? "确认"} aria-describedby="workspace-confirm-text" use:focusDialog>
       <div class="mini-title">{confirm.title ?? "确认"}</div>
       <div id="workspace-confirm-text" class="confirm-text">{confirm.message}</div>
+      {#if confirm.trial && confirm.expected}
+        {#key confirm}<TemplatePreview {...confirm.trial} expected={confirm.expected} />{/key}
+      {/if}
       <div class="mini-actions">
         <button class="btn ghost" onclick={() => (confirmState = null)}>取消</button>
         <button
@@ -300,6 +309,13 @@
     color: var(--muted);
     font-size: 11.5px;
     line-height: 1.55;
+  }
+
+  .mini-modal.trial {
+    width: min(440px, 100%);
+    max-height: 92vh;
+    overflow-y: auto;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .mini-modal input {
