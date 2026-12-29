@@ -83,8 +83,8 @@ class Client:
                          document=document, preference=preference)
 
     def apply(self, document, preview, preference=None):
-        e = preview["view"]["edit"]
-        assert e["game"] == "dsp" and e["capability"] == "adopt"
+        [e] = [offer for offer in preview["view"]["edits"]
+               if (offer["game"], offer["capability"], offer["provider"]) == ("dsp", "adopt", "append")]
         return self.call("game-edit", "dsp", "-", "--data", self.data, "--capability", e["capability"],
                          "--provider", e["provider"], "--input", e["input"], document=document, preference=preference)
 
@@ -153,7 +153,7 @@ def check_plans(client):
     assert saved["lines"][0] == frozen["lines"][0]
     close(client.run(saved)["objective"], 1.5)
     close(client.run(saved, automatic)["objective"], 1.5)
-    assert not client.preview(saved, automatic)["view"].get("edit")
+    assert not client.preview(saved, automatic)["view"].get("edits")
     no_pricer = "dsp/pricing=-"
     preview = client.preview(frozen, automatic, no_pricer)
     assert not json.loads(preview["raw"])["result"]["column_generation"]
@@ -161,7 +161,7 @@ def check_plans(client):
     assert other["saved"]["document"] == update["saved"]["document"]
     assert client.run(frozen, {**automatic, "method": "columns"}, preference=no_pricer, ok=False)
     assert client.run(frozen, {**automatic, "pricing": "throughput"}, preference=no_pricer, ok=False)
-    assert not client.preview(frozen, automatic, "dsp/adopt=-")["view"].get("edit")
+    assert not client.preview(frozen, automatic, "dsp/adopt=-")["view"].get("edits")
     assert client.run({**frozen, "supplies": supply(1001, 1001)}, ok=False)
     assert client.run({**iron, "targets": iron["targets"] * 2}, ok=False)
     assert client.run(iron, {"method": "full", "pricing": "throughput"}, ok=False)

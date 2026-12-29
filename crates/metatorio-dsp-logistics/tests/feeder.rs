@@ -82,7 +82,7 @@ fn proposed(s: &Session, item: i32, values: Value) -> Session {
             &json!({"id":"in","item":item,"values":values}).to_string(),
         )
         .unwrap();
-    let edit = view.view.unwrap().edit.unwrap();
+    let [edit]: [_; 1] = view.view.unwrap().edits.try_into().unwrap();
     assert_eq!(edit.game, "dsp");
     s.edited(&edit.capability, Some(&edit.provider), &edit.input)
         .unwrap()
@@ -357,7 +357,7 @@ async fn undo_redo_and_rejection_keep_provenance_and_the_published_solver_limit(
     .await
     .unwrap()
     .unwrap();
-    let preview = query_game_document(
+    let [preview]: [_; 1] = query_game_document(
         &host,
         "p".into(),
         ticket.session.clone(),
@@ -370,7 +370,8 @@ async fn undo_redo_and_rejection_keep_provenance_and_the_published_solver_limit(
     .unwrap()
     .view
     .unwrap()
-    .edit
+    .edits
+    .try_into()
     .unwrap();
     let edit = |session: String, input: String| {
         edit_game_document(

@@ -85,7 +85,7 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
         .unwrap()
         .query(None, None, AUTO)
         .unwrap();
-    assert!(pure.view.unwrap().edit.is_none());
+    assert!(pure.view.unwrap().edits.is_empty());
     assert!(
         bare.descriptors()[0]
             .capabilities
@@ -114,7 +114,7 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
         answer.view.unwrap()
     };
     let explicit = open(&g, project()).unwrap();
-    assert!(query(&explicit).edit.is_none());
+    assert!(query(&explicit).edits.is_empty());
     g.set_preference(GAME, Reserve::ID, Preference::Provider("double".into()))
         .unwrap();
     assert_eq!(descriptor(&g).default_provider.as_deref(), Some("double"));
@@ -125,7 +125,7 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
         0,
         "raw solves do not construct optional reports"
     );
-    let edit = query(&active).edit.unwrap();
+    let [edit]: [_; 1] = query(&active).edits.try_into().unwrap();
     assert_eq!(edit.capability, Reserve::ID);
     assert_eq!(edit.provider, "double");
     assert_eq!(
@@ -136,8 +136,8 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
         .unwrap();
     assert!(descriptor(&g).unavailable.is_some());
     let disabled = open(&g, project()).unwrap();
-    assert!(query(&disabled).edit.is_none());
-    assert!(query(&explicit).edit.is_none());
+    assert!(query(&disabled).edits.is_empty());
+    assert!(query(&explicit).edits.is_empty());
     assert_eq!(calls.load(Relaxed), 1);
     let apply = |s: &Session| s.edited(&edit.capability, Some(&edit.provider), &edit.input);
     assert!(apply(&disabled).is_err());
@@ -158,8 +158,8 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
             .unwrap()
             .view
             .unwrap()
-            .edit
-            .is_none()
+            .edits
+            .is_empty()
     );
     assert_eq!(
         calls.load(Relaxed),
@@ -169,7 +169,7 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
     g.set_preference(GAME, Reserve::ID, Preference::Provider("broken".into()))
         .unwrap();
     let rejected = query(&open(&g, project()).unwrap());
-    assert!(rejected.edit.is_none());
+    assert!(rejected.edits.is_empty());
     assert!(
         rejected
             .notes
@@ -180,7 +180,7 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
 
 #[cfg(feature = "editors")]
 #[test]
-fn independent_offers_never_choose_by_registration_order() {
+fn independent_offers_are_both_executable_regardless_of_registration_order() {
     use metatorio_dsp::tools::adopt;
     for reverse in [false, true] {
         let app = application(Jet::default());
@@ -198,16 +198,49 @@ fn independent_offers_never_choose_by_registration_order() {
                 .view
                 .unwrap()
         };
-        let conflict = view(&g);
-        assert!(conflict.edit.is_none());
-        assert!(conflict.notes.iter().any(|n| n.contains("多个编辑器")));
+        let session = open(&g, project()).unwrap();
+        let [adopt, reserve]: [_; 2] = session
+            .query(None, None, AUTO)
+            .unwrap()
+            .view
+            .unwrap()
+            .edits
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            (adopt.capability.as_str(), adopt.provider.as_str()),
+            ("adopt", "append")
+        );
+        assert_eq!(
+            (reserve.capability.as_str(), reserve.provider.as_str()),
+            (Reserve::ID, "measured")
+        );
+        // Either alternative must act independently on the same plan. The
+        // external editor caps the device, the stock one just appends it.
+        for (offer, cap) in [(adopt, Value::Null), (reserve, json!(2.))] {
+            let updated = session
+                .edited(&offer.capability, Some(&offer.provider), &offer.input)
+                .unwrap()
+                .unwrap();
+            let saved: Value = serde_json::from_str(&updated.save().unwrap().document).unwrap();
+            assert_eq!(saved["lines"].as_array().unwrap().len(), 2);
+            assert_eq!(saved["lines"][0]["max_machines"], 0.5);
+            assert_eq!(saved["lines"][1]["choice"]["device"], 4);
+            assert_eq!(saved["lines"][1]["max_machines"], cap);
+            assert_eq!(
+                updated.run(None, None, "{}").unwrap().result["objective"],
+                10.5
+            );
+        }
         g.set_preference(GAME, "adopt", Preference::Disabled)
             .unwrap();
-        assert_eq!(view(&g).edit.unwrap().capability, Reserve::ID);
+        let [only]: [_; 1] = view(&g).edits.try_into().unwrap();
+        assert_eq!(only.capability, Reserve::ID);
         g.set_preference(GAME, Reserve::ID, Preference::Disabled)
             .unwrap();
         g.set_preference(GAME, "adopt", Preference::Default)
             .unwrap();
-        assert_eq!(view(&g).edit.unwrap().capability, "adopt");
+        let [only]: [_; 1] = view(&g).edits.try_into().unwrap();
+        assert_eq!(only.capability, "adopt");
     }
 }

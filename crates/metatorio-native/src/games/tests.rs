@@ -350,6 +350,109 @@ fn read_only_documents_can_warn_and_solve_but_have_no_copy_action() {
 }
 
 #[test]
+fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo() {
+    use metatorio_games::{Capability, Editable, Editor, Provider, ReportView, Selected, Service};
+
+    struct Card(String, Games);
+    struct Rename;
+    impl Capability for Rename {
+        const GAME: &'static str = Card::GAME;
+        const ID: &'static str = "rename";
+        type Provider = ();
+    }
+    impl Document for Card {
+        const GAME: &'static str = "card";
+        const EXAMPLE: Option<&'static str> = Some("initial");
+        type Selection = Empty;
+        type Solve = Empty;
+        fn open(
+            games: &Games,
+            _: &mut ecs_app::Slots<'_>,
+            source: Source<'_>,
+            _: Empty,
+        ) -> Result<Self, String> {
+            Ok(Self(source.document.to_owned(), games.clone()))
+        }
+        fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
+            Ok(metatorio_games::present(&self.0, |_| {
+                let mut view = ReportView::default();
+                for (provider, value) in [("north", "N"), ("east", "E")] {
+                    view.propose(
+                        self.1.select::<Rename>(Some(provider)).unwrap(),
+                        "采用",
+                        &value.to_owned(),
+                    );
+                }
+                view
+            }))
+        }
+    }
+    impl Writable for Card {
+        fn save(&self) -> Result<String, String> {
+            Ok(self.0.clone())
+        }
+        fn selection(&self) -> Empty {
+            Empty {}
+        }
+    }
+    impl Editable for Card {
+        type Draft<'a> = String;
+        fn propose(
+            &self,
+            apply: impl FnOnce(&mut String) -> Result<(), String>,
+        ) -> Result<Option<Self>, String> {
+            let mut next = self.0.clone();
+            apply(&mut next)?;
+            Ok((next != self.0).then(|| Card(next, self.1.clone())))
+        }
+    }
+    impl Editor for Rename {
+        type Document = Card;
+        type Change = String;
+        fn edit(
+            _: &Card,
+            draft: &mut String,
+            selected: Selected<'_, Self>,
+            change: String,
+        ) -> Result<(), String> {
+            *draft = format!("{}-{change}", selected.id());
+            Ok(())
+        }
+    }
+    let mut app = App::new();
+    app.provide::<Game>(Game::writable::<Card>("Card", "test"));
+    app.provide::<Service>(Service::editor::<Rename>("Rename", "test"));
+    for id in ["north", "east"] {
+        app.provide::<Provider>(Provider::new::<Rename>(id, id, "test", Arc::new(())));
+    }
+    let rt = runtime();
+    let ctx = Context::default();
+    let mut panel = GamesPanel::new(
+        app.try_finish(Games::assemble).unwrap(),
+        rt.handle().clone(),
+        |_| unreachable!(),
+    )
+    .unwrap();
+    click(&mut panel, &ctx, "打开示例");
+    click(&mut panel, &ctx, "运行");
+    let original = panel.ticket.as_ref().unwrap().session.clone();
+    assert_eq!(answer(&panel)["result"], "initial");
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用 · rename/east").is_some());
+    click(&mut panel, &ctx, "采用 · rename/north");
+    assert!(panel.answer.is_none());
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], "north-N");
+    click(&mut panel, &ctx, "撤销");
+    assert_ne!(panel.ticket.as_ref().unwrap().session, original);
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用 · rename/east").is_none());
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], "initial");
+    click(&mut panel, &ctx, "采用 · rename/east");
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], "east-E");
+}
+
+#[test]
 fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
     use metatorio_games::{ReportView, Response, present};
     struct Series;

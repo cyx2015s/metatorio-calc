@@ -39,8 +39,10 @@ pub struct ReportView {
     pub facts: Vec<ReportFact>,
     pub notes: Vec<String>,
     pub tables: Vec<ReportTable>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edit: Option<ProposedEdit>,
+    /// Independent alternatives for the same document ticket. Applying one
+    /// never implies applying the rest or choosing a default for a service.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<ProposedEdit>,
 }
 
 impl ReportView {
@@ -55,15 +57,13 @@ impl ReportView {
         C::Change: Serialize,
     {
         match serde_json::to_string(change) {
-            Ok(input) => {
-                self.edit = Some(ProposedEdit {
-                    game: C::GAME.to_owned(),
-                    capability: C::ID.to_owned(),
-                    provider: editor.id().to_owned(),
-                    label: label.into(),
-                    input,
-                })
-            }
+            Ok(input) => self.edits.push(ProposedEdit {
+                game: C::GAME.to_owned(),
+                capability: C::ID.to_owned(),
+                provider: editor.id().to_owned(),
+                label: label.into(),
+                input,
+            }),
             Err(e) => self.notes.push(format!("无法编码建议修改，{e}")),
         }
     }
@@ -80,13 +80,7 @@ impl ReportView {
             .tables
             .iter()
             .any(|t| t.rows.iter().any(|row| row.len() != t.columns.len()));
-        if self.edit.as_ref().is_some_and(|e| {
-            e.label.trim().is_empty() || e.label.len() > 512 || e.input.len() > 128 * 1024
-        }) {
-            self.edit = None;
-            self.notes
-                .push("建议修改过大或标签无效，已保留完整结果。".into());
-        }
+        self.bound_edits();
         let budget = {
             let mut text = self
                 .notes
@@ -104,10 +98,68 @@ impl ReportView {
         if invalid || budget.is_none() {
             return Self {
                 notes: vec!["摘要过大或表格结构无效，请查看完整结果。".into()],
+                edits: self.edits,
                 ..Self::default()
             };
         }
         self
+    }
+
+    // Independent plugins may use the same caption. Within a single
+    // provider, two indistinguishable buttons must not mean different edits.
+    // The resulting order and budget never depend on registration order.
+    fn bound_edits(&mut self) {
+        let mut offers = std::collections::BTreeMap::new();
+        let mut omitted = false;
+        for ProposedEdit {
+            game,
+            capability,
+            provider,
+            label,
+            input,
+        } in self.edits.drain(..)
+        {
+            let label = label.trim();
+            if label.is_empty() || label.len() > 512 || input.is_empty() || input.len() > 128 * 1024
+            {
+                omitted = true;
+                continue;
+            }
+            offers
+                .entry((game, capability, provider, label.to_owned()))
+                .and_modify(|stored: &mut Option<String>| {
+                    if stored.as_ref() != Some(&input) {
+                        *stored = None;
+                    }
+                })
+                .or_insert(Some(input));
+        }
+        let mut input_budget = 128 * 1024usize;
+        let mut caption_budget = 128 * 1024usize;
+        for ((game, capability, provider, label), input) in offers {
+            let Some(input) = input else {
+                omitted = true;
+                continue;
+            };
+            let caption = game.len() + capability.len() + provider.len() + label.len() + 16;
+            if caption > caption_budget || input.len() > input_budget {
+                omitted = true;
+                continue;
+            }
+            input_budget -= input.len();
+            caption_budget -= caption;
+            self.edits.push(ProposedEdit {
+                game,
+                capability,
+                provider,
+                label,
+                input,
+            });
+        }
+        if omitted {
+            self.notes
+                .push("已隐藏过大、无效或同一来源标签有歧义的建议，完整结果可查看。".into());
+        }
     }
 
     pub fn fact(&mut self, label: impl Into<String>, value: impl ToString) {
@@ -186,6 +238,45 @@ mod tests {
     fn raw_request_never_runs_the_optional_renderer() {
         let value = present(u64::MAX, |_| panic!("raw reader must skip UI computation"));
         assert_eq!(value.encode(false).unwrap().0, u64::MAX);
+    }
+
+    #[test]
+    fn invalid_or_ambiguous_edits_do_not_hide_independent_choices() {
+        let offer = |provider: &str, input: &str| ProposedEdit {
+            game: "test".into(),
+            capability: "save".into(),
+            label: "Apply".into(),
+            provider: provider.into(),
+            input: input.into(),
+        };
+        let edits = vec![
+            offer("c", "1"),
+            offer("b", "3"),
+            offer("b", "4"),
+            offer("a", "2"),
+            offer("c", "1"),
+            offer("bad", &"1".repeat(128 * 1024 + 1)),
+        ];
+        let preview = ReportView {
+            edits,
+            ..Default::default()
+        }
+        .bounded();
+        assert!(!preview.notes.is_empty());
+        let [first, second]: [_; 2] = preview.edits.try_into().unwrap();
+        assert_eq!((&*first.provider, &*first.input), ("a", "2"));
+        assert_eq!((&*second.provider, &*second.input), ("c", "1"));
+
+        let full = " ".repeat(128 * 1024 - 2) + "{}";
+        let edits = vec![offer("z", "1"), offer("a", &full)];
+        let preview = ReportView {
+            edits,
+            ..Default::default()
+        }
+        .bounded();
+        assert!(!preview.notes.is_empty());
+        let [only]: [_; 1] = preview.edits.try_into().unwrap();
+        assert_eq!(only.input, full);
     }
 
     #[test]

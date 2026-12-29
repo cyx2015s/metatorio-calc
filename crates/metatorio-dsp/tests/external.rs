@@ -360,12 +360,13 @@ mod pricing {
         ] {
             assert_eq!(columns[field], full[field]);
         }
-        let proposed = doc
+        let [proposed]: [_; 1] = doc
             .query(None, None, r#"{"automatic":true}"#)
             .unwrap()
             .view
             .unwrap()
-            .edit
+            .edits
+            .try_into()
             .unwrap();
         let pricing_before = calls.load(Ordering::Relaxed);
         let changed = doc
@@ -395,8 +396,8 @@ mod pricing {
                 .unwrap()
                 .view
                 .unwrap()
-                .edit
-                .is_none()
+                .edits
+                .is_empty()
         );
         assert!(
             reopened

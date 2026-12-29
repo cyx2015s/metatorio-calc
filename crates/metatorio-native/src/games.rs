@@ -238,15 +238,46 @@ impl GamesPanel {
                         } else {
                             "运行结果"
                         });
-                        if let Some(edit) = answer.view.as_ref().and_then(|v| v.edit.as_ref())
-                            && command.is_none()
-                            && output.button(&edit.label).clicked()
+                        if let (Some(view), Some(ticket)) = (&answer.view, &self.ticket)
+                            && !view.edits.is_empty()
                         {
-                            command = Some(Command::Edit(GameDocumentEdit::Apply {
-                                capability: edit.capability.clone(),
-                                provider: Some(edit.provider.clone()),
-                                input: edit.input.clone(),
-                            }));
+                            ScrollArea::vertical()
+                                .id_salt("proposals")
+                                .max_height((output.available_height() * 0.4).max(48.))
+                                .show(output, |ui| {
+                                    for edit in &view.edits {
+                                        if edit.game != self.games[self.game].id {
+                                            continue;
+                                        }
+                                        let source =
+                                            format!("{}/{}", edit.capability, edit.provider);
+                                        let label = if view.edits.len() == 1 {
+                                            edit.label.clone()
+                                        } else {
+                                            format!("{} · {source}", edit.label)
+                                        };
+                                        let id = (
+                                            &ticket.session,
+                                            &edit.capability,
+                                            &edit.provider,
+                                            &edit.label,
+                                        );
+                                        if ui
+                                            .push_id(id, |ui| {
+                                                ui.button(label).on_hover_text(source).clicked()
+                                            })
+                                            .inner
+                                            && command.is_none()
+                                        {
+                                            command =
+                                                Some(Command::Edit(GameDocumentEdit::Apply {
+                                                    capability: edit.capability.clone(),
+                                                    provider: Some(edit.provider.clone()),
+                                                    input: edit.input.clone(),
+                                                }));
+                                        }
+                                    }
+                                });
                         }
                         report::show(output, answer, &mut self.raw_answer, received);
                     } else {

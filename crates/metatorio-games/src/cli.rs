@@ -52,7 +52,8 @@ pub enum Command {
         /// 求解或可选功能的参数，原始 JSON 文本。
         #[arg(long)]
         input: Option<String>,
-        /// 同时生成界面摘要与完整的原始 JSON 文本。
+        /// 同时生成界面摘要与完整的原始 JSON 文本。view.edits 中的各项是独立建议。
+        /// 选中一项后，对同一份原始文档用 game-edit 提交其 capability、provider 和 input。
         #[arg(long)]
         view: bool,
     },

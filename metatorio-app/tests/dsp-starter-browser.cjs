@@ -18,7 +18,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   const queries = [];
-  let request, cursor = 0, serial = 0;
+  let request, offered, cursor = 0, serial = 0;
   const versions = [reader.example];
   function ticket(warnings = []) {
     return {session:'starter-' + (++serial),warnings,data_name:'本机数据',
@@ -43,6 +43,10 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
       if (e.kind === 'undo') cursor--;
       else if (e.kind === 'redo') cursor++;
       else {
+        if (e.capability === 'adopt') {
+          const {capability, provider, input} = offered;
+          assert.deepEqual(e,{kind:'apply',capability,provider,input});
+        }
         const {changed,saved} = JSON.parse(run(['game-edit',...request,'--capability',e.capability,
           '--input',e.input,...(e.provider ? ['--provider',e.provider]:[])],versions[cursor]));
         assert.equal(changed,true);
@@ -57,9 +61,16 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
     if (cmd === 'query_game_document') {
       assert.equal(args.session,'starter-'+serial);
       queries.push(JSON.parse(args.input));
-      return JSON.parse(run(['game',...request,'--view','--input',args.input,
+      const reply = JSON.parse(run(['game',...request,'--view','--input',args.input,
         ...(args.capability ? ['--capability',args.capability] : []),
         ...(args.provider ? ['--provider',args.provider] : [])], versions[cursor]));
+      if (!args.capability && queries.at(-1).automatic) {
+        assert.equal(reply.view.edits.length,1);
+        [offered] = reply.view.edits;
+        assert.equal(offered.capability,'adopt');
+        assert.equal(offered.provider,'append');
+      }
+      return reply;
     }
     if (cmd === 'close_game_document') return null;
     throw new Error('Unexpected command ' + cmd);

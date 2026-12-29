@@ -49,7 +49,26 @@ impl Document for Note {
         if let Some(wait) = self.before_reply.lock().unwrap().take() {
             wait();
         }
-        Ok(self.text.clone())
+        Ok(crate::present(self.text.clone(), |value| {
+            let mut view = crate::ReportView::default();
+            if value == "choices" {
+                for (game, provider) in [
+                    (Note::GAME, "rename"),
+                    ("other", "rename"),
+                    (Note::GAME, "missing"),
+                    (Note::GAME, "copy"),
+                ] {
+                    view.edits.push(crate::ProposedEdit {
+                        game: game.into(),
+                        capability: Rename::ID.into(),
+                        provider: provider.into(),
+                        label: "Use name".into(),
+                        input: serde_json::to_string(provider).unwrap(),
+                    });
+                }
+            }
+            view
+        }))
     }
 }
 
@@ -60,6 +79,12 @@ fn host() -> DocumentHost {
     app.provide::<Provider>(
         Provider::new::<Rename>("rename", "Rename", "Edit note text", Arc::new(())).preferred(),
     );
+    app.provide::<Provider>(Provider::new::<Rename>(
+        "copy",
+        "Copy",
+        "Alternative name",
+        Arc::new(()),
+    ));
     DocumentHost::new(app.try_finish(Games::assemble).unwrap())
 }
 
@@ -277,6 +302,35 @@ async fn change(
     edit: GameDocumentEdit,
 ) -> Result<GameDocumentTicket, String> {
     edit_game_document(state, "write".into(), id.to_string(), edit).await
+}
+
+#[tokio::test]
+async fn competing_edits_are_filtered_individually_and_expire_together() {
+    let state = host();
+    let original = open(&state, "choices").await.unwrap();
+    let proposals =
+        |id: String| query_game_document(&state, "read".into(), id, None, None, "{}".into());
+    let view = proposals(original.clone()).await.unwrap().view.unwrap();
+    let [copy, rename]: [_; 2] = view.edits.try_into().unwrap();
+    assert_eq!(copy.provider, "copy");
+    assert_eq!(rename.provider, "rename");
+    let apply = |edit: &crate::ProposedEdit| GameDocumentEdit::Apply {
+        capability: edit.capability.clone(),
+        provider: Some(edit.provider.clone()),
+        input: edit.input.clone(),
+    };
+    let next = change(&state, &original, apply(&rename)).await.unwrap();
+    assert_eq!(read(&state, &next.session).await.unwrap(), "rename");
+    assert!(change(&state, &original, apply(&copy)).await.is_err());
+    let undo = change(&state, &next.session, GameDocumentEdit::Undo {})
+        .await
+        .unwrap();
+    assert!(change(&state, &original, apply(&copy)).await.is_err());
+    let fresh = proposals(undo.session.clone()).await.unwrap().view.unwrap();
+    let copied = change(&state, &undo.session, apply(&fresh.edits[0]))
+        .await
+        .unwrap();
+    assert_eq!(read(&state, &copied.session).await.unwrap(), "copy");
 }
 
 #[tokio::test]

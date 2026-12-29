@@ -68,7 +68,7 @@ fn delivery_reuses_the_same_optional_editor_and_keeps_the_plan_without_it() {
     let analysis = |s: &Session| s.query(Some("transport"), None, request).unwrap();
     let bare = activate(&order_with(App::new().add(metatorio_dsp::install_core)));
     let plain = analysis(&bare);
-    assert!(plain.view.unwrap().edit.is_none());
+    assert!(plain.view.unwrap().edits.is_empty());
     let plan = bare.run(None, None, solve).unwrap().result;
     let raw: Value = serde_json::from_str(&plain.raw).unwrap();
     assert_eq!(raw["result"]["plan"], plan);
@@ -78,13 +78,14 @@ fn delivery_reuses_the_same_optional_editor_and_keeps_the_plan_without_it() {
         let rich = activate(&order());
         let delivery = analysis(&rich);
         assert_eq!(plain.raw, delivery.raw);
-        let action = delivery.view.unwrap().edit.unwrap();
-        let basic = rich
+        let [action]: [_; 1] = delivery.view.unwrap().edits.try_into().unwrap();
+        let [basic]: [_; 1] = rich
             .query(None, None, solve)
             .unwrap()
             .view
             .unwrap()
-            .edit
+            .edits
+            .try_into()
             .unwrap();
         assert_eq!(action.input, basic.input);
         assert_eq!(action.provider, basic.provider);

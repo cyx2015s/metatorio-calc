@@ -52,7 +52,8 @@
   const showHistory = $derived(editable || ticket?.can_undo || ticket?.can_redo);
   const writing = $derived(phase === "writing");
   let error = $state("");
-  let response = $state.raw<GameQuery | null>(null);
+  type Result = {session: string; reply: GameQuery};
+  let response = $state.raw<Result | null>(null);
 
   function show(dialog: HTMLDialogElement) {
     dialog.showModal();
@@ -227,8 +228,9 @@
     }
   }
 
-  function write(edit: GameDocumentEdit) {
+  function write(edit: GameDocumentEdit, origin?: Result) {
     if (!ticket) return;
+    if (origin && (origin !== response || origin.session !== ticket.session || pending)) return;
     const session = ticket.session;
     void run("writing", async id => {
       // A result can offer an edit before a form has ever been opened.
@@ -286,7 +288,7 @@
     void run("running", async id => {
       if (!argumentsForm) throw new Error("运行参数尚未就绪");
       const result = await queryGameDocument(id, session, operation || null, provider || null, argumentsForm.argumentText());
-      if (job === id && ticket?.session === session) response = result;
+      if (job === id && ticket?.session === session) response = {session, reply: result};
     });
   }
 </script>
@@ -440,14 +442,20 @@
             {/if}
           {:else if response}
             {#key response}
-              {@const edit = response.view?.edit}
-              {#if ticket && edit && edit.game === gameId}
-                <button class="btn primary" disabled={!!phase || pending}
-                  onclick={() => write({kind:"apply",capability:edit.capability,provider:edit.provider,input:edit.input})}>
-                  {edit.label}
-                </button>
+              {@const origin = response}
+              {@const edits = origin.reply.view?.edits?.filter(e => e.game === gameId) ?? []}
+              {#if ticket?.session === origin.session && edits.length}
+                <div class="offers" role="group" aria-label="建议修改">
+                  {#each edits as edit}
+                    {@const source = edit.capability + "/" + edit.provider}
+                    <button class="btn" class:primary={edits.length === 1} title={source} disabled={!!phase || pending}
+                      onclick={() => write({kind:"apply",capability:edit.capability,provider:edit.provider,input:edit.input}, origin)}>
+                      {edit.label}{#if edits.length > 1}<small>{source}</small>{/if}
+                    </button>
+                  {/each}
+                </div>
               {/if}
-              <GameReport reply={response} filename={gameId + "-" + (operation || "solve") + ".json"} />
+              <GameReport reply={origin.reply} filename={gameId + "-" + (operation || "solve") + ".json"} />
             {/key}
           {:else if ticket}
             <p>选择功能和参数后运行。可以复用已打开的文档比较不同实现，当前项目不会改变。</p>
@@ -513,6 +521,9 @@
   legend { color: var(--muted); font-size: 13px; }
   .edits { justify-content: flex-start; gap: 6px; }
   .edits button:last-child { margin-left: auto; }
+  .offers { display: flex; flex-wrap: wrap; gap: 6px; }
+  .offers button { flex: 1 1 auto; white-space: normal; min-width: 0; }
+  .offers small { display: block; color: var(--muted); }
   dialog.confirm { width: min(410px, 84vw); padding: 20px; }
   .confirm p { margin: 10px 0 16px; color: var(--text); }
   .confirm .bar { justify-content: end; }

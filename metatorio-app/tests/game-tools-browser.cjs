@@ -44,6 +44,7 @@ async function verifyGameTools(browser, url) {
       providers:[...cap.providers,{id:'batch',label:'批量',description:'按编号'}]}]});
   await seed(page,3);
   const opened = [], requests = [], released = [], canceled = [], edits = [];
+  const calibration = '{"meter-9":18446744073709551615}';
   // Model only the in-memory host stack. The reader, editor, writer, schema
   // and solve are real registered providers, invoked through the binary.
   const companion = game => game === 'factorio'
@@ -76,7 +77,11 @@ async function verifyGameTools(browser, url) {
     if (cmd === 'edit_game_document') {
       const edit = args.edit;
       edits.push(edit);
-      if (doc.game === 'meters') return receipt(false);
+      if (doc.game === 'meters' && edit.kind === 'apply') {
+        if (edit.input !== calibration) return receipt(false);
+        history.splice(++cursor,history.length,{...doc,document:edit.input});
+        return receipt(true);
+      }
       if (edit.kind === 'undo') cursor--;
       else if (edit.kind === 'redo') cursor++;
       else {
@@ -95,7 +100,10 @@ async function verifyGameTools(browser, url) {
     requests.push(args);
     if (doc.game === 'weigh') return {raw:'{"id":18446744073709551615}', view:null};
     if (doc.game === 'meters') {
-      if (!args.capability) return {raw:args.input, view:null};
+      if (!args.capability) return {raw:args.input, view:{facts:[],notes:[],tables:[],edits:[
+        {game:'meters',capability:'adjust',provider:'scale',label:'校准读数',input:'{"piece":1}'},
+        {game:'meters',capability:'adjust',provider:'batch',label:'校准读数',input:calibration},
+      ]}};
       return {raw:JSON.stringify({result:args.provider === 'batch' ? readings :
         {type:'object',properties:{piece:{type:'integer'}}}}), view:null};
     }
@@ -261,6 +269,21 @@ async function verifyGameTools(browser, url) {
   await button('运行基础求解').click();
   assert.equal(await answer.inputValue(),params);
   assert.equal(opened.at(-1).selection,exact);
+
+  // Same caption, two providers. No default, guessing or JSON round trip.
+  const offers = dialog.getByRole('group',{name:'建议修改'});
+  assert.equal(await offers.getByRole('button').count(),2);
+  await offers.getByRole('button',{name:/校准读数.*adjust\/scale/}).waitFor();
+  const originalTicket = session;
+  await offers.getByRole('button',{name:/校准读数.*adjust\/batch/}).click();
+  await dialog.getByText('已应用修改',{exact:true}).waitFor();
+  assert.notEqual(session,originalTicket);
+  assert.deepEqual(edits.at(-1),{kind:'apply',capability:'adjust',provider:'batch',input:calibration});
+  assert.equal(await offers.count(),0);
+  await button('撤销').click();
+  await dialog.getByText('已撤销',{exact:true}).waitFor();
+  assert.notEqual(session,originalTicket);
+  assert.equal(await offers.count(),0);
 
   // Same document, same editor, different provider. The first form's
   // delayed reply must not replace the newer free-form JSON draft.

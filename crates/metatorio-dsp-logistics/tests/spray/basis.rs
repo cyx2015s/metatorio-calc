@@ -140,12 +140,13 @@ fn selecting_coated_work_composes_the_chosen_power_time_and_draw_before_pricing(
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     #[cfg(feature = "editors")]
     {
-        let action = s
+        let [action]: [_; 1] = s
             .query(None, None, r#"{"automatic":true}"#)
             .unwrap()
             .view
             .unwrap()
-            .edit
+            .edits
+            .try_into()
             .unwrap();
         let changed = s
             .edited(&action.capability, Some(&action.provider), &action.input)

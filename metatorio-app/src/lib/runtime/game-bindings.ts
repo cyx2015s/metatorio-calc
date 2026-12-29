@@ -207,14 +207,22 @@ export type ReportView_Deserialize = {
 	facts: ReportFact[],
 	notes: string[],
 	tables: ReportTable[],
-	edit?: ProposedEdit | null,
+	/**
+	 *  Independent alternatives for the same document ticket. Applying one
+	 *  never implies applying the rest or choosing a default for a service.
+	 */
+	edits?: ProposedEdit[],
 };
 
 export type ReportView_Serialize = {
 	facts: ReportFact[],
 	notes: string[],
 	tables: ReportTable[],
-	edit?: ProposedEdit,
+	/**
+	 *  Independent alternatives for the same document ticket. Applying one
+	 *  never implies applying the rest or choosing a default for a service.
+	 */
+	edits?: ProposedEdit[],
 };
 
 export type SavedDocument = {

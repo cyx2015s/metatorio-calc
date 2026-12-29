@@ -50,22 +50,8 @@ impl Document {
     pub fn view(&self, plan: &Answer) -> ReportView {
         let mut view = plan.view();
         for offer in self.offers.iter() {
-            let mut candidate = ReportView::default();
-            if let Err(error) = (offer.0)(self, plan, &mut candidate) {
+            if let Err(error) = (offer.0)(self, plan, &mut view) {
                 view.notes.push(format!("无法生成建议修改，{error}"));
-                continue;
-            }
-            view.notes.extend(candidate.notes);
-            if let Some(edit) = candidate.edit {
-                // One action fits the current host. Never turn registration
-                // order into an implicit choice between unrelated editors.
-                if view.edit.is_some() {
-                    view.edit = None;
-                    view.notes
-                        .push("多个编辑器提出修改，请在宿主中选择要启用的编辑器。".into());
-                    break;
-                }
-                view.edit = Some(edit);
             }
         }
         view
