@@ -39,7 +39,7 @@ pub(super) fn insert_zeros<I: IndexKey>(
 #[derive(Debug)]
 pub struct PreparedTargets<I: IndexKey, R: IndexKey> {
     parameters: Parameters,
-    columns: Columns,
+    columns: Columns<I>,
     activities: Vec<R>,
     sources: Vec<(I, f64)>,
     sinks: Vec<(I, f64)>,
@@ -50,7 +50,7 @@ impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
     pub(super) fn new(
         matrix: Matrix,
         targets: Vec<RowId>,
-        columns: Columns,
+        columns: Columns<I>,
         data: BalanceModel<I, R>,
         outputs: Vec<(I, Output)>,
     ) -> Result<Self, Error> {

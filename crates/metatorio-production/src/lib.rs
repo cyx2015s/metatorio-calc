@@ -8,6 +8,8 @@ pub mod analysis;
 mod balance;
 #[cfg(feature = "highs")]
 pub mod column_gen;
+mod delivery;
 mod ports;
 
 pub use balance::*;
+pub use delivery::{Delivery, Settlement};

@@ -3577,6 +3577,7 @@ dependencies = [
  "metatorio-ecs",
  "metatorio-games",
  "metatorio-json",
+ "metatorio-production",
  "metatorio-solver",
  "metatorio-tasks",
  "schemars 1.2.3",

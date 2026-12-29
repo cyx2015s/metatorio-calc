@@ -6,9 +6,10 @@ use crate::{
     mechanism::{Candidate, Capacity, Choices, Direction, Material},
     order::{Project, RecordedLine, Site, Supply, Target},
 };
+use metatorio_production::Delivery;
 use metatorio_solver::{
     CompensatedSum as Sum, Error, LpSolver,
-    activities::{Builder, Plan, Row},
+    activities::{Builder, Plan, Program, Row},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -127,26 +128,24 @@ fn compile(project: &Project, choices: &Choices) -> Result<Builder<Resource, Act
     }
     let rules = project.rules();
     let w = project.world();
-    let mut balances = BTreeSet::new();
     let mut targets = BTreeMap::new();
     for (_, t) in w.iter::<Target>() {
-        balances.insert(Material::raw(t.item));
         targets.insert(Material::raw(t.item), t.per_second);
     }
     for (_, s) in w.iter::<Supply>() {
-        balances.insert(Material::raw(s.item));
+        targets.entry(Material::raw(s.item)).or_insert(0.);
     }
     for candidate in candidates {
-        balances.extend(candidate.process.ports.iter().map(|p| p.material));
+        for p in &candidate.process.ports {
+            targets.entry(p.material).or_insert(0.);
+        }
     }
-    for id in balances {
-        let rate = targets.get(&id).copied().unwrap_or(0.);
-        let bound = if id.points == 0 && rules.allow_surplus.contains(&id.item) {
-            Row::AtLeast(rate)
-        } else {
-            Row::Equal(rate)
+    for (id, target) in targets {
+        let delivery = Delivery {
+            target,
+            allow_surplus: id.points == 0 && rules.allow_surplus.contains(&id.item),
         };
-        input.row(Resource::Material(id), bound)?;
+        input.row(Resource::Material(id), delivery.row())?;
     }
     for (_, site) in w.iter::<Site>() {
         input.row(
@@ -337,7 +336,6 @@ struct Flows {
     product: Sum,
     returned: Sum,
     purchase: f64,
-    target: f64,
 }
 
 fn summarize(
@@ -347,7 +345,7 @@ fn summarize(
     plan: Plan<Resource, Activity>,
     automatic: bool,
     pricing: Option<String>,
-    retained_activities: usize,
+    program: &Program<Resource, Activity>,
 ) -> Result<Answer, String> {
     let catalog = doc.catalog();
     let project = doc.project();
@@ -363,7 +361,7 @@ fn summarize(
     let mut approximation = BTreeSet::new();
     let mut recirculated = BTreeSet::new();
     for (_, target) in project.world().iter::<Target>() {
-        flows.entry(Material::raw(target.item)).or_default().target = target.per_second;
+        flows.entry(Material::raw(target.item)).or_default();
     }
     for (&activity, &rate) in &plan.amounts {
         if let Activity::Purchase(item) = activity {
@@ -421,7 +419,13 @@ fn summarize(
         .collect();
     let mut balances = Vec::new();
     for (material, f) in flows {
-        let delivered = plan.totals[&Resource::Material(material)];
+        let key = Resource::Material(material);
+        // The original declaration survives both the full and reduced
+        // catalogues. Never infer an outlet again from the item name.
+        let delivery = Delivery::from_row(program.rows()[&key]).map_err(|e| e.to_string())?;
+        let receipt = delivery
+            .settle(plan.totals[&key])
+            .map_err(|e| e.to_string())?;
         let amounts = [f.feed.value(), f.product.value(), f.returned.value()];
         if amounts.iter().any(|x| !x.is_finite()) {
             return Err(format!("物品 {material:?} 总流量溢出"));
@@ -433,14 +437,8 @@ fn summarize(
             product: amounts[1],
             returned: amounts[2],
             purchase: f.purchase,
-            target: f.target,
-            surplus: if material.points == 0
-                && project.rules().allow_surplus.contains(&material.item)
-            {
-                (delivered - f.target).max(0.)
-            } else {
-                0.
-            },
+            target: delivery.target,
+            surplus: receipt.surplus,
         });
     }
     if !power.value().is_finite() || !active.value().is_finite() {
@@ -470,7 +468,7 @@ fn summarize(
         column_generation: plan.column_generation,
         pricing,
         candidates: count,
-        retained_activities,
+        retained_activities: program.activities().len(),
         submitted: plan.submitted,
         pricing_passes: plan.pricing_passes,
         max_violation: plan.max_violation,
@@ -541,7 +539,6 @@ impl Document {
             builder.finish().map_err(Error::Str)
         }
         .map_err(solver_error)?;
-        let retained = model.activities().len();
         let (plan, pricing) = if generate {
             #[cfg(feature = "highs")]
             {
@@ -568,7 +565,7 @@ impl Document {
             plan,
             input.automatic,
             pricing,
-            retained,
+            &model,
         )
     }
 }

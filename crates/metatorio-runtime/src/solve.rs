@@ -148,6 +148,10 @@ pub struct SolveDiagnostics {
     /// Explicit disposal or sale columns only. Free slack is not a trade.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disposals: Vec<crate::analysis::SupplyUsage>,
+    /// Inputs with no declared producer, explicitly left open by the
+    /// assembled model. This includes idle inlets, not purchase amounts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_inputs: Vec<crate::analysis::Resource>,
     /// 重算时仍需使用的资源转换所依赖的零负荷配置数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversion_witnesses: Option<usize>,
@@ -2518,11 +2522,12 @@ fn factory_result(
             report,
             purchases,
             disposals,
+            open_inputs,
         } => SolveResult {
             revision: 0,
             project: project_id,
             factory: factory_id,
-            report: origins.diagnostics(report, &prim, purchases, disposals),
+            report: origins.diagnostics(report, &prim, purchases, disposals, open_inputs),
             status: SolveStatus::Solved {
                 cost,
                 mechanics: prim

@@ -119,6 +119,7 @@ impl PageReport {
         let (transfers, edges) = page.slice(&report.transfers);
         let (supplies, sources) = page.slice(&report.supplies);
         let (disposals, sinks) = page.slice(&report.disposals);
+        let (open_inputs, open) = page.slice(&report.open_inputs);
         let (budgets, limits) = page.slice(&report.budgets);
         let report = SolveDiagnostics {
             accessibility_epoch: report.accessibility_epoch,
@@ -132,6 +133,7 @@ impl PageReport {
             transfers,
             supplies,
             disposals,
+            open_inputs,
             budgets,
         };
         let mut value = serde_json::to_value(build(status, report))?;
@@ -143,6 +145,7 @@ impl PageReport {
                 ("transfers", edges),
                 ("supplies", sources),
                 ("disposals", sinks),
+                ("open_inputs", open),
                 ("budgets", limits),
             ],
         );

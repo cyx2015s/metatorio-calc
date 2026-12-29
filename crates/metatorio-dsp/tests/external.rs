@@ -55,6 +55,7 @@ struct Air {
 struct Jet {
     lossy: bool,
     wrong_unit: bool,
+    byproduct_points: Option<u8>,
 }
 impl Mechanism for Jet {
     type Choice = Machine;
@@ -79,6 +80,17 @@ impl Mechanism for Jet {
     }
     fn expand(&self, _: Context<'_>, m: &Machine) -> Result<Process, String> {
         let (feed, product) = if m.inverted { (2, 1) } else { (1, 2) };
+        // Three parts pass through and two return. Only one is consumed.
+        let mut ports = vec![
+            Port::plain(feed, Direction::Feed, 3.),
+            Port::plain(feed, Direction::Return, 2.),
+            Port::plain(product, Direction::Product, 1.),
+        ];
+        if let Some(points) = self.byproduct_points {
+            let mut byproduct = Port::plain(4, Direction::Product, 2.);
+            byproduct.material.points = points;
+            ports.push(byproduct);
+        }
         Ok(Process {
             work_multiplier: 1.,
             machine: m.device,
@@ -87,12 +99,7 @@ impl Mechanism for Jet {
             method: None,
             site: None,
             machine_seconds: if m.device == 3 { 0.5 } else { 1. },
-            // Three parts pass through and two return. Only one is consumed.
-            ports: vec![
-                Port::plain(feed, Direction::Feed, 3.),
-                Port::plain(feed, Direction::Return, 2.),
-                Port::plain(product, Direction::Product, 1.),
-            ],
+            ports,
             draws: vec![Draw {
                 key: "compressed".into(),
                 unit: if self.wrong_unit { "L/min" } else { "L/s" }.into(),
@@ -298,6 +305,52 @@ fn manual_run_respects_machine_seconds_and_keeps_the_return_loop() {
 #[cfg(feature = "highs")]
 #[path = "external/actions.rs"]
 mod actions;
+
+#[cfg(feature = "highs")]
+#[test]
+fn surplus_on_a_delivery_is_not_a_return_or_a_license_to_discard_coated_goods() {
+    let mut order = project();
+    order["targets"] = json!([{"item":2,"per_second":1},{"item":4,"per_second":1}]);
+    order["supplies"] = json!([{"item":1,"cost":1,"max_per_second":1}]);
+    let host = |points| {
+        application(Jet {
+            byproduct_points: Some(points),
+            ..Jet::default()
+        })
+        .add(metatorio_dsp::pricing::install)
+        .try_finish(Games::assemble)
+        .unwrap()
+    };
+    let plain = host(0);
+    let coated = host(2);
+    let exact = open(&plain, order.clone()).unwrap();
+    order["rules"]["allow_surplus"] = json!([4]);
+    let minimum = open(&plain, order.clone()).unwrap();
+    // No demand for raw 4. Producing 4 with points still needs a real sink.
+    order["targets"] = json!([{"item":2,"per_second":1}]);
+    let no_sink = open(&coated, order).unwrap();
+    for method in ["full", "columns"] {
+        let options = json!({"automatic":true,"method":method}).to_string();
+        let run = |s: &Session| s.run(None, None, &options).map(|r| r.result);
+        for blocked in [&exact, &no_sink] {
+            let error = run(blocked).unwrap_err();
+            assert!(
+                error.contains(&metatorio_solver::Error::Infeasible.to_string()),
+                "{method}: {error}"
+            );
+        }
+        let answer = run(&minimum).unwrap();
+        assert_eq!(answer["objective"], 1.5);
+        let balances = &answer["balances"];
+        assert_eq!(balances[0]["purchase"], 1.);
+        assert_eq!(balances[0]["returned"], 2.);
+        assert_eq!(balances[0]["surplus"], 0.);
+        assert_eq!(balances[2]["item"], 4);
+        assert_eq!(balances[2]["target"], 1.);
+        assert_eq!(balances[2]["product"], 2.);
+        assert_eq!(balances[2]["surplus"], 1.);
+    }
+}
 
 #[path = "external/replay.rs"]
 mod replay;

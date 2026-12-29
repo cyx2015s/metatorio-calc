@@ -567,8 +567,9 @@ pub(crate) fn universe_result(
             cost,
             purchases,
             disposals,
+            open_inputs,
         } => {
-            let report = origins.diagnostics(report, &prim, purchases, disposals);
+            let report = origins.diagnostics(report, &prim, purchases, disposals, open_inputs);
             (prim, sum, report, cost)
         }
         ProductionSolution::NotSolved {

@@ -1,6 +1,6 @@
 //! Production boundary policy shared by the closed catalogue and the
 //! incremental master. Only the latter has to outlive the seed document.
-use crate::{BalanceModel, FlowSpec};
+use crate::{BalanceModel, Delivery, FlowSpec};
 use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, matrix::Bounds};
 use std::borrow::Cow;
 
@@ -58,10 +58,14 @@ impl<'a, I: IndexKey> Ports<'a, I> {
             Port::Target(terms)
         } else if self.indicators.contains(item) {
             Port::Indicator
-        } else if self.strict_sink || self.exact.contains(item) {
-            Port::Material(Bounds::fixed(0.))
         } else {
-            Port::Material(Bounds::NONNEGATIVE)
+            Port::Material(
+                Delivery {
+                    target: 0.,
+                    allow_surplus: !(self.strict_sink || self.exact.contains(item)),
+                }
+                .bounds(),
+            )
         }
     }
 

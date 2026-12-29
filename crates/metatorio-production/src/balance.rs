@@ -68,16 +68,19 @@ pub struct Trade<I> {
 
 /// Capture all three blocks at assembly time. Study variables appended later
 /// (e.g. a soft budget) are outside the disposal block.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Columns {
+#[derive(Debug)]
+pub(crate) struct Columns<I> {
     pub activities: ColumnRange,
     pub supplies: ColumnRange,
     disposals: ColumnRange,
+    /// Missing providers discovered while the full catalogue was present.
+    /// A zero-load producer is still a declaration.
+    open_inputs: Vec<I>,
 }
 
-impl Columns {
-    pub(crate) fn decode<I: IndexKey, R: IndexKey>(
-        self,
+impl<I: IndexKey> Columns<I> {
+    pub(crate) fn decode<R: IndexKey>(
+        &self,
         sol: metatorio_solver::LpSolution,
         data: &BalanceModel<I, R>,
     ) -> Result<ProductionSolution<I, R>, Error> {
@@ -96,8 +99,8 @@ impl Columns {
         )
     }
 
-    fn project<'a, I: IndexKey, R: IndexKey>(
-        self,
+    fn project<'a, R: IndexKey>(
+        &self,
         sol: metatorio_solver::LpSolution,
         keys: impl ExactSizeIterator<Item = &'a R>,
         source: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
@@ -122,6 +125,7 @@ impl Columns {
             sum,
             purchases,
             disposals,
+            open_inputs: self.open_inputs.clone(),
             cost: sol.cost,
             report: sol.report,
         })
@@ -161,8 +165,8 @@ where
     I: IndexKey,
     R: IndexKey,
 {
-    /// Each expression is an equality. Explicit membership, including
-    /// weight zero, replaces the ordinary balance for that item.
+    /// Each expression is an equality. Only nonzero terms replace the
+    /// ordinary balance for an item. An empty equality still constrains its RHS.
     pub target: Vec<TargetSpec<I>>,
     pub flows: AIndexMap<R, FlowSpec<I>>,
     /// Nonnegative purchase quantities, each contributing +1 at its unit cost.
@@ -243,6 +247,9 @@ pub enum ProductionSolution<I, R> {
         /// Positive explicit disposals in declaration order. Free surplus from
         /// an inequality is not a transaction.
         disposals: Vec<Trade<I>>,
+        /// Ordinary input keys for which the closed catalogue explicitly
+        /// omitted the material row. Absence of a purchase is not evidence.
+        open_inputs: Vec<I>,
         cost: f64,
         /// 本次求解的剪枝/后端记录（见 [`SolveReport`]）。
         report: SolveReport,
@@ -309,7 +316,7 @@ where
 /// Application projection and the model compiled in one pass over the flows.
 pub(crate) struct Assembly<I> {
     pub matrix: Matrix,
-    pub columns: Columns,
+    pub columns: Columns<I>,
     pub balances: AIndexMap<I, RowId>,
     pub targets: Vec<RowId>,
     pub no_providers: AIndexSet<I>,
@@ -521,7 +528,7 @@ where
     }
 
     /// Project the production boundary into an ordinary sparse LP. Target
-    /// membership declares an open port, independent of its algebraic weight.
+    /// membership with a nonzero coefficient declares an order port.
     /// An indicator has no implicit balance. Unpriced missing inputs are a
     /// policy of the closed manual catalogue, never an LP presolve rule.
     pub(crate) fn assemble(&self, phase: impl Fn(&str, usize)) -> Result<Assembly<I>, Error> {
@@ -591,6 +598,7 @@ where
         let mut targets = Vec::with_capacity(self.target.len());
         let mut expressions: Vec<_> = self.target.iter().map(|_| matrix.sparse_row()).collect();
         let mut balances = AIndexMap::default();
+        let mut open_inputs = Vec::new();
         self.disconnected_targets(
             |k| Some(rows.get(k).map(|r| r.directions).unwrap_or_default()),
             &mut no_providers,
@@ -626,7 +634,11 @@ where
                     }
                     Output::Stored(id)
                 }
-                Port::Indicator | Port::Material(_) => Output::Other(balance.row),
+                Port::Material(_) => {
+                    open_inputs.push(key.clone());
+                    Output::Other(balance.row)
+                }
+                Port::Indicator => Output::Other(balance.row),
             };
             // A source-only or sink-only port has no physical flow to report.
             if index < physical_rows
@@ -649,6 +661,7 @@ where
                 activities: flow_vars,
                 supplies: source_vars,
                 disposals: sink_vars,
+                open_inputs,
             },
             balances,
             targets,

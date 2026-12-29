@@ -42,7 +42,13 @@ fn reference(
             value,
             "/report",
             &format!("{prefix}.report"),
-            &["transfers", "supplies", "disposals", "budgets"],
+            &[
+                "transfers",
+                "supplies",
+                "disposals",
+                "open_inputs",
+                "budgets",
+            ],
             page,
         );
     }
@@ -104,6 +110,12 @@ fn factory(n: u64) -> SolveResult {
                     },
                     amount: 1.,
                     cost: -2.,
+                })
+                .collect(),
+            open_inputs: (0..n + 2)
+                .map(|i| Resource {
+                    location: None,
+                    flow: flow(100 + i),
                 })
                 .collect(),
             transfers: (0..n)

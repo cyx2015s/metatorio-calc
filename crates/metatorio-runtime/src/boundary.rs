@@ -11,7 +11,8 @@ use crate::{
 };
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
-use metatorio_solver::{AIndexMap, CompensatedSum};
+use metatorio_production::Delivery;
+use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum};
 
 /// Four distinct nonnegative magnitudes at the boundary of the *whole*
 /// factory. Surplus carries no disposal contract. An open input is not a
@@ -43,6 +44,9 @@ pub struct FactoryBoundary {
 }
 
 impl FactoryBoundary {
+    /// Settle the complete answer returned by the host for this factory.
+    /// The solver owns the catalogue of zero-load columns. This validates
+    /// the answer's internal consistency, not the provenance of arbitrary JSON.
     pub fn from_result(
         factory: &FactoryFrame,
         result: &SolveResult,
@@ -111,8 +115,24 @@ impl FactoryBoundary {
                 return Err(format!("求解流量重复或无效 {:?}", b.flow));
             }
         }
-        let sources = if let Some((report, store)) = complete {
+        let mut open_inputs = AIndexSet::default();
+        if let Some((report, store)) = complete {
             let prices = factory_source_prices(store, factory).map_err(|e| e.to_string())?;
+            for input in &report.open_inputs {
+                let key = &input.flow;
+                if input.location.is_some()
+                    || factory.strict_source
+                    || prices.contains_key(key)
+                    || key.internal()
+                    || unconstrained_flow(key)
+                    // Factorio has no standalone disposal columns. A loose
+                    // material must appear in the full physical readout.
+                    || ports.get_index_of(key).is_none_or(|i| i < goal_count)
+                    || !open_inputs.insert(key)
+                {
+                    return Err(format!("普通工厂解含无效或重复的开放输入 {key:?}"));
+                }
+            }
             for (rows, purchase) in [(&report.supplies, true), (&report.disposals, false)] {
                 for t in rows {
                     let flow = &t.resource.flow;
@@ -147,10 +167,7 @@ impl FactoryBoundary {
                     *slot = t.amount;
                 }
             }
-            Some(prices)
-        } else {
-            None
-        };
+        }
         for (index, (key, port)) in ports.iter_mut().enumerate() {
             let direct = targets.direct.get(key).copied();
             let exchange = port.exchange.unwrap_or_default();
@@ -167,28 +184,35 @@ impl FactoryBoundary {
             if index < goal_count {
                 port.goal = Some(direct.unwrap_or(actual));
             }
-            let Some(prices) = &sources else { continue };
+            if complete.is_none() {
+                continue;
+            }
             let e = port.exchange.get_or_insert_default();
-            if let Some(order) = direct
-                && !settled(actual, order, e)
-            {
-                return Err(format!(
-                    "直接目标 {key:?} 要求 {order}，净产出 {physical} 加外购 {} 减处置 {} 实得 {actual}。",
-                    e.purchase, e.disposal
-                ));
-            }
-            if port.goal.is_some() || unconstrained_flow(key) {
+            if direct.is_none() && (port.goal.is_some() || unconstrained_flow(key)) {
                 continue;
             }
-            if actual > 0. && !factory.strict_sink && !key.requires_energy_use() {
-                e.surplus = actual;
-                continue;
-            }
-            if actual < 0. && !factory.strict_source && !prices.contains_key(key) {
+            // No purchase price does not imply an open input. Even a producer
+            // at zero load can close this row at assembly time.
+            if actual < 0. && open_inputs.contains(key) {
                 e.open_input = -actual;
-                continue;
             }
-            if !settled(actual, 0., e) {
+            let delivery = Delivery {
+                target: direct.unwrap_or(0.),
+                allow_surplus: direct.is_none()
+                    && !factory.strict_sink
+                    && !key.requires_energy_use(),
+            };
+            let receipt = delivery
+                .settle(actual + e.open_input)
+                .map_err(|e| e.to_string())?;
+            e.surplus = receipt.surplus;
+            if !settled(receipt.residual, delivery.target, e) {
+                if let Some(order) = direct {
+                    return Err(format!(
+                        "直接目标 {key:?} 要求 {order}，净产出 {physical} 加外购 {} 减处置 {} 实得 {actual}。",
+                        e.purchase, e.disposal
+                    ));
+                }
                 return Err(format!(
                     "工厂 {key:?} 尚有 {actual} 未配平，请核对外购与处置记录。"
                 ));
@@ -220,7 +244,97 @@ impl FactoryBoundary {
 
 // Do not erase a small order or trade. Only a zero balance with no
 // transactions lacks a gross scale for estimating cancellation error.
-fn settled(actual: f64, expected: f64, e: &BoundaryExchange) -> bool {
+fn settled(residual: f64, expected: f64, e: &BoundaryExchange) -> bool {
     let scale = expected.abs().max(e.purchase).max(e.disposal);
-    (actual - expected).abs() <= if scale == 0. { 1e-8 } else { 2e-7 * scale }
+    residual.abs() <= if scale == 0. { 1e-8 } else { 2e-7 * scale }
+}
+
+#[cfg(all(test, feature = "highs"))]
+#[test]
+fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
+    use crate::{FactoryId, ProjectId, Runtime};
+    use metatorio_core::IdWithQuality;
+    use serde_json::json;
+
+    let item = |name: &str| DualVar::Item(name.into());
+    let recipe = |input: &str, output: &str| {
+        json!({
+            "category":"crafting", "enabled":true, "energy_required":1,
+            "ingredients":[{"type":"item","name":input,"amount":1}],
+            "results":[{"type":"item","name":output,"amount":1}]
+        })
+    };
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0}},
+        "item":{"ore":{"stack_size":10},"plate":{"stack_size":10},"wire":{"stack_size":10}},
+        "assembling-machine":{"mill":{"crafting_categories":["crafting"], "crafting_speed":1,
+            "energy_source":{"type":"void"},"collision_box":[[-0.5,-0.5],[0.5,0.5]]}},
+        "recipe":{"press":recipe("ore","plate"),"draw":recipe("plate","wire")}
+    }))
+    .unwrap();
+    let row = |id, name: &str| {
+        json!({"id":id,"enabled":true,"mechanic":{
+            "type":"recipe","recipe":IdWithQuality::from(name),"machine":IdWithQuality::from("mill")
+        }})
+    };
+    let mut runtime = Runtime::from_document(
+        serde_json::from_value(json!({"projects":[{
+            "id":1, "context_id":"game", "factories":[{"id":2,"strict_source":false,
+                "mechanics":[row(3,"press"),row(4,"draw")],
+                "targets":[{"id":5,"flow":item("wire"),"amount":1}]}]
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    runtime.install_context("game".into(), store).unwrap();
+    let snapshot = runtime
+        .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
+        .unwrap();
+    let (point, _) = snapshot.solve_with_environment().unwrap();
+    let mut point: SolveResult =
+        serde_json::from_value(serde_json::to_value(point).unwrap()).unwrap();
+    let settle = |result: &SolveResult| {
+        FactoryBoundary::from_result(snapshot.frame(), result, &snapshot.store)
+    };
+    let boundary = settle(&point).unwrap();
+    assert_eq!(
+        boundary
+            .get(&item("ore"))
+            .unwrap()
+            .exchange
+            .unwrap()
+            .open_input,
+        1.
+    );
+    assert_eq!(
+        boundary
+            .get(&item("plate"))
+            .unwrap()
+            .exchange
+            .unwrap()
+            .open_input,
+        0.
+    );
+    // Neither a missing declaration nor an extraneous one can be
+    // repaired by interpreting all unpriced deficits as open.
+    let mut missing = point.clone();
+    missing.report.open_inputs.clear();
+    assert!(settle(&missing).unwrap_err().contains("未配平"));
+    let mut extra = point.clone();
+    extra.report.open_inputs.push(crate::analysis::Resource {
+        location: None,
+        flow: item("unrelated"),
+    });
+    assert!(settle(&extra).unwrap_err().contains("开放输入"));
+    // Both lack a price. A corrupted plate deficit must not silently
+    // acquire the same free inlet as the ore.
+    let SolveStatus::Solved { flows, .. } = &mut point.status else {
+        unreachable!()
+    };
+    flows
+        .iter_mut()
+        .find(|f| f.flow == item("plate"))
+        .unwrap()
+        .amount = -1.;
+    assert!(settle(&point).unwrap_err().contains("未配平"));
 }

@@ -20,6 +20,7 @@ cli = ["metatorio-games/cli"]
 
 [dependencies]
 metatorio-games.workspace = true
+metatorio-production = { path = "../metatorio-production", default-features = false }
 metatorio-ecs.workspace = true
 ecs-app.workspace = true
 metatorio-tasks.workspace = true

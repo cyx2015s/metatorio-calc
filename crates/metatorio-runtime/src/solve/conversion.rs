@@ -162,6 +162,7 @@ impl<V: IndexKey, O> Origins<V, O> {
         point: &Sparse<V>,
         purchases: Vec<metatorio_production::Trade<K>>,
         disposals: Vec<metatorio_production::Trade<K>>,
+        open_inputs: Vec<K>,
     ) -> SolveDiagnostics {
         let mut diagnostics = SolveDiagnostics::from_solver(report);
         let trades = |rows: Vec<metatorio_production::Trade<K>>,
@@ -176,6 +177,11 @@ impl<V: IndexKey, O> Origins<V, O> {
         };
         diagnostics.supplies = trades(purchases, K::supply_resource);
         diagnostics.disposals = trades(disposals, K::resource);
+        diagnostics.open_inputs = open_inputs
+            .iter()
+            .filter(|key| !key.flow().internal())
+            .map(K::resource)
+            .collect();
         diagnostics.transfers = self
             .transfers
             .iter()

@@ -15,7 +15,7 @@ use metatorio_solver::{AIndexMap, AIndexSet, Error, IndexKey, Sparse as Flow};
 pub struct Model<I: IndexKey, R: IndexKey> {
     study: Study,
     data: BalanceModel<I, R>,
-    columns: Columns,
+    columns: Columns<I>,
     balances: AIndexMap<I, RowId>,
     targets: Vec<RowId>,
     no_providers: AIndexSet<I>,

@@ -152,6 +152,62 @@ fn implicit_shortage_and_surplus_are_not_transactions() {
 }
 
 #[test]
+fn open_inputs_follow_declarations_through_analysis_and_rhs_reuse() {
+    // An idle production alternative closes 'plate'. A free purchase
+    // closes 'coolant'. Only ore is an unpriced, unprovided input.
+    let mut data = BalanceModel::new_simple(
+        [("wire", 1.)].into_iter().collect(),
+        [
+            (
+                "make",
+                (
+                    [("ore", -1.), ("wire", 1.), ("coolant", -1.)]
+                        .into_iter()
+                        .collect(),
+                    1.,
+                ),
+            ),
+            (
+                "spare",
+                ([("plate", -1.), ("wire", 1.)].into_iter().collect(), 0.),
+            ),
+            ("idle", ([("plate", 1.)].into_iter().collect(), 0.)),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .with_solver(SOLVER)
+    .with_sources([("coolant", 0.)].into_iter().collect());
+    data.flows["idle"].fixed = Some(0.);
+    let check = |point: ProductionSolution<&'static str, &'static str>, amount: f64| {
+        let ProductionSolution::Solved {
+            prim,
+            sum,
+            purchases,
+            open_inputs,
+            ..
+        } = point
+        else {
+            panic!("expected a solvable loose model")
+        };
+        assert_eq!(open_inputs, ["ore"]);
+        assert_eq!(purchases, [trade("coolant", amount, 0.)]);
+        assert_eq!(sum["ore"], -amount);
+        assert_eq!(prim["spare"], 0.);
+    };
+    check(data.clone().solve(), 1.);
+    let study = Model::new(data.clone()).unwrap();
+    check(study.decode(study.solve(None).unwrap()), 1.);
+    let mut template = None;
+    let session = EditSession::default();
+    check(
+        data.solve_and_prepare(Some(&session), |_| {}, Some(&mut template)),
+        1.,
+    );
+    check(template.unwrap().resolve(&[2.], &session).unwrap(), 2.);
+}
+
+#[test]
 fn sparse_projection_reads_only_active_keys_and_keeps_tiny_positive_trades() {
     let mut values = vec![0.; 65_536];
     let tiny = 2f64.powi(-60);
