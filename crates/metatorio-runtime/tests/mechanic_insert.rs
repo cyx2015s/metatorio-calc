@@ -364,3 +364,53 @@ fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order(
         assert!(rt.state().read_scope(P, scope).unwrap().is_empty());
     }
 }
+
+#[test]
+fn a_provider_choice_is_required_for_both_insert_and_in_place_replacement() {
+    for (scope, location) in [(F, None), (U, Some(Location::Space))] {
+        let mut rt = runtime();
+        let recipe = rt
+            .dispatch(create(scope, location.clone(), choose()))
+            .unwrap()
+            .created
+            .mechanics[0];
+        let guard = rt.edit_guard(P).unwrap();
+        let before = rt.state().read_snapshot();
+        for fields in [
+            Vec::new(),
+            vec![MechanicAction::Select(SelectionEdit::Machine(
+                "first".into(),
+            ))],
+            vec![MechanicAction::Select(SelectionEdit::Process(
+                Default::default(),
+            ))],
+        ] {
+            let new = NewMechanic {
+                kind: MechanicKind::Process.into(),
+                fields: fields.clone(),
+            };
+            let replacement = MechanicReplacement {
+                mechanic: recipe,
+                kind: MechanicKind::Process,
+                fields,
+            };
+            for action in [
+                new.at(location.clone()),
+                ScopeAction::ReplaceMechanic(replacement),
+            ] {
+                assert!(
+                    rt.dispatch_checked(&guard, AppMessage::edit(P, scope, action))
+                        .is_err()
+                );
+                assert!(before.is_current(rt.state()));
+            }
+        }
+        let fresh = NewMechanic::new(MechanicKind::Recipe).at(location);
+        let id = rt
+            .dispatch_checked(&guard, AppMessage::edit(P, scope, fresh))
+            .unwrap()
+            .created
+            .mechanics[0];
+        assert_eq!(id.0, recipe.0 + 1);
+    }
+}

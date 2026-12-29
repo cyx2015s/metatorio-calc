@@ -59,10 +59,9 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
                 validate_initial(Some(store), *target, location.as_ref(), mechanic)
             }
             ScopeAction::Mechanic { action, .. } => validate_mechanic(store, action),
-            ScopeAction::ReplaceMechanic(row) => row
-                .fields
-                .iter()
-                .try_for_each(|edit| validate_mechanic(store, edit)),
+            ScopeAction::ReplaceMechanic(row) => {
+                validate_preset(Some(store), row.kind.into(), &row.fields, None)
+            }
             ScopeAction::InheritSettings { .. }
             | ScopeAction::LocalizeSettings { .. }
             | ScopeAction::MechanicList(_)
@@ -719,6 +718,10 @@ pub(crate) fn offline(message: &AppMessage) -> Result<(), RuntimeError> {
             action: ScopeAction::AddMechanic { location, mechanic },
             ..
         } => validate_initial(None, *target, location.as_ref(), mechanic),
+        AppMessage::Edit {
+            action: ScopeAction::ReplaceMechanic(row),
+            ..
+        } => validate_preset(None, row.kind.into(), &row.fields, None),
         AppMessage::Universe {
             action: crate::UniverseAction::SetMechanicLocation { location, .. },
             ..
@@ -926,8 +929,7 @@ pub(crate) fn validate_heat_temperature(
     Ok(())
 }
 
-/// Check the scope before reserving a World ID. The cargo item is
-/// mandatory even offline. Local templates may start with no values.
+/// Check the scope and required bindings before reserving a World ID.
 fn validate_initial(
     store: Option<&PrototypeStore>,
     target: AnalysisScope,
@@ -945,21 +947,38 @@ fn validate_initial(
         }
         _ => {}
     }
-    if let crate::ActivityKind::Cargo(_) = new.kind {
-        let location =
-            location.ok_or(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"))?;
-        let [MechanicAction::Select(SelectionEdit::Item(item))] = new.fields.as_slice() else {
-            return Err(RuntimeError::InvalidOperation(
-                "轨道货运必须且只能选择一件物品及其品质",
-            ));
+    validate_preset(store, new.kind, &new.fields, location)
+}
+
+fn validate_preset(
+    store: Option<&PrototypeStore>,
+    kind: crate::ActivityKind,
+    fields: &[MechanicAction],
+    location: Option<&metatorio_core::Location>,
+) -> Result<(), RuntimeError> {
+    if let Some(role) = kind.required_selection() {
+        let [MechanicAction::Select(selection)] = fields else {
+            return Err(RuntimeError::InvalidOperation(match kind {
+                crate::ActivityKind::Cargo(_) => "轨道货运必须且只能选择一件物品及其品质",
+                _ => "需要选择一项完整的生产方式",
+            }));
         };
-        return cargo(store, location, item);
+        if selection.role() != role {
+            return Err(RuntimeError::InvalidOperation(
+                "所选组件不是该机制要求的初始选择",
+            ));
+        }
+        if let (crate::ActivityKind::Cargo(_), SelectionEdit::Item(item)) = (kind, selection) {
+            let site =
+                location.ok_or(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"))?;
+            return cargo(store, site, item);
+        }
     }
     if let Some(site) = location {
         validate_location(store, site)?;
     }
     if let Some(store) = store {
-        for field in &new.fields {
+        for field in fields {
             validate_mechanic(store, field)?;
         }
     }

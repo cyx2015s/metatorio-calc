@@ -7,6 +7,14 @@ use metatorio_runtime::factorio::{
     processes::{self, Declaration, Facet, Process},
 };
 
+fn install_shop(rt: &mut metatorio_runtime::Runtime) {
+    let raw = json!({"quality":{"normal":{"level":0}},
+        "item":{"scrap-ore":{"stack_size":10},"plate":{"stack_size":10}},
+        "container":{"box":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}});
+    let store = PrototypeStore::load_with(&raw, |b| rt.catalog_passes().attach(b)).unwrap();
+    rt.install_context("shop".into(), store).unwrap();
+}
+
 fn workshop() -> MetatorioMcp {
     let mut app = ecs_app::App::new().add(factorio::install);
     app.provide::<Provider>(processes::compiled_provider(
@@ -48,11 +56,7 @@ fn workshop() -> MetatorioMcp {
     );
     {
         let mut rt = state.runtime.lock().unwrap();
-        let raw = json!({"quality":{"normal":{"level":0}},
-            "item":{"scrap-ore":{"stack_size":10},"plate":{"stack_size":10}},
-            "container":{"box":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}}});
-        let store = PrototypeStore::load_with(&raw, |b| rt.catalog_passes().attach(b)).unwrap();
-        rt.install_context("shop".into(), store).unwrap();
+        install_shop(&mut rt);
         rt.set_active_context(Some("shop".into()));
         let draft = json!({"type":"process","machine":IdWithQuality::default(),
             "process":metatorio_core::ProcessKey::default()});
@@ -64,6 +68,119 @@ fn workshop() -> MetatorioMcp {
         .unwrap();
     }
     MetatorioMcp::for_tests(Arc::new(TestHost { state }))
+}
+
+#[tokio::test]
+async fn template_discovery_is_paged_static_and_exclusive() {
+    let mcp = workshop();
+    let schema = json!(mcp.get_tool("get_planning_state").unwrap().input_schema);
+    assert!(schema["properties"]["forms"].is_object());
+    for spelling in [r#""create""#, r#""plant""#, r#""orbital-drop""#] {
+        assert!(schema.to_string().contains(spelling), "{spelling}");
+    }
+    for invalid in [
+        json!({"form":true}),
+        json!({"mechanic":{"create":"plant","id":3}}),
+        json!({"mechanic":{"create":"plant"},"piker":{"prototype":"item"}}),
+    ] {
+        assert!(serde_json::from_value::<PlanningStateParams>(invalid).is_err());
+    }
+    let read = |q| mcp.get_planning_state(params(q));
+    for invalid in [
+        json!({"forms":true,"project":1}),
+        json!({"forms":true,"picker":"fuel"}),
+        json!({"forms":true,"mechanic":3}),
+        json!({"forms":true,"recompute":true}),
+        json!({"forms":true,"check_machines":true}),
+        json!({"project":1,"factory":2,"mechanic":{"create":"process"}}),
+        json!({"project":1,"universe":6,"mechanic":{"create":"process"},"recompute":true}),
+        json!({"project":1,"factory":2,"mechanic":{"create":"process"},"picker":{"prototype":"machine"}}),
+    ] {
+        assert!(read(invalid.clone()).await.is_err(), "{invalid}");
+    }
+    assert!(
+        payload(read(json!({})).await.unwrap())
+            .get("forms")
+            .is_none()
+    );
+    let forms = metatorio_runtime::editor::forms();
+    for i in 0..=forms.len() {
+        let part = payload(
+            read(json!({"forms":true,"offset":i,"limit":1}))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(part["page"]["totals"]["forms"], forms.len());
+        assert_eq!(part["forms"], json!(&forms[i..(i + 1).min(forms.len())]));
+        assert!(part.get("edit_guard").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_template_can_create_a_whole_operating_point_without_a_placeholder_row() {
+    let mcp = workshop();
+    let read = |q| mcp.get_planning_state(params(q));
+    let state = mcp.host.state();
+    let catalog = payload(read(json!({"forms":true})).await.unwrap());
+    let process = catalog["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|form| form["required_selection"] == "process")
+        .unwrap();
+    let template = json!({"create":process["kind"]});
+    let role = &process["selectors"][0]["role"];
+    assert_eq!(role, "process");
+    for (kind, scope) in [("factory", 2), ("universe", 6)] {
+        let view = state.runtime.lock().unwrap().state().read_snapshot();
+        let choices = || {
+            read(json!({"project":1,(kind):scope,"mechanic":template,
+            "picker":{"prototype":role},"limit":1,"offset":1}))
+        };
+        let page = payload(choices().await.unwrap());
+        assert_eq!(page["mechanic"], template);
+        assert_eq!(page["page"]["totals"]["options.choices"], 2);
+        let key = &page["options"]["choices"][0]["process"];
+        // Keys contain canonical JSON. A string choice must not alias a number.
+        assert_eq!(key["id"], r#""9007199254740993""#);
+        let mut add = json!({"mechanic":{"kind":template["create"],"fields":[
+            {"select":{"role":role,"value":key}}
+        ]}});
+        if kind == "universe" {
+            add["location"] = json!({"kind":"space"});
+        }
+        let commit = |expected: &Value| {
+            mcp.dispatch(params(json!({
+                "expected":expected,"message":{"scope":"edit","action":{"project":1,
+                    "target":{(kind):scope},"action":{"add-mechanic":add}}}
+            })))
+        };
+        // Reinstall identical names and keys at a new generation. A client
+        // cannot submit an old page even if the document itself did not move.
+        install_shop(&mut state.runtime.lock().unwrap());
+        let stale = commit(&page["edit_guard"]).await.unwrap_err();
+        assert_eq!(stale.data.unwrap()["code"], "stale-edit");
+        let fresh = payload(choices().await.unwrap());
+        assert_eq!(fresh["revision"], page["revision"]);
+        assert_ne!(fresh["edit_guard"], page["edit_guard"]);
+        assert_eq!(fresh["options"], page["options"]);
+        assert!(view.is_current(state.runtime.lock().unwrap().state()));
+        let receipt = payload(commit(&fresh["edit_guard"]).await.unwrap());
+        assert_eq!(receipt["created"]["mechanics"].as_array().unwrap().len(), 1);
+        let id = &receipt["created"]["mechanics"][0];
+        let row = payload(
+            read(json!({"project":1,(kind):scope,"mechanic":id}))
+                .await
+                .unwrap(),
+        );
+        let fields = if kind == "factory" {
+            &row["config"]
+        } else {
+            &row["mechanic"]["mechanic"]
+        };
+        assert_eq!(&fields["process"], key);
+        assert_eq!(fields["machine"]["id"], "box");
+    }
 }
 
 #[tokio::test]

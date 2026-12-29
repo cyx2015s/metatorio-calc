@@ -396,6 +396,14 @@ async function checkProcessEdits(browser, url) {
     await game.runtime.selectUniverse(7);
     game.runtime.selectUniverseLocation({entries:{kind:'planet',name:'fulgora'}});
   });
+  await add.click();
+  await chooseProcess.waitFor();
+  const blank = page.getByLabel('添加空白草稿');
+  await blank.check();
+  assert.equal(await chooseProcess.count(),0,'provider modes cannot be added as empty drafts');
+  await blank.uncheck();
+  await chooseProcess.waitFor();
+  await page.keyboard.press('Escape');
   await open(101);
   await dialog.getByLabel('品质').selectOption('legendary');
   await dialog.locator('.choice').click();

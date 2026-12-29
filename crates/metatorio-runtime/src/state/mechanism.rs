@@ -43,6 +43,17 @@ impl From<Transport> for ActivityKind {
 }
 
 impl ActivityKind {
+    /// An external operating point owns its complete device selection.
+    /// A shipment starts with one concrete payload. Other local components
+    /// can be filled in independently on an empty draft.
+    pub fn required_selection(self) -> Option<crate::PrototypeRole> {
+        use super::read::ReadContent;
+        match self.initial()? {
+            ReadContent::Local(row) => row.process.map(|_| crate::PrototypeRole::Process),
+            ReadContent::Cargo(..) => Some(crate::PrototypeRole::Item),
+        }
+    }
+
     /// Share the exact initial roles between a first picker and insertion.
     /// A cargo's placeholder is never committed without a concrete item.
     pub fn initial(self) -> Option<super::read::ReadContent<'static>> {

@@ -102,8 +102,8 @@ struct LocalEditParams {
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DispatchParams {
-    /// 相邻标签的 AppMessage。用 edit 修改两种工厂的共用字段、编辑机制或求解。
-    /// 用 factory / universe 新建机制或编辑表格。项目和工厂编号均位于 action 内。
+    /// 相邻标签的 AppMessage。用 edit 修改两种工厂的共用字段、新建或编辑机制、求解。
+    /// 宇宙工厂新建时在 add-mechanic 里附 location。用 factory / universe 编辑表格。
     /// settings 修改默认值和规划偏好，必须显式提供 target。传 null 修改项目默认值，
     /// 传具体工厂写入本地覆盖。用 edit 复制当前值或恢复继承，可同时处理多项。
     ///
@@ -113,8 +113,9 @@ struct DispatchParams {
     /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "localize-settings": { "fields": ["major_quality", "quality_limit"] } } } }`
     /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "inherit-settings": { "fields": ["mining_productivity"] } } } }`
     /// - `{ "scope": "inspection", "action": { "project": 1, "target": null, "field": "equipment.details@1", "action": { "set": { "json": "true" } } } }`
-    /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…", "template": "empty" } } } }`
+    /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…" } } } }`
     /// - `{ "scope": "edit", "action": { "project": 1, "target": { "universe": 3 }, "action": { "set-name": { "name": "Orbit" } } } }`
+    /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "add-mechanic": { "mechanic": { "kind": "plant", "fields": [ { "select": { "role": "item", "value": { "id": "yumako-seed", "quality": "normal" } } } ] } } } } }`
     /// - `{ "scope": "edit", "action": { "project": 1, "target": { "factory": 2 }, "action": { "solve": "recompute" } } }`
     /// - `{ "scope": "universe", "action": { "project": 1, "universe": 3, "action": { "table": { "target": { "set-amount": { "target": 4, "amount": 10.0 } } } } } }`
     /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "table": { "target": { "add": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } } }`
@@ -360,7 +361,9 @@ impl MetatorioMcp {
         索引、工厂表、设置和偏好中的列表及邻居数映射按相同 `offset` 和 `limit`（默认 50、上限 1000）\
         独立分页。查 `page.totals` 获取各集合总数，查 `page.truncated` 了解哪些集合被截断。\
         字段名清单、单行内的配置和表达式项保持完整。  \
-        `picker` 需要 project、factory 或 universe、mechanic。仅查该行当前字段的物理候选，支持未完成的行。\
+        单独给 `forms=true` 分页读取编辑器模板。selectors 按界面顺序列出字段，required_selection 非空时新建必须选中该字段。\
+        `picker` 需要 project、factory 或 universe、mechanic。mechanic 可为已有机制 id 或新建模板 {\"create\":\"plant\"}。\
+        用 picker={\"prototype\":\"item\"} 查询种子等，prototype 对应 selector.role。模板查询不创建行。\
         查 picker={\"prototype\":\"process\"} 时 options.choices 列出已安装的完整选项，select 的 value 用其中的 process 原键。\
         查插件塔用 picker={\"beacon\":{\"beacon\":null}}，替换时把 null 换成组序号。options.choices 按型号和品质成对返回。\
         options=null 表示无需名称过滤，options.names 为空且总数为零表示没有候选。返回时的 edit_guard 用于提交。  \
@@ -378,9 +381,29 @@ impl MetatorioMcp {
         Parameters(params): Parameters<PlanningStateParams>,
     ) -> Result<CallToolResult, McpError> {
         let host = self.host.clone();
-        let page = params.page.resolve();
+        let page = PageParams {
+            limit: params.limit,
+            offset: params.offset,
+        }
+        .resolve();
         let project = params.project.map(ProjectId);
         let factory = params.factory.map(FactoryId);
+        if params.forms {
+            if project.is_some()
+                || factory.is_some()
+                || params.universe.is_some()
+                || params.mechanic.is_some()
+                || params.picker.is_some()
+                || params.check_machines
+                || params.recompute
+            {
+                return Err(McpError::invalid_params(
+                    "forms 只能与 offset、limit 合用，查询模板候选请改用 mechanic 和 picker",
+                    None,
+                ));
+            }
+            return Ok(CallToolResult::structured(planning::forms(page)));
+        }
         if params.check_machines || params.picker.is_some() {
             use metatorio_runtime::UniverseId;
             let invalid = || {
@@ -423,6 +446,16 @@ impl MetatorioMcp {
                 "page": report.value(page),
             })));
         }
+        let mechanic = match params.mechanic {
+            Some(PickerTarget::Row(id)) => Some(id.0),
+            Some(PickerTarget::New { .. }) => {
+                return Err(McpError::invalid_params(
+                    "新建模板需要 picker，查询产耗请提供已有机制的 id",
+                    None,
+                ));
+            }
+            None => None,
+        };
         if let Some(id) = params.universe {
             if factory.is_some() {
                 return Err(McpError::invalid_params(
@@ -449,14 +482,9 @@ impl MetatorioMcp {
                 None
             };
             let target = AnalysisScope::Universe(universe);
-            let (read, row) = PlanningRead::query(
-                host.state(),
-                Some(project),
-                Some(target),
-                params.mechanic,
-                page,
-            )
-            .await?;
+            let (read, row) =
+                PlanningRead::query(host.state(), Some(project), Some(target), mechanic, page)
+                    .await?;
             let scope = read.scope(project, target)?;
             let guard = read.guard.as_ref().expect("project guard");
             let revision = guard.revision;
@@ -486,7 +514,7 @@ impl MetatorioMcp {
                 })?;
             }
             value["page"] = report.value(page);
-            if params.mechanic.is_some() {
+            if mechanic.is_some() {
                 verify_expansion_read(&host, guard)?;
             }
             return Ok(CallToolResult::structured(value));
@@ -500,7 +528,7 @@ impl MetatorioMcp {
                 None,
             ));
         }
-        if params.mechanic.is_some() && (project.is_none() || factory.is_none()) {
+        if mechanic.is_some() && (project.is_none() || factory.is_none()) {
             return Err(McpError::invalid_params(
                 "mechanic 需要同时提供 project 与 factory（机制属于某个工厂）".to_string(),
                 None,
@@ -530,7 +558,7 @@ impl MetatorioMcp {
             host.state(),
             project,
             factory.map(AnalysisScope::Factory),
-            params.mechanic,
+            mechanic,
             page,
         )
         .await?;
@@ -2181,7 +2209,11 @@ fn page_overrides(
 
 /// `get_planning_state` 的参数（都可选；全不给 = 整个文档的项目索引）。
 #[derive(Debug, serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct PlanningStateParams {
+    /// 只读编辑器模板和字段，独立于文档及目录。仅与 limit、offset 合用。
+    #[serde(default)]
+    forms: bool,
     /// 只检查启用行的设备兼容性。不求解，issues 按 offset 和 limit 分页。
     #[serde(default)]
     check_machines: bool,
@@ -2194,19 +2226,21 @@ struct PlanningStateParams {
     /// 工厂 id；需要 `project`，返回该工厂的文档。
     #[serde(default)]
     factory: Option<u64>,
-    /// 机制 id（取自工厂的 `mechanics`）。需要 `project` 与 `factory` 或 `universe`。
-    /// 只返回这一行的配置和系数为 1 时每秒的消耗、产出。
+    /// 机制 id（取自工厂的 `mechanics`），或查询新建 picker 时传模板，例如 {"create":"plant"}。
+    /// 需要 `project` 与 `factory` 或 `universe`。已有行不带 picker 时返回配置及每秒产耗。
     #[serde(default)]
-    mechanic: Option<u64>,
+    mechanic: Option<PickerTarget>,
     /// 只读物理选择器。插件塔编号从 0 开始。不会执行展开、求解或按科技进度过滤。
     #[serde(default)]
     picker: Option<metatorio_runtime::validate::MechanicPicker>,
     /// 同时指定项目和工厂时，执行一次相应的普通或宇宙求解并附上结果。
     #[serde(default)]
     recompute: bool,
-    /// 每个集合的返回上限与偏移（默认 50、上限 1000）。
-    #[serde(flatten)]
-    page: PageParams,
+    // As for dispatch, avoid flatten so a misspelled picker is rejected.
+    /// 每个集合最多返回多少条（默认 50，上限 1000）。
+    limit: Option<usize>,
+    /// 分页起点，默认 0。
+    offset: Option<usize>,
 }
 
 const PREVIEW_RATES: &str = "单位负荷每秒的名义流量，含机器速度、插件与插件塔。计算实际流量时，先乘以求解行的 amount，再按污染物名称加上该行各 fuel_draws 的 emission_delta。";

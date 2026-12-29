@@ -888,6 +888,15 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     let seeds = plants["options"]["names"].as_array().unwrap();
     assert!(seeds.contains(&json!("yumako-seed")));
     assert!(!seeds.contains(&json!("yumako")));
+    let template = json!({"create":"plant"});
+    let initial = payload(
+        read(json!({"project":1,"factory":2,"mechanic":template,"picker":{"prototype":"item"}}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(initial["mechanic"], template);
+    assert_eq!(initial["options"], plants["options"]);
+    assert_eq!(initial["edit_guard"], plants["edit_guard"]);
     let cargo = payload(
         read(json!({"project":1,"universe":2,"mechanic":7,"picker":{"prototype":"item"}}))
             .await
@@ -895,6 +904,14 @@ async fn conversion_and_cargo_pickers_follow_the_world_role_even_at_the_same_num
     );
     assert_eq!(cargo.get("options"), Some(&Value::Null));
     assert_eq!(plants["edit_guard"], cargo["edit_guard"]);
+    let first_item = |scope: &str| {
+        read(json!({"project":1,(scope):2,
+        "mechanic":{"create":"orbital-drop"},"picker":{"prototype":"item"}}))
+    };
+    assert!(first_item("factory").await.is_err());
+    let initial_cargo = payload(first_item("universe").await.unwrap());
+    assert_eq!(initial_cargo.get("options"), Some(&Value::Null));
+    assert_eq!(initial_cargo["edit_guard"], cargo["edit_guard"]);
     let spoil = payload(
         read(json!({"project":1,"factory":2,"mechanic":8,"picker":{"prototype":"item"}}))
             .await

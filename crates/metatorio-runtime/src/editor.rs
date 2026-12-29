@@ -181,6 +181,8 @@ pub struct Form {
     pub label: &'static str,
     pub group: &'static str,
     pub cargo: bool,
+    /// The atomic first selection. None allows an empty draft.
+    pub required_selection: Option<PrototypeRole>,
     /// A draft without an installed machine still has its layout limits.
     pub allows_fluid_fuel: bool,
     pub default_neighbours: Option<u8>,
@@ -266,8 +268,10 @@ impl Form {
             Process => (MAKE, "生产方式", "选择生产方式"),
             _ => (POWER, machine?.label, machine?.title),
         };
+        let kind = ActivityKind::Local(kind);
         let mut f = Form {
-            kind: kind.into(),
+            kind,
+            required_selection: kind.required_selection(),
             label,
             group,
             cargo: false,
@@ -283,9 +287,10 @@ impl Form {
         roles.sort_by_key(|role| {
             use PrototypeRole as R;
             match role {
-                R::Recipe | R::Resource | R::Item | R::Process => 0,
-                R::Machine => 1,
-                R::Fluid | R::Tile | R::Accumulator => 2,
+                required if Some(*required) == f.required_selection => 0,
+                R::Recipe | R::Resource | R::Item | R::Process => 1,
+                R::Machine => 2,
+                R::Fluid | R::Tile | R::Accumulator => 3,
             }
         });
         for role in roles {
@@ -306,8 +311,10 @@ fn build_forms() -> Vec<Form> {
         (Transport::RocketExport, "火箭发运", "选择火箭发运物品"),
         (Transport::OrbitalDrop, "轨道投送", "选择轨道投送物品"),
     ] {
+        let kind = ActivityKind::Cargo(direction);
         let mut f = Form {
-            kind: ActivityKind::Cargo(direction),
+            kind,
+            required_selection: kind.required_selection(),
             label,
             group: "太空物流",
             cargo: true,

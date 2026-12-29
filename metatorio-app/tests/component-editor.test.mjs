@@ -21,10 +21,13 @@ test('primary icons, picker slots and new row menus share the generated registry
     const row = {type: form.kind};
     assert.equal(isCargoKind(row.type), form.cargo);
     assert.equal(menu.includes(row.type), !form.cargo);
+    assert.equal(form.required_selection, form.cargo ? 'item' : row.type === 'process' ? 'process' : null);
+    if (form.required_selection) assert.equal(form.selectors[0].role, form.required_selection);
     if (!form.cargo) {
       const entry = mechKindGroups.flatMap(g => g.items).find(i => i.kind === row.type);
       assert.ok(entry.primary);
       assert.deepEqual(entry.primary, form.selectors[0]);
+      assert.equal(entry.allowsDraft, form.required_selection === null);
     }
     assert.equal(controls(row, null, false).pickers.length, 0);
     for (const selector of form.selectors) {

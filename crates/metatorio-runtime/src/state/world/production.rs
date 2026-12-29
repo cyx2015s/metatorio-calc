@@ -288,9 +288,7 @@ impl Edit<'_> {
         };
         let w = &mut self.world.w;
         let id = row.spawn(w, owner, self.rev);
-        if !new.fields.is_empty() {
-            consistency::configure(w, id, owner, row.id, new.fields, store)?;
-        }
+        consistency::configure(w, id, owner, row.id, new.fields, store)?;
         // Freeze and index only the final configuration. This is a structural
         // change, never a single-row patch against a nonexistent prior row.
         link::<MechanicId>(w, owner, id, None);

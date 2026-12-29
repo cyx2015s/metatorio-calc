@@ -185,21 +185,42 @@ impl PlanningRead {
     }
 }
 
-/// Field lookup also works while a card is incomplete and has no flow.
+/// Static layout discovery needs neither an open project nor a game catalog.
+/// Keep the selectors of one layout together, just like the desktop contract.
+pub(super) fn forms(page: Page) -> Value {
+    let forms = metatorio_runtime::editor::forms();
+    let visible = &forms[page.window(forms.len())];
+    let mut report = PageReport::default();
+    report.record("forms", forms.len(), visible.len());
+    json!({"forms":visible, "page":report.value(page)})
+}
+
+/// Field lookup also works before a row is allocated or has a flow.
 /// Return the edit guard that owns this result, never one read afterwards.
 pub(super) async fn picker(
     host: &Arc<dyn crate::host::Host>,
     project: ProjectId,
     target: AnalysisScope,
-    mechanic: u64,
+    mechanic: crate::app::PickerTarget,
     field: metatorio_runtime::validate::MechanicPicker,
     page: Page,
 ) -> Result<Value, McpError> {
     let state = host.state();
-    let (read, row) =
-        PlanningRead::query(state, Some(project), Some(target), Some(mechanic), page).await?;
-    let guard = read.guard.as_ref().expect("project guard");
-    let row = row.expect("mechanic address");
+    crate::app::ensure_context_for_project_offlock(state, project)
+        .await
+        .map_err(|e| McpError::invalid_params(e, None))?;
+    let (guard, task) = {
+        let runtime = state
+            .runtime
+            .lock()
+            .map_err(|_| McpError::internal_error("runtime 锁已损坏（poisoned）", None))?;
+        (
+            runtime.edit_guard(project).map_err(invalid)?,
+            runtime
+                .settings_task(project, Some(target))
+                .map_err(invalid)?,
+        )
+    };
     // Only the desktop already has the full process catalog. A headless
     // caller gets one page from the exact installation that owns this row.
     let processes = matches!(
@@ -208,11 +229,10 @@ pub(super) async fn picker(
             metatorio_runtime::PrototypeRole::Process
         )
     )
-    .then(|| row.task.store().clone());
-    let mut options =
-        crate::app::read_options(row.task, crate::app::PickerTarget::Row(row.id), field)
-            .await
-            .map_err(|e| McpError::invalid_params(e, None))?;
+    .then(|| task.store().clone());
+    let mut options = crate::app::read_options(task, mechanic, field)
+        .await
+        .map_err(|e| McpError::invalid_params(e, None))?;
     let mut report = PageReport::default();
     let options = if let Some(store) = processes {
         let iter = metatorio_core::Processes::options(&store);
@@ -234,7 +254,7 @@ pub(super) async fn picker(
         }
         json!(options)
     };
-    super::verify_expansion_read(host, guard)?;
+    super::verify_expansion_read(host, &guard)?;
     Ok(
         json!({"project":project,"target":target,"mechanic":mechanic,"picker":field,
         "options":options,"edit_guard":guard,"revision":guard.revision,"page":report.value(page)}),

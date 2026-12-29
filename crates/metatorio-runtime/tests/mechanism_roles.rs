@@ -355,32 +355,61 @@ fn new_factories_are_empty_and_explicit_drafts_round_trip_all_roles() {
     assert!(state.read_scope(PROJECT, target).unwrap().is_empty());
     let mut drafts = Vec::new();
     for kind in MechanicKind::ALL {
-        let created = state
-            .dispatch(AppMessage::edit(
-                PROJECT,
-                factory,
-                NewMechanic::new(kind).at(None),
-            ))
-            .unwrap()
-            .created;
+        let before = state.read_snapshot();
+        let change = state.dispatch(AppMessage::edit(
+            PROJECT,
+            factory,
+            NewMechanic::new(kind).at(None),
+        ));
+        if kind == MechanicKind::Process {
+            assert!(change.is_err());
+            assert!(before.is_current(&state));
+            continue;
+        }
+        let created = change.unwrap().created;
         assert_eq!(created.mechanics.len(), 1);
-        drafts.push(created.mechanics[0]);
+        drafts.push((kind, created.mechanics[0]));
     }
+    assert_eq!(drafts.len() + 1, MechanicKind::ALL.len());
     let project = state.read_snapshot().export_project(PROJECT).unwrap();
     let saved = json!({"projects":[project]});
     let reopened = RuntimeState::new(serde_json::from_value(saved).unwrap()).unwrap();
     for world in [&state, &reopened] {
         let rows = world.read_scope(PROJECT, target).unwrap();
-        assert_eq!(rows.len(), MechanicKind::ALL.len());
         assert_eq!(drafts.len(), rows.len());
-        for (index, kind) in MechanicKind::ALL.into_iter().enumerate() {
+        for (index, &(kind, id)) in drafts.iter().enumerate() {
             let row = rows.row(index);
-            assert_eq!(row.id, drafts[index]);
+            assert_eq!(row.id, id);
             assert!(row.enabled && row.location.is_none());
             let wire = kind.default_activity().unwrap();
             assert_eq!(row.local(), Some(wire.components()));
         }
     }
+}
+
+#[test]
+fn unbound_legacy_processes_survive_until_the_user_supplies_a_real_selection() {
+    let old = MechanicKind::Process.default_activity().unwrap();
+    let file = json!({"projects":[{"id":1,"factories":[{"id":2,"mechanics":[
+        {"id":4,"mechanic":old}
+    ]}]}]});
+    let state = RuntimeState::new(serde_json::from_value(file).unwrap()).unwrap();
+    let saved = state.read_snapshot().export_document();
+    let mut reopened = RuntimeState::new(serde_json::from_value(json!(saved)).unwrap()).unwrap();
+    for target in BOTH {
+        let mut fresh = session();
+        let snapshot = fresh.read_snapshot();
+        let message = replace_local(target, MechanicKind::Process, Vec::new());
+        assert!(fresh.dispatch(message).is_err());
+        assert!(snapshot.is_current(&fresh));
+    }
+    let target = AnalysisScope::Factory(FACTORY);
+    let row = reopened.read_scope(PROJECT, target).unwrap().row(0);
+    assert_eq!(row.local(), Some(old.components()));
+    reopened
+        .dispatch(replace_local(target, MechanicKind::Recipe, Vec::new()))
+        .unwrap();
+    assert_eq!(reopened.read_scope(PROJECT, target).unwrap().row(0).id, ROW);
 }
 
 #[test]

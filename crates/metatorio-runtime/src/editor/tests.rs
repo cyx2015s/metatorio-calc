@@ -15,9 +15,13 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
     for (index, template) in forms().iter().enumerate() {
         assert!(!template.selectors.is_empty(), "{:?}", template.kind);
         assert!(!forms()[..index].iter().any(|f| f.kind == template.kind));
+        if let Some(required) = template.required_selection {
+            assert_eq!(template.selectors[0].role, required);
+        }
         let has = |role| template.selectors.iter().filter(|p| p.role == role).count();
         let ActivityKind::Local(kind) = template.kind else {
             assert!(template.cargo);
+            assert_eq!(template.required_selection, Some(Item));
             assert_eq!(template.selectors.len(), 1);
             assert_eq!(has(Item), 1);
             continue;
@@ -30,6 +34,7 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
         // or an explicit check for its dedicated control below.
         let mut unmatched = values.as_object().unwrap().clone();
         unmatched.remove("type");
+        assert_eq!(template.required_selection, row.process.map(|_| Process));
         if unmatched.contains_key("process") {
             assert!(unmatched.remove("machine").is_some());
         }

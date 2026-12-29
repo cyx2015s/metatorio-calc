@@ -246,7 +246,7 @@ pub async fn preview_local_edit(
 /// An existing row or the exact initial layout used by World insertion.
 /// Looking up a first choice never allocates a row or consumes an ID.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum PickerTarget {
     Row(MechanicId),

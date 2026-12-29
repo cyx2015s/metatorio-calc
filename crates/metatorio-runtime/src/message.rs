@@ -468,8 +468,9 @@ pub enum TableAction<F = DualVar> {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct NewMechanic {
     pub kind: crate::ActivityKind,
-    /// Empty for a draft. An explicit device or provider choice owns the
-    /// machine. Otherwise selecting work may use the factory preference.
+    /// Empty for an independent draft. Cargo requires one graded item and
+    /// a provider mode requires one complete process selection. Otherwise,
+    /// selecting work can infer a device from the factory preference.
     #[serde(default)]
     pub fields: Vec<MechanicAction>,
 }

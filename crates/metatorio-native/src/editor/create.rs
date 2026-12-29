@@ -175,10 +175,7 @@ impl Panel {
             self.error = None;
             return None;
         }
-        if !form.cargo
-            && !matches!(choices, Choices::Modes(_))
-            && ui.button("添加空白草稿").clicked()
-        {
+        if form.required_selection.is_none() && ui.button("添加空白草稿").clicked() {
             return Some(NewMechanic::new(form.kind));
         }
         let edit = match choices {
@@ -221,10 +218,8 @@ fn menu(
             .filter(|f| {
                 f.group == first.group
                     && (!f.cargo || location.is_some())
-                    && (has_modes
-                        || f.selectors
-                            .first()
-                            .is_none_or(|s| s.role != PrototypeRole::Process))
+                    && (store.is_some() || f.required_selection.is_none())
+                    && (has_modes || f.required_selection != Some(PrototypeRole::Process))
             })
             .peekable();
         if group.peek().is_none() {

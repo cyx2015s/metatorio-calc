@@ -1389,12 +1389,14 @@
                     <span class="menu-label">没有加载游戏数据。选择类型可添加空白草稿。</span>
                   {/if}
                   {#each mechKindGroups as group (group.label)}
+                    {@const draft = addDraft || !runtime.catalogIndex}
+                    {@const entries = draft ? group.items.filter(item => item.allowsDraft) : group.items}
                     <div class="mech-add-group">
                       <div class="menu-label">{group.label}</div>
                       <div class="mech-add-grid">
-                        {#each group.items as option (option.kind)}
+                        {#each entries as option (option.kind)}
                           {#if option.primary.role === "process"}
-                            {#if actions && runtime.processes.size && !addDraft}
+                            {#if actions && runtime.processes.size}
                               {@const expanded = choosingProcess === option.kind}
                               <button aria-expanded={expanded}
                                 onclick={() => choosingProcess = expanded ? undefined : option.kind}>
@@ -1403,14 +1405,13 @@
                             {/if}
                           {:else}
                             <button onclick={() => {
-                              const draft = addDraft || !runtime.catalogIndex;
                               close();
                               void actions?.create(option.kind, draft);
                             }}>{option.label}</button>
                           {/if}
                         {/each}
                       </div>
-                      {#if actions && choosingProcess && group.items.some(option => option.kind === choosingProcess)}
+                      {#if actions && choosingProcess && entries.some(option => option.kind === choosingProcess)}
                         <ProcessChoices scope={actions.commands.scope} create={choosingProcess} {close} />
                       {/if}
                     </div>
@@ -1422,8 +1423,8 @@
               {#each cargoKinds as direction}
                 <button
                   class="btn"
-                  disabled={runtime.universeAddLocation.kind !== "planet"}
-                  title={runtime.universeAddLocation.kind !== "planet"
+                  disabled={!runtime.catalogIndex || runtime.universeAddLocation.kind !== "planet"}
+                  title={!runtime.catalogIndex ? "请加载游戏数据后选择货物" : runtime.universeAddLocation.kind !== "planet"
                     ? direction === "rocket-export"
                       ? "当前新增地点为「太空」，不可发运：火箭发运只能从非太空星球发出，请先选择非太空星球"
                       : "当前新增地点为「太空」，不可投送：轨道投送只能投送到非太空星球，请先选择非太空星球"
