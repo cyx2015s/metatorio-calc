@@ -275,7 +275,7 @@ pub(crate) fn enumerate_with_inputs(
         })?;
     set.coverage.merge(environment.fixed_search);
     set.mechanics.extend(fixed);
-    local.filter_generated(&mut set.mechanics);
+    local.filter_generated(ctx, &mut set.mechanics);
     if !recipes_only {
         local.add_converters(ctx, &mut set.mechanics);
     }
@@ -1697,9 +1697,11 @@ mod tests {
     #[test]
     fn same_mechanics_ignores_order_and_detects_differences() {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
+        let game = metatorio_core::GameState::default();
+        let ctx = Context::new(&store, &game);
         let same_mechanics = |existing: &[LocalActivity], planned: &[LocalActivity]| {
             existing.len() == planned.len()
-                && existing::assignments(&store, existing.iter().map(Some), planned)
+                && existing::assignments(&ctx, existing.iter().map(Some), planned)
                     .iter()
                     .all(Option::is_some)
         };

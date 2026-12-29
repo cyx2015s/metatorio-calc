@@ -613,7 +613,7 @@ pub(crate) fn solve_factory_columns(
     }
     crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
     let missing =
-        crate::auto_plan::existing::additions(store, retained.iter().copied(), &active_mechanics);
+        crate::auto_plan::existing::additions(ctx, retained.iter().copied(), &active_mechanics);
     active_mechanics.extend(missing.into_iter().cloned());
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
@@ -1333,8 +1333,8 @@ pub(crate) fn plan_universe_selected(
     }
 
     if effective.planning.preserve_existing_mechanics {
-        for mechanic in
-            crate::auto_plan::existing::additional_located(store, universe_doc, &entries)
+        let ctx = metatorio_core::Context::new(store, inputs.base());
+        for mechanic in crate::auto_plan::existing::additional_located(&ctx, universe_doc, &entries)
         {
             transport_pool.remove(mechanic);
             let id = MechanicId(next_mechanic);

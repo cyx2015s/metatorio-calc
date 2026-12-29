@@ -429,7 +429,7 @@ pub(super) fn enumerate_cached(
     let mut coverage = crate::auto_plan::CandidateCoverage::default();
     let mut unavailable = probe.into_failure();
 
-    local.filter_generated(&mut seeds);
+    local.filter_generated(ctx, &mut seeds);
     // Only installed or admissible converters at this site can change a
     // burner's emissions. Look up each machine's compatibility once, never
     // multiply module combinations by individual fuels or their qualities.

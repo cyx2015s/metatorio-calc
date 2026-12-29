@@ -96,6 +96,63 @@ fn assert_fusion_pair(scope: ReadScope<'_>) {
     assert!(includes(MechanicKind::FusionReactor));
     assert!(includes(MechanicKind::FusionGenerator));
 }
+
+#[cfg(feature = "highs")]
+#[test]
+fn effective_fusion_choices_match_expansion_without_changing_document_identity() {
+    let store = PrototypeStore::load(&dump()).unwrap();
+    let game = GameState {
+        reactor_neighbours: [("r".into(), 5)].into(),
+        ..Default::default()
+    };
+    let ctx = Context::new(&store, &game);
+    let reactor = |neighbours| {
+        LocalActivity::fusion_reactor(FusionReactorMechanic {
+            reactor: "r".into(),
+            neighbours,
+            fuel: None,
+        })
+    };
+    let generator = |temperature| {
+        LocalActivity::fusion_generator(FusionGeneratorMechanic {
+            generator: "g".into(),
+            temperature,
+        })
+    };
+    for (automatic, selected, different) in [
+        (reactor(None), reactor(Some(5)), reactor(Some(3))),
+        (
+            generator(None),
+            generator(Some(1_000_000.into())),
+            generator(Some(2_000_000.into())),
+        ),
+    ] {
+        assert_ne!(automatic, selected);
+        let flow = |m: &LocalActivity| {
+            metatorio_core::expand::expand_one((), m.components(), &ctx)
+                .unwrap()
+                .flow
+        };
+        assert_eq!(flow(&automatic), flow(&selected));
+        assert_ne!(flow(&automatic), flow(&different));
+        assert!(
+            automatic
+                .components()
+                .same_operation(selected.components(), &ctx)
+        );
+        assert!(
+            selected
+                .components()
+                .same_operation(automatic.components(), &ctx)
+        );
+        assert!(
+            !automatic
+                .components()
+                .same_operation(different.components(), &ctx)
+        );
+    }
+}
+
 #[test]
 fn hidden_neighbour_estimates_validate_persist_undo_and_invalidate_snapshots() {
     let (mut rt, p, f) = setup();

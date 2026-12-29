@@ -3,6 +3,7 @@
 //! resolve a selected row a second time (older files may reuse an ID).
 use super::*;
 use crate::auto_plan::existing::{self, Bucket, Configuration, Index};
+use metatorio_core::{Context, GameState};
 use read::{ReadContent, ReadRow, ReadScope};
 
 #[derive(Default)]
@@ -104,23 +105,24 @@ enum Selection {
 // Index only requests. The original table may be much larger than the
 // selected set, and a single row may carry a very large physical loadout.
 fn select<M: Configuration>(
-    store: &PrototypeStore,
+    ctx: &Context<'_>,
     scope: ReadScope<'_>,
     plan: &[M],
     preserve: bool,
-    matches: impl Fn(&M, ReadRow<'_>) -> bool,
+    matches: impl Fn(&Context<'_>, &M, ReadRow<'_>) -> bool,
 ) -> Selection {
-    let lookup =
-        |index: &Index<'_, M>, row: ReadRow<'_>| index.find_by(row.bucket(), |m| matches(m, row));
+    let lookup = |index: &Index<'_, M>, row: ReadRow<'_>| {
+        index.find_by(row.bucket(), |m| matches(ctx, m, row))
+    };
     if preserve {
         return Selection::Append(existing::missing(
-            store,
+            ctx,
             plan.iter().enumerate().map(|(i, m)| (m, i)),
             scope.rows().filter(|r| r.enabled),
             lookup,
         ));
     }
-    let mut reserve = existing::reservations(store, plan, lookup);
+    let mut reserve = existing::reservations(ctx, plan, lookup);
     let mut selected = vec![None; plan.len()];
     let mut enable = Vec::new();
     let mut remaining = plan.len();
@@ -163,9 +165,9 @@ impl Edit<'_> {
             store,
             &plan,
             |store, m| crate::validate::check_profile_row(store, None, m),
-            |m, r| {
+            |ctx, m, r| {
                 r.local()
-                    .is_some_and(|row| row.same_operation(m.components(), store))
+                    .is_some_and(|row| row.same_operation(m.components(), ctx))
             },
         )?;
         self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
@@ -187,10 +189,10 @@ impl Edit<'_> {
             store,
             &plan,
             |store, m| crate::validate::check_located_profile_row(store, None, m),
-            |m, r| match (m, r.local()) {
+            |ctx, m, r| match (m, r.local()) {
                 (LocatedMechanic::Local(s), Some(row)) => {
                     r.location == Some(&s.location)
-                        && row.same_operation(s.mechanic.components(), store)
+                        && existing::same_at(ctx, &s.location, row, s.mechanic.components())
                 }
                 _ => r.matches_located(m),
             },
@@ -207,7 +209,7 @@ impl Edit<'_> {
         store: &PrototypeStore,
         plan: &[M],
         validate: impl Fn(&PrototypeStore, &M) -> Result<(), RuntimeError>,
-        matches: impl Fn(&M, ReadRow<'_>) -> bool,
+        matches: impl Fn(&Context<'_>, &M, ReadRow<'_>) -> bool,
     ) -> Result<Selection, RuntimeError> {
         let owner = self.world.owner(project, Some(target))?;
         let rows = ReadScope::at(&self.world, owner);
@@ -218,7 +220,30 @@ impl Edit<'_> {
                 validate(store, m)?;
             }
         }
-        Ok(select(store, rows, plan, preserve, matches))
+        // Resolve the same physical defaults as planning, from this
+        // transaction's effective settings. No productivity or research
+        // walk is needed to compare the selected devices.
+        let mut game = GameState {
+            reactor_neighbours: rows
+                .setting::<crate::settings::fields::ReactorNeighbours>()?
+                .clone(),
+            ..Default::default()
+        };
+        if let Some(site) = rows.factory_environment() {
+            crate::solve::apply_environment_to_game_state(
+                store,
+                &mut game,
+                site.planet.as_deref(),
+                site.surface.as_deref(),
+            );
+        }
+        Ok(select(
+            &Context::new(store, &game),
+            rows,
+            plan,
+            preserve,
+            matches,
+        ))
     }
 
     fn publish_rows<M>(

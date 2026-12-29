@@ -275,13 +275,14 @@ impl Search<'_> {
         self,
         rows: &mut Vec<LocalActivity>,
         snapshot: &SolveSnapshot,
+        ctx: &Context<'_>,
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
         if let Self::Select(select) = self {
             let indices = select(Candidates::Factory(rows)).map_err(RuntimeError::InvalidValue)?;
             restrict(rows, indices, notes)?;
             if snapshot.selected.planning.preserve_existing_mechanics {
-                include_existing_candidates(&snapshot.store, rows, snapshot.frame());
+                include_existing_candidates(ctx, rows, snapshot.frame());
             }
         }
         Ok(())
@@ -291,17 +292,16 @@ impl Search<'_> {
         self,
         rows: &mut Vec<crate::UniverseMechanicEntry>,
         snapshot: &UniverseSnapshot,
+        ctx: &Context<'_>,
         notes: &mut Vec<String>,
     ) -> Result<(), RuntimeError> {
         if let Self::Select(select) = self {
             let indices = select(Candidates::Universe(rows)).map_err(RuntimeError::InvalidValue)?;
             restrict(rows, indices, notes)?;
             if snapshot.selected.planning.preserve_existing_mechanics {
-                for mechanic in crate::auto_plan::existing::additional_located(
-                    &snapshot.store,
-                    snapshot.frame(),
-                    rows,
-                ) {
+                for mechanic in
+                    crate::auto_plan::existing::additional_located(ctx, snapshot.frame(), rows)
+                {
                     rows.push(crate::UniverseMechanicEntry {
                         id: MechanicId(0),
                         enabled: true,

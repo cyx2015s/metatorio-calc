@@ -248,7 +248,7 @@ impl RecipeIndex {
     ) -> Result<(), RuntimeError> {
         if matches!(family.operation, Operation::Mining(_)) {
             if pending.is_some() {
-                self.count_mine(family, site, inputs)?;
+                self.count_mine(ctx, family, site, inputs)?;
             }
         } else {
             let i = self.products.len();
@@ -281,6 +281,7 @@ impl RecipeIndex {
     // before later planets or appended recipes. A huge final suffix is harmless.
     fn count_mine(
         &mut self,
+        ctx: &Context<'_>,
         family: &Family,
         site: Option<&Location>,
         inputs: &LocalInputs,
@@ -323,7 +324,7 @@ impl RecipeIndex {
                 matching_ranks(family.slots, &family.allowed_modules, load, |rank| {
                     excluded.insert(rank * variants + b * family.fuels.len() + f);
                 })?;
-            } else if inputs.exclusions.find(m).is_none() {
+            } else if inputs.exclusions.find(ctx, m).is_none() {
                 // An enabled twin of an excluded drill will be appended as
                 // manual work. It did not keep a rank in the physical family.
                 self.plan

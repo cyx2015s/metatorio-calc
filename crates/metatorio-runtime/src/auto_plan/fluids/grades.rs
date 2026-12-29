@@ -103,7 +103,7 @@ impl LocalInputs<'_> {
             return;
         }
         visit(&mut |candidate| {
-            if self.exclusions.find(&candidate).is_none() {
+            if self.exclusions.find(ctx, &candidate).is_none() {
                 ports(ctx, &mut self.grades, None, &candidate);
                 missing.retain(|(name, t)| !self.grades.get(name).is_some_and(|v| v.contains(t)));
             }
@@ -131,7 +131,7 @@ impl LocalInputs<'_> {
                         fluid: name.clone(),
                         temperature: Some(point),
                     });
-                    if self.exclusions.find(&converter).is_none() {
+                    if self.exclusions.find(ctx, &converter).is_none() {
                         out.push(converter);
                     }
                 }
@@ -158,7 +158,7 @@ impl LocalInputs<'_> {
     ) -> Result<(), String> {
         for m in rows {
             metatorio_tasks::check_cancelled()?;
-            if self.exclusions.find(m).is_none() {
+            if self.exclusions.find(ctx, m).is_none() {
                 ports(ctx, &mut self.grades, Some(&mut self.requested), m);
             }
         }
@@ -166,7 +166,7 @@ impl LocalInputs<'_> {
     }
 
     pub(super) fn observe_bound(&mut self, ctx: &Context<'_>, m: &LocalActivity) {
-        if self.exclusions.find(m).is_none() {
+        if self.exclusions.find(ctx, m).is_none() {
             ports(ctx, &mut self.grades, None, m);
         }
     }

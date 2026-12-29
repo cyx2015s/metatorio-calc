@@ -1,11 +1,11 @@
 //! Match physical configurations without serializing every candidate.
 //! Index only the (small) requested or saved set. A bucket is a lookup
-//! hint. Catalog defaults may alias explicit values on the same machine.
+//! hint. Defaults may alias explicit values on the same machine and site.
 //! Fuel choices, beacon shares and every other physical role still count.
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use std::collections::HashMap;
 
-use metatorio_core::{IdWithQuality, LocalActivity, LocatedMechanic, Location};
+use metatorio_core::{Context, GameState, IdWithQuality, LocalActivity, LocatedMechanic, Location};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 
 // Ranking and fuel discovery can run while the site's thermal grades are
@@ -23,7 +23,7 @@ impl<'a> Exclusions<'a> {
         store: &'a PrototypeStore,
         disabled: impl Iterator<Item = &'a LocalActivity>,
     ) -> Self {
-        let mut rows = Index::new(store);
+        let mut rows = Index::new();
         let mut families = std::collections::HashSet::new();
         for row in disabled {
             let fields = row.components();
@@ -40,7 +40,9 @@ impl<'a> Exclusions<'a> {
             } else {
                 Indexed::Borrowed(row)
             };
-            rows.insert_at(row.bucket(), choice);
+            // The catalogue walk runs before the site's game state is
+            // available. Keep distinct settings until the candidate probe.
+            rows.insert_at(row.bucket(), choice, PartialEq::eq);
             // A family always admits empty slots and no beacons. Without a
             // disabled bare variant it cannot possibly be fully excluded.
             if let (Some(config), Some(machine)) = (fields.modules, fields.machine)
@@ -78,8 +80,8 @@ impl<'a> Exclusions<'a> {
         self.0.is_none()
     }
 
-    pub(super) fn find(&self, row: &LocalActivity) -> Option<usize> {
-        self.0.as_ref()?.rows.find(row)
+    pub(super) fn find(&self, ctx: &Context<'_>, row: &LocalActivity) -> Option<usize> {
+        self.0.as_ref()?.rows.find(ctx, row)
     }
 
     /// A constant panel has no storage port at this site. A dormant
@@ -160,12 +162,12 @@ pub(crate) fn local<'a>(
 
 pub(crate) trait Configuration: PartialEq {
     fn bucket(&self) -> Bucket<'_>;
-    fn same_operation(&self, other: &Self, store: &PrototypeStore) -> bool;
+    fn same_operation(&self, other: &Self, ctx: &Context<'_>) -> bool;
 }
 
 impl Configuration for LocalActivity {
-    fn same_operation(&self, other: &Self, store: &PrototypeStore) -> bool {
-        self.components().same_operation(other.components(), store)
+    fn same_operation(&self, other: &Self, ctx: &Context<'_>) -> bool {
+        self.components().same_operation(other.components(), ctx)
     }
 
     fn bucket(&self) -> Bucket<'_> {
@@ -173,11 +175,36 @@ impl Configuration for LocalActivity {
     }
 }
 
+/// Located indices span several sites. Only a differing storage choice
+/// needs a local surface. Avoid cloning the full productivity/launch state
+/// or resolving a planet on every hash collision in the equipment search.
+pub(crate) fn same_at(
+    ctx: &Context<'_>,
+    location: &Location,
+    a: MechanicComponents<'_>,
+    b: MechanicComponents<'_>,
+) -> bool {
+    if a.kind == MechanicKind::Solar && a.accumulator != b.accumulator {
+        let (planet, surface) = crate::universe::environment_for(location);
+        let mut game = GameState::default();
+        crate::solve::apply_environment_to_game_state(ctx.prototype, &mut game, planet, surface);
+        a.same_operation(b, &Context::new(ctx.prototype, &game))
+    } else {
+        a.same_operation(b, ctx)
+    }
+}
+
 impl Configuration for LocatedMechanic {
-    fn same_operation(&self, other: &Self, store: &PrototypeStore) -> bool {
+    fn same_operation(&self, other: &Self, ctx: &Context<'_>) -> bool {
         match (self, other) {
             (Self::Local(a), Self::Local(b)) => {
-                a.location == b.location && a.mechanic.same_operation(&b.mechanic, store)
+                a.location == b.location
+                    && same_at(
+                        ctx,
+                        &a.location,
+                        a.mechanic.components(),
+                        b.mechanic.components(),
+                    )
             }
             _ => self == other,
         }
@@ -208,31 +235,35 @@ impl<M> Indexed<'_, M> {
 }
 
 pub(crate) struct Index<'a, M> {
-    store: &'a PrototypeStore,
     buckets: HashMap<Bucket<'a>, Vec<usize>>,
     items: Vec<Indexed<'a, M>>,
 }
 
 impl<'a, M: Configuration> Index<'a, M> {
-    fn new(store: &'a PrototypeStore) -> Self {
+    fn new() -> Self {
         Self {
-            store,
             buckets: HashMap::new(),
             items: Vec::new(),
         }
     }
 
-    fn insert(&mut self, m: &'a M) -> usize {
-        self.insert_at(m.bucket(), Indexed::Borrowed(m))
+    fn insert(&mut self, ctx: &Context<'_>, m: &'a M) -> usize {
+        self.insert_at(m.bucket(), Indexed::Borrowed(m), |a, b| {
+            a.same_operation(b, ctx)
+        })
     }
 
-    fn insert_at(&mut self, key: Bucket<'a>, choice: Indexed<'a, M>) -> usize {
+    fn insert_at(
+        &mut self,
+        key: Bucket<'a>,
+        choice: Indexed<'a, M>,
+        same: impl Fn(&M, &M) -> bool,
+    ) -> usize {
         let entries = self.buckets.entry(key).or_default();
-        if let Some(&id) = entries.iter().find(|&&i| {
-            self.items[i]
-                .value()
-                .same_operation(choice.value(), self.store)
-        }) {
+        if let Some(&id) = entries
+            .iter()
+            .find(|&&i| same(self.items[i].value(), choice.value()))
+        {
             return id;
         }
         let id = self.items.len();
@@ -241,8 +272,8 @@ impl<'a, M: Configuration> Index<'a, M> {
         id
     }
 
-    pub(crate) fn find(&self, m: &M) -> Option<usize> {
-        self.find_by(m.bucket(), |item| item.same_operation(m, self.store))
+    pub(crate) fn find(&self, ctx: &Context<'_>, m: &M) -> Option<usize> {
+        self.find_by(m.bucket(), |item| item.same_operation(m, ctx))
     }
 
     /// A borrowed component row can use the same index as a complete
@@ -259,30 +290,30 @@ impl<'a, M: Configuration> Index<'a, M> {
 /// First occurrences in request order. Scan the enumerator's output without
 /// retaining a key per generated column, even on the full-enumeration path.
 pub(crate) fn additions<'a, 'b, M: Configuration + 'a + 'b>(
-    store: &PrototypeStore,
+    ctx: &Context<'_>,
     requested: impl IntoIterator<Item = &'a M>,
     existing: impl IntoIterator<Item = &'b M>,
 ) -> Vec<&'a M> {
     missing(
-        store,
+        ctx,
         requested.into_iter().map(|m| (m, m)),
         existing,
-        |index, m| index.find(m),
+        |index, m| index.find(ctx, m),
     )
 }
 
 /// Share the append policy between the frozen candidate list and live
 /// component rows. Return a reference or a position chosen by the caller.
 pub(crate) fn missing<'a, M: Configuration + 'a, T, R>(
-    store: &PrototypeStore,
+    ctx: &Context<'_>,
     requested: impl IntoIterator<Item = (&'a M, T)>,
     existing: impl IntoIterator<Item = R>,
     lookup: impl Fn(&Index<'_, M>, R) -> Option<usize>,
 ) -> Vec<T> {
-    let mut index = Index::new(store);
+    let mut index = Index::new();
     let mut missing = Vec::new();
     for (m, value) in requested {
-        if index.insert(m) == missing.len() {
+        if index.insert(ctx, m) == missing.len() {
             missing.push(Some(value));
         }
     }
@@ -305,15 +336,15 @@ pub(crate) fn missing<'a, M: Configuration + 'a, T, R>(
 /// One FIFO per distinct request without allocating a vector per occurrence.
 /// The same policy matches frozen records and directly borrowed World rows.
 pub(crate) fn reservations<'a, M: Configuration, R>(
-    store: &'a PrototypeStore,
+    ctx: &Context<'_>,
     planned: &'a [M],
     lookup: impl Fn(&Index<'_, M>, R) -> Option<usize>,
 ) -> impl FnMut(R) -> Option<usize> {
-    let mut index = Index::new(store);
+    let mut index = Index::new();
     let mut heads: Vec<Option<usize>> = Vec::new();
     let mut next = vec![None; planned.len()];
     for (i, item) in planned.iter().enumerate().rev() {
-        let slot = index.insert(item);
+        let slot = index.insert(ctx, item);
         if slot == heads.len() {
             heads.push(None);
         }
@@ -329,11 +360,11 @@ pub(crate) fn reservations<'a, M: Configuration, R>(
 
 #[cfg(all(test, feature = "highs"))]
 pub(crate) fn assignments<'a, M: Configuration + 'a>(
-    store: &PrototypeStore,
+    ctx: &Context<'_>,
     original: impl Iterator<Item = Option<&'a M>>,
     planned: &[M],
 ) -> Vec<Option<usize>> {
-    let mut take = reservations(store, planned, |index, m| index.find(m));
+    let mut take = reservations(ctx, planned, |index, m| index.find(ctx, m));
     let mut selected = vec![None; planned.len()];
     for (i, entry) in original.enumerate() {
         if let Some(request) = entry.and_then(&mut take) {
@@ -346,12 +377,12 @@ pub(crate) fn assignments<'a, M: Configuration + 'a>(
 /// Exact disabled matches have been removed from generated candidates.
 /// An enabled twin is still a valid manual input. It keeps its entity on commit.
 pub(crate) fn additional_located<'a>(
-    store: &PrototypeStore,
+    ctx: &Context<'_>,
     universe: &'a crate::UniverseFrame,
     generated: &[crate::document::UniverseMechanicEntry],
 ) -> Vec<&'a LocatedMechanic> {
     additions(
-        store,
+        ctx,
         universe
             .mechanics
             .iter()
@@ -386,6 +417,8 @@ mod tests {
     fn matching_agrees_with_direct_comparisons_including_disabled_duplicates_and_bucket_collisions()
     {
         let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
+        let game = GameState::default();
+        let ctx = Context::new(&store, &game);
         let mut state = 41u32;
         let mut next = || {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -406,7 +439,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(
-                assignments(&store, old.iter().map(Option::as_ref), &requested),
+                assignments(&ctx, old.iter().map(Option::as_ref), &requested),
                 expected
             );
             let mut extra = Vec::new();
@@ -415,7 +448,7 @@ mod tests {
                     extra.push(m);
                 }
             }
-            assert_eq!(additions(&store, &requested, old.iter().flatten()), extra);
+            assert_eq!(additions(&ctx, &requested, old.iter().flatten()), extra);
         }
     }
 }

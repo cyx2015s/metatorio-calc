@@ -105,9 +105,9 @@ impl<'a> LocalInputs<'a> {
         local
     }
 
-    pub(crate) fn filter_generated(&self, rows: &mut Vec<LocalActivity>) {
+    pub(crate) fn filter_generated(&self, ctx: &Context<'_>, rows: &mut Vec<LocalActivity>) {
         if !self.exclusions.is_empty() {
-            rows.retain(|m| self.exclusions.find(m).is_none());
+            rows.retain(|m| self.exclusions.find(ctx, m).is_none());
         }
     }
 

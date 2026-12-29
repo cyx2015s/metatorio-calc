@@ -21,8 +21,8 @@ fn retained(p: &mut ProjectDocument, row: &LocalActivity, enabled: bool) {
     });
 }
 
-// Both devices process one unit per second, or half a unit in the
-// physically distinct backup. With the fast row disabled cost must double.
+// The primary device exactly covers the target, the backup covers half.
+// With the fast row disabled cost must double.
 // If enabled, reuse the saved row exactly, including its omitted fields.
 fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
     for enabled in [false, true] {
@@ -31,6 +31,8 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
         for mode in [PlanMode::Optimized, PlanMode::Physical] {
             let mut rt = install(d, draft.clone());
             mode.install(&mut rt);
+            let original =
+                [factory_scope(&rt), universe_scope(&rt)].map(|s| s.row_entity(0).unwrap());
             let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
             assert_eq!(
                 rows.iter()
@@ -50,8 +52,12 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
                 rt.solve_universe(P, U).unwrap().status,
                 cost,
             );
-            for scope in [factory_scope(&rt), universe_scope(&rt)] {
+            for (scope, entity) in [factory_scope(&rt), universe_scope(&rt)]
+                .into_iter()
+                .zip(original)
+            {
                 assert_eq!(scope.len(), if enabled { 1 } else { 2 });
+                assert_eq!(scope.row_entity(0), Some(entity));
                 assert_eq!(scope.row(0).enabled, enabled);
                 assert_eq!(scope.row(0).local(), Some(row.components()));
                 if !enabled {
@@ -60,6 +66,93 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
             }
         }
     }
+}
+
+#[test]
+fn a_fixed_neighbour_count_tracks_only_the_current_effective_estimate() {
+    let mut d = json!({"planet":{"nauvis":{}},"quality":{"normal":{"level":0}},
+        "reactor":{"core":{"consumption":"60W","neighbour_bonus":1,
+            "energy_source":{"type":"void"},"collision_box":[[0,0],[1,1]],
+            "heat_buffer":{"max_temperature":1000,"specific_heat":"1MJ","max_transfer":"1MW",
+                "connections":[{"position":[0,0],"direction":0}]}}}
+    });
+    d["reactor"]["backup"] = d["reactor"]["core"].clone();
+    d["reactor"]["backup"]["consumption"] = json!("30W");
+    let mut p = energy_project(DualVar::Electricity, &[(DualVar::Heat, 180.)]);
+    p.settings.reactor_neighbours = [("core".into(), 2), ("backup".into(), 2)].into();
+    let fixed = LocalActivity::reactor(metatorio_core::ReactorMechanic {
+        reactor: "core".into(),
+        neighbours: Some(2),
+        fuel: None,
+    });
+    // 60 W × (1 + 2) × 1 = 30 W × (1 + 2) × 2. The catalogue fallback is 3.
+    verify(&d, &p, fixed.clone());
+    retained(&mut p, &fixed, false);
+
+    // Override only the factory. A lower estimate is a real alternative:
+    // 60 × (1 + 1) × 1.5 = 180 W. The universe still needs two backups.
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
+        let mut rt = install(&d, p.clone());
+        mode.install(&mut rt);
+        rt.dispatch(AppMessage::Settings {
+            project: P,
+            target: Some(AnalysisScope::Factory(F)),
+            action: SettingAction::replace::<settings::fields::ReactorNeighbours>(
+                [("core".into(), 1), ("backup".into(), 2)].into(),
+            ),
+        })
+        .unwrap();
+        let SolveStatus::Solved { cost, .. } = rt.auto_plan(P, F).unwrap().status else {
+            panic!()
+        };
+        close(cost, 1.5);
+        let UniverseSolveStatus::Solved { cost, .. } = rt.auto_plan_universe(P, U).unwrap().status
+        else {
+            panic!()
+        };
+        close(cost, 2.);
+        let f = factory_scope(&rt);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f.row(0).local(), Some(fixed.components()));
+        assert!(!f.row(0).enabled);
+        assert_eq!(
+            f.row(1).local().unwrap().machine,
+            fixed.components().machine
+        );
+        assert_eq!(f.row(1).local().unwrap().neighbours, Some(&None));
+    }
+}
+
+#[test]
+fn a_solar_cell_is_dormant_only_on_the_actual_site() {
+    let mut d = json!({"planet":{"nauvis":{"surface_properties":{"day-night-cycle":0}}},
+        "quality":{"normal":{"level":0}},
+        "solar-panel":{"panel":{"production":"100W","performance_at_day":1,
+            "performance_at_night":0,"collision_box":[[0,0],[1,1]]}},
+        "accumulator":{"cell":{"energy_source":{"type":"electric","buffer_capacity":"5MJ"}}}
+    });
+    d["solar-panel"]["backup"] = d["solar-panel"]["panel"].clone();
+    d["solar-panel"]["backup"]["production"] = json!("50W");
+    let mut p = energy_project(DualVar::Electricity, &[(DualVar::Electricity, 100.)]);
+    p.factories[0].external_inputs.clear();
+    p.universes[0].external_inputs.clear();
+    let pair = |id: &str| {
+        LocalActivity::solar(metatorio_core::SolarMechanic {
+            solar_panel: "panel".into(),
+            accumulator: id.into(),
+        })
+    };
+    verify(&d, &p, pair("cell"));
+
+    // On the ground equal power, capacity and cost do not make different
+    // installed equipment interchangeable. Keep the second cell available.
+    d["planet"]["nauvis"]["surface_properties"]["day-night-cycle"] = json!(25200);
+    d["accumulator"]["other"] = d["accumulator"]["cell"].clone();
+    retained(&mut p, &pair("cell"), false);
+    let rt = install(&d, p);
+    let rows = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    assert!(!rows.contains(&pair("cell")));
+    assert!(rows.contains(&pair("other")));
 }
 
 #[test]
@@ -142,11 +235,9 @@ fn a_default_is_not_an_arbitrary_grade_or_fuel() {
     let implicit = boiler(None, Some("coal"));
     let explicit = boiler(Some(at(99.75)), Some("coal"));
     assert_ne!(implicit, explicit);
-    let same = |row: &LocalActivity| {
-        implicit
-            .components()
-            .same_operation(row.components(), &store)
-    };
+    let game = metatorio_core::GameState::default();
+    let ctx = metatorio_core::Context::new(&store, &game);
+    let same = |row: &LocalActivity| implicit.components().same_operation(row.components(), &ctx);
     assert!(same(&explicit));
     assert!(!same(&boiler(
         Some(at(99.75_f64.next_down())),
@@ -155,11 +246,10 @@ fn a_default_is_not_an_arbitrary_grade_or_fuel() {
     assert!(!same(&boiler(None, Some("wood"))));
     assert!(!same(&boiler(None, None)));
     let empty = PrototypeStore::load(&json!({})).unwrap();
-    assert!(
-        !implicit
-            .components()
-            .same_operation(explicit.components(), &empty)
-    );
+    assert!(!implicit.components().same_operation(
+        explicit.components(),
+        &metatorio_core::Context::new(&empty, &game)
+    ));
 
     // With a chemical inlet a blank grade accepts a range. Fixing 15 C
     // adds a constraint even though the fluid default also happens to be 15.
@@ -173,7 +263,7 @@ fn a_default_is_not_an_arbitrary_grade_or_fuel() {
     assert!(
         !engine(None)
             .components()
-            .same_operation(engine(Some(at(15))).components(), &store)
+            .same_operation(engine(Some(at(15))).components(), &ctx)
     );
 }
 
