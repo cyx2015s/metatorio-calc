@@ -19,7 +19,7 @@ mod generation;
 #[cfg(feature = "highs")]
 mod witness;
 #[cfg(feature = "highs")]
-pub use generation::GenerationLimits;
+pub use generation::{GenerationLimits, PriceRound};
 mod reduction;
 mod units;
 
