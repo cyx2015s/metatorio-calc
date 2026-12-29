@@ -15,7 +15,7 @@ use metatorio_games::{Games, Provider};
 use metatorio_runtime::{
     factorio::{
         self,
-        processes::{self, Family},
+        processes::{self, Mechanism},
     },
     *,
 };
@@ -26,12 +26,13 @@ fn item(name: &str) -> DualVar {
 }
 
 struct Loop;
-impl Family for Loop {
-    fn modes(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+impl Mechanism for Loop {
+    type Choice = String;
+    fn generate(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
         Ok(vec!["recycle".into()])
     }
 
-    fn expand(&self, _: &CatalogBuilder<'_>, id: &str) -> Result<Process, String> {
+    fn expand(&self, _: &CatalogBuilder<'_>, id: &Self::Choice) -> Result<Process, String> {
         assert_eq!(id, "recycle");
         Ok(Process {
             machine: "sieve".into(),

@@ -29,6 +29,39 @@ pub struct ProcessKey {
     pub revision: u32,
 }
 
+impl ProcessKey {
+    /// Compact keys for named modes, canonical JSON for typed selections.
+    /// A named mode with a leading '{', digit, etc. must never alias an
+    /// object/number in an untagged choice. Use JSON for all such strings.
+    /// No JS Number conversion of an author's 64-bit identifiers.
+    pub fn new<T>(provider: &str, revision: u32, choice: &T) -> Result<Self, String>
+    where
+        T: Serialize + serde::de::DeserializeOwned + PartialEq,
+    {
+        let mut value = serde_json::to_value(choice).map_err(|e| e.to_string())?;
+        value.sort_all_objects();
+        let canonical = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        let round_trip: T = serde_json::from_str(&canonical).map_err(|e| e.to_string())?;
+        if &round_trip != choice {
+            return Err(format!("生产方式 {provider} 的标识无法无损保存"));
+        }
+        let id = match value {
+            serde_json::Value::String(name)
+                if !name.starts_with('"')
+                    && serde_json::from_str::<serde_json::Value>(&name).is_err() =>
+            {
+                name
+            }
+            _ => canonical,
+        };
+        Ok(Self {
+            provider: provider.to_owned(),
+            revision,
+            id,
+        })
+    }
+}
+
 impl std::fmt::Display for ProcessKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}@{}", self.provider, self.id, self.revision)
@@ -304,5 +337,56 @@ impl ProcessMechanic {
             outputs.insert(key.clone(), *output);
         }
         Some((inputs, outputs))
+    }
+}
+
+#[cfg(test)]
+mod selector_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn choice_identity_is_type_sensitive_order_independent_and_lossless() {
+        let key = |choice: Value| ProcessKey::new("dial", 2, &choice).unwrap();
+        for value in [
+            json!(null),
+            json!(true),
+            json!(4),
+            json!({"speed":4}),
+            json!([4]),
+        ] {
+            assert_ne!(key(value.clone()), key(json!(value.to_string())));
+        }
+        assert_ne!(key(json!("fast")), key(json!("\"fast\"")));
+        let large = 9_007_199_254_740_993_u64;
+        let a = key(json!({"id":large,"speed":3}));
+        assert_eq!(a, key(json!({"speed":3,"id":large})));
+        assert_ne!(a, key(json!({"id":large-1,"speed":3})));
+        assert_eq!(
+            a,
+            serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap()
+        );
+        assert!(a.id.contains(&large.to_string()));
+    }
+
+    #[test]
+    fn rejects_a_choice_with_unsaved_operating_state() {
+        #[derive(PartialEq, Serialize, Deserialize)]
+        struct Lossy {
+            name: String,
+            #[serde(skip)]
+            speed: u8,
+        }
+        assert!(
+            ProcessKey::new(
+                "dial",
+                2,
+                &Lossy {
+                    name: "high".into(),
+                    speed: 2
+                }
+            )
+            .is_err()
+        );
     }
 }

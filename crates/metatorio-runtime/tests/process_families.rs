@@ -18,7 +18,7 @@ use metatorio_runtime::{
     analysis::{Budget, Indicator},
     factorio::{
         self,
-        processes::{self, Family},
+        processes::{self, Mechanism},
     },
     solve::PlanMethod,
     *,
@@ -63,26 +63,35 @@ struct Sorter {
     fault: &'static str,
 }
 
-impl Family for Sorter {
-    fn modes(&self, source: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Drive {
+    Fast,
+    Quiet,
+}
+
+impl Mechanism for Sorter {
+    type Choice = Drive;
+    fn generate(&self, source: &CatalogBuilder<'_>) -> Result<Vec<Drive>, String> {
         if source.catalog().entity("sorter").is_none() {
             return Ok(vec![]);
         }
-        let second = if self.fault == "duplicate" {
-            "fast"
-        } else {
-            "quiet"
-        };
-        Ok(vec!["fast".into(), second.into()])
+        Ok(vec![
+            Drive::Fast,
+            if self.fault == "duplicate" {
+                Drive::Fast
+            } else {
+                Drive::Quiet
+            },
+        ])
     }
 
-    fn expand(&self, _: &CatalogBuilder<'_>, id: &str) -> Result<Process, String> {
+    fn expand(&self, _: &CatalogBuilder<'_>, drive: &Drive) -> Result<Process, String> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        let (q, watts) = match id {
-            "fast" => (3., 3e6),
-            "quiet" if self.fault == "missing" => return Err("incomplete".into()),
-            "quiet" => (1., 0.5e6),
-            _ => return Err("unknown".into()),
+        let (q, watts) = match drive {
+            Drive::Fast => (3., 3e6),
+            Drive::Quiet if self.fault == "missing" => return Err("incomplete".into()),
+            Drive::Quiet => (1., 0.5e6),
         };
         let mut p = Process {
             machine: "sorter".into(),
@@ -484,11 +493,12 @@ fn disabled_contributions_do_not_execute_or_leak_into_another_family() {
 }
 
 struct Heater;
-impl Family for Heater {
-    fn modes(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+impl Mechanism for Heater {
+    type Choice = String;
+    fn generate(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
         Ok(vec!["vapor".into()])
     }
-    fn expand(&self, _: &CatalogBuilder<'_>, _: &str) -> Result<Process, String> {
+    fn expand(&self, _: &CatalogBuilder<'_>, _: &Self::Choice) -> Result<Process, String> {
         Ok(Process {
             machine: "sorter".into(),
             watts: 0.,
@@ -562,11 +572,12 @@ fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
 #[test]
 fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
     struct RareReturn;
-    impl Family for RareReturn {
-        fn modes(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
+    impl Mechanism for RareReturn {
+        type Choice = String;
+        fn generate(&self, _: &CatalogBuilder<'_>) -> Result<Vec<String>, String> {
             Ok(vec!["precise".into()])
         }
-        fn expand(&self, _: &CatalogBuilder<'_>, _: &str) -> Result<Process, String> {
+        fn expand(&self, _: &CatalogBuilder<'_>, _: &Self::Choice) -> Result<Process, String> {
             let rare = DualVar::Item(metatorio_core::IdWithQuality::new("die", "rare"));
             Ok(Process {
                 machine: "sorter".into(),
