@@ -184,11 +184,7 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
     let switch = AppMessage::edit(
         PROJECT,
         UNIVERSE,
-        ScopeAction::ReplaceMechanic(MechanicReplacement {
-            mechanic: ROW,
-            kind: MechanicKind::Solar,
-            fields: vec![],
-        }),
+        NewMechanic::new(MechanicKind::Solar).replace(ROW),
     );
     assert!(state.dispatch(switch.clone()).unwrap().changed);
     assert!(!state.dispatch(switch).unwrap().changed);
@@ -268,12 +264,15 @@ fn replace_local(
     kind: MechanicKind,
     fields: Vec<MechanicAction>,
 ) -> AppMessage {
-    let row = MechanicReplacement {
-        mechanic: ROW,
-        kind,
-        fields,
-    };
-    AppMessage::edit(PROJECT, target, ScopeAction::ReplaceMechanic(row))
+    AppMessage::edit(
+        PROJECT,
+        target,
+        NewMechanic {
+            kind: kind.into(),
+            fields,
+        }
+        .replace(ROW),
+    )
 }
 
 const BOTH: [AnalysisScope; 2] = [
@@ -687,4 +686,120 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
         rt.redo().unwrap();
         assert_eq!(rt.state().production(entity), Some(updated));
     }
+}
+
+#[test]
+fn changing_between_cargo_and_local_reseeds_only_owned_columns() {
+    use metatorio_runtime::state::{mechanism::Item, read::ReadContent};
+    let mut runtime = Runtime::new();
+    runtime.replace_workspace(session()).unwrap();
+    let scope = AnalysisScope::Universe(UNIVERSE);
+    let edit = |new: NewMechanic| AppMessage::edit(PROJECT, scope, new.replace(ROW));
+    let payload = IdWithQuality::new("cargo", "rare");
+    let drop = NewMechanic::new(Transport::OrbitalDrop)
+        .with(MechanicAction::Select(SelectionEdit::Item(payload.clone())));
+    let initial = runtime.state().read_snapshot();
+    let entity = initial
+        .scope(PROJECT, scope)
+        .unwrap()
+        .row_entity(0)
+        .unwrap();
+    let guard = runtime.edit_guard(PROJECT).unwrap();
+    // The other owner has an identically numbered row and no site. The
+    // universe row is in space. Neither can host a shipment.
+    for target in BOTH {
+        let cmd = AppMessage::edit(PROJECT, target, drop.clone().replace(ROW));
+        assert!(runtime.dispatch_checked(&guard, cmd).is_err());
+        assert!(initial.is_current(runtime.state()));
+    }
+    let location = Location::planet("coast");
+    runtime
+        .dispatch(universe(UniverseAction::SetMechanicLocation {
+            mechanic: ROW,
+            location: location.clone(),
+        }))
+        .unwrap();
+    let old = runtime.state().read_snapshot();
+    let at = old.scope(PROJECT, scope).unwrap();
+    let guard = runtime.edit_guard(PROJECT).unwrap();
+    let receipt = runtime
+        .dispatch_checked(&guard, edit(drop.clone()))
+        .unwrap();
+    assert!(receipt.changed && receipt.created.mechanics.is_empty());
+    let loaded = runtime.state().read_snapshot();
+    let cargo = loaded.scope(PROJECT, scope).unwrap();
+    assert_eq!(cargo.row_entity(0), Some(entity));
+    assert_ne!(cargo.mechanic_version(ROW), at.mechanic_version(ROW));
+    assert!(
+        matches!(cargo.row(0).content, ReadContent::Cargo(Transport::OrbitalDrop, item) if *item == payload)
+    );
+    assert_eq!(cargo.row(0).location, Some(&location));
+    assert!(!cargo.row(0).enabled);
+    assert_eq!(
+        loaded.world().get::<Caption>(entity),
+        Some(&Caption("orbit"))
+    );
+    assert!(loaded.world().get::<Machine>(entity).is_none());
+    assert!(loaded.world().get::<InstalledModules>(entity).is_none());
+    assert!(loaded.world().get::<FuelSlot>(entity).is_none());
+    assert!(runtime.state().production(entity).is_none());
+    assert!(!runtime.dispatch(edit(drop)).unwrap().changed);
+    let restore = edit(NewMechanic::new(MechanicKind::Solar));
+    assert_eq!(
+        runtime
+            .dispatch_checked(&guard, restore.clone())
+            .unwrap_err()
+            .code,
+        "stale-edit"
+    );
+    assert!(loaded.is_current(runtime.state()));
+    let failed = edit(
+        NewMechanic::new(MechanicKind::Solar).with(MechanicAction::SetTemperature(
+            TemperatureEdit::Input(Some(120.into())),
+        )),
+    );
+    assert!(runtime.dispatch(failed).is_err());
+    assert!(loaded.is_current(runtime.state()));
+
+    runtime.dispatch(restore).unwrap();
+    let after = runtime.state().read_snapshot();
+    let local = after.scope(PROJECT, scope).unwrap();
+    assert_eq!(local.row_entity(0), Some(entity));
+    assert_eq!(local.row(0).local().unwrap().kind, MechanicKind::Solar);
+    assert_eq!(local.row(0).location, Some(&location));
+    assert!(!local.row(0).enabled);
+    assert_eq!(
+        after.world().get::<Caption>(entity),
+        Some(&Caption("orbit"))
+    );
+    assert!(after.world().get::<Transport>(entity).is_none());
+    assert!(after.world().get::<Item>(entity).is_none());
+    assert!(after.world().get::<Machine>(entity).is_some());
+    assert_eq!(
+        after
+            .scope(PROJECT, FACTORY.into())
+            .unwrap()
+            .row(0)
+            .editor_row(),
+        initial
+            .scope(PROJECT, FACTORY.into())
+            .unwrap()
+            .row(0)
+            .editor_row()
+    );
+    let visible = |runtime: &Runtime| {
+        runtime
+            .state()
+            .read_scope(PROJECT, scope)
+            .unwrap()
+            .row(0)
+            .editor_row()
+    };
+    runtime.undo().unwrap();
+    assert_eq!(visible(&runtime), cargo.row(0).editor_row());
+    runtime.undo().unwrap();
+    assert_eq!(visible(&runtime), at.row(0).editor_row());
+    runtime.redo().unwrap();
+    runtime.redo().unwrap();
+    assert_eq!(visible(&runtime), local.row(0).editor_row());
 }

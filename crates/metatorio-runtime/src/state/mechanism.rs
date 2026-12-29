@@ -181,6 +181,13 @@ macro_rules! columns {
                 $(&& a.same_components::<$column>(b))+
         }
 
+        /// Clear only the components owned by a local template when
+        /// switching to cargo. Unrelated extension data stays attached.
+        pub(super) fn clear_local(world: &mut World, entity: Entity) {
+            world.remove::<MechanicKind>(entity);
+            $( world.remove::<$column>(entity); )+
+        }
+
         /// Replace local roles only. Leave identity, location, enabled state
         /// and independently registered components on the same entity.
         pub(super) fn write_components(

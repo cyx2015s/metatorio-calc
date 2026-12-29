@@ -3697,32 +3697,30 @@ export type MechanicPreview_Serialize = {
 };
 
 /**
- *  在同一实体上重建本地生产内容。先按 kind 初始化空行，
+ *  在同一实体上重建生产或运输内容。先按模板初始化组件，
  *  与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
  *  任一字段或最终配置不合法时，整次替换回滚。
  */
 export type MechanicReplacement = MechanicReplacement_Serialize | MechanicReplacement_Deserialize;
 
 /**
- *  在同一实体上重建本地生产内容。先按 kind 初始化空行，
+ *  在同一实体上重建生产或运输内容。先按模板初始化组件，
  *  与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
  *  任一字段或最终配置不合法时，整次替换回滚。
  */
 export type MechanicReplacement_Deserialize = {
 	mechanic: MechanicId,
-	kind: MechanicKind,
-	fields: MechanicAction_Deserialize[],
+	with: NewMechanic_Deserialize,
 };
 
 /**
- *  在同一实体上重建本地生产内容。先按 kind 初始化空行，
+ *  在同一实体上重建生产或运输内容。先按模板初始化组件，
  *  与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
  *  任一字段或最终配置不合法时，整次替换回滚。
  */
 export type MechanicReplacement_Serialize = {
 	mechanic: MechanicId,
-	kind: MechanicKind,
-	fields: MechanicAction_Serialize[],
+	with: NewMechanic_Serialize,
 };
 
 export type MechanicSolution = MechanicSolution_Serialize | MechanicSolution_Deserialize;

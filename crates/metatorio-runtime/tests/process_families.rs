@@ -315,14 +315,14 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         rt.dispatch(AppMessage::edit(
             P,
             F,
-            ScopeAction::ReplaceMechanic(MechanicReplacement {
-                mechanic: id,
-                kind: MechanicKind::Process,
+            NewMechanic {
+                kind: MechanicKind::Process.into(),
                 fields: vec![
                     MechanicAction::Select(SelectionEdit::Process(key("quiet"))),
                     MechanicAction::Select(SelectionEdit::Process(key("fast")))
                 ],
-            })
+            }
+            .replace(id)
         ))
         .is_err()
     );

@@ -120,11 +120,11 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
         .dispatch(AppMessage::edit(
             P,
             U,
-            ScopeAction::ReplaceMechanic(MechanicReplacement {
-                mechanic: MechanicId(5),
-                kind: MechanicKind::Recipe,
+            NewMechanic {
+                kind: MechanicKind::Recipe.into(),
                 fields,
-            }),
+            }
+            .replace(MechanicId(5)),
         ))
         .unwrap_err();
     assert!(error.to_string().contains("热值"));

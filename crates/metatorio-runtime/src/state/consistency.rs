@@ -8,32 +8,6 @@ use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
 use metatorio_data::{MiningDrillComponent, RecipeComponent, ResourceEntityComponent};
 
 impl Edit<'_> {
-    pub(super) fn replace_mechanic(
-        &mut self,
-        project: ProjectId,
-        scope: AnalysisScope,
-        replacement: crate::MechanicReplacement,
-        store: Option<&PrototypeStore>,
-    ) -> Result<Outcome, RuntimeError> {
-        let crate::MechanicReplacement {
-            mechanic,
-            kind,
-            fields,
-        } = replacement;
-        let changed =
-            self.edit_production((project, scope, mechanic), |w, id, owner, before| {
-                let before = before.ok_or(RuntimeError::InvalidOperation(
-                    "不能将轨道货运替换为本地生产",
-                ))?;
-                let defaults = kind.defaults().ok_or(RuntimeError::UnsupportedMechanic)?;
-                mechanism::write_components(w, id, defaults);
-                configure(w, id, owner, mechanic, fields, store)?;
-                let after = mechanism::query(w, id).expect("configured production row");
-                Ok(after != before)
-            })?;
-        Ok(Outcome::solve_if(changed, project, scope))
-    }
-
     /// The same controls edit an ordinary row and a local row in a universe.
     pub(super) fn edit_mechanic(
         &mut self,

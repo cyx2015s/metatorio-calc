@@ -38,7 +38,7 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 | `get_planning_state` 传 `{}` | 工作区项目索引、最新动作标签 `history` 及对应的 `history_cursor` |
 | 仅传 `project` | 项目默认设置和偏好、工厂与宇宙索引、导入提示 `import_notices` |
 | 传 `project` 和 `factory` 或 `universe` | 普通工厂的 `factory_document` 或宇宙工厂的 `universe`。另见 `effective` 里的生效值和文档里 `overrides` 的本地字段 |
-| 再加 `mechanic` | 指定行的配置和展开明细，供核对品质、温度、地点和单位流量 |
+| 再加 `mechanic` | `target` 指明作用域。`mechanic` 与该行在列表中的组件形状相同。`controls` 提供设备联动条件，`expansion` 是每秒展开，草稿为 `null`，失败返回 `error`，完成后查看 `inputs` 和 `outputs`，流量均为正数，跨地点流各自附带 `location`。两表同时为空也可能是合法的零净流 |
 | 同时传 `mechanic` 和 `picker` | 只查该行字段的可选项，不必先配齐其他字段或运行求解 |
 | 指定工厂或宇宙并加 `recompute: true` | 同步重算当前生产线。若返回 `stale-read`，丢弃混合版本的读取，重新发起查询 |
 
@@ -72,9 +72,9 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 
 | 要做的事 | `scope` | `action` 中的地址和动作 |
 | --- | --- | --- |
-| 两类工厂共有的改名、严格供给或消耗、预算、机制编辑和排序、设置继承、清理、求解 | `edit` | `project`、`target`、`action`。`target` 只能是 `{"factory":2}` 或 `{"universe":3}` 之一 |
-| 普通工厂的环境、新建机制、流表 | `factory` | `project`、`factory`、`action`。动作是 `context`、`add-mechanic` 或 `table` |
-| 宇宙工厂的新建本地机制、运输和地点、流表 | `universe` | `project`、`universe`、`action`。动作是 `add-mechanic`、`add-rocket-export`、`add-orbital-drop`、`set-mechanic-location` 或 `table` |
+| 两类工厂共有的改名、严格供给或消耗、预算、机制新增、替换、编辑和排序、设置继承、清理、求解 | `edit` | `project`、`target`、`action`。`target` 只能是 `{"factory":2}` 或 `{"universe":3}` 之一 |
+| 普通工厂的环境、流表 | `factory` | `project`、`factory`、`action`。动作是 `context` 或 `table` |
+| 宇宙工厂的机制地点、流表 | `universe` | `project`、`universe`、`action`。动作是 `set-mechanic-location` 或 `table` |
 | 项目改名、绑定游戏数据、创建、克隆、排序或移除工厂 | `project` | `project`、`action` |
 | 修改内置设置的项目默认值或工厂覆盖 | `settings` | `project`、`target`、`action`。`target` 必填，项目传 `null`，工厂传 `{"factory":2}` 或 `{"universe":3}`。最内层直接传设置动作 |
 | 只读分析的显示参数、禁用检查发现的冲突设备 | `inspection`、`disable-incompatible` | 按各自的输入结构传 `project` 和 `target`。`inspection` 修改项目默认值时显式传 `target: null` |
@@ -113,7 +113,7 @@ await call("dispatch", {
 })
 ```
 
-旧客户端迁移时，请将两类工厂的共用动作移到 `edit`，包括宇宙工厂改名。新建机制使用各自的 `add-mechanic`。目标、表达式和外供编辑都要放在 `table` 内。
+两类工厂的共用动作都在 `edit` 下。新增、替换、调整组件分别使用 `add-mechanic`、`replace-mechanic` 和 `mechanic`。目标、表达式和外供编辑放在 `table` 内。
 
 ### 机制与顺序
 
@@ -138,15 +138,15 @@ await call("dispatch", {
 
 若任一步返回 `stale-edit`，重新读取并试算。不同作用域内的相同编号可能指向不同的行。参见[试算和提交对照](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
 
-下面的 `dispatch` 示例为宇宙工厂在 Nauvis 新建一个空配方行。普通工厂用 `"scope":"factory"` 和 `"factory":2`，内层动作简化为 `{"add-mechanic":{"kind":"recipe","fields":[]}}`。推荐返回的 `preset` 可原样作为新增内容，`fields` 中的设备和温度等设置会一起提交或一起回滚。
+下面的 `dispatch` 示例为宇宙工厂在 Nauvis 新建一个空配方行。普通工厂改用 `"target":{"factory":2}` 并省略 `location`。推荐返回的 `preset` 可原样作为 `add-mechanic.mechanic`，其中的设备和温度等设置会一起提交或一起回滚。
 
 ```json
 {
   "message": {
-    "scope": "universe",
+    "scope": "edit",
     "action": {
       "project": 1,
-      "universe": 3,
+      "target": { "universe": 3 },
       "action": {
         "add-mechanic": {
           "location": { "kind": "planet", "name": "nauvis" },
@@ -175,6 +175,7 @@ await call("dispatch", {
 }
 ```
 
+- 要替换第 7 行，在同一地址发送 `{"replace-mechanic":{"mechanic":7,"with":{"kind":"recipe","fields":[]}}}`。`with` 接受与新增相同的模板。行 ID、顺序、地点、启用状态和扩展组件保留。原生产配置会重置。宇宙工厂的星球行还可用 `rocket-export` 或 `orbital-drop`，必须给一项 `select`，角色为 `item` 且包括品质。草稿不能代替货物或脚本工作点。
 - 改名用 `{"set-name":{"name":"轨道加工"}}`，启停机制用 `{"mechanic-list":{"set-enabled":{"mechanic":7,"enabled":false}}}`，都放入 `edit` 的内层 `action`。
 - 合并拖动若干行时，用 `{"mechanic-list":{"set-order":{"mechanics":[9,7,8]}}}` 一次提交包含所有机制（含停用行）的唯一 ID 排列。遗漏、重复、外来或歧义 ID 都会使整次编辑失败。纯重排不触发求解，顺序有变化时可一次撤销。单行移动仍可用 `reorder`。
 - 批量复制设置或恢复继承用 `edit`，最内层动作是 `localize-settings` 或 `inherit-settings`，只接受具体工厂。修改设置值用 `settings`，例如 `{"set-value":{"field":"time_scale","value":"minutes"}}`。见[项目默认值与工厂覆盖](settings-scopes.md)。

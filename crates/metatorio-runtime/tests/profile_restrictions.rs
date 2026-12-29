@@ -195,17 +195,23 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
                 serde_json::from_value(row.clone()).unwrap();
             let recipe = activity.components();
             assert_eq!(recipe.kind, MechanicKind::Recipe);
-            universe(ScopeAction::ReplaceMechanic(MechanicReplacement {
-                mechanic: LOCAL,
-                kind: MechanicKind::Recipe,
-                fields: vec![
-                    MechanicAction::Select(SelectionEdit::Recipe(recipe.recipe.unwrap().clone())),
-                    MechanicAction::Select(SelectionEdit::Machine(recipe.machine.unwrap().clone())),
-                    MechanicAction::Module(ModuleAction::ReplaceConfig {
-                        config: recipe.modules.unwrap().clone().into(),
-                    }),
-                ],
-            }))
+            universe(
+                NewMechanic {
+                    kind: MechanicKind::Recipe.into(),
+                    fields: vec![
+                        MechanicAction::Select(SelectionEdit::Recipe(
+                            recipe.recipe.unwrap().clone(),
+                        )),
+                        MechanicAction::Select(SelectionEdit::Machine(
+                            recipe.machine.unwrap().clone(),
+                        )),
+                        MechanicAction::Module(ModuleAction::ReplaceConfig {
+                            config: recipe.modules.unwrap().clone().into(),
+                        }),
+                    ],
+                }
+                .replace(LOCAL),
+            )
         };
         reject(rt.dispatch(edit(&stale)), key);
         assert_eq!(rt.state().checkpoint(), disabled);

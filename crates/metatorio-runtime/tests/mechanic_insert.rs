@@ -330,11 +330,11 @@ fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order(
             AppMessage::edit(
                 P,
                 scope,
-                ScopeAction::ReplaceMechanic(MechanicReplacement {
-                    mechanic: id,
-                    kind: MechanicKind::Recipe,
+                NewMechanic {
+                    kind: MechanicKind::Recipe.into(),
                     fields,
-                }),
+                }
+                .replace(id),
             )
         };
         assert!(
@@ -387,17 +387,9 @@ fn a_provider_choice_is_required_for_both_insert_and_in_place_replacement() {
         ] {
             let new = NewMechanic {
                 kind: MechanicKind::Process.into(),
-                fields: fields.clone(),
-            };
-            let replacement = MechanicReplacement {
-                mechanic: recipe,
-                kind: MechanicKind::Process,
                 fields,
             };
-            for action in [
-                new.at(location.clone()),
-                ScopeAction::ReplaceMechanic(replacement),
-            ] {
+            for action in [new.clone().at(location.clone()), new.replace(recipe)] {
                 assert!(
                     rt.dispatch_checked(&guard, AppMessage::edit(P, scope, action))
                         .is_err()
@@ -413,4 +405,62 @@ fn a_provider_choice_is_required_for_both_insert_and_in_place_replacement() {
             .mechanics[0];
         assert_eq!(id.0, recipe.0 + 1);
     }
+}
+
+#[test]
+fn replacing_a_recipe_with_cargo_and_back_reuses_the_site_and_quality_index() {
+    use metatorio_core::Transport;
+    let mut rt = runtime();
+    let home = Location::planet("home");
+    let receipt = rt
+        .dispatch(create(U, Some(home.clone()), choose()))
+        .unwrap();
+    let id = receipt.created.mechanics[0];
+    let edit = |new: NewMechanic| AppMessage::edit(P, U, new.replace(id));
+    let limit = |rt: &Runtime| rt.effective_quality_limit(P, Some(U)).unwrap();
+    let snapshot = rt.state().read_snapshot();
+    let before = snapshot.scope(P, U).unwrap().row(0).editor_row();
+    assert_eq!(limit(&rt).as_deref(), Some("rare"));
+    let export = |item| {
+        edit(
+            NewMechanic::new(Transport::RocketExport)
+                .with(MechanicAction::Select(SelectionEdit::Item(item))),
+        )
+    };
+    for bad in ["unknown".into(), IdWithQuality::new("gear", "retired")] {
+        assert!(rt.dispatch(export(bad)).is_err());
+        assert!(snapshot.is_current(rt.state()));
+    }
+    rt.dispatch(export("gear".into())).unwrap();
+    // Raising a limit is persistent. After the rare reference disappears
+    // an explicit reduction must stick, even on this same World entity.
+    assert_eq!(limit(&rt).as_deref(), Some("rare"));
+    rt.dispatch(AppMessage::Settings {
+        project: P,
+        target: None,
+        action: SettingAction::replace::<metatorio_runtime::settings::fields::QualityLimit>(Some(
+            "normal".into(),
+        )),
+    })
+    .unwrap();
+    assert_eq!(limit(&rt).as_deref(), Some("normal"));
+    let shipped = rt.state().read_snapshot();
+    let row = shipped.scope(P, U).unwrap().row(0).editor_row();
+    assert_eq!(row.location, Some(home));
+    assert_eq!(row.id, id);
+    assert_eq!(row.mechanic.item, Some("gear".into()));
+    assert!(row.mechanic.machine.is_none());
+    assert_eq!(row.mechanic.kind, Transport::RocketExport.into());
+    let reload = Runtime::from_document(shipped.export_document()).unwrap();
+    assert_eq!(
+        reload.state().read_scope(P, U).unwrap().row(0).editor_row(),
+        row
+    );
+    rt.dispatch(edit(NewMechanic::new(MechanicKind::Recipe).with(choose())))
+        .unwrap();
+    assert_eq!(limit(&rt).as_deref(), Some("rare"));
+    assert_eq!(
+        rt.state().read_scope(P, U).unwrap().row(0).editor_row(),
+        before
+    );
 }

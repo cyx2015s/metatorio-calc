@@ -278,20 +278,22 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
         .universe_entry(0)
         .unwrap()
         .mechanic;
-    rejected(rt.dispatch(universe(ScopeAction::ReplaceMechanic(
-        MechanicReplacement {
-            mechanic: U_ROW,
-            kind: MechanicKind::Recipe,
-            fields: vec![
-                MechanicAction::Select(SelectionEdit::Recipe(
-                    old.components().recipe.unwrap().clone(),
-                )),
-                MechanicAction::Select(SelectionEdit::Machine(
-                    old.components().machine.unwrap().clone(),
-                )),
-            ],
-        },
-    ))));
+    rejected(
+        rt.dispatch(universe(
+            NewMechanic {
+                kind: MechanicKind::Recipe.into(),
+                fields: vec![
+                    MechanicAction::Select(SelectionEdit::Recipe(
+                        old.components().recipe.unwrap().clone(),
+                    )),
+                    MechanicAction::Select(SelectionEdit::Machine(
+                        old.components().machine.unwrap().clone(),
+                    )),
+                ],
+            }
+            .replace(U_ROW),
+        )),
+    );
     rejected(
         rt.solve_snapshot_inputs(P, F)
             .unwrap()

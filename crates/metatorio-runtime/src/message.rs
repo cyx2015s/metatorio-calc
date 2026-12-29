@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::AnalysisScope;
 use crate::document::{
-    AutoBeaconPlan, BeaconLayoutStrategy, InfiniteTechLevel, MechanicKind, RecipeProductivity,
+    AutoBeaconPlan, BeaconLayoutStrategy, InfiniteTechLevel, RecipeProductivity,
 };
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
@@ -488,6 +488,15 @@ impl NewMechanic {
         self
     }
 
+    /// Reconfigure one existing row in place, keeping its location, state
+    /// and independent components. No new ID is allocated.
+    pub fn replace(self, mechanic: MechanicId) -> ScopeAction {
+        ScopeAction::ReplaceMechanic(MechanicReplacement {
+            mechanic,
+            with: self,
+        })
+    }
+
     pub fn at(self, location: Option<Location>) -> ScopeAction {
         ScopeAction::AddMechanic {
             location,
@@ -584,7 +593,7 @@ pub enum TemperatureEdit {
     Heat(Option<f64>),
 }
 
-/// 在同一实体上重建本地生产内容。先按 kind 初始化空行，
+/// 在同一实体上重建生产或运输内容。先按模板初始化组件，
 /// 与新建共用配置规则。先选设备，省略时按工作内容应用工厂偏好，再按顺序写入其余字段。
 /// 任一字段或最终配置不合法时，整次替换回滚。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -592,8 +601,9 @@ pub enum TemperatureEdit {
 #[serde(deny_unknown_fields)]
 pub struct MechanicReplacement {
     pub mechanic: MechanicId,
-    pub kind: MechanicKind,
-    pub fields: Vec<MechanicAction>,
+    #[serde(deserialize_with = "named_input")]
+    #[cfg_attr(feature = "specta", specta(type = NewMechanic))]
+    pub with: NewMechanic,
 }
 
 // Fuel is internally tagged. Serde buffers those variants, hiding ignored

@@ -1862,13 +1862,7 @@ mod tests {
                 mechanic,
                 action: MechanicAction::Select(SelectionEdit::Item(Default::default())),
             }),
-            edit(crate::ScopeAction::ReplaceMechanic(
-                crate::MechanicReplacement {
-                    mechanic,
-                    kind: MechanicKind::Recipe,
-                    fields: Vec::new(),
-                },
-            )),
+            edit(crate::NewMechanic::new(MechanicKind::Recipe).replace(mechanic)),
             edit(crate::ScopeAction::Mechanic {
                 mechanic,
                 action: MechanicAction::Select(SelectionEdit::Recipe(Default::default())),

@@ -15,20 +15,13 @@ impl<'a> ReadRow<'a> {
         }
     }
 
-    /// Install on a fresh, keyed entity. A local row and a shipment
-    /// cannot replace one another during subsequent edits.
+    /// Install on a fresh, keyed entity.
     pub(super) fn put(self, w: &mut World, entity: Entity) {
         w.insert(entity, Enabled(self.enabled));
         if let Some(location) = self.location {
             w.insert(entity, location.clone());
         }
-        match self.content {
-            ReadContent::Local(fields) => mechanism::write_components(w, entity, fields),
-            ReadContent::Cargo(transport, item) => {
-                w.insert(entity, transport);
-                w.insert(entity, mechanism::Item::new(item.clone()));
-            }
-        }
+        self.content.install(w, entity);
     }
 
     /// The caller publishes order and quality counts after a successful
@@ -37,6 +30,18 @@ impl<'a> ReadRow<'a> {
         let entity = spawn_key(w, parent, self.id, rev);
         self.put(w, entity);
         entity
+    }
+}
+
+impl ReadContent<'_> {
+    fn install(self, w: &mut World, entity: Entity) {
+        match self {
+            ReadContent::Local(fields) => mechanism::write_components(w, entity, fields),
+            ReadContent::Cargo(transport, item) => {
+                w.insert(entity, transport);
+                w.insert(entity, mechanism::Item::new(item.clone()));
+            }
+        }
     }
 }
 
@@ -179,21 +184,61 @@ impl Edit<'_> {
     pub(in crate::state) fn edit_production(
         &mut self,
         key: row::Key,
-        edit: impl FnOnce(
-            &mut World,
-            Entity,
-            Entity,
-            Option<MechanicComponents<'_>>,
-        ) -> Result<bool, RuntimeError>,
+        edit: impl FnOnce(&mut World, Entity, Entity, &World) -> Result<bool, RuntimeError>,
     ) -> Result<bool, RuntimeError> {
         let (owner, index, id) = self.row_owner(key)?;
-        let previous = self.state.production(id);
-        if !edit(&mut self.world.w, id, owner, previous)? {
+        if !edit(&mut self.world.w, id, owner, self.state.world())? {
             return Ok(false);
         }
         quality::change_row(self.state.world(), &mut self.world.w, owner, id);
         self.row_changed(key, owner, index, id);
         Ok(true)
+    }
+
+    /// Re-seed the same entity with the same template that insertion
+    /// would use. Keep identity, order, enabled, site and third-party data.
+    pub(in crate::state) fn replace_mechanic(
+        &mut self,
+        project: ProjectId,
+        scope: AnalysisScope,
+        replacement: crate::MechanicReplacement,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Outcome, RuntimeError> {
+        let crate::MechanicReplacement {
+            mechanic,
+            with: new,
+        } = replacement;
+        let changed =
+            self.edit_production((project, scope, mechanic), |w, id, owner, previous| {
+                let before = read::row_reader(previous)(id);
+                let content = new
+                    .kind
+                    .initial()
+                    .ok_or(RuntimeError::UnsupportedMechanic)?;
+                if matches!(content, ReadContent::Cargo(..)) {
+                    let site = before
+                        .location
+                        .ok_or(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"))?;
+                    crate::validate::cargo_site(site)?;
+                    crate::validate::validate_location(store, site)?;
+                }
+                // Local and cargo templates share Item, but the role can
+                // disappear entirely (e.g. orbital drop -> generator).
+                match (before.content, content) {
+                    (ReadContent::Local(_), ReadContent::Cargo(..)) => {
+                        mechanism::clear_local(w, id)
+                    }
+                    (ReadContent::Cargo(..), ReadContent::Local(_)) => {
+                        w.remove::<Transport>(id);
+                        w.remove::<mechanism::Item>(id);
+                    }
+                    _ => {}
+                }
+                content.install(w, id);
+                consistency::configure(w, id, owner, mechanic, new.fields, store)?;
+                Ok(before.content != read::row_reader(w)(id).content)
+            })?;
+        Ok(Outcome::solve_if(changed, project, scope))
     }
 
     pub(in crate::state) fn set_location(

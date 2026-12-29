@@ -179,13 +179,13 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
     let edit = AppMessage::edit(
         P,
         U,
-        ScopeAction::ReplaceMechanic(MechanicReplacement {
-            mechanic: MechanicId(5),
-            kind: MechanicKind::Generator,
+        NewMechanic {
+            kind: MechanicKind::Generator.into(),
             fields: vec![MechanicAction::Select(SelectionEdit::Machine(
                 IdWithQuality::new("new-generator", "rare"),
             ))],
-        }),
+        }
+        .replace(MechanicId(5)),
     );
     assert!(rt.dispatch(edit).unwrap_err().to_string().contains("rare"));
     assert_eq!(rt.state().checkpoint(), before);
@@ -233,13 +233,13 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
     let edit = AppMessage::edit(
         P,
         U,
-        ScopeAction::ReplaceMechanic(MechanicReplacement {
-            mechanic: MechanicId(5),
-            kind: MechanicKind::Generator,
+        NewMechanic {
+            kind: MechanicKind::Generator.into(),
             fields: vec![MechanicAction::Select(SelectionEdit::Machine(
                 "assembler".into(),
             ))],
-        }),
+        }
+        .replace(MechanicId(5)),
     );
     assert!(
         rt.dispatch(edit)
@@ -325,23 +325,16 @@ fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
         ] {
             let burner = select("new-generator");
             for fields in [vec![inlet.clone(), burner.clone()], vec![burner, inlet]] {
-                let row = MechanicReplacement {
-                    mechanic: if scope == Factory(F) {
-                        MechanicId(4)
-                    } else {
-                        MechanicId(5)
-                    },
-                    kind: MechanicKind::Generator,
+                let id = if scope == Factory(F) {
+                    MechanicId(4)
+                } else {
+                    MechanicId(5)
+                };
+                let row = NewMechanic {
+                    kind: MechanicKind::Generator.into(),
                     fields,
                 };
-                let message = match scope {
-                    Factory(factory) => {
-                        AppMessage::edit(P, factory, ScopeAction::ReplaceMechanic(row))
-                    }
-                    Universe(universe) => {
-                        AppMessage::edit(P, universe, ScopeAction::ReplaceMechanic(row))
-                    }
-                };
+                let message = AppMessage::edit(P, scope, row.replace(id));
                 assert!(rt.dispatch(message).is_err());
                 assert!(before.is_current(rt.state()));
             }

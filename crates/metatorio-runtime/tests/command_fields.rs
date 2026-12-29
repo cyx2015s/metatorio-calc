@@ -257,7 +257,7 @@ fn mcp_schema_requires_the_key_and_still_advertises_null() {
 #[test]
 fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
     let machine = json!({"select":{"role":"machine","value":{"id":"turbine","quality":"normal"}}});
-    let wire = json!({"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[machine,{"set-temperature":{"input":165}}]}});
+    let wire = json!({"replace-mechanic":{"mechanic":3,"with":{"kind":"generator","fields":[machine,{"set-temperature":{"input":165}}]}}});
     for target in [json!({"factory":2}), json!({"universe":3})] {
         let decoded = common(target, wire.clone()).unwrap();
         assert_eq!(
@@ -269,6 +269,10 @@ fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
         json!({"set-local-mechanic":{"mechanic":3,"mechanic_json":"{}"}}),
         json!({"replace-mechanic":{"mechanic":3,"kind":"solar"}}),
         json!({"replace-mechanic":[3,"solar",[]]}),
+        json!({"replace-mechanic":[3,{"kind":"solar"}]}),
+        json!({"replace-mechanic":{"mechanic":3,"with":["solar",[]]}}),
+        json!({"replace-mechanic":{"mechanic":3,"with":{"kind":"solar","modules":[]}}}),
+        json!({"replace-mechanic":{"mechanic":3,"with":{"kind":"solar"},"location":{"kind":"space"}}}),
         json!({"replace-mechanic":{"mechanic":3,"kind":"solar","fields":[],"modules":[]}}),
         json!({"mechanic":{"mechanic":3,"action":{"reactor":{"set-reactor":{"reactor":{"id":"reactor","quality":"normal"}}}}}}),
         json!({"set-transport-item":{"mechanic":3,"item":{"id":"iron-ore","quality":"normal"}}}),
@@ -297,7 +301,7 @@ fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
     ] {
         for wire in [
             json!({"mechanic":{"mechanic":3,"action":bad}}),
-            json!({"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[bad]}}),
+            json!({"replace-mechanic":{"mechanic":3,"with":{"kind":"generator","fields":[bad]}}}),
         ] {
             assert!(
                 common(json!({"factory":2}), wire.clone()).is_err(),

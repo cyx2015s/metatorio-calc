@@ -59,9 +59,7 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
                 validate_initial(Some(store), *target, location.as_ref(), mechanic)
             }
             ScopeAction::Mechanic { action, .. } => validate_mechanic(store, action),
-            ScopeAction::ReplaceMechanic(row) => {
-                validate_preset(Some(store), row.kind.into(), &row.fields, None)
-            }
+            ScopeAction::ReplaceMechanic(row) => validate_preset(Some(store), *target, &row.with),
             ScopeAction::InheritSettings { .. }
             | ScopeAction::LocalizeSettings { .. }
             | ScopeAction::MechanicList(_)
@@ -797,8 +795,9 @@ pub(crate) fn offline(message: &AppMessage) -> Result<(), RuntimeError> {
         } => validate_initial(None, *target, location.as_ref(), mechanic),
         AppMessage::Edit {
             action: ScopeAction::ReplaceMechanic(row),
+            target,
             ..
-        } => validate_preset(None, row.kind.into(), &row.fields, None),
+        } => validate_preset(None, *target, &row.with),
         AppMessage::Universe {
             action: crate::UniverseAction::SetMechanicLocation { location, .. },
             ..
@@ -1024,15 +1023,24 @@ fn validate_initial(
         }
         _ => {}
     }
-    validate_preset(store, new.kind, &new.fields, location)
+    if let Some(site) = location {
+        validate_location(store, site)?;
+        if matches!(new.kind, crate::ActivityKind::Cargo(_)) {
+            cargo_site(site)?;
+        }
+    }
+    validate_preset(store, target, new)
 }
 
+// Only placement supplies a new location. A replacement reads the
+// destination from the original World row, under the same edit guard.
 fn validate_preset(
     store: Option<&PrototypeStore>,
-    kind: crate::ActivityKind,
-    fields: &[MechanicAction],
-    location: Option<&metatorio_core::Location>,
+    target: AnalysisScope,
+    new: &crate::NewMechanic,
 ) -> Result<(), RuntimeError> {
+    let kind = new.kind;
+    let fields = new.fields.as_slice();
     if let Some(role) = kind.required_selection() {
         let [MechanicAction::Select(selection)] = fields else {
             return Err(RuntimeError::InvalidOperation(match kind {
@@ -1046,13 +1054,11 @@ fn validate_preset(
             ));
         }
         if let (crate::ActivityKind::Cargo(_), SelectionEdit::Item(item)) = (kind, selection) {
-            let site =
-                location.ok_or(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"))?;
-            return cargo(store, site, item);
+            if !matches!(target, AnalysisScope::Universe(_)) {
+                return Err(RuntimeError::InvalidOperation("普通工厂不能添加轨道货运"));
+            }
+            cargo_item(item)?;
         }
-    }
-    if let Some(site) = location {
-        validate_location(store, site)?;
     }
     if let Some(store) = store {
         for field in fields {

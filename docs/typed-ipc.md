@@ -87,7 +87,7 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 {"mechanic":{"mechanic":7,"action":{"select":{"role":"item","value":{"id":"iron-plate","quality":"normal"}}}}}
 ```
 
-`commands.mechanicOptions(request, id, "item")` 查询当前行可选物品。种植行读写 `item`。货运行允许运输铁板等没有发射产物的物品。`working-fluid` 对应 `select` 的 `fluid` 角色，机器供能口的 `fuel` 对应 `set-fuel`。返回 `null` 时不附加名称限制，`names: []` 表示没有可选项。仅在当前请求仍有效时显示结果。选择器可以增加搜索和里程碑筛选，不能用标签替代[行角色校验](../crates/metatorio-runtime/src/validate/picker.rs)。
+`commands.mechanicOptions(request, id, {prototype: "item"})` 查询当前行可选物品。第二个参数也可传 `{create: kind}` 来查询还没有分配行号的首选项。种植行读写 `item`。货运行允许运输铁板等没有发射产物的物品。设备的工作口查 `{prototype: "fluid"}`，供能口查 `"fuel"`。`null` 表示无需附加名称限制，`names: []` 表示没有符合条件的项。仅在当前请求仍有效时显示结果。搜索和里程碑筛选不改变 [Rust 角色校验](../crates/metatorio-runtime/src/validate/picker.rs)。
 
 例如选择[分拣机扩展](../example/extensions/sorter/README.md)的工作点，键以当前目录返回的值为准。
 
@@ -97,17 +97,19 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 固定工质的空值继承设备过滤器，显示名称不会写回项目。对设备参数完整的发电机和锅炉，选择器与枚举使用同一工质可用温区。保留一个名字只说明存在某个工作温度，仍需为具体温度、供给、燃料和电力配平。没有额定功率也没有固定过滤器的发电机允许手工指定工质，自动发现跳过并说明原因。
 
+设备事实用 `editorFacts` 的 `{device:{kind, fluid}}` 查询。`fluid` 传显式名称或 `null`。`controls.working` 含可用温度、默认入口、分口信息，`working_error` 说明无法组成工作温区的原因。修改工质必须重新查询，不能把同一设备上一种流体的温区用于另一种流体。
+
 有原型时，新选物品燃料需同时具有热值和类别，变质物品需有正变质时间，允许没有具名产物。流体提热要求正比热容。零比热的旧行若指定了高温，原有展开可能只消耗流体，无法供热。导入保留原行，旧模型和自动枚举逻辑不变。无目录时仍可先填写草稿。[普通和宇宙工厂回归](../crates/metatorio-runtime/tests/machine_categories/inputs.rs)核对同一份输入在选择、试改、正式编辑和整行替换中的判定。
 
-使用 `factory.add-mechanic` 或 `universe.add-mechanic` 提交 `NewMechanic { kind, fields }`，省略 `fields` 时建立草稿。推荐提供者直接返回可提交的 `preset`。创建和首次选择在同一事务中完成，按设备、生产任务、其余有序字段依次应用。只有没有指定设备的生产任务会按偏好选机。宇宙本地行还需 `location`。拖动合并组时用 `mechanic-list.set-order` 提交全排列。[拖动回归](../metatorio-app/tests/reorder-browser.cjs)覆盖迟到的动画与操作回执。只传顺序，不能用拖动开始时的行值覆盖已提交的新值。
+使用 `scope: "edit"`，在 `target` 中给出 `{factory: id}` 或 `{universe: id}`。新建用 `{"add-mechanic":{"mechanic":{"kind":"recipe"}}}`，宇宙行另在 `add-mechanic` 内提供 `location`。推荐提供者给出的 `preset` 可以直接作为 `mechanic`。省略 `fields` 时请求草稿。`required_selection` 非空的模板必须一次提交且只提交该选择，例如带品质的货物或完整的生产方式。创建设备、选择任务、依次配置其余字段在同一事务内进行。没有指定设备的生产任务会按偏好选机。拖动合并组时用 `mechanic-list.set-order` 提交全排列。[拖动回归](../metatorio-app/tests/reorder-browser.cjs)覆盖迟到的动画与操作回执。只传顺序，不能用拖动开始时的行值覆盖已提交的新值。
 
-`replace-mechanic` 只替换本地生产内容，保留行 ID、位置、启用状态和第三方组件。机器最多指定一次，先选定设备，再按序应用其余字段。空 `fields` 显式请求空白草稿。货运行不能转成生产行。任何一步失败都不发布工作副本。
+`replace-mechanic` 用 `mechanic` 指定原行 ID，把与新建相同的模板放入 `with`。它只重建生产或货运组件，保留实体、序号、地点、启用状态和第三方组件。星球上的宇宙工厂行可在生产、发运和投送之间切换。普通工厂与太空行不能换成货运。提交时使用原行的编辑凭据，不能附带一个新地点。任何一步失败都不发布工作副本。
 
 ```json
-{"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[{"select":{"role":"machine","value":{"id":"steam-engine","quality":"normal"}}},{"select":{"role":"fluid","value":"steam"}},{"set-temperature":{"input":165}}]}}
+{"replace-mechanic":{"mechanic":3,"with":{"kind":"generator","fields":[{"select":{"role":"machine","value":{"id":"steam-engine","quality":"normal"}}},{"select":{"role":"fluid","value":"steam"}},{"set-temperature":{"input":165}}]}}}
 ```
 
-编辑命令已删除按机制嵌套的消息、`set-local-mechanic` 中的字符串 JSON、`set-transport-item` 以及宿主指定上限的 `clamp-modules`。`request-suggestions`、`replace-from-location` 和 `replace-external-inputs` 也已退役。读取目录建议用 `commands.suggest(contextId, flow)`，接受建议时另行提交编辑。`check-for-update`、`install-update` 与 `restart-after-update` 已由桌面端的更新流程取代。工程文件继续按其版本和原生机制形态读取。见[协议回归](../crates/metatorio-runtime/tests/ipc_shapes.rs)、[字段回归](../crates/metatorio-runtime/tests/command_fields.rs)和[实体角色回归](../crates/metatorio-runtime/tests/mechanism_roles.rs)。
+编辑命令已删除按机制嵌套的消息、`set-local-mechanic` 中的字符串 JSON、`set-transport-item` 以及宿主指定上限的 `clamp-modules`。`request-suggestions`、`replace-from-location` 和 `replace-external-inputs` 也已退役。读取目录建议用 `commands.suggest(contextId, flow, provider)`，接受建议时另行提交编辑。`check-for-update`、`install-update` 与 `restart-after-update` 已由桌面端的更新流程取代。工程文件继续按其版本和原生机制形态读取。见[协议回归](../crates/metatorio-runtime/tests/ipc_shapes.rs)、[字段回归](../crates/metatorio-runtime/tests/command_fields.rs)和[实体角色回归](../crates/metatorio-runtime/tests/mechanism_roles.rs)。
 
 派发后要继续打开选择器时，直接使用本次 `created.mechanics` 中的 ID。并发追加会破坏按列表尾项猜新行的假设。运输选择器要把宇宙工厂、位置和凭据一起捕获。首次 `solveUniverse` 仍在进行时，纯外供重排不能丢掉求解结果。若有在途编辑或尚未合并的更新，先核对快照和求解输入，再发布成功或错误，仅本次请求可以结束自己的加载状态。
 
@@ -116,9 +118,9 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 | 场景 | 调用与约束 |
 | --- | --- |
 | 项目默认与本地覆盖 | `accessibility`、`milestonesOrdered`、`productivity` 的第二个参数是 `target`。项目默认传 `null`，本地传 `{factory: id}` 或 `{universe: id}`。`effectiveQualityLimit(expected, target)` 严格匹配当前凭据后返回实际计算上限，无可验证的游戏数据时可为 `null`。不要把提示值写回旧档。见[设置作用域](settings-scopes.md) |
-| 按行预览 | `mechanicPreviewBatch(request, rows)` 对两类工厂共用。`request` 包含会话、项目、作用域、修订号与数据代次，每页最多 512 对位置与 ID。过期请求拒绝整批。单项 `null` 表示行缺失或已移动，行上 `error` 表示配置错误，成功的空流列表也合法 |
+| 按行预览 | `mechanicPreviewBatch(request, rows)` 对两类工厂共用。`request` 包含会话、项目、作用域、修订号与数据代次，每页最多 512 对位置与 ID。过期请求拒绝整批。单项 `null` 表示行缺失或已移动，行上 `error` 表示配置错误，`flows: null` 且无错误表示尚未展开的草稿。`flows: []` 表示成功且没有非零净流。每项是 `[地点或 null, 流, 每秒有符号量]` |
 | 试算换配方、换设备或资源 | `previewLocalEdit(message, expected)` 接受指向本地生产行的 `scope: 'edit'` 消息。`machine`、`removed_modules`、`cleared_fields` 和 `issues` 告知连带影响。确认时仍提交原消息和原凭据。试算不更改历史，也不证明整厂可行 |
-| 查询机制的可选值 | `mechanicOptions(request, mechanic, field)` 使用同一类请求，按行的真实角色计算候选。字段有 `machine`、`resource`、`module`、`{"beacon-module":{"beacon":0}}`、`fuel` 和 `working-fluid`。返回 `null` 表示没有附加筛选，`names: []` 表示没有符合要求的候选。提交时仍由 Rust 校验 |
+| 查询机制的可选值 | `mechanicOptions(request, mechanic, field)` 接受原型角色、`"module"`、`{"beacon":{"beacon":null}}`、`{"beacon-module":{"beacon":0}}`、`"fuel"` 和 `"launch-silo"`。可新增的塔和替换第 0 组塔的结果可能不同，按 `id` 和 `quality` 成对使用。`catalogIndex` 返回的 `process_menu` 以行号引用同帧的 `processes`，不能拼接不同目录的筛选条件 |
 | 检查设备 | `machineReview(project, target)` 仅读取已启用设备。明确选择冲突行后，用检查结果中的 `guard` 提交一次 `disable-incompatible`。不兼容检查通过也不能证明工厂可行 |
 | 分析并应用 | `analyzeFactory` 的进度按 `run_id` 区分。`applyFrontier(runId, index, expected)` 和 `set-budgets` 动作中的 `expected` 指原预算列表，与 `dispatch` 的凭据分开。候选机制由服务端根据有效的预览写入。见[工厂分析](factory-analysis.md) |
 | 大批量配方价格 | 只有返回 `quote_window` 才能用同一 `runId` 调 `recipeQuoteWindow(runId, offset, limit, recipe)`。`recipe` 对原型 ID 作区分大小写的子串筛选。`total` 统计匹配的物理配置，窗口内排序不能代表全局最佳。取全传 `offset=0` 和 `limit=null`，关闭时用 `cancelAnalysis` 释放 |

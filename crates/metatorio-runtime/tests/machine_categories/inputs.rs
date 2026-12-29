@@ -55,15 +55,16 @@ fn edit(target: AnalysisScope, action: MechanicAction) -> AppMessage {
 }
 
 fn replace(target: AnalysisScope, kind: MechanicKind, fields: Vec<MechanicAction>) -> AppMessage {
-    let row = MechanicReplacement {
-        mechanic: MechanicId(if target == Factory(F) { 4 } else { 5 }),
-        kind,
-        fields,
-    };
-    match target {
-        Factory(factory) => AppMessage::edit(P, factory, ScopeAction::ReplaceMechanic(row)),
-        Universe(universe) => AppMessage::edit(P, universe, ScopeAction::ReplaceMechanic(row)),
-    }
+    let id = MechanicId(if target == Factory(F) { 4 } else { 5 });
+    AppMessage::edit(
+        P,
+        target,
+        NewMechanic {
+            kind: kind.into(),
+            fields,
+        }
+        .replace(id),
+    )
 }
 
 #[test]
