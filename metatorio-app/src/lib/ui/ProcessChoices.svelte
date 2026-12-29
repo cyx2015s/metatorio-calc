@@ -5,12 +5,13 @@
   import { processMenu } from "$lib/mechanics/process-picker";
   import type { MechanicScope } from "$lib/runtime/mechanic-commands";
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import type { MechanicEntry, MechanicKind } from "$lib/runtime/types";
+  import type { MechanicActions } from "$lib/mechanics/actions";
+  import type { MechanicEntry } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
   import ProcessPreview from "./ProcessPreview.svelte";
 
   let { scope, entry, create, close }: { scope: MechanicScope; close: () => void } & (
-    {entry: MechanicEntry; create?: never} | {entry?: never; create: MechanicKind}
+    {entry: MechanicEntry; create?: never} | {entry?: never; create: ReturnType<MechanicActions["beginProcess"]>}
   ) = $props();
 
   // A choice is one guarded edit. Filters only inspect complete catalog rows.
@@ -18,12 +19,12 @@
     commands: runtime.mechanicCommands(scope, runtime.captureEdit(scope.project)),
     request: runtime.previewRequest(scope), catalog: runtime.catalogIndex, generation: runtime.prototypeKey,
     owner: runtime.settingsOwner,
-    location: scope.kind === "universe" ? entry?.location ?? runtime.universeAddLocation : undefined,
+    location: entry?.location ?? create?.location,
     id: entry?.id, create, key: entry?.mechanic.process, machine: entry?.mechanic.machine,
   }));
   const active = $derived(runtime.settingsOwner === session.owner && entry?.id === session.id
     && create === session.create
-    && (scope.kind !== "universe" || locationKey(entry ? entry.location : runtime.universeAddLocation) === locationKey(session.location))
+    && (scope.kind !== "universe" || locationKey(entry?.location ?? create?.replacing?.entry.location ?? runtime.universeAddLocation) === locationKey(session.location))
     && runtime.prototypeKey === session.generation && runtime.catalogIndex === session.catalog);
   $effect(() => {
     if (!active) close();
@@ -58,16 +59,12 @@
     limit = 40;
   }
 
-  function choose({ process }: ProcessOption) {
+  function choose(option: ProcessOption) {
     if (!active) return;
     close();
-    const { commands, id, location } = session;
-    if (session.create) {
-      void commands.addMechanic({ kind: session.create, fields: [{ select: { role: "process", value: process } }] }, location)
-        .catch(() => {}); // runtime.lastError
-    } else if (id != null) {
-      void commands.setProcess(id, process).catch(() => {});
-    }
+    const { commands, id } = session;
+    if (session.create) void session.create.choose(option);
+    else if (id != null) void commands.setProcess(id, option.process).catch(() => {});
   }
 </script>
 

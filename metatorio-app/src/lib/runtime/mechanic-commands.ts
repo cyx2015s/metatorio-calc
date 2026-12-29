@@ -73,6 +73,10 @@ export class MechanicCommands {
     return result.created.mechanics[0];
   }
 
+  async replaceMechanic(mechanic: MechanicId, template: NewMechanic): Promise<void> {
+    await this.send({ "replace-mechanic": { mechanic, with: template } });
+  }
+
   async removeMechanic(mechanic: MechanicId): Promise<void> {
     await this.send({ "mechanic-list": { remove: { mechanic } } });
   }

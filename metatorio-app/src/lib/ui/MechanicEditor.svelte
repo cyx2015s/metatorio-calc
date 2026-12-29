@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProductionMenu from "./ProductionMenu.svelte";
   import ProcessChoices from "./ProcessChoices.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import { iconTypeForKind } from "./icon-types";
@@ -15,7 +16,7 @@
   import { compactNumber } from "$lib/format";
   import { underflowed } from "./input";
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
-  import type { MechanicActions, MechanicPickKind } from "$lib/mechanics/actions";
+  import type { MechanicActions, MechanicPickKind, Replacement } from "$lib/mechanics/actions";
   import { controls, selected } from "$lib/mechanics/editor";
   import type { TemperatureEdit_Serialize as TemperatureEdit } from "$lib/runtime/bindings";
   import type { DispatchResult, MechanicEntry, EditorFacts } from "$lib/runtime/types";
@@ -118,7 +119,7 @@
   const needsInlets = $derived(entry.mechanic.fuel !== undefined || entry.mechanic.input !== undefined
     || entry.mechanic.heat !== undefined || entry.mechanic.output !== undefined);
   const prototypeKey = $derived(runtime.prototypeKey);
-  let menus = $state({ process: false, modules: false, settings: false, actions: false });
+  let menus = $state({ replace: false, process: false, modules: false, settings: false, actions: false });
   // Undefined is a pending lookup. Null is a draft without a matching
   // prototype, where the same saved roles remain editable as in native.
   let detail = $state.raw<EditorFacts | null>();
@@ -179,12 +180,20 @@
     return commands.setFuel(entry.id, value).catch(() => {});
   }
 
-  function moreActions() {
+  let replacing = $state.raw<Replacement>();
+  function moreActions(openMenu: () => void) {
     const reveal = onRevealInNetwork, id = entry.id;
     const scope = actions.commands.scope;
-    const commands = runtime.mechanicCommands(scope, runtime.captureEdit(scope.project));
+    const expected = runtime.captureEdit(scope.project);
+    const source = {entry, title: displayTitle, expected};
+    const commands = runtime.mechanicCommands(scope, expected);
     return [
       ...(reveal ? [{ label: "在网络定位", run: () => reveal(id) }] : []),
+      { label: "更换类型…", run: () => {
+        actions.cancelPending();
+        replacing = source;
+        openMenu();
+      } },
       { label: "克隆机制", run: () => commands.cloneMechanic(id).catch(() => {}) },
       { label: "移除机制", run: () => commands.removeMechanic(id).catch(() => {}), danger: true },
     ];
@@ -484,7 +493,21 @@
           aria-label={entry.enabled ? "停用机制" : "启用机制"} title={entry.enabled ? "已启用，点击停用" : "已停用，点击启用"} onclick={onToggleEnabled}>
           <span></span>
         </button>
-        <QuickMenu label={`更多机制操作 · ${primaryLabel || kindText}`} actions={moreActions} captureOnOpen onOpenChange={(open) => menus.actions = open} />
+        <SecondaryMenu title="更换机制类型" onOpenChange={open => {
+          menus.replace = open;
+          if (!open) replacing = undefined;
+        }}>
+          {#snippet trigger(toggle, expanded)}
+            <QuickMenu label={`更多机制操作 · ${primaryLabel || kindText}`} actions={() => moreActions(toggle)}
+              captureOnOpen onOpenChange={open => {
+                menus.actions = open;
+                if (open && expanded) toggle();
+              }} />
+          {/snippet}
+          {#snippet children(close)}
+            {#if replacing}<ProductionMenu {actions} {replacing} {close} />{/if}
+          {/snippet}
+        </SecondaryMenu>
       </div>
     </div>
   </div>

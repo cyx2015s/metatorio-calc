@@ -389,6 +389,29 @@ async function checkProcessEdits(browser, url) {
   await add.click();
   assert.equal(await chooseProcess.count(),0);
   await page.keyboard.press('Escape');
+
+  // A missing provider cannot offer partial edits, but its saved row can
+  // still be replaced without deleting it. Reopening ⋯ dismisses the panel.
+  const replacement = page.getByRole('dialog',{name:'更换机制类型'});
+  const more = id => card(id).getByRole('button',{name:/更多机制操作/});
+  const change = page.getByRole('menuitem',{name:/更换类型/});
+  async function replaceRow(id) {
+    await more(id).click();
+    await change.click();
+    await replacement.waitFor();
+  }
+  await replaceRow(15);
+  assert.equal(await chooseProcess.count(),0);
+  assert.equal(await replacement.getByRole('button',{name:'轨道投送'}).count(),0);
+  assert.equal(await replacement.getByRole('button',{name:'配方',exact:true}).isEnabled(),true);
+  await more(15).click();
+  await change.waitFor();
+  await replacement.waitFor({state:'detached'});
+  await change.click();
+  await replacement.waitFor();
+  await page.keyboard.press('Escape');
+  await replacement.waitFor({state:'detached'});
+  assert.equal((await writes()).length,1);
   await page.evaluate(async () => {
     game.runtime.catalogIndex = {...game.catalog, entries: [...game.catalog.entries,
       ...['nauvis', 'fulgora'].map(name => ({kind:'planet', name, localized_name:name, categories:[]}))
@@ -585,6 +608,29 @@ async function checkProcessEdits(browser, url) {
   });
   await rowMatches('水',0);
   await rowMatches('water',1);
+  await filter.getByLabel('即时搜索机制').clear();
+  await card(101).waitFor();
+  // The guard belongs to the row menu, not to the later prototype picker
+  // or confirmation. The location belongs to the row, not the add button.
+  const captured = await page.evaluate(() => game.runtime.captureEdit(1));
+  await more(101).click();
+  await change.waitFor();
+  await page.evaluate(async () => { game.revision++; await game.runtime.refresh(); });
+  await change.click();
+  assert.equal(await replacement.getByRole('button',{name:'轨道投送'}).isEnabled(),true);
+  await chooseProcess.click();
+  await replacement.getByRole('searchbox').fill('静音 fine');
+  await replacement.locator('.choice').click();
+  const confirm = page.getByRole('dialog',{name:'确认替换机制'});
+  assert.match(await confirm.innerText(),/驱动 静音 · 筛网 细筛/);
+  await confirm.getByRole('button',{name:'确认替换'}).click();
+  await committed(7);
+  assert.deepEqual((await writes())[6],{expected:captured,message:{scope:'edit',action:{
+    project:1,target:{universe:7},action:{'replace-mechanic':{mechanic:101,
+      with:{kind:'process',fields:[{select:{role:'process',value:{provider:'script/sorter',revision:3,id:'quiet-fine'}}}]},
+    }},
+  }}});
+  assert.equal(await page.evaluate(() => game.placed.mechanic.process.provider),'press');
   assert.deepEqual(errors,[]);
   await page.close();
 }

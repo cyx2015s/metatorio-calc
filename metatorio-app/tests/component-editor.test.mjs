@@ -20,15 +20,12 @@ test('primary icons, picker slots and new row menus share the generated registry
   for (const form of PRODUCTION_FORMS) {
     const row = {type: form.kind};
     assert.equal(isCargoKind(row.type), form.cargo);
-    assert.equal(menu.includes(row.type), !form.cargo);
+    assert.equal(menu.filter(kind => kind === row.type).length, 1);
     assert.equal(form.required_selection, form.cargo ? 'item' : row.type === 'process' ? 'process' : null);
     if (form.required_selection) assert.equal(form.selectors[0].role, form.required_selection);
-    if (!form.cargo) {
-      const entry = mechKindGroups.flatMap(g => g.items).find(i => i.kind === row.type);
-      assert.ok(entry.primary);
-      assert.deepEqual(entry.primary, form.selectors[0]);
-      assert.equal(entry.allowsDraft, form.required_selection === null);
-    }
+    const entry = mechKindGroups.flatMap(g => g.items).find(i => i.kind === row.type);
+    assert.equal(entry, form, 'both menus must use the complete Rust form, including shipments');
+    assert.ok(entry.selectors[0]);
     assert.equal(controls(row, null, false).pickers.length, 0);
     for (const selector of form.selectors) {
       if (selector.role === 'process') {

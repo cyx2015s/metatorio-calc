@@ -3,7 +3,7 @@ import { locationKey } from "./located.ts";
 import { processCaption, processKey, type ProcessIndex } from "./processes.ts";
 
 import { selectors, selected, type PrototypeField } from "./editor.ts";
-export { cargoKinds, isCargoKind, machineKind, mechanicKindLabels, mechanicUnit, mechKindGroups } from "./editor.ts";
+export { isCargoKind, machineKind, mechanicKindLabels, mechanicUnit } from "./editor.ts";
 
 /** One primary identity for editor selection, icons, quality and group headings. */
 export function mechanicPrimary(mechanic: Mechanic, processes?: ProcessIndex) {

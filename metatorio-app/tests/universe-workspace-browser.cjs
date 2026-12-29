@@ -447,7 +447,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.getByLabel('按地点聚类').uncheck();assert.equal(await page.locator('.location-heading').count(),0);
   assert.deepEqual(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.map(e=>e.id)),originalOrder);
   for(const label of ['火箭发运','轨道投送']) {
-   await page.getByRole('button',{name:`+ ${label}`,exact:true}).click();
+   await page.locator('[data-guide="manual"]').click();
+   await page.getByRole('dialog',{name:'选择要添加的机制'}).getByRole('button',{name:label,exact:true}).click();
    const dialog=page.getByRole('dialog',{name:`选择${label}物品`,exact:true});await dialog.waitFor();
    await dialog.getByLabel('搜索原型').fill('iron-plate');
    await dialog.getByRole('button',{name:'铁板',exact:true}).dblclick();
@@ -578,7 +579,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     {kind:'planet',name:'fulgora'});
   assert.match(await defaults.getAttribute('title'),/太空/);
   const beforeCargo=await page.evaluate(()=>window.__universeWrites.length);
-  await page.getByRole('button',{name:'+ 轨道投送',exact:true}).click();
+  await page.locator('[data-guide="manual"]').click();
+  await page.getByRole('dialog',{name:'选择要添加的机制'}).getByRole('button',{name:'轨道投送',exact:true}).click();
   await picker.getByLabel('搜索原型').fill('iron-plate');
   await picker.locator('.q-chip[aria-label="稀有"]').click();
   assert.equal(await page.evaluate(()=>window.__universeWrites.length),beforeCargo);

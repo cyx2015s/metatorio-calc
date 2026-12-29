@@ -278,3 +278,19 @@ test('a process selection is one keyed edit, with no separately supplied device 
     assert.equal(messages.length, 2);
   }
 });
+
+test('replacement uses the insertion template but never reads a new cargo destination', async () => {
+  const {commands, scope, host, messages} = fixture();
+  const universe = new MechanicCommands(host, {...scope, kind: 'universe'});
+  host.universeAddLocation = () => { throw new Error('the row owns its location'); };
+  const cargo = {kind:'orbital-drop',fields:[{select:{role:'item',value:{id:'gear',quality:'rare'}}}]};
+  const process = {kind:'process',fields:[{select:{role:'process',value:{provider:'third',revision:3,id:'left'}}}]};
+  await commands.replaceMechanic(1,process);
+  await universe.replaceMechanic(2,cargo);
+  await universe.replaceMechanic(2,process);
+  assert.deepEqual(messages.map(m=>m.action),[
+    {project:10, target:{factory:20}, action:{'replace-mechanic':{mechanic:1,with:process}}},
+    {project:10, target:{universe:20}, action:{'replace-mechanic':{mechanic:2,with:cargo}}},
+    {project:10, target:{universe:20}, action:{'replace-mechanic':{mechanic:2,with:process}}},
+  ]);
+});

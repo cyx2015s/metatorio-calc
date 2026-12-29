@@ -6,13 +6,12 @@
   import type { ActiveClusterZone } from "$lib/cluster";
   import { factorioEnabled, factorioSelectable } from "$lib/runtime/games.svelte";
   import { commitToggle } from "$lib/ui/edit-guard";
-  import { DEFAULT_ORBITAL_TRANSPORT_COSTS, planningToggles, toggleSetting } from "$lib/runtime/project-settings";
+  import { planningToggles, toggleSetting } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type {
     ContextInfo,
     DualVar,
     Location,
-    MechanicKind,
   } from "$lib/runtime/types";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import LocationIcon from "$lib/ui/LocationIcon.svelte";
@@ -44,7 +43,7 @@
   import CommandPalette, { type PaletteCommand } from "$lib/ui/CommandPalette.svelte";
   import PlanningPreferencesModal from "$lib/ui/PlanningPreferencesModal.svelte";
   import SuggestionsModal, { type SuggestionsState } from "$lib/ui/SuggestionsModal.svelte";
-  import ProcessChoices from "$lib/ui/ProcessChoices.svelte";
+  import ProductionMenu from "$lib/ui/ProductionMenu.svelte";
   import WorkspaceDialogs, {
     type CloseProjectState,
     type ConfirmState,
@@ -61,7 +60,7 @@
     type MechanicFocusRequest,
     type MechanicViewMode,
   } from "$lib/mechanics/workspace";
-  import { cargoKinds, mechanicKindLabels, mechanicPrimary, mechKindGroups } from "$lib/mechanics/presentation";
+  import { mechanicKindLabels, mechanicPrimary } from "$lib/mechanics/presentation";
   import { presentFlow } from "$lib/dual-var";
 
   const LEFT_RAIL_DEFAULT = 324;
@@ -684,11 +683,6 @@
       .then(() => showNotice("已关闭严格消耗"))
       .catch(() => {});
   }
-
-  // Local and located insertions begin with the template's first
-  // selector. Only explicitly requested drafts skip the picker.
-  let choosingProcess = $state<MechanicKind>();
-  let addDraft = $state(false);
 
   function showFactoryInputs() {
     pane = "inputs";
@@ -1369,11 +1363,7 @@
             {#if universe}
               <LocationPicker forNew="entries" label="新增机制与目标地点" />
             {/if}
-            <SecondaryMenu title="选择要添加的机制" onOpenChange={open => {
-              if (open) actions?.cancelPending();
-              choosingProcess = undefined;
-              addDraft = false;
-            }}>
+            <SecondaryMenu title="选择要添加的机制" onOpenChange={open => { if (open) actions?.cancelPending(); }}>
               {#snippet trigger(toggle, open)}
                 <button class="btn" data-guide="manual" title="选择机制类型并添加到当前工厂" aria-haspopup="dialog"
                   aria-expanded={open} onclick={toggle}>
@@ -1381,61 +1371,10 @@
                 </button>
               {/snippet}
               {#snippet children(close)}
-                <div class="mech-add-menu">
-                  {#if runtime.catalogIndex}
-                    <label class="menu-label"><input type="checkbox" bind:checked={addDraft}
-                      onchange={() => choosingProcess = undefined} /> 添加空白草稿</label>
-                  {:else}
-                    <span class="menu-label">没有加载游戏数据。选择类型可添加空白草稿。</span>
-                  {/if}
-                  {#each mechKindGroups as group (group.label)}
-                    {@const draft = addDraft || !runtime.catalogIndex}
-                    {@const entries = draft ? group.items.filter(item => item.allowsDraft) : group.items}
-                    <div class="mech-add-group">
-                      <div class="menu-label">{group.label}</div>
-                      <div class="mech-add-grid">
-                        {#each entries as option (option.kind)}
-                          {#if option.primary.role === "process"}
-                            {#if actions && runtime.processes.size}
-                              {@const expanded = choosingProcess === option.kind}
-                              <button aria-expanded={expanded}
-                                onclick={() => choosingProcess = expanded ? undefined : option.kind}>
-                                {option.label} · {runtime.processes.size} 项 {expanded ? "▴" : "▾"}
-                              </button>
-                            {/if}
-                          {:else}
-                            <button onclick={() => {
-                              close();
-                              void actions?.create(option.kind, draft);
-                            }}>{option.label}</button>
-                          {/if}
-                        {/each}
-                      </div>
-                      {#if actions && choosingProcess && entries.some(option => option.kind === choosingProcess)}
-                        <ProcessChoices scope={actions.commands.scope} create={choosingProcess} {close} />
-                      {/if}
-                    </div>
-                  {/each}
-                </div>
+                {#if actions}<ProductionMenu {actions} {close} />{/if}
               {/snippet}
             </SecondaryMenu>
             {#if universe}
-              {#each cargoKinds as direction}
-                <button
-                  class="btn"
-                  disabled={!runtime.catalogIndex || runtime.universeAddLocation.kind !== "planet"}
-                  title={!runtime.catalogIndex ? "请加载游戏数据后选择货物" : runtime.universeAddLocation.kind !== "planet"
-                    ? direction === "rocket-export"
-                      ? "当前新增地点为「太空」，不可发运：火箭发运只能从非太空星球发出，请先选择非太空星球"
-                      : "当前新增地点为「太空」，不可投送：轨道投送只能投送到非太空星球，请先选择非太空星球"
-                    : direction === "rocket-export"
-                      ? `从当前所选星球发往太空；消耗物品与火箭载荷；每件成本：重量（kg）× ${project?.settings.orbital_transport_costs?.rocket_export_per_kg ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.rocket_export_per_kg}`
-                      : `从太空投送到当前所选星球；每件成本：${project?.settings.orbital_transport_costs?.orbital_drop_per_stack ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_per_stack} ÷ 堆叠数量；变质物品额外成本：${project?.settings.orbital_transport_costs?.orbital_drop_spoil_penalty ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_spoil_penalty} ÷ 有效变质时间（tick）`}
-                  onclick={() => actions?.create(direction)}
-                >
-                  + {mechanicKindLabels[direction]}
-                </button>
-              {/each}
               {#if runtime.universeAddLocation.kind !== "planet" && universeLocations.length === 0}
                 <span class="scope-space-hint" role="status">当前地点为太空，发运/投送需先选择星球</span>
               {/if}
@@ -1885,7 +1824,7 @@
     text-transform: uppercase;
   }
 
-  .menu button, .mech-add-menu button {
+  .menu button {
     width: 100%;
     min-height: 30px;
     display: flex;
@@ -1903,7 +1842,7 @@
     transition: background var(--transition-fast), color var(--transition-fast);
   }
 
-  .menu button:hover, .mech-add-menu button:hover {
+  .menu button:hover {
     background: var(--card-hover);
   }
 
@@ -1944,22 +1883,6 @@
     color: var(--ok);
     font-family: var(--mono);
     font-size: 11px;
-  }
-
-  .mech-add-menu {
-    display: grid;
-    gap: 8px;
-  }
-
-  .mech-add-group + .mech-add-group {
-    padding-top: 6px;
-    border-top: 1px solid var(--line);
-  }
-
-  .mech-add-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(116px, 1fr));
-    gap: 2px;
   }
 
   /* ── 工作区 ─────────────────────────────────────────────────── */

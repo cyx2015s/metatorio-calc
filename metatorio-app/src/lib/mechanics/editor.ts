@@ -1,6 +1,6 @@
 import type { Selector } from "../catalog.ts";
 import { PRODUCTION_FORMS } from "../runtime/bindings.ts";
-import type { CatalogKind, CargoKind, EditorFacts, IdWithQuality, Mechanic, MechanicKind } from "../runtime/types";
+import type { CatalogKind, CargoKind, EditorFacts, IdWithQuality, Mechanic } from "../runtime/types";
 
 type Template = (typeof PRODUCTION_FORMS)[number];
 export type { Selector } from "../catalog.ts";
@@ -8,7 +8,6 @@ export type PrototypeField = Selector['role'];
 type ActiveRole = Exclude<PrototypeField, 'process'>;
 
 const templates = new Map<Mechanic['type'], Template>(PRODUCTION_FORMS.map(form => [form.kind, form]));
-export const cargoKinds = PRODUCTION_FORMS.filter(f => f.cargo).map(f => f.kind);
 export function isCargoKind(kind: Mechanic["type"]): kind is CargoKind {
   return templates.get(kind)?.cargo === true;
 }
@@ -17,12 +16,10 @@ export const mechanicKindLabels: Record<string, string> =
   Object.fromEntries(PRODUCTION_FORMS.map(f => [f.kind, f.label]));
 
 function menus() {
-  const groups = new Map<string, {kind: MechanicKind; label: string; primary: Selector; allowsDraft: boolean}[]>();
+  const groups = new Map<string, Template[]>();
   for (const form of PRODUCTION_FORMS) {
-    if (form.cargo) continue;
     const items = groups.get(form.group) ?? [];
-    items.push({kind: form.kind, label: form.label, primary: form.selectors[0],
-      allowsDraft: form.required_selection == null});
+    items.push(form);
     groups.set(form.group, items);
   }
   return Array.from(groups, ([label, items]) => ({label, items}));
