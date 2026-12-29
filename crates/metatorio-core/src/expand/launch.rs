@@ -76,11 +76,11 @@ pub fn launch_batch(
     })
 }
 
-pub(super) fn resolve(ctx: &Context<'_>, row: &ItemLaunchMechanic) -> Option<LaunchBatch> {
+pub(super) fn resolve(ctx: &Context<'_>, item: &str, launch: &LaunchChoice) -> Option<LaunchBatch> {
     let store = ctx.prototype;
-    if let Some(id) = row.launch.silo() {
+    if let Some(id) = launch.silo() {
         let silo = store.entity(id)?.component::<RocketSiloComponent>()?;
-        return launch_batch(store, &row.item.id, silo);
+        return launch_batch(store, item, silo);
     }
 
     // Only a manual, unspecified batch needs a default. Prefer a usable
@@ -89,9 +89,9 @@ pub(super) fn resolve(ctx: &Context<'_>, row: &ItemLaunchMechanic) -> Option<Lau
     // but lower launch count). A remaining tie gives identical coefficients.
     store
         .query::<RocketSiloComponent>()
-        .filter(|(_, s)| s.launch_to_space_platforms == (row.launch == crate::LaunchChoice::Weight))
+        .filter(|(_, s)| s.launch_to_space_platforms == (*launch == LaunchChoice::Weight))
         .filter_map(|(r, s)| {
-            let batch = launch_batch(store, &row.item.id, s)?;
+            let batch = launch_batch(store, item, s)?;
             let rank = ctx
                 .game
                 .launch_silos

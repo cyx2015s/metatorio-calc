@@ -391,8 +391,8 @@ pub enum Fuel {
 
 mod components;
 pub use components::{
-    FuelSource, Mechanic, MechanicComponents, MechanicComponentsMut, MechanicKind, MechanicRefs,
-    TemperatureFields, TemperatureView,
+    ComponentValues, FuelSource, Mechanic, MechanicComponents, MechanicComponentsMut, MechanicKind,
+    MechanicRefs, TemperatureFields, TemperatureView,
 };
 
 /// 将带品质的科研包兑换为同名、不带品质的科研价值。

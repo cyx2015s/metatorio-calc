@@ -45,27 +45,38 @@ pub enum RecipeProduct<'a> {
 
 impl<'a> RecipeTerms<'a> {
     pub fn new(mechanic: &'a RecipeMechanic, ctx: &'a Context<'a>) -> Option<Self> {
-        let record = ctx
-            .prototype
-            .get(PrototypeGroup::Recipe, &mechanic.recipe.id)?;
+        Self::from_roles(&MechanicComponents::recipe(mechanic), ctx)
+    }
+
+    pub fn from_components(fields: MechanicComponents<'a>, ctx: &'a Context<'a>) -> Option<Self> {
+        if fields.kind != MechanicKind::Recipe || !fields.valid_shape() {
+            return None;
+        }
+        Self::from_roles(&fields, ctx)
+    }
+
+    fn from_roles(fields: &MechanicComponents<'a>, ctx: &'a Context<'a>) -> Option<Self> {
+        let selection = fields.recipe?;
+        let device = fields.machine?;
+        let modules = fields.modules?;
+        let record = ctx.prototype.get(PrototypeGroup::Recipe, &selection.id)?;
         let recipe = record.component::<RecipeComponent>()?;
         let inlets = record.recipe_inlets().ok()?;
-        let crafter = ctx.prototype.entity(&mechanic.machine.id)?;
-        let machine = crafter.recipe_machine(&mechanic.recipe.id, recipe).ok()?;
+        let crafter = ctx.prototype.entity(&device.id)?;
+        let machine = crafter.recipe_machine(&selection.id, recipe).ok()?;
         crate::modules::ModuleHost::Crafting(machine, Some(recipe))
-            .check_installed(ctx.prototype, &mechanic.machine, &mechanic.module_config)
+            .check_installed(ctx.prototype, device, modules)
             .ok()?;
         let recipe_time = if recipe.energy_required > 0.0 {
             recipe.energy_required
         } else {
             0.5
         };
-        let quality = quality_by_level(ctx, quality_level(ctx, &mechanic.machine.quality));
-        let speed = machine.speed_at_quality(&mechanic.machine.quality, quality);
-        let usage = machine.energy_at_quality(&mechanic.machine.quality, quality);
+        let quality = quality_by_level(ctx, quality_level(ctx, &device.quality));
+        let speed = machine.speed_at_quality(&device.quality, quality);
+        let usage = machine.energy_at_quality(&device.quality, quality);
         let drain = electric_drain_watts(&machine.energy_source, machine.energy_usage, true);
-        let beacons = mechanic
-            .module_config
+        let beacons = modules
             .get_consumption_for(ctx, machine.effect_receiver.as_ref())
             .max(0.0);
         Some(Self {
@@ -73,9 +84,9 @@ impl<'a> RecipeTerms<'a> {
             recipe,
             inlets,
             machine,
-            fuel: explicit_fuel(mechanic.fuel.as_ref()),
+            fuel: explicit_fuel(fields.fuel?.as_ref()),
             silo: crafter.component::<RocketSiloComponent>(),
-            quality: quality_level(ctx, &mechanic.recipe.quality),
+            quality: quality_level(ctx, &selection.quality),
             base_rate: speed / recipe_time,
             usage,
             fixed_watts: drain + beacons,
@@ -181,23 +192,23 @@ impl<'a> RecipeTerms<'a> {
 }
 
 pub(super) fn expand_recipe_into(
-    mechanic: &RecipeMechanic,
+    fields: &MechanicComponents<'_>,
     ctx: &Context,
     temp: &mut TempFlow,
     products: Option<&mut TempFlow>,
 ) -> Option<()> {
-    let terms = RecipeTerms::new(mechanic, ctx)?;
+    let terms = RecipeTerms::from_roles(fields, ctx)?;
     let effects = recipe_effects(
         terms.machine,
         terms.recipe,
         ctx.game
             .recipe_productivity
-            .get(&mechanic.recipe.id)
+            .get(&fields.recipe?.id)
             .copied()
             .unwrap_or_default(),
-        mechanic.module_config.combined_effect(
+        fields.modules?.combined_effect(
             ctx,
-            Some(&mechanic.machine.id),
+            Some(&fields.machine?.id),
             terms.machine.effect_receiver.as_ref(),
         ),
     );

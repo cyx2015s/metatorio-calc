@@ -21,7 +21,7 @@ use metatorio_data::{BurnerGeneratorComponent, FusionReactorComponent};
 macro_rules! define_mechanics {
     (
         roles { $( $slot:ident: $ty:ty ),+ $(,)? }
-        $( $(#[$attr:meta])* $kind:ident($record:ident) { $( $native:ident: $role:ident ),+ } ),+
+        $( $(#[$attr:meta])* $kind:ident($record:ident as $borrow:ident) { $( $native:ident: $role:ident ),+ } ),+
         $(,)?
     ) => {
         #[non_exhaustive]
@@ -67,6 +67,19 @@ macro_rules! define_mechanics {
                 }
             }
 
+            /// Defaults for a new row. Bind each concrete role once, without
+            /// materializing a tagged file record on the editor path.
+            pub fn defaults(self) -> Option<MechanicComponents<'static>> {
+                match self {
+                    $( Self::$kind => {
+                        static DEFAULT: std::sync::LazyLock<$record> =
+                            std::sync::LazyLock::new(Default::default);
+                        Some(MechanicComponents::$borrow(&DEFAULT))
+                    }, )+
+                    Self::Unsupported => None,
+                }
+            }
+
             pub fn default_mechanic(self) -> Option<Mechanic> {
                 match self {
                     $( Self::$kind => Some(Mechanic::$kind(Default::default())), )+
@@ -83,21 +96,56 @@ macro_rules! define_mechanics {
             $( pub $slot: Option<&'a $ty>, )+
         }
 
+        /// A sparse, read-only snapshot for editors without World access.
+        /// The outer option is the presence bit. In particular, serializing
+        /// Some(None) MUST keep the property with its explicit null value.
+        #[derive(Debug, Clone, PartialEq, Serialize)]
+        #[cfg_attr(feature = "specta", derive(specta::Type))]
+        pub struct ComponentValues<K> {
+            #[serde(rename = "type")]
+            pub kind: K,
+            $(
+                #[serde(skip_serializing_if = "Option::is_none")]
+                pub $slot: Option<$ty>,
+            )+
+        }
+
+        impl<K> ComponentValues<K> {
+            pub fn empty(kind: K) -> Self {
+                Self { kind, $( $slot: None, )+ }
+            }
+        }
+
+        impl MechanicComponents<'_> {
+            pub fn values<K: From<MechanicKind>>(self) -> ComponentValues<K> {
+                ComponentValues { kind: self.kind.into(), $( $slot: self.$slot.cloned(), )+ }
+            }
+        }
+
         /// Disjoint borrows of the fields owned by one native value.
         #[derive(Default)]
         pub struct MechanicComponentsMut<'a> {
             $( pub $slot: Option<&'a mut $ty>, )+
         }
 
+        impl<'a> MechanicComponents<'a> {
+            $(
+                #[inline]
+                pub fn $borrow(v: &'a $record) -> Self {
+                    Self {
+                        kind: MechanicKind::$kind,
+                        $( $role: Some(&v.$native), )+
+                        ..Default::default()
+                    }
+                }
+            )+
+        }
+
         impl Mechanic {
             #[inline]
             pub fn components(&self) -> MechanicComponents<'_> {
                 match self {
-                    $( Self::$kind(v) => MechanicComponents {
-                        kind: MechanicKind::$kind,
-                        $( $role: Some(&v.$native), )+
-                        ..Default::default()
-                    }, )+
+                    $( Self::$kind(v) => MechanicComponents::$borrow(v), )+
                 }
             }
 
@@ -112,6 +160,19 @@ macro_rules! define_mechanics {
         }
 
         impl MechanicComponents<'_> {
+            /// Presence is checked even for an explicit null (automatic)
+            /// or zero. Neither is the same as an absent component.
+            #[inline]
+            pub fn valid_shape(mut self) -> bool {
+                match self.kind {
+                    $( MechanicKind::$kind => {
+                        $( if self.$role.take().is_none() { return false; } )+
+                    }, )+
+                    MechanicKind::Unsupported => return false,
+                }
+                $( self.$slot.is_none() )&&+
+            }
+
             /// Refuse a missing role or a stale component from a previous
             /// kind. Never substitute a default or silently discard a field.
             pub fn to_mechanic(mut self) -> Option<Mechanic> {
@@ -148,30 +209,30 @@ define_mechanics! {
         process: ProcessKey,
     }
     #[default]
-    Recipe(RecipeMechanic) {
+    Recipe(RecipeMechanic as recipe) {
         recipe: recipe, machine: machine, module_config: modules, fuel: fuel
     },
-    Mining(MiningMechanic) {
+    Mining(MiningMechanic as mining) {
         resource: resource, machine: machine, module_config: modules, fuel: fuel
     },
-    Spoil(SpoilMechanic) { item: item },
-    Plant(PlantMechanic) { seed: item },
-    ItemFuel(ItemFuelMechanic) { item: item },
-    ItemLaunch(ItemLaunchMechanic) { item: item, launch: launch },
-    Generator(GeneratorMechanic) { generator: machine, fluid: fluid, temperature: input },
-    Boiler(BoilerMechanic) {
+    Spoil(SpoilMechanic as spoil) { item: item },
+    Plant(PlantMechanic as plant) { seed: item },
+    ItemFuel(ItemFuelMechanic as item_fuel) { item: item },
+    ItemLaunch(ItemLaunchMechanic as item_launch) { item: item, launch: launch },
+    Generator(GeneratorMechanic as generator) { generator: machine, fluid: fluid, temperature: input },
+    Boiler(BoilerMechanic as boiler) {
         boiler: machine, fluid: fluid, temperature: input,
         output_temperature: output, heat_temperature: heat, fuel: fuel
     },
-    Reactor(ReactorMechanic) { reactor: machine, neighbours: neighbours, fuel: fuel },
-    FusionReactor(FusionReactorMechanic) { reactor: machine, neighbours: neighbours, fuel: fuel },
-    FusionGenerator(FusionGeneratorMechanic) { generator: machine, temperature: input },
-    Solar(SolarMechanic) { solar_panel: machine, accumulator: accumulator },
-    FluidFuel(FluidFuelMechanic) { fluid: fluid },
-    FluidHeat(FluidHeatMechanic) { fluid: fluid, temperature: input },
-    TileDispose(TileDisposeMechanic) { tile: tile, item: item },
-    VirtualScience(VirtualScienceMechanic) { item: item },
-    Process(ProcessMechanic) { machine: machine, process: process },
+    Reactor(ReactorMechanic as reactor) { reactor: machine, neighbours: neighbours, fuel: fuel },
+    FusionReactor(FusionReactorMechanic as fusion_reactor) { reactor: machine, neighbours: neighbours, fuel: fuel },
+    FusionGenerator(FusionGeneratorMechanic as fusion_generator) { generator: machine, temperature: input },
+    Solar(SolarMechanic as solar) { solar_panel: machine, accumulator: accumulator },
+    FluidFuel(FluidFuelMechanic as fluid_fuel) { fluid: fluid },
+    FluidHeat(FluidHeatMechanic as fluid_heat) { fluid: fluid, temperature: input },
+    TileDispose(TileDisposeMechanic as tile_dispose) { tile: tile, item: item },
+    VirtualScience(VirtualScienceMechanic as virtual_science) { item: item },
+    Process(ProcessMechanic as process) { machine: machine, process: process },
 }
 
 /// References chosen on one document entry. The primary machine is the one

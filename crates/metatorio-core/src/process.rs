@@ -504,38 +504,37 @@ impl ProcessKey {
     }
 
     pub fn check(&self, store: &PrototypeStore, machine: &IdWithQuality) -> Result<(), String> {
-        let required = self.machine(store)?;
+        self.resolve(store, machine).map(|_| ())
+    }
+
+    pub(crate) fn resolve<'a>(
+        &self,
+        store: &'a PrototypeStore,
+        machine: &IdWithQuality,
+    ) -> Result<&'a FrozenProcess, String> {
+        let mode = self.get(store)?;
+        let required = mode.machine();
         if required != machine {
             return Err(format!(
                 "生产方式 {self} 需要设备 {required:?}，不能使用 {machine:?}"
             ));
         }
-        Ok(())
+        Ok(mode)
     }
 }
 
-impl ProcessMechanic {
-    fn resolve<'a>(&self, store: &'a PrototypeStore) -> Option<&'a FrozenProcess> {
-        let mode = self.process.get(store).ok()?;
-        (mode.machine == self.machine).then_some(mode)
-    }
-
-    pub(crate) fn net(&self, store: &PrototypeStore) -> Option<Flow> {
-        Some(self.resolve(store)?.net.clone())
-    }
-
-    pub(crate) fn ports(&self, store: &PrototypeStore) -> Option<(Flow, Flow)> {
-        let mode = self.resolve(store)?;
-        let (mut inputs, mut outputs): (Flow, Flow) = mode
+impl FrozenProcess {
+    pub(crate) fn ports(&self) -> (Flow, Flow) {
+        let (mut inputs, mut outputs): (Flow, Flow) = self
             .net
             .iter()
             .map(|(key, rate)| (key.clone(), *rate))
             .partition(|(_, rate)| *rate < 0.);
-        for (key, input, output) in &mode.returns {
+        for (key, input, output) in &self.returns {
             inputs.insert(key.clone(), *input);
             outputs.insert(key.clone(), *output);
         }
-        Some((inputs, outputs))
+        (inputs, outputs)
     }
 }
 

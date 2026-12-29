@@ -10,10 +10,8 @@ use crate::dual_var::DualVar;
 use crate::energy::{FluidFuelSpec, FuelSpec, ItemFuelSpec, checked_energy_flow, fluid_inlet};
 use crate::id::IdWithQuality;
 use crate::mechanic::{
-    BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel, FusionGeneratorMechanic,
-    GeneratorMechanic, ItemFuelMechanic, ItemLaunchMechanic, Mechanic, MiningMechanic,
-    ModuleConfig, ModuleEffects, PlantMechanic, ReactorMechanic, RecipeMechanic, SolarMechanic,
-    SpoilMechanic, TileDisposeMechanic, quality_by_level,
+    BoilerMechanic, Fuel, LaunchChoice, Mechanic, MechanicComponents, MechanicKind, ModuleConfig,
+    ModuleEffects, RecipeMechanic, SolarMechanic, quality_by_level,
 };
 use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
@@ -31,108 +29,180 @@ use metatorio_data::{
     ResourceEntityComponent, RocketSiloComponent, SolarPanelComponent, TileComponent,
 };
 
-/// 按调用方传入顺序展开全部机制。
+/// Compatibility entry point for the file representation.
 pub fn expand<'a, C>(
     mechanics: impl IntoIterator<Item = (C, &'a Mechanic)>,
     ctx: &Context,
 ) -> Expansion<C> {
+    expand_components(
+        mechanics.into_iter().map(|(id, m)| (id, m.components())),
+        ctx,
+    )
+}
+
+/// Expand directly from borrowed roles, retaining the caller's row order.
+/// An invalid shape produces no variable, just like an unavailable operation.
+/// A present slot with an automatic value is not an absent role.
+pub fn expand_components<'a, C>(
+    mechanics: impl IntoIterator<Item = (C, MechanicComponents<'a>)>,
+    ctx: &Context,
+) -> Expansion<C> {
     let mut expansion = Expansion::default();
-    for (config, mechanic) in mechanics {
-        let flow = match mechanic {
-            Mechanic::Process(row) => row.net(ctx.prototype),
-            Mechanic::VirtualScience(mechanic) => {
-                if ctx.prototype.is_science_pack(&mechanic.item.id) {
-                    crate::science::science_value(ctx.prototype, &mechanic.item).map(|value| {
-                        let mut temp = TempFlow::new();
-                        temp.add(DualVar::Item(mechanic.item.clone()), -1.0);
-                        temp.add(DualVar::VirtualScience(mechanic.item.id.clone()), value);
-                        temp.into_flow()
-                    })
-                } else {
-                    None
-                }
-            }
-            Mechanic::Recipe(mechanic) => expand_recipe(mechanic, ctx),
-            Mechanic::Mining(mechanic) => expand_mining(mechanic, ctx),
-            Mechanic::Spoil(mechanic) => expand_spoil(mechanic, ctx),
-            Mechanic::TileDispose(mechanic) => expand_tile_dispose(mechanic, ctx),
-            Mechanic::Plant(mechanic) => expand_plant(mechanic, ctx),
-            Mechanic::ItemFuel(mechanic) => expand_item_fuel(mechanic, ctx),
-            Mechanic::ItemLaunch(mechanic) => expand_item_launch(mechanic, ctx),
-            Mechanic::Generator(mechanic) => expand_generator(mechanic, ctx),
-            Mechanic::Boiler(mechanic) => expand_boiler(mechanic, ctx),
-            Mechanic::Reactor(mechanic) => expand_reactor(mechanic, ctx),
-            Mechanic::FusionReactor(mechanic) => expand_fusion_reactor(mechanic, ctx),
-            Mechanic::FusionGenerator(mechanic) => expand_fusion_generator(mechanic, ctx),
-            Mechanic::Solar(mechanic) => expand_solar(mechanic, ctx),
-            Mechanic::FluidFuel(mechanic) => expand_fluid_fuel(mechanic, ctx),
-            Mechanic::FluidHeat(mechanic) => expand_fluid_heat(mechanic, ctx),
-        };
-        let Some(mut flow) = flow else {
-            continue;
-        };
-        let cost = if let Mechanic::Solar(mechanic) = mechanic {
-            solar_instance_cost(ctx, mechanic)
-        } else {
-            instance_cost(ctx.prototype, mechanic)
-        };
-        let heating = mechanic_heating(ctx, mechanic);
-        if heating > 0.0 {
-            *flow.entry(DualVar::Heat).or_default() -= heating;
+    for (config, fields) in mechanics {
+        if let Some(variable) = expand_one(config, fields, ctx) {
+            expansion.variables.push(variable);
         }
-        expansion
-            .variables
-            .push(ExpandedVariable { config, flow, cost });
     }
     expansion
 }
 
-fn beacon_load(
+/// Expand a preview or pricing probe without allocating a one-row batch.
+#[inline]
+pub fn expand_one<C>(
+    config: C,
+    fields: MechanicComponents<'_>,
+    ctx: &Context,
+) -> Option<ExpandedVariable<C>> {
+    if !fields.valid_shape() {
+        return None;
+    }
+    let (flow, cost) = expand_row(&fields, ctx)?;
+    Some(ExpandedVariable { config, flow, cost })
+}
+
+/// Every caller has checked the role set. Physical helpers borrow their
+/// exact inputs. Only the resulting flow owns copies of resource keys.
+fn expand_row(fields: &MechanicComponents<'_>, ctx: &Context) -> Option<(Flow, f64)> {
+    use MechanicKind::*;
+    let mut cells = 0.;
+    let mut flow = match fields.kind {
+        Process => fields
+            .process?
+            .resolve(ctx.prototype, fields.machine?)
+            .ok()?
+            .net()
+            .clone(),
+        VirtualScience => {
+            let item = fields.item?;
+            if !ctx.prototype.is_science_pack(&item.id) {
+                return None;
+            }
+            let value = crate::science::science_value(ctx.prototype, item)?;
+            let mut temp = TempFlow::new();
+            temp.add(DualVar::Item(item.clone()), -1.0);
+            temp.add(DualVar::VirtualScience(item.id.clone()), value);
+            temp.into_flow()
+        }
+        Recipe => expand_recipe(fields, ctx)?,
+        Mining => expand_mining(
+            fields.machine?,
+            fields.resource?,
+            fields.modules?,
+            fields.fuel?.as_ref(),
+            ctx,
+        )?,
+        Spoil => expand_spoil(fields.item?, ctx)?,
+        TileDispose => expand_tile_dispose(fields.item?, fields.tile?, ctx)?,
+        Plant => expand_plant(fields.item?, ctx)?,
+        ItemFuel => expand_item_fuel(fields.item?, ctx)?,
+        ItemLaunch => expand_item_launch(fields.item?, fields.launch?, ctx)?,
+        Generator => expand_generator(fields.machine?, fields.fluid?, *fields.input?, ctx)?,
+        Boiler => expand_boiler(fields, ctx)?,
+        Reactor => expand_reactor(
+            fields.machine?,
+            *fields.neighbours?,
+            fields.fuel?.as_ref(),
+            ctx,
+        )?,
+        FusionReactor => expand_fusion_reactor(
+            fields.machine?,
+            *fields.neighbours?,
+            fields.fuel?.as_ref(),
+            ctx,
+        )?,
+        FusionGenerator => expand_fusion_generator(fields.machine?, *fields.input?, ctx)?,
+        Solar => {
+            let balance = solar_balance_for(ctx, fields.machine?, fields.accumulator?)?;
+            cells = balance.recommended_accumulators;
+            expand_solar(balance)?
+        }
+        FluidFuel => expand_fluid_fuel(fields.fluid?, ctx)?,
+        FluidHeat => expand_fluid_heat(fields.fluid?, (*fields.input?)?, ctx)?,
+        Unsupported => return None,
+    };
+    let cost = unit_cost(ctx.prototype, fields, cells);
+    let heating = heating_load(ctx, fields, cells);
+    if heating > 0.0 {
+        *flow.entry(DualVar::Heat).or_default() -= heating;
+    }
+    Some((flow, cost))
+}
+
+/// Include installed auxiliary devices at their actual share. The same
+/// physical multiplicities apply to footprint and ambient heating.
+fn equipment_load(
     store: &PrototypeStore,
-    machine: &str,
-    config: Option<&ModuleConfig>,
+    fields: &MechanicComponents<'_>,
+    cells: f64,
     value: impl Fn(&str) -> f64,
-) -> f64 {
-    config.map_or(0., |modules| {
-        modules
+) -> Option<f64> {
+    let machine = &fields.machine?.id;
+    let mut total = value(machine);
+    if let Some(modules) = fields.modules {
+        total += modules
             .placed_beacons(store, machine)
             .map(|b| value(&b.beacon.id) * b.count as f64 / b.share.max(1.))
-            .sum()
-    })
+            .sum::<f64>();
+    }
+    if cells > 0.
+        && let Some(accumulator) = fields.accumulator
+    {
+        total += cells * value(&accumulator.id);
+    }
+    Some(total)
 }
 
 /// 每单位机制实际占用实体的持续供暖功率（W）。独立于工作速度、插件能耗
 /// 和品质；在机制展开后叠加，避免被产出倍率缩放或覆盖已有热流。
 pub fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
+    mechanic_heating_components(ctx, mechanic.components()).expect("complete mechanic")
+}
+
+pub fn mechanic_heating_components(ctx: &Context, fields: MechanicComponents<'_>) -> Option<f64> {
+    if !fields.valid_shape() {
+        return None;
+    }
+    let cells = if ctx.game.entities_require_heating
+        && let Some(cell) = fields.accumulator
+    {
+        solar_balance_for(ctx, fields.machine?, cell).map_or(0., |b| b.recommended_accumulators)
+    } else {
+        0.
+    };
+    Some(heating_load(ctx, &fields, cells))
+}
+
+fn heating_load(ctx: &Context, fields: &MechanicComponents<'_>, cells: f64) -> f64 {
     if !ctx.game.entities_require_heating {
-        return 0.0;
+        return 0.;
     }
     let entity = |name: &str| {
-        entity_component(ctx, name).map_or(0.0, |entity| entity.heating_energy().amount * 60.0)
+        entity_component(ctx, name).map_or(0., |entity| entity.heating_energy().amount * 60.)
     };
-    let refs = mechanic.references();
-    if let Some(machine) = refs.machine {
-        let main = entity(&machine.id);
-        return match mechanic {
-            Mechanic::Solar(panel) => {
-                main + solar_balance(ctx, panel).map_or(0.0, |balance| {
-                    balance.recommended_accumulators * entity(&panel.accumulator.id)
-                })
-            }
-            _ => main + beacon_load(ctx.prototype, &machine.id, refs.modules, entity),
-        };
+    if let Some(heat) = equipment_load(ctx.prototype, fields, cells, entity) {
+        return heat;
     }
     // A growing plant is heated, not an extra tower. Commodity conversions
     // and launches have no additional equipment. Silo costs belong to its recipe.
-    if let Mechanic::Plant(plant) = mechanic {
-        return item_record(ctx, &plant.seed.id)
+    if let (MechanicKind::Plant, Some(seed)) = (fields.kind, fields.item) {
+        return item_record(ctx, &seed.id)
             .and_then(|seed| seed.plant_result.as_deref())
-            .map_or(0.0, entity);
+            .map_or(0., entity);
     }
-    0.0
+    0.
 }
 
-/// 实体碰撞箱面积（用于成本，复科旧实现）。
+/// 实体碰撞箱面积（用于成本）。
 pub(crate) fn entity_area(
     store: &metatorio_data::store::PrototypeCatalog,
     name: &str,
@@ -145,48 +215,44 @@ pub(crate) fn entity_area(
     Some((bb.1.0 - bb.0.0).ceil().abs() * (bb.1.1 - bb.0.1).ceil().abs())
 }
 
-/// 单台实例成本（复刻旧实现 + 插件塔占地）：
-/// - 带机器/设备的机制：机器碰撞箱面积 + Σ(插件塔面积 × 插件塔数 / 共享比例)
-///   （缺失回退 16.0）；
-/// - 变质：spoil_ticks / stack_size / 16；
-/// - 太阳能：太阳能板面积（蓄电器面积按表面倍率在 `expand` 单独叠加）；
-/// - 其余（种植/物品燃料/发射）：固定 16.0。
+/// 单台实例成本，不含依赖表面环境的蓄电器配置。
 pub fn instance_cost(store: &PrototypeStore, mechanic: &Mechanic) -> f64 {
-    let area = |name: &str| entity_area(store, name).unwrap_or(16.0);
-    let refs = mechanic.references();
-    if let Some(machine) = refs.machine {
-        return area(&machine.id) + beacon_load(store, &machine.id, refs.modules, area);
+    unit_cost(store, &mechanic.components(), 0.)
+}
+
+/// A panel by itself costs its own area. Expansion has a site and can
+/// include the exact accumulator count from the same solar balance.
+pub fn instance_cost_components(
+    store: &PrototypeStore,
+    fields: MechanicComponents<'_>,
+) -> Option<f64> {
+    fields.valid_shape().then(|| unit_cost(store, &fields, 0.))
+}
+
+fn unit_cost(store: &PrototypeStore, fields: &MechanicComponents<'_>, cells: f64) -> f64 {
+    if let Some(cost) = equipment_load(store, fields, cells, |name| {
+        entity_area(store, name).unwrap_or(16.)
+    }) {
+        return cost;
     }
-    match mechanic {
+    match fields.kind {
         // 每秒销毁 1 个物品 ≈ 1/16 格（一台机械臂/一段传送带的吞吐量级）。
         // 纯估计值：真实吞吐依赖 mod 的机械臂与传送带数值。
-        Mechanic::TileDispose(_) => 1.0 / 16.0,
-        Mechanic::Spoil(mechanic) => store
-            .item(&mechanic.item.id)
+        MechanicKind::TileDispose => 1.0 / 16.0,
+        MechanicKind::Spoil => fields
+            .item
+            .and_then(|item| store.item(&item.id))
             .and_then(|record| {
                 let item = record.component::<ItemComponent>()?;
                 Some(item.spoil_ticks? as f64 / item.stack_size.max(1) as f64 / 16.0)
             })
             .unwrap_or(16.0),
-        // 流体燃料/流体热：转换机制，几乎无成本（复刻原版 cost()=0）。
-        Mechanic::FluidFuel(_)
-        | Mechanic::FluidHeat(_)
-        | Mechanic::ItemFuel(_)
-        | Mechanic::VirtualScience(_) => 0.0,
+        MechanicKind::FluidFuel
+        | MechanicKind::FluidHeat
+        | MechanicKind::ItemFuel
+        | MechanicKind::VirtualScience => 0.0,
         _ => 16.0,
     }
-}
-
-/// 太阳能机制的单台成本：太阳能板面积 + 所需蓄电器面积。
-/// 蓄电器数量依赖表面太阳能系数与昼夜周期（`solar_balance` 计算），故只能在
-/// 展开处（有 `ctx`）求，`instance_cost` 拿不到表面系数。
-fn solar_instance_cost(ctx: &Context, mechanic: &SolarMechanic) -> f64 {
-    let panel_area = entity_area(ctx.prototype, &mechanic.solar_panel.id).unwrap_or(16.0);
-    let accumulator_area = entity_area(ctx.prototype, &mechanic.accumulator.id).unwrap_or(16.0);
-    let accumulators = solar_balance(ctx, mechanic)
-        .map(|balance| balance.recommended_accumulators)
-        .unwrap_or(0.0);
-    panel_area + accumulators * accumulator_area
 }
 
 fn quality_name(ctx: &Context, level: usize) -> String {
@@ -492,50 +558,81 @@ mod recipe;
 use recipe::expand_recipe_into;
 pub use recipe::{RecipeProduct, RecipeTerms, recipe_fluid_inlet, recipe_fluid_outlet};
 
-fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
+fn expand_recipe(fields: &MechanicComponents<'_>, ctx: &Context) -> Option<Flow> {
     let mut net = TempFlow::new();
-    expand_recipe_into(mechanic, ctx, &mut net, None)?;
+    expand_recipe_into(fields, ctx, &mut net, None)?;
     Some(net.into_flow())
+}
+
+pub fn port_flows(mechanic: &Mechanic, ctx: &Context) -> Option<Vec<Flow>> {
+    port_flows_components(mechanic.components(), ctx)
 }
 
 /// Recover physical ports for delivery without cancelling catalysts.
 /// Recipe ports keep their existing material/equipment convention
 /// (ambient room heating is audited separately by the layout adapter).
 /// A declared process includes the full operating bill of its device.
-pub fn port_flows(mechanic: &Mechanic, ctx: &Context) -> Option<Vec<Flow>> {
-    match mechanic {
-        Mechanic::Recipe(row) => {
-            let (inputs, outputs) = recipe_port_flows(row, ctx)?;
+pub fn port_flows_components(fields: MechanicComponents<'_>, ctx: &Context) -> Option<Vec<Flow>> {
+    if !fields.valid_shape() {
+        return None;
+    }
+    match fields.kind {
+        MechanicKind::Recipe => {
+            let (inputs, outputs) = recipe_ports(&fields, ctx)?;
             Some(vec![inputs, outputs])
         }
-        Mechanic::Process(row) => {
-            let (mut inputs, outputs) = row.ports(ctx.prototype)?;
-            let heat = mechanic_heating(ctx, mechanic);
+        MechanicKind::Process => {
+            let mode = fields
+                .process?
+                .resolve(ctx.prototype, fields.machine?)
+                .ok()?;
+            let (mut inputs, outputs) = mode.ports();
+            let heat = heating_load(ctx, &fields, 0.);
             if heat > 0. {
                 inputs.insert(DualVar::Heat, -heat);
             }
             Some(vec![inputs, outputs])
         }
-        _ => Some(vec![expand([((), mechanic)], ctx).variables.pop()?.flow]),
+        _ => Some(vec![expand_row(&fields, ctx)?.0]),
     }
+}
+
+pub fn recipe_port_flows(mechanic: &RecipeMechanic, ctx: &Context) -> Option<(Flow, Flow)> {
+    recipe_ports(&MechanicComponents::recipe(mechanic), ctx)
 }
 
 /// Physical machine ports before the solver cancels returned ingredients. The first
 /// flow contains ingredients and energy, the second contains recipe products.
-pub fn recipe_port_flows(mechanic: &RecipeMechanic, ctx: &Context) -> Option<(Flow, Flow)> {
+pub fn recipe_port_flows_components(
+    fields: MechanicComponents<'_>,
+    ctx: &Context,
+) -> Option<(Flow, Flow)> {
+    if fields.kind != MechanicKind::Recipe || !fields.valid_shape() {
+        return None;
+    }
+    recipe_ports(&fields, ctx)
+}
+
+fn recipe_ports(fields: &MechanicComponents<'_>, ctx: &Context) -> Option<(Flow, Flow)> {
     let mut inputs = TempFlow::new();
     let mut products = TempFlow::new();
-    expand_recipe_into(mechanic, ctx, &mut inputs, Some(&mut products))?;
+    expand_recipe_into(fields, ctx, &mut inputs, Some(&mut products))?;
     Some((inputs.into_flow(), products.into_flow()))
 }
 
-fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
-    let machine_record = ctx.prototype.entity(&mechanic.machine.id)?;
+fn expand_mining(
+    device: &IdWithQuality,
+    deposit: &str,
+    modules: &ModuleConfig,
+    fuel: Option<&Fuel>,
+    ctx: &Context,
+) -> Option<Flow> {
+    let machine_record = ctx.prototype.entity(&device.id)?;
     let machine = machine_record.component::<MiningDrillComponent>()?;
     crate::modules::ModuleHost::Drill(machine)
-        .check_installed(ctx.prototype, &mechanic.machine, &mechanic.module_config)
+        .check_installed(ctx.prototype, device, modules)
         .ok()?;
-    let resource_record = ctx.prototype.entity(&mechanic.resource)?;
+    let resource_record = ctx.prototype.entity(deposit)?;
     let resource = resource_record.component::<EntityComponent>()?;
     if let Some(resource_type) = resource_record.component::<ResourceEntityComponent>()
         && machine.supports_resource(resource_type) == Some(false)
@@ -547,13 +644,11 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
         return None;
     }
 
-    let machine_quality = quality_level(ctx, &mechanic.machine.quality);
+    let machine_quality = quality_level(ctx, &device.quality);
     let effects = mining_effects(
         machine,
         ctx.game.mining_productivity,
-        mechanic
-            .module_config
-            .combined_effect(ctx, None, machine.effect_receiver.as_ref()),
+        modules.combined_effect(ctx, None, machine.effect_receiver.as_ref()),
     );
     let drain_rate = machine.resource_drain_rate_percent.unwrap_or(100) as f64 / 100.0
         * quality_by_level(ctx, machine_quality)
@@ -561,7 +656,7 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
             .unwrap_or(1.0);
 
     let mut fulfillment = 1.0;
-    let fuel = explicit_fuel(mechanic.fuel.as_ref());
+    let fuel = explicit_fuel(fuel);
     let mut temp = TempFlow::new();
     add_energy(
         ctx,
@@ -577,13 +672,11 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
     let base_speed = machine.mining_speed / minable.mining_time;
     let scale = base_speed * (1.0 + effects.speed).max(0.0) * fulfillment;
     temp.add(
-        DualVar::Entity(IdWithQuality::new(&mechanic.resource, NORMAL_QUALITY)),
+        DualVar::Entity(IdWithQuality::new(deposit, NORMAL_QUALITY)),
         -scale * drain_rate,
     );
 
-    let module_consumption = mechanic
-        .module_config
-        .get_consumption_for(ctx, machine.effect_receiver.as_ref());
+    let module_consumption = modules.get_consumption_for(ctx, machine.effect_receiver.as_ref());
     if module_consumption > 0.0 {
         temp.add(DualVar::Electricity, -module_consumption);
     }
@@ -653,13 +746,13 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
     Some(temp.into_flow())
 }
 
-fn expand_spoil(mechanic: &SpoilMechanic, ctx: &Context) -> Option<Flow> {
-    let item = item_record(ctx, &mechanic.item.id)?;
+fn expand_spoil(selection: &IdWithQuality, ctx: &Context) -> Option<Flow> {
+    let item = item_record(ctx, &selection.id)?;
     if item.spoil_ticks.unwrap_or_default() == 0 {
         return None;
     }
 
-    let base_quality = quality_level(ctx, &mechanic.item.quality);
+    let base_quality = quality_level(ctx, &selection.quality);
     let spoil_rate = 60.0
         / (f64::from(item.spoil_ticks.unwrap_or_default())
             * quality_by_level(ctx, base_quality)
@@ -673,7 +766,7 @@ fn expand_spoil(mechanic: &SpoilMechanic, ctx: &Context) -> Option<Flow> {
         item.spoil_quality_max.as_ref(),
     );
     let mut temp = TempFlow::new();
-    temp.add(DualVar::Item(mechanic.item.clone()), -spoil_rate);
+    temp.add(DualVar::Item(selection.clone()), -spoil_rate);
     if let Some(result) = &item.spoil_result {
         temp.add(
             DualVar::Item(IdWithQuality::new(
@@ -686,23 +779,23 @@ fn expand_spoil(mechanic: &SpoilMechanic, ctx: &Context) -> Option<Flow> {
     Some(temp.into_flow())
 }
 
-fn expand_tile_dispose(mechanic: &TileDisposeMechanic, ctx: &Context) -> Option<Flow> {
+fn expand_tile_dispose(selection: &IdWithQuality, site: &str, ctx: &Context) -> Option<Flow> {
     let tile = ctx
         .prototype
-        .get(PrototypeGroup::Tile, &mechanic.tile)
+        .get(PrototypeGroup::Tile, site)
         .and_then(|record| record.component::<TileComponent>())?;
-    crate::planet::tile_disposal(&mechanic.tile, tile)?;
-    item_record(ctx, &mechanic.item.id)?;
+    crate::planet::tile_disposal(site, tile)?;
+    item_record(ctx, &selection.id)?;
 
     // 消耗 1 单位/秒的物品，没有产出。成本由 `instance_cost` 给
     // （1/16 格 每（个/秒），见那里的注释）。
     let mut temp = TempFlow::new();
-    temp.add(DualVar::Item(mechanic.item.clone()), -1.0);
+    temp.add(DualVar::Item(selection.clone()), -1.0);
     Some(temp.into_flow())
 }
 
-fn expand_plant(mechanic: &PlantMechanic, ctx: &Context) -> Option<Flow> {
-    let seed = item_record(ctx, &mechanic.seed.id)?;
+fn expand_plant(selection: &IdWithQuality, ctx: &Context) -> Option<Flow> {
+    let seed = item_record(ctx, &selection.id)?;
     let plant_name = seed.plant_result.as_deref()?;
     let plant = ctx
         .prototype
@@ -713,7 +806,7 @@ fn expand_plant(mechanic: &PlantMechanic, ctx: &Context) -> Option<Flow> {
     }
     let rate = 60.0 / plant.growth_ticks as f64;
     let mut temp = TempFlow::new();
-    temp.add(DualVar::Item(mechanic.seed.clone()), -rate);
+    temp.add(DualVar::Item(selection.clone()), -rate);
     for (name, amount) in &plant.harvest_emissions {
         temp.add(DualVar::Pollution { name: name.clone() }, amount * rate);
     }
@@ -779,11 +872,11 @@ pub fn item_fuel_supply(item: &ItemComponent) -> Option<(DualVar, f64)> {
     ))
 }
 
-fn expand_item_fuel(mechanic: &ItemFuelMechanic, ctx: &Context) -> Option<Flow> {
-    let item = item_record(ctx, &mechanic.item.id)?;
+fn expand_item_fuel(selection: &IdWithQuality, ctx: &Context) -> Option<Flow> {
+    let item = item_record(ctx, &selection.id)?;
     let (supply, fuel_value) = item_fuel_supply(item)?;
     let mut temp = TempFlow::new();
-    temp.add(DualVar::Item(mechanic.item.clone()), -1.0);
+    temp.add(DualVar::Item(selection.clone()), -1.0);
     // 燃料物品可声明多个燃料类别：以完整类别集合作为供给键。与 burner
     // 需求键的兼容性（两集合**有重叠**即兼容）由求解器的零成本转换流
     // 表达；供给与需求分列两种 DualVar，避免重叠关系被传递桥接。
@@ -792,7 +885,7 @@ fn expand_item_fuel(mechanic: &ItemFuelMechanic, ctx: &Context) -> Option<Flow> 
         temp.add(
             DualVar::Item(IdWithQuality::new(
                 &item.burnt_result,
-                mechanic.item.quality.clone(),
+                selection.quality.clone(),
             )),
             1.0,
         );
@@ -803,13 +896,17 @@ fn expand_item_fuel(mechanic: &ItemFuelMechanic, ctx: &Context) -> Option<Flow> 
 pub mod launch;
 pub use launch::{LaunchBatch, launch_batch, launch_capacity};
 
-fn expand_item_launch(mechanic: &ItemLaunchMechanic, ctx: &Context) -> Option<Flow> {
-    let item = item_record(ctx, &mechanic.item.id)?;
+fn expand_item_launch(
+    selection: &IdWithQuality,
+    launch: &LaunchChoice,
+    ctx: &Context,
+) -> Option<Flow> {
+    let item = item_record(ctx, &selection.id)?;
     let LaunchBatch {
         items: item_count,
         capacity,
         weight_mode,
-    } = launch::resolve(ctx, mechanic)?;
+    } = launch::resolve(ctx, &selection.id, launch)?;
     let capacity_var = if weight_mode {
         DualVar::RocketWeightCapacity
     } else {
@@ -817,40 +914,38 @@ fn expand_item_launch(mechanic: &ItemLaunchMechanic, ctx: &Context) -> Option<Fl
     };
 
     let mut temp = TempFlow::new();
-    temp.add(DualVar::Item(mechanic.item.clone()), -item_count);
+    temp.add(DualVar::Item(selection.clone()), -item_count);
     temp.add(capacity_var, -capacity);
     if ctx.batch_balances {
         temp.add(launch::batch_port(weight_mode, capacity), -capacity);
     }
     for product in &item.rocket_launch_products {
         temp.add(
-            DualVar::Item(IdWithQuality::new(
-                &product.name,
-                mechanic.item.quality.clone(),
-            )),
+            DualVar::Item(IdWithQuality::new(&product.name, selection.quality.clone())),
             product.normalized_output().base * item_count,
         );
     }
     Some(temp.into_flow())
 }
 
-fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow> {
-    let record = ctx.prototype.entity(&mechanic.generator.id)?;
+fn expand_generator(
+    device: &IdWithQuality,
+    fluid: &str,
+    input: Option<Temperature>,
+    ctx: &Context,
+) -> Option<Flow> {
+    let record = ctx.prototype.entity(&device.id)?;
     if let Some(generator) = record.component::<metatorio_data::BurnerGeneratorComponent>() {
-        if !mechanic.fluid.is_empty() || mechanic.temperature.is_some() {
+        if !fluid.is_empty() || input.is_some() {
             return None;
         }
         return crate::energy::burner_generator_flow(
             generator,
-            default_quality_multiplier(ctx, &mechanic.generator.quality),
+            default_quality_multiplier(ctx, &device.quality),
         );
     }
     let generator = record.component::<GeneratorComponent>()?;
-    let fluid_name = generator
-        .fluid_box
-        .filter
-        .as_deref()
-        .unwrap_or(&mechanic.fluid);
+    let fluid_name = generator.fluid_box.filter.as_deref().unwrap_or(fluid);
     let fluid = fluid_record(ctx, fluid_name)?;
     let temperature = fluid_inlet(
         fluid,
@@ -859,7 +954,7 @@ fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow>
             generator.maximum_input_temperature,
         ),
         generator.burns_fluid,
-        mechanic.temperature,
+        input,
     )?;
     let output = generator.get_output(fluid_name, fluid, f64::from(temperature[0]));
     let mut temp = TempFlow::new();
@@ -885,48 +980,64 @@ fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow>
             amount / 60. * fluid.emissions_multiplier * output.relative_load,
         );
     }
-    temp.scale(default_quality_multiplier(ctx, &mechanic.generator.quality));
+    temp.scale(default_quality_multiplier(ctx, &device.quality));
     Some(temp.into_flow())
 }
 
-/// The grade and sustainable throughput for a heat-powered boiler.
-/// A hot input fluid is independent of the heat network's temperature.
 pub fn boiler_heat_load(
     ctx: &Context,
     boiler: &BoilerComponent,
     mechanic: &BoilerMechanic,
+) -> Option<crate::energy::HeatLoad> {
+    heat_load_for(ctx, boiler, &mechanic.boiler, mechanic.heat_temperature)
+}
+
+/// The grade and sustainable throughput for a heat-powered boiler.
+/// A hot input fluid is independent of the heat network's temperature.
+pub fn boiler_heat_load_components(
+    ctx: &Context,
+    boiler: &BoilerComponent,
+    fields: MechanicComponents<'_>,
+) -> Option<crate::energy::HeatLoad> {
+    if fields.kind != MechanicKind::Boiler || !fields.valid_shape() {
+        return None;
+    }
+    heat_load_for(ctx, boiler, fields.machine?, *fields.heat?)
+}
+
+fn heat_load_for(
+    ctx: &Context,
+    boiler: &BoilerComponent,
+    device: &IdWithQuality,
+    heat_temperature: Option<f64>,
 ) -> Option<crate::energy::HeatLoad> {
     let EnergySource::Heat(source) = &boiler.energy_source else {
         return None;
     };
     Some(crate::energy::heat_load(
         source,
-        boiler.energy_consumption.amount
-            * default_quality_multiplier(ctx, &mechanic.boiler.quality),
-        mechanic.heat_temperature,
+        boiler.energy_consumption.amount * default_quality_multiplier(ctx, &device.quality),
+        heat_temperature,
     ))
 }
 
-fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
+fn expand_boiler(fields: &MechanicComponents<'_>, ctx: &Context) -> Option<Flow> {
+    let device = fields.machine?;
     let boiler = ctx
         .prototype
-        .entity(&mechanic.boiler.id)
+        .entity(&device.id)
         .and_then(|record| record.component::<BoilerComponent>())?;
-    let input_name = boiler
-        .fluid_box
-        .filter
-        .as_deref()
-        .unwrap_or(&mechanic.fluid);
+    let input_name = boiler.fluid_box.filter.as_deref().unwrap_or(fields.fluid?);
     let input_fluid = fluid_record(ctx, input_name)?;
-    let input_temperature = mechanic
-        .temperature
+    let input_temperature = fields
+        .input?
         .map(f64::from)
         .unwrap_or(input_fluid.default_temperature);
-    let fuel = explicit_fuel(mechanic.fuel.as_ref());
+    let fuel = explicit_fuel(fields.fuel?.as_ref());
     let mut fulfillment = 1.0;
     let mut temp = TempFlow::new();
     if let EnergySource::Heat(source) = &boiler.energy_source {
-        let load = boiler_heat_load(ctx, boiler, mechanic)?;
+        let load = heat_load_for(ctx, boiler, device, *fields.heat?)?;
         if load.fraction <= 0. {
             return None;
         }
@@ -962,7 +1073,7 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
                 boiler.minimum_input_temperature,
                 boiler.maximum_input_temperature,
             );
-            let output_temperature = mechanic.output_temperature.map(f64::from).unwrap_or(hi);
+            let output_temperature = fields.output?.map(f64::from).unwrap_or(hi);
             if input_temperature < lo || output_temperature > hi {
                 return None;
             }
@@ -1013,12 +1124,11 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
             )?;
         }
     }
-    temp.scale(default_quality_multiplier(ctx, &mechanic.boiler.quality));
+    temp.scale(default_quality_multiplier(ctx, &device.quality));
     Some(temp.into_flow())
 }
 
-fn expand_solar(mechanic: &SolarMechanic, ctx: &Context) -> Option<Flow> {
-    let balance = solar_balance(ctx, mechanic)?;
+fn expand_solar(balance: SolarBalance) -> Option<Flow> {
     if balance.average_power <= 0.0 {
         return None;
     }
@@ -1057,13 +1167,31 @@ pub struct SolarBalance {
     pub recommended_accumulators: f64,
 }
 
-/// 计算太阳能机制的配平信息；仅需要储能时才要求有效蓄电器。
 pub fn solar_balance(ctx: &Context, mechanic: &SolarMechanic) -> Option<SolarBalance> {
+    solar_balance_for(ctx, &mechanic.solar_panel, &mechanic.accumulator)
+}
+
+/// 计算太阳能机制的配平信息；仅需要储能时才要求有效蓄电器。
+pub fn solar_balance_components(
+    ctx: &Context,
+    fields: MechanicComponents<'_>,
+) -> Option<SolarBalance> {
+    if fields.kind != MechanicKind::Solar || !fields.valid_shape() {
+        return None;
+    }
+    solar_balance_for(ctx, fields.machine?, fields.accumulator?)
+}
+
+fn solar_balance_for(
+    ctx: &Context,
+    device: &IdWithQuality,
+    accumulator: &IdWithQuality,
+) -> Option<SolarBalance> {
     let panel = ctx
         .prototype
-        .entity(&mechanic.solar_panel.id)
+        .entity(&device.id)
         .and_then(|record| record.component::<SolarPanelComponent>())?;
-    let quality = default_quality_multiplier(ctx, &mechanic.solar_panel.quality);
+    let quality = default_quality_multiplier(ctx, &device.quality);
     let coefficient = solar_coefficient(ctx, panel).max(0.0);
     let peak = panel.production.amount * 60.0 * coefficient * quality;
     // 自定义性能曲线：昼夜各段按 performance 加权（不能直接用 0.7）。
@@ -1087,9 +1215,9 @@ pub fn solar_balance(ctx: &Context, mechanic: &SolarMechanic) -> Option<SolarBal
     let capacity = if surplus > 0.0 {
         let cell = ctx
             .prototype
-            .entity(&mechanic.accumulator.id)?
+            .entity(&accumulator.id)?
             .component::<AccumulatorComponent>()?;
-        accumulator_capacity(ctx, cell, &mechanic.accumulator.quality)?
+        accumulator_capacity(ctx, cell, &accumulator.quality)?
     } else {
         0.0
     };
@@ -1150,15 +1278,20 @@ fn solar_coefficient(ctx: &Context, panel: &SolarPanelComponent) -> f64 {
     }
 }
 
-fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
+fn expand_reactor(
+    device: &IdWithQuality,
+    neighbours: Option<u8>,
+    fuel: Option<&Fuel>,
+    ctx: &Context,
+) -> Option<Flow> {
     let reactor = ctx
         .prototype
-        .entity(&mechanic.reactor.id)
+        .entity(&device.id)
         .and_then(|record| record.component::<ReactorComponent>())?;
     if !reactor.can_supply_heat() {
         return None;
     }
-    let fuel = explicit_fuel(mechanic.fuel.as_ref());
+    let fuel = explicit_fuel(fuel);
     let mut temp = TempFlow::new();
     let mut fulfillment = 1.0;
     add_energy(
@@ -1173,11 +1306,8 @@ fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
     )?;
 
     let neighbour_multiplier = 1.0
-        + f64::from(mechanic.neighbours.unwrap_or_else(|| {
-            metatorio_data::fusion::reactor_neighbours(
-                &ctx.game.reactor_neighbours,
-                &mechanic.reactor.id,
-            )
+        + f64::from(neighbours.unwrap_or_else(|| {
+            metatorio_data::fusion::reactor_neighbours(&ctx.game.reactor_neighbours, &device.id)
         })) * reactor.neighbour_bonus;
     let requested_heat = reactor.consumption.amount * 60.0 * neighbour_multiplier * fulfillment;
     let max_transfer = reactor.heat_buffer.max_transfer.amount * 60.0;
@@ -1187,28 +1317,28 @@ fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
         requested_heat
     };
     temp.add(DualVar::heat_at(reactor.heat_buffer.max_temperature), heat);
-    temp.scale(default_quality_multiplier(ctx, &mechanic.reactor.quality));
+    temp.scale(default_quality_multiplier(ctx, &device.quality));
     Some(temp.into_flow())
 }
 
 /// 流体燃料机制：燃烧 1 单位热值流体 → `fluid_value` 焦耳的流体燃料
 /// 抽象能量（数值单位 J/s，与 energy.rs 一致；复刻原版
 /// FluidFuelInstance::as_flow 的语义，去掉其 ×60 时间刻度）。
-fn expand_fluid_fuel(mechanic: &FluidFuelMechanic, ctx: &Context) -> Option<Flow> {
-    let fluid = fluid_record(ctx, &mechanic.fluid)?;
+fn expand_fluid_fuel(name: &str, ctx: &Context) -> Option<Flow> {
+    let fluid = fluid_record(ctx, name)?;
     let temperature = crate::energy::fluid_fuel_grades(fluid).ok()?;
     let fuel_value = fluid.fuel_value().amount;
     let mut temp = TempFlow::new();
     temp.add(
         DualVar::Fluid {
-            name: mechanic.fluid.clone(),
+            name: name.to_owned(),
             temperature,
         },
         -1.,
     );
     temp.add(
         DualVar::FluidFuel {
-            filter: mechanic.fluid.clone(),
+            filter: name.to_owned(),
         },
         fuel_value,
     );
@@ -1219,9 +1349,8 @@ fn expand_fluid_fuel(mechanic: &FluidFuelMechanic, ctx: &Context) -> Option<Flow
 /// `heat_capacity × (温度 - 默认温度)` 焦耳的流体热量抽象能量
 /// （数值单位 J/s，与 energy.rs 一致；复刻原版 FluidHeatInstance::as_flow
 /// 的语义，去掉其 ×60 时间刻度；温度不高于默认温度时不产热）。
-fn expand_fluid_heat(mechanic: &FluidHeatMechanic, ctx: &Context) -> Option<Flow> {
-    let fluid = fluid_record(ctx, &mechanic.fluid)?;
-    let temperature = mechanic.temperature?;
+fn expand_fluid_heat(name: &str, temperature: Temperature, ctx: &Context) -> Option<Flow> {
+    let fluid = fluid_record(ctx, name)?;
     let [lo, hi] = crate::energy::fluid_heat_grades(fluid).ok()?;
     if temperature <= lo || temperature > hi {
         return None;
@@ -1230,14 +1359,14 @@ fn expand_fluid_heat(mechanic: &FluidHeatMechanic, ctx: &Context) -> Option<Flow
     let mut temp = TempFlow::new();
     temp.add(
         DualVar::Fluid {
-            name: mechanic.fluid.clone(),
+            name: name.to_owned(),
             temperature: temperature.point(),
         },
         -1.,
     );
     temp.add(
         DualVar::FluidHeat {
-            filter: mechanic.fluid.clone(),
+            filter: name.to_owned(),
         },
         heat_capacity * (f64::from(temperature) - fluid.default_temperature),
     );
@@ -1590,10 +1719,15 @@ mod tests {
     }
 }
 
-fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
+fn expand_fusion_reactor(
+    device: &IdWithQuality,
+    neighbours: Option<u8>,
+    fuel: Option<&Fuel>,
+    ctx: &Context,
+) -> Option<Flow> {
     let reactor = ctx
         .prototype
-        .entity(&mechanic.reactor.id)
+        .entity(&device.id)
         .and_then(|r| r.component::<FusionReactorComponent>())?;
     let (Some(input), Some(output)) = (
         reactor.input_fluid_box.filter.as_deref(),
@@ -1606,11 +1740,8 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
     else {
         return None;
     };
-    let neighbours = mechanic.neighbours.unwrap_or_else(|| {
-        metatorio_data::fusion::reactor_neighbours(
-            &ctx.game.reactor_neighbours,
-            &mechanic.reactor.id,
-        )
+    let neighbours = neighbours.unwrap_or_else(|| {
+        metatorio_data::fusion::reactor_neighbours(&ctx.game.reactor_neighbours, &device.id)
     });
     let temperature =
         metatorio_data::fusion::fusion_temperature(reactor, output_fluid, neighbours)?;
@@ -1622,7 +1753,7 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
     if !base_power.is_finite() || base_power <= 0.0 || rate <= 0.0 {
         return None;
     }
-    let fuel = explicit_fuel(mechanic.fuel.as_ref());
+    let fuel = explicit_fuel(fuel);
     let lower = reactor
         .minimum_input_temperature
         .unwrap_or(input_fluid.default_temperature)
@@ -1657,7 +1788,7 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
         f64::from(temperature),
     )?;
     // 品质缩放等离子体/冷却液流量与聚变燃料消耗，但不缩放维持运行的基础电耗。
-    temp.scale(default_quality_multiplier(ctx, &mechanic.reactor.quality));
+    temp.scale(default_quality_multiplier(ctx, &device.quality));
     add_energy(
         ctx,
         &mut temp,
@@ -1671,10 +1802,14 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
     Some(temp.into_flow())
 }
 
-fn expand_fusion_generator(mechanic: &FusionGeneratorMechanic, ctx: &Context) -> Option<Flow> {
+fn expand_fusion_generator(
+    device: &IdWithQuality,
+    temperature: Option<Temperature>,
+    ctx: &Context,
+) -> Option<Flow> {
     let generator = ctx
         .prototype
-        .entity(&mechanic.generator.id)
+        .entity(&device.id)
         .and_then(|r| r.component::<FusionGeneratorComponent>())?;
     let (Some(input), Some(output)) = (
         generator.input_fluid_box.filter.as_deref(),
@@ -1692,7 +1827,7 @@ fn expand_fusion_generator(mechanic: &FusionGeneratorMechanic, ctx: &Context) ->
             generator.maximum_input_temperature,
         ),
         generator.burns_fluid,
-        mechanic.temperature,
+        temperature,
     )?;
     // 与普通蒸汽发电机不同，聚变发电机按绝对温度（而非温差 ΔT）核算能量。
     let energy = if generator.burns_fluid {
@@ -1731,7 +1866,7 @@ fn expand_fusion_generator(mechanic: &FusionGeneratorMechanic, ctx: &Context) ->
     for (name, amount) in &generator.energy_source.emissions_per_minute {
         temp.add(DualVar::Pollution { name: name.clone() }, amount / 60.0);
     }
-    temp.scale(default_quality_multiplier(ctx, &mechanic.generator.quality));
+    temp.scale(default_quality_multiplier(ctx, &device.quality));
     if let Some(drain) = generator.energy_source.drain {
         temp.add(DualVar::Electricity, -drain.amount * 60.0);
     }
