@@ -62,11 +62,13 @@ impl LayoutOptions {
     }
 
     pub fn wire_reach(&self) -> f64 {
-        self.pole_wire_reach
-            + self
-                .pole_quality
-                .as_ref()
-                .map_or(0., |q| q.wire_reach_bonus)
+        self.pole.as_ref().map_or(0., |p| {
+            p.wire_reach
+                + self
+                    .pole_quality
+                    .as_ref()
+                    .map_or(0., |q| q.wire_reach_bonus)
+        })
     }
 
     pub(crate) fn inserter_multiplier(&self) -> f64 {
@@ -99,7 +101,7 @@ impl LayoutOptions {
             return;
         }
         for e in entities {
-            let grade = if e.name == self.pole_name {
+            let grade = if self.is_pole(&e.name) {
                 &self.pole_quality
             } else if arm(&e.name)
                 || e.name == self.inserter_name

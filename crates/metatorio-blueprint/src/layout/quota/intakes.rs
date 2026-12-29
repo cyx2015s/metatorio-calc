@@ -193,7 +193,7 @@ pub(crate) fn attach(
         let (x, y) = (x - l, y - t);
         indices.insert(e.entity_number, i);
         base = base.max(e.entity_number);
-        if e.name == options.pole_name {
+        if options.is_pole(&e.name) {
             poles.push((i, x, y));
         }
         for u in x..x + w {

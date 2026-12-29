@@ -1980,7 +1980,7 @@ fn export_uses_the_reduced_grid_and_checks_the_last_connection() {
     let poles = decoded
         .entities
         .iter()
-        .filter(|e| e.name == options.pole_name)
+        .filter(|e| options.is_pole(&e.name))
         .count();
     // This small line used to need 24 poles for five machines.
     assert!((2..=10).contains(&poles), "{poles}");
@@ -2046,7 +2046,7 @@ fn sandbox_loaders_and_filters_are_part_of_the_verified_path() {
         bp.blueprint
             .entities
             .iter()
-            .filter(|e| e.name == opts.pole_name)
+            .filter(|e| opts.is_pole(&e.name))
             .count()
     );
     let mut detached = bp.blueprint.clone();
@@ -3394,7 +3394,7 @@ fn saturated_circuit_bank_keeps_the_four_external_ports_above_96_machines() {
     let (left, top, right, bottom) = bp.production.bounds;
     let mut poles = 0;
     for (entity, (x, y, w, h)) in bp.production_entities(&options) {
-        poles += usize::from(entity.name == options.pole_name);
+        poles += usize::from(options.is_pole(&entity.name));
         assert!(
             x >= left && y >= top && x + w <= right + 1 && y + h <= bottom + 1,
             "{entity:?}"

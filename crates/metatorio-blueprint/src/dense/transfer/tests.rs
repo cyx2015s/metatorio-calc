@@ -14,9 +14,12 @@ use metatorio_data::store::PrototypeStore;
 fn options() -> LayoutOptions {
     LayoutOptions {
         belt_tier: BeltTier::Blue,
-        pole_name: "substation".into(),
-        pole_supply_radius: 9,
-        pole_wire_reach: 18.,
+        pole: Some(crate::PoleSpec {
+            name: "substation".into(),
+            footprint: (2, 2),
+            supply_radius: 9.,
+            wire_reach: 18.,
+        }),
         inserter_name: "bulk-inserter".into(),
         tech_bonuses: crate::TechBonuses {
             bulk_inserter_capacity_bonus: 11,

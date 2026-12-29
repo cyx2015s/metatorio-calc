@@ -53,7 +53,7 @@ pub(crate) struct Geometry<'a> {
     splitter: String,
     underground: String,
     roboport: Option<(String, Tile)>,
-    pole: (String, (i32, i32)),
+    pole: Option<crate::PoleSpec>,
 }
 impl<'a> Geometry<'a> {
     pub(crate) fn new(plan: &'a FactoryPlan, options: &LayoutOptions) -> Self {
@@ -90,7 +90,7 @@ impl<'a> Geometry<'a> {
                 .roboport
                 .as_ref()
                 .map(|r| (r.name.clone(), r.footprint)),
-            pole: (options.pole_name.clone(), options.pole_size()),
+            pole: options.pole.clone(),
         }
     }
 
@@ -130,7 +130,7 @@ impl<'a> Geometry<'a> {
                             .map(|v| v.footprint)
                     })
                     .or_else(|| {
-                        if name == options.pole_name {
+                        if options.is_pole(name) {
                             Some(options.pole_size())
                         } else if name == spec.splitter_name {
                             Some((2, 1))
@@ -175,8 +175,10 @@ impl<'a> Geometry<'a> {
         {
             return crate::verify::top_left(e, *size);
         }
-        if e.name == self.pole.0 {
-            return crate::verify::top_left(e, self.pole.1);
+        if let Some(pole) = &self.pole
+            && e.name == pole.name
+        {
+            return crate::verify::top_left(e, pole.footprint);
         }
         let size = if e.name == self.splitter {
             (2, 1)

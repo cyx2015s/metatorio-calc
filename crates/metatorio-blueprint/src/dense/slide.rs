@@ -209,7 +209,7 @@ fn solve(
                 pipe_pairs.add(along, (r.x, r.y), i, -sign);
             }
         }
-        if name == opts.pole_name {
+        if opts.is_pole(name) {
             poles.push(i);
         } else if branches.contains(name) {
             machines.push(i);

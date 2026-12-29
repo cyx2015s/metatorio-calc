@@ -203,9 +203,12 @@ fn straight_pipe_can_shorten_but_not_across_its_branch_or_reader() {
 fn circuit_relays_are_not_replaceable_power_poles() {
     let o = LayoutOptions::default();
     let mut c = aisle(Direction::East, &o.effective_belt_spec().belt_name);
-    c.blueprint
-        .entities
-        .push(BlueprintEntity::new(200, &o.pole_name, 3.5, 1.5));
+    c.blueprint.entities.push(BlueprintEntity::new(
+        200,
+        &o.pole.as_ref().unwrap().name,
+        3.5,
+        1.5,
+    ));
     c.layout.total_poles = 1;
     c.blueprint.wires.push([200, 1, 102, 1]);
     assert!(electrical::lift(&c, &o).is_none());

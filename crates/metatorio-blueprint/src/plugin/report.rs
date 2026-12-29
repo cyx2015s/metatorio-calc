@@ -252,7 +252,7 @@ fn preview(
             Tunnel
         } else if name == spec.splitter_name {
             Splitter
-        } else if name == options.pole_name {
+        } else if options.is_pole(name) {
             Pole
         } else if options.roboport.as_ref().is_some_and(|r| name == r.name) {
             Roboport
@@ -1049,9 +1049,7 @@ impl BlueprintGenerateOptions {
             splitter_name: belt.map(|b| b.splitter_name.clone()),
             belt_items_per_sec: belt.map(|b| b.items_per_sec),
             stack_size: belt.map(|_| options.belt_stack_size),
-            pole_name: catalog
-                .pole_by_name(&options.pole_name)
-                .map(|p| p.name.clone()),
+            pole_name: options.pole.as_ref().map(|p| p.name.clone()),
             pole_quality: options.pole_quality.as_ref().map(|q| q.name.clone()),
             inserter_quality: options.inserter_quality.as_ref().map(|q| q.name.clone()),
             inserter_name: catalog

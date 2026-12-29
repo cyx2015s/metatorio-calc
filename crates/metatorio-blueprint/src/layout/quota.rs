@@ -424,7 +424,7 @@ pub(crate) fn place(
 
 type Pin = (u32, u32);
 fn within(a: &BlueprintEntity, b: &BlueprintEntity, options: &LayoutOptions) -> bool {
-    let pole = |e: &BlueprintEntity| e.name == options.pole_name;
+    let pole = |e: &BlueprintEntity| options.is_pole(&e.name);
     let reach = if pole(a) || pole(b) {
         options.wire_reach().min(9.)
     } else {
@@ -458,7 +458,7 @@ impl ExportQuota {
                 pins.extend(
                     bp.entities
                         .iter()
-                        .filter(|e| e.name == options.pole_name)
+                        .filter(|e| options.is_pole(&e.name))
                         .map(|e| (e.entity_number, color)),
                 );
             }
@@ -601,7 +601,7 @@ impl ExportQuota {
                 let Some(e) = entity(pin.0) else {
                     return false;
                 };
-                if !group.contains(&pin) && (e.name != options.pole_name || pin.1 > 2) {
+                if !group.contains(&pin) && (!options.is_pole(&e.name) || pin.1 > 2) {
                     return false;
                 }
                 for &other in graph.get(&pin).into_iter().flatten() {

@@ -188,13 +188,10 @@ pub struct LayoutOptions {
     #[serde(default)]
     pub tech_bonuses: crate::TechBonuses,
     pub long_inserter_name: String,
-    pub pole_name: String,
-    pub pole_wire_reach: f64,
-    pub pole_supply_radius: i32,
-    /// Retain nonstandard pole sizes and fractional supply distances.
-    /// Older options only have the fields above.
+    /// Absent for catalogs without a buildable pole. Keep footprint, wire
+    /// reach and exact (possibly fractional) supply distance inseparable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pole_spec: Option<crate::PoleSpec>,
+    pub pole: Option<crate::PoleSpec>,
     #[serde(default)]
     pub search: SearchLimits,
     #[serde(default)]
@@ -240,40 +237,26 @@ impl LayoutOptions {
         std::borrow::Cow::Owned(placed)
     }
     pub fn set_pole(&mut self, pole: &crate::PoleSpec) {
-        self.pole_name.clone_from(&pole.name);
-        self.pole_wire_reach = pole.wire_reach;
-        self.pole_supply_radius = pole.supply_radius.floor() as i32;
-        self.pole_spec = Some(pole.clone());
+        self.pole = Some(pole.clone());
     }
 
+    pub fn is_pole(&self, name: &str) -> bool {
+        self.pole.as_ref().is_some_and(|p| p.name == name)
+    }
+
+    /// Space reserved for a post. Placement requires an actual selection.
     pub(crate) fn pole_size(&self) -> (i32, i32) {
-        self.pole_spec
-            .as_ref()
-            .filter(|p| p.name == self.pole_name)
-            .map(|p| p.footprint)
-            .unwrap_or_else(|| pole_footprint(&self.pole_name))
+        self.pole.as_ref().map_or((0, 0), |p| p.footprint)
     }
 
     pub fn supply_distance(&self) -> f64 {
-        self.base_supply_distance()
-            + self
-                .pole_quality
-                .as_ref()
-                .map_or(0., |q| q.supply_distance_bonus)
-    }
-
-    fn base_supply_distance(&self) -> f64 {
-        let radius = self.pole_supply_radius;
-        if let Some(p) = &self.pole_spec
-            && p.name == self.pole_name
-            && p.supply_radius.floor() as i32 == radius
-        {
+        self.pole.as_ref().map_or(0., |p| {
             p.supply_radius
-        } else if self.pole_size().0 == 1 {
-            f64::from(radius) + 0.5
-        } else {
-            f64::from(radius)
-        }
+                + self
+                    .pole_quality
+                    .as_ref()
+                    .map_or(0., |q| q.supply_distance_bonus)
+        })
     }
 
     pub fn effective_belt_spec(&self) -> BeltSpec {
@@ -322,14 +305,10 @@ impl LayoutOptions {
             ..Self::default()
         };
 
-        if let Some(pole) = pole_name
+        opts.pole = pole_name
             .and_then(|n| catalog.pole_by_name(n))
             .or_else(|| catalog.default_pole())
-        {
-            opts.set_pole(pole);
-        } else {
-            opts.pole_name.clear();
-        }
+            .cloned();
 
         let (eff_stack, stack_warn) = catalog.clamp_stack_size(requested_stack_size);
         if let Some(w) = stack_warn {
@@ -375,10 +354,7 @@ impl Default for LayoutOptions {
             belt_stack_size: 1,
             tech_bonuses: crate::TechBonuses::default(),
             long_inserter_name: "long-handed-inserter".to_string(),
-            pole_name: "medium-electric-pole".to_string(),
-            pole_wire_reach: 9.0,
-            pole_supply_radius: 3,
-            pole_spec: None,
+            pole: Some(crate::PoleSpec::default()),
             input_side: InputSide::Any,
             boxed_outputs: Default::default(),
             output_side: InputSide::Any,
@@ -712,7 +688,6 @@ pub(crate) struct GridBuilder {
     occupied: HashMap<(i32, i32), u32>,
     unused_outlets: HashSet<(i32, i32)>,
     poles: Vec<(u32, i32, i32)>,
-    pole_size: Option<(i32, i32)>,
 }
 
 impl GridBuilder {
@@ -723,7 +698,6 @@ impl GridBuilder {
             occupied: HashMap::new(),
             unused_outlets: HashSet::new(),
             poles: Vec::new(),
-            pole_size: None,
         }
     }
 
@@ -1048,17 +1022,11 @@ impl GridBuilder {
         self.place_rect(name, tx, ty, w, h, Some(dir), |_| {})
     }
 
-    fn place_pole(&mut self, name: &str, tx: i32, ty: i32) -> Result<u32, LayoutError> {
-        let (pw, ph) = self.pole_size.unwrap_or_else(|| pole_footprint(name));
-        let id = self.place_rect(name, tx, ty, pw, ph, None, |_| {})?;
+    fn place_pole(&mut self, pole: &crate::PoleSpec, tx: i32, ty: i32) -> Result<u32, LayoutError> {
+        let (pw, ph) = pole.footprint;
+        let id = self.place_rect(&pole.name, tx, ty, pw, ph, None, |_| {})?;
         self.poles.push((id, tx, ty));
         Ok(id)
-    }
-}
-pub(crate) fn pole_footprint(name: &str) -> (i32, i32) {
-    match name {
-        "substation" | "big-electric-pole" => (2, 2),
-        _ => (1, 1),
     }
 }
 

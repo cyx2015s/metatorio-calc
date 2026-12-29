@@ -180,8 +180,7 @@ pub fn attach_with_sources(
     let mut max_x = report.bounding_box.2;
     let mut max_y = report.bounding_box.3;
 
-    let pole_footprint = entity_footprint_from_store(store, &options.pole_name)
-        .unwrap_or_else(|| options.pole_size());
+    let pole_footprint = options.pole_size();
     let pole_wire_reach = options.wire_reach();
     let pole_supply_radius = options.supply_distance().floor().max(2.);
 
@@ -203,7 +202,7 @@ pub fn attach_with_sources(
                 occupied.insert((tx0 + dx, ty0 + dy));
             }
         }
-        if e.name == options.pole_name {
+        if options.is_pole(&e.name) {
             poles.push((e.entity_number, e.position.x, e.position.y, tx0, ty0));
         }
     }
@@ -430,6 +429,7 @@ pub fn attach_with_sources(
                         }
                     }
                     // Power both inserter rows before bridging them to the main grid.
+                    let Some(pole) = &options.pole else { continue };
                     let (pw, ph) = pole_footprint;
                     let pole_step = ((pole_supply_radius * 2.0).floor() as i32 - 1).max(3);
                     for &pole_y in &[bank_y - 2 - face.dimensions(pole_footprint).1, bank_y + 3] {
@@ -439,7 +439,7 @@ pub fn attach_with_sources(
                             if let Some(pid) = push_ent(
                                 bp,
                                 &mut occupied,
-                                &options.pole_name,
+                                &pole.name,
                                 x,
                                 y,
                                 pw,
@@ -660,7 +660,10 @@ pub fn attach_with_sources(
     poles.extend(feeder_poles);
 
     // 1. Sandbox Power Interface (`electric-energy-interface` guaranteed powered & wired to grid!).
-    if options.include_sandbox_io && !poles.is_empty() {
+    if options.include_sandbox_io
+        && !poles.is_empty()
+        && let Some(pole) = &options.pole
+    {
         let mut eei_placed = false;
         let reach = options.supply_distance() + 1.0;
         let reach_i = reach.ceil() as i32 + pole_footprint.0.max(pole_footprint.1) / 2;
@@ -721,7 +724,7 @@ pub fn attach_with_sources(
                 if let Some(pid) = push_ent(
                     bp,
                     &mut occupied,
-                    &options.pole_name,
+                    &pole.name,
                     ex + 2,
                     ey,
                     pw,
@@ -740,7 +743,9 @@ pub fn attach_with_sources(
     // Route only after the feeders, labels, drains and power interface
     // occupy their final tiles. A straight-line relay shifted around an
     // obstruction can exceed the pole's wire reach on either side.
-    if poles.len() > fixed {
+    if poles.len() > fixed
+        && let Some(pole) = &options.pole
+    {
         let mut points: Vec<_> = poles.iter().map(|&(id, _, _, x, y)| (id, x, y)).collect();
         let (pw, ph) = pole_footprint;
         loop {
@@ -756,7 +761,7 @@ pub fn attach_with_sources(
                 if let Some(id) = push_ent(
                     bp,
                     &mut occupied,
-                    &options.pole_name,
+                    &pole.name,
                     x,
                     y,
                     pw,
@@ -786,7 +791,7 @@ pub fn attach_with_sources(
     report.total_poles = bp
         .entities
         .iter()
-        .filter(|e| e.name == options.pole_name)
+        .filter(|e| options.is_pole(&e.name))
         .count();
     report.bounding_box = (min_x, min_y, max_x, max_y);
     (drains, sources)

@@ -286,7 +286,7 @@ pub(super) fn power_additions(
             bounds = bounds.add((x, y, pw, ph));
             bp.entities.push(BlueprintEntity::new(
                 id,
-                &opts.pole_name,
+                &opts.pole.as_ref()?.name,
                 x as f64 + pw as f64 / 2.,
                 y as f64 + ph as f64 / 2.,
             ));
@@ -329,7 +329,7 @@ pub(super) fn install(
         obstacles.push(rect);
         blocked.mark(rect, 1);
         wanted.mark(rect, 1);
-        if e.name == opts.pole_name {
+        if opts.is_pole(&e.name) {
             old.push((e.entity_number, rect.0, rect.1));
         }
     }

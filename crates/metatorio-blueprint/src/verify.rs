@@ -255,7 +255,7 @@ fn verify_layout(
         .entities
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.name == options.pole_name)
+        .filter(|(_, e)| options.is_pole(&e.name))
         .map(|(i, e)| {
             let (tx, ty, _, _) = entity_top_left(e);
             (i, tx, ty)
@@ -263,6 +263,16 @@ fn verify_layout(
         .collect();
 
     let mut unpowered_entities = Vec::new();
+    // A standalone fixture may declare only the pole in its layout options.
+    // If the catalog also declares it, the declared coverage and dimensions
+    // must agree before its sites can prove a physical power connection.
+    if !poles.is_empty()
+        && let (Some(store), Some(pole)) = (catalog, &options.pole)
+        && store.entity(&pole.name).is_some()
+        && let Err(error) = crate::planner::equipment::check_pole(store, options)
+    {
+        site_errors.push(error);
+    }
     let coverage = crate::layout::power::Coverage::new(&poles, options);
     for e in &bp.entities {
         if !is_electric(&e.name) && arm_reach(&e.name).is_none() {
@@ -288,7 +298,7 @@ fn verify_layout(
             .pole_quality
             .as_ref()
             .map_or("normal", |q| q.name.as_str());
-        for e in bp.entities.iter().filter(|e| e.name == options.pole_name) {
+        for e in bp.entities.iter().filter(|e| options.is_pole(&e.name)) {
             if e.quality.as_deref().unwrap_or("normal") != grade {
                 invalid_wires.push(format!(
                     "pole #{} expected quality {grade}",

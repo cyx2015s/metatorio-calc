@@ -253,7 +253,7 @@ pub(super) fn wire(
     if loads.is_empty() {
         return Ok(());
     }
-    check_pole(store, opt)?;
+    let post = check_pole(store, opt)?;
     let (l, t, r, b) = bounds(bp, plan, opt)?;
     let (w, h) = (r - l + 1, b - t + 1);
     let (pw, ph) = opt.pole_size();
@@ -274,7 +274,7 @@ pub(super) fn wire(
         for (id, x, y) in power.poles {
             let mut pole = crate::schema::BlueprintEntity::new(
                 id,
-                &opt.pole_name,
+                &post.name,
                 f64::from(x) + f64::from(pw) / 2.,
                 f64::from(y) + f64::from(ph) / 2.,
             );
@@ -405,7 +405,7 @@ pub(super) fn measure(c: &mut Proposal<'_>, opts: &LayoutOptions) -> Result<(), 
         .blueprint
         .entities
         .iter()
-        .filter(|e| e.name == opts.pole_name)
+        .filter(|e| opts.is_pole(&e.name))
         .count();
     l.total_machines = l.total_entities - l.total_poles;
     l.total_wires = c.blueprint.wires.len();
@@ -524,8 +524,12 @@ pub(super) fn assess(demand: &ProductionDemand<'_>, c: &mut Proposal<'_>) -> Res
     Ok(())
 }
 
-pub(super) fn check_pole(store: &PrototypeStore, options: &LayoutOptions) -> Result<(), String> {
-    let name = &options.pole_name;
+pub(crate) fn check_pole<'a>(
+    store: &PrototypeStore,
+    options: &'a LayoutOptions,
+) -> Result<&'a crate::PoleSpec, String> {
+    let post = options.pole.as_ref().ok_or("没有可用电线杆。")?;
+    let name = &post.name;
     let Some(pole) = store
         .entity(name)
         .and_then(|p| p.component::<ElectricPoleComponent>())
@@ -538,11 +542,11 @@ pub(super) fn check_pole(store: &PrototypeStore, options: &LayoutOptions) -> Res
         .map_or(0., |q| q.supply_distance_bonus);
     if crate::catalog::entity_footprint_from_store(store, name) != Some(options.pole_size())
         || options.supply_distance() > pole.supply_area_distance + bonus
-        || options.pole_wire_reach > pole.maximum_wire_distance
+        || post.wire_reach > pole.maximum_wire_distance
     {
         return Err(format!("电线杆「{name}」的覆盖参数与原型不符。"));
     }
-    Ok(())
+    Ok(post)
 }
 
 /// Independent recheck, also used on decoded blueprints. A missing
@@ -640,7 +644,7 @@ pub(crate) fn check(
     }
     if !entities.is_empty() {
         check_pole(store, options)?;
-        if let Some(e) = entities.values().find(|e| e.name != options.pole_name) {
+        if let Some(e) = entities.values().find(|e| !options.is_pole(&e.name)) {
             return Err(format!("独立设备区出现未分配的设备 #{}", e.entity_number));
         }
     }

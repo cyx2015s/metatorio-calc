@@ -192,7 +192,7 @@ fn find_slot(
     }
     for e in &bp.entities {
         let (ex, ey) = tile(e);
-        if e.name == options.pole_name {
+        if options.is_pole(&e.name) {
             poles.push((e.entity_number, ex, ey));
         }
         let (x, y, w, h) = geometry.rect(e);
@@ -220,7 +220,7 @@ fn find_slot(
         }
     }
     places.sort_unstable();
-    let radius = options.pole_supply_radius;
+    let radius = options.supply_distance().floor() as i32;
     if radius < 1 {
         return None;
     }
@@ -548,7 +548,7 @@ pub(crate) fn install(
         cycle_ticks,
     };
     if let Some((px, py, neighbor)) = post {
-        let pole = patch.place_pole(&options.pole_name, px, py).ok()?;
+        let pole = patch.place_pole(options.pole.as_ref()?, px, py).ok()?;
         bp.wires.push([
             pole,
             WIRE_CONNECTOR_POLE_COPPER,

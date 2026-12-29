@@ -48,7 +48,7 @@ pub(in crate::dense) fn lift(c: &Candidate, opts: &LayoutOptions) -> Option<Cand
         .blueprint
         .entities
         .iter()
-        .filter(|e| e.name == opts.pole_name)
+        .filter(|e| opts.is_pole(&e.name))
         .map(|e| e.entity_number)
         .collect();
     if poles.is_empty() || poles.len() != c.layout.total_poles {

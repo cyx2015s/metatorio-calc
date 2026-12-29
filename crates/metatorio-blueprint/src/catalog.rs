@@ -410,7 +410,7 @@ impl LogisticsCatalog {
             if !checked.insert(name) {
                 continue;
             }
-            let available = if name == options.pole_name {
+            let available = if options.is_pole(name) {
                 self.pole_by_name(name).is_some()
             } else if name == belt.belt_name {
                 self.belt_by_name(name).is_some()

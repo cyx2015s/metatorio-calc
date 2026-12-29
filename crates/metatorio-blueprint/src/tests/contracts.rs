@@ -1229,8 +1229,16 @@ fn imported_factory_uses_rotated_crafting_prototype_even_without_fluid_ports() {
         .unwrap();
     grid.place_belt_spec(&options.effective_belt_spec(), 0, 0, Direction::South)
         .unwrap();
-    grid.place_rect(&options.pole_name, 1, 2, 1, 1, None, |_| {})
-        .unwrap();
+    grid.place_rect(
+        &options.pole.as_ref().unwrap().name,
+        1,
+        2,
+        1,
+        1,
+        None,
+        |_| {},
+    )
+    .unwrap();
     let mut bp = super::grid_to_bp("custom processor", grid);
     let check =
         |bp: &crate::Blueprint| crate::verify_blueprint_with_prototypes(bp, &options, &ports);

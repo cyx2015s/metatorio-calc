@@ -149,7 +149,7 @@ pub(super) fn extend_coverage(
     fixed: &[Point],
 ) -> Option<Network> {
     let (left, top, width, height) = bounds;
-    let (pw, ph) = options.pole_size();
+    let (pw, ph) = options.pole.as_ref()?.footprint;
     let (cols, rows) = (width - pw + 1, height - ph + 1);
     if cols <= 0 || rows <= 0 {
         return None;
@@ -388,7 +388,11 @@ pub(super) fn power(
     let top = obstacles.iter().map(|r| r.1).min().unwrap();
     let width = obstacles.iter().map(|r| r.0 + r.2).max().unwrap() - left;
     let height = obstacles.iter().map(|r| r.1 + r.3).max().unwrap() - top;
-    let (pw, ph) = options.pole_size();
+    let pole = options
+        .pole
+        .as_ref()
+        .ok_or("无法布置电网：缺少可用电线杆")?;
+    let (pw, ph) = pole.footprint;
     obstacles.extend_from_slice(access);
     // Only try boundary strips after exhausting the original envelope.
     // Commit no entities until a fully connected solution exists.
@@ -430,7 +434,7 @@ pub(super) fn power(
                     let cx = f64::from(x) + f64::from(pw) / 2.;
                     let cy = f64::from(y) + f64::from(ph) / 2.;
                     bp.entities
-                        .push(BlueprintEntity::new(id, &options.pole_name, cx, cy));
+                        .push(BlueprintEntity::new(id, &pole.name, cx, cy));
                 }
                 bp.wires.extend(network.wires);
                 return Ok(count);
@@ -439,7 +443,7 @@ pub(super) fn power(
     }
     Err(format!(
         "no connected {} coverage for dense strip",
-        options.pole_name
+        pole.name
     ))
 }
 
@@ -466,7 +470,11 @@ mod tests {
     #[test]
     fn bury_only_the_untapped_middle_of_a_straight_belt_for_an_unpowered_load() {
         let options = LayoutOptions {
-            pole_supply_radius: 1,
+            pole: Some(crate::PoleSpec {
+                supply_radius: 1.5,
+                wire_reach: 9.,
+                ..Default::default()
+            }),
             ..LayoutOptions::default()
         };
         let spec = options.effective_belt_spec();
@@ -522,7 +530,7 @@ mod tests {
         }
         assert_eq!(power(&mut bp, &options, &[], &[]).unwrap(), 1);
         assert_eq!(bp.entities.len(), 25);
-        assert_eq!(bp.entities.last().unwrap().name, options.pole_name);
+        assert!(options.is_pole(&bp.entities.last().unwrap().name));
         assert_eq!(bp.entities.last().unwrap().position.x, 2.5);
         assert_eq!(bp.entities.last().unwrap().position.y, 2.5);
         let ends: Vec<_> = bp
@@ -687,8 +695,11 @@ mod tests {
     #[test]
     fn disconnected_loads_are_bridged_inside_the_existing_envelope() {
         let options = LayoutOptions {
-            pole_supply_radius: 1,
-            pole_wire_reach: 5.,
+            pole: Some(crate::PoleSpec {
+                supply_radius: 1.5,
+                wire_reach: 5.,
+                ..Default::default()
+            }),
             ..LayoutOptions::default()
         };
         let ends = [(0, 0, 1, 1), (25, 0, 1, 1)];
@@ -705,8 +716,11 @@ mod tests {
     #[test]
     fn short_wire_poles_need_one_relay_per_wide_gap() {
         let options = LayoutOptions {
-            pole_supply_radius: 1,
-            pole_wire_reach: 4.,
+            pole: Some(crate::PoleSpec {
+                supply_radius: 1.5,
+                wire_reach: 4.,
+                ..Default::default()
+            }),
             ..LayoutOptions::default()
         };
         let loads = [(0, 0, 1, 1), (7, 0, 1, 1), (14, 0, 1, 1)];
@@ -748,7 +762,11 @@ mod tests {
     #[test]
     fn touching_supply_square_does_not_power_and_failed_search_is_atomic() {
         let options = LayoutOptions {
-            pole_supply_radius: 0,
+            pole: Some(crate::PoleSpec {
+                supply_radius: 0.5,
+                wire_reach: 9.,
+                ..Default::default()
+            }),
             ..LayoutOptions::default()
         };
         let mut bp = Blueprint::new("touching", None, vec![]);

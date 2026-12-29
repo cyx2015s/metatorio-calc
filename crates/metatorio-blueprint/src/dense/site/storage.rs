@@ -71,7 +71,7 @@ fn install(
     let mut blocked = HashSet::new();
     for e in &bp.entities {
         let r = geometry.rect(e);
-        if e.name == opts.pole_name {
+        if opts.is_pole(&e.name) {
             old.push((e.entity_number, r.0, r.1));
         }
         blocked.extend(cells(r));
