@@ -52,6 +52,9 @@ pub enum Command {
         /// 求解或可选功能的参数，原始 JSON 文本。
         #[arg(long)]
         input: Option<String>,
+        /// 同时生成界面摘要与完整的原始 JSON 文本。
+        #[arg(long)]
+        view: bool,
     },
     /// 导出 writable 游戏的原生文档副本，无需编辑器或求解。仅向标准输出返回 document、selection 和 warnings。
     GameCopy {
@@ -138,19 +141,37 @@ impl Command {
                 capability,
                 provider,
                 input,
-            } => invoke(
-                &games,
-                &game,
-                document,
-                data,
-                games.prepare_read(&Request {
+                view,
+            } => {
+                let request = Request {
                     game: game.clone(),
                     selection,
                     capability,
                     provider,
                     input,
-                }),
-            ),
+                };
+                let run = games.prepare_read(&request, view).map_err(game_error)?;
+                #[derive(Serialize)]
+                #[serde(untagged)]
+                enum Output {
+                    Raw(crate::Reply),
+                    View(crate::GameQuery),
+                }
+                invoke(
+                    &games,
+                    &game,
+                    document,
+                    data,
+                    Ok(move |source: Source<'_>| {
+                        let reply = run(source)?;
+                        if view {
+                            reply.into_query().map(Output::View)
+                        } else {
+                            Ok(Output::Raw(reply))
+                        }
+                    }),
+                )
+            }
             Self::GameCopy {
                 source:
                     DocumentArgs {

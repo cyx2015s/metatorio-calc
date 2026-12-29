@@ -30,7 +30,7 @@ impl metatorio_games::Operation for Recommend {
         document: &'a Document,
         selected: Selected<'a, Self>,
         _: Self::Input,
-    ) -> Result<impl Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         (selected.provider)(document.project()).ok_or_else(|| "no compatible mixer".to_string())
     }
 }

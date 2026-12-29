@@ -275,7 +275,7 @@
     ].filter((g) => g.rows.length > 0),
   );
 
-  const canSuggest = $derived(factorioEnabled("recommend"));
+  const canSuggest = $derived(factorioSelectable("recommend"));
   function showSuggestions(flow: DualVar, location?: Location) {
     if (canSuggest) onTraceFlow(flow, "suggest", location);
   }

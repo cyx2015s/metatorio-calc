@@ -2,13 +2,14 @@
   import { onDestroy } from "svelte";
   import type { UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import type { GameDocumentEdit, Value } from "$lib/runtime/bindings";
+  import type { GameDocumentEdit, GameQuery, Value } from "$lib/runtime/bindings";
   import { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } from "$lib/runtime/client";
   import { nativeGames } from "$lib/runtime/games.svelte";
   import { createBackdropClose } from "../modal-backdrop";
   import { downloadFile } from "../download";
   import { decodeExtension } from "../input";
   import GameArguments from "./GameArguments.svelte";
+  import GameReport from "./GameReport.svelte";
 
   let { close }: { close: () => void } = $props();
   const backdrop = createBackdropClose(() => leave(close));
@@ -27,6 +28,9 @@
   let argumentsForm = $state<GameArguments>();
   let source = $state("");
   let filename = $state("");
+  let directory = $state(false);
+  // Opening a starter leaves the user's file or pasted input untouched.
+  let openedExample = $state(false);
   let ticket = $state.raw<Awaited<ReturnType<typeof openGameDocument>>>(null);
   let job = $state("");
   let phase = $state<"reading" | "opening" | "running" | "writing" | "saving" | null>(null);
@@ -46,8 +50,7 @@
   const showHistory = $derived(editable || ticket?.can_undo || ticket?.can_redo);
   const writing = $derived(phase === "writing");
   let error = $state("");
-  let response = $state("");
-  const previewLimit = 80_000;
+  let response = $state.raw<GameQuery | null>(null);
 
   function show(dialog: HTMLDialogElement) {
     dialog.showModal();
@@ -55,7 +58,8 @@
   }
 
   function clearResult() {
-    response = error = feedback = "";
+    response = null;
+    error = feedback = "";
     copy = null;
   }
 
@@ -89,6 +93,7 @@
     void unprotectWindow().catch(() => {});
     if (ticket) void closeGameDocument(ticket.session).catch(() => {});
     ticket = null;
+    openedExample = false;
     forgetForm();
     clearResult();
   }
@@ -162,6 +167,7 @@
   function chooseGame(id: string) {
     release();
     chooseOperation("");
+    directory = false;
     gameId = id;
   }
 
@@ -192,12 +198,15 @@
     });
   }
 
-  function open() {
+  function open(example = false) {
+    const input = example ? game?.document?.example : source;
+    if (input == null) return;
     void run("opening", async id => {
       if (!selection) throw new Error("读取范围尚未就绪");
-      const current = await openGameDocument(id, gameId, source, selection.argumentText());
+      const current = await openGameDocument(id, gameId, input, selection.argumentText(), directory);
       if (job === id) {
         ticket = current;
+        openedExample = !!current && example;
         if (ticket && service?.editor && !unavailable) await loadForm(id);
       } else if (current) await closeGameDocument(current.session);
     });
@@ -212,7 +221,7 @@
     if (job === id && ticket?.session === session) {
       // Only the form schema enters JS. Native documents and actual edits
       // stay text, including decimal strings and file identifiers.
-      form = JSON.parse(reply).result;
+      form = JSON.parse(reply.raw).result;
     }
   }
 
@@ -252,8 +261,9 @@
 
   function downloadCopy() {
     if (!copy || !writable) return;
-    const suffix = filename.lastIndexOf(".");
-    const name = suffix > 0 ? filename.slice(0, suffix) + "-copy" + filename.slice(suffix) : (filename || gameId) + "-copy.txt";
+    const original = openedExample ? "" : filename;
+    const suffix = original.lastIndexOf(".");
+    const name = suffix > 0 ? original.slice(0, suffix) + "-copy" + original.slice(suffix) : (original || gameId) + "-copy.txt";
     downloadFile(copy.document, name, "application/octet-stream");
     feedback = "已请求下载 " + name;
   }
@@ -314,15 +324,26 @@
               <GameArguments bind:this={selection} schema={game.document.selection_schema}
                 label="读取范围" changed={clearResult} disabled={!!phase} />
             {/key}
-            {#if game.document.data}
+            {#if game.document.data && game.document.data_directory}
+              <fieldset disabled={!!phase}>
+                <legend>配套数据 · 仅在本机读取</legend>
+                <label><input type="radio" bind:group={directory} value={false} />文件 · {game.document.data}</label>
+                <label><input type="radio" bind:group={directory} value={true} />目录 · {game.document.data_directory}</label>
+              </fieldset>
+            {:else if game.document.data}
               <p>打开时还需选择{game.document.data}。文件只在本机读取。</p>
             {/if}
-            <button class="btn primary" disabled={!!phase} onclick={open}>
-              {game.document.data ? "选择配套数据并打开…" : "打开文档"}
-            </button>
+            <div class="bar open">
+              <button class="btn primary" disabled={!!phase} onclick={() => open()}>
+                {directory ? "选择目录并打开…" : game.document.data ? "选择配套数据并打开…" : "打开文档"}
+              </button>
+              {#if game.document.example != null}
+                <button class="btn" disabled={!!phase} onclick={() => open(true)}>打开示例</button>
+              {/if}
+            </div>
           {:else}
             <div class="bar files">
-              <strong>{filename || "粘贴的文档"}{ticket.data_name ? " + " + ticket.data_name : ""}</strong>
+              <strong>{openedExample ? "示例文档" : filename || "粘贴的文档"}{ticket.data_name ? " + " + ticket.data_name : ""}</strong>
               <button class="btn" disabled={writing} onclick={() => leave(release)}>更换文档或范围</button>
             </div>
             {#if ticket.warnings.length}
@@ -403,14 +424,7 @@
           {#if error}<div role="alert">{error}</div>{/if}
         </div>
         <div class="output">
-          <div class="bar">
-            <h3>{ticket ? service?.editor ? "文档参数" : "运行结果" : "可用功能"}</h3>
-            {#if response}
-              <button class="btn" onclick={() => downloadFile(response, gameId + "-" + (operation || "solve") + ".json")}>
-                下载完整 JSON
-              </button>
-            {/if}
-          </div>
+          <h3>{ticket ? service?.editor ? "文档参数" : "运行结果" : "可用功能"}</h3>
           {#if ticket && service?.editor}
             {#if form !== undefined}
               {#key form}
@@ -420,8 +434,9 @@
               <button class="btn primary" disabled={!!phase || !!unavailable} onclick={apply}>应用修改</button>
             {/if}
           {:else if response}
-            {#if response.length > previewLimit}<p>这里只显示开头部分，下载可查看完整结果。</p>{/if}
-            <textarea aria-label="原始运行结果" spellcheck="false" readonly value={response.slice(0, previewLimit)}></textarea>
+            {#key response}
+              <GameReport reply={response} filename={gameId + "-" + (operation || "solve") + ".json"} />
+            {/key}
           {:else if ticket}
             <p>选择功能和参数后运行。可以复用已打开的文档比较不同实现，当前项目不会改变。</p>
           {:else}
@@ -479,6 +494,11 @@
   .setup { border-right: 1px solid var(--line); }
   .output { background: var(--panel-elev); }
   .bar { flex-wrap: wrap; justify-content: space-between; }
+  .open button { flex: 1 0 auto; }
+  fieldset { display: grid; gap: 7px; margin: 0; min-width: 0; padding: 10px;
+    border: 1px solid var(--line); border-radius: 6px; }
+  fieldset label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  legend { color: var(--muted); font-size: 13px; }
   .edits { justify-content: flex-start; gap: 6px; }
   .edits button:last-child { margin-left: auto; }
   dialog.confirm { width: min(410px, 84vw); padding: 20px; }
@@ -489,7 +509,6 @@
   textarea, select { width: 100%; min-width: 0; box-sizing: border-box; }
   textarea { font: 12px/1.55 var(--mono); resize: vertical; color: var(--text); background: var(--input-bg);
     padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
-  .output textarea { flex: 1; resize: none; min-height: 230px; }
   [role="alert"], .notice { white-space: pre-wrap; color: var(--warn); }
   .files { padding-block: 10px; border-block: 1px solid var(--line); }
   @media (max-width: 740px) {

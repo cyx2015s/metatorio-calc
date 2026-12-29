@@ -2,8 +2,49 @@
 //! The original tokens are needed to validate any embedded profile.
 use crate::{
     profile,
-    store::{CatalogBuilder, PrototypeStore},
+    store::{Annotation, CatalogBuilder, PrototypeCatalog, PrototypeStore},
 };
+
+/// Identity of the original input, independent of host aliases. Only the
+/// byte reader can attach this receipt. Loading a prebuilt JSON value does
+/// not claim that it came from any particular file.
+struct Origin(String);
+impl Annotation for Origin {}
+
+pub fn source_id(catalog: &PrototypeCatalog) -> Option<&str> {
+    catalog.resource::<Origin>().map(|source| source.0.as_str())
+}
+
+/// A host can reserve the cache key before parsing, with no second walk of
+/// a large dump and no opportunity to attach one file's key to another.
+pub struct Source<'a> {
+    raw: &'a [u8],
+    id: String,
+}
+
+impl<'a> Source<'a> {
+    pub fn new(raw: &'a [u8]) -> Self {
+        Self {
+            raw,
+            id: profile::context_id(raw),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn parse_with(
+        self,
+        decorate: impl FnOnce(&mut CatalogBuilder<'_>) -> Result<(), String>,
+    ) -> Result<Parsed, String> {
+        let Self { raw, id } = self;
+        decode(raw, |catalog| {
+            catalog.attach_resource(Origin(id))?;
+            decorate(catalog)
+        })
+    }
+}
 
 pub struct Parsed {
     pub dump: serde_json::Value,
@@ -16,6 +57,13 @@ pub fn parse(raw: &[u8]) -> Result<Parsed, String> {
 }
 
 pub fn parse_with(
+    raw: &[u8],
+    decorate: impl FnOnce(&mut CatalogBuilder<'_>) -> Result<(), String>,
+) -> Result<Parsed, String> {
+    Source::new(raw).parse_with(decorate)
+}
+
+fn decode(
     raw: &[u8],
     decorate: impl FnOnce(&mut CatalogBuilder<'_>) -> Result<(), String>,
 ) -> Result<Parsed, String> {

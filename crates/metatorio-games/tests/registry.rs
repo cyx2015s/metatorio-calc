@@ -307,7 +307,7 @@ impl metatorio_games::Document for Studio {
     ) -> Result<Self, String> {
         unreachable!("embedded workspace handles its own import")
     }
-    fn solve(&self, _: Self::Solve) -> Result<impl serde::Serialize, String> {
+    fn solve(&self, _: Self::Solve) -> Result<impl metatorio_games::Response, String> {
         Ok(())
     }
 }

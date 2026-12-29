@@ -10,14 +10,14 @@
     flow: DualVar;
     location?: Location;
     scope: MechanicScope;
-    items: Suggestion[];
-    loading: boolean;
-    error?: string;
   };
 </script>
 
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { suggest } from "$lib/runtime/client";
+  import { factorioService } from "$lib/runtime/games.svelte";
+  import ReferenceProvider from "./ReferenceProvider.svelte";
   import { existingSelections, mechanicKindLabels, suggestionSelection } from "$lib/mechanics/presentation";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
@@ -37,7 +37,13 @@
   const suggestionsBackdrop = createBackdropClose(() => (suggestions = null));
 
   let query = $state("");
-  const rows = $derived((suggestions?.items ?? []).map(candidate => {
+  const provider = $derived(factorioService("recommend").selected);
+  const flow = $derived(suggestions?.flow);
+  const contextId = $derived(suggestions?.contextId);
+  let items = $state.raw<Suggestion[]>([]);
+  let loading = $state(false);
+  let error = $state<string>();
+  const rows = $derived(items.map(candidate => {
     const selection = suggestionSelection(candidate);
     const label = selection ? runtime.localizedName(selection.catalog, selection.name) : candidate.name;
     return { candidate, selection, label };
@@ -62,12 +68,23 @@
       && now.session === request.expected.session
       && now.context_generation === request.expected.context_generation;
   }
+  // Advancing the edit guard after an insertion keeps this list intact.
+  // Replacing the query or provider discards even late replies from A → B → A.
   $effect(() => {
-    if (!suggestions || suggestions.loading) {
-      query = "";
-      addedItems = new Set();
-      pendingItem = null;
-    }
+    query = "";
+    addedItems = new Set();
+    pendingItem = null;
+    items = [];
+    error = undefined;
+    loading = false;
+    if (!flow || contextId == null || !provider) return;
+    loading = true;
+    let live = true;
+    suggest(flow, contextId, provider.id).then(
+      rows => { if (live) { items = rows; loading = false; } },
+      reason => { if (live) { error = String(reason); loading = false; } },
+    );
+    return () => { live = false; };
   });
 
   $effect(() => {
@@ -82,7 +99,7 @@
 
   async function addCandidate(candidate: Suggestion) {
     const request = suggestions;
-    if (!request?.items.includes(candidate) || pendingItem || addedItems.has(candidate)) return;
+    if (!request || !items.includes(candidate) || pendingItem || addedItems.has(candidate)) return;
     pendingItem = candidate;
     try {
       const commands = runtime.mechanicCommands(request.scope, request.expected);
@@ -116,16 +133,19 @@
         <FlowRef flow={suggestions.flow} grow nested />
         <button class="btn ghost" onclick={() => (suggestions = null)}>关闭</button>
       </div>
+      <ReferenceProvider capability="recommend" label="推荐来源" disabled={!!pendingItem} />
       {#if searchable}
         <input class="search" type="search" bind:value={query} placeholder="搜索名称或内部 ID" aria-label="搜索建议" />
       {/if}
       <span class="muted catalog-note">按原型目录推荐，未核对工厂的科技、地表和品质上限。</span>
       <div class="suggestion-list">
-        {#if suggestions.loading}
+        {#if !provider}
+          <span class="muted">请选择推荐来源。</span>
+        {:else if loading}
           <span class="muted">生成中…</span>
-        {:else if suggestions.error}
-          <span role="alert">读取建议失败 · {suggestions.error}</span>
-        {:else if suggestions.items.length === 0}
+        {:else if error}
+          <span role="alert">读取建议失败 · {error}</span>
+        {:else if items.length === 0}
           <span class="muted">没有找到与该流相关的候选机制</span>
         {:else if !matches.length}
           <span class="muted">没有匹配的机制</span>

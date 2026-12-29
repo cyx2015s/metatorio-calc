@@ -45,7 +45,7 @@ impl Document for Note {
         })
     }
 
-    fn solve(&self, _: Empty) -> Result<impl serde::Serialize, String> {
+    fn solve(&self, _: Empty) -> Result<impl crate::Response, String> {
         if let Some(wait) = self.before_reply.lock().unwrap().take() {
             wait();
         }
@@ -104,7 +104,7 @@ async fn open(state: &DocumentHost, text: &str) -> Result<String, String> {
 async fn read(state: &DocumentHost, ticket: &str) -> Result<serde_json::Value, String> {
     let reply =
         query_game_document(state, "read".into(), ticket.into(), None, None, "{}".into()).await?;
-    let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&reply.raw).unwrap();
     Ok(json["result"].clone())
 }
 

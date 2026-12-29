@@ -22,7 +22,7 @@ impl metatorio_games::Operation for Recommendations {
         document: &'a Self::Document,
         recommend: metatorio_games::Selected<'a, Self>,
         flow: DualVar,
-    ) -> Result<impl Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         Ok(document.answer((recommend.provider)(document.store(), flow)?))
     }
 }

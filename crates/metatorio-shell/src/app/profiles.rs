@@ -24,13 +24,14 @@ impl Loaded {
     ) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| e.to_string())?;
         let raw = raw.as_slice();
-        let content = context_id_of(raw);
+        let source = metatorio_data::dump::Source::new(raw);
+        let content = source.id().to_owned();
         let id = expected.unwrap_or(&content).to_owned();
         if id != content {
             profile::check_binding(&id, raw)?;
         }
         let crate::profiles::Parsed { store, profile, .. } =
-            crate::profiles::parse_with(raw, passes)?;
+            source.parse_with(|b| passes.attach(b))?;
         let profile = profile.map(ProfileSummary::from);
         Ok(Self {
             id,

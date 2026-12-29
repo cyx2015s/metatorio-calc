@@ -35,7 +35,7 @@ impl<const DATA: bool> Document for SourceFile<DATA> {
         }
         Ok(Self)
     }
-    fn solve(&self, _: Empty) -> Result<impl serde::Serialize, String> {
+    fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
         Ok(true)
     }
 }

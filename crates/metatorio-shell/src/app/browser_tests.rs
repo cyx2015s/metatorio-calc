@@ -51,7 +51,7 @@ fn tile_metadata_and_detail_lookup_share_the_same_capabilities() {
         ("bad", None, false),
     ] {
         let detail =
-            crate::app::prototype_detail(&state, "test".into(), "tile".into(), name.into())
+            crate::app::prototype_detail(&state, "test".into(), "tile".into(), name.into(), None)
                 .unwrap()
                 .unwrap();
         let entry = tiles.iter().find(|entry| entry.name == name).unwrap();
@@ -63,9 +63,10 @@ fn tile_metadata_and_detail_lookup_share_the_same_capabilities() {
             assert_eq!(tile.destroys_dropped_items, destroy, "{name}");
         }
     }
-    let fluid = crate::app::prototype_detail(&state, "test".into(), "fluid".into(), "water".into())
-        .unwrap()
-        .unwrap();
+    let fluid =
+        crate::app::prototype_detail(&state, "test".into(), "fluid".into(), "water".into(), None)
+            .unwrap()
+            .unwrap();
     assert_eq!(
         fluid
             .calculation
@@ -76,10 +77,15 @@ fn tile_metadata_and_detail_lookup_share_the_same_capabilities() {
             .value,
         1000.0
     );
-    let pump =
-        crate::app::prototype_detail(&state, "test".into(), "offshore-pump".into(), "pump".into())
-            .unwrap()
-            .unwrap();
+    let pump = crate::app::prototype_detail(
+        &state,
+        "test".into(),
+        "offshore-pump".into(),
+        "pump".into(),
+        None,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         pump.calculation
             .stats
@@ -99,17 +105,23 @@ fn recipe_rows_distinguish_expected_quantities_from_baseline_rates() {
         .unwrap()
         .install_context("test".into(), store())
         .unwrap();
-    let detail = crate::app::prototype_detail(&state, "test".into(), "recipe".into(), "ore".into())
-        .unwrap()
-        .unwrap();
+    let detail =
+        crate::app::prototype_detail(&state, "test".into(), "recipe".into(), "ore".into(), None)
+            .unwrap()
+            .unwrap();
     assert_eq!(detail.ingredients[0].base_rate, Some(1.5));
     assert_eq!(detail.results[0].amount, 2.0);
     assert_eq!(detail.results[0].base_rate, Some(1.0));
     assert_eq!(detail.results[0].probability, 0.5);
-    let resource =
-        crate::app::prototype_detail(&state, "test".into(), "resource".into(), "ore-node".into())
-            .unwrap()
-            .unwrap();
+    let resource = crate::app::prototype_detail(
+        &state,
+        "test".into(),
+        "resource".into(),
+        "ore-node".into(),
+        None,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(resource.ingredients[0].name, "water");
     assert_eq!(resource.ingredients[0].amount, 1.0);
     assert_eq!(resource.ingredients[0].base_rate, Some(0.5));
@@ -119,6 +131,7 @@ fn recipe_rows_distinguish_expected_quantities_from_baseline_rates() {
         "test".into(),
         "technology".into(),
         "test-tech".into(),
+        None,
     )
     .unwrap()
     .unwrap()
@@ -127,9 +140,14 @@ fn recipe_rows_distinguish_expected_quantities_from_baseline_rates() {
     .unwrap();
     assert_eq!(tech.units, Some(10));
     assert_eq!(tech.ingredients[0].total, Some(20.0));
-    let planet =
-        crate::app::prototype_detail(&state, "test".into(), "planet".into(), "test-planet".into())
-            .unwrap()
-            .unwrap();
+    let planet = crate::app::prototype_detail(
+        &state,
+        "test".into(),
+        "planet".into(),
+        "test-planet".into(),
+        None,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(planet.calculation.surface_properties["gravity"], 10.0);
 }

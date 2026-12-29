@@ -62,7 +62,6 @@ pub struct BlueprintLogisticsQuality {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintLogisticsCatalog {
-    pub planners: Vec<crate::PlannerInfo>,
     pub qualities: Vec<BlueprintLogisticsQuality>,
     pub belts: Vec<BlueprintBeltOption>,
     pub undergrounds: Vec<BlueprintUndergroundOption>,
@@ -550,7 +549,7 @@ pub fn logistics_catalog(
     ports: crate::FluidPortRegistry,
     manual: bool,
 ) -> Result<BlueprintLogisticsCatalog, String> {
-    let planners = super::available(&snapshot.games)?;
+    super::available(&snapshot.games)?;
     let (fluid_ports, catalog) = logistics(snapshot, &settings, ports, manual);
     let max_stack = catalog.max_achievable_belt_stack_size();
     let (default_opts, _) = crate::LayoutOptions::from_catalog(&catalog, None, 1, None);
@@ -563,7 +562,6 @@ pub fn logistics_catalog(
     };
 
     Ok(BlueprintLogisticsCatalog {
-        planners,
         output_container: fluid_ports.output_container().map(str::to_owned),
         roboports: catalog.roboports.clone(),
         qualities: catalog

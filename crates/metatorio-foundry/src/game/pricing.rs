@@ -67,7 +67,7 @@ impl metatorio_games::Operation for Pricer {
         document: &'a Document,
         selected: Selected<'a, Self>,
         input: OnDemand,
-    ) -> Result<impl serde::Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         let Estimate { model, answer: run } = document.allocate(selected, input)?;
         Ok(Estimate {
             model,

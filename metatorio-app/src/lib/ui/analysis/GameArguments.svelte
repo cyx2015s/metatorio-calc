@@ -63,6 +63,7 @@
         note: typeof field?.description === "string" ? field.description : "",
         required: mandatory.has(key),
         choices: choices(field),
+        defaultChoice: typeof field?.default === "string" ? field.default : undefined,
         initial: edit && (typeof field?.default === "string" || typeof field?.default === "boolean")
           ? String(field.default) : undefined,
         defaultFalse: field?.default === false,
@@ -140,8 +141,12 @@
             {:else}
               <span>{field.label}{field.required ? " *" : ""}</span>
               {#if field.choices}
-                <select value={values[i] ?? field.initial} onchange={e => set(i, e.currentTarget.value)}>
-                  {#if field.initial === undefined && values[i] === undefined}
+                {@const optional = !edit && !field.required}
+                <select value={values[i] ?? field.initial}
+                  onchange={e => set(i, optional && e.currentTarget.selectedIndex === 0 ? undefined : e.currentTarget.value)}>
+                  {#if optional}
+                    <option value={undefined}>{field.defaultChoice === undefined ? "未指定" : "默认 · " + field.defaultChoice}</option>
+                  {:else if field.initial === undefined && values[i] === undefined}
                     <option disabled value={undefined}>请选择…</option>
                   {/if}
                   {#each field.choices as choice}

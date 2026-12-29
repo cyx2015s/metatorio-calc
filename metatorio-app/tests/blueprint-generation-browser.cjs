@@ -27,6 +27,13 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5257)}, async (browser, url
         solve_generations:{factories:projects.flatMap(p => p.factories.map(f =>
           [p.id, f.id, f.id === 2 ? state.generation : state.sibling])), universes:[]},
       };
+      if (cmd === 'game_capabilities') {
+        const games = await invoke(cmd, args);
+        const capability = games[0].capabilities.find(c => c.id === 'blueprint');
+        capability.providers = [{id:'test.storage', label:'库存区', description:'Storage'}];
+        capability.default_provider = location.search.includes('explicit') ? null : 'test.storage';
+        return games;
+      }
       if (cmd === 'get_blueprint_logistics_catalog') {
         if (state.hold === 'catalog') {
           state.hold = null;
@@ -35,7 +42,6 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5257)}, async (browser, url
         }
         return {
           // No belt family, arm or pole is needed to place a passive bank.
-          planners:[{ id:'test.storage', label:'库存区' }],
           belts:[], default_belt_name:null,
           poles:[], default_pole_name:'pole',
           inserters:[], default_inserter_name:'arm',
@@ -43,6 +49,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5257)}, async (browser, url
         };
       }
       if (cmd === 'generate_factory_blueprint') {
+        state.planner = args.options?.planner;
         const number = state.requests.push([args.project, args.factory, state.generation, state.game]);
         if (state.hold === 'layout') {
           state.hold = null;
@@ -88,6 +95,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5257)}, async (browser, url
 
   await page.getByRole('button', {name:'生成蓝图…', exact:true}).click();
   await ready.waitFor();
+  const selector = dialog.locator('select').filter({has:page.locator('option[value="test.storage"]')});
+  assert.equal((await selector.locator('option:checked').innerText()).trim(), '默认 · 库存区');
   await width.fill('21');
   await page.evaluate(() => window.__layoutDocument.projects[0].factories[1].strict_sink = false);
   await refresh({revision:1, sibling:1, hold:'layout'});
@@ -130,6 +139,16 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5257)}, async (browser, url
   await page.evaluate(() => window.__layoutDocument.projects.length = 0);
   await refresh({revision:5});
   await dialog.waitFor({state:'detached'});
+  await page.goto(url + '?explicit');
+  await page.getByRole('button', {name:'生成蓝图…', exact:true}).click();
+  await dialog.getByText('请先选择蓝图规划器。').waitFor();
+  const start = dialog.getByRole('button', {name:'生成蓝图',exact:true});
+  assert.equal(await start.isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.blueprint.requests.length), 0);
+  await selector.selectOption('test.storage');
+  await start.click();
+  await ready.waitFor();
+  assert.equal(await page.evaluate(() => window.blueprint.planner), 'test.storage');
   assert.deepEqual(errors, []);
   console.log('Blueprint generation browser passed.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

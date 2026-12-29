@@ -16,7 +16,7 @@ pub(super) struct Slot {
     index: OnceLock<Arc<CatalogIndex>>,
     // Raw geometry only. Callers apply logistics, research and speed to their own view.
     #[cfg(feature = "blueprint")]
-    ports: OnceLock<Result<metatorio_blueprint::FluidPortRegistry, String>>,
+    ports: OnceLock<metatorio_blueprint::plugin::CachedPorts>,
 }
 
 #[derive(Default)]
@@ -175,26 +175,26 @@ pub(super) fn blueprint_ports(
     id: &str,
     store: &Arc<PrototypeStore>,
 ) -> Result<metatorio_blueprint::FluidPortRegistry, String> {
+    use metatorio_blueprint::plugin::{Layout, PortSource, resolve_ports};
+    // A disabled service must not recreate its import pass through the
+    // preloaded-catalog fallback, or touch a stale backing file first.
+    state.games()?.alternatives::<Layout>()?;
     let slot = Slot::for_store(state, id, store)?;
-    let raw = std::fs::read(context_dump_path(state, id)?)
-        .map_err(|e| format!("读取上下文数据失败: {e}"))?;
-    metatorio_data::profile::check_binding(slot.source.as_deref().unwrap_or(id), &raw)?;
-    let build = || -> Result<_, String> {
-        let dump = serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
-        let ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
-        ports.check_profile(Some(store))?;
-        Ok(ports)
-    };
-    // Only use an attachment when the actual bytes still match this exact
-    // store. Preloaded stores without the pass retain the disk decoder.
-    let ports = if slot.source.is_none() {
-        build()?
-    } else if let Some(ports) = store.resource::<metatorio_blueprint::FluidPortRegistry>() {
-        ports.check_profile(Some(store))?;
-        ports.clone()
+    let raw;
+    let source = if slot.path.is_some() || slot.source.is_some() {
+        raw = std::fs::read(context_dump_path(state, id)?)
+            .map_err(|e| format!("读取上下文数据失败: {e}"))?;
+        Some(PortSource {
+            context: id,
+            bytes: &raw,
+            installed: slot.source.as_deref().map(|content| (content, &slot.ports)),
+        })
     } else {
-        slot.ports.get_or_init(build).clone()?
+        // A detached workspace can mount a catalog without a cache directory.
+        // It has the same typed port attachment as a game document.
+        None
     };
+    let ports = resolve_ports(store, source)?;
     with_runtime(state, |runtime| check_store(runtime, id, store))?;
     Ok(ports)
 }

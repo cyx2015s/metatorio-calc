@@ -48,7 +48,7 @@ impl metatorio_games::Operation for Browser {
         document: &'a Self::Document,
         inspect: metatorio_games::Selected<'a, Self>,
         input: Lookup,
-    ) -> Result<impl serde::Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         let details = (inspect.provider)(Prototype {
             store: document.store(),
             locale: &HashMap::new(),

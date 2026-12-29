@@ -26,7 +26,7 @@ impl Operation for Review {
         document: &'a Document,
         selected: Selected<'a, Self>,
         input: Solve,
-    ) -> Result<impl Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         #[derive(Serialize)]
         struct Reviewed<'a> {
             solution: Estimate<Report<'a>>,

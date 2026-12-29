@@ -394,7 +394,7 @@ impl metatorio_games::Operation for Planning {
         document: &'a Self::Document,
         planner: metatorio_games::Selected<'a, Self>,
         _: Self::Input,
-    ) -> Result<impl serde::Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         use crate::analysis::AnalysisSnapshot;
 
         #[derive(serde::Serialize)]

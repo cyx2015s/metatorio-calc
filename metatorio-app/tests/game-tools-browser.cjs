@@ -93,15 +93,15 @@ async function verifyGameTools(browser, url) {
       return {document,selection,warnings};
     }
     requests.push(args);
-    if (doc.game === 'weigh') return '{"id":18446744073709551615}';
+    if (doc.game === 'weigh') return {raw:'{"id":18446744073709551615}', view:null};
     if (doc.game === 'meters') {
-      if (!args.capability) return args.input;
-      return JSON.stringify({result:args.provider === 'batch' ? readings :
-        {type:'object',properties:{piece:{type:'integer'}}}});
+      if (!args.capability) return {raw:args.input, view:null};
+      return {raw:JSON.stringify({result:args.provider === 'batch' ? readings :
+        {type:'object',properties:{piece:{type:'integer'}}}}), view:null};
     }
-    return run(['game',doc.game,'-','--selection',doc.selection,...data,'--input',args.input,
+    return JSON.parse(run(['game',doc.game,'-','--view','--selection',doc.selection,...data,'--input',args.input,
       ...(args.capability ? ['--capability',args.capability] : []),
-      ...(args.provider ? ['--provider',args.provider] : [])],doc.document);
+      ...(args.provider ? ['--provider',args.provider] : [])],doc.document));
   });
   await page.addInitScript(() => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -128,6 +128,12 @@ async function verifyGameTools(browser, url) {
   const loader = dialog.getByLabel('游戏加载器');
   const operation = dialog.getByLabel('运行功能');
   const answer = dialog.getByLabel('原始运行结果');
+  async function receiptJSON() {
+    await button('下载完整 JSON').waitFor();
+    const toggle = button('原始 JSON');
+    if (await toggle.count()) await toggle.click();
+    return JSON.parse(await answer.inputValue());
+  }
   await loader.selectOption('foundry');
   const file = dialog.getByLabel('选择原生文档');
   await file.setInputFiles({name:'bad.txt',mimeType:'text/plain',buffer:Buffer.from([0xff])});
@@ -139,14 +145,14 @@ async function verifyGameTools(browser, url) {
   await dialog.getByRole('alert').waitFor();
   await dialog.getByRole('checkbox').check();
   await button('运行基础求解').click();
-  assert.ok(Math.abs(JSON.parse(await answer.inputValue()).result.answer.cost - 625) < 1e-6);
+  assert.ok(Math.abs((await receiptJSON()).result.answer.cost - 625) < 1e-6);
   const tool = foundry.capabilities.find(c => c.id === 'pricing') ?? foundry.capabilities.find(c => c.id === 'export');
   await operation.selectOption(tool.id);
   await dialog.getByLabel('功能实现').selectOption(tool.default_provider);
   assert.equal(await dialog.getByRole('checkbox').isChecked(),false);
   await dialog.getByRole('checkbox').check();
   await button('运行'+tool.label).click();
-  assert.equal(JSON.parse(await answer.inputValue()).provider,tool.default_provider);
+  assert.equal((await receiptJSON()).provider,tool.default_provider);
   assert.equal(opened.length,1);
   const edit = foundry.capabilities.find(c => c.id === 'parameters');
   assert.equal(edit.editor,true);
@@ -208,7 +214,7 @@ async function verifyGameTools(browser, url) {
   await exit.getByRole('button',{name:'继续编辑'}).click();
   await dialog.getByRole('checkbox').check();
   await button('运行基础求解').click();
-  assert.ok(Math.abs(JSON.parse(await answer.inputValue()).result.answer.cost - 625) < 1e-6);
+  assert.ok(Math.abs((await receiptJSON()).result.answer.cost - 625) < 1e-6);
   assert.equal(opened.length,1);
   const editedSession = session;
   await button('更换文档或范围').click();
@@ -387,7 +393,7 @@ async function verifyGameTools(browser, url) {
   await page.close();
 }
 
-module.exports = {verifyGameTools};
+module.exports = {verifyGameTools, runGameCli:run};
 if (require.main===module) {
   withBrowser({port:Number(process.env.UI_TEST_PORT||5498)}, verifyGameTools)
     .then(()=>console.log('Native documents, explicit/disabled providers, exact IDs, cancellation and independent game tools passed.'))

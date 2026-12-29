@@ -37,7 +37,7 @@ impl Operation for Dispatch {
         document: &'a Document,
         selected: Selected<'a, Self>,
         input: OnDemand,
-    ) -> Result<impl Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         let pricing = selected.required::<Pricer>()?;
         let exporter = selected.required::<Export>()?;
         let pricer = pricing.id();

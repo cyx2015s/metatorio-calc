@@ -13,6 +13,10 @@ fn configured(selection: &str) -> MetatorioMcp {
         Arc::new(|_, _| Ok(vec![])),
     ));
     let games = select_providers(app.try_finish(Games::assemble).unwrap(), selection).unwrap();
+    with_games(games)
+}
+
+fn with_games(games: Games) -> MetatorioMcp {
     let state = AppState::with_extensions(
         metatorio_bundle::BUNDLED
             .with_games(games, Vec::<std::path::PathBuf>::new())
@@ -73,7 +77,19 @@ async fn mcp_honours_explicit_choice_paging_and_disabled_services() {
         json!([])
     );
     assert!(on.suggest(get("unknown")).await.is_err());
-    let off = configured("factorio/recommend=-,factorio/browse=-");
+    let off = configured("factorio/recommend=-,factorio/browse=-,factorio/network=-");
+    for name in ["suggest", "prototype_detail", "analyze_factory_clusters"] {
+        assert!(off.get_tool(name).is_none());
+        assert!(on.get_tool(name).is_some());
+        let message = MetatorioMcp::configured(off.host.clone(), &[name.into()])
+            .err()
+            .unwrap();
+        assert!(
+            message.contains(name) && message.contains("已禁用"),
+            "{message}"
+        );
+    }
+    assert!(off.get_tool("dispatch").is_some());
     assert!(
         off.prototype_detail(detail())
             .await
@@ -90,11 +106,78 @@ async fn mcp_honours_explicit_choice_paging_and_disabled_services() {
     );
 }
 
+#[tokio::test]
+async fn explicit_only_plugins_are_discoverable_without_defaults_or_bundled_algorithms() {
+    let mut app = App::new()
+        .add(metatorio_runtime::factorio::install_game)
+        .add(metatorio_runtime::suggestion::install_service)
+        .add(metatorio_browser::install_service);
+    app.provide::<Provider>(Provider::new::<Recommendations>(
+        "empty",
+        "Empty",
+        "A deliberately empty answer",
+        Arc::new(|_, _| Ok(vec![])),
+    ));
+    app.provide::<Provider>(Provider::new::<metatorio_browser::Browser>(
+        "raw",
+        "Raw",
+        "Only the prototype name",
+        Arc::new(|p| {
+            Ok(Some(PrototypeDetail {
+                name: p.name.to_owned(),
+                ..Default::default()
+            }))
+        }),
+    ));
+    let mcp = with_games(app.try_finish(Games::assemble).unwrap());
+    let selected = MetatorioMcp::configured(
+        mcp.host.clone(),
+        &["suggest".into(), "prototype_detail".into()],
+    )
+    .unwrap();
+    assert_eq!(selected.tools.list_all().len(), 2);
+    assert!(mcp.get_tool("analyze_factory_clusters").is_none());
+    assert!(mcp.get_tool("auto_plan").is_none());
+    let ask = |provider: Option<&str>| {
+        Parameters(
+            serde_json::from_value(json!({
+                "flow":DualVar::Electricity, "provider":provider,
+            }))
+            .unwrap(),
+        )
+    };
+    let inspect = |provider: Option<&str>| {
+        Parameters(InspectPrototype {
+            context_id: None,
+            kind: "item".into(),
+            name: "plate".into(),
+            provider: provider.map(str::to_owned),
+        })
+    };
+    assert!(selected.suggest(ask(None)).await.is_err());
+    assert!(selected.prototype_detail(inspect(None)).await.is_err());
+    assert_eq!(
+        payload(selected.suggest(ask(Some("empty"))).await.unwrap())["suggestions"],
+        json!([])
+    );
+    assert_eq!(
+        payload(
+            selected
+                .prototype_detail(inspect(Some("raw")))
+                .await
+                .unwrap()
+        )["detail"]["name"],
+        "plate"
+    );
+}
+
 #[cfg(feature = "highs")]
 #[tokio::test]
 async fn no_draft_project_or_job_for_an_unavailable_planner() {
     for setup in ["factorio/plan=-", "factorio/candidates=-"] {
         let mcp = configured(setup);
+        assert!(mcp.get_tool("auto_plan").is_none());
+        assert!(mcp.get_tool("analyze_factory").is_some());
         let before = mcp.host.state().runtime.lock().unwrap().state().revision();
         let params =
             serde_json::from_value(json!({"targets":[{"item":"plate","amount":1.0}]})).unwrap();

@@ -337,6 +337,40 @@ enum Solved {
     Universe(crate::universe::UniverseSolveResult),
 }
 
+fn solve_view<M, F>(
+    status: &crate::solve::ProductionStatus<M, F>,
+    report: &crate::solve::SolveDiagnostics,
+) -> metatorio_games::ReportView {
+    use crate::solve::ProductionStatus;
+    let mut view = metatorio_games::ReportView::default();
+    view.fact("求解器", report.solver.label());
+    match status {
+        ProductionStatus::Solved {
+            cost,
+            mechanics,
+            flows,
+        } => {
+            view.fact("目标成本", cost);
+            view.fact("生产行", mechanics.len());
+            view.fact("资源平衡", flows.len());
+            view.fact("外购种类", report.supplies.len());
+            view.fact("处置种类", report.disposals.len());
+        }
+        ProductionStatus::NotSolved {
+            description,
+            no_provider,
+            no_consumer,
+            ..
+        } => {
+            view.fact("无供应", no_provider.len());
+            view.fact("无消耗", no_consumer.len());
+            view.notes.push(description.clone());
+        }
+    }
+    view.notes.extend(report.planning_notices.iter().cloned());
+    view
+}
+
 impl Document for Project {
     const GAME: &'static str = super::ID;
     const DATA: Option<&'static str> = Some("Factorio 原型 dump（含已冻结的 Mod 规则）");
@@ -374,7 +408,7 @@ impl Document for Project {
         warnings
     }
 
-    fn solve(&self, _: Empty) -> Result<impl Serialize, String> {
+    fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
         let result = match self.scope {
             AnalysisScope::Factory(id) => {
                 self.runtime.solve_factory(self.id, id).map(Solved::Factory)
@@ -385,6 +419,12 @@ impl Document for Project {
                 .map(Solved::Universe),
         }
         .map_err(|e| e.to_string())?;
-        Ok(self.answer(result))
+        Ok(metatorio_games::present(
+            self.answer(result),
+            |answer| match &answer.result {
+                Solved::Factory(r) => solve_view(&r.status, &r.report),
+                Solved::Universe(r) => solve_view(&r.status, &r.report),
+            },
+        ))
     }
 }

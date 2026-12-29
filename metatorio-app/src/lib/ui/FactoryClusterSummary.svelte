@@ -10,7 +10,7 @@
   import { mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
   import type { MechanicViewMode } from "$lib/mechanics/workspace";
   import { analyzeFactoryClusters } from "$lib/runtime/client";
-  import { factorioCapability } from "$lib/runtime/games.svelte";
+  import { factorioService } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
     CatalogKind,
@@ -54,9 +54,7 @@
   let error = $state<string | null>(null);
   let expandedZones = $state<Record<string, boolean>>({});
   let reloadTick = $state(0);
-  const service = $derived(factorioCapability("network"));
-  const algorithms = $derived(service && !service.unavailable ? service.providers : []);
-  const selected = $derived(algorithms.find((p) => p.id === (provider ?? service?.default_provider)));
+  const { providers: algorithms, selected } = $derived(factorioService("network", provider));
 
   function chooseProvider(id: string) {
     onSelectZone?.(null);

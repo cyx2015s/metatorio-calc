@@ -15,8 +15,8 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   const calls = [];
   mockIPC((command, args) => { calls.push([command, args]); return 'reply'; });
   const flow = { Item: { id: 'iron-plate', quality: 'normal' } };
-  assert.equal(await client.prototypeDetail('item', 'iron-plate', 'ctx'), 'reply');
-  await client.suggest(flow, 'ctx');
+  assert.equal(await client.prototypeDetail('ctx', 'item', 'iron-plate', 'detail-plugin'), 'reply');
+  await client.suggest(flow, 'ctx', 'recipe-plugin');
   const request = {session: 'app', revision: 7, project: 1, scope: {factory: 2}, context_generation: 19};
   await client.mechanicOptions(request, 12, {'beacon-module': {beacon: 3}});
   await client.loadGameContext('factorio.exe');
@@ -36,8 +36,8 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   const universe = {...request, scope:{universe: 3}};
   await client.mechanicOptions(universe, 19, 'machine');
   assert.deepEqual(calls, [
-    ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate' }],
-    ['suggest', { contextId: 'ctx', flow }],
+    ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate', provider: 'detail-plugin' }],
+    ['suggest', { contextId: 'ctx', flow, provider: 'recipe-plugin' }],
     ['mechanic_options', {request, mechanic: 12, field: {'beacon-module': {beacon: 3}}}],
     ['load_game_context', { executablePath: 'factorio.exe', modDir: null }],
     ['dispatch', { message, expected: undefined }],

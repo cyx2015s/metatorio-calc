@@ -161,8 +161,15 @@ async fn suggest(
     host: HostState<'_>,
     context_id: String,
     flow: DualVar,
+    provider: Option<String>,
 ) -> Result<Vec<Suggestion>, String> {
-    metatorio_shell::app::suggest(&host_of(&host), context_id, flow).await
+    metatorio_shell::app::suggest(
+        host_of(&host).state(),
+        &context_id,
+        flow,
+        provider.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -209,14 +216,25 @@ async fn editor_facts(
 
 #[tauri::command]
 #[specta::specta]
-fn prototype_detail(
+async fn prototype_detail(
     host: HostState<'_>,
     context_id: String,
     kind: String,
     name: String,
+    provider: Option<String>,
 ) -> Result<Option<PrototypeDetail>, String> {
     let host = host_of(&host);
-    metatorio_shell::app::prototype_detail(host.state(), context_id, kind, name)
+    tokio::task::spawn_blocking(move || {
+        metatorio_shell::app::prototype_detail(
+            host.state(),
+            context_id,
+            kind,
+            name,
+            provider.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -259,34 +277,26 @@ async fn open_game_document(
     game: String,
     document: String,
     selection: String,
+    directory: bool,
 ) -> Result<Option<metatorio_shell::games::host::GameDocumentTicket>, String> {
     let app = host.app.clone();
-    metatorio_shell::games::host::open_game_document(
+    metatorio_shell::games::host::open_local_game_document(
         host.state().documents(),
         run_id,
         game,
         document,
         selection,
+        directory,
         move |label| {
-            let Some(picked) = app
-                .dialog()
-                .file()
-                .set_title(format!("选择 {label}"))
-                .blocking_pick_file()
-            else {
-                return Ok(None);
+            let dialog = app.dialog().file().set_title(format!("选择 {label}"));
+            let picked = if directory {
+                dialog.blocking_pick_folder()
+            } else {
+                dialog.blocking_pick_file()
             };
-            let path = picked.into_path().map_err(|e| e.to_string())?;
-            let name = path
-                .file_name()
-                .ok_or("无效的文件名")?
-                .to_string_lossy()
-                .into_owned();
-            let bytes = std::fs::read(path).map_err(|e| format!("读取 {name} 失败：{e}"))?;
-            Ok(Some(metatorio_shell::games::host::Companion {
-                name,
-                bytes,
-            }))
+            picked
+                .map(|p| p.into_path().map_err(|e| e.to_string()))
+                .transpose()
         },
     )
     .await
@@ -335,7 +345,7 @@ async fn query_game_document(
     capability: Option<String>,
     provider: Option<String>,
     input: String,
-) -> Result<String, String> {
+) -> Result<metatorio_shell::games::host::GameQuery, String> {
     metatorio_shell::games::host::query_game_document(
         host.state().documents(),
         run_id,

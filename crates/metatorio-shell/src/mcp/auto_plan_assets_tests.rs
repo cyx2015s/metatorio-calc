@@ -126,6 +126,7 @@ fn desktop_and_mcp_keep_the_exact_fluid_interval() {
             index.context_id.clone(),
             "fluid".into(),
             "steam".into(),
+            None,
         )
         .unwrap()
         .unwrap();
@@ -565,6 +566,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         "asset".into(),
         "boiler".into(),
         "heat-exchanger".into(),
+        None,
     )
     .unwrap()
     .unwrap();

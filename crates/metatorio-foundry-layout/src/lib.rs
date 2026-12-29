@@ -96,16 +96,55 @@ impl Operation for Blueprint {
         document: &'a Document,
         selected: Selected<'a, Self>,
         input: Input,
-    ) -> Result<impl Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         input.site.validate()?;
         let Estimate { model, answer } = document.evaluate(Solve {
             allow_approximate: input.allow_approximate,
             solver: input.solver,
         })?;
-        Ok(Estimate {
+        let estimate = Estimate {
             model,
             answer: build(answer, input.site, selected.provider)?,
-        })
+        };
+        Ok(metatorio_games::present(estimate, |r| {
+            let layout = &r.answer;
+            let mut view = metatorio_games::ReportView::default();
+            view.fact("安装台数", layout.installed_machines);
+            view.fact("初装工具", layout.installed_tools);
+            view.fact(
+                "占地范围",
+                format!("{} × {}", layout.space.width, layout.space.height),
+            );
+            view.table(
+                "设备阵列",
+                ["设备", "左上角", "列", "行"],
+                &layout.grids,
+                |g| {
+                    [
+                        g.machine.clone(),
+                        format!("{}, {}", g.origin[0], g.origin[1]),
+                        g.columns.to_string(),
+                        g.rows.to_string(),
+                    ]
+                },
+            );
+            view.table(
+                "应力校核",
+                ["网络", "运行", "全开", "上限", "超额"],
+                &layout.networks,
+                |n| {
+                    [
+                        n.network.to_owned(),
+                        n.used.to_string(),
+                        n.installed.to_string(),
+                        n.capacity.to_string(),
+                        n.overload.to_string(),
+                    ]
+                },
+            );
+            view.notes = layout.notes.clone();
+            view
+        }))
     }
 }
 

@@ -238,7 +238,7 @@ fn service_import_passes_follow_availability_and_are_pinned_to_the_open_document
             doc: &'a Self::Document,
             check: metatorio_games::Selected<'a, Self>,
             _: Self::Input,
-        ) -> Result<impl serde::Serialize + 'a, String> {
+        ) -> Result<impl metatorio_games::Response + 'a, String> {
             Ok(*check.provider && doc.store().resource::<Receipt>().is_some())
         }
     }

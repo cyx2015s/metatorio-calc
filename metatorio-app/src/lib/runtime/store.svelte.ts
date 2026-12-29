@@ -1,4 +1,4 @@
-import { discoverGames, factorioEnabled } from "./games.svelte";
+import { discoverGames, factorioService } from "./games.svelte";
 import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
 import { SvelteMap } from 'svelte/reactivity';
@@ -145,14 +145,14 @@ function projectFiles(document: AppDocument, reply: Awaited<ReturnType<typeof sy
 
 // A successful read may be shared across quality changes. Missing data and
 // failed requests can be retried. A late failure cannot evict a new request.
-function prototypeReads<T>(load: (context: string, kind: string, name: string) => Promise<T | null>) {
+function prototypeReads<Args extends string[], T>(load: (...args: Args) => Promise<T | null>) {
   const cache = new Map<string, Promise<T | null>>();
   return {
-    read(context: string, kind: string, name: string) {
-      const key = JSON.stringify([context, kind, name]);
+    read(...args: Args) {
+      const key = JSON.stringify(args);
       const found = cache.get(key);
       if (found) return found;
-      const result = load(context, kind, name).catch(() => null).then(value => {
+      const result = load(...args).catch(() => null).then(value => {
         if (value == null && cache.get(key) === result) cache.delete(key);
         return value;
       });
@@ -336,7 +336,7 @@ class RuntimeStore {
   /** 上次同步过的"项目有效上下文"id：项目上下文切换后用它驱动目录/上下文列表
    *  刷新，使后端 store 载入后"未载入"徽标消失。 */
   private syncedContextId = "";
-  private details = prototypeReads((context, kind, name) => prototypeDetail(kind, name, context));
+  private details = prototypeReads(prototypeDetail);
   private editing = prototypeReads(editorFacts);
   private detailGeneration = $state(0);
   // One cache per kind of result. Pages collect only misses and never mix
@@ -1178,8 +1178,9 @@ class RuntimeStore {
   }
 
   getDetail(kind: string, name: string) {
-    if (!factorioEnabled("browse")) return Promise.resolve(null);
-    return this.details.read(this.effectiveContextId, kind, name);
+    const provider = factorioService("browse").selected;
+    if (!provider) return Promise.resolve(null);
+    return this.details.read(this.effectiveContextId, kind, name, provider.id);
   }
 
   getEditorFacts(kind: string, name: string) {

@@ -149,7 +149,7 @@ impl Operation for Candidates {
         document: &'a Document,
         selected: Selected<'a, Self>,
         _: Self::Input,
-    ) -> Result<impl Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         document.project().candidates(selected.provider)
     }
 }

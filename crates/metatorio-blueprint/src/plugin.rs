@@ -1,8 +1,10 @@
-//! The Factorio layout SDK. An unpinned host offers all strategies in
-//! installation order. Both a user choice and a configured default are
-//! strict: an inapplicable strategy may not fall through to another one.
+//! The Factorio layout SDK. Both document commands and the workspace resolve
+//! one registered policy. Only an automatic policy tries further strategies
+//! in installation order, and only after an explicit "not applicable".
 mod report;
 pub use report::*;
+mod ports;
+pub use ports::{CachedPorts, PortSource, resolve_ports};
 
 use crate::{FluidPortRegistry, Planner, PlannerInfo};
 use ecs_app::{App, Slots, order::Node};
@@ -18,7 +20,15 @@ pub struct Layout;
 impl Capability for Layout {
     const GAME: &'static str = metatorio_runtime::factorio::ID;
     const ID: &'static str = "blueprint";
-    type Provider = dyn Planner;
+    type Provider = Policy;
+}
+
+/// Selection is separate from placement. An automatic policy resolves the
+/// named planners of the frozen installation, including later extensions.
+/// A concrete planner can be registered under multiple independent aliases.
+pub enum Policy {
+    Automatic,
+    Planner(Arc<dyn Planner>),
 }
 
 struct PortPass;
@@ -48,23 +58,20 @@ impl Operation for Layout {
         document: &'a Project,
         planner: Selected<'a, Self>,
         input: Self::Input,
-    ) -> Result<impl serde::Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         if input.planner.is_some() {
             return Err("布局策略请用 provider 指定，命令参数不能再次指定 planner。".into());
         }
         let AnalysisScope::Factory(factory) = document.scope() else {
             return Err("蓝图生成仅支持普通工厂。".into());
         };
-        let ports = document
-            .store()
-            .resource::<FluidPortRegistry>()
-            .ok_or("当前目录缺少蓝图设备数据。请启用蓝图服务后重新载入原型。")?;
-        ports.check_profile(Some(document.store()))?;
+        let ports = resolve_ports(document.store(), None)?;
         let snapshot = document
             .runtime()
             .solve_snapshot_inputs(document.id(), factory)
             .map_err(|e| e.to_string())?;
-        let result = input.generate(&snapshot, ports.clone(), &[bind(planner)])?;
+        let planners = expand(&snapshot.games, planner)?;
+        let result = input.generate(&snapshot, ports, &planners)?;
         Ok(document.answer(result))
     }
 }
@@ -84,12 +91,27 @@ pub fn register(app: &mut App, planner: Arc<dyn Planner>) {
         planner.id(),
         planner.label(),
         "为适用的生产需求生成布局",
-        planner.clone(),
+        Arc::new(Policy::Planner(planner.clone())),
     ));
+}
+
+/// Optional for hosts that require an explicit planner. Use an ordinary
+/// preferred registration so discovery, transport and the workspace agree.
+pub fn install_automatic(app: &mut App) {
+    app.provide::<Provider>(
+        Provider::new::<Layout>(
+            "factorio.automatic",
+            "自动",
+            "按安装顺序选择首个适用的布局器，报告实际采用的布局器",
+            Arc::new(Policy::Automatic),
+        )
+        .preferred(),
+    );
 }
 
 pub fn install(app: &mut App) {
     install_service(app);
+    install_automatic(app);
     for planner in crate::standard_planners() {
         register(app, planner);
     }
@@ -97,37 +119,45 @@ pub fn install(app: &mut App) {
 
 type Binding<'a> = (PlannerInfo, &'a dyn Planner);
 
-fn bind(selected: Selected<'_, Layout>) -> Binding<'_> {
+fn bind(selected: Selected<'_, Layout>) -> Option<Binding<'_>> {
+    let Policy::Planner(planner) = selected.provider else {
+        return None;
+    };
     let info = PlannerInfo {
         id: selected.id().to_owned(),
         label: selected.label().to_owned(),
     };
-    (info, selected.provider)
+    Some((info, planner.as_ref()))
+}
+
+fn planners(games: &Games) -> Result<Vec<Binding<'_>>, String> {
+    let planners: Vec<_> = games
+        .alternatives::<Layout>()?
+        .into_iter()
+        .filter_map(bind)
+        .collect();
+    if planners.is_empty() {
+        return Err("没有可用的蓝图布局器".into());
+    }
+    Ok(planners)
 }
 
 fn available(games: &Games) -> Result<Vec<PlannerInfo>, String> {
-    Ok(games
-        .alternatives::<Layout>()?
-        .into_iter()
-        .map(|p| bind(p).0)
-        .collect())
+    Ok(planners(games)?.into_iter().map(|(info, _)| info).collect())
 }
 
-/// Only the workspace's automatic layout mode tries applicable providers
-/// in installation order. A pinned provider or an explicit user choice
-/// always runs alone. Disabled and empty installations remain errors.
+fn expand<'a>(
+    games: &'a Games,
+    selected: Selected<'a, Layout>,
+) -> Result<Vec<Binding<'a>>, String> {
+    match bind(selected) {
+        Some(one) => Ok(vec![one]),
+        None => planners(games),
+    }
+}
+
 fn choose<'a>(games: &'a Games, requested: Option<&str>) -> Result<Vec<Binding<'a>>, String> {
-    if let Some(id) = requested {
-        return Ok(vec![bind(games.select::<Layout>(Some(id))?)]);
-    }
-    if let Some(selected) = games.optional::<Layout>()? {
-        return Ok(vec![bind(selected)]);
-    }
-    Ok(games
-        .alternatives::<Layout>()?
-        .into_iter()
-        .map(bind)
-        .collect())
+    expand(games, games.select::<Layout>(requested)?)
 }
 
 #[cfg(test)]

@@ -101,8 +101,9 @@ impl ProjectLoader {
         if !self.games.contains_document::<Project>() {
             return Err("当前宿主没有安装 Factorio 工程读取器".into());
         }
-        let id = metatorio_data::profile::context_id(raw);
-        let store = metatorio_data::dump::parse_with(raw, |b| self.passes.attach(b))?.store;
+        let source = metatorio_data::dump::Source::new(raw);
+        let id = source.id().to_owned();
+        let store = source.parse_with(|b| self.passes.attach(b))?.store;
         Project::from_import(self, file, id, store, selection)
     }
 }

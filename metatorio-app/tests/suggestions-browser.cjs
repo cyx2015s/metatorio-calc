@@ -45,6 +45,10 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:{can_undo:true,can_redo:false}};
       }
       const result = await invoke(cmd,args);
+      if (cmd === 'game_capabilities') {
+        const recommend = result.find(g => g.id === 'factorio').capabilities.find(c => c.id === 'recommend');
+        recommend.providers.push({id:'other', label:'Other', description:'Other recommendations'});
+      }
       if (cmd === 'sync_document') {
         result.revision = revision;
         result.solve_generations = window.__scopeVersions(result.update.document, revision);
@@ -55,6 +59,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   await page.goto(url);
   await page.locator('.targets-panel .target-row .hover-icon').first().click({button:'right'});
   const modal = page.getByRole('dialog',{name:'供需建议'});
+  const source = modal.getByLabel('推荐来源',{exact:true});
   const rows = modal.locator('.prefs-item');
   const row = hasText => rows.filter({hasText});
   const add = text => row(text).getByRole('button',{name:'添加',exact:true});
@@ -69,6 +74,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   assert.equal(await rows.getByText('设备品质 · 稀有',{exact:true}).count(),3);
   await add('第一推荐').click();
   await waitFor(() => page.evaluate(() => !!window.finishPick));
+  assert.ok(await source.isDisabled(), 'do not replace the list while inserting a candidate');
   assert.equal(await modal.getByText('添加中…',{exact:true}).count(),1);
   assert.ok(await add('另一角色').isDisabled());
   await search.fill('coal');
@@ -76,6 +82,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   await page.evaluate(() => window.finishPick());
   await search.fill('steam-engine');
   await row('第一推荐').getByText('✓ 已添加',{exact:true}).waitFor();
+  assert.ok(await source.isEnabled());
   assert.ok(await add('相同推荐').isEnabled());
   assert.ok(await add('另一角色').isEnabled());
   assert.equal(await existing('另一角色'),1);

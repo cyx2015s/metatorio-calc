@@ -125,8 +125,45 @@ impl metatorio_games::Document for Document {
         project.try_into()
     }
 
-    fn solve(&self, input: Solve) -> Result<impl serde::Serialize, String> {
-        self.evaluate(input)
+    fn solve(&self, input: Solve) -> Result<impl metatorio_games::Response, String> {
+        Ok(metatorio_games::present(self.evaluate(input)?, |solved| {
+            let mut v = metatorio_games::ReportView::default();
+            let r = &solved.answer;
+            v.fact("目标 /s", r.target_per_second);
+            v.fact("连续成本", r.cost);
+            v.fact("求解器", r.solver.label());
+            v.table(
+                "设备负荷",
+                ["设备", "等效台数"],
+                &r.equipment,
+                |e| [e.machine.id.clone(), e.equivalents.to_string()],
+            );
+            v.table(
+                "外购物料",
+                ["物品", "变体", "每秒外购"],
+                &r.imports,
+                |i| {
+                    [
+                        i.supply.item.id.clone(),
+                        i.supply.item.variant.clone(),
+                        i.per_second.to_string(),
+                    ]
+                },
+            );
+            v.table(
+                "应力网络",
+                ["网络", "使用量", "上限"],
+                &r.stress,
+                |s| {
+                    [
+                        s.network.id.clone(),
+                        s.used.to_string(),
+                        s.network.capacity.to_string(),
+                    ]
+                },
+            );
+            v
+        }))
     }
 }
 
@@ -164,7 +201,7 @@ impl metatorio_games::Operation for Export {
         document: &'a Document,
         exporter: Selected<'a, Self>,
         input: Solve,
-    ) -> Result<impl serde::Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         let project = document.project();
         let model = project.authorized(input.allow_approximate)?;
         let compiled = project.compile()?;

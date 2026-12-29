@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { compactNumber } from "$lib/format";
+  import { factorioService } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
     BlueprintExportResult,
@@ -123,10 +124,12 @@
     catalog?.splitters.find(b => b.name === (draft.splitter_name === "auto" ?
       selectedBelt?.splitter_name : draft.splitter_name))?.base_items_per_sec ?? Infinity,
   ) * draft.stack_size);
+  const layout = $derived(factorioService("blueprint", null));
   const missing = $derived.by(() => {
     if (!catalog) return "";
-    if (!catalog.planners.length) return "没有启用蓝图规划器。";
-    if (draft.planner && !catalog.planners.some(p => p.id === draft.planner)) return "选定的规划器已不可用，请重新选择。";
+    if (!layout.providers.length) return "没有启用蓝图规划器。";
+    if (!draft.planner && !layout.selected) return "请先选择蓝图规划器。";
+    if (draft.planner && !layout.providers.some(p => p.id === draft.planner)) return "选定的规划器已不可用，请重新选择。";
     return "";
   });
 
@@ -290,11 +293,13 @@
               {#if catalog}
                 <label class="wide">蓝图规划器
                   <select bind:value={draft.planner}>
-                    <option value="">自动选择</option>
-                    {#if draft.planner && !catalog.planners.some(p => p.id === draft.planner)}
+                    <option value="" disabled={!layout.selected}>
+                      {layout.selected ? "默认 · " + layout.selected.label : "请选择规划器"}
+                    </option>
+                    {#if draft.planner && !layout.providers.some(p => p.id === draft.planner)}
                       <option disabled value={draft.planner}>{draft.planner}（未启用）</option>
                     {/if}
-                    {#each catalog.planners as planner (planner.id)}
+                    {#each layout.providers as planner (planner.id)}
                       <option value={planner.id} title={planner.id}>{planner.label}</option>
                     {/each}
                   </select>
@@ -489,7 +494,7 @@
         <section class="output" aria-label="蓝图结果" aria-busy={!!busy}>
           {#if error || missing}
             <div class="notice" role="alert">
-              <strong>{missing ? "蓝图规划器不可用" : catalog ? "生成未完成" : "物流目录读取失败"}</strong>
+              <strong>{missing ? "检查蓝图规划器" : catalog ? "生成未完成" : "物流目录读取失败"}</strong>
               <p>{error || missing}</p>
               {#if !catalog}<button type="button" class="btn" onclick={() => load(true)}>重新读取</button>{/if}
             </div>

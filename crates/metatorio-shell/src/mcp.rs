@@ -1032,7 +1032,7 @@ impl MetatorioMcp {
         let id = resolve_context_id(host.state(), params.context_id.as_deref())
             .map_err(|e| McpError::invalid_params(e, None))?;
         let detail = tokio::task::spawn_blocking(move || {
-            prototype_detail_with(
+            prototype_detail(
                 host.state(),
                 id,
                 params.kind,
@@ -1058,7 +1058,7 @@ impl MetatorioMcp {
         let state = self.host.state();
         let id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|e| McpError::invalid_params(e, None))?;
-        let rows = suggest_for(state, &id, params.flow, params.provider.as_deref())
+        let rows = suggest(state, &id, params.flow, params.provider.as_deref())
             .await
             .map_err(|e| McpError::invalid_params(e, None))?;
         let page = params.page.resolve();
@@ -1229,7 +1229,8 @@ impl MetatorioMcp {
     }
 
     fn configured(host: Arc<dyn Host>, requested: &[String]) -> Result<Self, String> {
-        let mut tools = if host.state().has_workspace() {
+        let workspace = host.state().has_workspace();
+        let mut tools = if workspace {
             Self::base_tool_router().clone()
         } else if host.state().has_activity_tools() {
             Self::independent_tools().clone()
@@ -1237,6 +1238,40 @@ impl MetatorioMcp {
             Self::game_tools()
         };
         let names = resolve_tools(requested)?;
+        if workspace {
+            // A broken installation still supports manual edits. Hide just the
+            // unavailable commands on this server's clone, including from call_tool.
+            let games = host.state().games();
+            let mut require =
+                |tool: fn() -> rmcp::model::Tool,
+                 check: fn(&metatorio_games::Games) -> Result<(), String>| {
+                    if let Err(error) = games.as_ref().map_err(Clone::clone).and_then(check) {
+                        let name = tool().name;
+                        if names.iter().any(|n| n == name.as_ref()) {
+                            return Err(format!("工具 {name} 不可用：{error}"));
+                        }
+                        tools.disable_route(name);
+                    }
+                    Ok(())
+                };
+            // These commands accept a provider ID. A default is optional.
+            require(Self::suggest_tool_attr, |g| {
+                g.alternatives::<metatorio_runtime::suggestion::Recommendations>()
+                    .map(drop)
+            })?;
+            require(Self::prototype_detail_tool_attr, |g| {
+                g.alternatives::<metatorio_browser::Browser>().map(drop)
+            })?;
+            require(Self::analyze_factory_clusters_tool_attr, |g| {
+                g.alternatives::<metatorio_runtime::factorio::network::Network>()
+                    .map(drop)
+            })?;
+            // A workspace planning job always uses the configured default.
+            require(
+                Self::auto_plan_tool_attr,
+                metatorio_runtime::solve::planning::check_available,
+            )?;
+        }
         if !names.is_empty() {
             if let Some(name) = names.iter().find(|n| tools.get(n).is_none()) {
                 if Self::independent_tools().has_route(name) {

@@ -102,7 +102,7 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
     assert_eq!(games.descriptors().len(), 1);
     assert!(games.descriptors()[0].capabilities.is_empty());
     assert!(
-        app::suggest(&host, "press".into(), DualVar::Item("plate".into()))
+        app::suggest(host.state(), "press", DualVar::Item("plate".into()), None)
             .await
             .is_err()
     );
@@ -111,7 +111,8 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
             host.state(),
             "press".into(),
             "machine".into(),
-            "mill".into()
+            "mill".into(),
+            None,
         )
         .is_err()
     );
@@ -123,7 +124,16 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     let base = || App::new().add(loaders::install).add(factorio::install);
     let bare = local(Extensions::assemble(base()).unwrap());
     for context in ["press", ""] {
-        let error = app::suggest(&bare, context.into(), DualVar::Electricity)
+        let error = app::prototype_detail(
+            bare.state(),
+            context.into(),
+            "machine".into(),
+            "mill".into(),
+            Some("details"),
+        )
+        .unwrap_err();
+        assert!(error.contains("factorio/browse"), "{error}");
+        let error = app::suggest(bare.state(), context, DualVar::Electricity, None)
             .await
             .unwrap_err();
         assert!(error.contains("factorio/recommend"), "{error}");
@@ -131,24 +141,29 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     let contract = local(
         Extensions::assemble(base().add(metatorio_runtime::suggestion::install_service)).unwrap(),
     );
-    let error = app::suggest(&contract, "press".into(), DualVar::Electricity)
+    let error = app::suggest(contract.state(), "press", DualVar::Electricity, None)
         .await
         .unwrap_err();
     assert!(error.contains("未安装任何实现"), "{error}");
 
     let installed = local(Extensions::assemble(base().add(metatorio_recommend::install)).unwrap());
     assert!(
-        app::suggest(&installed, String::new(), DualVar::Electricity)
+        app::suggest(installed.state(), "", DualVar::Electricity, None)
             .await
             .is_err()
     );
-    let none = app::suggest(&installed, "press".into(), DualVar::Electricity)
+    let none = app::suggest(installed.state(), "press", DualVar::Electricity, None)
         .await
         .unwrap();
     assert!(none.is_empty());
-    let hits = app::suggest(&installed, "press".into(), DualVar::Item("plate".into()))
-        .await
-        .unwrap();
+    let hits = app::suggest(
+        installed.state(),
+        "press",
+        DualVar::Item("plate".into()),
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(hits[0].name, "stamp");
 }
 
@@ -188,7 +203,7 @@ fn independent_reader_with_the_same_game_id_does_not_mount_the_editor() {
                     .ok_or("short header")?,
             ))
         }
-        fn solve(&self, _: Empty) -> Result<impl serde::Serialize, String> {
+        fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
             Ok(self.0)
         }
     }
@@ -271,7 +286,7 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
     )
     .await
     .unwrap();
-    let reply: Value = serde_json::from_str(&reply).unwrap();
+    let reply: Value = serde_json::from_str(&reply.raw).unwrap();
     assert_eq!(reply["game"], "foundry");
     let cost = reply["result"]["answer"]["cost"].as_f64().unwrap();
     assert!((cost - 625.).abs() < 1e-6, "{reply}");
@@ -338,16 +353,36 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         "press".into(),
         "machine".into(),
         "mill".into(),
+        None,
     )
     .unwrap()
     .unwrap();
     assert_eq!(detail.editor.module_slots, Some(999));
+    let original = app::prototype_detail(
+        host.state(),
+        "press".into(),
+        "machine".into(),
+        "mill".into(),
+        Some("details"),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(original.editor.module_slots, Some(3));
     assert!(
-        app::suggest(&host, "press".into(), DualVar::Item("plate".into()))
+        app::suggest(host.state(), "press", DualVar::Item("plate".into()), None)
             .await
             .unwrap()
             .is_empty()
     );
+    let catalog = app::suggest(
+        host.state(),
+        "press",
+        DualVar::Item("plate".into()),
+        Some("catalog"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(catalog[0].name, "stamp");
     check_editor(&host).await;
 }
 

@@ -3,13 +3,14 @@
 use egui::{Button, ComboBox, ScrollArea, TextEdit, Ui};
 use metatorio_games::{
     CapabilityDescriptor, GameDescriptor, Games, SavedDocument,
-    host::{DocumentHost, GameDocumentEdit, GameDocumentTicket},
+    host::{DocumentHost, GameDocumentEdit, GameDocumentTicket, GameQuery},
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::runtime::Handle;
 
 mod arguments;
 use arguments::Arguments;
+mod report;
 mod tasks;
 pub use tasks::Prompt;
 use tasks::{Command, Picker, Reply, Task};
@@ -25,13 +26,15 @@ pub struct GamesPanel {
     games: Vec<GameDescriptor>,
     game: usize,
     selection: Vec<Arguments>,
+    directory: bool,
     file: String,
     ticket: Option<GameDocumentTicket>,
     operation: Option<usize>,
     provider: Option<usize>,
     input: Arguments,
     input_generation: u64,
-    answer: Option<String>,
+    answer: Option<GameQuery>,
+    raw_answer: bool,
     copy: Option<Arc<SavedDocument>>,
     message: String,
     error: Option<String>,
@@ -61,6 +64,7 @@ impl GamesPanel {
             games: descriptors,
             game: 0,
             selection,
+            directory: false,
             file: String::new(),
             ticket: None,
             operation: None,
@@ -68,6 +72,7 @@ impl GamesPanel {
             input: Arguments::default(),
             input_generation: 0,
             answer: None,
+            raw_answer: false,
             copy: None,
             message: String::new(),
             error: None,
@@ -113,7 +118,7 @@ impl GamesPanel {
 
     fn receive(&mut self, reply: Reply) {
         match reply {
-            Reply::Cancelled => self.message = "已取消文件选择".into(),
+            Reply::Cancelled => self.message = "已取消选择".into(),
             Reply::Opened(file, ticket) => {
                 self.file = file;
                 self.ticket = Some(ticket);
@@ -125,6 +130,7 @@ impl GamesPanel {
                     self.input = form;
                 }
                 self.answer = Some(answer);
+                self.raw_answer = false;
                 self.copy = None;
             }
             Reply::Edited(ticket) => {
@@ -197,7 +203,9 @@ impl GamesPanel {
     pub fn show(&mut self, ui: &mut Ui) {
         ui.heading("游戏文档");
         ui.weak("在独立副本中操作。原文件不会自动保存或改写。");
+        let pending = self.pending();
         self.progress(ui);
+        let received = pending && !self.pending();
         ui.separator();
         let mut command = None;
         ui.add_enabled_ui(!self.pending() && !self.confirm_close, |ui| {
@@ -223,11 +231,19 @@ impl GamesPanel {
                         .show(&mut columns[0], |ui| {
                             self.commands_view(ui, &mut command);
                         });
-                    ScrollArea::vertical()
-                        .id_salt("reply")
-                        .show(&mut columns[1], |ui| {
-                            self.output_view(ui, &mut command);
+                    let output = &mut columns[1];
+                    if let Some(answer) = &self.answer {
+                        output.heading(if self.service().is_some_and(|s| s.editor) {
+                            "当前字段"
+                        } else {
+                            "运行结果"
                         });
+                        report::show(output, answer, &mut self.raw_answer, received);
+                    } else {
+                        ScrollArea::vertical().id_salt("copy").show(output, |ui| {
+                            self.copy_view(ui, &mut command);
+                        });
+                    }
                 });
             }
         });
@@ -270,30 +286,47 @@ impl GamesPanel {
                     }
                 });
             if previous != self.game {
+                self.directory = false;
                 self.reset_input();
             }
             let game = &self.games[self.game];
             ui.label(&game.description);
             let document = game.document.as_ref().unwrap();
             if let Some(data) = &document.data {
-                ui.label(format!("选择文档后还需选择 {data}。"));
+                if let Some(folder) = &document.data_directory {
+                    ui.label("配套数据 · 仅在本机读取");
+                    ui.radio_value(&mut self.directory, false, format!("文件 · {data}"));
+                    ui.radio_value(&mut self.directory, true, format!("目录 · {folder}"));
+                } else {
+                    ui.label(format!("打开时还需选择 {data}。"));
+                }
             }
             let selection = &mut self.selection[self.game];
             if selection.show(ui, ("selection", self.game), "读取范围", "还原读取范围") {
                 self.error = None;
                 self.message.clear();
             }
-            if ui.button("打开文档副本…").clicked() {
-                match selection.text() {
-                    Ok(selection) => {
-                        *command = Some(Command::Open {
-                            game: game.id.clone(),
-                            selection,
-                        })
-                    }
-                    Err(e) => self.error = Some(e),
+            let mut open = |example: Option<String>| match selection.text() {
+                Ok(selection) => {
+                    *command = Some(Command::Open {
+                        game: game.id.clone(),
+                        selection,
+                        example,
+                        directory: self.directory,
+                    })
                 }
-            }
+                Err(e) => self.error = Some(e),
+            };
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("打开文档副本…").clicked() {
+                    open(None);
+                }
+                if let Some(example) = &document.example
+                    && ui.button("打开示例").clicked()
+                {
+                    open(Some(example.clone()));
+                }
+            });
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
@@ -474,7 +507,7 @@ impl GamesPanel {
         }
     }
 
-    fn output_view(&self, ui: &mut Ui, command: &mut Option<Command>) {
+    fn copy_view(&self, ui: &mut Ui, command: &mut Option<Command>) {
         if let Some(copy) = &self.copy {
             ui.heading("核对副本");
             ui.label("重新打开时的读取范围");
@@ -487,14 +520,7 @@ impl GamesPanel {
                     *command = Some(Command::Write(copy.clone()));
                 }
             });
-            preview(ui, &copy.document);
-        } else if let Some(text) = &self.answer {
-            ui.heading(if self.service().is_some_and(|s| s.editor) {
-                "当前字段"
-            } else {
-                "运行结果"
-            });
-            preview(ui, text);
+            report::preview(ui, &copy.document);
         } else {
             ui.weak("这里显示运行结果、可编辑字段或文档副本。");
         }
@@ -513,18 +539,4 @@ fn input(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, rows: usize) 
 
 fn schema(ui: &mut Ui, value: &serde_json::Value) {
     ui.monospace(serde_json::to_string_pretty(value).unwrap());
-}
-
-fn preview(ui: &mut Ui, text: &str) {
-    if ui.button("复制全文").clicked() {
-        ui.ctx().copy_text(text.to_owned());
-    }
-    let mut end = text.len().min(12_000);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    if end < text.len() {
-        ui.weak("仅显示开头，复制和另存均使用完整原文。");
-    }
-    ui.monospace(&text[..end]);
 }

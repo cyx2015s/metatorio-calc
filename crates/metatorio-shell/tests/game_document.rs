@@ -43,7 +43,7 @@ async fn query(
         input.into(),
     )
     .await?;
-    Ok(serde_json::from_str(&text).unwrap())
+    Ok(serde_json::from_str(&text.raw).unwrap())
 }
 
 async fn open_foundry(state: &AppState, id: &str) -> String {

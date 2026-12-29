@@ -2,7 +2,7 @@ use super::*;
 use ecs_app::App;
 use egui::Context;
 use egui::{CentralPanel, Event, RawInput, Rect, pos2, vec2};
-use metatorio_games::{Document, Empty, Game, Source, Writable};
+use metatorio_games::{DirectoryImport, Document, Empty, Game, Source, Writable};
 use std::{
     fs,
     sync::Mutex,
@@ -37,7 +37,7 @@ fn visible(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
     })
 }
 
-fn click(panel: &mut GamesPanel, ctx: &Context, label: &str) {
+fn press(panel: &mut GamesPanel, ctx: &Context, label: &str) -> egui::FullOutput {
     let pos = visible(&frame(panel, ctx, vec![]), label)
         .unwrap_or_else(|| panic!("missing {label}, error: {:?}", panel.error));
     let button = |pressed| Event::PointerButton {
@@ -47,7 +47,11 @@ fn click(panel: &mut GamesPanel, ctx: &Context, label: &str) {
         modifiers: egui::Modifiers::NONE,
     };
     frame(panel, ctx, vec![Event::PointerMoved(pos), button(true)]);
-    frame(panel, ctx, vec![button(false)]);
+    frame(panel, ctx, vec![button(false)])
+}
+
+fn click(panel: &mut GamesPanel, ctx: &Context, label: &str) {
+    press(panel, ctx, label);
     let deadline = Instant::now() + Duration::from_secs(30);
     while panel.pending() {
         assert!(Instant::now() < deadline, "pending {label}");
@@ -78,13 +82,22 @@ fn replace(panel: &mut GamesPanel, ctx: &Context, before: &str, text: &str) {
 
 fn answer(panel: &GamesPanel) -> serde_json::Value {
     assert_eq!(panel.error, None);
-    serde_json::from_str(panel.answer.as_ref().unwrap()).unwrap()
+    serde_json::from_str(&panel.answer.as_ref().unwrap().raw).unwrap()
 }
 
 struct Note(String, u64);
 impl Document for Note {
     const GAME: &'static str = "note";
     const DATA: Option<&'static str> = Some("binary table");
+    const EXAMPLE: Option<&'static str> = Some("  starter 文档\r\n9007199254740993\n");
+    const DIRECTORY: Option<DirectoryImport> = Some(DirectoryImport::new("table folder", |root| {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        root.open("data.bin")
+            .and_then(|mut file| file.read_to_end(&mut bytes))
+            .map_err(|_| "missing table".to_string())?;
+        Ok(bytes)
+    }));
     type Selection = u64;
     type Solve = Empty;
     fn open(
@@ -96,7 +109,7 @@ impl Document for Note {
         assert_eq!(source.data, Some(&[0xff, 0x00][..]));
         Ok(Note(source.document.to_owned(), selection))
     }
-    fn solve(&self, _: Empty) -> Result<impl serde::Serialize, String> {
+    fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
         Ok(&self.0)
     }
     fn warnings(&self) -> Vec<String> {
@@ -110,6 +123,64 @@ impl Writable for Note {
     fn selection(&self) -> u64 {
         self.1
     }
+}
+
+#[test]
+fn native_sample_and_user_document_share_an_explicit_directory_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("配套表");
+    let source = dir.path().join("用户文档.txt");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("data.bin"), [0xff, 0x00]).unwrap();
+    fs::write(&source, "User text").unwrap();
+    let mut app = App::new();
+    app.provide::<Game>(Game::writable::<Note>("Note", "plain text"));
+    let games = app.try_finish(Games::assemble).unwrap();
+    let ctx = Context::default();
+    let rt = runtime();
+    let folders = Mutex::new(
+        [
+            None,
+            Some(dir.path().to_owned()),
+            Some(folder.clone()),
+            Some(folder),
+        ]
+        .into_iter(),
+    );
+    let mut panel = GamesPanel::new(games, rt.handle().clone(), move |prompt| match prompt {
+        Prompt::Open => Some(source.clone()),
+        Prompt::Directory(label) => {
+            assert_eq!(label, "table folder");
+            folders.lock().unwrap().next().unwrap()
+        }
+        _ => panic!("a directory selection must not fall back to a companion file"),
+    })
+    .unwrap();
+    replace(&mut panel, &ctx, "{}", "7");
+    click(&mut panel, &ctx, "目录 · table folder");
+    click(&mut panel, &ctx, "打开示例");
+    assert!(panel.ticket.is_none());
+    assert_eq!(panel.error, None);
+    click(&mut panel, &ctx, "打开示例");
+    assert!(panel.ticket.is_none());
+    assert!(panel.error.as_deref().unwrap().contains("missing table"));
+    click(&mut panel, &ctx, "打开示例");
+    assert_eq!(
+        panel.ticket.as_ref().unwrap().data_name.as_deref(),
+        Some("配套表")
+    );
+    assert_eq!(panel.file, "示例文档");
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], Note::EXAMPLE.unwrap());
+    click(&mut panel, &ctx, "准备副本");
+    let copy = panel.copy.as_ref().unwrap();
+    assert_eq!(copy.document, Note::EXAMPLE.unwrap());
+    assert_eq!(copy.selection, "7");
+    click(&mut panel, &ctx, "关闭文档");
+    click(&mut panel, &ctx, "打开文档副本…");
+    assert_eq!(panel.file, "用户文档.txt");
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], "User text");
 }
 
 #[test]
@@ -210,6 +281,151 @@ fn read_only_documents_can_warn_and_solve_but_have_no_copy_action() {
     assert!(visible(&view, "应用修改").is_none());
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], "note");
+    let raw_only = frame(&mut panel, &ctx, vec![]);
+    assert!(visible(&raw_only, "复制全文").is_some());
+    assert!(visible(&raw_only, "概览").is_none());
+}
+
+#[test]
+fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
+    use metatorio_games::{ReportView, Response, present};
+    struct Series;
+    impl Document for Series {
+        const GAME: &'static str = "series";
+        const EXAMPLE: Option<&'static str> = Some("measurements");
+        type Selection = Empty;
+        type Solve = Empty;
+        fn open(
+            _: &Games,
+            _: &mut ecs_app::Slots<'_>,
+            _: Source<'_>,
+            _: Empty,
+        ) -> Result<Self, String> {
+            Ok(Self)
+        }
+        fn solve(&self, _: Empty) -> Result<impl Response, String> {
+            let values = (0..25).map(|i| u64::MAX - i).collect::<Vec<_>>();
+            Ok(present((values, "温度".repeat(6000)), |(values, _)| {
+                let mut view = ReportView::default();
+                view.fact("首项", values[0]);
+                view.notes.push("<b>原始读数</b>".into());
+                view.table("仪表", ["编号", "单位"], values, |v| {
+                    [v.to_string(), "°C".into()]
+                });
+                view
+            }))
+        }
+    }
+    let mut app = App::new();
+    app.provide::<Game>(Game::document::<Series>("Series", "readings"));
+    let rt = runtime();
+    let ctx = Context::default();
+    let mut panel = GamesPanel::new(
+        app.try_finish(Games::assemble).unwrap(),
+        rt.handle().clone(),
+        |_| unreachable!(),
+    )
+    .unwrap();
+    click(&mut panel, &ctx, "打开示例");
+    click(&mut panel, &ctx, "运行");
+    let summary = frame(&mut panel, &ctx, vec![]);
+    for text in [
+        "概览",
+        "首项",
+        "18446744073709551615",
+        "<b>原始读数</b>",
+        "仪表",
+        "显示 20 / 25 行",
+        "单位",
+        "°C",
+    ] {
+        assert!(visible(&summary, text).is_some(), "missing {text}");
+    }
+    let raw = panel.answer.as_ref().unwrap().raw.clone();
+    assert!(raw.contains("18446744073709551615"));
+    assert!(raw.len() > 12_000);
+    click(&mut panel, &ctx, "原始 JSON");
+    let preview = frame(&mut panel, &ctx, vec![]);
+    assert!(visible(&preview, "首项").is_none());
+    assert!(visible(&preview, "仅显示开头，复制可获取完整原文。").is_some());
+    frame(
+        &mut panel,
+        &ctx,
+        vec![
+            Event::PointerMoved(pos2(740., 320.)),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., -400.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let scrolled = frame(&mut panel, &ctx, vec![]);
+    assert!(visible(&scrolled, "仅显示开头，复制可获取完整原文。").is_none());
+    let copied = press(&mut panel, &ctx, "复制全文");
+    assert!(
+        copied
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &raw))
+    );
+    click(&mut panel, &ctx, "运行");
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "首项").is_some());
+    click(&mut panel, &ctx, "关闭文档");
+    assert!(panel.answer.is_none());
+}
+
+#[cfg(all(feature = "dsp", feature = "highs"))]
+mod installed_game {
+    use super::*;
+
+    // Keep installations and their derived data out of the repository.
+    #[test]
+    #[ignore = "requires METATORIO_DSP_ROOT and a matching METATORIO_DSP_CATALOG file"]
+    fn installed_dsp_example_matches_prebuilt_data_through_the_native_panel() {
+        let root = PathBuf::from(std::env::var_os("METATORIO_DSP_ROOT").unwrap());
+        let file = PathBuf::from(std::env::var_os("METATORIO_DSP_CATALOG").unwrap());
+        let rt = runtime();
+        let ctx = Context::default();
+        let games = metatorio_bundle::configured_games().unwrap();
+        let mut panel = GamesPanel::new(games, rt.handle().clone(), move |prompt| {
+            Some(match prompt {
+                Prompt::Directory(_) => root.clone(),
+                Prompt::Companion(_) => file.clone(),
+                _ => panic!("a starter must not ask for a project file"),
+            })
+        })
+        .unwrap();
+        panel.game = panel.games.iter().position(|g| g.id == "dsp").unwrap();
+        let descriptor = panel.games[panel.game].document.as_ref().unwrap();
+        let folder = format!("目录 · {}", descriptor.data_directory.as_ref().unwrap());
+        click(&mut panel, &ctx, "打开示例");
+        click(&mut panel, &ctx, "运行");
+        let from_file = answer(&panel);
+        let preview = frame(&mut panel, &ctx, vec![]);
+        assert!(visible(&preview, "等效设备").is_some());
+        assert!(visible(&preview, "生产线").is_some());
+        assert!(visible(&preview, "电弧熔炉").is_some());
+        let result = &from_file["result"];
+        assert_eq!(result["lines"].as_array().unwrap().len(), 2);
+        assert_eq!(result["active_machines"], 4.0);
+        assert!(
+            result["balances"].as_array().unwrap().iter().any(|row| {
+                row["item"] == 1101 && row["product"] == 3.0 && row["target"] == 3.0
+            })
+        );
+        click(&mut panel, &ctx, "关闭文档");
+        click(&mut panel, &ctx, &folder);
+        click(&mut panel, &ctx, "打开示例");
+        click(&mut panel, &ctx, "运行");
+        assert_eq!(answer(&panel), from_file);
+        assert!(visible(&frame(&mut panel, &ctx, vec![]), "生产线").is_some());
+        click(&mut panel, &ctx, "未指定");
+        click(&mut panel, &ctx, "columns");
+        assert!(panel.answer.is_none());
+        assert_eq!(panel.input.text().unwrap(), r#"{"method":"columns"}"#);
+    }
 }
 
 #[cfg(feature = "workspace")]
@@ -435,6 +651,7 @@ mod bundled_plugins {
             Some(match prompt {
                 Prompt::Open => file.clone(),
                 Prompt::Companion(_) => dump.clone(),
+                Prompt::Directory(_) => panic!("this reader has no directory import"),
                 Prompt::Save => panic!("never save automatically"),
             })
         })

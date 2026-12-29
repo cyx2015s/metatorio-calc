@@ -3,7 +3,7 @@ use metatorio_games::{
     Capability, CopyRequest, Document, Empty, Game, Games, Operation, Preference, Provider,
     Request, Service, Source, Writable,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::Arc;
 
 struct Textile(String);
@@ -24,7 +24,7 @@ impl Document for Textile {
         Ok(Self(source.document.to_owned()))
     }
 
-    fn solve(&self, _: Empty) -> Result<impl Serialize, String> {
+    fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
         Ok(&self.0)
     }
 }
@@ -57,7 +57,7 @@ impl Operation for Sample {
         doc: &'a Textile,
         p: metatorio_games::Selected<'a, Self>,
         args: Args,
-    ) -> Result<impl Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         (p.provider)(doc, args.index)
     }
 }
@@ -255,7 +255,7 @@ fn companion_lookup_and_native_id_round_trip_do_not_require_a_provider() {
         ) -> Result<Self, String> {
             Ok(Self(id))
         }
-        fn solve(&self, [a, b]: Self::Solve) -> Result<impl Serialize, String> {
+        fn solve(&self, [a, b]: Self::Solve) -> Result<impl metatorio_games::Response, String> {
             Ok([self.0, a, b])
         }
     }

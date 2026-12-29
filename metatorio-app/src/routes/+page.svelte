@@ -8,7 +8,6 @@
   import { commitToggle } from "$lib/ui/edit-guard";
   import { DEFAULT_ORBITAL_TRANSPORT_COSTS, planningToggles, toggleSetting } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import { suggest } from "$lib/runtime/client";
   import type {
     ContextInfo,
     DualVar,
@@ -186,24 +185,16 @@
   let milestonesOpen = $state(false);
   // 建议系统弹窗
   let suggestions = $state.raw<SuggestionsState | null>(null);
-  async function openSuggestions(flow: DualVar, location?: Location) {
-    if (!project || !actions || !factorioEnabled("recommend")) return;
+  function openSuggestions(flow: DualVar, location?: Location) {
+    if (!project || !actions || !factorioSelectable("recommend")) return;
     const { scope } = actions.commands;
-    const request: SuggestionsState = {
+    suggestions = {
       flow, scope,
       location: location ?? (scope.kind === "universe" ? runtime.universeAddLocation : undefined),
       owner: runtime.settingsOwner,
       expected: runtime.captureEdit(scope.project),
       contextId: runtime.effectiveContextId,
-      items: [], loading: true,
     };
-    suggestions = request;
-    try {
-      const items = await suggest(flow, request.contextId);
-      if (suggestions === request) suggestions = { ...request, items, loading: false };
-    } catch (error) {
-      if (suggestions === request) suggestions = { ...request, loading: false, error: String(error) };
-    }
   }
 
   // 应用内确认/重命名弹窗（Tauri WebView2 不支持 window.confirm/prompt，会阻塞）
@@ -1284,7 +1275,7 @@
     resultsHidden={hideRight}
     onShowResults={() => { resetResultsScroll = true; showResults(); }}
     onOpenData={() => (dataOpen = true)}
-    onSuggest={factorioEnabled("recommend") ? openSuggestions : undefined}
+    onSuggest={factorioSelectable("recommend") ? openSuggestions : undefined}
     onNotice={showNotice}
     onDismissNotice={() => {
       clearTimeout(noticeTimer);
@@ -1339,7 +1330,7 @@
                 {targets}
                 expressions={targetExpressions}
                 selectFlow={(request) => (flowSelector = request)}
-                onSuggest={factorioEnabled("recommend") ? openSuggestions : undefined}
+                onSuggest={factorioSelectable("recommend") ? openSuggestions : undefined}
                 onAddTarget={() => addTarget(false)}
               />
             {/key}

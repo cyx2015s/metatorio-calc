@@ -39,9 +39,15 @@ async fn details_and_mcp_pages_share_reads_and_agree_with_the_desktop() {
     let first = Slot::for_store(&state, &id, &store).unwrap();
     let labels = first.locale(&state).unwrap();
     for _ in 0..100 {
-        let detail = prototype_detail(&state, id.clone(), "item".into(), "iron-gear-wheel".into())
-            .unwrap()
-            .unwrap();
+        let detail = prototype_detail(
+            &state,
+            id.clone(),
+            "item".into(),
+            "iron-gear-wheel".into(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(detail.localized_name, labels["item/iron-gear-wheel"]);
         let again = Slot::for_store(&state, &id, &store).unwrap();
         assert!(std::ptr::eq(again.locale(&state).unwrap(), labels));
@@ -230,6 +236,14 @@ async fn blueprint_source_for_a_legacy_alias_is_bound_to_the_installed_store() {
     let ports = blueprint_ports(&state, alias, &current).unwrap();
     assert!(ports.recipe_output_stats("iron-gear-other").is_some());
     assert!(ports.recipe_output_stats("iron-gear-wheel").is_none());
+    // Both files are unprofiled and the legacy name is unchanged. The
+    // receipt must come from this replacement store, not the old slot.
+    std::fs::write(&path, DEMO_DUMP).unwrap();
+    assert!(
+        blueprint_ports(&state, alias, &current)
+            .unwrap_err()
+            .contains("上下文数据不匹配")
+    );
     assert!(
         Slot::for_store(&state, alias, &current)
             .unwrap()
@@ -237,6 +251,50 @@ async fn blueprint_source_for_a_legacy_alias_is_bound_to_the_installed_store() {
             .get()
             .is_none()
     );
+}
+
+#[cfg(feature = "blueprint")]
+#[test]
+fn blueprint_local_workspace_without_a_cache_uses_its_own_catalog() {
+    let state = AppState::default();
+    let passes = state.catalog_passes().unwrap();
+    let raw = DEMO_DUMP.as_bytes();
+    let loaded = metatorio_data::dump::Source::new(raw)
+        .parse_with(|b| passes.attach(b))
+        .unwrap();
+    let store = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.install_context("local".into(), loaded.store).unwrap();
+        rt.context_arc_by_id("local").unwrap()
+    };
+    let ports = blueprint_ports(&state, "local", &store).unwrap();
+    assert!(ports.recipe_output_stats("iron-gear-wheel").is_some());
+}
+
+#[cfg(feature = "blueprint")]
+#[tokio::test]
+async fn blueprint_disabled_service_never_attempts_the_disk_fallback() {
+    use metatorio_blueprint::plugin::Layout;
+    use metatorio_games::{Capability, Preference};
+    let mut games = AppState::default().games().unwrap();
+    games
+        .set_preference(Layout::GAME, Layout::ID, Preference::Disabled)
+        .unwrap();
+    let installation = metatorio_bundle::BUNDLED
+        .with_games(games, std::iter::empty::<PathBuf>())
+        .unwrap();
+    let state = AppState::with_extensions(installation);
+    let dir = tempfile::tempdir().unwrap();
+    let id = register(&state, dir.path(), None);
+    let store = context_store_arc(&state, &id).await.unwrap();
+    assert!(
+        store
+            .resource::<metatorio_blueprint::FluidPortRegistry>()
+            .is_none()
+    );
+    std::fs::remove_file(context_dump_path(&state, &id).unwrap()).unwrap();
+    let error = blueprint_ports(&state, &id, &store).unwrap_err();
+    assert!(error.contains("已禁用"), "{error}");
 }
 
 #[cfg(feature = "blueprint")]

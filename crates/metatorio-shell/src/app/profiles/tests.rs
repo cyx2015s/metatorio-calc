@@ -369,7 +369,7 @@ async fn adding_a_missing_locale_and_reimporting_after_delete_both_refresh_label
     let id = context_id_of(RAW);
     let add = |locale: Option<&[u8]>| {
         import(state, "test".to_owned(), RAW, locale, &IconSource::None).unwrap();
-        let name = prototype_detail(state, id.clone(), "recipe".into(), "old".into())
+        let name = prototype_detail(state, id.clone(), "recipe".into(), "old".into(), None)
             .unwrap()
             .unwrap()
             .localized_name;

@@ -38,11 +38,13 @@ mod document;
 #[cfg(feature = "host")]
 pub mod host;
 mod preferences;
+mod report;
 pub use document::{
     CopyRequest, DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest,
     Editable, Editor, Empty, Operation, Reply, Request, SavedDocument, Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
+pub use report::{GameQuery, ReportFact, ReportTable, ReportView, Response, present};
 
 pub use ecs_app::Slots;
 use ecs_app::{App, Slot};

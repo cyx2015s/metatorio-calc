@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ReferenceProvider from "./ReferenceProvider.svelte";
   import { onMount, tick } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getVersion } from "@tauri-apps/api/app";
@@ -573,6 +574,7 @@
           title="分别选择界面字体与代码字体，设置只保存在本机"
           onclick={() => { appMenuOpen = false; onOpenFontSettings(); }}
         >字体设置…</button>
+        <ReferenceProvider capability="browse" label="原型详情来源" />
         <div class="menu-sep"></div>
         <button onclick={() => { appMenuOpen = false; onOpenLoadGame(); }}>加载游戏数据…</button>
         <button

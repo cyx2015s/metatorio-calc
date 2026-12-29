@@ -3,6 +3,7 @@
 //! leaving publication and undo with the host.
 
 use super::{Binding, Capability, Game, Games, Selected, Service, Slots};
+use crate::{GameQuery, ReportView, Response};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -52,7 +53,7 @@ pub trait Document: Sized + Send + Sync + 'static {
         source: Source<'_>,
         selection: Self::Selection,
     ) -> Result<Self, String>;
-    fn solve(&self, request: Self::Solve) -> Result<impl Serialize, String>;
+    fn solve(&self, request: Self::Solve) -> Result<impl crate::Response, String>;
     /// Import repairs and approximation notices must be available without
     /// a solver, installed editor, or a call to the native writer.
     fn warnings(&self) -> Vec<String> {
@@ -71,7 +72,7 @@ pub trait Operation: Capability + Sized {
         document: &'a Self::Document,
         selected: Selected<'a, Self>,
         input: Self::Input,
-    ) -> Result<impl Serialize + 'a, String>;
+    ) -> Result<impl crate::Response + 'a, String>;
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -96,7 +97,20 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     pub result: Value,
+    #[serde(skip)]
+    view: Option<ReportView>,
 }
+
+impl Reply {
+    pub fn into_query(self) -> Result<GameQuery, String> {
+        let raw = serde_json::to_string_pretty(&self).map_err(|e| e.to_string())?;
+        Ok(GameQuery {
+            raw,
+            view: self.view.map(ReportView::bounded),
+        })
+    }
+}
+type Encoded = Result<(Value, Option<ReportView>), String>;
 
 /// A session publishes immutable native content. Evaluate the document's
 /// diagnostics once, on the same worker that constructs it. Ticket creation
@@ -122,7 +136,7 @@ pub(super) struct Reader {
     directory: Option<DirectoryImport>,
     descriptor: fn(bool) -> DocumentDescriptor,
     open: fn(&Games, &mut Slots<'_>, Source<'_>, &str) -> Result<Native, String>,
-    solve: fn(&Native, &str) -> Result<Value, String>,
+    solve: fn(&Native, &str, bool) -> Encoded,
     save: Option<editing::Save>,
 }
 
@@ -145,7 +159,7 @@ impl Reader {
 pub(super) struct Handler {
     document: TypeId,
     pub schema: fn() -> Value,
-    invoke: fn(&Native, Binding<'_>, &str) -> Result<Value, String>,
+    invoke: fn(&Native, Binding<'_>, &str, bool) -> Encoded,
     edit: Option<editing::Apply>,
 }
 
@@ -160,10 +174,6 @@ fn typed<D: Document>(document: &Native) -> Result<&D, String> {
         .data
         .downcast_ref::<D>()
         .ok_or_else(|| format!("游戏 {} 的文档类型不匹配", D::GAME))
-}
-
-fn output(value: impl Serialize) -> Result<Value, String> {
-    serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
 impl Game {
@@ -194,7 +204,9 @@ impl Game {
                     arguments(selection)?,
                 )?))
             },
-            solve: |document, input| output(typed::<D>(document)?.solve(arguments(input)?)?),
+            solve: |document, input, view| {
+                typed::<D>(document)?.solve(arguments(input)?)?.encode(view)
+            },
             save: None,
         });
         game
@@ -210,9 +222,9 @@ impl Service {
             document: TypeId::of::<C::Document>(),
             schema: schema::<C::Input>,
             edit: None,
-            invoke: |document, provider, input| {
+            invoke: |document, provider, input, view| {
                 let d = typed::<C::Document>(document)?;
-                output(C::invoke(d, provider.typed::<C>(), arguments(input)?)?)
+                C::invoke(d, provider.typed::<C>(), arguments(input)?)?.encode(view)
             },
         });
         service
@@ -306,19 +318,20 @@ impl Games {
     /// A single detached invocation. Resolve the requested service before
     /// giving any source bytes to the document reader.
     pub fn execute(&self, source: Source<'_>, request: &Request) -> Result<Reply, String> {
-        self.prepare_read(request)?(source)
+        self.prepare_read(request, false)?(source)
     }
 
     pub(crate) fn prepare_read<'a>(
         &'a self,
         r: &'a Request,
+        view: bool,
     ) -> Result<impl FnOnce(Source<'_>) -> Result<Reply, String> + 'a, String> {
         let index = self.game_index(&r.game)?;
         let command =
             self.entries[index].command(r.capability.as_deref(), r.provider.as_deref())?;
         Ok(move |source: Source<'_>| {
             let session = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
-            session.dispatch(command, r.input.as_deref().unwrap_or("{}"))
+            session.dispatch(command, r.input.as_deref().unwrap_or("{}"), view)
         })
     }
 
@@ -416,28 +429,50 @@ impl Session {
         self.dispatch(
             self.games.entries[self.game].command(capability, provider)?,
             input,
+            false,
         )
     }
 
-    fn dispatch(&self, command: Option<Command<'_>>, input: &str) -> Result<Reply, String> {
+    pub fn query(
+        &self,
+        capability: Option<&str>,
+        provider: Option<&str>,
+        input: &str,
+    ) -> Result<GameQuery, String> {
+        self.dispatch(
+            self.games.entries[self.game].command(capability, provider)?,
+            input,
+            true,
+        )?
+        .into_query()
+    }
+
+    fn dispatch(
+        &self,
+        command: Option<Command<'_>>,
+        input: &str,
+        view: bool,
+    ) -> Result<Reply, String> {
         let game = &self.games.entries[self.game];
-        let (capability, provider, result) = if let Some(Command { handler, selected }) = command {
-            let result = (handler.invoke)(&self.document, selected, input)?;
-            (
-                Some(selected.service.contract.id.to_owned()),
-                Some(selected.provider.info.id.clone()),
-                result,
-            )
-        } else {
-            let reader = game.reader.expect("session pinned its reader");
-            (None, None, (reader.solve)(&self.document, input)?)
-        };
+        let (capability, provider, (result, view)) =
+            if let Some(Command { handler, selected }) = command {
+                let result = (handler.invoke)(&self.document, selected, input, view)?;
+                (
+                    Some(selected.service.contract.id.to_owned()),
+                    Some(selected.provider.info.id.clone()),
+                    result,
+                )
+            } else {
+                let reader = game.reader.expect("session pinned its reader");
+                (None, None, (reader.solve)(&self.document, input, view)?)
+            };
         Ok(Reply {
             game: game.id.clone(),
             capability,
             provider,
             warnings: self.warnings().to_vec(),
             result,
+            view,
         })
     }
 }

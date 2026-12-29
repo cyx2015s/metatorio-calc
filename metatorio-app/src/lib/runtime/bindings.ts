@@ -21,8 +21,8 @@ export const commands = {
 	icon: (ty: string, name: string, contextId: string) => __TAURI_INVOKE<number[] | null>("icon", { ty, name, contextId }),
 	catalogIndex: (contextId: string) => __TAURI_INVOKE<CatalogIndex_Serialize>("catalog_index", { contextId }),
 	editorFacts: (contextId: string, kind: string, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
-	prototypeDetail: (contextId: string, kind: string, name: string) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name }),
-	suggest: (contextId: string, flow: DualVar_Deserialize) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow }),
+	prototypeDetail: (contextId: string, kind: string, name: string, provider: string | null) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name, provider }),
+	suggest: (contextId: string, flow: DualVar_Deserialize, provider: string | null) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow, provider }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker) => __TAURI_INVOKE<MechanicOptions | null>("mechanic_options", { request, mechanic, field }),
@@ -31,8 +31,8 @@ export const commands = {
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
 	workspaceMounted: () => __TAURI_INVOKE<boolean>("workspace_mounted"),
 	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
-	openGameDocument: (runId: string, game: string, document: string, selection: string) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection }),
-	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<string>("query_game_document", { runId, session, capability, provider, input }),
+	openGameDocument: (runId: string, game: string, document: string, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
+	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
 	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
 	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
 	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
@@ -1135,7 +1135,6 @@ export type BlueprintInserterOption = {
 export type BlueprintLogisticsCatalog = BlueprintLogisticsCatalog_Serialize | BlueprintLogisticsCatalog_Deserialize;
 
 export type BlueprintLogisticsCatalog_Deserialize = {
-	planners: PlannerInfo[],
 	qualities: BlueprintLogisticsQuality[],
 	belts: BlueprintBeltOption[],
 	undergrounds: BlueprintUndergroundOption[],
@@ -1156,7 +1155,6 @@ export type BlueprintLogisticsCatalog_Deserialize = {
 };
 
 export type BlueprintLogisticsCatalog_Serialize = {
-	planners: PlannerInfo[],
 	qualities: BlueprintLogisticsQuality[],
 	belts: BlueprintBeltOption[],
 	undergrounds: BlueprintUndergroundOption[],
@@ -1377,6 +1375,18 @@ export type BoilerMechanic_Serialize = {
 };
 
 /**
+ *  Four distinct nonnegative magnitudes at the boundary of the *whole*
+ *  factory. Surplus carries no disposal contract. An open input is not a
+ *  purchase, even a free one. A negative order is a separate source.
+ */
+export type BoundaryExchange = {
+	purchase: number | null,
+	disposal: number | null,
+	open_input: number | null,
+	surplus: number | null,
+};
+
+/**
  *  Exact grade/temperature identities. Rates are positive magnitudes for
  *  in/out, signed net production for offsite, goal and solved. The last may
  *  include e.g. a widening of a temperature interval that is not a pipe.
@@ -1395,6 +1405,11 @@ export type BoundaryFlow_Deserialize = {
 	offsite: number | null,
 	goal?: number | null,
 	solved?: number | null,
+	/**
+	 *  Whole-factory transactions and uncontracted input/surplus, independent
+	 *  of the on-site cut. None means the caller provided no trade witness.
+	 */
+	exchange?: BoundaryExchange | null,
 };
 
 /**
@@ -1409,6 +1424,11 @@ export type BoundaryFlow_Serialize = {
 	offsite: number | null,
 	goal: number | null,
 	solved: number | null,
+	/**
+	 *  Whole-factory transactions and uncontracted input/surplus, independent
+	 *  of the on-site cut. None means the caller provided no trade witness.
+	 */
+	exchange?: BoundaryExchange,
 };
 
 export type Budget = Budget_Serialize | Budget_Deserialize;
@@ -1505,6 +1525,11 @@ export type CapabilityDescriptor_Deserialize = {
 	description: string,
 	/**  Effective choice in this host. Absent for explicit-only or disabled services. */
 	default_provider?: string | null,
+	/**
+	 *  Active additive providers in execution order, including the empty
+	 *  set when disabled. Absent for single-choice services.
+	 */
+	contributors?: string[] | null,
 	/**  A reason is present if even an explicit request would fail. */
 	unavailable?: string | null,
 	/**  Only explicitly exposed capabilities accept a document command. */
@@ -1520,6 +1545,11 @@ export type CapabilityDescriptor_Serialize = {
 	description: string,
 	/**  Effective choice in this host. Absent for explicit-only or disabled services. */
 	default_provider: string | null,
+	/**
+	 *  Active additive providers in execution order, including the empty
+	 *  set when disabled. Absent for single-choice services.
+	 */
+	contributors?: string[],
 	/**  A reason is present if even an explicit request would fail. */
 	unavailable: string | null,
 	/**  Only explicitly exposed capabilities accept a document command. */
@@ -1802,6 +1832,8 @@ export type DocumentDescriptor = DocumentDescriptor_Serialize | DocumentDescript
 
 export type DocumentDescriptor_Deserialize = {
 	data?: string | null,
+	data_directory?: string | null,
+	example?: string | null,
 	/**  A writer can save a migrated copy even with no editors installed. */
 	writable: boolean,
 	selection_schema: Value,
@@ -1810,6 +1842,8 @@ export type DocumentDescriptor_Deserialize = {
 
 export type DocumentDescriptor_Serialize = {
 	data: string | null,
+	data_directory: string | null,
+	example: string | null,
 	/**  A writer can save a migrated copy even with no editors installed. */
 	writable: boolean,
 	selection_schema: Value,
@@ -2924,6 +2958,30 @@ export type GameDocumentTicket_Serialize = {
 	can_redo: boolean,
 	/**  Relative to the original document. A download does not confirm a save. */
 	modified: boolean,
+};
+
+/**
+ *  A UI gets the original lossless JSON text and a small, text-only view
+ *  in the same response. No extra command or second solve is needed.
+ */
+export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
+
+/**
+ *  A UI gets the original lossless JSON text and a small, text-only view
+ *  in the same response. No extra command or second solve is needed.
+ */
+export type GameQuery_Deserialize = {
+	raw: string,
+	view?: ReportView | null,
+};
+
+/**
+ *  A UI gets the original lossless JSON text and a small, text-only view
+ *  in the same response. No extra command or second solve is needed.
+ */
+export type GameQuery_Serialize = {
+	raw: string,
+	view: ReportView | null,
 };
 
 /**  发电机组件。 */
@@ -4876,6 +4934,24 @@ export type RecipeProductivity_Serialize = {
 };
 
 export type RecipeStatus = "used" | "marginal" | "loss" | "unpriced" | "numerical" | "opportunity" | "missing-price";
+
+export type ReportFact = {
+	label: string,
+	value: string,
+};
+
+export type ReportTable = {
+	title: string,
+	columns: string[],
+	rows: string[][],
+	total: number,
+};
+
+export type ReportView = {
+	facts: ReportFact[],
+	notes: string[],
+	tables: ReportTable[],
+};
 
 export type ResearchCalculation = ResearchCalculation_Serialize | ResearchCalculation_Deserialize;
 

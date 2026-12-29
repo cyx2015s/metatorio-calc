@@ -87,9 +87,12 @@ impl Service {
         service.operation = Some(Handler {
             document: TypeId::of::<C::Document>(),
             schema: schema::<Empty>,
-            invoke: |document, provider, input| {
+            invoke: |document, provider, input, _| {
                 arguments::<Empty>(input)?;
-                C::schema(typed::<C::Document>(document)?, provider.typed::<C>())
+                Ok((
+                    C::schema(typed::<C::Document>(document)?, provider.typed::<C>())?,
+                    None,
+                ))
             },
             edit: Some(|document, provider, input| {
                 let document = typed::<C::Document>(document)?;

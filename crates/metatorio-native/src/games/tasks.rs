@@ -1,12 +1,13 @@
 //! One panel owns one isolated host. Only one command is outstanding, so
 //! every change (even a late commit during cancellation) gets its receipt.
 use super::{Arc, Arguments, DocumentHost, GameDocumentTicket, GamesPanel, PathBuf, SavedDocument};
-use metatorio_games::host::{self, Companion, GameDocumentEdit};
+use metatorio_games::host::{self, GameDocumentEdit, GameQuery};
 use tokio::sync::oneshot;
 
 pub enum Prompt {
     Open,
     Companion(String),
+    Directory(String),
     Save,
 }
 
@@ -17,6 +18,8 @@ pub(super) enum Command {
     Open {
         game: String,
         selection: String,
+        example: Option<String>,
+        directory: bool,
     },
     Query {
         capability: Option<String>,
@@ -33,7 +36,7 @@ pub(super) enum Command {
 pub(super) enum Reply {
     Cancelled,
     Opened(String, GameDocumentTicket),
-    Query(String, Option<Arguments>),
+    Query(GameQuery, Option<Arguments>),
     Edited(GameDocumentTicket),
     Prepared(Arc<SavedDocument>),
     Written(PathBuf),
@@ -64,32 +67,46 @@ impl Command {
     ) -> Result<Reply, String> {
         let id = RUN.to_owned();
         match self {
-            Self::Open { game, selection } => {
-                let picker = pick.clone();
-                let source = blocking(move || {
-                    let Some(path) = picker(Prompt::Open) else {
-                        return Ok(None);
-                    };
-                    let text = std::fs::read_to_string(&path)
-                        .map_err(|e| format!("无法读取 {}，{e}", path.display()))?;
-                    Ok(Some((name(&path), text)))
-                })
-                .await?;
-                let Some((file, text)) = source else {
-                    return Ok(Reply::Cancelled);
-                };
-                let opened =
-                    host::open_game_document(&host, id, game, text, selection, move |label| {
-                        let Some(path) = pick(Prompt::Companion(label.into())) else {
+            Self::Open {
+                game,
+                selection,
+                example,
+                directory,
+            } => {
+                let (file, text) = if let Some(text) = example {
+                    ("示例文档".into(), text)
+                } else {
+                    let picker = pick.clone();
+                    let source = blocking(move || {
+                        let Some(path) = picker(Prompt::Open) else {
                             return Ok(None);
                         };
-                        Ok(Some(Companion {
-                            name: name(&path),
-                            bytes: std::fs::read(&path)
-                                .map_err(|e| format!("无法读取 {}，{e}", path.display()))?,
-                        }))
+                        let text = std::fs::read_to_string(&path)
+                            .map_err(|e| format!("无法读取 {}，{e}", path.display()))?;
+                        Ok(Some((name(&path), text)))
                     })
                     .await?;
+                    let Some(source) = source else {
+                        return Ok(Reply::Cancelled);
+                    };
+                    source
+                };
+                let opened = host::open_local_game_document(
+                    &host,
+                    id,
+                    game,
+                    text,
+                    selection,
+                    directory,
+                    move |label| {
+                        Ok(pick(if directory {
+                            Prompt::Directory(label.into())
+                        } else {
+                            Prompt::Companion(label.into())
+                        }))
+                    },
+                )
+                .await?;
                 Ok(opened.map_or(Reply::Cancelled, |ticket| Reply::Opened(file, ticket)))
             }
             Self::Query {
@@ -108,7 +125,7 @@ impl Command {
                 // calculation result. Keep the exact reply for copying.
                 blocking(move || {
                     let reply: serde_json::Value =
-                        serde_json::from_str(&answer).map_err(|e| e.to_string())?;
+                        serde_json::from_str(&answer.raw).map_err(|e| e.to_string())?;
                     let form = Arguments::new(reply.get("result").ok_or("缺少编辑参数定义")?);
                     Ok(Reply::Query(answer, Some(form)))
                 })
@@ -222,8 +239,12 @@ impl GamesPanel {
                 return;
             }
         };
+        // A cancelled read can finish while waiting in the result channel.
+        // Keep consuming all mutating receipts, especially committed edits.
+        let stopping = task.stopping;
         self.task = None;
         match result {
+            Ok(Reply::Query(..)) if stopping => self.message = "已取消任务".into(),
             Ok(reply) => {
                 // The receipt publishes a new ticket even on Undo/Redo.
                 // Drop the stale fields before asking for the new schema.

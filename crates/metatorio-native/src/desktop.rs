@@ -66,6 +66,7 @@ fn game_path(prompt: Prompt) -> Option<PathBuf> {
     match prompt {
         Prompt::Open => dialog.set_title("打开游戏文档副本").pick_file(),
         Prompt::Companion(label) => dialog.set_title(format!("选择 {label}")).pick_file(),
+        Prompt::Directory(label) => dialog.set_title(format!("选择 {label}")).pick_folder(),
         Prompt::Save => dialog
             .set_title("另存游戏文档 · 请选择新的文件名")
             .save_file(),

@@ -877,13 +877,15 @@ fn register_context_files(
     icon: &IconSource,
 ) -> Result<(ContextInfo, bool), String> {
     state.runtime.mounted()?;
-    let id = context_id_of(raw);
+    let source = metatorio_data::dump::Source::new(raw);
+    let id = source.id().to_owned();
     let job = cache::Registration::begin(state, id.clone())?;
+    let passes = state.catalog_passes()?;
     let crate::profiles::Parsed {
         dump,
         store,
         profile,
-    } = crate::profiles::parse_with(raw, &state.catalog_passes()?)?;
+    } = source.parse_with(|b| passes.attach(b))?;
     let meta = ContextMeta {
         id,
         name,
@@ -1797,7 +1799,7 @@ pub(crate) fn auxiliary_names(
 
 /// 一条流（物品/流体）的候选机制建议：GUI 的 `suggest` 命令与 MCP 的 `suggest`
 /// 工具共用。
-pub(crate) async fn suggest_for(
+pub async fn suggest(
     state: &AppState,
     context_id: &str,
     flow: DualVar,
@@ -2976,15 +2978,6 @@ pub async fn implicit_sources(
     .await
 }
 
-pub async fn suggest(
-    host: &Arc<dyn Host>,
-    context_id: String,
-    flow: DualVar,
-) -> Result<Vec<Suggestion>, String> {
-    let state = host.state();
-    suggest_for(state, &context_id, flow, None).await
-}
-
 pub use metatorio_runtime::prototype::EditorFacts;
 pub(crate) use metatorio_runtime::prototype::fluid_temperature_range;
 
@@ -3018,17 +3011,10 @@ pub fn prototype_detail(
     context_id: String,
     kind: String,
     name: String,
-) -> Result<Option<PrototypeDetail>, String> {
-    prototype_detail_with(state, context_id, kind, name, None)
-}
-
-pub(crate) fn prototype_detail_with(
-    state: &AppState,
-    context_id: String,
-    kind: String,
-    name: String,
     provider: Option<&str>,
 ) -> Result<Option<PrototypeDetail>, String> {
+    let plugins = state.games()?;
+    let browser = plugins.select::<Browser>(provider)?;
     if context_id.is_empty() {
         return Ok(None);
     }
@@ -3039,8 +3025,7 @@ pub(crate) fn prototype_detail_with(
     })?;
     let catalog = catalog::Slot::for_store(state, &context_id, &pinned)?;
     let locale = catalog.locale(state)?;
-    let plugins = state.games()?;
-    (plugins.select::<Browser>(provider)?.provider)(Prototype {
+    (browser.provider)(Prototype {
         store: &pinned,
         locale,
         kind: &kind,
@@ -3497,7 +3482,7 @@ mod tests {
             .install_context("gears".into(), store)
             .unwrap();
         for quality in ["normal", "rare"] {
-            let suggestions = suggest_for(
+            let suggestions = suggest(
                 &state,
                 "gears",
                 DualVar::Item(IdWithQuality::new("gear", quality)),
@@ -3956,7 +3941,7 @@ mod tests {
             .install_context("slots".into(), store)
             .unwrap();
         let detail = |kind: &str, name: &str| {
-            prototype_detail(&state, "slots".into(), kind.into(), name.into())
+            prototype_detail(&state, "slots".into(), kind.into(), name.into(), None)
                 .unwrap()
                 .unwrap()
         };
@@ -5625,9 +5610,15 @@ mod tests {
             &IconSource::None,
         )
         .unwrap();
-        let detail = prototype_detail(&state, context.id.clone(), "recipe".into(), "test".into())
-            .unwrap()
-            .unwrap();
+        let detail = prototype_detail(
+            &state,
+            context.id.clone(),
+            "recipe".into(),
+            "test".into(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(detail.surface_conditions, ["气压: ≥ 10", "custom: ≤ 50"]);
         let runtime = state.runtime.lock().unwrap();
         let record = runtime
@@ -6637,7 +6628,7 @@ mod fusion_tests {
             .install_context("fusion".into(), store)
             .unwrap();
         assert!(
-            suggest_for(&state, "fusion", DualVar::Electricity, None)
+            suggest(&state, "fusion", DualVar::Electricity, None)
                 .await
                 .unwrap()
                 .iter()
@@ -6649,10 +6640,15 @@ mod fusion_tests {
                             )
                 )
         );
-        let reactor =
-            prototype_detail(&state, "fusion".into(), "fusion-reactor".into(), "r".into())
-                .unwrap()
-                .unwrap();
+        let reactor = prototype_detail(
+            &state,
+            "fusion".into(),
+            "fusion-reactor".into(),
+            "r".into(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(reactor.output_fluid_filter.as_deref(), Some("plasma"));
         assert_eq!(reactor.editor.burner_fuel_categories, ["fusion"]);
         let facts = reactor.calculation;

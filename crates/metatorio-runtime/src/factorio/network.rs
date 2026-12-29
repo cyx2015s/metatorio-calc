@@ -161,7 +161,7 @@ impl metatorio_games::Operation for Network {
         document: &'a Self::Document,
         selected: metatorio_games::Selected<'a, Self>,
         _: Self::Input,
-    ) -> Result<impl Serialize + 'a, String> {
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
         let crate::analysis::AnalysisScope::Factory(id) = document.scope() else {
             return Err("当前分区算法仅支持普通工厂".into());
         };

@@ -240,6 +240,8 @@ pub fn close_game_document(state: &DocumentHost, session: &str) -> Result<(), St
     Ok(())
 }
 
+pub use crate::GameQuery;
+
 /// Return text all the way through WebView. A JS JSON round-trip would
 /// round large identifiers and long numeric tokens in third-party results.
 pub async fn query_game_document(
@@ -249,10 +251,9 @@ pub async fn query_game_document(
     capability: Option<String>,
     provider: Option<String>,
     input: String,
-) -> Result<String, String> {
+) -> Result<GameQuery, String> {
     read_current(state, &run_id, &session, move |reader| {
-        let reply = reader.run(capability.as_deref(), provider.as_deref(), &input)?;
-        serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())
+        reader.query(capability.as_deref(), provider.as_deref(), &input)
     })
     .await
 }

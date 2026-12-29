@@ -26,9 +26,10 @@ pub fn parse_with(
 }
 
 pub fn inspect(raw: &[u8]) -> Result<Description, String> {
+    let source = metatorio_data::dump::Source::new(raw);
     Ok(Description {
-        context_id: profile::context_id(raw),
-        profile: parse(raw)?.profile,
+        context_id: source.id().to_owned(),
+        profile: source.parse_with(|_| Ok(()))?.profile,
     })
 }
 

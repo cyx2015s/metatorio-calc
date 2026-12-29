@@ -390,7 +390,8 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
             h.state(),
             projected.clone(),
             "entity".into(),
-            "press".into()
+            "press".into(),
+            None,
         )
         .unwrap()
         .is_some()

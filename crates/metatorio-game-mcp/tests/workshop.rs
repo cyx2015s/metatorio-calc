@@ -42,7 +42,7 @@ impl Document for Order {
         })
     }
 
-    fn solve(&self, _: Empty) -> Result<impl serde::Serialize, String> {
+    fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
         Ok(json!({"loads":self.pieces.div_ceil(self.capacity)}))
     }
 

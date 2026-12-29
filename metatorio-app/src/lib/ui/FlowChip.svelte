@@ -8,7 +8,7 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { compactNumber } from "$lib/format";
   import type { DualVar, Location } from "$lib/runtime/types";
-  import { factorioEnabled } from "$lib/runtime/games.svelte";
+  import { factorioSelectable } from "$lib/runtime/games.svelte";
   import { flowTraceActions, type FlowTraceHandler } from "$lib/mechanics/workspace";
   import { dismissHover } from "./hover-controller";
 
@@ -79,7 +79,7 @@
     `${info.description} ${isZero ? "净零" : amount > 0 ? "产出" : "消耗"} ${formattedQty}`,
   );
 
-  const canSuggest = $derived(factorioEnabled("recommend"));
+  const canSuggest = $derived(factorioSelectable("recommend"));
   function handleContextMenu(event: MouseEvent) {
     if (!onTraceFlow || !canSuggest) return;
     event.preventDefault();
