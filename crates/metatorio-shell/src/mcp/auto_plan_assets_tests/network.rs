@@ -6,7 +6,8 @@ use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{
     MechanicId, RuntimeState, SolveStatus,
     factorio::network::{
-        FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network, NetworkInput,
+        FactoryClusterAnchor, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone,
+        Network, NetworkInput,
     },
 };
 
@@ -95,6 +96,12 @@ async fn split_and_whole_networks_are_real_alternatives_on_one_scoped_solution()
         .filter(|m| m["member"]["mechanic"] == 3)
         .collect();
     assert_eq!(plates.len(), 2);
+    let mut anchors: Vec<_> = plates
+        .iter()
+        .map(|m| m["anchor"]["mechanic"].as_u64().unwrap())
+        .collect();
+    anchors.sort_unstable();
+    assert_eq!(anchors, [4, 5]);
     for plate in plates {
         assert_eq!(plate["member"]["share"], 0.5);
         // Both the solver and the provider must see the local productivity bonus.
@@ -126,6 +133,7 @@ async fn split_and_whole_networks_are_real_alternatives_on_one_scoped_solution()
         whole.report.inter_zone_transport
     );
     assert_eq!(page["members"].as_array().unwrap().len(), 1);
+    assert!(page["members"][0]["anchor"]["mechanic"].is_number());
     assert_eq!(page["page"]["totals"]["members"], 3);
     assert_eq!(page["page"]["truncated"], json!(["members"]));
 }
@@ -148,6 +156,7 @@ fn by_machine(input: NetworkInput<'_>) -> Result<FactoryClusterReport, String> {
     Ok(FactoryClusterReport {
         zones: vec![FactoryClusterZone {
             name: "mill".into(),
+            anchor: None,
             members,
         }],
         ..Default::default()
@@ -186,6 +195,7 @@ async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_alg
     let result = payload(read(None).await.unwrap());
     assert_eq!(result["provider"], "mill");
     assert_eq!(result["zones"], 1);
+    assert!(result["members"][0]["anchor"].is_null());
     assert_eq!(result["page"]["totals"]["members"], 3);
     assert!(read(Some("fafp-ns")).await.is_err());
     // This test deliberately reinstalls providers in the editor only.
@@ -218,7 +228,7 @@ async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_alg
 async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
     let mcp = setup();
     let run = || mcp.analyze_factory_clusters(request(json!({"project":1,"factory":2})));
-    for mode in 0..4 {
+    for mode in 0..5 {
         install(&mcp, move |input| {
             let mut r = by_machine(input)?;
             let m = &mut r.zones[0].members[0];
@@ -229,7 +239,8 @@ async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
                     m.machines /= 2.;
                     m.share = 0.5;
                 }
-                _ => r.inter_zone_transport = f64::INFINITY,
+                3 => r.inter_zone_transport = f64::INFINITY,
+                _ => r.zones[0].anchor = Some(FactoryClusterAnchor::Mechanic(MechanicId(9))),
             }
             Ok(r)
         });

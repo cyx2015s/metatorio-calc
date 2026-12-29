@@ -1,12 +1,12 @@
 //! Fixed solves, real physical columns and their activated transfer diagnostics.
-use metatorio_core::IdWithQuality;
+use metatorio_core::{DualVar, IdWithQuality, Temperature};
 use metatorio_data::store::PrototypeStore;
 use metatorio_network::{
-    FactoryGraph, FlowKind, SplitCostConfig, extract_factory_graph, partition,
+    FactoryGraph, FlowEdge, SplitCostConfig, extract_factory_graph, partition,
 };
 use metatorio_runtime::{
     FactoryId, MechanicId, ProjectId, Runtime, SolveSnapshot, SolveStatus,
-    factorio::network::{Network, NetworkInput},
+    factorio::network::{FactoryClusterAnchor, Network, NetworkInput},
 };
 use serde_json::{Value, json};
 
@@ -18,7 +18,7 @@ fn recipe(ingredients: Value, results: Value) -> Value {
 fn runtime(recipes: Value, mut factory: Value) -> Runtime {
     let dump = json!({
         "quality":{"normal":{"level":0,"next":"rare","next_probability":1.0},"rare":{"level":2}},
-        "item":{"ore":{"stack_size":100},"wire":{"stack_size":100}},
+        "item":{"ore":{"stack_size":100},"wire":{"stack_size":100},"wire@rare":{"stack_size":100}},
         "fluid":{"water":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}},
         "assembling-machine":{"mill":{
             "crafting_categories":["crafting"],"crafting_speed":1,
@@ -76,6 +76,10 @@ fn wire() -> Value {
     json!({"Item":IdWithQuality::from("wire")})
 }
 
+fn shipment(g: &FactoryGraph, material: DualVar) -> &FlowEdge {
+    g.edges.iter().find(|e| *e.material == material).unwrap()
+}
+
 fn one_wire() -> Value {
     json!([{"type":"item","name":"wire","amount":1}])
 }
@@ -109,29 +113,35 @@ fn returned_catalyst_and_a_cancelled_order_need_no_transport() {
     let g = graph(&snapshot(&rt));
     assert_eq!(g.nodes.len(), 2);
     assert_eq!(g.edges.len(), 1);
-    assert_eq!((g.edges[0].item.as_str(), g.edges[0].rate), ("wire", 1.));
+    assert_eq!(shipment(&g, DualVar::Item("wire".into())).rate, 1.);
 }
 
 #[test]
 fn purchased_rare_wire_cannot_supply_the_normal_order() {
     let rare = json!({"Item":IdWithQuality::new("wire","rare")});
+    let literal = json!({"Item":IdWithQuality::from("wire@rare")});
     let rt = runtime(
         json!({"press":recipe(json!([]),one_wire())}),
         json!({
-            "targets":[{"id":10,"amount":1,"flow":wire()},{"id":11,"amount":2,"flow":rare}],
-            "external_inputs":[{"id":12,"penalty":1,"flow":rare}]
+            "targets":[{"id":10,"amount":1,"flow":wire()},{"id":11,"amount":2,"flow":rare},
+                       {"id":13,"amount":3,"flow":literal}],
+            "external_inputs":[{"id":12,"penalty":1,"flow":rare},{"id":14,"penalty":1,"flow":literal}]
         }),
     );
     let g = graph(&snapshot(&rt));
-    assert_eq!(g.edges.len(), 2, "{:?}", g.edges);
-    let normal = g.edges.iter().find(|e| e.item == "wire").unwrap();
-    let imported = g.edges.iter().find(|e| e.item == "wire@rare").unwrap();
+    assert_eq!(g.edges.len(), 3, "{:?}", g.edges);
+    let normal = shipment(&g, DualVar::Item("wire".into()));
+    let imported = shipment(&g, DualVar::Item(IdWithQuality::new("wire", "rare")));
     assert_eq!(
         (g.nodes[normal.from].name.as_str(), normal.rate),
         ("press", 1.)
     );
     assert!(g.nodes[imported.from].is_external_source);
     assert_eq!(imported.rate, 2.);
+    let tagged = shipment(&g, DualVar::Item("wire@rare".into()));
+    assert_eq!(tagged.rate, 3.);
+    assert_ne!(tagged.to, imported.to);
+    assert_ne!(g.nodes[tagged.to].name, g.nodes[imported.to].name);
 }
 
 #[test]
@@ -165,8 +175,8 @@ fn overlapping_weighted_targets_use_each_observed_export_once() {
     );
     let g = graph(&snapshot(&rt));
     assert_eq!(g.edges.len(), 2, "{:?}", g.edges);
-    assert_eq!(g.edges.iter().find(|e| e.item == "ore").unwrap().rate, 2.);
-    assert_eq!(g.edges.iter().find(|e| e.item == "wire").unwrap().rate, 1.);
+    assert_eq!(shipment(&g, DualVar::Item("ore".into())).rate, 2.);
+    assert_eq!(shipment(&g, DualVar::Item("wire".into())).rate, 1.);
 }
 
 #[test]
@@ -189,7 +199,7 @@ fn the_heater_cannot_be_bypassed_by_pooling_cold_and_hot_water() {
     let mut paths: Vec<_> = g
         .edges
         .iter()
-        .filter(|e| e.kind == FlowKind::Fluid)
+        .filter(|e| matches!(e.material.as_ref(), DualVar::Fluid { .. }))
         .map(|e| {
             (
                 g.nodes[e.from].name.as_str(),
@@ -237,7 +247,17 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
         let edge = &g.edges[0];
         assert!(g.nodes[edge.from].is_external_source);
         assert!(g.nodes[edge.to].is_target_sink);
-        assert_eq!(edge.item, "water");
+        assert_eq!(
+            *edge.material,
+            DualVar::Fluid {
+                name: "water".into(),
+                temperature: Temperature::range([15., 30.]).unwrap(),
+            }
+        );
+        assert!(matches!(
+            &g.nodes[edge.to].anchor,
+            Some(FactoryClusterAnchor::Flow(flow)) if flow == edge.material.as_ref()
+        ));
         assert_eq!(edge.rate, 1.);
         assert_eq!(edge.logistics_weight, 1. / 4800.);
         result.report.transfers.reverse();
@@ -290,7 +310,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
     let mut paths: Vec<_> = g
         .edges
         .iter()
-        .filter(|e| e.kind == FlowKind::Fluid)
+        .filter(|e| matches!(e.material.as_ref(), DualVar::Fluid { .. }))
         .map(|e| {
             assert!(g.nodes[e.to].is_target_sink);
             (g.nodes[e.from].name.as_str(), e.rate)
@@ -310,7 +330,11 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
     assert_eq!(6. + purchase.amount, 7.);
     assert_eq!(
         paths,
-        [("cold", 3.), ("ext:water", purchase.amount), ("hot", 6.)]
+        [
+            ("cold", 3.),
+            ("ext:water (200 °C)", purchase.amount),
+            ("hot", 6.)
+        ]
     );
     assert_eq!(paths.iter().map(|p| p.1).sum::<f64>(), 10.);
     let direct = partition(
@@ -505,7 +529,6 @@ fn surplus_is_not_a_disposal_receipt() {
 
 #[test]
 fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
-    use metatorio_core::DualVar;
     use metatorio_production::{BalanceModel, ProductionSolution, Trade, analysis::Model};
     use metatorio_runtime::analysis::{Resource, SupplyUsage};
 
@@ -589,10 +612,10 @@ fn large_batches_keep_the_real_fraction_of_a_machine_and_small_purchases() {
     let row = g
         .nodes
         .iter()
-        .find(|n| n.mechanic_id == Some(MechanicId(3)))
+        .find(|n| n.mechanic_id() == Some(MechanicId(3)))
         .unwrap();
     assert!((row.machines / 5e-10 - 1.).abs() < 1e-12);
-    let ore = g.edges.iter().find(|e| e.item == "ore").unwrap();
+    let ore = shipment(&g, DualVar::Item("ore".into()));
     assert!(g.nodes[ore.from].is_external_source);
     assert_eq!(ore.to, row.id);
     assert!((ore.rate / 5e-7 - 1.).abs() < 1e-12);
@@ -689,7 +712,7 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
         assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
         assert_eq!(graph.edges[0].rate, 1.);
         assert_eq!(
-            graph.nodes[graph.edges[0].from].mechanic_id,
+            graph.nodes[graph.edges[0].from].mechanic_id(),
             Some(snap.frame().mechanics[0].id)
         );
     }
@@ -758,7 +781,7 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
     assert!(
         g.nodes
             .iter()
-            .any(|m| m.mechanic_id == Some(MechanicId(0)) && m.name == "cheap")
+            .any(|m| m.mechanic_id() == Some(MechanicId(0)) && m.name == "cheap")
     );
     assert!(!g.nodes.iter().any(|m| m.name == "expensive"));
 }
@@ -770,7 +793,7 @@ fn disabled_alias_cannot_relabel_the_active_graph_node() {
 #[test]
 fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     use metatorio_core::{
-        DualVar, Process, ProcessKey, Temperature,
+        Process, ProcessKey,
         process::{Declaration, offshore},
     };
     use metatorio_games::{Games, Provider};
@@ -869,7 +892,12 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     ))))
     .unwrap();
     let g = graph(&rt.solve_snapshot_inputs(project, factory).unwrap());
-    let node = |id| g.nodes.iter().find(|n| n.mechanic_id == Some(id)).unwrap();
+    let node = |id| {
+        g.nodes
+            .iter()
+            .find(|n| n.mechanic_id() == Some(id))
+            .unwrap()
+    };
     let (source, processor) = (node(pump), node(washer));
     assert_eq!(source.name, "地格抽取 · lake");
     assert_eq!(processor.name, source.name);
@@ -879,7 +907,13 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         (source.setup_complexity, processor.setup_complexity),
         (0., 1.)
     );
-    let supply = g.edges.iter().find(|e| e.item == "water").unwrap();
+    let supply = shipment(
+        &g,
+        DualVar::Fluid {
+            name: "water".into(),
+            temperature: Temperature::from(15).point(),
+        },
+    );
     assert_eq!((supply.from, supply.to), (source.id, processor.id));
     assert!((supply.rate - 2.).abs() < 1e-9);
 }

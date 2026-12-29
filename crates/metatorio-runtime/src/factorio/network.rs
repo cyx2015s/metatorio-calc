@@ -3,7 +3,7 @@
 //! mechanics, qualities, temperatures and prototypes themselves.
 
 use crate::{MechanicId, SolveResult, SolveSnapshot, SolveStatus};
-use metatorio_core::GameState;
+use metatorio_core::{DualVar, GameState};
 use metatorio_games::Capability;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -35,8 +35,20 @@ pub struct FactoryClusterMember {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryClusterAnchor {
+    Mechanic(MechanicId),
+    Flow(DualVar),
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
 pub struct FactoryClusterZone {
+    /// Provider text. A client may use the typed reference below to show
+    /// the localized production row or material that seeded the zone.
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<FactoryClusterAnchor>,
     pub members: Vec<FactoryClusterMember>,
 }
 
@@ -114,6 +126,17 @@ impl FactoryClusterReport {
             .filter(|m| m.amount > 0.0)
             .map(|m| (m.mechanic, (m.amount, 0.0_f64, None)))
             .collect();
+        for zone in &self.zones {
+            match &zone.anchor {
+                Some(FactoryClusterAnchor::Mechanic(id)) if !amounts.contains_key(id) => {
+                    return Err(format!("网络分区的依据引用了当前解中不存在的机制 {}", id.0));
+                }
+                Some(FactoryClusterAnchor::Flow(flow)) if flow.internal() => {
+                    return Err("网络分区引用了求解内部流".into());
+                }
+                _ => {}
+            }
+        }
         for (zone, members) in self
             .zones
             .iter()

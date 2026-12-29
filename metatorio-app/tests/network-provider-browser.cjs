@@ -27,13 +27,13 @@ async function verifyNetworkProviders(browser, url) {
         const {provider, expected} = args;
         const local = provider === 'local';
         const mechanic = local ? 1 : 2;
-        const name = local ? 'iron-plate' : 'steel-plate';
+        const name = local ? 'custom zone' : 'target:steel-plate@rare';
         if (window.__hold) {
           window.__hold = false;
           await new Promise(resolve => { window.__release = resolve; });
         }
         return {provider, edit_guard:expected, report:{
-          zones:[{name, members:[{mechanic, name, machines:mechanic / 3, share:1}]}],
+          zones:[{name, anchor:local ? {mechanic} : undefined, members:[{mechanic, name, machines:mechanic / 3, share:1}]}],
           unassigned:[], inter_zone_links:0, inter_zone_transport:0,
           split_mechanics:0, extra_rounded_machines:0, cyclic_groups:0,
         }};
@@ -72,7 +72,8 @@ async function verifyNetworkProviders(browser, url) {
       });
       assert.equal(await panel.locator('.zone-title').innerText(), '铁板', 'late result was discarded');
       await choose.selectOption('partner');
-      await panel.locator('.zone-title', {hasText:'钢材'}).waitFor();
+      await panel.locator('.zone-title', {hasText:'target:steel-plate@rare'}).waitFor();
+      assert.equal(await panel.locator('.zone-title').innerText(), 'target:steel-plate@rare');
       assert.deepEqual(await page.evaluate(() => window.__partitions.map(p => p.provider)),
         ['local', 'partner', 'local', 'partner']);
     }

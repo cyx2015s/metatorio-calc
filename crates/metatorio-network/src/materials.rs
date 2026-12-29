@@ -3,14 +3,18 @@
 //! *at each port*. In particular, a 15 °C feed cannot bypass its heater on
 //! the way to a hot-water inlet just because both labels say "water".
 
-use super::{FactoryGraph, FlowEdge, FlowKind, MechanicNode, format_dual_key, mechanic_display};
+use super::{FactoryGraph, FlowEdge, MechanicNode, mechanic_display, qualified_name};
 use metatorio_core::{Context, DualVar, GameState, expand::expand_one, mechanic::MechanicKind};
 use metatorio_runtime::{
     boundary::FactoryBoundary,
+    factorio::network::FactoryClusterAnchor,
     solve::{SolveResult, SolveSnapshot, SolveStatus},
 };
 use metatorio_solver::{AIndexMap, CompensatedSum};
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 type Ports = AIndexMap<DualVar, Port>;
 
@@ -117,7 +121,7 @@ pub fn extract_factory_graph(
         );
         graph.nodes.push(MechanicNode {
             id,
-            mechanic_id: (!boundary).then_some(row.mechanic),
+            anchor: (!boundary).then_some(FactoryClusterAnchor::Mechanic(row.mechanic)),
             name,
             machine,
             machines: if boundary { 0. } else { row.amount },
@@ -186,7 +190,18 @@ enum Boundary {
 
 fn boundary(nodes: &mut Vec<MechanicNode>, key: &DualVar, kind: Boundary) -> usize {
     let id = nodes.len();
-    let (item, _) = format_dual_key(key).unwrap();
+    let item = match key {
+        DualVar::Item(item) => qualified_name(item),
+        DualVar::Fluid {
+            name,
+            temperature: [lo, hi],
+        } if lo == hi => format!("{name} ({lo} °C)"),
+        DualVar::Fluid {
+            name,
+            temperature: [lo, hi],
+        } => format!("{name} ({lo}–{hi} °C)"),
+        _ => unreachable!("only material ports have a transport boundary"),
+    };
     let (label, machine, sink) = match kind {
         Boundary::Purchase => ("ext", "external", false),
         Boundary::Disposal => ("dispose", "disposal", true),
@@ -196,7 +211,7 @@ fn boundary(nodes: &mut Vec<MechanicNode>, key: &DualVar, kind: Boundary) -> usi
     };
     nodes.push(MechanicNode {
         id,
-        mechanic_id: None,
+        anchor: Some(FactoryClusterAnchor::Flow(key.clone())),
         name: format!("{label}:{item}"),
         machine: machine.into(),
         machines: 0.,
@@ -222,7 +237,6 @@ fn route(mut ports: Ports, edges: &mut Vec<FlowEdge>, belt_speed: f64) -> Result
         left -= 1;
         let (key, port) = ports.get_index_mut(i).unwrap();
         let port = std::mem::take(port);
-        let (item, kind) = format_dual_key(key).unwrap();
         let total = port
             .supply
             .values()
@@ -247,24 +261,26 @@ fn route(mut ports: Ports, edges: &mut Vec<FlowEdge>, belt_speed: f64) -> Result
             // Form the better scaled ratio before multiplying tiny shares.
             supply.min(demand) * (supply.max(demand) / total.max(outgoing))
         };
+        let capacity = match key {
+            DualVar::Item(_) => belt_speed,
+            DualVar::Fluid { .. } => 4800.,
+            _ => return Err(format!("{key:?} 不属于物品或流体运输端口")),
+        };
+        let material = Arc::new(key.clone());
         for (to, demand) in port.demand {
             for (&from, &supply) in &port.supply {
                 if from == to {
                     continue;
                 }
                 let rate = allocate(supply, demand);
-                let logistics_weight = match kind {
-                    FlowKind::Item => rate / belt_speed,
-                    FlowKind::Fluid => rate / 4800.,
-                };
+                let logistics_weight = rate / capacity;
                 if !logistics_weight.is_finite() || logistics_weight <= 0. {
                     return Err(format!("{key:?} 物流权重超出可表示范围"));
                 }
                 edges.push(FlowEdge {
                     from,
                     to,
-                    item: item.clone(),
-                    kind,
+                    material: material.clone(),
                     rate,
                     logistics_weight,
                 });

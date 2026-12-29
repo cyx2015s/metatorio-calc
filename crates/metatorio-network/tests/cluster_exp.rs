@@ -280,13 +280,13 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         let total = shares.iter().map(|(_, share)| share).sum::<f64>();
         assert!((total - 1.0).abs() < 1e-9);
         assert!(shares.iter().all(|(zone, share)| {
-            zone.is_none_or(|z| z < split.zone_names.len()) && *share >= 0.0
+            zone.is_none_or(|z| z < split.zone_seeds.len()) && *share >= 0.0
         }));
     }
 
     println!(
         "  [硬划分 (禁止分裂)] 分区数: {} | 跨区蓝带流: {:.2} | 跨区接口: {} | 闭环SCC: {}",
-        hard.zone_names.len(),
+        hard.zone_seeds.len(),
         hard.inter_zone_belt_flow,
         hard.inter_zone_distinct_links,
         hard.cyclic_scc_count
@@ -298,7 +298,7 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
     };
     println!(
         "  [FAFP-NS (允许分裂)] 分区数: {} | 跨区蓝带流: {:.2} (降幅 {:.1}%) | 跨区接口: {} | 分裂节点: {} | 取整多耗: {:.0} 台 | 聚类耗时: {} us",
-        split.zone_names.len(),
+        split.zone_seeds.len(),
         split.inter_zone_belt_flow,
         reduction,
         split.inter_zone_distinct_links,
@@ -307,7 +307,8 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         split_us
     );
 
-    for (z, zn) in split.zone_names.iter().enumerate() {
+    for (z, &seed) in split.zone_seeds.iter().enumerate() {
+        let zn = &g.nodes[seed].name;
         let mut excl = Vec::new();
         let mut cloned = Vec::new();
         for (u, pl) in split.placements.iter().enumerate() {

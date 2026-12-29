@@ -41,11 +41,16 @@ pub(super) async fn analyze(
         .zones
         .iter()
         .enumerate()
-        .flat_map(|(i, z)| z.members.iter().map(move |m| (Some(i), Some(&z.name), m)))
+        .flat_map(|(i, z)| z.members.iter().map(move |m| (Some(i), Some(z), m)))
         .chain(r.unassigned.iter().map(|m| (None, None, m)))
         .skip(page.offset)
         .take(page.limit)
-        .map(|(index, zone, member)| json!({"zone_index":index, "zone":zone, "member":member}))
+        .map(|(index, zone, member)| {
+            json!({
+                "zone_index":index, "zone":zone.map(|z| &z.name),
+                "anchor":zone.and_then(|z| z.anchor.as_ref()), "member":member
+            })
+        })
         .collect();
     let mut pages = PageReport::default();
     pages.record("members", total, members.len());

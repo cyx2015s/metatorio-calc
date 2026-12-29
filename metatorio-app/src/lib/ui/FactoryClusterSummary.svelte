@@ -1,12 +1,12 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import {
-    parseClusterKey,
+    clusterRow,
+    clusterZone,
     summarizeClusterMembers,
     type ActiveClusterZone,
   } from "$lib/cluster";
   import { compactNumber } from "$lib/format";
-  import { machineKind, mechanicPrimary, mechanicUnit } from "$lib/mechanics/presentation";
   import type { MechanicViewMode } from "$lib/mechanics/workspace";
   import { analyzeFactoryClusters } from "$lib/runtime/client";
   import { factorioService } from "$lib/runtime/games.svelte";
@@ -14,10 +14,10 @@
   import type {
     FactoryClusterMember,
     FactoryClusterReport,
+    FactoryClusterZone,
     MechanicEntry,
   } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
-  import { iconTypeForKind } from "./icon-types";
 
   let {
     projectId,
@@ -97,7 +97,7 @@
         untrack(() => {
           const next: Record<string, boolean> = {};
           res.zones.forEach((zone, index) => {
-            const key = `zone:${index}:${zone.name}`;
+            const key = zoneKey(zone, index);
             if (key in expandedZones) next[key] = expandedZones[key];
             else next[key] = index === 0;
           });
@@ -123,42 +123,8 @@
     expandedZones = { ...expandedZones, [key]: !expandedZones[key] };
   }
 
-  function zoneDisplay(name: string) {
-    const info = parseClusterKey(name, localize);
-    const fullLabel = info.quality
-      ? `${info.label}（${localize("quality", info.quality)}）`
-      : info.label;
-    return { ...info, fullLabel };
-  }
-
-  function memberDisplay(member: FactoryClusterMember) {
-    const entry = entryById.get(member.mechanic);
-    if (entry) {
-      const primary = mechanicPrimary(entry.mechanic, runtime.processes);
-      const label = primary.mode ?? (primary.name ? localize(primary.prototypeKind, primary.name) : parseClusterKey(member.name, localize).label);
-      const quality = primary.quality && primary.quality !== "normal" ? primary.quality : null;
-      const machineId = primary.role !== "machine" && entry.mechanic.machine?.id;
-      const machineLabel = machineId ? localize(machineKind(entry.mechanic.type), machineId) : "";
-      return {
-        label,
-        quality,
-        iconType: iconTypeForKind(primary.prototypeKind),
-        iconName: primary.name,
-        detailKind: primary.prototypeKind,
-        machineLabel,
-        unit: mechanicUnit(entry.mechanic.type),
-      };
-    }
-    const parsed = parseClusterKey(member.name, localize);
-    return {
-      label: parsed.label,
-      quality: parsed.quality,
-      iconType: parsed.iconType,
-      iconName: parsed.iconName,
-      detailKind: parsed.detailKind,
-      machineLabel: parsed.prefixTag ?? "",
-      unit: "台",
-    };
+  function zoneKey(zone: FactoryClusterZone, index: number) {
+    return JSON.stringify([index, zone.anchor]);
   }
 
   function toggleFocusZone(
@@ -188,8 +154,8 @@
 
 {#snippet memberList(members: readonly FactoryClusterMember[])}
   <div class="cluster-members">
-    {#each members as member (`${member.mechanic}:${member.share ?? 1}`)}
-      {@const info = memberDisplay(member)}
+    {#each members as member (member.mechanic)}
+      {@const info = clusterRow(member.name, entryById.get(member.mechanic), localize, runtime.processes)}
       {@const isSplit = member.share != null && Number.isFinite(member.share) && member.share < 0.9999}
       {@const sharePct = isSplit ? Math.round((member.share ?? 1) * 100) : 100}
       <div class="cluster-member-row">
@@ -229,7 +195,7 @@
           </span>
         </button>
         <span class="member-count mono">
-          {member.machines != null ? compactNumber(member.machines) : "—"} {info.unit}
+          {member.machines != null ? compactNumber(member.machines) : "—"} {info.unit ?? ""}
         </span>
         {#if onRevealInList || onRevealInNetwork}
           <span class="member-actions">
@@ -335,28 +301,31 @@
       <div class="cluster-state">当前工厂暂无可分区的实体生产机制（请确认已设置显式生产目标）。</div>
     {:else}
       <div class="zone-list">
-        {#each report.zones as zone, idx (`zone:${zone.name}:${idx}`)}
-          {@const zoneKey = `zone:${idx}:${zone.name}`}
-          {@const display = zoneDisplay(zone.name)}
+        {#each report.zones as zone, idx (zoneKey(zone, idx))}
+          {@const key = zoneKey(zone, idx)}
+          {@const display = clusterZone(zone, entryById, localize, runtime.processes)}
           {@const stats = summarizeClusterMembers(zone.members)}
-          {@const open = !!expandedZones[zoneKey]}
-          {@const focused = activeZone?.key === zoneKey}
+          {@const open = !!expandedZones[key]}
+          {@const focused = activeZone?.key === key}
           <article class="zone-card" class:focused>
             <div class="zone-head">
               <button
                 type="button"
                 class="zone-toggle"
                 aria-expanded={open}
-                onclick={() => toggleZoneExpanded(zoneKey)}
+                onclick={() => toggleZoneExpanded(key)}
               >
                 <span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span>
-                <HoverIcon
-                  type={display.iconType}
-                  name={display.iconName}
-                  detailKind={display.detailKind}
-                  quality={display.quality ?? undefined}
-                  size={20}
-                />
+                {#if display.iconName}
+                  <HoverIcon
+                    type={display.iconType}
+                    name={display.iconName}
+                    detailKind={display.detailKind}
+                    quality={display.quality}
+                    flow={display.flow}
+                    size={20}
+                  />
+                {/if}
                 <span class="zone-title-wrap">
                   <span class="zone-title" title={display.fullLabel}>{display.fullLabel}</span>
                   <span class="zone-meta mono">
@@ -375,7 +344,7 @@
                     : currentView === "network"
                       ? "在生产网络中高亮并居中此功能区"
                       : "仅在列表中显示此功能区的机制"}
-                  onclick={() => toggleFocusZone(zoneKey, display.fullLabel, stats.mechanicIds)}
+                  onclick={() => toggleFocusZone(key, display.fullLabel, stats.mechanicIds)}
                 >
                   {focused ? "已聚焦" : "聚焦"}
                 </button>

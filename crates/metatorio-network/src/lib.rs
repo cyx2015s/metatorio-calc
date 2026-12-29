@@ -3,7 +3,10 @@
 //! 从同一份求解快照、环境和完整结果（含真实激活的转换）提取物理物料流图，
 //! 对比无向 Louvain 社区发现、流归因硬划分与支持部分子集分裂的 FAFP-NS 算法。
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    sync::Arc,
+};
 
 use metatorio_core::{
     DualVar, IdWithQuality, NORMAL_QUALITY,
@@ -13,7 +16,8 @@ use metatorio_core::{
 use metatorio_runtime::{
     MechanicId,
     factorio::network::{
-        self, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone, Network, NetworkInput,
+        self, FactoryClusterAnchor, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone,
+        Network, NetworkInput,
     },
 };
 
@@ -27,12 +31,11 @@ pub fn install(app: &mut ecs_app::App) {
 
 pub fn install_providers(app: &mut ecs_app::App) {
     use metatorio_games::Provider;
-    use std::sync::Arc;
     app.provide::<Provider>(
         Provider::new::<Network>(
             "fafp-ns",
             "允许拆分",
-            "从显式目标向上游归因，比较分区复制与跨区运输成本。物品按品质区分，流体按名称汇总，带当量按 45/s 折算。",
+            "从显式目标向上游归因，比较分区复制与跨区运输成本。物品按品质区分，流体按接收温区区分，带当量按 45/s 折算。",
             Arc::new(|input| partition(input,&SplitCostConfig::default(), true)),
         )
         .preferred(),
@@ -40,7 +43,7 @@ pub fn install_providers(app: &mut ecs_app::App) {
     app.provide::<Provider>(Provider::new::<Network>(
         "attribution",
         "整行归区",
-        "从显式目标向上游归因，同一机制只放在一个区或公共设施中。物品按品质区分，流体按名称汇总，带当量按 45/s 折算。",
+        "从显式目标向上游归因，同一机制只放在一个区或公共设施中。物品按品质区分，流体按接收温区区分，带当量按 45/s 折算。",
         Arc::new(|input| partition(input,&SplitCostConfig::default(), false)),
     ));
 }
@@ -55,16 +58,17 @@ pub fn partition(
     let graph = extract_factory_graph(input.snapshot, input.solution, input.game, 45.0)?;
     let partition = fafp_ns_partition(&graph, config, allow_splitting);
     let mut zones: Vec<_> = partition
-        .zone_names
+        .zone_seeds
         .into_iter()
-        .map(|name| FactoryClusterZone {
-            name,
+        .map(|id| FactoryClusterZone {
+            name: graph.nodes[id].name.clone(),
+            anchor: graph.nodes[id].anchor.clone(),
             members: Vec::new(),
         })
         .collect();
     let mut unassigned = Vec::new();
     for node in graph.nodes {
-        let Some(mechanic) = node.mechanic_id else {
+        let Some(mechanic) = node.mechanic_id() else {
             continue;
         };
         for (zone, share) in
@@ -95,20 +99,11 @@ pub fn partition(
     })
 }
 
-/// 物料流类别：固体按传送带带宽折算，流体按管道当量折算。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FlowKind {
-    Item,
-    Fluid,
-}
-
-type Material = (String, FlowKind);
-
 /// 工厂流图中的节点（对应求解后非零的物理机制，或边界外部输入/生产目标）。
 #[derive(Debug, Clone)]
 pub struct MechanicNode {
     pub id: usize,
-    pub mechanic_id: Option<MechanicId>,
+    pub anchor: Option<FactoryClusterAnchor>,
     pub name: String,
     pub machine: String,
     pub machines: f64,
@@ -118,13 +113,23 @@ pub struct MechanicNode {
     pub setup_complexity: f64,
 }
 
+impl MechanicNode {
+    pub fn mechanic_id(&self) -> Option<MechanicId> {
+        match &self.anchor {
+            Some(FactoryClusterAnchor::Mechanic(id)) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
 /// 有向物理物料流边。
 #[derive(Debug, Clone)]
 pub struct FlowEdge {
     pub from: usize,
     pub to: usize,
-    pub item: String,
-    pub kind: FlowKind,
+    /// Receiving material after the solver's transfers. Edges into the
+    /// same port share one identity, including quality or temperature.
+    pub material: Arc<DualVar>,
     pub rate: f64,
     pub logistics_weight: f64,
 }
@@ -238,15 +243,7 @@ fn qualified_name(item: &IdWithQuality) -> String {
     if item.quality == NORMAL_QUALITY {
         item.id.clone()
     } else {
-        format!("{}@{}", item.id, item.quality)
-    }
-}
-
-fn format_dual_key(dual: &DualVar) -> Option<Material> {
-    match dual {
-        DualVar::Item(item) => Some((qualified_name(item), FlowKind::Item)),
-        DualVar::Fluid { name, .. } => Some((name.clone(), FlowKind::Fluid)),
-        _ => None,
+        format!("{} ({})", item.id, item.quality)
     }
 }
 
@@ -502,7 +499,8 @@ impl Default for SplitCostConfig {
 
 #[derive(Debug, Clone)]
 pub struct PartitionResult {
-    pub zone_names: Vec<String>,
+    /// Node index for each zone. Captions may be duplicated or localized.
+    pub zone_seeds: Vec<usize>,
     pub placements: Vec<NodePlacement>,
     pub attribution: Vec<Vec<f64>>,
     pub total_cost: f64,
@@ -513,7 +511,7 @@ pub struct PartitionResult {
     pub cyclic_scc_count: usize,
 }
 
-fn discover_zone_seeds(g: &FactoryGraph) -> (Vec<(usize, String)>, HashSet<usize>) {
+fn discover_zone_seeds(g: &FactoryGraph) -> (Vec<usize>, HashSet<usize>) {
     let sinks: Vec<usize> = g
         .nodes
         .iter()
@@ -541,16 +539,12 @@ fn discover_zone_seeds(g: &FactoryGraph) -> (Vec<(usize, String)>, HashSet<usize
                 peeled_boundary.insert(ups[0]);
                 cur = ups[0];
             } else if ups.len() >= 2 {
-                let seeds = ups
-                    .into_iter()
-                    .map(|id| (id, g.nodes[id].name.clone()))
-                    .collect();
-                return (seeds, peeled_boundary);
+                return (ups, peeled_boundary);
             } else {
                 break;
             }
         }
-        return (vec![(cur, g.nodes[cur].name.clone())], peeled_boundary);
+        return (vec![cur], peeled_boundary);
     }
 
     if sinks.len() > 1 {
@@ -559,9 +553,9 @@ fn discover_zone_seeds(g: &FactoryGraph) -> (Vec<(usize, String)>, HashSet<usize
         for s in sinks {
             let ups = upstream_internal(s);
             if ups.len() == 1 && seen.insert(ups[0]) {
-                seeds.push((ups[0], g.nodes[ups[0]].name.clone()));
+                seeds.push(ups[0]);
             } else if seen.insert(s) {
-                seeds.push((s, g.nodes[s].name.clone()));
+                seeds.push(s);
             }
         }
         return (seeds, peeled_boundary);
@@ -578,12 +572,12 @@ const MIN_REGIONAL_CYCLE: usize = 8;
 fn refine_cycle_seeds(
     g: &FactoryGraph,
     sccs: &[Vec<usize>],
-    seeds: &mut Vec<(usize, String)>,
+    seeds: &mut Vec<usize>,
     peeled_boundary: &mut HashSet<usize>,
 ) -> Vec<Option<usize>> {
     let n = g.nodes.len();
     let mut zones = vec![None; n];
-    for (zone, (id, _)) in seeds.iter().enumerate() {
+    for (zone, id) in seeds.iter().enumerate() {
         zones[*id] = Some(zone);
     }
     let mut component = vec![None; n];
@@ -645,12 +639,12 @@ fn refine_cycle_seeds(
             }
         }
     }
-    // Allocate names in mechanic order, independent of Tarjan traversal order.
+    // Allocate zones in mechanic order, independent of Tarjan traversal order.
     for u in 0..n {
         if component[u].is_some() {
             let r = root(&mut parents, u);
             let zone = *zones[r].get_or_insert_with(|| {
-                seeds.push((u, g.nodes[u].name.clone()));
+                seeds.push(u);
                 seeds.len() - 1
             });
             zones[u] = Some(zone);
@@ -730,7 +724,7 @@ fn ranked_active_zones(attr_u: &[f64]) -> Vec<usize> {
     zs
 }
 
-type Link<'a> = (Option<usize>, Option<usize>, FlowKind, &'a str);
+type Link<'a> = (Option<usize>, Option<usize>, &'a DualVar);
 
 struct PlanScorer<'a> {
     g: &'a FactoryGraph,
@@ -946,7 +940,7 @@ fn visit_links<'a>(
         } else if from == to {
             return;
         }
-        emit((from, to, e.kind, &e.item), weight);
+        emit((from, to, &e.material), weight);
     };
     match placements[v] {
         NodePlacement::SingleZone(z) => route(Some(z), e.logistics_weight),
@@ -970,11 +964,10 @@ pub fn fafp_ns_partition(
     let (mut seeds, mut peeled_boundary) = discover_zone_seeds(g);
     let seed_zones = refine_cycle_seeds(g, &sccs, &mut seeds, &mut peeled_boundary);
     let k = seeds.len();
-    let zone_names: Vec<String> = seeds.iter().map(|(_, name)| name.clone()).collect();
     let attr = compute_flow_attribution(g, &seed_zones, k, &peeled_boundary);
     if k == 0 {
         return PartitionResult {
-            zone_names,
+            zone_seeds: seeds,
             placements: g
                 .nodes
                 .iter()
@@ -1180,7 +1173,7 @@ pub fn fafp_ns_partition(
     );
     debug_assert_eq!(seen.len(), scorer.links.len());
     PartitionResult {
-        zone_names,
+        zone_seeds: seeds,
         placements,
         attribution: attr,
         total_cost: cur_eval.0,

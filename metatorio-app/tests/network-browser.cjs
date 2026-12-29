@@ -254,7 +254,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
         }
         if (command === 'analyze_factory_clusters') {
           return {provider:args.provider, edit_guard:args.expected, report:{
-            zones: [{name: 'iron-plate', members: [{mechanic: 1, name: 'iron-plate', machines: 1 / 3, share: 1}]}],
+            zones: [{name: 'iron-plate', anchor: {mechanic: 1}, members: [{mechanic: 1, name: 'iron-plate', machines: 1 / 3, share: 1}]}],
             unassigned: [], inter_zone_links: 0, inter_zone_transport: 0,
             split_mechanics: 0, extra_rounded_machines: 0, cyclic_groups: 0,
           }};

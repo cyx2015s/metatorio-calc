@@ -1,22 +1,17 @@
+import type { Localize } from "./display-labels.ts";
+import { presentFlow } from "./dual-var.ts";
+import { machineKind, mechanicPrimary, mechanicUnit } from "./mechanics/presentation.ts";
+import type { ProcessIndex } from "./mechanics/processes.ts";
 import type {
-  CatalogKind,
-  FactoryClusterMember,
+  DualVar, FactoryClusterMember, FactoryClusterZone, MechanicEntry,
 } from "./runtime/types";
+import { iconTypeForKind } from "./ui/icon-types.ts";
 
 export interface ActiveClusterZone {
   key: string;
   label: string;
   mechanicIds: number[];
   isUnassigned?: boolean;
-}
-
-export interface ClusterKeyInfo {
-  label: string;
-  quality: string | null;
-  iconType: string;
-  iconName: string;
-  detailKind?: CatalogKind;
-  prefixTag?: string;
 }
 
 export interface ClusterZoneStats {
@@ -27,121 +22,57 @@ export interface ClusterZoneStats {
   mechanicIds: number[];
 }
 
-/**
- * 解析聚类报告中的分区键或成员键（如 `target:iron-plate@rare`、`mine:iron-ore`、
- * `extract:water`、`plant:yumako-seed`、`spoil:nutrients`、`launch:space-science-pack`
- * 或普通配方 `electronic-circuit@uncommon`），返回本地化标签与图标信息。
- */
-export function parseClusterKey(
-  rawKey: string,
-  localize: (kind: string, name: string) => string,
-): ClusterKeyInfo {
-  const splitQuality = (input: string): [string, string | null] => {
-    const at = input.indexOf("@");
-    if (at === -1) return [input, null];
-    const q = input.slice(at + 1);
-    return [input.slice(0, at), q && q !== "normal" ? q : null];
-  };
+interface ClusterDisplay {
+  label: string;
+  fullLabel: string;
+  quality?: string;
+  iconType?: string;
+  iconName?: string;
+  detailKind?: string;
+  flow?: DualVar;
+  machineLabel?: string;
+  unit?: string;
+}
 
-  if (rawKey.startsWith("target:")) {
-    const [name, quality] = splitQuality(rawKey.slice("target:".length));
-    const itemLabel = localize("item", name);
-    if (itemLabel !== name) {
-      return {
-        label: itemLabel,
-        quality,
-        iconType: "item",
-        iconName: name,
-        detailKind: "item",
-      };
-    }
-    const fluidLabel = localize("fluid", name);
-    if (fluidLabel !== name) {
-      return {
-        label: fluidLabel,
-        quality,
-        iconType: "fluid",
-        iconName: name,
-        detailKind: "fluid",
-      };
-    }
-    return {
-      label: name,
-      quality,
-      iconType: "item",
-      iconName: name,
-      detailKind: "item",
-    };
-  }
-
-  if (rawKey.startsWith("mine:")) {
-    const name = rawKey.slice("mine:".length);
-    return {
-      label: localize("resource", name),
-      quality: null,
-      iconType: "entity",
-      iconName: name,
-      detailKind: "resource",
-      prefixTag: "采矿",
-    };
-  }
-
-  if (rawKey.startsWith("extract:")) {
-    const name = rawKey.slice("extract:".length);
-    return {
-      label: localize("tile", name),
-      quality: null,
-      iconType: "tile",
-      iconName: name,
-      detailKind: "tile",
-      prefixTag: "抽取",
-    };
-  }
-
-  if (rawKey.startsWith("plant:")) {
-    const name = rawKey.slice("plant:".length);
-    return {
-      label: localize("item", name),
-      quality: null,
-      iconType: "item",
-      iconName: name,
-      detailKind: "item",
-      prefixTag: "种植",
-    };
-  }
-
-  if (rawKey.startsWith("spoil:")) {
-    const name = rawKey.slice("spoil:".length);
-    return {
-      label: localize("item", name),
-      quality: null,
-      iconType: "item",
-      iconName: name,
-      detailKind: "item",
-      prefixTag: "变质",
-    };
-  }
-
-  if (rawKey.startsWith("launch:")) {
-    const name = rawKey.slice("launch:".length);
-    return {
-      label: localize("item", name),
-      quality: null,
-      iconType: "item",
-      iconName: name,
-      detailKind: "item",
-      prefixTag: "发射",
-    };
-  }
-
-  const [name, quality] = splitQuality(rawKey);
+/** A provider caption is opaque even if it resembles a prototype or contains @. */
+export function clusterRow(
+  name: string, entry: MechanicEntry | undefined, localize: Localize, processes?: ProcessIndex,
+): ClusterDisplay {
+  if (!entry) return { label: name, fullLabel: name };
+  const m = entry.mechanic;
+  const primary = mechanicPrimary(m, processes);
+  const label = primary.mode ?? (primary.name ? localize(primary.prototypeKind, primary.name) : name);
+  const quality = primary.quality && primary.quality !== "normal" ? primary.quality : undefined;
+  const machine = primary.role !== "machine" && m.machine?.id;
   return {
-    label: localize("recipe", name),
+    label,
+    fullLabel: quality ? `${label}（${localize("quality", quality)}）` : label,
     quality,
-    iconType: "recipe",
-    iconName: name,
-    detailKind: "recipe",
+    iconType: iconTypeForKind(primary.prototypeKind),
+    iconName: primary.name,
+    detailKind: primary.prototypeKind,
+    machineLabel: machine ? localize(machineKind(m.type), machine) : undefined,
+    unit: mechanicUnit(m.type),
   };
+}
+
+export function clusterZone(
+  { name, anchor }: FactoryClusterZone, rows: ReadonlyMap<number, MechanicEntry>,
+  localize: Localize, processes?: ProcessIndex,
+): ClusterDisplay {
+  if (anchor?.flow != null) {
+    const info = presentFlow(anchor.flow, localize);
+    return {
+      label: info.label,
+      fullLabel: info.description,
+      quality: info.quality,
+      iconType: info.type,
+      iconName: info.name,
+      detailKind: info.detailKind,
+      flow: anchor.flow,
+    };
+  }
+  return clusterRow(name, anchor?.mechanic != null ? rows.get(anchor.mechanic) : undefined, localize, processes);
 }
 
 /** 汇总一个功能区（或公共边界区）的机台与拆分指标。 */

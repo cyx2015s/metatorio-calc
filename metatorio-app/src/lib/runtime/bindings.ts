@@ -2497,11 +2497,25 @@ export type FactoryAction_Deserialize = ({ context: FactoryContextAction_Deseria
 
 export type FactoryAction_Serialize = ({ context: FactoryContextAction_Serialize }) & { table?: never } | ({ table: TableAction_Serialize<DualVar_Serialize> }) & { context?: never };
 
-export type FactoryClusterAnalysis = {
+export type FactoryClusterAnalysis = FactoryClusterAnalysis_Serialize | FactoryClusterAnalysis_Deserialize;
+
+export type FactoryClusterAnalysis_Deserialize = {
 	provider: string,
 	edit_guard: EditGuard,
-	report: FactoryClusterReport,
+	report: FactoryClusterReport_Deserialize,
 };
+
+export type FactoryClusterAnalysis_Serialize = {
+	provider: string,
+	edit_guard: EditGuard,
+	report: FactoryClusterReport_Serialize,
+};
+
+export type FactoryClusterAnchor = FactoryClusterAnchor_Serialize | FactoryClusterAnchor_Deserialize;
+
+export type FactoryClusterAnchor_Deserialize = ({ mechanic: MechanicId }) & { flow?: never } | ({ flow: DualVar_Deserialize }) & { mechanic?: never };
+
+export type FactoryClusterAnchor_Serialize = ({ mechanic: MechanicId }) & { flow?: never } | ({ flow: DualVar_Serialize }) & { mechanic?: never };
 
 export type FactoryClusterMember = {
 	mechanic: MechanicId,
@@ -2515,8 +2529,14 @@ export type FactoryClusterMember = {
  *  Providers choose which solved mechanisms participate. For every included
  *  mechanic all its placements together must account for its full amount.
  */
-export type FactoryClusterReport = {
-	zones: FactoryClusterZone[],
+export type FactoryClusterReport = FactoryClusterReport_Serialize | FactoryClusterReport_Deserialize;
+
+/**
+ *  Providers choose which solved mechanisms participate. For every included
+ *  mechanic all its placements together must account for its full amount.
+ */
+export type FactoryClusterReport_Deserialize = {
+	zones: FactoryClusterZone_Deserialize[],
 	unassigned: FactoryClusterMember[],
 	inter_zone_links: number,
 	/**  Express belt equivalents (45 items/s); standard fluid weight 0.25 per 1200/s. */
@@ -2526,8 +2546,40 @@ export type FactoryClusterReport = {
 	cyclic_groups: number,
 };
 
-export type FactoryClusterZone = {
+/**
+ *  Providers choose which solved mechanisms participate. For every included
+ *  mechanic all its placements together must account for its full amount.
+ */
+export type FactoryClusterReport_Serialize = {
+	zones: FactoryClusterZone_Serialize[],
+	unassigned: FactoryClusterMember[],
+	inter_zone_links: number,
+	/**  Express belt equivalents (45 items/s); standard fluid weight 0.25 per 1200/s. */
+	inter_zone_transport: number | null,
+	split_mechanics: number,
+	extra_rounded_machines: number | null,
+	cyclic_groups: number,
+};
+
+export type FactoryClusterZone = FactoryClusterZone_Serialize | FactoryClusterZone_Deserialize;
+
+export type FactoryClusterZone_Deserialize = {
+	/**
+	 *  Provider text. A client may use the typed reference below to show
+	 *  the localized production row or material that seeded the zone.
+	 */
 	name: string,
+	anchor?: FactoryClusterAnchor_Deserialize | null,
+	members: FactoryClusterMember[],
+};
+
+export type FactoryClusterZone_Serialize = {
+	/**
+	 *  Provider text. A client may use the typed reference below to show
+	 *  the localized production row or material that seeded the zone.
+	 */
+	name: string,
+	anchor?: FactoryClusterAnchor_Serialize,
 	members: FactoryClusterMember[],
 };
 
