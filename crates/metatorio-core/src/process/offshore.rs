@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 /// 机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
 /// offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
 /// 必须分开配置。原版 offshore-pump 的 `energy_source` 是 `void`（不耗电）。
+// The legacy tile-extract decoder uses this record before it builds a
+// ProcessKey. An extra modern "process" field must not disappear in that step.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Choice {
     /// 地格名（决定产出的流体）。
     pub tile: String,

@@ -1,0 +1,110 @@
+//! Exercise the two checked project loaders, including the second pass over
+//! fields that the internally tagged record decoder may have buffered.
+use super::{CURRENT_SCHEMA_VERSION, Runtime, fs, sample, write_document_file};
+use metatorio_runtime::{ProjectImport, RuntimeError};
+use serde_json::{Value, json};
+
+fn project(ordinary: Value, located: Value) -> Value {
+    json!({"schema_version":2,"projects":[{"id":1,
+        "factories":[{"id":2,"mechanics":[{"id":4,"mechanic":ordinary}]}],
+        "universes":[{"id":3,"mechanics":[{"id":5,"mechanic":{
+            "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":located
+        }}]}]
+    }]})
+}
+
+fn legacy(tile: &str, quality: &str) -> Value {
+    json!({"tile":tile,"machine":{"id":"pump","quality":quality},"type":"tile-extract"})
+}
+
+fn check_saved(row: &Value, tile: &str, quality: &str) {
+    let machine = json!({"id":"pump","quality":quality});
+    assert_eq!(row["type"], "process");
+    assert!(row.get("tile").is_none());
+    assert_eq!(row["machine"], machine);
+    assert_eq!(row["process"]["provider"], "offshore");
+    assert_eq!(row["process"]["revision"], 1);
+    let choice: Value = serde_json::from_str(row["process"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(choice, json!({"machine":machine, "tile":tile}));
+}
+
+#[test]
+fn tile_extract_imports_offline_in_both_scopes_and_reopens_as_a_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.metatorio");
+    let new = dir.path().join("new.metatorio");
+    let mut value = project(legacy("deepwater", "rare"), legacy("lava", "normal"));
+    for version in [2, CURRENT_SCHEMA_VERSION] {
+        value["schema_version"] = json!(version);
+        let original = value.to_string();
+        fs::write(&old, &original).unwrap();
+        for from_file in [true, false] {
+            let mut rt = Runtime::new();
+            if from_file {
+                rt.load_document_file(&old).unwrap();
+            } else {
+                rt.import_document_value(value.clone()).unwrap();
+            }
+            let saved = rt.state().read_snapshot().export_document();
+            write_document_file(&saved, &new).unwrap();
+            let wire: Value = serde_json::from_slice(&fs::read(&new).unwrap()).unwrap();
+            assert_eq!(wire["schema_version"], CURRENT_SCHEMA_VERSION);
+            let p = &wire["projects"][0];
+            check_saved(
+                &p["factories"][0]["mechanics"][0]["mechanic"],
+                "deepwater",
+                "rare",
+            );
+            let local = &p["universes"][0]["mechanics"][0]["mechanic"];
+            assert_eq!(local["location"], json!({"kind":"planet","name":"nauvis"}));
+            check_saved(&local["mechanic"], "lava", "normal");
+            assert_eq!(
+                ProjectImport::read(&new).unwrap().into_document().unwrap(),
+                saved
+            );
+            assert_eq!(fs::read_to_string(&old).unwrap(), original);
+        }
+    }
+}
+
+#[test]
+fn tile_extract_rejects_extra_fields_and_mixed_formats_before_appending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invalid.metatorio");
+    let mut rt = Runtime::from_document(sample()).unwrap();
+    let before = rt.state().checkpoint();
+    let valid = legacy("water", "normal");
+    let mut extra = valid.clone();
+    extra["rate_limit"] = json!(1);
+    let mut nested = valid.clone();
+    nested["machine"]["tier"] = json!(2);
+    let process = json!({"provider":"offshore","revision":1,"id":"unrelated"});
+    // Omitting tile used to let a misplaced process key disappear into
+    // the default legacy choice. Checking just the saved fields misses it.
+    let old_mixed = json!({"type":"tile-extract","machine":valid["machine"],"process":process});
+    let new_mixed =
+        json!({"type":"process","machine":valid["machine"],"process":process,"tile":"water"});
+    for (bad, field) in [
+        (extra, "rate_limit"),
+        (nested, "machine.tier"),
+        (old_mixed, "process"),
+        (new_mixed, "tile"),
+    ] {
+        for value in [
+            project(bad.clone(), valid.clone()),
+            project(valid.clone(), bad),
+        ] {
+            fs::write(&path, value.to_string()).unwrap();
+            for result in [
+                rt.load_document_file(&path),
+                rt.import_document_value(value),
+            ] {
+                let RuntimeError::DataLoad(reason) = result.unwrap_err() else {
+                    panic!("expected a document error for {field}")
+                };
+                assert!(reason.contains(field), "{field}: {reason}");
+                assert_eq!(rt.state().checkpoint(), before);
+            }
+        }
+    }
+}

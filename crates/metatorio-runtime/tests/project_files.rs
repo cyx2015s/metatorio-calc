@@ -5,6 +5,8 @@ use metatorio_runtime::{
 };
 use std::fs;
 
+#[path = "project_files/offshore.rs"]
+mod offshore;
 #[path = "project_files/persisted.rs"]
 mod persisted;
 
