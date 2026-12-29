@@ -86,6 +86,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
         };
         let mode = key.get(&basic).unwrap();
         assert_eq!(mode.required_tile(), None);
+        assert_eq!(mode.required_technology(), None);
         assert_eq!(mode.title(), "矿料分拣");
         assert_eq!(mode.machine(), &IdWithQuality::new("sorter", "normal"));
         assert_eq!(
@@ -123,6 +124,69 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
     }
     let no_mod = load(&games, &json!({})).unwrap();
     assert!(fine.get(&no_mod).is_err());
+}
+
+#[test]
+fn technology_is_a_runtime_prerequisite_for_discovery_and_for_downstream_unlocks() {
+    use metatorio_runtime::{FactoryId, ProjectId, Runtime, solve::factory_candidates};
+    let dir = tempfile::tempdir().unwrap();
+    let path = script(
+        dir.path(),
+        r#"
+        local api = ...
+        assert(api.lookup("technology", "precision") == true)
+        assert(api.lookup("technology", "sorter") == api.null)
+        return api.array{
+            {id="base", title="Basic", machine="sorter", watts=0,
+             ports=api.array{{kind="item", name="ore", rate=1}}},
+            {id="foil", title="Precision", machine="sorter", watts=0,
+             required_technology="precision",
+             ports=api.array{{kind="item", name="ore", rate=-1},
+                             {kind="item", name="plate", rate=1}}}
+        }
+    "#,
+    );
+    let games = install(&path).unwrap();
+    let mut dump = fixture();
+    dump["technology"] = json!({"precision":{"prerequisites":["metallurgy"]}, "metallurgy":{}});
+    dump["item"]["plate"]["place_result"] = json!("press");
+    let project = ProjectId(1);
+    for unlocked in [false, true] {
+        let doc = json!({"projects":[{"id":project,"context_id":"book","settings":{
+            "all_accessible":false,
+            "milestones":[
+                {"node":{"Entity":"sorter"},"unlocked":true},
+                {"node":{"Tech":"metallurgy"},"unlocked":unlocked}
+            ]
+        },"factories":[{"id":2}]}]});
+        let mut rt = Runtime::from_document(serde_json::from_value(doc).unwrap()).unwrap();
+        rt.install_games(games.clone()).unwrap();
+        let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
+        let Select(SelectionEdit::Process(key)) = selection("trial", 7, "foil") else {
+            unreachable!()
+        };
+        assert_eq!(
+            key.get(&store).unwrap().required_technology(),
+            Some("precision")
+        );
+        rt.install_context("book".into(), store).unwrap();
+        let access = rt.project_accessibility(project).unwrap();
+        assert!(access.is_item_accessible("ore"));
+        assert_eq!(access.is_item_accessible("plate"), unlocked);
+        assert_eq!(
+            access
+                .accessible()
+                .iter()
+                .any(|node| node.category_name() == ("entity", "press")),
+            unlocked
+        );
+        let rows =
+            factory_candidates(&rt.solve_snapshot_inputs(project, FactoryId(2)).unwrap()).unwrap();
+        assert_eq!(
+            rows.iter().any(|r| r.components().process == Some(&key)),
+            unlocked
+        );
+    }
 }
 
 #[test]
@@ -232,6 +296,10 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         "bad.required_tile=api.lookup('tile','missing')",
         "bad.required_tile=false",
         "bad.required_tiles=api.array{'water'}",
+        "bad.required_technology=''",
+        "bad.required_technology='ore'",
+        "bad.required_technology=api.lookup('technology','missing')",
+        "bad.required_technology=false",
         "bad.watts=-1",
         "bad.watts=0/0",
         "bad.watts=9007199254740993",

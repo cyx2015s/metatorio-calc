@@ -4199,6 +4199,8 @@ export type ProcessOption_Deserialize = {
 	machine: IdWithQuality,
 	title: string,
 	tile?: string | null,
+	/**  Technology checked by automatic discovery, independent of the machine. */
+	required_technology?: string | null,
 	/**  Names for localized search, not hints inferred from terrain. */
 	items: string[],
 	fluids: string[],
@@ -4210,6 +4212,8 @@ export type ProcessOption_Serialize = {
 	machine: IdWithQuality,
 	title: string,
 	tile: string | null,
+	/**  Technology checked by automatic discovery, independent of the machine. */
+	required_technology?: string,
 	/**  Names for localized search, not hints inferred from terrain. */
 	items?: string[],
 	fluids?: string[],

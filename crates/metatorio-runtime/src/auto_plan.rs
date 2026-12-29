@@ -337,12 +337,17 @@ pub(crate) fn prepare_candidates<'a>(
         let energy_position = fixed.len();
         // Automatic discovery requires an actual unlock. Explicit equipment
         // preferences can also name grades that have no unlock in this dump.
-        let grades = allowed_qualities(store, options, |a, q| {
-            a.is_accessible(&Accessible::Quality(q.to_owned()))
-        });
-        enumerate_processes(store, options, &environment, &grades, &mut fixed)?;
+        let access = ProcessAccess {
+            // Standalone callers can supply recipe progression separately
+            // from equipment availability. A mode unlock is work-specific.
+            progression: accessibility.or(options.accessibility.as_ref()),
+            automatic: allowed_qualities(store, options, |a, q| {
+                a.is_accessible(&Accessible::Quality(q.to_owned()))
+            }),
+        };
+        enumerate_processes(store, options, &environment, &access, &mut fixed)?;
         let disposals =
-            enumerate_tiles(store, ctx, options, &mut environment, &grades, &mut fixed)?;
+            enumerate_tiles(store, ctx, options, &mut environment, &access, &mut fixed)?;
         inputs.observe_materials(ctx, &fixed)?;
 
         // Controllable boilers and turbines must see every local operating
@@ -381,21 +386,36 @@ pub(crate) fn prepare_candidates<'a>(
     Ok((environment, fixed, inputs, selections))
 }
 
+struct ProcessAccess<'a> {
+    progression: Option<&'a Accessibility>,
+    automatic: Vec<String>,
+}
+
+impl ProcessAccess<'_> {
+    fn unlocked(&self, mode: &metatorio_core::process::FrozenProcess) -> bool {
+        self.progression
+            .is_none_or(|access| mode.research_met(access))
+    }
+}
+
 /// Finite, scripted device modes. Bind before computing temperature
 /// reachability, including in the recipe-only quoting probe.
 fn enumerate_processes(
     store: &PrototypeStore,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
-    grades: &[String],
+    access: &ProcessAccess<'_>,
     out: &mut Vec<LocalActivity>,
 ) -> Result<(), String> {
     for (key, mode) in metatorio_core::Processes::modes(store) {
         if mode.intake_rate().is_some()
+            || !access.unlocked(mode)
             || mode
                 .required_tile()
                 .is_some_and(|tile| !environment.site.permits_tile(tile))
-            || !mode.grades().all(|q| grades.iter().any(|grade| grade == q))
+            || !mode
+                .grades()
+                .all(|q| access.automatic.iter().any(|grade| grade == q))
         {
             continue;
         }
@@ -421,7 +441,7 @@ fn enumerate_tiles<'a>(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
-    grades: &[String],
+    access: &ProcessAccess<'_>,
     out: &mut Vec<LocalActivity>,
 ) -> Result<metatorio_solver::AIndexSet<&'a str>, String> {
     // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
@@ -462,7 +482,7 @@ fn enumerate_tiles<'a>(
                 options,
                 environment,
                 &family,
-                grades,
+                access,
                 &preferred,
             )?;
             environment.fixed_search.record(&record.name, omitted);
@@ -489,13 +509,14 @@ fn pick_intake<'a>(
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     family: &metatorio_core::process::Alternatives<'_>,
-    automatic: &[String],
+    access: &ProcessAccess<'_>,
     preferred: &[String],
 ) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
     let major = quality_at(ctx, options.major_quality);
     let rate = |id: &str, grade: &str| {
         let (key, mode) = family.get(id, grade)?;
-        (!environment.exclusions.blocks_process(key)).then_some(mode.intake_rate()?)
+        (access.unlocked(mode) && !environment.exclusions.blocks_process(key))
+            .then_some(mode.intake_rate()?)
     };
     let candidates = family
         .machines()
@@ -527,7 +548,7 @@ fn pick_intake<'a>(
             // disabled or locked default must not trigger this fallback.
             // Pinned names have already left the automatic shortlist.
             if !include_major && family.get(id, major).is_none() {
-                for grade in automatic {
+                for grade in &access.automatic {
                     if rate(id, grade).is_some()
                         && !machine.variants.iter().any(|v| v.quality == *grade)
                     {
@@ -1317,16 +1338,20 @@ fn enumerate_energy<'a>(
 }
 
 /// 判定一个候选机制在当前项目可达性下是否可用。
-/// 只有配方机制按其解锁科技过滤；其它机制（采矿/发电/太阳能等）的
+/// 配方和独立工作点按解锁条件过滤；其它机制（采矿/发电/太阳能等）的
 /// 机器可达性已在 `enumerate_*` 里按机器实体过滤。
 pub fn mechanic_accessible(
     store: &PrototypeStore,
     accessible: &Accessibility,
     mechanic: &LocalActivity,
 ) -> bool {
-    mechanic
-        .references()
-        .recipe
+    let work = mechanic.references();
+    if let Some(key) = work.process {
+        return key
+            .get(store)
+            .is_ok_and(|mode| mode.research_met(accessible));
+    }
+    work.recipe
         .is_none_or(|work| recipe_unlocked(store, accessible, &work.id))
 }
 

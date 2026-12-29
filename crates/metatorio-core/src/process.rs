@@ -10,9 +10,9 @@
 //! resume an uninstalled producer, or borrow a same-named mode from a
 //! different family. Each catalog is validated before its World is shared.
 
-use crate::{AIndexMap, DualVar, Flow, IdWithQuality, NORMAL_QUALITY};
+use crate::{AIndexMap, Accessibility, Accessible, DualVar, Flow, IdWithQuality, NORMAL_QUALITY};
 use metatorio_data::{
-    EntityComponent, FluidComponent, TileComponent,
+    EntityComponent, FluidComponent, TechnologyComponent, TileComponent,
     store::{
         Annotation, CatalogBuilder, Projection, PrototypeCatalog, PrototypeGroup, PrototypeStore,
     },
@@ -75,6 +75,39 @@ pub enum Support {
 
 pub trait Physical {
     fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String>;
+}
+
+/// A technology unlocks one operating point, independently of its device.
+/// Both ordinary and ranked modes can opt in. The catalog checks the name
+/// once. Reachability and automatic discovery check the current scope, so
+/// an existing manual selection stays replayable after a milestone change.
+pub struct WithTechnology<P = Process> {
+    pub required_technology: Option<String>,
+    pub physical: P,
+}
+
+impl<P: Physical> Physical for WithTechnology<P> {
+    fn freeze(self, catalog: &PrototypeCatalog) -> Result<Support, String> {
+        let Some(name) = self.required_technology else {
+            return self.physical.freeze(catalog);
+        };
+        if name.trim().is_empty()
+            || catalog
+                .get(PrototypeGroup::Technology, &name)
+                .and_then(|r| r.component::<TechnologyComponent>())
+                .is_none()
+        {
+            return Err(format!("工作点要求的科技 {name:?} 不存在"));
+        }
+        let mut support = self.physical.freeze(catalog)?;
+        if let Support::Ready(mode) = &mut support {
+            if mode.research.is_some() {
+                return Err("工作点重复声明科技要求".into());
+            }
+            mode.research = Some(Box::new(Accessible::Tech(name)));
+        }
+        Ok(support)
+    }
 }
 
 /// A site may be required without offering a ranked extraction alternative.
@@ -209,6 +242,9 @@ pub struct FrozenProcess {
     pub(crate) title: String,
     facets: Box<[Facet]>,
     terrain: Option<Terrain>,
+    // Borrow the same typed node for every site. Never rebuild a technology
+    // name inside the planning or pricing loops.
+    research: Option<Box<Accessible>>,
     pub(crate) machine: IdWithQuality,
     pub(crate) net: Flow,
     pub(crate) items_per_second: f64,
@@ -243,6 +279,19 @@ impl FrozenProcess {
     }
     pub fn required_tile(&self) -> Option<&str> {
         Some(&self.terrain.as_ref()?.tile)
+    }
+
+    pub(crate) fn research_node(&self) -> Option<&Accessible> {
+        self.research.as_deref()
+    }
+
+    pub fn required_technology(&self) -> Option<&str> {
+        self.research_node().map(|node| node.category_name().1)
+    }
+
+    pub fn research_met(&self, access: &Accessibility) -> bool {
+        self.research_node()
+            .is_none_or(|node| access.is_accessible(node))
     }
 
     /// Only extractions with interchangeable equipment participate in
@@ -365,6 +414,7 @@ impl Physical for Process {
             machine,
             title: String::new(),
             facets: Box::new([]),
+            research: None,
             terrain: required_tile.map(|tile| Terrain {
                 tile,
                 intake_rate: None,
@@ -427,6 +477,9 @@ pub struct ProcessOption {
     pub machine: IdWithQuality,
     pub title: String,
     pub tile: Option<String>,
+    /// Technology checked by automatic discovery, independent of the machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_technology: Option<String>,
     /// Names for localized search, not hints inferred from terrain.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
@@ -476,6 +529,7 @@ impl Processes {
                 title: def.title.clone(),
                 facets: def.facets.to_vec(),
                 tile: def.required_tile().map(str::to_owned),
+                required_technology: def.required_technology().map(str::to_owned),
                 items: items.into_iter().cloned().collect(),
                 fluids: fluids.into_iter().cloned().collect(),
             }

@@ -1,15 +1,16 @@
 //! Compile finite Factorio modes at catalog publication. Scripts can name
-//! public material ports, a required tile and electrical demand. The native
+//! public material ports, a required tile, a technology and electrical demand. The native
 //! checks still own placement, surface heat, cost and the accepted resources.
 use ecs_app::App;
 use metatorio_data::{
-    FluidComponent, ItemComponent, QualityComponent, TileComponent,
+    FluidComponent, ItemComponent, QualityComponent, TechnologyComponent, TileComponent,
     store::{PrototypeCatalog, PrototypeGroup},
 };
 use metatorio_games::Provider;
 use metatorio_lua::catalog::Compiler;
 use metatorio_runtime::factorio::processes::{
-    Declaration, DualVar, Facet, IdWithQuality, Process, Temperature, compiled_provider,
+    Declaration, DualVar, Facet, IdWithQuality, Process, Temperature, WithTechnology,
+    compiled_provider,
 };
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
@@ -73,6 +74,10 @@ fn lookup(store: &PrototypeCatalog, table: &str, key: &str) -> Result<Value, Str
         "tile" => store.get(PrototypeGroup::Tile, key)
             .and_then(|r| r.component::<TileComponent>())
             .map(|tile| json!({"fluid":tile.fluid})),
+        // Existence in this installation only. Unlock state varies by scope.
+        "technology" => store.get(PrototypeGroup::Technology, key)
+            .and_then(|r| r.component::<TechnologyComponent>())
+            .map(|_| Value::Bool(true)),
         "quality" => store.get(PrototypeGroup::Quality, key)
             .and_then(|r| r.component::<QualityComponent>())
             .map(|q| json!({"level":q.level, "default_multiplier":q.default_multiplier()})),
@@ -92,8 +97,10 @@ struct Mode {
     machine: String,
     #[serde(default = "normal")]
     quality: String,
-    #[serde(default, deserialize_with = "required_tile")]
+    #[serde(default, deserialize_with = "required_name")]
     required_tile: Option<String>,
+    #[serde(default, deserialize_with = "required_name")]
+    required_technology: Option<String>,
     watts: Number,
     ports: Vec<Port>,
 }
@@ -103,8 +110,8 @@ fn normal() -> String {
 }
 
 // Only omission means unrestricted. A failed api.lookup returns api.null,
-// which must never turn a missing site into permission to operate anywhere.
-fn required_tile<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+// which must never remove a site or progression prerequisite.
+fn required_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
 
@@ -168,20 +175,23 @@ impl Port {
 }
 
 impl Mode {
-    fn declaration(self) -> Result<Declaration, String> {
+    fn declaration(self) -> Result<Declaration<WithTechnology>, String> {
         Ok(Declaration {
             id: self.id,
             title: self.title,
             facets: self.facets,
-            process: Process {
-                machine: IdWithQuality::new(self.machine, self.quality),
-                required_tile: self.required_tile,
-                watts: scalar(self.watts)?,
-                ports: self
-                    .ports
-                    .into_iter()
-                    .map(Port::physical)
-                    .collect::<Result<_, _>>()?,
+            process: WithTechnology {
+                required_technology: self.required_technology,
+                physical: Process {
+                    machine: IdWithQuality::new(self.machine, self.quality),
+                    required_tile: self.required_tile,
+                    watts: scalar(self.watts)?,
+                    ports: self
+                        .ports
+                        .into_iter()
+                        .map(Port::physical)
+                        .collect::<Result<_, _>>()?,
+                },
             },
         })
     }

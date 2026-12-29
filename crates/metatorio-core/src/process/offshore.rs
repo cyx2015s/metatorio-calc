@@ -129,6 +129,7 @@ impl Physical for Choice {
             machine: self.machine,
             title: String::new(),
             facets: Box::new([]),
+            research: None,
             net,
             items_per_second: 0.,
             terrain: Some(Terrain {

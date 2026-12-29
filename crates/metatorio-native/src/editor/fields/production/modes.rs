@@ -40,6 +40,9 @@ fn caption(mode: &FrozenProcess) -> String {
 
 fn details(ui: &mut Ui, key: &ProcessKey, mode: &FrozenProcess) {
     ui.weak(key.to_string());
+    if let Some(research) = mode.required_technology() {
+        ui.weak(format!("自动发现需要科技 {research}"));
+    }
     for f in mode.facets() {
         if f.label != f.key || f.text != f.value {
             ui.weak(format!("{} · {}", f.key, f.value));

@@ -86,7 +86,7 @@
       {/each}
     </div>
     <div class="search">
-      <input type="search" aria-label="搜索生产方式" placeholder="名称、物料、参数、来源或 ID" bind:value={search}
+      <input type="search" aria-label="搜索生产方式" placeholder="名称、物料、科技、参数、来源或 ID" bind:value={search}
         oninput={() => inspected = undefined} />
       <button class="btn ghost" onclick={() => reset()}>全部组合</button>
       <small>{rows.length} 项</small>
@@ -102,6 +102,9 @@
             <span id={label}>
               <strong>{row.option.caption}</strong>{selected ? "（当前）" : ""}
               <small>{row.machine} · {row.quality} · {row.source}</small>
+              {#if row.option.required_technology}
+                <small>自动发现需要科技 {runtime.localizedName("technology", row.option.required_technology)}</small>
+              {/if}
             </span>
           </button>
           <button type="button" class="btn ghost" aria-expanded={expanded} aria-describedby={label}

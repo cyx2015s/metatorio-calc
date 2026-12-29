@@ -15,14 +15,17 @@ use metatorio_runtime::{
 struct Permits(Vec<offshore::Choice>);
 impl processes::Mechanism for Permits {
     type Choice = offshore::Choice;
-    type Output = offshore::Choice;
+    type Output = processes::WithTechnology<offshore::Choice>;
 
     fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String> {
         Ok(self.0.clone())
     }
 
     fn expand(&self, _: &PrototypeCatalog, c: &Self::Choice) -> Result<Self::Output, String> {
-        Ok(c.clone())
+        Ok(processes::WithTechnology {
+            required_technology: (c.machine.quality == "rare").then(|| "deep-drilling".into()),
+            physical: c.clone(),
+        })
     }
 }
 
@@ -79,6 +82,7 @@ fn block(doc: &mut AppDocument, grade: &str) {
 
 fn open(doc: AppDocument, grades: &[&str], variants: bool) -> Runtime {
     let mut dump = data();
+    dump["technology"] = json!({"deep-drilling":{}});
     dump["quality"] = json!({
         "normal":{"level":0,"next":"fine"},
         "fine":{"level":1,"default_multiplier":1.1,"next":"rare"},
@@ -119,6 +123,26 @@ fn open(doc: AppDocument, grades: &[&str], variants: bool) -> Runtime {
     let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
     rt.install_context("se".into(), store).unwrap();
     rt
+}
+
+#[test]
+fn research_filters_operating_points_before_reserving_a_ranked_slot() {
+    let mut doc = project();
+    doc.projects[0].settings.milestones.push(Milestone {
+        node: Accessible::Tech("deep-drilling".into()),
+        unlocked: false,
+    });
+    // The locked rare pump would win at 1800/s. The fine pump is still a
+    // valid alternative on that machine but loses to the 1500/s backup.
+    check(
+        &open(doc.clone(), &["fine", "rare"], true),
+        &["backup@normal"],
+        true,
+    );
+    // Even an explicit equipment preference cannot unlock the rare drive
+    // or displace the only usable machine from a one-name shortlist.
+    doc.projects[0].planning.machine_preferences = vec![IdWithQuality::new("pump", "rare")];
+    check(&open(doc, &["rare"], true), &["backup@normal"], false);
 }
 
 fn check(rt: &Runtime, expected: &[&str], omitted: bool) {

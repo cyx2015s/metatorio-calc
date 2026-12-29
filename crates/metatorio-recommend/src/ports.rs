@@ -212,6 +212,9 @@ pub(super) fn scripted(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<S
             NewMechanic::new(Kind::Process).with(Field::Select(SelectionEdit::Process(key.clone())))
         };
         let mut note = format!("每台 {}（{}）。", mode.machine().id, mode.machine().quality);
+        if let Some(tech) = mode.required_technology() {
+            note.push_str(&format!("自动发现需要科技 {tech}。"));
+        }
         if let Some((_, input, output)) = returning {
             note.push_str(&format!("每秒输入 {}、返还 {}。", -input, output));
             if ports.producer.is_none() && ports.consumer.is_none() {

@@ -428,6 +428,7 @@ async function checkProcessEdits(browser, url) {
   await page.evaluate(() => {
     const mode = (id, value) => ({
       title:'冲压', machine:{id:'press',quality:'normal'}, tile:'coast',
+      required_technology:id === 'cycle' ? 'precision' : undefined,
       items:['iron-plate'], fluids:id === 'cycle' ? ['water'] : [],
       process:{provider:'press',revision:3,id},
       facets:[{key:'profile',label:'档位',value,text:'节能'}],
@@ -448,6 +449,11 @@ async function checkProcessEdits(browser, url) {
   const inspectStamp = id => dialog.locator('.mode').filter({has:page.locator('.choice[title="press/'+id+'@3"]')})
     .getByRole('button',{name:'查看',exact:true}).click();
   await press();
+  const techSearch = dialog.getByLabel('搜索生产方式');
+  await techSearch.fill('precision');
+  assert.equal(await dialog.locator('.choice').count(),1);
+  assert.match(await dialog.locator('.choice').innerText(),/自动发现需要科技 precision/);
+  await techSearch.fill('');
   await page.evaluate(() => { game.hold = new Promise(resolve => game.release = resolve); });
   await inspectStamp('single');
   await point.getByText(/正在读取工作点/).waitFor();

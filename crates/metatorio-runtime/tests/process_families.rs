@@ -9,6 +9,8 @@ mod facets;
 mod planner;
 #[path = "process_families/quality.rs"]
 mod quality;
+#[path = "process_families/research.rs"]
+mod research;
 #[path = "process_families/terrain.rs"]
 mod terrain;
 

@@ -501,6 +501,7 @@ fn device_outputs(store: &PrototypeStore) -> HashMap<Accessible, Vec<Requirement
     for (_, mode) in crate::Processes::modes(store) {
         let mut needs = AIndexSet::default();
         needs.insert(Accessible::Entity(mode.machine.id.clone()));
+        needs.extend(mode.research_node().cloned());
         if !store.quality_order().is_empty() {
             needs.extend(mode.grades().map(|q| Accessible::Quality(q.to_owned())));
         }

@@ -7,11 +7,11 @@ use std::sync::{Arc, LazyLock};
 
 /// A batch compiler (e.g. Lua) supplies every physical mode in one call.
 /// Author data and the interpreter do not become part of a saved key.
-pub struct Declaration {
+pub struct Declaration<P = Process> {
     pub id: String,
     pub title: String,
     pub facets: Vec<Facet>,
-    pub process: Process,
+    pub process: P,
 }
 
 type Compile = dyn Fn(&mut Import<'_>) -> Result<(), String> + Send + Sync;
@@ -118,12 +118,15 @@ impl Family {
         }
     }
 
-    pub fn compiled(
+    pub fn compiled<P: Physical>(
         id: impl Into<String>,
         revision: u32,
         label: impl Into<String>,
         description: impl Into<String>,
-        compile: impl Fn(&PrototypeCatalog) -> Result<Vec<Declaration>, String> + Send + Sync + 'static,
+        compile: impl Fn(&PrototypeCatalog) -> Result<Vec<Declaration<P>>, String>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         Self {
             id: id.into(),

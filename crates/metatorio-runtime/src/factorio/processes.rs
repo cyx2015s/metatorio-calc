@@ -10,7 +10,9 @@
 //! require different semantics and are not approximated here.
 
 use ecs_app::{App, Slot};
-pub use metatorio_core::process::{Declaration, Facet, Mechanism, Physical, Process};
+pub use metatorio_core::process::{
+    Declaration, Facet, Mechanism, Physical, Process, WithTechnology,
+};
 pub use metatorio_core::{DualVar, IdWithQuality, Temperature};
 use metatorio_core::{
     Processes,
@@ -65,12 +67,12 @@ pub fn provider(
 /// Register a batch compiler. It sees the resolved prototype catalog once,
 /// and supplies complete operating points for the same validation and
 /// publication path as a typed Rust family.
-pub fn compiled_provider(
+pub fn compiled_provider<P: Physical>(
     id: impl Into<String>,
     revision: u32,
     label: impl Into<String>,
     description: impl Into<String>,
-    compile: impl Fn(&metatorio_data::store::PrototypeCatalog) -> Result<Vec<Declaration>, String>
+    compile: impl Fn(&metatorio_data::store::PrototypeCatalog) -> Result<Vec<Declaration<P>>, String>
     + Send
     + Sync
     + 'static,

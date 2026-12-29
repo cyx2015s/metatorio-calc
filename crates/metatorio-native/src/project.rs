@@ -412,6 +412,8 @@ pub(crate) fn matches_process(
                     || named("entity", &m.machine().id)
                     || named("quality", &m.machine().quality)
                     || m.required_tile().is_some_and(|tile| named("tile", tile))
+                    || m.required_technology()
+                        .is_some_and(|tech| named("technology", tech))
                     || m.materials().any(|flow| match flow {
                         DualVar::Item(item) => {
                             named("item", &item.id) || named("quality", &item.quality)

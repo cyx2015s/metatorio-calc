@@ -25,6 +25,7 @@ export function matchesProcess(option: ProcessOption, machine?: IdWithQuality) {
 export function addProcessTerms(parts: string[], option: ProcessOption, localize: Localize) {
   parts.push(processLabel(option.process));
   if (option.tile) parts.push(option.tile);
+  if (option.required_technology) parts.push(option.required_technology, localize("technology", option.required_technology));
   for (const item of option.items ?? []) parts.push(item, localize("item", item));
   for (const fluid of option.fluids ?? []) parts.push(fluid, localize("fluid", fluid));
   for (const f of option.facets ?? []) parts.push(f.key, f.value);
