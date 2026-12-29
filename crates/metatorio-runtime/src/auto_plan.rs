@@ -2046,6 +2046,7 @@ mod tests {
                 "fluid": {"steam": {"default_temperature": 15, "max_temperature": 1000}},
                 "generator": {"turbine": {
                     "fluid_box": {"filter": "steam"}, "maximum_temperature": 165,
+                    "fluid_usage_per_tick": 0.1,
                     "minimum_input_temperature": 100, "maximum_input_temperature": 500
                 }}
             });
