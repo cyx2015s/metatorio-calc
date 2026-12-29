@@ -218,6 +218,7 @@ async function seed(page, count, withHeat = false) {
      }
      if(action?.mechanic){ const entry=mechanics.find(m=>m.id===action.mechanic.mechanic); const a=action.mechanic.action;
        if('set-fuel' in a) entry.mechanic.fuel=a['set-fuel'];
+       if('set-accumulator' in a) entry.mechanic.accumulator=a['set-accumulator'];
        const t=a['set-temperature'];
        if(t && 'input' in t) entry.mechanic.input=t.input;
        if(t && 'output' in t) entry.mechanic.output=t.output;
@@ -624,7 +625,7 @@ async function run() {
     await pause(200);
     assert.ok(await longPage.locator('.mech-card').count()<35, 'resize restores the column scroll root');
     assert.deepEqual(errors,[]);
-    // Switching the same factory into orbit updates solar details and removes storage controls.
+    // A move into orbit removes storage demand. The saved grade remains editable.
     await longPage.locator('[data-mechanic-row="6"]').scrollIntoViewIfNeeded();
     await longPage.waitForSelector('[data-mechanic-id="6"]');
     assert.equal(await longPage.locator('[data-mechanic-id="6"] [aria-label="更换蓄电器"]').count(),1);
@@ -634,19 +635,32 @@ async function run() {
       await runtime.refresh();
     });
     await waitFor(async()=>await longPage.locator('[data-mechanic-id="6"] [aria-label="更换蓄电器"]').count()===0);
+    const reserve=longPage.locator('[data-mechanic-id="6"] [data-component="accumulator"]');
+    await reserve.getByText('未生效',{exact:true}).waitFor();
+    assert.match(await reserve.getAttribute('aria-label'), /持续日照，不参与配平/);
     await longPage.locator('[data-mechanic-id="6"] .settings-button').click();
     const solarDialog=longPage.getByRole('dialog',{name:'太阳能设置',exact:true});
     await solarDialog.waitFor();
     await waitFor(async()=>/持续发电.*W.*无需蓄电器/.test(await solarDialog.textContent()));
-    assert.equal(await solarDialog.getByText('选择蓄电器',{exact:true}).count(),0);
+    assert.match(await solarDialog.textContent(), /保留的品质仍计入品质上限/);
+    assert.equal(await solarDialog.getByRole('button',{name:/蓄电器/}).count(),0);
     await longPage.keyboard.press('Escape');
     await solarDialog.waitFor({state:'detached'});
+    await reserve.click();
+    const reservePicker=longPage.locator('.backdrop [aria-modal="true"]');
+    await reservePicker.locator('.q-chip[aria-label="稀有"]').click();
+    await reservePicker.getByRole('button',{name:/^确定/}).click();
+    await reservePicker.waitFor({state:'detached'});
+    await waitFor(()=>longPage.evaluate(()=>window.__layoutDocument.projects[0].factories[0].mechanics
+      .find(m=>m.id===6).mechanic.accumulator.quality==='rare'));
+    await reserve.getByText('未生效',{exact:true}).waitFor();
     await longPage.evaluate(async () => {
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
       window.__layoutDocument.projects[0].factories[0].settings.surface=null;
       await runtime.refresh();
     });
     await waitFor(async()=>await longPage.locator('[data-mechanic-id="6"] [aria-label="更换蓄电器"]').count()===1);
+    assert.equal(await reserve.getByText('未生效',{exact:true}).count(),0);
     const selectionChecks = await longPage.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       const doc = window.__layoutDocument;

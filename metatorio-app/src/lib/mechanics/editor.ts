@@ -56,7 +56,7 @@ export function controls(m: Mechanic, detail: EditorFacts | null | undefined, co
   const pending = detail === undefined && !!m.machine?.id;
   const fluid = m.fluid !== undefined && (!m.machine || (installed?.fluid ?? (!pending || !!m.fluid)));
   const pickers = selectors(m.type).filter(({role}) =>
-    m[role] !== undefined && (role !== 'fluid' || fluid) && (role !== 'accumulator' || !continuous)
+    m[role] !== undefined && (role !== 'fluid' || fluid)
   );
   const fuel = m.fuel;
   const input = m.input !== undefined && (installed?.input ?? (!pending || !!m.fluid));
@@ -66,12 +66,14 @@ export function controls(m: Mechanic, detail: EditorFacts | null | undefined, co
   const fuelTemperature = fuel?.kind === 'fluid' &&
     (detail === null || (installed?.fuel === 'fluid' && (!detail?.fuel_fluid_filter || detail.fuel_fluid_filter === fuel.fluid)));
   const neighbours = m.neighbours !== undefined;
-  const accumulator = m.accumulator !== undefined;
+  // A move into orbit changes storage demand, not the editable reference.
+  // A retained accumulator still counts towards the quality ceiling.
+  const accumulator = m.accumulator === undefined ? null : continuous ? 'unused' : 'storage';
   const launch = m.launch !== undefined;
   return {
     pickers, pending, input, output, heat, acceptsFuel, fuelTemperature,
     fluid, neighbours, accumulator, launch,
     modules: m.modules !== undefined,
-    settings: !!fuel || acceptsFuel || input || output || heat !== null || neighbours || accumulator || launch,
+    settings: !!fuel || acceptsFuel || input || output || heat !== null || neighbours || !!accumulator || launch,
   };
 }

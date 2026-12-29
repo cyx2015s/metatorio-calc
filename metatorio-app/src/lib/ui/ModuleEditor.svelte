@@ -43,7 +43,7 @@
   const machineKey = $derived(JSON.stringify([runtime.prototypeKey, actions.commands.scope, entry.id, detailKind, machineId, quality]));
   let mounted = true;
   onDestroy(() => { mounted = false; });
-  let machineDetail = $state.raw<EditorFacts | null>(null);
+  let machineDetail = $state.raw<EditorFacts | null>();
   /** #15：插件塔数量/插件数量校验失败时的可见提示（原先只有 console.warn，用户看不到）。 */
   let beaconWarning = $state<string | null>(null);
   let batchBusy = $state(false);
@@ -51,7 +51,10 @@
 
   let modules = $derived(entry.mechanic.modules?.modules ?? []);
   let beacons = $derived(entry.mechanic.modules?.beacons ?? []);
-  let slotCount = $derived(Math.max(moduleSlots(machineDetail, quality) ?? 0, modules.length));
+  // A saved row may outlive the catalog or exceed the new capacity.
+  // Keep every installed module addressable for removal, even offline.
+  const capacity = $derived(moduleSlots(machineDetail ?? null, quality));
+  const visibleSlots = $derived(Math.max(capacity ?? 0, modules.length));
   /** 机器是否吃插件塔效果（EffectReceiver.uses_beacon_effects，未声明按 true）。
    *  false 时不允许添加插件塔——加了也不生效（后端同样忽略其效果与耗电）。 */
   let usesBeaconEffects = $derived(machineDetail?.uses_beacon_effects ?? true);
@@ -62,7 +65,7 @@
     const id = machineId, kind = detailKind;
     batchNotice = null;
     beaconWarning = null;
-    machineDetail = null;
+    machineDetail = id ? undefined : null;
     if (!id) return;
     let alive = true;
     untrack(() => runtime.getDeviceFacts(kind, id)).then((detail) => {
@@ -197,23 +200,34 @@
 <div class="module-editor">
   <div class="me-slots-row">
     <span class="me-label">
-      插件槽（{modules.length}/{slotCount}）
-      {#if slotCount > 0 && modules.length === 0}<span class="muted">点击空槽添加</span>{/if}
+      插件槽（{modules.length}/{capacity ?? "?"}）
+      {#if capacity == null}
+        <span class="muted">{machineDetail === undefined ? "正在读取槽位" : "设备数据不可用"}{modules.length ? "，已装插件仅可移除" : ""}</span>
+      {:else if capacity === 0}
+        <span class="muted">当前机器无插件槽{modules.length ? "，已装插件仅可移除" : ""}</span>
+      {:else if modules.length > capacity}
+        <span class="me-overflow">超出容量的 {modules.length - capacity} 个插件仅可移除</span>
+      {:else if modules.length === 0}
+        <span class="muted">点击空槽添加</span>
+      {/if}
     </span>
     <div class="me-slots">
-      {#each Array.from({ length: slotCount }) as _, i (i)}
+      {#each Array.from({ length: visibleSlots }) as _, i (i)}
         {#if i < modules.length}
+          {@const canReplace = capacity !== null && i < capacity}
+          {@const hint = canReplace ? "点击更换 · 右键移除" : "仅可移除（右键或 ×）"}
           <div class="me-slot">
             <button
               class="icon-btn"
-              aria-label={`插件槽 ${i + 1}（点击更换，右键移除）`}
-              onclick={() => onPickModule(i)}
+              aria-label={`插件槽 ${i + 1} · ${hint}`}
+              aria-disabled={!canReplace}
+              onclick={() => { if (canReplace) onPickModule(i); }}
               oncontextmenu={(event) => {
                 event.preventDefault();
                 actions.commands.setModuleSlot(entry.id, i, null).catch(() => {});
               }}
             >
-              <HoverIcon type="item" name={modules[i].id} size={24} detailKind="module" quality={modules[i].quality} hint="点击更换 · 右键移除" />
+              <HoverIcon type="item" name={modules[i].id} size={24} detailKind="module" quality={modules[i].quality} {hint} />
             </button>
             <button
               class="me-x"
@@ -228,23 +242,22 @@
           </button>
         {/if}
       {/each}
-      {#if slotCount === 0 && modules.length > 0}
-        <span class="muted">当前机器无插件槽</span>
-      {/if}
     </div>
     <div class="me-slot-actions">
-      {#if slotCount > 0}
+      {#if capacity !== null && capacity > 0}
         <button
           type="button"
           class="btn me-batch-btn"
-          disabled={batchBusy || modules.length === 0 || modules.length >= slotCount}
+          disabled={batchBusy || modules.length === 0 || modules.length >= capacity}
           title="用当前最后一个插件填满所有空槽"
           onclick={() => applyBatch("fill")}
         >填满剩余槽</button>
+      {/if}
+      {#if visibleSlots > 0 || beacons.length > 0}
         <button
           type="button"
           class="btn ghost me-batch-btn"
-          disabled={batchBusy || modules.length === 0}
+          disabled={batchBusy || (modules.length === 0 && beacons.length === 0)}
           title="清空全部机器插件及插件塔"
           onclick={() => applyBatch("clear")}
         >清空</button>
@@ -433,6 +446,9 @@
     position: relative;
     display: inline-flex;
   }
+
+  .me-overflow { color: var(--danger); }
+  .me-slot [aria-disabled="true"] { border: 1px dashed var(--line-strong); cursor: default; }
 
   .me-x {
     position: absolute;

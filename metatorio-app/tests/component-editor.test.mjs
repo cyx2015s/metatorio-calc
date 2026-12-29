@@ -81,9 +81,18 @@ test('an atomic provider choice never exposes a free machine picker', () => {
   assert.equal(selected(m,'process'), machine);
   assert.deepEqual(roles(controls(m,null,false)), ['process']);
   assert.equal(mechanicUnit(m.type),'台');
-  const solar = {type:'solar',machine,accumulator:rated('reserve')};
-  assert.deepEqual(roles(controls(solar,null,true)),['machine']);
-  assert.deepEqual(roles(controls(solar,null,false)),['machine','accumulator']);
+});
+
+test('continuous daylight changes the storage requirement, not the editable role', () => {
+  for (const accumulator of [rated('reserve','rare'), rated('')]) {
+    const solar = {type:'solar',machine:rated('panel'),accumulator};
+    for (const continuous of [false,true]) {
+      const fields = controls(solar,null,continuous);
+      assert.deepEqual(roles(fields),['machine','accumulator']);
+      assert.equal(fields.accumulator,continuous ? 'unused' : 'storage');
+      assert.equal(selected(solar,'accumulator'),accumulator);
+    }
+  }
 });
 
 test('a primary machine is displayed once, and a secondary machine is still named', () => {

@@ -25,7 +25,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
     const game = window.game = { revision: 1, generation: 7, attempts: [], pickerReads: [] };
     // The menu reads the prototype display stats. The selector requests
     // effective slot counts from the pinned World. Both see the same catalog.
-    const machineSlots = { module_slots: 2, module_slots_by_quality: { rare: 5 } };
+    const machineSlots = game.machineSlots = { module_slots: 2, module_slots_by_quality: { rare: 5 } };
     const towerSlots = { module_slots: 2, module_slots_by_quality: { rare: 3 } };
     ipc.invoke = async (command, args) => {
       if (command === 'sync_document') {
@@ -71,6 +71,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       if (game.reject) throw { code: 'invalid-config', message: '此设备不支持该插件' };
       const row = mechanic.modules.beacons[0];
       if (action['replace-config']) mechanic.modules = structuredClone(action['replace-config'].config);
+      else if (action['set-module-slot']) {
+        const { slot, module } = action['set-module-slot'];
+        if (module !== null) throw Error('expected a removal');
+        mechanic.modules.modules.splice(slot, 1);
+      }
       else if (action['set-beacon-count']) row.count = action['set-beacon-count'].count;
       else if (action['set-beacon-share']) row.share = action['set-beacon-share'].share;
       else if (action['set-beacon-module-count']) {
@@ -287,6 +292,41 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.deepEqual(repairs.map(a => a.action['set-beacon-module-count']),
     [4, 2, 0].map(count => ({ beacon: 0, module: 0, count })));
   assert.deepEqual(repairs.slice(1).map(a => a.expected.context_generation), [generation, generation]);
+
+  // The same machine can outlive its prototype or lose its quality bonus.
+  // Never inflate its advertised capacity to match an imported configuration.
+  const label = panel.locator('.me-slots-row .me-label');
+  const installed = i => panel.locator('.me-slot .icon-btn').nth(i - 1);
+  const reload = async slots => page.evaluate(async slots => {
+    const game = window.game;
+    game.offline = false;
+    game.machineSlots.module_slots_by_quality.rare = slots;
+    game.generation++;
+    await game.runtime.refresh();
+  }, slots);
+  const prior = (await attempts()).length;
+  await label.filter({hasText:'设备数据不可用'}).waitFor();
+  assert.match(await label.textContent(), /5\/\?/);
+  assert.ok(await installed(1).isDisabled());
+  await button('移除插件槽 5').click();
+  await label.filter({hasText:'4/?'}).waitFor();
+  await reload(2);
+  await label.filter({hasText:'4/2'}).waitFor();
+  assert.match(await label.textContent(), /超出容量的 2 个插件仅可移除/);
+  assert.ok(await installed(2).isEnabled());
+  assert.ok(await installed(3).isDisabled());
+  assert.ok(await button('填满剩余槽').isDisabled());
+  await button('移除插件槽 4').click();
+  await label.filter({hasText:'3/2'}).waitFor();
+  await reload(0);
+  await label.filter({hasText:'3/0'}).waitFor();
+  assert.match(await label.textContent(), /当前机器无插件槽，已装插件仅可移除/);
+  assert.equal(await panel.locator('.me-slot .icon-btn[aria-disabled="true"]').count(), 3);
+  assert.equal(await button('填满剩余槽').count(), 0);
+  await button('移除插件槽 2').click();
+  await label.filter({hasText:'2/0'}).waitFor();
+  assert.deepEqual((await attempts()).slice(prior).map(a => a.action['set-module-slot']),
+    [4, 3, 1].map(slot => ({ slot, module: null })));
   assert.deepEqual(errors, []);
   console.log('Atomic module editor passed: factory and universe, quality slots, focus guards and delayed responses.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

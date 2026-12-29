@@ -259,14 +259,17 @@
           {@const value = selected(entry.mechanic, picker.role)}
           {@const name = typeof value === "string" ? value : value?.id}
           {@const quality = typeof value === "object" ? value.quality : undefined}
-          {@const label = index === 0 ? '更换' + kindText + '：' + (primaryLabel || '未设置')
+          {@const unused = picker.role === "accumulator" && fields.accumulator === "unused"}
+          {@const label = unused ? picker.title + '（持续日照，不参与配平）'
+            : index === 0 ? '更换' + kindText + '：' + (primaryLabel || '未设置')
             : picker.role === "machine" ? '更换机器：' + (machineLabel || '未选择')
             : picker.role === "fluid" ? '更换流体：' + (fluidLabel || '未选择')
             : picker.role === "accumulator" ? "更换蓄电器" : picker.title}
-          <button class="icon-btn" class:primary={index === 0} class:machine-button={index > 0 && picker.role === "machine"}
+          <button class="icon-btn" class:unused class:primary={index === 0} class:machine-button={index > 0 && picker.role === "machine"}
             data-component={picker.role} aria-label={label} onclick={() => onPick(picker.role)}>
             <HoverIcon type={iconTypeForKind(picker.catalog)} name={name || "+"} {quality}
               size={24} detailKind={name ? picker.catalog : undefined} hint={name ? label : undefined} />
+            {#if unused}<small>未生效</small>{/if}
           </button>
         {/if}
       {/each}
@@ -369,31 +372,16 @@
                 </label>
               {/if}
               {#if fields.accumulator}
-                {#if !solarContinuous}<button
-                  class="icon-btn"
-                  class:empty={!entry.mechanic.accumulator?.id}
-                  aria-label={entry.mechanic.accumulator?.id
-                    ? `蓄电器：${runtime.localizedName("entity", entry.mechanic.accumulator.id)} · 点击更换`
-                    : "选择蓄电器"}
-                  onclick={() => onPick("accumulator")}
-                >
-                  <HoverIcon
-                    type="entity"
-                    name={entry.mechanic.accumulator?.id || "accumulator"}
-                    size={24}
-                    detailKind={entry.mechanic.accumulator?.id ? "accumulator" : undefined}
-                    quality={entry.mechanic.accumulator?.quality}
-                    hint={entry.mechanic.accumulator?.id ? "点击更换蓄电器" : undefined}
-                  />
-                </button>
+                {@const id = entry.mechanic.accumulator?.id}
                 <span class="sub">
-                  {entry.mechanic.accumulator?.id
-                    ? runtime.localizedName("entity", entry.mechanic.accumulator.id)
-                    : "选择蓄电器"}
-                </span>{/if}
+                  蓄电器 · {id ? runtime.localizedName("entity", id) || id : "未设置"}
+                  {#if fields.accumulator === "unused"}
+                    · 持续日照下不参与配平{id ? "，保留的品质仍计入品质上限" : ""}
+                  {/if}
+                </span>
                 {#if solarBalanceInfo}
                   <span class="sub solar-balance" title={`峰值 ${compactNumber(solarBalanceInfo.peak_power)} J/s · 周期 ${solarBalanceInfo.cycle_seconds}s`}>
-                    {#if solarContinuous}
+                    {#if fields.accumulator === "unused"}
                       持续发电 {compactNumber(solarBalanceInfo.average_power)} W · 无需蓄电器
                     {:else}
                       平均 {compactNumber(solarBalanceInfo.average_power)} W
@@ -529,6 +517,7 @@
   .configuration, .metadata { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
   .configuration :global(.location-picker) { width: 28px; height: 28px; padding: 2px; overflow: hidden; }
   .primary, .machine-button { flex: 0 0 auto; width: 28px; height: 28px; }
+  .icon-btn.unused { width: auto; gap: 3px; padding-right: 4px; border: 1px dashed var(--line-strong); }
   .kind-label {
     flex: 0 0 auto;
     color: var(--muted);
