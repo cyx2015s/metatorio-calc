@@ -19,7 +19,8 @@ fn game(row: Value) -> Runtime {
             "modded-node":{"category":"custom-ore","minable":{"mining_time":1,"result":"part"}},
             "bare":{"minable":{"mining_time":1,"result":"part"}}
         },
-        "fluid":{"water":{"default_temperature":15},"steam":{"default_temperature":15,"max_temperature":500}},
+        // A working medium for inside heating must admit a positive step.
+        "fluid":{"water":{"default_temperature":15,"max_temperature":100},"steam":{"default_temperature":15,"max_temperature":500}},
         "burner-generator":{"wheel":{"max_power_output":"10MW",
             "burner":{"type":"burner","fuel_inventory_size":1,"fuel_categories":["chemical"]},
             "energy_source":{"type":"electric","usage_priority":"secondary-output"}}},

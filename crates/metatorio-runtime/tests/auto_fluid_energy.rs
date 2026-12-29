@@ -313,3 +313,5 @@ mod metric_grades;
 mod selection;
 #[path = "auto_fluid_energy/thermal.rs"]
 mod thermal;
+#[path = "auto_fluid_energy/working.rs"]
+mod working;

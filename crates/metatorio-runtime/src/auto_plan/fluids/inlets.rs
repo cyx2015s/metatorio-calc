@@ -2,6 +2,7 @@
 //! A fixed filter is a direct lookup. Open devices work with the current
 //! catalogue (including retirements), even when a carrier is made on site.
 use super::*;
+use metatorio_core::energy::GeneratorWindow;
 use metatorio_data::store::AIndexMap;
 
 type Bounded<'a> = (&'a str, &'a FluidComponent, [f64; 2]);
@@ -10,7 +11,7 @@ pub(super) fn energy<'a>(
     store: &'a PrototypeStore,
     s: &'a FluidEnergySource,
 ) -> impl Iterator<Item = Bounded<'a>> + use<'a> {
-    let filter = s.fluid_box.filter.as_deref().filter(|v| !v.is_empty());
+    let filter = s.fluid_box.filter();
     store
         .matching_fluids(filter)
         .filter_map(move |(name, f)| Some((name, f, fluid_energy_bounds(s, name, f)?)))
@@ -22,23 +23,20 @@ pub(super) fn generator<'a>(
     store: &'a PrototypeStore,
     g: &'a GeneratorComponent,
     selected: Option<&str>,
-) -> Result<impl Iterator<Item = Bounded<'a>> + use<'a>, &'static str> {
-    let filter = g.fluid_box.filter.as_deref().or(selected);
+) -> Result<
+    impl Iterator<Item = (&'a str, &'a FluidComponent, GeneratorWindow)> + use<'a>,
+    &'static str,
+> {
+    let filter = g
+        .fluid_box
+        .filter()
+        .or(selected.filter(|id| !id.is_empty()));
     if filter.is_none() && g.max_power_output.is_none() {
         return Err("没有指定流体过滤器或额定功率 max_power_output");
     }
-    Ok(store.matching_fluids(filter).filter_map(move |(name, f)| {
-        let [lo, hi] = f.input_bounds(g.minimum_input_temperature, g.maximum_input_temperature);
-        let inert = g.burns_fluid && f.fuel_value().amount <= 0.;
-        let can_generate = !inert
-            && (g.burns_fluid || hi > f.default_temperature)
-            && g.energy_source
-                .output_flow_limit
-                .is_none_or(|p| p.amount > 0.);
-        let can_discard =
-            g.destroy_non_fuel_fluid && (inert || (!g.burns_fluid && lo <= f.default_temperature));
-        (lo <= hi && (can_generate || can_discard)).then_some((name, f, [lo, hi]))
-    }))
+    Ok(store
+        .matching_fluids(filter)
+        .filter_map(move |(name, f)| Some((name, f, GeneratorWindow::new(g, name, f)?))))
 }
 
 impl LocalInputs<'_> {
@@ -53,10 +51,8 @@ impl LocalInputs<'_> {
         let Ok(inlets) = generator(store, g, None) else {
             return;
         };
-        for (name, f, bounds) in inlets {
-            let Some([lo, hi]) = Temperature::range(bounds) else {
-                continue;
-            };
+        for (name, f, window) in inlets {
+            let [lo, hi] = window.grades;
             let mut add = |temperature| {
                 out.push(LocalActivity::generator(
                     metatorio_core::GeneratorMechanic {
@@ -72,13 +68,10 @@ impl LocalInputs<'_> {
             }
             // Disposing of cold fluid is a real sink, including when the
             // electrical port is shut. Never round a fractional default to it.
-            if g.destroy_non_fuel_fluid && f64::from(lo) == f.default_temperature {
+            if window.consumes_low && f64::from(lo) == f.default_temperature {
                 add(Some(lo));
             }
-            if g.energy_source
-                .output_flow_limit
-                .is_some_and(|p| p.amount <= 0.)
-            {
+            if !window.consumes_high {
                 continue;
             }
             // The rated temperature is not an inlet limit. Retain, for

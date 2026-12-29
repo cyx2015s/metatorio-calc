@@ -314,6 +314,14 @@ impl MiningDrillComponent {
     }
 }
 
+impl crate::FluidBox {
+    /// An empty optional filter in a partial dump names no fluid. Treat
+    /// it consistently in row inspection, enumeration and physical output.
+    pub fn filter(&self) -> Option<&str> {
+        self.filter.as_deref().filter(|id| !id.is_empty())
+    }
+}
+
 // ── FluidComponent ────────────────────────────────────────────────
 impl FluidComponent {
     /// 默认(schema): value of `default_temperature`
@@ -733,8 +741,7 @@ impl GeneratorComponent {
         );
         if self
             .fluid_box
-            .filter
-            .as_deref()
+            .filter()
             .is_some_and(|name| name != fluid_name)
             || !(lo..=hi).contains(&temperature)
         {
@@ -824,7 +831,7 @@ impl BoilerComponent {
     /// clamps the target to the chosen fluid at run time.
     pub fn separate_target(&self, output: &FluidComponent) -> Option<f64> {
         let target = self.target_temperature?;
-        if self.fluid_box.filter.is_none() && self.output_fluid_box.filter.is_none() {
+        if self.fluid_box.filter().is_none() && self.output_fluid_box.filter().is_none() {
             return Some(target.min(output.max_temperature()));
         }
         // Some archived, partial dumps omit the product's maximum entirely.

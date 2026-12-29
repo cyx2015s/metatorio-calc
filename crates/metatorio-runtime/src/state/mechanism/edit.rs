@@ -177,6 +177,12 @@ impl Production<'_> {
         let row = self.local()?;
         if let Some(store) = self.store {
             crate::validate::check_inlet(store, self.id, row, &fluid)?;
+            if !row.accepts_working_fluid(store, &fluid) {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "机制 {} 的设备在可用温区内无法使用流体 {fluid}",
+                    self.id.0
+                )));
+            }
         }
         match row.kind {
             Kind::Generator if !row.has_working_fluid(self.store) => Err(

@@ -2,27 +2,51 @@
 //! this to decide whether a document changed. Inherited choices stay
 //! inherited and dormant selections remain available after a move.
 use super::{MechanicComponents, MechanicKind};
-use crate::Context;
+use crate::{
+    Context,
+    energy::{BoilerWindow, GeneratorWindow},
+};
 use metatorio_data::{
     BoilerComponent, FluidComponent, FusionGeneratorComponent, GeneratorComponent, Temperature,
     store::{PrototypeGroup, PrototypeStore},
     types::BoilerMode,
 };
 
+#[derive(Clone, Copy)]
 enum Inlet<'s> {
     Boiler(&'s BoilerComponent),
     Generator(&'s GeneratorComponent),
 }
 
 impl<'s> Inlet<'s> {
-    fn fixed(&self) -> Option<&'s String> {
+    fn fixed(self) -> Option<&'s str> {
         match self {
             Self::Boiler(b) => &b.fluid_box,
             Self::Generator(g) => &g.fluid_box,
         }
-        .filter
-        .as_ref()
-        .filter(|v| !v.is_empty())
+        .filter()
+    }
+
+    // Partial catalogs can describe the shape of a port without giving
+    // the device a throughput. Keep those drafts editable by filter.
+    fn has_throughput(self) -> bool {
+        match self {
+            Self::Boiler(b) => b.energy_consumption.amount > 0.,
+            Self::Generator(g) => g.fluid_usage_per_tick > 0.,
+        }
+    }
+
+    fn accepts(self, store: &PrototypeStore, name: &str, fluid: &FluidComponent) -> bool {
+        if self.fixed().is_some_and(|id| name != id) {
+            return false;
+        }
+        if !self.has_throughput() {
+            return true;
+        }
+        match self {
+            Self::Boiler(b) => BoilerWindow::new(store, b, fluid).is_ok(),
+            Self::Generator(g) => GeneratorWindow::new(g, name, fluid).is_some(),
+        }
     }
 
     // Compare settings, never net flow vectors. For example an unrestricted
@@ -59,7 +83,36 @@ impl MechanicComponents<'_> {
     }
 
     pub fn inlet_filter<'s>(self, store: &'s PrototypeStore) -> Option<&'s str> {
-        self.working_inlet(store)?.fixed().map(String::as_str)
+        self.working_inlet(store)?.fixed()
+    }
+
+    /// None means the port imposes no known name constraint. An empty
+    /// iterator means no installed carrier admits a physical operating point.
+    pub fn working_fluids<'s>(
+        self,
+        store: &'s PrototypeStore,
+    ) -> Option<impl Iterator<Item = &'s str> + use<'s>> {
+        let inlet = self.working_inlet(store)?;
+        if !inlet.has_throughput() && inlet.fixed().is_none() {
+            return None;
+        }
+        Some(
+            store
+                .matching_fluids(inlet.fixed())
+                .filter_map(move |(name, f)| inlet.accepts(store, name, f).then_some(name)),
+        )
+    }
+
+    /// A single manual choice uses the same test without scanning a
+    /// catalog. The name establishes a carrier even for an open, unrated
+    /// generator. Auto discovery has no such witness and needs a rating.
+    pub fn accepts_working_fluid(self, store: &PrototypeStore, name: &str) -> bool {
+        self.working_inlet(store).is_none_or(|inlet| {
+            store
+                .get(PrototypeGroup::Fluid, name)
+                .and_then(|r| r.component::<FluidComponent>())
+                .is_some_and(|fluid| inlet.accepts(store, name, fluid))
+        })
     }
 
     /// Compare the effective choices, never the net coefficients or cost.
@@ -131,20 +184,20 @@ impl MechanicComponents<'_> {
         let Some(inlet) = self.working_inlet(store) else {
             return false;
         };
-        if let Some(fixed) = inlet.fixed() {
-            for row in [&mut a, &mut b] {
-                if row.fluid.is_some_and(String::is_empty) {
-                    row.fluid = Some(fixed);
-                }
-            }
-        }
-        if a.fluid != b.fluid {
+        let (Some(left), Some(right)) = (a.fluid.take(), b.fluid.take()) else {
+            return false;
+        };
+        // An explicit name and an empty setting can agree only when
+        // the device itself fixes the carrier.
+        let fixed = inlet.fixed().unwrap_or("");
+        let left = if left.is_empty() { fixed } else { left };
+        let right = if right.is_empty() { fixed } else { right };
+        if left != right {
             return false;
         }
         if a.input != b.input || a.output != b.output {
-            let Some(fluid) = a
-                .fluid
-                .and_then(|name| store.get(PrototypeGroup::Fluid, name))
+            let Some(fluid) = store
+                .get(PrototypeGroup::Fluid, left)
                 .and_then(|r| r.component::<FluidComponent>())
             else {
                 return false;

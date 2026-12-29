@@ -3,6 +3,9 @@
 //! 这里仅计算一秒内的能量与污染流。机器的运行速度由调用方计算，
 //! `fulfillment` 用来表达燃料流量或热缓冲器每刻可用能量对机器速度的限制。
 
+mod working;
+pub use working::{BoilerWindow, GeneratorWindow};
+
 use crate::Temperature;
 use crate::context::Context;
 use crate::dual_var::DualVar;

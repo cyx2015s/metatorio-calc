@@ -1,55 +1,8 @@
 //! A working-fluid inlet is distinct from the boiler's fuel inlet. Enumerate
 //! both from their own boxes, then bind energy and heat-network choices.
 use super::*;
-use metatorio_core::BoilerMechanic;
+use metatorio_core::{BoilerMechanic, energy::BoilerWindow};
 use metatorio_data::{store::AIndexMap, types::BoilerMode};
-
-/// An outlet with its own filter can have a different heat capacity and
-/// temperature range. The completely open case follows the incoming fluid.
-fn separate_target(
-    store: &PrototypeStore,
-    b: &BoilerComponent,
-    fluid: &FluidComponent,
-) -> Result<Temperature, &'static str> {
-    let product = if let Some(out) = b.output_fluid_box.filter.as_deref() {
-        store
-            .get(PrototypeGroup::Fluid, out)
-            .and_then(|r| r.component::<FluidComponent>())
-            .ok_or("找不到出口流体")?
-    } else {
-        fluid
-    };
-    let t = b
-        .separate_target(product)
-        .ok_or("缺少目标温度，或目标超出出口流体的温区")?;
-    Temperature::new(t).ok_or("出口温度必须是有限数")
-}
-
-/// A fixed outlet can be served by one exact inlet grade. Inside the
-/// working box both ends of a strictly increasing step must fit.
-struct Window {
-    grades: [Temperature; 2],
-    separate: Option<Temperature>,
-}
-
-fn window(
-    store: &PrototypeStore,
-    b: &BoilerComponent,
-    f: &FluidComponent,
-) -> Result<Window, &'static str> {
-    let [lo, hi] = f.input_bounds(b.minimum_input_temperature, b.maximum_input_temperature);
-    let grades = Temperature::range([lo, hi]).ok_or("无有效入口温区")?;
-    let separate = match b.mode() {
-        BoilerMode::OutputToSeparatePipe => Some(separate_target(store, b, f)?),
-        BoilerMode::HeatFluidInside => {
-            if grades[0] == grades[1] {
-                return Err("在流体箱内加热需要两个不同的温度");
-            }
-            None
-        }
-    };
-    Ok(Window { grades, separate })
-}
 
 /// Inspect the working fluid independently of the energy source. A boiler
 /// with two fluid boxes can have both problems. Bound open-filter messages.
@@ -58,7 +11,7 @@ pub(super) fn working_limit(
     b: &BoilerComponent,
     selected: Option<&LocalActivity>,
 ) -> Option<String> {
-    let filter = b.fluid_box.filter.as_deref().or_else(|| {
+    let filter = b.fluid_box.filter().or_else(|| {
         selected
             .and_then(|m| m.components().fluid)
             .map(String::as_str)
@@ -69,7 +22,7 @@ pub(super) fn working_limit(
             // No physically possible heating step, even at full precision.
             return None;
         }
-        let reason = window(store, b, f).err()?;
+        let reason = BoilerWindow::new(store, b, f).err()?;
         Some((name, lo, hi, reason))
     });
     let (name, lo, hi, reason) = examples.next()?;
@@ -101,11 +54,11 @@ impl LocalInputs<'_> {
             return;
         }
         let store = ctx.prototype;
-        for (name, f) in store.matching_fluids(b.fluid_box.filter.as_deref()) {
-            let Ok(Window {
+        for (name, f) in store.matching_fluids(b.fluid_box.filter()) {
+            let Ok(BoilerWindow {
                 grades: [lo, hi],
                 separate,
-            }) = window(store, b, f)
+            }) = BoilerWindow::new(store, b, f)
             else {
                 continue;
             };

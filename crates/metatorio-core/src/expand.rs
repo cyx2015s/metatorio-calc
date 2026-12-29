@@ -945,7 +945,7 @@ fn expand_generator(
         );
     }
     let generator = record.component::<GeneratorComponent>()?;
-    let fluid_name = generator.fluid_box.filter.as_deref().unwrap_or(fluid);
+    let fluid_name = generator.fluid_box.filter().unwrap_or(fluid);
     let fluid = fluid_record(ctx, fluid_name)?;
     let temperature = fluid_inlet(
         fluid,
@@ -1027,7 +1027,7 @@ fn expand_boiler(fields: &MechanicComponents<'_>, ctx: &Context) -> Option<Flow>
         .prototype
         .entity(&device.id)
         .and_then(|record| record.component::<BoilerComponent>())?;
-    let input_name = boiler.fluid_box.filter.as_deref().unwrap_or(fields.fluid?);
+    let input_name = boiler.fluid_box.filter().unwrap_or(fields.fluid?);
     let input_fluid = fluid_record(ctx, input_name)?;
     let input_temperature = fields
         .input?
@@ -1101,11 +1101,7 @@ fn expand_boiler(fields: &MechanicComponents<'_>, ctx: &Context) -> Option<Flow>
             )?;
         }
         BoilerMode::OutputToSeparatePipe => {
-            let output_name = boiler
-                .output_fluid_box
-                .filter
-                .as_deref()
-                .unwrap_or(input_name);
+            let output_name = boiler.output_fluid_box.filter().unwrap_or(input_name);
             let output_fluid = fluid_record(ctx, output_name)?;
             let output = boiler.heating_output(input_fluid, output_fluid, input_temperature)?;
             add_fluid_interval(

@@ -9,8 +9,7 @@ use metatorio_core::{
     modules::ModuleHost,
 };
 use metatorio_data::{
-    BoilerComponent, GeneratorComponent, MiningDrillComponent, ModuleComponent,
-    ResourceEntityComponent,
+    MiningDrillComponent, ModuleComponent, ResourceEntityComponent,
     store::{PrototypeGroup, PrototypeStore},
 };
 
@@ -150,7 +149,7 @@ impl MechanicPicker {
     }
 
     /// Some(empty) excludes every entry. None means no name filter is
-    /// required (for example, a boiler without a working-fluid filter).
+    /// required (for example, a draft without a selected device).
     pub fn options(
         self,
         store: &PrototypeStore,
@@ -264,24 +263,15 @@ impl MechanicPicker {
                     }));
                 }
                 let name = machine()?;
-                let filter = match row.kind {
-                    MechanicKind::Generator => {
-                        if category::generator(store, name)?.is_some() {
-                            return Err(missing());
-                        }
-                        store
-                            .entity(name)
-                            .and_then(|r| r.component::<GeneratorComponent>())
-                            .and_then(|g| g.fluid_box.filter.as_ref())
-                    }
-                    MechanicKind::Boiler => store
-                        .entity(name)
-                        .and_then(|r| r.component::<BoilerComponent>())
-                        .and_then(|b| b.fluid_box.filter.as_ref()),
-                    _ => return Err(missing()),
-                };
-                return Ok(filter.filter(|s| !s.is_empty()).map(|id| Choices::Fluid {
-                    names: vec![id.clone()],
+                if row.kind == MechanicKind::Generator
+                    && category::generator(store, name)?.is_some()
+                {
+                    return Err(missing());
+                }
+                return Ok(row.working_fluids(store).map(|carriers| {
+                    let mut names: Vec<_> = carriers.map(str::to_owned).collect();
+                    names.sort_unstable();
+                    Choices::Fluid { names }
                 }));
             }
         }))
