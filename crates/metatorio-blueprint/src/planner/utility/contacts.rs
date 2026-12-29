@@ -69,7 +69,8 @@ pub(crate) fn circuits(
             .collect::<Vec<_>>();
         for port in boxes {
             let mut candidates = flows.iter().enumerate().filter(|(_, p)| {
-                (p.rate > 0.) == port.output
+                p.role == port.role
+                    && (p.rate > 0.) == port.output
                     && matches!(&p.flow, DualVar::Fluid { name, .. }
                     if port.filter.as_ref().is_none_or(|k| k == name))
             });

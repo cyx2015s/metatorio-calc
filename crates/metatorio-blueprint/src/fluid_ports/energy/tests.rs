@@ -1,5 +1,5 @@
 use super::*;
-use metatorio_core::{IdWithQuality, RecipeMechanic, Temperature};
+use metatorio_core::{Fuel, IdWithQuality, RecipeMechanic, Temperature};
 use serde_json::json;
 
 fn id(name: &str) -> IdWithQuality {
@@ -98,27 +98,18 @@ fn energy_boxes_are_disjoint_from_recipe_storage_in_both_directions() {
     assert!(ids("acid", Kind::Output).is_empty());
     assert_eq!(ports.box_for_port("unit", 2), ports.box_for_port("unit", 3));
     assert_ne!(ports.box_for_port("unit", 0), ports.box_for_port("unit", 2));
-    let rm = |name: &str| RecipeMechanic {
-        machine: id("unit"),
-        recipe: id("cycle"),
-        fuel: Some(Fuel::Fluid {
-            fluid: name.into(),
-            temperature: None,
-        }),
-        ..Default::default()
-    };
     ports
-        .check_energy(MechanicComponents::recipe(&rm("steam")), &store)
+        .check_energy("unit", "cycle", "steam", &store)
         .unwrap();
     assert!(
         ports
-            .check_energy(MechanicComponents::recipe(&rm("acid")), &store)
+            .check_energy("unit", "cycle", "acid", &store)
             .unwrap_err()
             .contains("过滤")
     );
     assert!(
         ports
-            .check_energy(MechanicComponents::recipe(&rm("water")), &store)
+            .check_energy("unit", "cycle", "water", &store)
             .unwrap_err()
             .contains("独立管口")
     );
@@ -175,20 +166,8 @@ fn unsupported_energy_connections_never_fall_back_to_a_recipe_inlet() {
         }}});
         let p = FluidPortRegistry::from_raw_dump(&raw);
         assert!(p.input_port_for_recipe("unit", "dry", "steam", 0).is_none());
-        let rm = RecipeMechanic {
-            machine: id("unit"),
-            recipe: id("dry"),
-            fuel: Some(Fuel::Fluid {
-                fluid: "steam".into(),
-                temperature: Some(165.into()),
-            }),
-            ..Default::default()
-        };
         let err = p
-            .check_energy(
-                MechanicComponents::recipe(&rm),
-                &PrototypeStore::load(&raw).unwrap(),
-            )
+            .check_energy("unit", "dry", "steam", &PrototypeStore::load(&raw).unwrap())
             .unwrap_err();
         assert!(err.contains("能源入口") && err.contains("steam"), "{err}");
     }

@@ -1,6 +1,8 @@
 //! The only test data shared with the material router are the prototype
 //! catalog, LP harness and a mixed-site fixture. There is no recipe in the
 //! standalone factories.
+mod energy;
+
 use super::*;
 use crate::{
     Blueprint, Planner, ProductionDemand, Proposal, build_with_planners, schema::BlueprintEntity,

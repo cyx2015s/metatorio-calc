@@ -5,6 +5,13 @@ use crate::{dual_var::DualVar, prim_var::Flow, process::FrozenProcess};
 
 pub(crate) trait FlowSink {
     fn add(&mut self, key: DualVar, amount: f64);
+    /// Material entering or leaving the separate fuel interface. It
+    /// participates normally in LP balance and gross item handling.
+    #[inline]
+    fn fuel(&mut self, key: DualVar, amount: f64) {
+        self.add(key, amount);
+    }
+
     fn scale(&mut self, factor: f64);
 }
 
@@ -67,7 +74,27 @@ impl FlowSink for Balance {
     }
 }
 
-impl ActivityFlow for [Flow; 2] {
+/// Signed material events per unit activity. The working port and the
+/// energy source can consume the very same fluid at the same temperature.
+/// Only consumers that do not care about connections may combine them.
+#[derive(Debug, Default)]
+pub struct PhysicalFlows {
+    /// Inputs, outputs, utilities and abstract energy, before assignment.
+    pub working: [Flow; 2],
+    /// Concrete fuel inlets and spent products, in event order.
+    pub fuel: Vec<(DualVar, f64)>,
+}
+
+impl PhysicalFlows {
+    pub fn into_combined(mut self) -> [Flow; 2] {
+        for (key, rate) in self.fuel {
+            self.working[usize::from(rate > 0.)].add(key, rate);
+        }
+        self.working
+    }
+}
+
+impl ActivityFlow for PhysicalFlows {
     fn process(mode: &FrozenProcess) -> Self {
         let (mut inputs, mut outputs): (Flow, Flow) = mode
             .net
@@ -78,20 +105,32 @@ impl ActivityFlow for [Flow; 2] {
             inputs.insert(key.clone(), *input);
             outputs.insert(key.clone(), *output);
         }
-        [inputs, outputs]
+        Self {
+            working: [inputs, outputs],
+            fuel: Vec::new(),
+        }
     }
 }
 
-impl FlowSink for [Flow; 2] {
+impl FlowSink for PhysicalFlows {
     fn add(&mut self, key: DualVar, amount: f64) {
-        self[usize::from(amount > 0.)].add(key, amount)
+        self.working[usize::from(amount > 0.)].add(key, amount)
+    }
+
+    fn fuel(&mut self, key: DualVar, amount: f64) {
+        if amount != 0. {
+            self.fuel.push((key, amount));
+        }
     }
 
     fn scale(&mut self, factor: f64) {
-        self[0].scale(factor);
-        self[1].scale(factor);
+        self.working[0].scale(factor);
+        self.working[1].scale(factor);
         if factor < 0. {
-            self.swap(0, 1);
+            self.working.swap(0, 1);
+        }
+        for (_, rate) in &mut self.fuel {
+            *rate *= factor;
         }
     }
 }

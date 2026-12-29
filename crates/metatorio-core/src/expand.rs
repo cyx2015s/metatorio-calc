@@ -15,6 +15,7 @@ use crate::mechanic::{
 };
 use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
+pub use crate::temp_flow::PhysicalFlows;
 use crate::temp_flow::{ActivityFlow, Balance, FlowSink};
 use crate::{NORMAL_QUALITY, Temperature};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
@@ -559,6 +560,14 @@ pub fn port_flows(mechanic: &LocalActivity, ctx: &Context) -> Option<[Flow; 2]> 
 /// Gross inputs (negative) and outputs (positive), including fuel, returned
 /// materials and ambient heating. Netting these gives the solver column.
 pub fn port_flows_components(fields: MechanicComponents<'_>, ctx: &Context) -> Option<[Flow; 2]> {
+    Some(physical_flows_components(fields, ctx)?.into_combined())
+}
+
+/// Keep the energy-source material ports apart from the working ports.
+pub fn physical_flows_components(
+    fields: MechanicComponents<'_>,
+    ctx: &Context,
+) -> Option<PhysicalFlows> {
     if !fields.valid_shape() {
         return None;
     }

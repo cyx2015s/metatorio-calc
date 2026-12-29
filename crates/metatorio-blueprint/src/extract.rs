@@ -436,6 +436,17 @@ pub(crate) fn material_plan(
                 sol.mechanic.0
             )));
         }
+        // The material router indexes pipes by name and direction. Its
+        // limits must not reject the demand for a different planner.
+        for (flow, rate) in &row.flows.fuel {
+            if *rate < 0.
+                && let DualVar::Fluid { name, .. } = flow
+            {
+                proto_meta
+                    .check_energy(&machine.id, &recipe.id, name, store)
+                    .map_err(ExtractError::Fuel)?;
+            }
+        }
         onsite.push(sol.mechanic);
         let mut item_inputs = Vec::new();
         let mut item_outputs = Vec::new();
@@ -491,9 +502,10 @@ pub(crate) fn material_plan(
         let (local, beacon) = recipe_beacon(recipe, machine, modules, store)?.unzip();
 
         if !options.search.fixed_beacons
+            && row.flows.fuel.is_empty()
             && let Some(field) = local.or(nearby)
             && let Some(mut profile) =
-                capacity::Exposure::new(row.mechanic, &row.flows, &ctx, field)
+                capacity::Exposure::new(row.mechanic, &row.flows.working, &ctx, field)
         {
             if let Some(max) = proto_meta.receiver_limit_for(&machine.id, &field.beacon.id) {
                 profile.limit_receivers(max);
@@ -1053,7 +1065,6 @@ pub(crate) fn expanded_rows<'a>(
     factory: &'a FactoryFrame,
     mechanics: &'a [metatorio_runtime::solve::MechanicSolution],
     ctx: &Context<'_>,
-    ports: &FluidPortRegistry,
 ) -> Result<Vec<crate::ProductionRow<'a>>, ExtractError> {
     // Resolve identities like the LP and its workload audit. Walk the
     // solution, not the lookup table, to preserve attribution order.
@@ -1123,17 +1134,16 @@ pub(crate) fn expanded_rows<'a>(
                 .map_err(ExtractError::Mechanic)?;
             }
             fuel::check_recipe(recipe, machine, mechanic.fuel.and_then(Option::as_ref), ctx)?;
-            ports
-                .check_energy(mechanic, ctx.prototype)
-                .map_err(ExtractError::Fuel)?;
         }
         let flows =
-            metatorio_core::expand::port_flows_components(mechanic, ctx).ok_or_else(|| {
+            metatorio_core::expand::physical_flows_components(mechanic, ctx).ok_or_else(|| {
                 ExtractError::Mechanic(format!("机制 #{} 无法展开实际端口", sol.mechanic.0))
             })?;
         if flows
+            .working
             .iter()
             .flat_map(|flow| flow.values())
+            .chain(flows.fuel.iter().map(|(_, rate)| rate))
             .any(|r| !r.is_finite())
         {
             return Err(ExtractError::Mechanic(format!(
@@ -1157,10 +1167,9 @@ pub(crate) fn physical_rows<'a>(
     factory: &FactoryFrame,
     balances: &[metatorio_runtime::solve::FlowBalance],
     ctx: &Context<'_>,
-    ports: &FluidPortRegistry,
 ) -> Result<PhysicalRows<'a>, ExtractError> {
     let mut fuel_assignments = Vec::new();
-    fuel::restore_fluid_inputs(&mut active, ports, ctx, &mut fuel_assignments)?;
+    fuel::restore_fluid_inputs(&mut active, ctx, &mut fuel_assignments)?;
     let inferred_fuels = fuel::assign(&mut active, factory, balances, ctx, &mut fuel_assignments)?;
     Ok(PhysicalRows {
         rows: active,

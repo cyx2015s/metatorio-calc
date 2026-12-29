@@ -90,8 +90,8 @@ pub(super) fn resolve<'a>(
         let key = DualVar::Item(item.clone());
         if rows
             .iter()
-            .flat_map(|r| &r.flows)
-            .any(|f| f.get(&key).is_some_and(|&v| v > 0.))
+            .flat_map(|r| r.ports())
+            .any(|(k, v)| k == &key && v > 0.)
             || factory.targets.iter().any(|t| t.flow == key)
             || factory
                 .target_expressions

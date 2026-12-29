@@ -244,6 +244,7 @@ export type ActivityPort = ActivityPort_Serialize | ActivityPort_Deserialize;
  *  can both be present (e.g. catalysts). Never key this by display text.
  */
 export type ActivityPort_Deserialize = {
+	role?: PortRole,
 	flow: DualVar_Deserialize,
 	rate: number | null,
 };
@@ -253,6 +254,7 @@ export type ActivityPort_Deserialize = {
  *  can both be present (e.g. catalysts). Never key this by display text.
  */
 export type ActivityPort_Serialize = {
+	role: PortRole,
 	flow: DualVar_Serialize,
 	rate: number | null,
 };
@@ -4113,6 +4115,12 @@ export type PlanningPreferences_Serialize = {
 	enumerate_modules: IdWithQuality[],
 	enumerate_beacons: AutoBeaconPlan_Serialize[],
 };
+
+/**
+ *  Identifies the equipment interface before a layout is chosen. The
+ *  sign distinguishes an inlet from a return on either interface.
+ */
+export type PortRole = "operation" | "fuel";
 
 export type PreviewRequest = PreviewRequest_Serialize | PreviewRequest_Deserialize;
 

@@ -9,7 +9,7 @@ use crate::{
 };
 use metatorio_core::{
     BeaconConfig, Context, DualVar, Flow, IdWithQuality, ModuleConfig,
-    expand::{RecipeTerms, recipe_port_flows_components},
+    expand::{RecipeTerms, physical_flows_components},
     mechanic::MechanicComponents,
 };
 use metatorio_data::{BeaconComponent, CraftingMachineComponent, types::EnergySource};
@@ -101,7 +101,7 @@ impl Energy {
         let Some(config) = source.mechanic.modules else {
             return Err(err());
         };
-        let [inputs, outputs] = &source.flows;
+        let [inputs, outputs] = &source.flows.working;
         let mut installed = ModuleConfig {
             modules: config.modules.clone(),
             beacons: Vec::new(),
@@ -130,8 +130,26 @@ impl Energy {
             modules: Some(&installed),
             ..source.mechanic
         };
-        let (a, z) = recipe_port_flows_components(tuned, ctx).ok_or_else(err)?;
+        let tuned_flows = physical_flows_components(tuned, ctx).ok_or_else(err)?;
+        let [a, z] = tuned_flows.working;
         let ratio = material_ratios([inputs, outputs], [&a, &z]).ok_or_else(err)?;
+        // Check the independent energy inlet and spent products at the
+        // proposed duty, even when the recipe uses the same materials.
+        let fuel = &source.flows.fuel;
+        if fuel.len() != tuned_flows.fuel.len()
+            || fuel
+                .iter()
+                .zip(&tuned_flows.fuel)
+                .any(|((k, q), (k2, q2))| {
+                    let expected = q * ratio;
+                    k != k2
+                        || !expected.is_finite()
+                        || !q2.is_finite()
+                        || (expected - q2).abs() > 1e-9 * expected.abs()
+                })
+        {
+            return Err(err());
+        }
         if !(ratio > 0. && duty > 0.) || (ratio - claimed).abs() > 1e-8 * ratio {
             return Err(err());
         }
@@ -225,6 +243,7 @@ impl Energy {
         }
         if power.abs() > 1e-7 {
             report.changes.push(ActivityPort {
+                role: crate::PortRole::Operation,
                 flow: DualVar::Electricity,
                 rate: power,
             });
@@ -236,6 +255,7 @@ impl Energy {
             }
             if rate != 0. {
                 report.changes.push(ActivityPort {
+                    role: crate::PortRole::Operation,
                     flow: DualVar::Pollution { name },
                     rate,
                 });

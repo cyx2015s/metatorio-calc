@@ -2,7 +2,6 @@
 //! fluid outlet have their own storages, independent of recipe fluid boxes.
 use super::{FluidPortDef, FluidPortKind as Kind, FluidPortRegistry, connection};
 use crate::{Blueprint, FactoryPlan};
-use metatorio_core::{Fuel, mechanic::MechanicComponents};
 use metatorio_data::{
     CraftingMachineComponent, FluidComponent, SpentFluidSpecification,
     store::{PrototypeGroup, PrototypeStore},
@@ -188,21 +187,18 @@ impl FluidPortRegistry {
     /// the cause behind a generic no-route diagnostic.
     pub(crate) fn check_energy(
         &self,
-        fields: MechanicComponents<'_>,
+        machine: &str,
+        recipe: &str,
+        fluid: &str,
         store: &PrototypeStore,
     ) -> Result<(), String> {
-        let machine = &fields.machine.ok_or("缺少流体供能设备")?.id;
-        let recipe = &fields.recipe.ok_or("缺少流体供能设备的配方")?.id;
         let Some(Interface::Fluid { input, output }) = self.physical.energy.get(machine) else {
-            return Ok(());
-        };
-        let Some(Some(Fuel::Fluid { fluid, .. })) = fields.fuel else {
             return Ok(());
         };
         let check = |port: &EnergyBox, kind: Kind, label: &str, name: &str| {
             if self.recipe_uses(recipe, name, kind) {
                 return Err(format!(
-                    "{recipe}（{machine}）的配方与{label}都使用 {name}，当前无法从合并流量分离两个独立管口。"
+                    "{recipe}（{machine}）的配方与{label}都使用 {name}，当前布局策略无法分别布置同名流体的两个独立管口。"
                 ));
             }
             port.selected(name).map(|_| ()).map_err(|reason| {
@@ -211,9 +207,9 @@ impl FluidPortRegistry {
         };
         check(input, Kind::Input, "能源入口", fluid)?;
         if let Some(waste) = spent(store, machine, fluid) {
-            if waste.name == *fluid {
+            if waste.name == fluid {
                 return Err(format!(
-                    "{recipe}（{machine}）的能源入口与废液出口都使用 {fluid}，当前无法从净流量恢复两个独立的管口。"
+                    "{recipe}（{machine}）的能源入口与废液出口都使用 {fluid}，当前布局策略无法分别布置同名流体的两个独立管口。"
                 ));
             }
             check(output, Kind::Output, "能源废液出口", &waste.name)?;

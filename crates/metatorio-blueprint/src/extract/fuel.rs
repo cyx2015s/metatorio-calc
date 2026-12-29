@@ -186,7 +186,7 @@ pub(super) fn assign(
     let mut demands = Vec::new();
     for (row, active) in rows.iter().enumerate() {
         let before = demands.len();
-        for (key, value) in active.flows.iter().flatten() {
+        for (key, value) in active.flows.working.iter().flatten() {
             let watts = value.abs() * active.sol.amount;
             if matches!(
                 key,
@@ -314,7 +314,7 @@ pub(super) fn assign(
                 rate,
             });
             let scale = rate / rows[d.row].sol.amount;
-            for (item, amount) in source.flows.iter().flatten() {
+            for (item, amount) in source.flows.working.iter().flatten() {
                 if matches!(item, DualVar::Item(_)) {
                     extra.push((d.row, item.clone(), amount * scale));
                 }
@@ -350,12 +350,9 @@ pub(super) fn assign(
     for (i, amount) in remaining {
         rows[i].remaining = amount;
     }
-    // Combine only same-direction events. A returned fuel can be a recipe
-    // ingredient and still needs both a physical inlet and an outlet.
+    // Keep the assignment distinct even if this is also an ingredient.
     for (i, item, rate) in extra {
-        *rows[i].flows[usize::from(rate > 0.)]
-            .entry(item)
-            .or_default() += rate;
+        rows[i].flows.fuel.push((item, rate));
     }
     Ok(inferred.into_iter().collect())
 }

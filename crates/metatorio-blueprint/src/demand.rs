@@ -6,7 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use metatorio_core::{AIndexMap, Context, DualVar, Flow, GameState, mechanic::MechanicComponents};
+use metatorio_core::{
+    AIndexMap, Context, DualVar, GameState, expand::PhysicalFlows, mechanic::MechanicComponents,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, MechanicId,
@@ -38,6 +40,17 @@ pub struct FuelAssignment {
     pub rate: f64,
 }
 
+/// Identifies the equipment interface before a layout is chosen. The
+/// sign distinguishes an inlet from a return on either interface.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PortRole {
+    #[default]
+    Operation,
+    Fuel,
+}
+
 /// A row of the solved document, with material fuel allocated to its consumer.
 /// Access the stable identity and *unscaled* activity through `sol`.
 #[derive(Debug)]
@@ -46,7 +59,7 @@ pub struct ProductionRow<'a> {
     /// Borrow the solved roles, including provider identity. A present
     /// `None` fuel slot still represents an automatic physical inlet.
     pub mechanic: MechanicComponents<'a>,
-    pub(crate) flows: [Flow; 2],
+    pub(crate) flows: PhysicalFlows,
     pub(crate) remaining: f64,
     pub(crate) supplemental: Vec<(DualVar, f64)>,
 }
@@ -57,13 +70,30 @@ impl ProductionRow<'_> {
     /// Abstract item fuel has already been matched to physical inputs.
     /// An unallocated part of a fuel source keeps its own item port.
     pub fn ports(&self) -> impl Iterator<Item = (&DualVar, f64)> {
+        self.connections().map(|(_, flow, rate)| (flow, rate))
+    }
+
+    /// A single LP trade can feed multiple physical ports. Preserve the
+    /// interface even for equal grades and equal signed rates.
+    pub fn connections(&self) -> impl Iterator<Item = (PortRole, &DualVar, f64)> {
         self.flows
+            .working
             .iter()
             .flatten()
             .filter(|(flow, rate)| !(matches!(flow, DualVar::ItemFuel { .. }) && **rate < 0.))
-            .map(|(flow, rate)| (flow, rate * self.remaining))
-            .chain(self.supplemental.iter().map(|(flow, rate)| (flow, *rate)))
-            .filter(|(_, rate)| *rate != 0.)
+            .map(|(flow, rate)| (PortRole::Operation, flow, rate * self.remaining))
+            .chain(
+                self.flows
+                    .fuel
+                    .iter()
+                    .map(|(flow, rate)| (PortRole::Fuel, flow, rate * self.remaining)),
+            )
+            .chain(
+                self.supplemental
+                    .iter()
+                    .map(|(flow, rate)| (PortRole::Operation, flow, *rate)),
+            )
+            .filter(|(_, _, rate)| *rate != 0.)
     }
 
     /// A conversion row is still available for attribution, but its physical
@@ -89,7 +119,7 @@ impl ProductionRow<'_> {
             for (name, delta) in sums {
                 let key = DualVar::Pollution { name: name.into() };
                 let mut rate = CompensatedSum::default();
-                for flow in &mut self.flows {
+                for flow in &mut self.flows.working {
                     if let Some(nominal) = flow.shift_remove(&key) {
                         rate.add(nominal * self.sol.amount);
                     }
@@ -237,9 +267,9 @@ impl<'a> ProductionDemand<'a> {
             .map_err(ExtractError::TargetBalance)?;
         let transfers = result.map(|r| r.report.transfers.as_slice());
         let ctx = Context::new(store, game);
-        let rows = expanded_rows(factory, mechanics, &ctx, registry)?;
+        let rows = expanded_rows(factory, mechanics, &ctx)?;
         let unplaced_heat = Self::cooling_watts(&rows, flows, transfers)?;
-        let mut active = physical_rows(rows, factory, flows, &ctx, registry)?;
+        let mut active = physical_rows(rows, factory, flows, &ctx)?;
         for row in &mut active.rows {
             row.finish()?;
         }

@@ -7,7 +7,7 @@ pub mod catalog;
 mod demand;
 pub mod dense;
 pub use demand::{
-    BoundaryFlow, FuelAssignment, ProductionBoundary, ProductionDemand, ProductionRow,
+    BoundaryFlow, FuelAssignment, PortRole, ProductionBoundary, ProductionDemand, ProductionRow,
 };
 pub mod extract;
 pub mod fluid_ports;

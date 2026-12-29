@@ -2,11 +2,13 @@
 //! data store intentionally skips pipe_connections. Read every physical
 //! face before accepting a unit for direct contact.
 use super::{Direction, FluidPortDef, FluidPortKind, FluidPortRegistry};
+use crate::PortRole;
 use serde_json::Value;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub struct DeviceBox {
+    pub role: PortRole,
     /// Whether this box supplies the machine (negative activity port) or
     /// receives a product. Contacts on an inlet may still be bidirectional.
     pub output: bool,
@@ -59,7 +61,7 @@ fn face(conn: &Value) -> Option<FluidPortDef> {
     })
 }
 
-fn parse(raw: &Value, output: bool) -> Option<DeviceBox> {
+fn parse(raw: &Value, role: PortRole, output: bool) -> Option<DeviceBox> {
     let expected = if output { "output" } else { "input" };
     if raw["production_type"].as_str()? != expected {
         return None;
@@ -74,8 +76,14 @@ fn parse(raw: &Value, output: bool) -> Option<DeviceBox> {
         Some(value) => Some(value.as_i64()?.try_into().ok()?),
     };
     (!faces.is_empty()).then_some(DeviceBox {
+        role,
         output,
-        filter: raw["filter"].as_str().map(str::to_owned),
+        filter: match raw.get("filter") {
+            None => None,
+            Some(v) => Some(v.as_str()?)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        },
         extent,
         faces,
     })
@@ -87,9 +95,18 @@ pub(super) fn load(dump: &Value) -> HashMap<String, Vec<DeviceBox>> {
         .filter_map(|cat| dump[cat].as_object())
         .flatten()
         .filter_map(|(name, raw)| {
-            let mut boxes = vec![parse(&raw["fluid_box"], false)?];
-            if let Some(out) = raw.get("output_fluid_box") {
-                boxes.push(parse(out, true)?);
+            let mut boxes = Vec::new();
+            let mut add = |device: &Value, role| -> Option<()> {
+                boxes.push(parse(&device["fluid_box"], role, false)?);
+                if let Some(out) = device.get("output_fluid_box") {
+                    boxes.push(parse(out, role, true)?);
+                }
+                Some(())
+            };
+            add(raw, PortRole::Operation)?;
+            let source = &raw["energy_source"];
+            if source["type"] == "fluid" {
+                add(source, PortRole::Fuel)?;
             }
             Some((name.clone(), boxes))
         })

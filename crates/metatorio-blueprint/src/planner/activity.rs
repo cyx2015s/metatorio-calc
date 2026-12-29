@@ -18,6 +18,8 @@ use crate::{
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActivityPort {
+    #[serde(default)]
+    pub role: crate::PortRole,
     pub flow: DualVar,
     pub rate: f64,
 }
@@ -77,8 +79,9 @@ impl BlueprintActivity {
             contract: None,
             amount: row.remaining(),
             ports: row
-                .ports()
-                .map(|(flow, rate)| ActivityPort {
+                .connections()
+                .map(|(role, flow, rate)| ActivityPort {
+                    role,
                     flow: flow.clone(),
                     rate,
                 })

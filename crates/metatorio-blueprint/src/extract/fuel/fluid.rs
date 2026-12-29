@@ -2,10 +2,9 @@
 //! the actual receiver detects temperature limits, capacity caps, emissions
 //! and spent-fluid effects that an abstract power balance cannot establish.
 use super::{ActiveRow, Context, DualVar, ExtractError, FuelAssignment};
-use crate::FluidPortRegistry;
 use metatorio_core::{
     Flow, Fuel,
-    expand::recipe_port_flows_components,
+    expand::physical_flows_components,
     mechanic::{MechanicComponents, MechanicKind},
 };
 use metatorio_runtime::id::MechanicId;
@@ -47,7 +46,6 @@ fn same(a: &Flow, b: &Flow) -> bool {
 
 pub(crate) fn restore_fluid_inputs(
     rows: &mut [ActiveRow<'_>],
-    ports: &FluidPortRegistry,
     ctx: &Context<'_>,
     assignments: &mut Vec<FuelAssignment>,
 ) -> Result<(), ExtractError> {
@@ -58,7 +56,7 @@ pub(crate) fn restore_fluid_inputs(
             MechanicKind::FluidHeat | MechanicKind::FluidFuel
         )
     }) {
-        let [take, make] = &row.flows;
+        let [take, make] = &row.flows.working;
         let Some((liquid, &quantity)) = take
             .iter()
             .find(|(k, _)| matches!(k, DualVar::Fluid { .. }))
@@ -93,10 +91,10 @@ pub(crate) fn restore_fluid_inputs(
         return Ok(());
     }
     for row in rows.iter_mut() {
-        let (Some(recipe), Some(machine)) = (row.mechanic.recipe, row.mechanic.machine) else {
+        let (Some(None), Some(machine)) = (row.mechanic.fuel, row.mechanic.machine) else {
             continue;
         };
-        let [input, output] = &row.flows;
+        let [input, output] = &row.flows.working;
         let Some((key, &power)) = input.iter().find(|(k, v)| energy(k) && **v < 0.) else {
             continue;
         };
@@ -106,8 +104,8 @@ pub(crate) fn restore_fluid_inputs(
         };
         let problem = |reason: &str| {
             ExtractError::Fuel(format!(
-                "{}（{}）的流体供能{reason}。请在机器上指定实际燃料和温度后重新求解。",
-                recipe.id, machine.id
+                "机制 #{}（{}）的流体供能{reason}。请在机器上指定实际燃料和温度后重新求解。",
+                row.sol.mechanic.0, machine.id
             ))
         };
         if candidates.next().is_some() {
@@ -124,16 +122,17 @@ pub(crate) fn restore_fluid_inputs(
             fuel: Some(&fuel),
             ..row.mechanic
         };
-        ports
-            .check_energy(direct, ctx.prototype)
-            .map_err(ExtractError::Fuel)?;
-        let (actual, products) = recipe_port_flows_components(direct, ctx)
-            .ok_or_else(|| problem("无法按实际燃料展开"))?;
+        let actual =
+            physical_flows_components(direct, ctx).ok_or_else(|| problem("无法按实际燃料展开"))?;
         let units = -power / source.joules;
         let mut expected = input.clone();
         expected.shift_remove(key);
-        *expected.entry(source.liquid.clone()).or_default() -= units;
-        if !same(&expected, &actual) || !same(output, &products) {
+        // A large ingredient rate must not hide a discrepancy at the
+        // much smaller energy inlet. A spent output must be modelled too.
+        if !matches!(actual.fuel.as_slice(), [(liquid, rate)] if *liquid == source.liquid && close(*rate, -units))
+            || !same(&expected, &actual.working[0])
+            || !same(output, &actual.working[1])
+        {
             return Err(problem("与实际燃料展开不一致，无法确认速率、温区或副产物"));
         }
         let amount = row.sol.amount * units;
@@ -142,7 +141,7 @@ pub(crate) fn restore_fluid_inputs(
         }
         source.used.add(amount);
         source.demand.push((row.sol.mechanic, amount));
-        row.flows = [actual, products];
+        row.flows = actual;
     }
     // All supplies in a group have the same liquid, interval, heat per
     // unit and destination class. Split only the covered amount in source

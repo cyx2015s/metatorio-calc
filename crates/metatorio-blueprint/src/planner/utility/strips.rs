@@ -15,7 +15,7 @@ fn partners(activities: &[BlueprintActivity]) -> HashMap<usize, usize> {
     let mut ports = HashMap::<&DualVar, Vec<(usize, f64)>>::new();
     for (i, a) in activities.iter().enumerate() {
         for p in &a.ports {
-            if matches!(p.flow, DualVar::Fluid { .. }) {
+            if p.role == crate::PortRole::Operation && matches!(p.flow, DualVar::Fluid { .. }) {
                 ports.entry(&p.flow).or_default().push((i, p.rate));
             }
         }

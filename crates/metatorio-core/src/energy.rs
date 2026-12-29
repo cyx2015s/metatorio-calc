@@ -526,7 +526,7 @@ pub(crate) fn add_operating_flow(
                 Some(FuelSpec::Item(item_spec)) => {
                     let item = burner_item(ctx.prototype, source, item_spec.name).ok()?;
                     let burn_rate = usage / item.fuel_value().amount;
-                    flow.add(
+                    flow.fuel(
                         DualVar::Item(crate::id::IdWithQuality::new(
                             item_spec.name,
                             item_spec.quality,
@@ -534,7 +534,7 @@ pub(crate) fn add_operating_flow(
                         -burn_rate,
                     );
                     if !item.burnt_result.is_empty() {
-                        flow.add(
+                        flow.fuel(
                             DualVar::Item(crate::id::IdWithQuality::new(
                                 item.burnt_result.clone(),
                                 item_spec.quality,
@@ -577,7 +577,7 @@ pub(crate) fn add_operating_flow(
                     // requested = usage / (capacity * temperature_difference).
                     // A separate FluidHeat demand would require a *second* batch
                     // of fluid. Only the unspecified-fuel branch needs that row.
-                    flow.add(
+                    flow.fuel(
                         DualVar::Fluid {
                             name: spec.fuel.to_string(),
                             temperature,
@@ -585,7 +585,7 @@ pub(crate) fn add_operating_flow(
                         -used,
                     );
                     if let Some(spent) = source.effective_spent_fluid(fluid) {
-                        flow.add(spent_fluid_key(ctx, spent)?, used * spent.amount);
+                        flow.fuel(spent_fluid_key(ctx, spent)?, used * spent.amount);
                     }
                     add_emissions(
                         flow,
