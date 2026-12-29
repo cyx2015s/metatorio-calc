@@ -1566,17 +1566,30 @@ fn scoped_project(version: u32) -> String {
 
 #[tokio::test]
 async fn upgrade_alone_protects_an_older_file_until_save_as() {
+    check_protected_upgrade(scoped_project(3), "format-upgrade").await;
+}
+
+#[tokio::test]
+async fn v8_item_flow_rate_in_universe_override_requires_save_as() {
+    let old = serde_json::json!({"schema_version":8,"projects":[{
+        "id":40,"universes":[{"id":41,"overrides":[{
+            "field":"orbital_transport_costs","value":{"item_flow_penalty_per_sec":0.125}
+        }]}]
+    }]});
+    check_protected_upgrade(old.to_string(), "gross-item-flow-cost").await;
+}
+
+async fn check_protected_upgrade(original: String, expected_notice: &str) {
     let (host, file, _) = fixture();
-    let old = file.dir.path().join("v3.metatorio");
+    let old = file.dir.path().join("old.metatorio");
     let copy = file.dir.path().join("current.metatorio");
-    let original = scoped_project(3);
     fs::write(&old, &original).unwrap();
     let opened = open_project_file(&host, old.to_string_lossy().into_owned())
         .await
         .unwrap();
     let project = opened.projects[0];
     assert_eq!(opened.notices.len(), 1);
-    assert_eq!(opened.notices[0].code, "format-upgrade");
+    assert_eq!(opened.notices[0].code, expected_notice);
     assert_eq!(project_save_path(&file.state, project), None);
     rename(&file.state, project, "new copy");
     persist_project(&host, project, SaveTo::Automatic)

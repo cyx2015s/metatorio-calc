@@ -97,6 +97,35 @@ impl Merges {
     }
 }
 
+fn item_flow_notice(project: &ProjectDocument, version: u32) -> Option<Diagnostic> {
+    if version >= crate::document::GROSS_ITEM_FLOW_SCHEMA_VERSION {
+        return None;
+    }
+    // Check stored rates, including a project default masked by every current
+    // factory. Removing an override or creating a factory can expose it later.
+    let positive =
+        |costs: &crate::document::OrbitalTransportCosts| costs.item_flow_penalty_per_sec > 0.;
+    let local = |settings: &crate::LocalSettings| {
+        settings
+            .value::<crate::settings::fields::OrbitalTransportCosts>()
+            .is_some_and(positive)
+    };
+    let mut scopes = Vec::new();
+    if positive(&project.settings.orbital_transport_costs) {
+        scopes.push("项目默认值");
+    }
+    if project.factories.iter().any(|f| local(&f.overrides)) {
+        scopes.push("普通工厂覆盖");
+    }
+    if project.universes.iter().any(|u| local(&u.overrides)) {
+        scopes.push("宇宙工厂覆盖");
+    }
+    (!scopes.is_empty()).then(|| Diagnostic::new("gross-item-flow-cost", format!(
+        "项目「{}」保留了原有的本地物品流量费率（{}）。旧版只按内置配方各物品的净流量绝对值计费，现按所有本地活动的物品输入与输出之和计费，返还物进出各计一次。成本和最优方案可能改变，请检查后另存。",
+        project.name, scopes.join("、")
+    )))
+}
+
 pub(super) fn normalize_flows(project: &mut ProjectDocument, version: u32) -> Vec<Diagnostic> {
     let mut prices = Merges::default();
     let mut terms = Merges::default();
@@ -116,5 +145,6 @@ pub(super) fn normalize_flows(project: &mut ProjectDocument, version: u32) -> Ve
         .report(&project.name, "merged-external-price", "外供")
         .chain(terms.report(&project.name, "merged-expression-flow", "目标表达式项"))
         .chain(inactive)
+        .chain(item_flow_notice(project, version))
         .collect()
 }

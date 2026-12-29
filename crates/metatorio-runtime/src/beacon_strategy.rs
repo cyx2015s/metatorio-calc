@@ -460,30 +460,6 @@ mod tests {
     }
 
     #[test]
-    fn recipe_item_flow_penalty_scales_with_total_item_io() {
-        use metatorio_core::{DualVar, Flow, LocalActivity, RecipeMechanic};
-        let mech = LocalActivity::recipe(RecipeMechanic::default());
-        let mut flow = Flow::default();
-        flow.insert(
-            DualVar::Item(IdWithQuality::new("copper-plate", "normal")),
-            -10.0,
-        );
-        flow.insert(
-            DualVar::Item(IdWithQuality::new("copper-cable", "normal")),
-            20.0,
-        );
-        flow.insert(DualVar::Electricity, -500_000.0);
-        let mut costs = crate::document::OrbitalTransportCosts::default();
-        assert_eq!(
-            crate::solve::recipe_item_flow_penalty(&mech, &flow, &costs),
-            0.0
-        );
-        costs.item_flow_penalty_per_sec = 0.5;
-        // Total item flow = |-10| + |20| = 30 items/s -> penalty = 15.0 (ignores Electricity!)
-        assert!((crate::solve::recipe_item_flow_penalty(&mech, &flow, &costs) - 15.0).abs() < 1e-9);
-    }
-
-    #[test]
     fn single_column_dense_is_always_single_sided() {
         let store = vanilla_store();
         let beacon = IdWithQuality::new("beacon", "normal");

@@ -185,8 +185,8 @@ fn local_column(
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Option<LocatedColumn> {
     let v = metatorio_core::expand::expand_one((), fields, context)?;
-    let penalty = crate::solve::item_flow_penalty(fields.kind, &v.flow, costs);
-    Some((locate_flow(location, v.flow), v.cost + penalty))
+    let cost = crate::solve::local_cost(&v, costs);
+    Some((locate_flow(location, v.flow), cost))
 }
 
 fn expand_prepared(

@@ -79,11 +79,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5221) }, async (browser, 
   await page.getByRole('tab', { name: /^项目/ }).click();
   const panel = page.getByRole('region', { name: '项目估算设置' });
   const cost = page.getByRole('spinbutton', { name: '火箭出口成本', exact: true });
-  const penalty = panel.getByRole('spinbutton', { name: '单机物品流速惩罚', exact: true });
+  const penalty = panel.getByRole('spinbutton', { name: '本地物品流量费率', exact: true });
   const edit = async (input, value) => { await input.fill(value); await input.press('Tab'); };
   const edits = () => page.evaluate(() => window.__estimateEdits.length);
   assert.equal(await cost.inputValue(), '1');
   assert.equal(await penalty.inputValue(), '0', 'old three-field estimates retain a zero flow penalty');
+  assert.equal(await penalty.getAttribute('aria-describedby'), 'item-flow-cost-hint');
+  const flowHelp = await panel.locator('#item-flow-cost-hint').innerText();
+  assert.match(flowHelp, /普通工厂与宇宙工厂.*输入与输出之和（件\/秒）/);
+  assert.match(flowHelp, /返还物进出各计一次.*跨地点运输、外供和目标不计入此项.*不限制单机速度/);
   assert.equal(await page.getByRole('spinbutton', { name: '邻接数量：nuclear-reactor', exact: true }).inputValue(), '0');
   for (const invalid of ['', '-1', '1e309', '1e-900']) {
     await edit(cost, invalid);

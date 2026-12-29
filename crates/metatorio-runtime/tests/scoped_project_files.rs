@@ -278,6 +278,87 @@ fn only_new_documents_default_to_current_while_headerless_input_is_v2() {
 }
 
 #[test]
+fn v8_item_flow_rates_warn_once_per_project_even_if_the_default_is_shadowed() {
+    let project = |id: u64, default: f64, factory: f64, universe: f64| {
+        let local = |id: u64, rate: f64| {
+            json!({"id":id,"overrides":[{
+                "field":"orbital_transport_costs","value":{"item_flow_penalty_per_sec":rate}
+            }]})
+        };
+        json!({"id":id, "settings":{"orbital_transport_costs":{"item_flow_penalty_per_sec":default}},
+            "factories":[local(id+1,0.),local(id+2,factory)],
+            "universes":[local(id+3,0.),local(id+4,universe)]})
+    };
+    let old = json!({"schema_version":8,"projects":[
+        project(10,0.125,0.,0.), project(20,0.,2.,0.), project(30,0.,0.,3.),
+        project(40,0.25,0.5,0.75), project(50,0.,0.,0.)
+    ]});
+    let source = parse(&old);
+    let detached = Runtime::from_document(source.clone()).unwrap();
+    let mut raw = Runtime::new();
+    raw.import_project_file(ProjectImport::parse(&old.to_string()).unwrap())
+        .unwrap();
+    let mut decoded = Runtime::new();
+    decoded.import_document_value(old).unwrap();
+    for (id, scope) in [
+        (10, "项目默认值"),
+        (20, "普通工厂覆盖"),
+        (30, "宇宙工厂覆盖"),
+        (40, "项目默认值、普通工厂覆盖、宇宙工厂覆盖"),
+    ] {
+        let id = ProjectId(id);
+        let notices = raw.state().import_notices(id);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].code, "gross-item-flow-cost");
+        assert!(notices[0].message.contains(scope));
+        assert_eq!(decoded.state().import_notices(id), notices);
+        assert_eq!(detached.state().import_notices(id), notices);
+    }
+    assert!(detached.state().import_notices(ProjectId(50)).is_empty());
+    assert_eq!(
+        raw.state().import_notices(ProjectId(50))[0].code,
+        "format-upgrade"
+    );
+    let saved = raw.state().read_snapshot().export_document();
+    assert_eq!(saved, current(source));
+    let mut reopened = Runtime::new();
+    reopened.import_document_value(json!(saved)).unwrap();
+    for p in &saved.projects {
+        assert!(reopened.state().import_notices(p.id).is_empty());
+    }
+}
+
+#[test]
+fn headerless_item_flow_warning_keeps_both_duplicate_diagnostics_and_zero_term_warning() {
+    let old = json!({"projects":[{"id":1,
+        "settings":{"orbital_transport_costs":{"item_flow_penalty_per_sec":1}},
+        "factories":[{"id":2,"external_inputs":[
+            {"id":3,"flow":"Electricity","penalty":1},
+            {"id":4,"flow":"Electricity","penalty":2}
+        ],"target_expressions":[{"id":5,"constant":1,"terms":[
+            {"id":6,"flow":"Electricity","coefficient":1},
+            {"id":7,"flow":"Electricity","coefficient":3},
+            {"id":8,"flow":"Heat","coefficient":0}
+        ]}]}]
+    }]});
+    let mut rt = Runtime::new();
+    rt.import_document_value(old).unwrap();
+    let notices = rt.state().import_notices(ProjectId(1));
+    for code in [
+        "merged-external-price",
+        "merged-expression-flow",
+        "inactive-zero-term",
+        "gross-item-flow-cost",
+    ] {
+        assert!(notices.iter().any(|d| d.code == code), "{notices:?}");
+    }
+    let saved = rt.document_for_save(ProjectId(1)).unwrap();
+    let f = &saved.projects[0].factories[0];
+    assert_eq!(f.external_inputs[0].penalty, 2.);
+    assert_eq!(f.target_expressions[0].terms[0].coefficient, 3.);
+}
+
+#[test]
 fn no_hidden_missing_duplicate_or_invalid_settings() {
     let project = |entries: &str| {
         format!(

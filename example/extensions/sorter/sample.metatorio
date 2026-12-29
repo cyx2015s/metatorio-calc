@@ -1,5 +1,5 @@
 {
-  "schema_version": 8,
+  "schema_version": 9,
   "projects": [{
     "id": 1,
     "name": "矿料分拣",

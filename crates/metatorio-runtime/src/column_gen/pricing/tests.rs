@@ -691,6 +691,22 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                 .collect();
             let vars = expand(mechanics.iter().enumerate(), &ctx).variables;
             assert_eq!(vars.len(), group.combos.len());
+            // Independent oracle: sum physical item ports, including returns
+            // and non-recipe activities. Never infer gross rates from net rows.
+            let handling: Vec<f64> = mechanics
+                .iter()
+                .zip(&vars)
+                .map(|(row, v)| {
+                    let items: f64 = metatorio_core::expand::port_flows(row, &ctx)
+                        .unwrap()
+                        .iter()
+                        .flatten()
+                        .filter_map(|(k, r)| matches!(k, DualVar::Item(_)).then_some(r.abs()))
+                        .sum();
+                    assert!((v.items_per_second - items).abs() <= 1e-12 * (1. + items));
+                    items * penalty
+                })
+                .collect();
             let mut duals: AIndexMap<DualVar, f64> = vars
                 .iter()
                 .flat_map(|var| var.flow.keys().cloned().map(|key| (key, 0.)))
@@ -743,15 +759,11 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
                             let pi = duals[key];
                             expected -= pi * rate;
                             scale += (pi * rate).abs();
-                            if matches!(key, DualVar::Item(_))
-                                && mechanics[i].components().recipe.is_some()
-                            {
-                                let extra = rate.abs() * penalty;
-                                let charge = if phase_one { 0. } else { extra } + shadow * extra;
-                                expected += charge;
-                                scale += charge.abs();
-                            }
                         }
+                        let charge =
+                            if phase_one { 0. } else { handling[i] } + shadow * handling[i];
+                        expected += charge;
+                        scale += charge.abs();
                         let close = quotes[i].map_or(expected >= -1e-11 * scale, |rc| {
                             (rc - expected).abs() < 1e-11 * scale
                         });

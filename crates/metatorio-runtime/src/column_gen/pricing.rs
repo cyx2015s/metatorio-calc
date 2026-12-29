@@ -954,7 +954,7 @@ fn physical_column(
     costs: &crate::document::OrbitalTransportCosts,
 ) -> Option<(metatorio_core::Flow, f64)> {
     let var = metatorio_core::expand::expand_one((), mechanic.components(), ctx)?;
-    let cost = var.cost + crate::solve::recipe_item_flow_penalty(mechanic, &var.flow, costs);
+    let cost = crate::solve::local_cost(&var, costs);
     Some((var.flow, cost))
 }
 
@@ -1082,9 +1082,8 @@ fn scan_prices(
     if prices.cancelled() {
         return;
     }
-    // For disjoint item inputs/outputs, sum |net flow| is linear. Charge
-    // inputs and discount outputs, including qualities with zero dual.
-    // Catalysts and other returns need the exact net flow after expansion.
+    // Charge both directions, including qualities with zero dual. Returned
+    // materials still use the physical column to avoid dual cancellation.
     let penalty = prices.objective.factor * prices.costs.item_flow_penalty_per_sec.max(0.0);
     match group.scalable_recipe() {
         Some(fast) => scan_recipe_prices(group, fast, prices, penalty, adjustment, consider),

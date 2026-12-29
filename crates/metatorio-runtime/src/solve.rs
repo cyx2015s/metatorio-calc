@@ -1930,7 +1930,6 @@ impl<'a> FactoryPlan<'a> {
 
     fn build(
         &self,
-        mechanics: &[LocalActivity],
         expansion: metatorio_core::Expansion<MechanicId>,
     ) -> BalanceModel<DualVar, ExpandedVarId> {
         let settings = &self.snapshot.selected.settings;
@@ -1940,7 +1939,6 @@ impl<'a> FactoryPlan<'a> {
             &settings.orbital_transport_costs,
             &self.targets,
             &self.sources,
-            mechanics,
             expansion,
         );
         problem.solver = settings.solver;
@@ -1951,10 +1949,10 @@ impl<'a> FactoryPlan<'a> {
         &self,
         mechanics: &[LocalActivity],
     ) -> BalanceModel<DualVar, ExpandedVarId> {
-        self.build(
-            mechanics,
-            metatorio_core::expand::expand(Self::indexed(mechanics), &self.context()),
-        )
+        self.build(metatorio_core::expand::expand(
+            Self::indexed(mechanics),
+            &self.context(),
+        ))
     }
 }
 
@@ -2060,7 +2058,7 @@ fn plan_factory(
         ..AutoPlanProgress::preparing()
     });
     let expansion = enumeration.expand(FactoryPlan::indexed(&candidates), &context, false)?;
-    let mut problem = plan.build(&candidates, expansion);
+    let mut problem = plan.build(expansion);
     let routing = routing::candidates(store, &candidates, true, &mut problem)?;
     let conversions =
         support::ConversionSupport::collect(&problem, &routing, |id| id.mechanic().is_some())?;
@@ -2273,28 +2271,19 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
     )
 }
 
-/// 计算配方机制的单机物品总流速惩罚（输入+输出 `DualVar::Item` 绝对速率之和 × 配置系数）。
-pub fn recipe_item_flow_penalty(
-    mechanic: &LocalActivity,
-    flow: &Flow,
+/// Price the same physical column for manual solve, enumeration, replay
+/// and exact pricing. Do not reconstruct item handling from net LP rows.
+#[inline]
+pub(crate) fn local_cost<C>(
+    column: &metatorio_core::ExpandedVariable<C>,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> f64 {
-    item_flow_penalty(mechanic.kind(), flow, costs)
-}
-
-pub(crate) fn item_flow_penalty(
-    kind: crate::MechanicKind,
-    flow: &Flow,
-    costs: &crate::document::OrbitalTransportCosts,
-) -> f64 {
-    if costs.item_flow_penalty_per_sec <= 0.0 || kind != crate::MechanicKind::Recipe {
-        return 0.0;
+    let rate = costs.item_flow_penalty_per_sec;
+    if rate > 0. {
+        column.cost + column.items_per_second * rate
+    } else {
+        column.cost
     }
-    let total_item_flow: f64 = flow
-        .iter()
-        .filter_map(|(var, &rate)| matches!(var, DualVar::Item(_)).then_some(rate.abs()))
-        .sum();
-    total_item_flow * costs.item_flow_penalty_per_sec
 }
 
 fn build_autoplan_problem(
@@ -2303,19 +2292,16 @@ fn build_autoplan_problem(
     costs: &crate::document::OrbitalTransportCosts,
     targets: &inputs::Targets<DualVar>,
     all_sources: &Flow,
-    mechanics: &[LocalActivity],
     expansion: metatorio_core::Expansion<MechanicId>,
 ) -> BalanceModel<DualVar, ExpandedVarId> {
     let mut flows = expansion
         .variables
         .into_iter()
         .map(|variable| {
-            let penalty = mechanics
-                .get(variable.config.0 as usize)
-                .map_or(0.0, |m| recipe_item_flow_penalty(m, &variable.flow, costs));
+            let cost = local_cost(&variable, costs);
             (
                 ExpandedVarId::Mechanic(variable.config),
-                (variable.flow, variable.cost + penalty),
+                (variable.flow, cost),
             )
         })
         .collect();
@@ -2456,7 +2442,7 @@ pub(crate) fn visit_factory_columns(
             .get(&variable.config)
             .ok_or(RuntimeError::InvalidOperation("展开结果找不到对应的机制"))?;
         // Expansion includes site-dependent costs (e.g. solar buffers).
-        let cost = variable.cost + recipe_item_flow_penalty(row, &variable.flow, costs);
+        let cost = local_cost(&variable, costs);
         emit(variable.config, row, variable.flow, cost)?;
     }
     Ok(())

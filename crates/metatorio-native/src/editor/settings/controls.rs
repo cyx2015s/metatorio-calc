@@ -33,6 +33,8 @@ pub(super) enum Cost {
     Flow,
 }
 
+const ITEM_FLOW_HELP: &str = "普通工厂与宇宙工厂都按本地活动的物品输入与输出之和（件/秒）计费，包括采矿、种植和手动或自动供给的物品燃料。返还物进出各计一次。跨地点运输、外供和目标不计入此项。费率默认为 0，不限制单机速度。";
+
 pub(super) struct Number {
     kind: Amount,
     value: String,
@@ -115,7 +117,7 @@ impl Number {
             Amount::Cost(Cost::Launch) => "火箭发射 / kg",
             Amount::Cost(Cost::Drop) => "轨道投送 / 堆叠",
             Amount::Cost(Cost::Spoil) => "变质惩罚系数",
-            Amount::Cost(Cost::Flow) => "单机物品流速惩罚 / (件/s)",
+            Amount::Cost(Cost::Flow) => "本地物品流量费率 / (件/秒)",
         }
     }
 
@@ -140,6 +142,9 @@ impl Number {
             }
             Amount::Neighbours(_) => {
                 ui.weak("邻居数");
+            }
+            Amount::Cost(Cost::Flow) => {
+                ui.weak(ITEM_FLOW_HELP);
             }
             _ => {}
         }
@@ -326,6 +331,7 @@ impl Form {
                 ] {
                     self.number(ui, Number::new(Amount::Cost(kind), amount), active);
                 }
+                ui.weak(ITEM_FLOW_HELP);
             }
             fields::AlternativeCount::KEY => {
                 ui.label("默认不限机型。设置数量后，符合条件的偏好全部保留，同机型不同品质各自参选，只占一个名额。限制数量可能漏掉可行方案。");

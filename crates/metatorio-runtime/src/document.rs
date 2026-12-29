@@ -31,9 +31,11 @@ pub const ZERO_TERM_SCHEMA_VERSION: u32 = 6;
 /// Local launch rows now keep an automatic mode or name one silo.
 /// Older readers would silently reinterpret them as a slot launch.
 pub const LAUNCH_SCHEMA_VERSION: u32 = 7;
-/// All new files use one format. An explicit null machine limit means
-/// all eligible types, including when it overrides a project limit.
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+// V8 made an explicit null machine limit override a project limit.
+/// V9 charges gross item traffic across all local activities. The same
+/// positive rate in an earlier file could select a different optimum.
+pub const GROSS_ITEM_FLOW_SCHEMA_VERSION: u32 = 9;
+pub const CURRENT_SCHEMA_VERSION: u32 = GROSS_ITEM_FLOW_SCHEMA_VERSION;
 
 /// The project structure is shared by two boundaries. Saved files put
 /// tagged records in each table. Live IPC uses the same sparse component
@@ -213,7 +215,7 @@ impl<F, U> Default for ProjectContent<F, U> {
 pub struct ProjectSettings {
     /// 按建筑原型名覆盖邻居数估算，核反应堆与聚变反应堆共用；缺省为 3。
     pub reactor_neighbours: std::collections::BTreeMap<String, u8>,
-    /// 星际物流估算价格，独立于物理流量系数。
+    /// 轨道运输与本地物品流量的估算成本，独立于物理流量系数。
     pub orbital_transport_costs: OrbitalTransportCosts,
     pub time_scale: TimeScale,
     /// 里程碑（可达性节点级，默认是各科技瓶物品；`unlocked` 是**强制覆盖**——
@@ -273,7 +275,7 @@ impl Default for ProjectSettings {
     }
 }
 
-/// 项目级星际运输估算成本，可独立于物理运输系数编辑。原型数据中重量单位为克。
+/// 轨道运输与本地物品流量的成本系数。原型数据中重量单位为克。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -282,8 +284,8 @@ pub struct OrbitalTransportCosts {
     pub orbital_drop_per_stack: f64,
     /// 额外空投惩罚 = 该系数 / 有效变质时间（tick）。
     pub orbital_drop_spoil_penalty: f64,
-    /// 配方单机总物品流速惩罚（每 item/s）：叠加到包含物品输入/输出的配方成本中，
-    /// 惩罚单台机器需要过高物品流速的极端加速方案；默认 0.0。
+    /// 本地物品流量费率，乘以所有本地活动的物品输入与输出之和（件/秒）。
+    /// 返还物进出各计一次。跨地点运输、外供和目标不计入此项。默认 0，不限制单机速度。
     pub item_flow_penalty_per_sec: f64,
 }
 

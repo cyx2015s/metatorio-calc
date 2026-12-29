@@ -3846,31 +3846,31 @@ export type NewTarget<F = DualVar_Serialize | DualVar_Deserialize> = {
 	amount: number | null,
 };
 
-/**  项目级星际运输估算成本，可独立于物理运输系数编辑。原型数据中重量单位为克。 */
+/**  轨道运输与本地物品流量的成本系数。原型数据中重量单位为克。 */
 export type OrbitalTransportCosts = OrbitalTransportCosts_Serialize | OrbitalTransportCosts_Deserialize;
 
-/**  项目级星际运输估算成本，可独立于物理运输系数编辑。原型数据中重量单位为克。 */
+/**  轨道运输与本地物品流量的成本系数。原型数据中重量单位为克。 */
 export type OrbitalTransportCosts_Deserialize = {
 	rocket_export_per_kg?: number | null,
 	orbital_drop_per_stack?: number | null,
 	/**  额外空投惩罚 = 该系数 / 有效变质时间（tick）。 */
 	orbital_drop_spoil_penalty?: number | null,
 	/**
-	 *  配方单机总物品流速惩罚（每 item/s）：叠加到包含物品输入/输出的配方成本中，
-	 *  惩罚单台机器需要过高物品流速的极端加速方案；默认 0.0。
+	 *  本地物品流量费率，乘以所有本地活动的物品输入与输出之和（件/秒）。
+	 *  返还物进出各计一次。跨地点运输、外供和目标不计入此项。默认 0，不限制单机速度。
 	 */
 	item_flow_penalty_per_sec?: number | null,
 };
 
-/**  项目级星际运输估算成本，可独立于物理运输系数编辑。原型数据中重量单位为克。 */
+/**  轨道运输与本地物品流量的成本系数。原型数据中重量单位为克。 */
 export type OrbitalTransportCosts_Serialize = {
 	rocket_export_per_kg: number | null,
 	orbital_drop_per_stack: number | null,
 	/**  额外空投惩罚 = 该系数 / 有效变质时间（tick）。 */
 	orbital_drop_spoil_penalty: number | null,
 	/**
-	 *  配方单机总物品流速惩罚（每 item/s）：叠加到包含物品输入/输出的配方成本中，
-	 *  惩罚单台机器需要过高物品流速的极端加速方案；默认 0.0。
+	 *  本地物品流量费率，乘以所有本地活动的物品输入与输出之和（件/秒）。
+	 *  返还物进出各计一次。跨地点运输、外供和目标不计入此项。默认 0，不限制单机速度。
 	 */
 	item_flow_penalty_per_sec: number | null,
 };
@@ -4498,7 +4498,7 @@ export type ProjectSettings = ProjectSettings_Serialize | ProjectSettings_Deseri
 export type ProjectSettings_Deserialize = {
 	/**  按建筑原型名覆盖邻居数估算，核反应堆与聚变反应堆共用；缺省为 3。 */
 	reactor_neighbours?: { [key in string]: number },
-	/**  星际物流估算价格，独立于物理流量系数。 */
+	/**  轨道运输与本地物品流量的估算成本，独立于物理流量系数。 */
 	orbital_transport_costs?: OrbitalTransportCosts_Deserialize,
 	time_scale?: TimeScale,
 	/**
@@ -4534,7 +4534,7 @@ export type ProjectSettings_Deserialize = {
 export type ProjectSettings_Serialize = {
 	/**  按建筑原型名覆盖邻居数估算，核反应堆与聚变反应堆共用；缺省为 3。 */
 	reactor_neighbours: { [key in string]: number },
-	/**  星际物流估算价格，独立于物理流量系数。 */
+	/**  轨道运输与本地物品流量的估算成本，独立于物理流量系数。 */
 	orbital_transport_costs: OrbitalTransportCosts_Serialize,
 	time_scale: TimeScale,
 	/**

@@ -17,7 +17,7 @@
     { key: "rocket_export_per_kg", label: "火箭出口成本", unit: "每 kg 物品" },
     { key: "orbital_drop_per_stack", label: "轨道投送成本", unit: "每组物品" },
     { key: "orbital_drop_spoil_penalty", label: "变质额外成本系数", unit: "除以有效变质时间（tick）" },
-    { key: "item_flow_penalty_per_sec", label: "单机物品流速惩罚", unit: "每 物品/秒（输入+输出之和）" },
+    { key: "item_flow_penalty_per_sec", label: "本地物品流量费率", unit: "每 1 件/秒的成本" },
   ];
 
   async function save(action: DirectSetting, expected = runtime.captureEdit(project.id)) {
@@ -59,7 +59,7 @@
 </script>
 
 <section class="panel" aria-label="项目估算设置">
-  <div class="section-head"><span>反应堆与轨道运输</span><span class="count">{runtime.settingsOwner.target ? "本厂估算" : "项目默认"}</span></div>
+  <div class="section-head"><span>反应堆与成本估算</span><span class="count">{runtime.settingsOwner.target ? "本厂估算" : "项目默认"}</span></div>
   <fieldset disabled={pending}>
     <legend>反应堆邻接数量</legend>
     <p class="muted">按原型设置，裂变与聚变共用；未覆盖时为 3。单个机制显式指定的邻接数量优先。</p>
@@ -84,18 +84,20 @@
     {/if}
   </fieldset>
   <fieldset disabled={pending}>
-    <legend>轨道运输成本</legend>
-    <p class="muted">影响宇宙工厂的方案选优；不改变物料、火箭载荷或运输量。与显示时间刻度无关。</p>
+    <legend>轨道运输与本地物品流量</legend>
+    <p class="muted">成本影响方案选优，与显示时间刻度无关。轨道运输成本仅用于宇宙工厂。</p>
     {#each costs as { key, label, unit } (key)}
       <label class="field">
         <span>{label}</span>
         <input type="number" min="0" step="any" value={transportCosts[key]} aria-label={label}
+          aria-describedby={key === "item_flow_penalty_per_sec" ? "item-flow-cost-hint" : undefined}
           onfocus={event => beginEdit(event.currentTarget, project.id)}
           onchange={event => changeNumber(event.currentTarget, () => transportCosts[key],
             next => ({ field: "orbital_transport_costs", value: { ...transportCosts, [key]: next } }))} />
         <span class="muted">{unit}</span>
       </label>
     {/each}
+    <p class="muted" id="item-flow-cost-hint">普通工厂与宇宙工厂都按本地活动的物品输入与输出之和（件/秒）计费，包括采矿、种植和手动或自动供给的物品燃料。返还物进出各计一次。跨地点运输、外供和目标不计入此项。费率默认为 0，不限制单机速度。</p>
   </fieldset>
   {#if pending}<p role="status">正在保存…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}

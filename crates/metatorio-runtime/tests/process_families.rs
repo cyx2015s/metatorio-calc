@@ -810,37 +810,55 @@ fn native_and_declared_returns_have_the_same_bootstrap_and_steady_state() {
                     targets.push(json!({"id":id,"flow":flow("die"),"amount":6}));
                 }
             }
-            for mode in [PlanMode::Physical, PlanMode::Optimized] {
-                let mut rt = setup(doc.clone(), games.clone(), data.clone());
-                mode.install(&mut rt);
-                let graph = rt.project_accessibility(P).unwrap();
-                assert!(!graph.is_item_accessible("plate"));
-                assert!(!graph.is_item_accessible("die"));
-                assert!(!graph.is_accessible(&Accessible::Entity("downstream".into())));
-                // Six machines and six ore at 0.5, also in the located model.
-                close(
-                    rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
-                    9.,
-                );
-                close(
-                    rt.auto_plan_universe(P, U)
-                        .unwrap()
-                        .report
-                        .plan
-                        .unwrap()
-                        .objective,
-                    9.,
-                );
-                let game = GameState::default();
-                let ctx = Context::new(rt.context_store_by_id("book").unwrap(), &game);
-                for scope in [F.into(), U.into()] {
-                    let rows = rt.state().read_scope(P, scope).unwrap();
-                    assert_eq!(rows.len(), 1);
-                    let row = rows.rows().next().unwrap().local().unwrap();
-                    assert_eq!(row.process.is_some(), scripted);
-                    let gross = port_flows_components(row, &ctx).unwrap();
-                    close(gross[0][&item("die")], -2.);
-                    close(gross[1][&item("die")], f64::from(returned));
+            for fee in [0., 0.25] {
+                doc["projects"][0]["settings"]["orbital_transport_costs"] =
+                    json!({"item_flow_penalty_per_sec":fee});
+                // Each cycle physically handles one ore, one plate, two incoming
+                // dies and every returned die, even when the net die flow is zero.
+                let expected = 9. + 6. * fee * (4. + f64::from(returned));
+                for mode in [PlanMode::Physical, PlanMode::Optimized] {
+                    let mut rt = setup(doc.clone(), games.clone(), data.clone());
+                    mode.install(&mut rt);
+                    let graph = rt.project_accessibility(P).unwrap();
+                    assert!(!graph.is_item_accessible("plate"));
+                    assert!(!graph.is_item_accessible("die"));
+                    assert!(!graph.is_accessible(&Accessible::Entity("downstream".into())));
+                    // Six machines and six ore at 0.5, also in the located model.
+                    close(
+                        rt.auto_plan(P, F).unwrap().report.plan.unwrap().objective,
+                        expected,
+                    );
+                    close(
+                        rt.auto_plan_universe(P, U)
+                            .unwrap()
+                            .report
+                            .plan
+                            .unwrap()
+                            .objective,
+                        expected,
+                    );
+                    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status
+                    else {
+                        panic!()
+                    };
+                    close(cost, expected);
+                    let UniverseSolveStatus::Solved { cost, .. } =
+                        rt.solve_universe(P, U).unwrap().status
+                    else {
+                        panic!()
+                    };
+                    close(cost, expected);
+                    let game = GameState::default();
+                    let ctx = Context::new(rt.context_store_by_id("book").unwrap(), &game);
+                    for scope in [F.into(), U.into()] {
+                        let rows = rt.state().read_scope(P, scope).unwrap();
+                        assert_eq!(rows.len(), 1);
+                        let row = rows.rows().next().unwrap().local().unwrap();
+                        assert_eq!(row.process.is_some(), scripted);
+                        let gross = port_flows_components(row, &ctx).unwrap();
+                        close(gross[0][&item("die")], -2.);
+                        close(gross[1][&item("die")], f64::from(returned));
+                    }
                 }
             }
         }
