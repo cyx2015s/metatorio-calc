@@ -216,6 +216,38 @@ fn first_selection_is_one_guarded_insert_and_one_history_step() {
 }
 
 #[test]
+fn sparse_quality_catalog_agrees_for_a_new_row_and_an_empty_reference() {
+    let scope = Scope::new(P, FactoryId(2));
+    let install = |rt: &mut Runtime| {
+        let store = PrototypeStore::load(&json!({
+            "quality":{"rare":{"level":2}},
+            "item":{"sparse-seed":{"plant_result":"tree"}},
+            "plant":{"tree":{"growth_ticks":90}}
+        }))
+        .unwrap();
+        assert_eq!(store.quality_order(), ["rare"]);
+        rt.install_context("demo".into(), store).unwrap();
+    };
+    let seed = SelectionEdit::Item(IdWithQuality::new("sparse-seed", "rare"));
+    let mut rt = press();
+    install(&mut rt);
+    let mut f = open(&rt, scope);
+    f.click("种植");
+    f.events(vec![]);
+    f.click("sparse-seed");
+    assert_insert(&f, scope, None, MechanicKind::Plant.into(), seed.clone());
+    create(&mut f, &mut rt);
+
+    let mut rt = paired(json!({"type":"plant","seed":IdWithQuality::new("", "normal")}));
+    install(&mut rt);
+    let mut f = Frame::new(&rt);
+    f.click("选择种子");
+    f.click("sparse-seed");
+    f.click("应用选择");
+    apply(&mut f, &mut rt, scope.edit(M, MechanicAction::Select(seed)));
+}
+
+#[test]
 fn back_and_cancel_discard_only_the_picker_and_an_empty_list_never_means_all() {
     let mut rt = press();
     let scope = Scope::new(P, FactoryId(2));

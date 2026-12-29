@@ -115,6 +115,39 @@ fn burner_quality_draft_cannot_overwrite_another_writer() {
 }
 
 #[test]
+fn changing_fuel_preserves_both_retired_and_manually_repaired_grades() {
+    let scope = Scope::new(ProjectId(1), FactoryId(2));
+    let edit = |fuel| scope.edit(MechanicId(10), MechanicAction::SetFuel(Some(fuel)));
+    let mut r = Runtime::from_document(scenario::demo()).unwrap();
+    let old = item("coal", "retired");
+    r.dispatch(edit(old.clone())).unwrap();
+    install(
+        &mut r,
+        json!({
+            "quality":{"normal":{"next":"rare"},"rare":{"level":2}},
+            "item":{
+                "coal":{"fuel_value":"4MJ","fuel_categories":["chemical"]},
+                "wood":{"fuel_value":"2MJ","fuel_categories":["chemical"]}
+            },
+            "boiler":{"boiler":{"energy_source":{"type":"burner","fuel_categories":["chemical"]}}}
+        }),
+    );
+    let mut ui = Frame::new(&r);
+    ui.click("coal");
+    ui.click("wood");
+    ui.click("应用燃料");
+    assert!(ui.action.is_none());
+    assert_eq!(committed(&r, scope, 0), Some(&old));
+    ui.click("retired");
+    ui.click("rare");
+    ui.click("wood");
+    ui.click("coal");
+    ui.click("应用燃料");
+    apply(&mut ui, &mut r, edit(item("coal", "rare")));
+    assert_eq!(committed(&r, scope, 0), Some(&item("coal", "rare")));
+}
+
+#[test]
 fn a_fluid_switch_clears_the_previous_temperature_only_on_commit() {
     let scope = Scope::new(ProjectId(1), FactoryId(2));
     let mut r = Runtime::from_document(scenario::demo()).unwrap();

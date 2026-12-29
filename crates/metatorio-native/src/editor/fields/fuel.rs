@@ -78,14 +78,11 @@ impl FuelDraft {
                 if let Some(id) = selected {
                     self.chosen = Some(match choices {
                         AllowedFuels::Item(_) => {
-                            let quality = match &self.chosen {
-                                Some(Fuel::Item { item })
-                                    if self.qualities.contains(&item.quality) =>
-                                {
-                                    &item.quality
-                                }
-                                _ => &self.qualities[0],
+                            let current = match &self.chosen {
+                                Some(Fuel::Item { item }) => Some(item),
+                                _ => None,
                             };
+                            let quality = super::reference_quality(current, &self.qualities);
                             Fuel::Item {
                                 item: IdWithQuality::new(id, quality),
                             }

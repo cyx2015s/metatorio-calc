@@ -39,7 +39,7 @@ pub(in crate::editor) struct Names {
 }
 
 impl Names {
-    fn new(
+    pub(in crate::editor) fn new(
         store: &PrototypeStore,
         selector: &'static Selector,
         content: ReadContent<'_>,
@@ -47,11 +47,11 @@ impl Names {
         let current = selector.reference(content)?;
         let (name, quality, qualities) = match current {
             Reference::Name(name, _) => (name.to_owned(), None, vec![]),
-            Reference::Graded(v, _) => (
-                v.id.clone(),
-                Some(v.quality.clone()),
-                editor_qualities(Some(store)),
-            ),
+            Reference::Graded(v, _) => {
+                let qualities = editor_qualities(Some(store));
+                let grade = super::reference_quality(Some(v), &qualities).to_owned();
+                (v.id.clone(), Some(grade), qualities)
+            }
         };
         let mut inherited = None;
         let allowed = selector.picker.map_or(Ok(None), |p| {
@@ -80,17 +80,6 @@ impl Names {
             quality,
             qualities,
         })
-    }
-
-    pub(in crate::editor) fn fresh(
-        store: &PrototypeStore,
-        selector: &'static Selector,
-        content: ReadContent<'_>,
-    ) -> Option<Self> {
-        let mut names = Self::new(store, selector, content)?;
-        // A catalogue with grades need not define "normal".
-        names.quality = names.qualities.first().cloned();
-        Some(names)
     }
 
     fn grade(&mut self, ui: &mut Ui) -> bool {

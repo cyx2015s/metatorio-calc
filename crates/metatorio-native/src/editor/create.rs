@@ -155,7 +155,7 @@ impl Panel {
                     Choices::Modes(Modes::new(store, None))
                 }
                 (Some(store), Some(field)) => {
-                    Choices::Names(Names::fresh(store, field, form.kind.initial()?)?)
+                    Choices::Names(Names::new(store, field, form.kind.initial()?)?)
                 }
                 _ => Choices::DraftOnly,
             };

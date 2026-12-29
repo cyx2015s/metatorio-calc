@@ -131,6 +131,18 @@ pub(super) fn editor_qualities(store: Option<&PrototypeStore>) -> Vec<String> {
     }
 }
 
+// An empty slot has no meaningful grade. Once a name is bound, keep its
+// grade across name changes. A retired grade needs an explicit repair.
+fn reference_quality<'a>(current: Option<&'a IdWithQuality>, qualities: &'a [String]) -> &'a str {
+    if let Some(value) = current.filter(|v| !v.id.is_empty()) {
+        &value.quality
+    } else {
+        qualities
+            .first()
+            .map_or(metatorio_core::NORMAL_QUALITY, String::as_str)
+    }
+}
+
 // Both machine slots and tower module groups use the recipient's allowed
 // names. Tower bodies have a different contract: a list of complete pairs.
 fn module_choice(
@@ -157,11 +169,7 @@ fn module_choice(
                     .selectable_label(chosen.as_ref().is_some_and(|v| v.id == *name), name)
                     .clicked()
                 {
-                    let quality = chosen
-                        .as_ref()
-                        .map(|m| &m.quality)
-                        .filter(|q| qualities.contains(q))
-                        .unwrap_or(&qualities[0]);
+                    let quality = reference_quality(chosen.as_ref(), qualities);
                     *chosen = Some(IdWithQuality::new(name, quality));
                 }
             }

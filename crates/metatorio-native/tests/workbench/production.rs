@@ -415,6 +415,39 @@ fn a_missing_grade_requires_an_explicit_choice_even_if_only_normal_exists() {
 }
 
 #[test]
+fn replacing_a_module_name_preserves_a_retired_grade_until_explicit_repair() {
+    let mut rt = paired(json!({
+        "type":"recipe","machine":IdWithQuality::from("press"),
+        "recipe":IdWithQuality::from("plate"),
+        "module_config":{"modules":[IdWithQuality::new("legacy","retired")]}
+    }));
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"next":"rare"},"rare":{"level":2}},
+        "recipe":{"plate":{"categories":["pressing"]}},
+        "assembling-machine":{"press":{"crafting_categories":["pressing"],"crafting_speed":1,"module_slots":1}},
+        "module":{"gain":{"category":"boost","effect":{"speed":1}}}
+    })).unwrap();
+    rt.install_context("demo".into(), store).unwrap();
+    let mut f = Frame::new(&rt);
+    f.click("legacy");
+    f.click("gain");
+    f.click("应用插件");
+    assert!(f.action.is_none());
+    f.click("retired");
+    f.click("rare");
+    f.click("应用插件");
+    let set = ModuleAction::SetModuleSlot {
+        slot: 0,
+        module: Some(IdWithQuality::new("gain", "rare")),
+    };
+    apply(
+        &mut f,
+        &mut rt,
+        Scope::new(P, FactoryId(2)).edit(M, MechanicAction::Module(set)),
+    );
+}
+
+#[test]
 fn an_installed_module_can_be_removed_without_its_machine_or_catalogue() {
     fn installed(rt: &Runtime, scope: Scope) -> &[IdWithQuality] {
         let rows = rt.state().read_scope(P, scope.target).unwrap();
