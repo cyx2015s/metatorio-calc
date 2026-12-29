@@ -31,6 +31,15 @@ struct Inspection {
     site: Result<ProcessSite, String>,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::editor) enum ModeTarget<'a> {
+    Edit(Row<'a>),
+    New {
+        location: Option<&'a Location>,
+        confirm: &'static str,
+    },
+}
+
 fn caption(mode: &FrozenProcess) -> String {
     let machine = mode.machine();
     let mut text = mode.caption();
@@ -148,26 +157,26 @@ impl Modes {
         true
     }
 
-    /// A new row has no prior machine to reconcile. Both paths stage the
+    /// A new configuration has no prior machine to reconcile. Both paths stage the
     /// same complete, installed key and expose the same physical preview.
     pub(in crate::editor) fn show(
         &mut self,
         ui: &mut Ui,
         store: &PrototypeStore,
         rows: Rows<'_>,
-        location: Option<&Location>,
-        editing: Option<Row<'_>>,
+        target: ModeTarget<'_>,
         labels: Option<&CatalogLabels>,
     ) -> Option<Edit> {
-        let current = if let Some(row) = editing {
-            let m = row.local()?;
-            let key = m.process?;
-            if let Err(error) = key.check(store, m.machine?) {
-                ui.colored_label(WARN, error);
+        let (location, current) = match target {
+            ModeTarget::Edit(row) => {
+                let m = row.local()?;
+                let key = m.process?;
+                if let Err(error) = key.check(store, m.machine?) {
+                    ui.colored_label(WARN, error);
+                }
+                (row.location, Some(key))
             }
-            Some(key)
-        } else {
-            None
+            ModeTarget::New { location, .. } => (location, None),
         };
 
         let mut changed = self
@@ -210,13 +219,18 @@ impl Modes {
             });
             operating_point(ui, mode, &current_site.site);
             let select = || Edit::Select(SelectionEdit::Process(key.clone()));
-            if let Some(row) = editing {
-                let changed = current != Some(key) || mode.machine() != row.local()?.machine?;
-                if let Some(edit) = self.trial.apply(ui, store, rows, row, changed, select) {
-                    return Some(edit);
+            match target {
+                ModeTarget::Edit(row) => {
+                    let changed = current != Some(key) || mode.machine() != row.local()?.machine?;
+                    if let Some(edit) = self.trial.apply(ui, store, rows, row, changed, select) {
+                        return Some(edit);
+                    }
                 }
-            } else if ui.button("添加到工厂").clicked() {
-                return Some(select());
+                ModeTarget::New { confirm, .. } => {
+                    if ui.button(confirm).clicked() {
+                        return Some(select());
+                    }
+                }
             }
         }
 

@@ -11,7 +11,7 @@ use metatorio_runtime::{
 };
 
 mod modes;
-pub(in crate::editor) use modes::Modes;
+pub(in crate::editor) use modes::{ModeTarget, Modes};
 
 fn selectors<'a>(
     store: &'a PrototypeStore,
@@ -124,14 +124,14 @@ impl Names {
         picked
     }
 
-    /// The first selection is the only edit. There is no existing row
-    /// whose modules, inlets or other choices would require a trial.
+    /// A fresh configuration has no earlier choices to reconcile. Pair
+    /// the selected value with its caption for destructive replacements.
     pub(in crate::editor) fn create(
         &mut self,
         ui: &mut Ui,
         store: &PrototypeStore,
         content: ReadContent<'_>,
-    ) -> Option<Edit> {
+    ) -> Option<(Edit, String)> {
         if let Err(e) = &self.allowed {
             ui.colored_label(WARN, e);
             return None;
@@ -139,8 +139,12 @@ impl Names {
         self.grade(ui);
         let name = self.pick(ui, store)?;
         Some(match self.selector.reference(content)? {
-            Reference::Name(_, edit) => edit(name),
-            Reference::Graded(_, edit) => edit(IdWithQuality::new(name, self.quality.as_ref()?)),
+            Reference::Name(_, edit) => (edit(name.clone()), name),
+            Reference::Graded(_, edit) => {
+                let grade = self.quality.as_ref()?;
+                let caption = format!("{name} · {grade}");
+                (edit(IdWithQuality::new(name, grade)), caption)
+            }
         })
     }
 
@@ -268,7 +272,7 @@ impl Picker {
         ui.separator();
         match &mut self.choices {
             Choices::Names(names, trial) => names.show(ui, store, rows, row, trial),
-            Choices::Modes(modes) => modes.show(ui, store, rows, row.location, Some(row), labels),
+            Choices::Modes(modes) => modes.show(ui, store, rows, ModeTarget::Edit(row), labels),
         }
     }
 }

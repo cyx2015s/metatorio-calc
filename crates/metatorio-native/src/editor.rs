@@ -185,12 +185,12 @@ impl Editor {
                         return;
                     }
                 };
-                // Resolve the actual receipt ID, even if another edit has
-                // reordered rows before the next frame. A newer replacement
-                // of that row, its catalog or its workspace cannot take focus.
+                // Insertions get their ID from the receipt. Replacements
+                // retain the original ID, even across a subsequent reorder.
+                // Never focus a newer version of the row or catalog.
                 if changed
                     && self.scope == Some(panel.scope)
-                    && let Some(id) = created
+                    && let Some(id) = panel.replacing.or(created)
                     && let Some(index) = panel.scope.rows(state).and_then(|r| r.index(id))
                     && state.current_row(
                         &EditGuard {
@@ -570,7 +570,18 @@ impl Editor {
                     .id_salt("properties")
                     .show(ui, |ui| {
                         ui.add_space(7.);
-                        ui.weak(format!("机制  #{}", draft.id.0));
+                        ui.horizontal(|ui| {
+                            ui.weak(format!("机制  #{}", draft.id.0));
+                            if ui
+                                .add_enabled(!blocked && !stale, Button::new("更换类型…").small())
+                                .on_disabled_hover_text("请先处理当前草稿或等待操作完成。")
+                                .clicked()
+                                && let Some(panel) =
+                                    create::Panel::open(state, scope, Some(draft.id))
+                            {
+                                self.panel = Some(Panel::Create(Box::new(panel)));
+                            }
+                        });
                         if stale && !self.submitting {
                             ui.colored_label(WARN, "工程已变更，旧草稿不能直接提交。");
                         }
@@ -629,7 +640,7 @@ impl Editor {
             ui.add_space(5.);
             ui.horizontal(|ui| {
                 if ui.add_enabled(editable, Button::new("添加机制…")).clicked()
-                    && let Some(panel) = create::Panel::open(state, scope)
+                    && let Some(panel) = create::Panel::open(state, scope, None)
                 {
                     self.panel = Some(Panel::Create(Box::new(panel)));
                 }

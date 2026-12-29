@@ -1,5 +1,5 @@
-//! Create through a real native frame, without a previously configured
-//! row from which to infer either a layout or a provider key.
+//! Create or replace through a real native frame. Neither path should infer
+//! a layout, provider key or device from an existing row.
 use super::*;
 use metatorio_core::{Location, ProcessKey};
 
@@ -10,6 +10,34 @@ fn open(rt: &Runtime, scope: Scope) -> Frame {
     f.events(vec![]); // first modal sizing pass
     assert!(visible(&mut f, "取消添加"));
     f
+}
+
+fn changing(rt: &Runtime, scope: Scope) -> Frame {
+    let mut f = Frame::new(rt);
+    f.editor.select(scope);
+    f.click("更换类型…");
+    f.events(vec![]);
+    assert!(visible(&mut f, "取消更换"));
+    assert!(visible(
+        &mut f,
+        "替换会重置整行生产配置，包括设备、燃料、插件和插件塔。"
+    ));
+    f
+}
+
+fn confirm(f: &mut Frame, rt: &mut Runtime, scope: Scope, id: MechanicId, new: NewMechanic) {
+    assert!(f.action.is_none());
+    f.click("确认替换");
+    let Some(Intent::Adjust { message, base }) = f.action.take() else {
+        panic!("missing guarded replacement")
+    };
+    assert_eq!(Some(&base), f.view.guard(scope.project));
+    assert_eq!(
+        message,
+        AppMessage::edit(scope.project, scope.target, new.replace(id))
+    );
+    let receipt = rt.dispatch_checked(&base, message).unwrap();
+    assert!(receipt.changed && receipt.created.mechanics.is_empty());
 }
 
 fn create(f: &mut Frame, rt: &mut Runtime) -> MechanicId {
@@ -76,7 +104,7 @@ fn empty() -> (Runtime, [Scope; 2]) {
     )
 }
 
-fn stage(f: &mut Frame) {
+fn stage(f: &mut Frame, submit: &str) {
     f.click("生产方式");
     f.events(vec![]);
     assert!(visible(f, "匹配 3 项"));
@@ -85,12 +113,12 @@ fn stage(f: &mut Frame) {
     f.click("参数 · heat · 全部");
     f.click("Y");
     assert!(visible(f, "匹配 1 项"));
-    assert!(!visible(f, "添加到工厂"));
+    assert!(!visible(f, submit));
     f.click("RX · feed B · heat Y · box · normal");
     f.events(vec![]);
     let staged = f.events(vec![]);
     assert!(
-        text(&staged, "候选工艺 · 每台流量").is_some() && text(&staged, "添加到工厂").is_some(),
+        text(&staged, "候选工艺 · 每台流量").is_some() && text(&staged, submit).is_some(),
         "expected preview and explicit submit after staging, rendered {:?}",
         staged
             .shapes
@@ -125,7 +153,7 @@ fn installed_choice_creates_a_complete_first_row_in_both_scopes_and_round_trips(
         } else {
             assert!(!visible(&mut f, "火箭发运"));
         }
-        stage(&mut f);
+        stage(&mut f, "添加到工厂");
         f.click("添加到工厂");
         let id = create(&mut f, &mut rt);
         let verify = |rt: &Runtime| {
@@ -153,7 +181,7 @@ fn installed_choice_creates_a_complete_first_row_in_both_scopes_and_round_trips(
 fn catalog_reinstall_invalidates_a_staged_first_row_even_if_the_same_key_returns() {
     let (mut rt, [scope, _]) = empty();
     let mut f = open(&rt, scope);
-    stage(&mut f);
+    stage(&mut f, "添加到工厂");
     let old = rt.context_arc(scope.project).unwrap();
     rt.install_context("demo".into(), (*old).clone()).unwrap();
     f.view = View::capture(&rt);
@@ -361,6 +389,238 @@ fn equal_scope_ids_do_not_leak_drafts_and_orbital_routes_require_a_planet() {
         row.local().unwrap().machine,
         Some(&IdWithQuality::new("panel", "rare"))
     );
+    let mut f = changing(&rt, universe);
+    assert!(visible(&mut f, "固定地点 · space"));
+    for direction in ["火箭发运", "轨道投送"] {
+        assert!(!visible(&mut f, direction));
+    }
+}
+
+#[test]
+fn planetary_replacements_keep_the_row_not_its_configuration_in_both_directions() {
+    let mut rt = press();
+    let scope = Scope::new(P, UniverseId(2));
+    let edit = |op| AppMessage::edit(P, scope.target, op);
+    rt.dispatch(edit(ScopeAction::MechanicList(
+        MechanicListAction::SetEnabled {
+            mechanic: M,
+            enabled: false,
+        },
+    )))
+    .unwrap();
+    let other = rt
+        .dispatch(edit(
+            NewMechanic::new(MechanicKind::Solar).at(Some(Location::Space)),
+        ))
+        .unwrap()
+        .created
+        .mechanics[0];
+    let before = rt.state().read_snapshot();
+    let mut f = changing(&rt, scope);
+    assert!(visible(&mut f, "固定地点 · nauvis"));
+    f.click("火箭发运");
+    f.events(vec![]);
+    assert!(!visible(&mut f, "选择空白草稿"));
+    f.click("rare");
+    f.click("payload");
+    assert!(visible(&mut f, "替换为 火箭发运 · payload · rare"));
+    assert!(before.is_current(rt.state()));
+    let cargo = IdWithQuality::new("payload", "rare");
+    confirm(
+        &mut f,
+        &mut rt,
+        scope,
+        M,
+        NewMechanic::new(Transport::RocketExport)
+            .with(MechanicAction::Select(SelectionEdit::Item(cargo.clone()))),
+    );
+    let check = |rt: &Runtime| {
+        let rows = rt.state().read_scope(P, scope.target).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.row(1).id, other);
+        let row = rows.row(0);
+        assert_eq!(row.id, M);
+        assert!(!row.enabled);
+        assert_eq!(row.location, Some(&Location::Planet("nauvis".into())));
+        assert!(
+            matches!(row.content, ReadContent::Cargo(Transport::RocketExport, item) if item == &cargo)
+        );
+        let ordinary = rt
+            .state()
+            .read_scope(P, FactoryId(2).into())
+            .unwrap()
+            .row(0);
+        assert_eq!(ordinary.id, M);
+        assert_eq!(ordinary.local().unwrap().kind, MechanicKind::Recipe);
+    };
+    check(&rt);
+    let mut f = changing(&rt, scope);
+    f.click("采矿");
+    f.events(vec![]);
+    f.click("petroleum");
+    confirm(
+        &mut f,
+        &mut rt,
+        scope,
+        M,
+        NewMechanic::new(MechanicKind::Mining).with(MechanicAction::Select(
+            SelectionEdit::Resource("petroleum".into()),
+        )),
+    );
+    let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
+    assert_eq!(row.id, M);
+    assert!(!row.enabled);
+    assert_eq!(row.location, Some(&Location::Planet("nauvis".into())));
+    let local = row.local().unwrap();
+    assert_eq!(local.resource.map(String::as_str), Some("petroleum"));
+    assert_eq!(local.machine, Some(&IdWithQuality::from("pump")));
+    rt.undo().unwrap();
+    check(&rt);
+    rt.undo().unwrap();
+    let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
+    assert_eq!(
+        row.local().unwrap().machine,
+        Some(&IdWithQuality::from("press"))
+    );
+    rt.redo().unwrap();
+    check(&rt);
+}
+
+#[test]
+fn retired_mode_can_be_replaced_without_resolving_it_but_never_after_a_catalog_swap() {
+    let scope = Scope::new(P, FactoryId(2));
+    let old = ProcessKey::new("retired", 1, &"old".to_owned()).unwrap();
+    let mut rt = paired(json!({
+        "type":"process","machine":IdWithQuality::from("missing"),"process":old
+    }));
+    let choose = |rt: &Runtime| {
+        let mut f = changing(rt, scope);
+        assert!(!visible(&mut f, "生产方式"));
+        assert!(!visible(&mut f, "火箭发运"));
+        f.click("种植");
+        f.events(vec![]);
+        f.click("rare");
+        f.click("second-seed");
+        assert!(visible(&mut f, "替换为 种植 · second-seed · rare"));
+        assert!(f.action.is_none());
+        f
+    };
+    let before = rt.state().read_snapshot();
+    let mut f = choose(&rt);
+    f.click("重新选择");
+    assert!(!visible(&mut f, "确认替换"));
+    f.click("取消更换");
+    assert!(f.action.is_none() && before.is_current(rt.state()));
+
+    let mut f = choose(&rt);
+    rt.install_context("demo".into(), game()).unwrap();
+    f.view = View::capture(&rt);
+    assert!(visible(&mut f, "工程或游戏数据已更改，请关闭后重新选择。"));
+    assert!(!visible(&mut f, "确认替换"));
+    assert!(f.action.is_none());
+
+    let mut f = choose(&rt);
+    let seed = IdWithQuality::new("second-seed", "rare");
+    confirm(
+        &mut f,
+        &mut rt,
+        scope,
+        M,
+        NewMechanic::new(MechanicKind::Plant)
+            .with(MechanicAction::Select(SelectionEdit::Item(seed.clone()))),
+    );
+    let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
+    assert_eq!(row.local().unwrap().item, Some(&seed));
+    rt.undo().unwrap();
+    let original = rt.state().read_scope(P, scope.target).unwrap().row(0);
+    assert_eq!(original.local().unwrap().process, Some(&old));
+}
+
+#[test]
+fn offline_replacement_requires_explicit_draft_and_rejects_a_race_after_confirmation() {
+    let scope = Scope::new(P, FactoryId(2));
+    let mut rt = Runtime::from_document(scenario::document(4)).unwrap();
+    let choose = |rt: &Runtime| {
+        let mut f = changing(rt, scope);
+        f.click("采矿");
+        f.events(vec![]);
+        assert!(!visible(&mut f, "确认替换"));
+        f.click("选择空白草稿");
+        assert!(visible(&mut f, "替换为 采矿 · 空白草稿"));
+        assert!(f.action.is_none());
+        f
+    };
+    let mut f = choose(&rt);
+    // Edits to another row need not discard the staged choice or silently
+    // advance the guard to the new revision.
+    let original = f.view.guard(P).unwrap().clone();
+    let [(_, change), (_, unrelated), ..] = scenario::cycle(4, 0);
+    rt.dispatch(unrelated).unwrap();
+    f.view = View::capture(&rt);
+    assert_ne!(f.view.guard(P), Some(&original));
+    f.click("确认替换");
+    let Some(Intent::Adjust { message, base }) = f.action.take() else {
+        panic!("missing guarded draft")
+    };
+    assert_eq!(base, original);
+    // A second editor commits a temperature before this command is handled.
+    rt.dispatch(change).unwrap();
+    assert_eq!(
+        rt.dispatch_checked(&base, message).unwrap_err().code,
+        "stale-edit"
+    );
+    assert_boiler(rt.state().read_scope(P, scope.target).unwrap(), 0, 35);
+
+    let mut f = choose(&rt);
+    confirm(
+        &mut f,
+        &mut rt,
+        scope,
+        MechanicId(10),
+        NewMechanic::new(MechanicKind::Mining),
+    );
+    let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
+    assert_eq!(row.id, MechanicId(10));
+    assert_eq!(row.local(), MechanicKind::Mining.defaults());
+    rt.undo().unwrap();
+    assert_boiler(rt.state().read_scope(P, scope.target).unwrap(), 0, 35);
+}
+
+#[test]
+fn replacing_with_a_published_mode_requires_the_complete_previewed_choice() {
+    let (mut rt, [scope, _]) = empty();
+    let id = rt
+        .dispatch(AppMessage::edit(
+            scope.project,
+            scope.target,
+            NewMechanic::new(MechanicKind::Solar).at(None),
+        ))
+        .unwrap()
+        .created
+        .mechanics[0];
+    let mut f = changing(&rt, scope);
+    stage(&mut f, "确认替换");
+    assert!(!visible(&mut f, "选择空白草稿"));
+    let key = ProcessKey::new("stir", 7, &LAST.to_owned()).unwrap();
+    confirm(
+        &mut f,
+        &mut rt,
+        scope,
+        id,
+        NewMechanic::new(MechanicKind::Process)
+            .with(MechanicAction::Select(SelectionEdit::Process(key.clone()))),
+    );
+    let row = rt
+        .state()
+        .read_scope(scope.project, scope.target)
+        .unwrap()
+        .row(0);
+    assert_eq!(row.id, id);
+    assert_eq!(
+        row.local().unwrap().machine,
+        Some(&IdWithQuality::from("box"))
+    );
+    assert_eq!(row.local().unwrap().process, Some(&key));
 }
 
 #[test]
