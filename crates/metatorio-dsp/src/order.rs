@@ -212,14 +212,113 @@ pub struct Order {
     pub rules: Rules,
 }
 
+/// A missing key keeps the current value. For an explicit key, both
+/// decoding and the form schema use T, including null only if T admits it.
+#[derive(Default, Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(with = "T", inline)]
+pub enum Update<T> {
+    #[default]
+    Keep,
+    Set(T),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Update<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        T::deserialize(d).map(Self::Set)
+    }
+}
+
+impl<T> Update<T> {
+    fn unchanged(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
+
+    fn apply(self, current: &mut T) -> bool
+    where
+        T: PartialEq,
+    {
+        if let Self::Set(next) = self
+            && next != *current
+        {
+            *current = next;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// 只更新提交的规则。列表整段替换，未提交的规则保持原样。
 #[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuleChange {
+    /// 允许余量的物品编号。[] 表示所有物品精确平衡。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub allow_surplus: Update<Vec<i32>>,
+    /// 设备白名单。[] 禁用所有设备，null 解除限制。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub machines: Update<Option<Vec<i32>>>,
+    /// 排除的工艺编号。[] 取消排除。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub exclude: Update<Vec<i32>>,
+    /// 已解锁科技。[] 表示尚未研究，null 解除科技限制。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub researched: Update<Option<Vec<i32>>>,
+    /// 采集速度倍率。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub mining_speed: Update<f64>,
+    /// 额定工作功率上限（kW）。null 解除限制。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub max_rated_kw: Update<Option<f64>>,
+    /// 每千瓦额定功率的附加成本。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub cost_per_kw: Update<f64>,
+    /// 按机制族整段替换参数。某族的值为 null 时仅清除该族，{} 不改变任何族。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, Value>,
+}
+
+impl RuleChange {
+    fn apply(self, rules: &mut Rules) -> bool {
+        let mut changed = self.allow_surplus.apply(&mut rules.allow_surplus);
+        changed |= self.machines.apply(&mut rules.machines);
+        changed |= self.exclude.apply(&mut rules.exclude);
+        changed |= self.researched.apply(&mut rules.researched);
+        changed |= self.mining_speed.apply(&mut rules.mining_speed);
+        changed |= self.max_rated_kw.apply(&mut rules.max_rated_kw);
+        changed |= self.cost_per_kw.apply(&mut rules.cost_per_kw);
+        for (family, replacement) in self.parameters {
+            if replacement.is_null() {
+                changed |= rules.parameters.remove(&family).is_some();
+            } else if rules.parameters.get(&family) != Some(&replacement) {
+                rules.parameters.insert(family, replacement);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// 只改动提交的字段。目标、外供、地点和产线按列表整段替换。
+#[derive(Default, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct Change {
-    pub targets: Option<Vec<Target>>,
-    pub supplies: Option<Vec<Supply>>,
-    pub sites: Option<Vec<Site>>,
-    pub lines: Option<Vec<Line>>,
-    pub rules: Option<Rules>,
+    /// 替换全部目标，至少保留一个。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub targets: Update<Vec<Target>>,
+    /// 替换全部外供，[] 清空。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub supplies: Update<Vec<Supply>>,
+    /// 替换全部采集地点，[] 清空。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub sites: Update<Vec<Site>>,
+    /// 替换全部产线，[] 清空。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub lines: Update<Vec<Line>>,
+    /// 按字段修改规则。
+    #[serde(skip_serializing_if = "Update::unchanged")]
+    pub rules: Update<RuleChange>,
 }
 
 pub(crate) fn positive(x: f64) -> bool {
@@ -375,8 +474,8 @@ impl Draft {
         &self.project
     }
 
-    fn replace<T: Clone + PartialEq + Send + Sync + 'static>(&mut self, values: Option<Vec<T>>) {
-        let Some(values) = values else {
+    fn replace<T: Clone + PartialEq + Send + Sync + 'static>(&mut self, values: Update<Vec<T>>) {
+        let Update::Set(values) = values else {
             return;
         };
         let w = &mut self.project.world;
@@ -446,11 +545,17 @@ impl Draft {
         self.replace(patch.supplies);
         self.replace(patch.sites);
         self.replace(patch.lines);
-        if let Some(r) = patch.rules
-            && self.project.rules() != &r
-        {
-            self.project.world.insert(self.project.root, r);
-            self.changed = true;
+        if let Update::Set(change) = patch.rules {
+            self.update_rules(change);
         }
+    }
+
+    pub fn update_rules(&mut self, change: RuleChange) {
+        let rules = self
+            .project
+            .world
+            .get_mut::<Rules>(self.project.root)
+            .expect("project rules");
+        self.changed |= change.apply(rules);
     }
 }

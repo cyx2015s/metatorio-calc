@@ -3,7 +3,7 @@
 use crate::{
     Document, GAME,
     catalog::Item,
-    order::{Change, Draft, Supply, Target},
+    order::{Draft, RuleChange, Supply, Target, Update},
 };
 use ecs_app::App;
 use metatorio_games::{Capability, Editor, Provider, Selected, Service};
@@ -126,14 +126,14 @@ fn edit(doc: &Document, draft: &mut Draft, trade: Trade) -> Result<(), String> {
         ),
         Action::StopBuying => draft.supply(id, None),
         Action::AllowSurplus | Action::Exact => {
-            let mut rules = draft.project().rules().clone();
+            let mut allow_surplus = draft.project().rules().allow_surplus.clone();
             if matches!(trade.action, Action::Exact) {
-                rules.allow_surplus.retain(|&item| item != id);
-            } else if !rules.allow_surplus.contains(&id) {
-                rules.allow_surplus.push(id);
+                allow_surplus.retain(|&item| item != id);
+            } else if !allow_surplus.contains(&id) {
+                allow_surplus.push(id);
             }
-            draft.apply(Change {
-                rules: Some(rules),
+            draft.update_rules(RuleChange {
+                allow_surplus: Update::Set(allow_surplus),
                 ..Default::default()
             });
         }
