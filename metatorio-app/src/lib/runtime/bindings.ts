@@ -2070,7 +2070,7 @@ export type DocumentUpdate = DocumentUpdate_Serialize | DocumentUpdate_Deseriali
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Deserialize = { kind: "full"; document: Workspace_Deserialize<ProductionRow_Deserialize, ProductionRow_Deserialize> } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Deserialize<DualVar_Deserialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Deserialize<LocatedDualVar_Deserialize> } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Deserialize };
+export type DocumentUpdate_Deserialize = { kind: "full"; document: EditorDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Deserialize<DualVar_Deserialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Deserialize<LocatedDualVar_Deserialize> } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Deserialize };
 
 /**
  *  Replacements carry committed data, never operations to replay.
@@ -2078,7 +2078,7 @@ export type DocumentUpdate_Deserialize = { kind: "full"; document: Workspace_Des
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Serialize = { kind: "full"; document: Workspace_Serialize<ProductionRow_Serialize, ProductionRow_Serialize> } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Serialize<DualVar_Serialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Serialize<LocatedDualVar_Serialize> } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Serialize };
+export type DocumentUpdate_Serialize = { kind: "full"; document: EditorDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Serialize<DualVar_Serialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Serialize<LocatedDualVar_Serialize> } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Serialize };
 
 /**
  *  流标识。
@@ -2236,6 +2236,16 @@ export type EditGuard = {
 	project: ProjectId,
 	revision: number,
 	context_generation: number,
+};
+
+export type EditorDocument = EditorDocument_Serialize | EditorDocument_Deserialize;
+
+export type EditorDocument_Deserialize = {
+	projects: (ProjectContent_Deserialize<ProductionRow_Deserialize, ProductionRow_Deserialize>)[],
+};
+
+export type EditorDocument_Serialize = {
+	projects: (ProjectContent_Serialize<ProductionRow_Serialize, ProductionRow_Serialize>)[],
 };
 
 export type EditorFacts = EditorFacts_Serialize | EditorFacts_Deserialize;
@@ -6181,13 +6191,6 @@ export type WorkingWindow_Serialize = {
 };
 
 /**
- *  The project structure is shared by two boundaries. Saved files put
- *  tagged records in each table. Live IPC uses the same sparse component
- *  row in both tables. Neither conversion has to build the other first.
- */
-export type Workspace<F, U> = Workspace_Serialize<F, U> | Workspace_Deserialize<F, U>;
-
-/**
  *  Desktop snapshot. Keep host-local destinations out of the document and
  *  the portable runtime. Paths change independently of document revision.
  */
@@ -6214,26 +6217,6 @@ export type WorkspaceSync_Serialize = {
 	catalog_stamps: ([string, CatalogStamp_Serialize])[],
 	project_paths: ([ProjectId, string])[],
 } & DocumentSync_Serialize;
-
-/**
- *  The project structure is shared by two boundaries. Saved files put
- *  tagged records in each table. Live IPC uses the same sparse component
- *  row in both tables. Neither conversion has to build the other first.
- */
-export type Workspace_Deserialize<F, U> = {
-	schema_version?: number,
-	projects?: (ProjectContent_Deserialize<F, U>)[],
-};
-
-/**
- *  The project structure is shared by two boundaries. Saved files put
- *  tagged records in each table. Live IPC uses the same sparse component
- *  row in both tables. Neither conversion has to build the other first.
- */
-export type Workspace_Serialize<F, U> = {
-	schema_version: number,
-	projects: (ProjectContent_Serialize<F, U>)[],
-};
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

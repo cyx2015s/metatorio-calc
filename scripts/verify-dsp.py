@@ -153,7 +153,7 @@ def check_plans(client):
     update = client.apply(frozen, offer)
     assert update["changed"]
     saved = json.loads(update["saved"]["document"])
-    assert saved["line_format"] == 1
+    assert saved["schema_version"] == {"game": "dsp", "requires": ["line-replay"]}
     assert {k: v for k, v in saved["lines"][0].items() if k != "replay"} == frozen["lines"][0]
     assert len(saved["lines"]) == 2
     recipe = next(r for r in client.catalog["recipes"] if r["id"] == 1)
@@ -176,7 +176,7 @@ def check_plans(client):
         error = client.call("game-edit", "dsp", "-", "--data", altered, "--capability", "adopt",
                             "--provider", edit["provider"], "--input", edit["input"], document=original, ok=False)
         assert "不兼容" in error or "缺少原方案" in error, error
-    assert "缺少物理回放" in client.run({**frozen, "line_format": 1}, ok=False)
+    assert "缺少物理回放" in client.run({**frozen, "schema_version": saved["schema_version"]}, ok=False)
     close(client.run(saved)["objective"], 1.5)
     close(client.run(saved, automatic)["objective"], 1.5)
     assert not client.preview(saved, automatic)["view"].get("edits")

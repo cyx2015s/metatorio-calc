@@ -207,9 +207,14 @@ impl Rules {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Order {
-    /// Absent on legacy orders that had no evidence of the original physics.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line_format: Option<u32>,
+    /// A hand-authored order may omit the contract. Saved plans must
+    /// preserve the physical basis of every configured line.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "contract"
+    )]
+    pub schema_version: Option<metatorio_games::FileContract>,
     pub targets: Vec<Target>,
     #[serde(default)]
     pub supplies: Vec<Supply>,
@@ -222,6 +227,20 @@ pub struct Order {
     /// Frozen constraints by stable instance ID. Older orders have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub constraints: BTreeMap<String, Definition>,
+}
+
+fn contract<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<metatorio_games::FileContract>, D::Error> {
+    metatorio_games::FileContract::deserialize(d).map(Some)
+}
+
+impl Order {
+    fn features(&self) -> metatorio_games::FileFeatures {
+        metatorio_games::FileFeatures::new(crate::GAME)
+            .uses("line-replay", !self.lines.is_empty())
+            .uses("frozen-constraints", !self.constraints.is_empty())
+    }
 }
 
 /// A missing key keeps the current value. For an explicit key, both
@@ -362,10 +381,8 @@ pub struct Project {
 
 impl Project {
     pub(crate) fn new(file: Order) -> Result<Self, String> {
-        if let Some(version) = file.line_format
-            && version != 1
-        {
-            return Err(format!("不支持的产线格式版本 {version}"));
+        if let Some(declared) = &file.schema_version {
+            file.features().check(declared)?;
         }
         let mut world = World::default();
         let root = world.spawn();
@@ -378,7 +395,7 @@ impl Project {
             let entity = world.spawn();
             if let Some(replay) = replay {
                 world.insert(entity, replay);
-            } else if file.line_format.is_some() {
+            } else if file.schema_version.is_some() {
                 return Err(format!("{} 产线缺少物理回放数据", line.kind));
             }
             world.insert(entity, line);
@@ -407,8 +424,8 @@ impl Project {
             .ok_or_else(|| format!("未知采集地点 {id}"))
     }
     pub fn save(&self) -> Order {
-        Order {
-            line_format: Some(1),
+        let mut file = Order {
+            schema_version: None,
             targets: collect(&self.world),
             supplies: collect(&self.world),
             sites: collect(&self.world),
@@ -425,7 +442,9 @@ impl Project {
                 .iter::<Constraint>()
                 .map(|(_, c)| (c.id.clone(), c.definition.clone()))
                 .collect(),
-        }
+        };
+        file.schema_version = Some(file.features().contract());
+        file
     }
     pub fn check(&self, c: &Catalog) -> Result<(), String> {
         let mut goals = BTreeSet::new();

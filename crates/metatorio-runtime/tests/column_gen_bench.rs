@@ -154,7 +154,7 @@ fn make_nauvis_project(
     };
 
     AppDocument {
-        schema_version: 1,
+        origin: Default::default(),
         projects: vec![ProjectDocument {
             row_annotations: Default::default(),
             inspection_settings: Default::default(),
@@ -403,7 +403,7 @@ fn make_universe_project(
     };
 
     AppDocument {
-        schema_version: 1,
+        origin: Default::default(),
         projects: vec![ProjectDocument {
             row_annotations: Default::default(),
             inspection_settings: Default::default(),

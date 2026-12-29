@@ -18,7 +18,7 @@ fn generator(machine: &str, fluid: &str, temperature: Option<i32>) -> serde_json
 }
 
 fn document(factory_row: &serde_json::Value, universe_row: &serde_json::Value) -> AppDocument {
-    serde_json::from_value(json!({"schema_version":document::CURRENT_SCHEMA_VERSION,"projects":[{
+    serde_json::from_value(json!({"schema_version":{"game":"factorio","requires":[]},"projects":[{
         "id":P,"context_id":"force","settings":{"all_accessible":true},
         "factories":[{"id":F,"targets":[{"id":6,"flow":DualVar::Electricity,"amount":1}],
             "mechanics":[{"id":4,"enabled":true,"mechanic":factory_row}]}],

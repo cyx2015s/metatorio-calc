@@ -4,7 +4,7 @@
 pub use crate::{ActivityKind, PrototypeRole};
 use crate::{
     MechanicAction as Edit, MechanicId, MechanicKind, SelectionEdit,
-    document::Workspace,
+    document::ProjectContent,
     state::{
         mechanism::Transport,
         read::{ReadContent, ReadRow},
@@ -22,7 +22,11 @@ pub use process::*;
 mod site;
 pub use site::ProcessSite;
 
-pub type EditorDocument = Workspace<ProductionRow, ProductionRow>;
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct EditorDocument {
+    pub projects: Vec<ProjectContent<ProductionRow, ProductionRow>>,
+}
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]

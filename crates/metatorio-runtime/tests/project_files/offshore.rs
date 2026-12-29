@@ -1,6 +1,6 @@
 //! Exercise the two checked project loaders, including the second pass over
 //! fields that the internally tagged record decoder may have buffered.
-use super::{CURRENT_SCHEMA_VERSION, Runtime, fs, sample, write_document_file};
+use super::{Runtime, fs, sample, write_document_file};
 use metatorio_runtime::{ProjectImport, RuntimeError};
 use serde_json::{Value, json};
 
@@ -34,7 +34,7 @@ fn tile_extract_imports_offline_in_both_scopes_and_reopens_as_a_process() {
     let old = dir.path().join("old.metatorio");
     let new = dir.path().join("new.metatorio");
     let mut value = project(legacy("deepwater", "rare"), legacy("lava", "normal"));
-    for version in [2, CURRENT_SCHEMA_VERSION] {
+    for version in [1, 2] {
         value["schema_version"] = json!(version);
         let original = value.to_string();
         fs::write(&old, &original).unwrap();
@@ -48,7 +48,10 @@ fn tile_extract_imports_offline_in_both_scopes_and_reopens_as_a_process() {
             let saved = rt.state().read_snapshot().export_document();
             write_document_file(&saved, &new).unwrap();
             let wire: Value = serde_json::from_slice(&fs::read(&new).unwrap()).unwrap();
-            assert_eq!(wire["schema_version"], CURRENT_SCHEMA_VERSION);
+            assert_eq!(
+                wire["schema_version"],
+                json!({"game":"factorio","requires":["process-keys"]})
+            );
             let p = &wire["projects"][0];
             check_saved(
                 &p["factories"][0]["mechanics"][0]["mechanic"],
@@ -84,7 +87,9 @@ fn tile_extract_rejects_extra_fields_and_mixed_formats_before_appending() {
     let old_mixed = json!({"type":"tile-extract","machine":valid["machine"],"process":process});
     let new_mixed =
         json!({"type":"process","machine":valid["machine"],"process":process,"tile":"water"});
+    let undeclared = json!({"type":"process","machine":valid["machine"],"process":process});
     for (bad, field) in [
+        (undeclared, "process-keys"),
         (extra, "rate_limit"),
         (nested, "machine.tier"),
         (old_mixed, "process"),

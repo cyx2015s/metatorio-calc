@@ -104,7 +104,7 @@ export type ExternalInput = LocalFactory["external_inputs"][number] & { location
 export type TargetExpression = Omit<Wire.TargetExpression_Serialize<DualVar>, "terms"> & { terms: TargetTerm[] };
 export type FactoryDocument = Omit<LocalFactory, "targets" | "target_expressions" | "external_inputs"> & { targets: FlowTarget[]; target_expressions: TargetExpression[]; external_inputs: ExternalInput[] };
 export type ProjectDocument = Omit<Wire.ProjectContent_Serialize<MechanicEntry, MechanicEntry>, "factories"> & { factories: FactoryDocument[] };
-export type AppDocument = Omit<Wire.Workspace_Serialize<MechanicEntry, MechanicEntry>, "projects"> & { projects: ProjectDocument[] };
+export type AppDocument = Omit<Wire.EditorDocument_Serialize, "projects"> & { projects: ProjectDocument[] };
 export function itemOf(flow: DualVar): IdWithQuality | undefined {
   if (flow !== null && typeof flow === "object" && "Item" in flow) {
     return flow.Item as IdWithQuality;

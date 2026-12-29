@@ -49,7 +49,7 @@ fn setup_with(edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value))
     let space = json!({"kind":"space"});
     let bonus =
         json!({"field":"recipe_productivity","value":[{"recipe":"part","productivity":1.0}]});
-    let mut raw = json!({"schema_version":3,"projects":[{"id":P,"context_id":"game",
+    let mut raw = json!({"schema_version":{"game":"factorio","requires":["scoped-settings"]},"projects":[{"id":P,"context_id":"game",
         "factories":[{"id":F,"strict_source":true,"overrides":[bonus],
             "mechanics":[{"id":20,"enabled":true,"mechanic":row}],
             "targets":[{"id":21,"amount":1.0,"flow":part}]}],

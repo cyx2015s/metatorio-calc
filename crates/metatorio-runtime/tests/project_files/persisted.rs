@@ -15,7 +15,7 @@ fn draft() -> AppDocument {
     // Keep unresolved targets, disabled rows, explicit zeroes and an unknown
     // inspector without requiring a game installation or a plugin registry.
     let mut d: AppDocument = serde_json::from_value(json!({
-      "schema_version":metatorio_runtime::document::CURRENT_SCHEMA_VERSION,"projects":[{
+      "schema_version":{"game":"factorio","requires":["extension-records"]},"projects":[{
         "id":1, "inspection_settings":{"missing.lab@1":" [ 9007199254740993, 0.1 ] "},
         "factories":[{"id":2,
             "targets":[{"id":4, "amount":-1.0}],

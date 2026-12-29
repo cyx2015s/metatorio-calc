@@ -11,7 +11,6 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5382)}, async (browser,url)
   await seed(page,1);
   await page.addInitScript(() => {
     const doc = window.__layoutDocument;
-    doc.schema_version = 7;
     const row = doc.projects[0].factories[0].mechanics[0];
     row.mechanic = {type:'item-launch', item:{id:'iron-plate',quality:'normal'},launch:'weight'};
     window.__launches = [];

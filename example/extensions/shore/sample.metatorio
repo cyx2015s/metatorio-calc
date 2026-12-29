@@ -1,5 +1,5 @@
 {
-  "schema_version": 9,
+  "schema_version": {"game": "factorio", "requires": []},
   "projects": [{
     "id": 1,
     "name": "沿岸渔场",

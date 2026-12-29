@@ -719,9 +719,6 @@ impl DocumentWorld {
                 read_project(w, id, factories, universes)
             })
             .collect();
-        crate::editor::EditorDocument {
-            projects,
-            ..Default::default()
-        }
+        crate::editor::EditorDocument { projects }
     }
 }

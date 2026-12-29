@@ -19,46 +19,14 @@ use crate::id::{
     UniverseId,
 };
 
-/// Unversioned JSON from the first typed project format.
-pub(crate) const BASE_SCHEMA_VERSION: u32 = 2;
-fn unversioned() -> u32 {
-    BASE_SCHEMA_VERSION
-}
-pub const SCOPED_SETTINGS_SCHEMA_VERSION: u32 = 3;
-pub const INSPECTION_SETTINGS_SCHEMA_VERSION: u32 = 4;
-pub const ROW_ANNOTATIONS_SCHEMA_VERSION: u32 = 5;
-/// Earlier readers could admit free imports via a zero coefficient.
-pub const ZERO_TERM_SCHEMA_VERSION: u32 = 6;
-/// Local launch rows now keep an automatic mode or name one silo.
-/// Older readers would silently reinterpret them as a slot launch.
-pub const LAUNCH_SCHEMA_VERSION: u32 = 7;
-// V8 made an explicit null machine limit override a project limit.
-/// V9 charges gross item traffic across all local activities. The same
-/// positive rate in an earlier file could select a different optimum.
-pub const GROSS_ITEM_FLOW_SCHEMA_VERSION: u32 = 9;
-pub const CURRENT_SCHEMA_VERSION: u32 = GROSS_ITEM_FLOW_SCHEMA_VERSION;
+mod format;
+pub use format::FileOrigin;
 
-/// The project structure is shared by two boundaries. Saved files put
-/// tagged records in each table. Live IPC uses the same sparse component
-/// row in both tables. Neither conversion has to build the other first.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Workspace<F, U> {
-    #[serde(default = "unversioned")]
-    pub schema_version: u32,
-    pub projects: Vec<ProjectContent<F, U>>,
-}
-
-pub type AppDocument = Workspace<MechanicEntry, UniverseMechanicEntry>;
-
-impl<F, U> Default for Workspace<F, U> {
-    fn default() -> Self {
-        Self {
-            schema_version: CURRENT_SCHEMA_VERSION,
-            projects: Vec::new(),
-        }
-    }
+/// Detached file DTO. Live editor publications have no file header.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppDocument {
+    pub projects: Vec<ProjectDocument>,
+    pub origin: FileOrigin,
 }
 
 impl AppDocument {
@@ -67,16 +35,6 @@ impl AppDocument {
             projects,
             ..Self::default()
         }
-    }
-
-    pub(crate) fn check_version(&self) -> Result<(), crate::RuntimeError> {
-        let version = self.schema_version;
-        if version > CURRENT_SCHEMA_VERSION {
-            return Err(crate::RuntimeError::DataLoad(format!(
-                "工程格式版本 {version} 高于当前支持的版本 {CURRENT_SCHEMA_VERSION}，请更新软件"
-            )));
-        }
-        Ok(())
     }
 
     /// The original factory field is read-only. Reject mixed ownership
@@ -88,8 +46,11 @@ impl AppDocument {
             .flat_map(|p| &p.factories)
             .any(|f| !f.settings.legacy_major_quality.is_empty());
         if legacy
-            && (self.schema_version >= SCOPED_SETTINGS_SCHEMA_VERSION
-                || self.required_field_version() >= SCOPED_SETTINGS_SCHEMA_VERSION)
+            && (!self.origin.is_legacy()
+                || self
+                    .projects
+                    .iter()
+                    .any(ProjectDocument::has_local_settings))
         {
             return Err(crate::RuntimeError::DataLoad(
                 "新版工程不能混用旧工厂字段 settings.major_quality，请改用 overrides".into(),
@@ -98,49 +59,11 @@ impl AppDocument {
         Ok(legacy)
     }
 
-    /// Validate only the fields on input. A pre-v6 zero weight is valid
-    /// legacy data and must reach migration with its terms intact.
-    pub(crate) fn required_field_version(&self) -> u32 {
-        // The file reader validates the versioned launch key before
-        // normalizing it away. A typed automatic choice can come from v2.
-        if self.projects.iter().any(|p| !p.row_annotations.is_empty()) {
-            return ROW_ANNOTATIONS_SCHEMA_VERSION;
-        }
-        if self.projects.iter().any(|p| {
-            !p.inspection_settings.is_empty()
-                || p.factories
-                    .iter()
-                    .any(|f| !f.inspection_settings.is_empty())
-                || p.universes
-                    .iter()
-                    .any(|u| !u.inspection_settings.is_empty())
-        }) {
-            return INSPECTION_SETTINGS_SCHEMA_VERSION;
-        }
-        if self
-            .projects
-            .iter()
-            .any(ProjectDocument::has_local_settings)
-        {
-            SCOPED_SETTINGS_SCHEMA_VERSION
-        } else {
-            BASE_SCHEMA_VERSION
-        }
-    }
-
     /// Keep the historical first factory as the shared default, but
     /// preserve distinct factory choices as sparse overrides.
     pub fn migrate_legacy_major_quality(&mut self) {
         for project in &mut self.projects {
             project.migrate_major_quality();
-        }
-        if self.schema_version < SCOPED_SETTINGS_SCHEMA_VERSION
-            && self
-                .projects
-                .iter()
-                .any(ProjectDocument::has_local_settings)
-        {
-            self.schema_version = SCOPED_SETTINGS_SCHEMA_VERSION;
         }
     }
 }

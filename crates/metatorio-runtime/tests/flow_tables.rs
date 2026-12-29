@@ -9,7 +9,7 @@ const U: UniverseId = UniverseId(3);
 
 fn base() -> AppDocument {
     serde_json::from_value(
-        json!({"schema_version":document::CURRENT_SCHEMA_VERSION,"projects":[{
+        json!({"schema_version":{"game":"factorio","requires":[]},"projects":[{
             "id":P, "context_id":"game", "factories":[{"id":F}], "universes":[{"id":U}]
         }]}),
     )

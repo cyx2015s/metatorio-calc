@@ -327,15 +327,15 @@ fn restoring_a_deleted_subtree_rebinds_extension_links_in_every_snapshot() {
 fn decoded_imports_cannot_silently_drop_mixed_quality_preferences() {
     let mut s = session();
     let base = s.read_snapshot();
-    for (version, overrides) in [
-        (3, json!([])),
-        (2, json!([{"field":"major_quality","value":"normal"}])),
+    for overrides in [
+        json!([]),
+        json!([{"field":"major_quality","value":"normal"}]),
     ] {
-        let d: AppDocument = serde_json::from_value(json!({
-            "schema_version":version, "projects":[{"id":5,
-            "factories":[{"id":6,"settings":{"major_quality":"rare"},"overrides":overrides}]}]
-        }))
-        .unwrap();
+        let mut d: AppDocument = serde_json::from_value(json!({
+            "schema_version":{"game":"factorio","requires":["scoped-settings"]}, "projects":[{"id":5,
+            "factories":[{"id":6,"overrides":overrides}]}]
+        })).unwrap();
+        d.projects[0].factories[0].settings.legacy_major_quality = "rare".into();
         for err in [
             RuntimeState::new(d.clone()).unwrap_err(),
             s.import_projects(d).unwrap_err(),
@@ -489,13 +489,11 @@ fn a_session_extension_does_not_change_the_canonical_export() {
     // a genuine local value must survive a session-only edit and replay.
     for local in [false, true] {
         let mut d = session().read_snapshot().export_document();
-        d.schema_version = 3;
         if local {
             d.projects[0].factories[0].overrides =
                 serde_json::from_value(json!([{"field":"major_quality","value":"rare"}])).unwrap();
         }
         let mut s = RuntimeState::new(d.clone()).unwrap();
-        d.schema_version = document::CURRENT_SCHEMA_VERSION;
         assert_eq!(s.read_snapshot().export_document(), d);
         annotate(&mut s);
         assert_eq!(s.read_snapshot().export_document(), d);

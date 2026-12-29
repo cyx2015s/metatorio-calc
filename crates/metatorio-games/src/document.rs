@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::any::{Any, TypeId};
 
+mod requirements;
+pub use requirements::{FileContract, FileFeatures};
 mod directory;
 mod schema;
 pub use directory::{DataRoot, DirectoryImport};

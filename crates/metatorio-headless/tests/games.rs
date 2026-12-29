@@ -126,7 +126,7 @@ fn game_copy_returns_import_warnings_and_the_selection_for_the_saved_file() {
         "../../../example/extensions/purchases/sample.metatorio"
     ))
     .unwrap();
-    source["schema_version"] = json!(4);
+    source["schema_version"] = json!({"game":"factorio","requires":["extension-records"]});
     source["projects"][0]["id"] = json!(u64::MAX);
     source["projects"][0]["factories"][0]["id"] = json!(u64::MAX - 1);
     // A migration in a different project must survive export and be disclosed.

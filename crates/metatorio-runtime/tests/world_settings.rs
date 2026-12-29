@@ -437,7 +437,6 @@ fn independent_plugin_field_requires_explicit_registration() {
     );
     assert_eq!(r.overrides(&world, child).unwrap(), layer);
     let mut file = metatorio_runtime::AppDocument::default();
-    file.schema_version = 3;
     let mut project = doc;
     project.factories.push(Default::default());
     project.factories.last_mut().unwrap().overrides = layer;
@@ -468,7 +467,7 @@ fn missing_value_is_not_a_saved_null_and_duplicates_are_not_last_writer_wins() {
 #[test]
 fn project_file_reader_checks_both_defaults_and_local_settings_before_converting() {
     use metatorio_runtime::ProjectImport;
-    for version in [2, 3] {
+    for version in ["2", r#"{"game":"factorio","requires":["scoped-settings"]}"#] {
         let raw =
             |project: &str| format!(r#"{{"schema_version":{version},"projects":[{{{project}}}]}}"#);
         for bad in [
@@ -502,7 +501,7 @@ fn project_file_reader_checks_both_defaults_and_local_settings_before_converting
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn large_integers_never_pass_through_a_float_in_the_rust_reader() {
-    let raw = r#"{"schema_version":3,"projects":[{"planning":{"alternative_count":9007199254740993},"factories":[{"overrides":[{"field":"alternative_count","value":9007199254740995}]}]}]}"#;
+    let raw = r#"{"schema_version":{"game":"factorio","requires":["scoped-settings"]},"projects":[{"planning":{"alternative_count":9007199254740993},"factories":[{"overrides":[{"field":"alternative_count","value":9007199254740995}]}]}]}"#;
     let document = metatorio_runtime::ProjectImport::parse(raw)
         .unwrap()
         .into_document()
@@ -908,7 +907,7 @@ fn repairable_old_defaults_can_be_preserved_and_cleaned_one_at_a_time() {
     assert_eq!(
         ProjectImport::read(&file).unwrap().into_document().unwrap(),
         AppDocument {
-            schema_version: metatorio_runtime::document::CURRENT_SCHEMA_VERSION,
+            origin: Default::default(),
             ..doc.clone()
         }
     );

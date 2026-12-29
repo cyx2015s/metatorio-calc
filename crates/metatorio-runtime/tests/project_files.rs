@@ -1,7 +1,7 @@
 //! Boundaries shared by desktop and headless file operations.
 use metatorio_runtime::{
     AppDocument, ProjectDocument, ProjectId, Runtime, RuntimeState, analysis::AnalysisScope,
-    document::CURRENT_SCHEMA_VERSION, settings::fields, write_document_file,
+    settings::fields, write_document_file,
 };
 use std::fs;
 
@@ -188,7 +188,7 @@ fn escaped_and_late_keys_are_compared_per_object_and_after_decoding() {
 fn typed_setting_errors_point_to_the_original_unsorted_override() {
     use metatorio_runtime::ProjectImport;
     for scope in ["factories", "universes"] {
-        let input = serde_json::json!({"schema_version":3,"projects":[{},{
+        let input = serde_json::json!({"schema_version":{"game":"factorio","requires":["scoped-settings"]},"projects":[{},{
             scope:[{},{"overrides":[
                 {"field":"quality_limit","value":null},
                 {"field":"machine_preferences","value":[{"id":"mill","quality":"rare","rank":7}]}
@@ -626,7 +626,7 @@ fn high_project_ids_remain_distinct_across_close_undo_redo_and_reimport() {
         fs::write(
             &file,
             serde_json::json!({
-                "schema_version":CURRENT_SCHEMA_VERSION, "projects":[{"id":id,"name":name}]
+                "schema_version":{"game":"factorio","requires":[]}, "projects":[{"id":id,"name":name}]
             })
             .to_string(),
         )
@@ -862,7 +862,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
 #[test]
 fn trusted_in_memory_documents_keep_internal_ids_outside_the_file_contract() {
     let doc: AppDocument = serde_json::from_value(
-        serde_json::json!({"schema_version":CURRENT_SCHEMA_VERSION,"projects":[
+        serde_json::json!({"schema_version":{"game":"factorio","requires":[]},"projects":[
             {"id":1,"factories":[{"id":2,"mechanics":[{"id":u64::MAX}]}]}
         ]}),
     )

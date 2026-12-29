@@ -130,7 +130,7 @@ fn a_note_and_one_link_survive_an_unaware_writer_in_both_directions() {
         );
         assert_eq!(
             file["schema_version"],
-            metatorio_runtime::CURRENT_SCHEMA_VERSION
+            json!({"game":"factorio","requires":["extension-records"]})
         );
         assert_eq!(
             file["projects"][0]["row_annotations"][0]["key"],
@@ -235,7 +235,7 @@ fn a_removed_link_stays_broken_until_the_author_reassigns_it() {
 fn visibility_is_per_scope_and_cannot_be_escalated_in_a_row_edit() {
     let games = games();
     let mut file = fixture();
-    file["schema_version"] = json!(5);
+    file["schema_version"] = json!({"game":"factorio","requires":["extension-records"]});
     file["projects"][0]["inspection_settings"] = json!({"review.include-disabled@1":"false"});
     let source = open(&games, &file.to_string(), LOCAL);
     let fields = properties(&source);

@@ -172,7 +172,6 @@ impl RuntimeState {
         mut document: AppDocument,
         registry: crate::settings::InspectionRegistry,
     ) -> Result<Self, RuntimeError> {
-        document.check_version()?;
         let migrate = document.check_legacy_quality()?;
         // Reserve the entire input before repairing an ambiguous address.
         // Otherwise the first table could steal a valid ID from a later one.
@@ -188,7 +187,7 @@ impl RuntimeState {
             }
             let warning = siblings.check(p, Some(&mut ids));
             bindings.rebase(p);
-            let mut notices = import::normalize_flows(p, document.schema_version);
+            let mut notices = import::normalize_flows(p, document.origin);
             if let Some(warning) = warning {
                 notices.insert(0, warning);
             }
@@ -1688,7 +1687,7 @@ mod tests {
     fn import_is_undoable() {
         let mut state = RuntimeState::default();
         let imported = AppDocument {
-            schema_version: crate::document::CURRENT_SCHEMA_VERSION,
+            origin: Default::default(),
             projects: vec![ProjectDocument {
                 id: ProjectId(1),
                 name: "imported".to_string(),
@@ -1799,7 +1798,7 @@ mod tests {
         let (mut state, _project, _factory) = state_with_factory();
         state.session.ids.next = 11;
         let imported = AppDocument {
-            schema_version: crate::document::CURRENT_SCHEMA_VERSION,
+            origin: Default::default(),
             projects: vec![ProjectDocument {
                 id: ProjectId(100),
                 name: "imported".to_string(),
@@ -2907,7 +2906,7 @@ mod tests {
 
         // 导入包含两个项目且各自含有相同 factory id 的文档
         let imported = AppDocument {
-            schema_version: 2,
+            origin: Default::default(),
             projects: vec![
                 ProjectDocument {
                     id: ProjectId(100),

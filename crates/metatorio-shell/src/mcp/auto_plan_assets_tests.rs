@@ -577,7 +577,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         Some("output-to-separate-pipe")
     );
     let doc: AppDocument = serde_json::from_value(json!({
-        "schema_version":metatorio_runtime::CURRENT_SCHEMA_VERSION,
+        "schema_version":{"game":"factorio","requires":[]},
         "projects": [{"id": 1, "context_id": "asset", "settings":{"all_accessible": true},
             "factories": [{"id": 2, "mechanics": [{"id": 3, "mechanic":{
                 "type":"boiler", "boiler":{"id":"heat-exchanger","quality":"normal"}, "fluid":"water"
@@ -692,7 +692,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     .unwrap();
     let metric = json!({"linear": area});
     let doc: AppDocument = serde_json::from_value(json!({
-        "schema_version":metatorio_runtime::CURRENT_SCHEMA_VERSION,
+        "schema_version":{"game":"factorio","requires":[]},
         "projects": [{"id":1,"context_id":"asset","settings":{"all_accessible":true},
             "factories": [{"id":2, "settings":{"planet":"nauvis"}, "strict_source":true,
                 "mechanics":[{"id":3, "enabled":true, "mechanic":{

@@ -217,7 +217,6 @@ impl RuntimeState {
     ) -> Result<(), RuntimeError> {
         // Only the single-project pre-document reader can supply these.
         debug_assert!(legacy_notices.is_empty() || imported.projects.len() == 1);
-        imported.check_version()?;
         let migrate = imported.check_legacy_quality()?;
         if imported.projects.is_empty() {
             return Ok(());
@@ -267,20 +266,11 @@ impl RuntimeState {
             if migrate {
                 project.migrate_major_quality();
             }
-            let mut notices = super::import::normalize_flows(&mut project, imported.schema_version);
+            let mut notices = super::import::normalize_flows(&mut project, imported.origin);
             if let Some(warning) = warning {
                 notices.insert(0, warning);
             }
             notices.append(&mut legacy_notices);
-            // The host protects the original whenever any migration reports
-            // an issue. Even an otherwise lossless upgrade would prevent
-            // earlier installations from opening an automatically saved file.
-            if notices.is_empty() && imported.schema_version < crate::CURRENT_SCHEMA_VERSION {
-                notices.push(crate::Diagnostic::new("format-upgrade",format!(
-                    "项目「{}」来自旧版工程。当前格式为版本 {}，旧软件无法打开。已保护原件，请另存副本。",
-                    project.name,crate::CURRENT_SCHEMA_VERSION
-                )));
-            }
             if !notices.is_empty() {
                 edit.notices.push((project.id, notices));
             }

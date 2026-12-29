@@ -1,6 +1,5 @@
 use super::*;
 use crate::app::{RuntimeCommand, dispatch, execute_command};
-use metatorio_runtime::document::CURRENT_SCHEMA_VERSION;
 use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, ProjectAction};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
@@ -808,7 +807,7 @@ async fn bound_file_replaced_with_a_collection_while_saving_is_not_lost() {
         format!(
             "\u{feff}{}",
             serde_json::json!({
-                "schema_version":CURRENT_SCHEMA_VERSION, "projects":[{"id":20,"name":"base"}]
+                "schema_version":{"game":"factorio","requires":[]}, "projects":[{"id":20,"name":"base"}]
             })
         ),
     )
@@ -1065,7 +1064,7 @@ async fn bound_file_tracks_the_opened_bytes_and_can_be_recreated_after_deletion(
         format!(
             "\u{feff}{}",
             serde_json::json!({
-                "schema_version":CURRENT_SCHEMA_VERSION, "projects":[{"id":1,"name":"original"}]
+                "schema_version":{"game":"factorio","requires":[]}, "projects":[{"id":1,"name":"original"}]
             })
         ),
     )
@@ -1399,7 +1398,7 @@ async fn legacy_zero_term_is_kept_but_requires_review_before_overwriting() {
         .unwrap()
         .into_document()
         .unwrap();
-    assert_eq!(copied.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(!copied.origin.is_legacy());
     assert_eq!(fresh.document_for_save(saved.id()).unwrap(), copied);
 }
 
@@ -1556,8 +1555,8 @@ async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project
     assert_eq!(file.errors.lock().unwrap().len(), 1);
 }
 
-fn scoped_project(version: u32) -> String {
-    serde_json::json!({"schema_version":version,"projects":[{
+fn scoped_project() -> String {
+    serde_json::json!({"schema_version":{"game":"factorio","requires":["scoped-settings"]},"projects":[{
         "id":40,"settings":{"quality_limit":"rare"},
         "universes":[{"id":41,"overrides":[{"field":"quality_limit","value":null}]}]
     }]})
@@ -1566,15 +1565,18 @@ fn scoped_project(version: u32) -> String {
 
 #[tokio::test]
 async fn upgrade_alone_protects_an_older_file_until_save_as() {
-    check_protected_upgrade(scoped_project(3), "format-upgrade").await;
+    check_protected_upgrade(
+        serde_json::json!({"schema_version":2,"projects":[{"id":40}]}).to_string(),
+        "format-upgrade",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn v8_item_flow_rate_in_universe_override_requires_save_as() {
-    let old = serde_json::json!({"schema_version":8,"projects":[{
-        "id":40,"universes":[{"id":41,"overrides":[{
-            "field":"orbital_transport_costs","value":{"item_flow_penalty_per_sec":0.125}
-        }]}]
+async fn released_item_flow_rate_requires_save_as() {
+    let old = serde_json::json!({"schema_version":2,"projects":[{
+        "id":40,"settings":{"orbital_transport_costs":{"item_flow_penalty_per_sec":0.125}},
+        "universes":[{"id":41}]
     }]});
     check_protected_upgrade(old.to_string(), "gross-item-flow-cost").await;
 }
@@ -1621,7 +1623,7 @@ async fn check_protected_upgrade(original: String, expected_notice: &str) {
         .unwrap()
         .into_document()
         .unwrap();
-    expected.schema_version = CURRENT_SCHEMA_VERSION;
+    expected.origin = Default::default();
     expected.projects[0].name = "next edit".into();
     let saved = metatorio_runtime::ProjectImport::read(&copy)
         .unwrap()
@@ -1649,7 +1651,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
     persist_project(&host, plain, save_as(&plain_path))
         .await
         .unwrap();
-    fs::write(&local, scoped_project(CURRENT_SCHEMA_VERSION)).unwrap();
+    fs::write(&local, scoped_project()).unwrap();
     let opened = open_project_file(&host, local.to_string_lossy().into_owned())
         .await
         .unwrap();
@@ -1666,7 +1668,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
         .await
         .unwrap();
     let untouched = on_disk(&plain_path);
-    assert_eq!(untouched.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(!untouched.origin.is_legacy());
     assert_eq!(untouched.projects.len(), 1);
     assert_eq!(untouched.projects[0].id, plain);
 
@@ -1687,7 +1689,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
         .await
         .unwrap();
     let inherited = on_disk(&local);
-    assert_eq!(inherited.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(!inherited.origin.is_legacy());
     assert!(inherited.projects[0].universes[0].overrides.is_empty());
 
     file.state.runtime.lock().unwrap().undo().unwrap();
@@ -1695,7 +1697,7 @@ async fn automatic_saves_keep_each_bound_projects_own_settings_after_undo() {
         .await
         .unwrap();
     let restored = on_disk(&local);
-    assert_eq!(restored.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(!restored.origin.is_legacy());
     let scoped = &restored.projects[0];
     assert_eq!(scoped.settings.quality_limit.as_deref(), Some("rare"));
     let layer = &scoped.universes[0].overrides;

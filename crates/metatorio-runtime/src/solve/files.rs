@@ -2,10 +2,7 @@
 //! old level-indexed format needs a game context to finish its migration.
 
 use super::{AppDocument, ProjectId, Runtime, RuntimeError};
-use crate::document::{
-    BASE_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, INSPECTION_SETTINGS_SCHEMA_VERSION,
-    ROW_ANNOTATIONS_SCHEMA_VERSION, SCOPED_SETTINGS_SCHEMA_VERSION, annotations::RowBindings,
-};
+use crate::document::annotations::RowBindings;
 use serde_json::Value;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -116,7 +113,7 @@ impl ProjectImport {
         let (document, unused) = decode::<AppDocument>(&mut de)
             .map_err(|e| document_error(e, &mut serde_json::Deserializer::from_str(json)))?;
         de.end().map_err(data_error)?;
-        if document.projects.is_empty() || document.schema_version == 1 {
+        if document.projects.is_empty() || document.origin.first() {
             // The egui format has no "projects" field. Only legacy formats
             // need a mutable untyped tree for migration.
             drop(document);
@@ -158,19 +155,6 @@ impl ProjectImport {
         unused: Option<String>,
         check_input: impl FnOnce(&AppDocument) -> Result<(), RuntimeError>,
     ) -> Result<Self, RuntimeError> {
-        document.check_version()?;
-        let required = document.required_field_version();
-        if required > BASE_SCHEMA_VERSION && document.schema_version < required {
-            let feature = match required {
-                SCOPED_SETTINGS_SCHEMA_VERSION => "本地设置 overrides",
-                INSPECTION_SETTINGS_SCHEMA_VERSION => "分析插件设置",
-                ROW_ANNOTATIONS_SCHEMA_VERSION => "设备行标记 row_annotations",
-                _ => "新格式字段",
-            };
-            return Err(RuntimeError::DataLoad(format!(
-                "工程包含{feature}，必须显式声明 schema_version 为 {required} 或更高"
-            )));
-        }
         if let Some(path) = unused {
             return Err(unknown(&path));
         }
@@ -282,15 +266,6 @@ pub fn stage_document_file(
     document: &AppDocument,
     path: &Path,
 ) -> Result<tempfile::NamedTempFile, RuntimeError> {
-    // Detached tools may have retained the source header. Only read it
-    // for validation and migration. Write today's contract by borrowing
-    // the entire payload, even for a workspace with several projects.
-    #[derive(serde::Serialize)]
-    struct Snapshot<'a> {
-        schema_version: u32,
-        projects: &'a [crate::ProjectDocument],
-    }
-    document.check_version()?;
     let mut document = std::borrow::Cow::Borrowed(document);
     if needs_quality_migration(&document)? {
         document.to_mut().migrate_legacy_major_quality();
@@ -299,10 +274,6 @@ pub fn stage_document_file(
     for project in projects {
         project.validate_persisted()?;
     }
-    let snapshot = Snapshot {
-        schema_version: CURRENT_SCHEMA_VERSION,
-        projects,
-    };
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -314,7 +285,7 @@ pub fn stage_document_file(
         .map_err(io_error)?;
     {
         let mut writer = BufWriter::new(temp.as_file_mut());
-        serde_json::to_writer_pretty(&mut writer, &snapshot)
+        serde_json::to_writer_pretty(&mut writer, document.as_ref())
             .map_err(|error| RuntimeError::Io(error.to_string()))?;
         writer.flush().map_err(io_error)?;
     }
@@ -358,13 +329,13 @@ mod tests {
         let reopened: AppDocument = serde_json::from_slice(&saved).unwrap();
         let mut migrated = decoded.clone();
         migrated.migrate_legacy_major_quality();
-        migrated.schema_version = CURRENT_SCHEMA_VERSION;
-        assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+        migrated.origin = Default::default();
+        assert!(!reopened.origin.is_legacy());
         assert_eq!(reopened.projects[0].settings.major_quality, "rare");
         assert_eq!(reopened, migrated);
         ProjectImport::read(&path).unwrap();
         // Mixed versions must fail before the previous file is touched.
-        decoded.schema_version = SCOPED_SETTINGS_SCHEMA_VERSION;
+        decoded.origin = Default::default();
         assert!(write_document_file(&decoded, &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), saved);
     }

@@ -27,7 +27,7 @@ fn registry() -> InspectionRegistry {
 
 fn document() -> AppDocument {
     serde_json::from_value(json!({
-        "schema_version": 4,
+        "schema_version": {"game":"factorio","requires":[]},
         "projects": [{"id": 1, "factories": [{"id": 2}], "universes": [{"id": 3}]}]
     }))
     .unwrap()

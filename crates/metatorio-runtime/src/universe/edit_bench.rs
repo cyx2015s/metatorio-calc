@@ -40,7 +40,7 @@ fn seed(product: &str, sites: &[Location]) -> AppDocument {
         ..Default::default()
     };
     AppDocument {
-        schema_version: crate::CURRENT_SCHEMA_VERSION,
+        origin: Default::default(),
         projects: vec![ProjectDocument {
             id: P,
             context_id: Some("edit-bench".into()),

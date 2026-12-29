@@ -155,17 +155,17 @@ pub fn migrate_old_project_with_notices(
                 .map_err(|e| format!("旧版规划设置 {}：{e}", field.key().name()))?,
         );
     }
-    let mut document: crate::AppDocument = serde_json::from_value(json!({
-        "projects": [{
+    let project: crate::ProjectDocument = serde_json::from_value(json!({
             "id": 1,
             "name": name,
             "settings": settings,
             "planning": planning,
             "context_id": context_id,
             "factories": new_factories,
-        }],
     }))
     .map_err(|e| format!("旧版工程转换失败：{e}"))?;
+    let mut document = crate::AppDocument::from_projects(vec![project]);
+    document.origin = crate::document::FileOrigin::LEGACY;
     document.migrate_legacy_major_quality();
     Ok((document, conflicts))
 }
@@ -748,7 +748,7 @@ mod tests {
             "assembling-machine-2"
         );
         let app: crate::AppDocument = serde_json::from_value(migrated).unwrap();
-        assert_eq!(app.schema_version, 3);
+        assert!(!app.origin.is_legacy());
         let p = &app.projects[0];
         assert!(p.factories[0].overrides.is_empty());
         let state = crate::RuntimeState::new(app.clone()).unwrap();

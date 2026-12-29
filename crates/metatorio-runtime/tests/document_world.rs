@@ -656,13 +656,15 @@ fn inheriting_a_project_setting_updates_inputs_without_stealing_focus() {
 #[test]
 fn a_source_file_header_never_becomes_editable_history() {
     let mut doc = session().read_snapshot().export_document();
-    doc.schema_version = 3;
+    doc.origin = serde_json::from_str::<AppDocument>(r#"{"projects":[]}"#)
+        .unwrap()
+        .origin;
     let mut state = RuntimeState::new(doc.clone()).unwrap();
-    doc.schema_version = document::CURRENT_SCHEMA_VERSION;
+    doc.origin = Default::default();
     assert_eq!(state.read_snapshot().export_document(), doc);
     let changed = state.dispatch(toggle(false)).unwrap();
     let edited = state.read_snapshot().export_document();
-    assert_eq!(edited.schema_version, document::CURRENT_SCHEMA_VERSION);
+    assert!(!edited.origin.is_legacy());
     assert!(!matches!(
         state.sync_document(Some(0)).update,
         DocumentUpdate::Full { .. }
@@ -678,14 +680,18 @@ fn a_source_file_header_never_becomes_editable_history() {
 }
 
 #[test]
-fn an_unknown_schema_cannot_enter_a_world_from_an_already_decoded_file() {
-    let mut state = session();
-    let mut doc = state.read_snapshot().export_document();
-    doc.schema_version = metatorio_runtime::document::CURRENT_SCHEMA_VERSION + 1;
-    let before = state.checkpoint();
-    assert!(RuntimeState::new(doc.clone()).is_err());
-    assert!(state.import_projects(doc).is_err());
-    assert_eq!(state.checkpoint(), before);
+fn an_unknown_requirement_cannot_enter_a_world_even_through_decoded_json() {
+    let state = session();
+    let mut file = serde_json::to_value(state.read_snapshot().export_document()).unwrap();
+    file["schema_version"]["requires"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("no-such-rule"));
+    assert!(serde_json::from_value::<AppDocument>(file.clone()).is_err());
+    let mut runtime = metatorio_runtime::Runtime::new();
+    let before = runtime.state().checkpoint();
+    assert!(runtime.import_document_value(file).is_err());
+    assert_eq!(runtime.state().checkpoint(), before);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use metatorio_core::process::offshore;
 
 pub(super) fn check(doc: &AppDocument, input: &Value) -> Result<(), RuntimeError> {
     Node::Document(doc)
-        .check(input, doc.schema_version)
+        .check(input, doc.origin.is_legacy())
         .map_err(Issue::into_runtime)
 }
 
@@ -69,7 +69,7 @@ pub(crate) fn check_setting_fields(
     setting_fields(input, saved, field).map_err(|e| e.at(field).into_runtime())
 }
 
-// Unlike the historical document envelope, v3 settings have only ever
+// Unlike the historical document envelope, scoped settings have only ever
 // used named fields. A serde(default) struct will silently accept [] as all
 // defaults. Check the supplied shape recursively, allowing omitted defaults
 // and integer literals for floating-point fields. The typed reader and
@@ -107,7 +107,7 @@ impl Node<'_> {
         self,
         field: Field<'_>,
         is_null: bool,
-        version: u32,
+        legacy: bool,
     ) -> Result<Self, Issue> {
         use Field::*;
         use Node::*;
@@ -127,16 +127,25 @@ impl Node<'_> {
             (Fields(saved), Name(key @ ("launch" | "weight_mode")))
                 if saved.get("type").and_then(Value::as_str) == Some("item-launch") =>
             {
-                let since = crate::document::LAUNCH_SCHEMA_VERSION;
-                match (key, version >= since) {
-                    ("weight_mode", false) => Ignore, // Strict boolean checked by the row decoder.
-                    ("launch", true) => Fields(&saved["launch"]),
+                match (key, legacy) {
+                    ("weight_mode", true) => Ignore,
+                    ("launch", false) => Fields(&saved["launch"]),
                     _ => {
                         return Err(Issue::Invalid(format!(
-                            "发射设置 {key} 与工程格式版本 {version} 不匹配，版本 {since} 起使用 launch"
+                            "发射设置 {key} 与工程能力声明不匹配"
                         )));
                     }
                 }
+            }
+            // The released files recorded pump tiles, never a provider key.
+            // Reject a current process masquerading as a released row even
+            // if its provider and tile exactly match an original pump.
+            (Fields(saved), Name("process"))
+                if legacy && saved.get("type").and_then(Value::as_str) == Some("process") =>
+            {
+                return Err(Issue::Invalid(
+                    "工作点 process 需要工程能力声明 process-keys".into(),
+                ));
             }
             (Fields(saved), Name(key)) => {
                 if let Some(child) = saved.get(key) {
@@ -147,7 +156,8 @@ impl Node<'_> {
                         // into its ProcessKey. Choice and ProcessMechanic both
                         // deny unknown fields, so neither accepts a mixed record.
                         (Some("process"), "tile")
-                            if saved["process"]["provider"] == offshore::ID
+                            if legacy
+                                && saved["process"]["provider"] == offshore::ID
                                 && saved["process"]["revision"] == offshore::REVISION =>
                         {
                             Ignore
@@ -187,7 +197,7 @@ impl Node<'_> {
         result.map(Some).map_err(|e| Issue::Invalid(e.to_string()))
     }
 
-    pub(super) fn check(self, input: &Value, version: u32) -> Result<(), Issue> {
+    pub(super) fn check(self, input: &Value, legacy: bool) -> Result<(), Issue> {
         if matches!(self, Self::Ignore) {
             return Ok(());
         }
@@ -196,15 +206,15 @@ impl Node<'_> {
         match input {
             Value::Object(map) => {
                 for (key, value) in map {
-                    node.child(Field::Name(key), value.is_null(), version)?
-                        .check(value, version)
+                    node.child(Field::Name(key), value.is_null(), legacy)?
+                        .check(value, legacy)
                         .map_err(|e| e.at(key))?;
                 }
             }
             Value::Array(values) => {
                 for (i, value) in values.iter().enumerate() {
-                    node.child(Field::Index(i), value.is_null(), version)?
-                        .check(value, version)
+                    node.child(Field::Index(i), value.is_null(), legacy)?
+                        .check(value, legacy)
                         .map_err(|e| e.at(i))?;
                 }
             }

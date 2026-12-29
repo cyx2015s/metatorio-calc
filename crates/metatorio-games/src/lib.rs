@@ -41,7 +41,8 @@ mod preferences;
 mod report;
 pub use document::{
     CopyRequest, DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest,
-    Editable, Editor, Empty, Operation, Reply, Request, SavedDocument, Session, Source, Writable,
+    Editable, Editor, Empty, FileContract, FileFeatures, Operation, Reply, Request, SavedDocument,
+    Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
 pub use report::{GameQuery, ProposedEdit, ReportFact, ReportTable, ReportView, Response, present};

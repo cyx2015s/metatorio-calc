@@ -229,7 +229,7 @@ fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation
     assert_eq!(control.field, "equipment.details@1");
     assert_eq!(control.default_json, "false");
     let source: AppDocument = serde_json::from_value(serde_json::json!({
-        "schema_version":4,"projects":[{"id":1, "inspection_settings":{(control.field.clone()):"true"}}]
+        "schema_version":{"game":"factorio","requires":["extension-records"]},"projects":[{"id":1, "inspection_settings":{(control.field.clone()):"true"}}]
     })).unwrap();
     let mut r = RuntimeState::new(source).unwrap();
     r.attach_inspectors(inspectors.settings()).unwrap();

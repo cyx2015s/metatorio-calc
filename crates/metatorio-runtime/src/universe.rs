@@ -995,8 +995,8 @@ pub(crate) mod tests {
     #[test]
     fn vanilla_factory_auto_plan_iron_plate() {
         use crate::document::{
-            AppDocument, CURRENT_SCHEMA_VERSION, FactoryDocument, FactorySettings, FlowTarget,
-            ProjectDocument, ProjectSettings,
+            AppDocument, FactoryDocument, FactorySettings, FlowTarget, ProjectDocument,
+            ProjectSettings,
         };
         use crate::id::FactoryId;
         use crate::id::ProjectId;
@@ -1033,7 +1033,7 @@ pub(crate) mod tests {
             ..ProjectDocument::default()
         };
         let document = AppDocument {
-            schema_version: CURRENT_SCHEMA_VERSION,
+            origin: Default::default(),
             projects: vec![project],
         };
         let mut runtime = Runtime::from_document(document).unwrap();
@@ -1080,8 +1080,7 @@ pub(crate) mod tests {
     #[ignore = "full global strict LP; Rust backend takes minutes, run with --release --ignored"]
     fn vanilla_universe_auto_plan_iron_plate() {
         use crate::document::{
-            AppDocument, CURRENT_SCHEMA_VERSION, LocatedTarget, ProjectDocument, ProjectSettings,
-            UniverseDocument,
+            AppDocument, LocatedTarget, ProjectDocument, ProjectSettings, UniverseDocument,
         };
         use crate::id::ProjectId;
         use crate::solve::Runtime;
@@ -1115,7 +1114,7 @@ pub(crate) mod tests {
             ..ProjectDocument::default()
         };
         let document = AppDocument {
-            schema_version: CURRENT_SCHEMA_VERSION,
+            origin: Default::default(),
             projects: vec![project],
         };
         let mut runtime = Runtime::from_document(document).unwrap();
@@ -1144,8 +1143,8 @@ pub(crate) mod tests {
     #[ignore = "full vanilla universe auto-plan (33k candidates); run with --release --ignored"]
     fn vanilla_auto_plan_finds_quantum_processor_without_target_location() {
         use crate::document::{
-            AppDocument, CURRENT_SCHEMA_VERSION, LocatedTargetExpression, LocatedTargetTerm,
-            ProjectDocument, ProjectSettings, UniverseDocument,
+            AppDocument, LocatedTargetExpression, LocatedTargetTerm, ProjectDocument,
+            ProjectSettings, UniverseDocument,
         };
         use crate::id::ProjectId;
         use crate::solve::Runtime;
@@ -1194,7 +1193,7 @@ pub(crate) mod tests {
             ..ProjectDocument::default()
         };
         let document = AppDocument {
-            schema_version: CURRENT_SCHEMA_VERSION,
+            origin: Default::default(),
             projects: vec![project],
         };
         let mut runtime = Runtime::from_document(document).unwrap();

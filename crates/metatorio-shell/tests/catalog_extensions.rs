@@ -404,7 +404,7 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
         "../../../example/extensions/line-exchange/factory.metatorio"
     ))
     .unwrap();
-    doc["schema_version"] = json!(4);
+    doc["schema_version"] = json!({"game":"factorio","requires":["extension-records"]});
     let p = &mut doc["projects"][0];
     p["context_id"] = json!(projected);
     p["inspection_settings"] = json!({"equipment.details@1":"true"});

@@ -61,7 +61,7 @@ fn runtime() -> Runtime {
         ..Default::default()
     };
     let mut rt = Runtime::from_document(AppDocument {
-        schema_version: crate::CURRENT_SCHEMA_VERSION,
+        origin: Default::default(),
         projects: vec![crate::ProjectDocument {
             id: P,
             context_id: Some("main".into()),

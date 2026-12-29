@@ -49,7 +49,7 @@ fn registered() -> InspectionRegistry {
 }
 fn doc() -> AppDocument {
     serde_json::from_value(json!({
-        "schema_version":document::CURRENT_SCHEMA_VERSION,
+        "schema_version":{"game":"factorio","requires":[]},
         "projects":[{"id":1,"factories":[{"id":2}],"universes":[{"id":3}]}]
     }))
     .unwrap()
@@ -106,9 +106,12 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     );
     assert_eq!(base.export_document(), doc());
     assert_eq!(base.project(P).unwrap().setting::<Top>().unwrap(), &5);
-    assert_eq!(
-        r.state().read_snapshot().export_document().schema_version,
-        document::CURRENT_SCHEMA_VERSION
+    assert!(
+        !r.state()
+            .read_snapshot()
+            .export_document()
+            .origin
+            .is_legacy()
     );
     assert!(a.current(&r));
     assert!(u.current(&r));
@@ -131,7 +134,10 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     r.save_document_file(P, &path).unwrap();
     let raw = std::fs::read_to_string(&path).unwrap();
     let wire: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(wire["schema_version"], document::CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        wire["schema_version"],
+        json!({"game":"factorio","requires":["extension-records"]})
+    );
     assert_eq!(
         wire["projects"][0]["inspection_settings"][KEY],
         BIG.to_string()
@@ -212,7 +218,7 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
         );
     }
     let mut raw = serde_json::to_value(later).unwrap();
-    raw["schema_version"] = json!(3);
+    raw["schema_version"]["requires"] = json!([]);
     assert!(r.import_document_value(raw).is_err());
     assert_eq!(r.state().checkpoint(), old);
 }
@@ -324,13 +330,12 @@ fn a_prepared_workspace_cannot_install_a_foreign_inspector_on_an_empty_host() {
 #[test]
 fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let mut original = doc();
-    original.schema_version = 4;
     original.projects[0].inspection_settings = serde_json::from_value(json!({KEY: "19"})).unwrap();
     original.projects[0].factories[0].overrides = serde_json::from_value(json!([
         {"field":"quality_limit", "value":null}
     ]))
     .unwrap();
-    // A v4 file may also use v3 fields.
+    // The same project needs both scoped settings and opaque extensions.
     let imported = solve::ProjectImport::parse(&serde_json::to_string(&original).unwrap())
         .unwrap()
         .into_document()
@@ -339,7 +344,6 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let owner = state.project_entity(P).unwrap();
     let child = state.scope_entity(P, F).unwrap();
     let mut invalid = doc();
-    invalid.schema_version = 4;
     invalid.projects[0].universes[0].inspection_settings =
         serde_json::from_value(json!({KEY:"0"})).unwrap();
     state.import_projects(invalid).unwrap();
@@ -504,7 +508,6 @@ fn editing_one_inspector_never_clones_another_plugins_column() {
     let mut registry = registered();
     registry.register::<Notes>().unwrap();
     let mut initial = doc();
-    initial.schema_version = 4;
     let layer = json!({"extra.notes@1": "[1,2,3]", "missing.notes@1": " [ 9007199254740993 ] "});
     let p = &mut initial.projects[0];
     p.inspection_settings = serde_json::from_value(layer.clone()).unwrap();
@@ -547,7 +550,10 @@ fn explicit_default_and_negative_zero_survive_inheritance_and_history() {
     let put = |raw: &str| message(None, Action::Set { json: raw.into() });
     assert!(r.dispatch(put("0.0")).unwrap().changed);
     let explicit = r.state().read_snapshot().export_document();
-    assert_eq!(explicit.schema_version, document::CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        json!(explicit)["schema_version"],
+        json!({"game":"factorio","requires":["extension-records"]})
+    );
     assert!(!explicit.projects[0].inspection_settings.is_empty());
     assert!(
         r.dispatch(message(Some(U), Action::Localize))
@@ -614,7 +620,6 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     registry.register::<Counter>().unwrap();
     registry.register::<Other>().unwrap();
     let mut initial = doc();
-    initial.schema_version = 4;
     let absent = " [ 9007199254740993 ] ";
     let data = json!({KEY: BIG.to_string(), "unavailable.list@1":absent});
     initial.projects[0].factories[0].inspection_settings =

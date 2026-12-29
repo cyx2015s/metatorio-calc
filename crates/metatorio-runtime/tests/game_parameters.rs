@@ -2,7 +2,6 @@
 //! an external host. No desktop, auto-plan, file writer or background jobs.
 use ecs_app::App;
 use metatorio_games::{Games, Preference, Provider, Session, Source};
-use metatorio_runtime::document::CURRENT_SCHEMA_VERSION;
 use metatorio_runtime::factorio::{self, Parameter, Parameters, Project};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -51,7 +50,7 @@ fn both_scopes_share_one_atomic_form_and_keep_the_original_catalog() {
         assert!(original.warnings[0].contains("[format-upgrade]"));
         assert_eq!(
             serde_json::from_str::<Value>(&original.document).unwrap()["schema_version"],
-            CURRENT_SCHEMA_VERSION
+            json!({"game":"factorio","requires":[]})
         );
         let old = native(&source).runtime().state().read_snapshot();
         let amount = format!("{prefix}/target/{target}/amount");
@@ -182,7 +181,7 @@ fn field_identity_and_numeric_syntax_are_checked_even_without_a_form_read() {
 fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     let games = factorio::bundled();
     let mut file: Value = serde_json::from_str(ORDERS).unwrap();
-    file["schema_version"] = json!(4);
+    file["schema_version"] = json!({"game":"factorio","requires":["extension-records"]});
     file["projects"][0]["id"] = json!(u64::MAX);
     file["projects"][0]["factories"][0]["id"] = json!(u64::MAX - 1);
     let duplicate = json!({"id":54, "flow":"Electricity", "penalty":17});
@@ -222,7 +221,10 @@ fn the_writer_keeps_offline_projects_and_surfaces_their_price_repairs() {
     let copy = changed.save().unwrap();
     assert_eq!(saved.warnings, copy.warnings);
     let exported: Value = serde_json::from_str(&copy.document).unwrap();
-    assert_eq!(exported["schema_version"], CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        exported["schema_version"],
+        json!({"game":"factorio","requires":["extension-records"]})
+    );
     let projects = exported["projects"].as_array().unwrap();
     assert_eq!(projects.len(), 2);
     assert_eq!(projects[0]["universes"][0]["targets"][0]["amount"], 2.);

@@ -11,7 +11,13 @@ fn legacy_lines_are_bound_once_and_new_files_require_replay() {
             .any(|s| s.contains("缺少物理回放数据"))
     );
     let order: Value = serde_json::from_str(&saved.document).unwrap();
-    assert_eq!(order["line_format"], 1);
+    assert_eq!(order["schema_version"]["game"], "dsp");
+    assert!(
+        order["schema_version"]["requires"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("line-replay"))
+    );
     let proof = &order["lines"][0]["replay"];
     assert_eq!(
         proof["ports"],
@@ -29,9 +35,16 @@ fn legacy_lines_are_bound_once_and_new_files_require_replay() {
             .iter()
             .any(|s| s.contains("缺少物理回放数据"))
     );
-    let mut future = order.clone();
-    future["line_format"] = json!(2);
-    assert!(open(&g, future).is_err());
+    for header in [
+        Value::Null,
+        json!({"game":"dsp","requires":[]}),
+        json!({"game":"dsp","requires":["line-replay","future"]}),
+        json!({"game":"factorio","requires":["line-replay"]}),
+    ] {
+        let mut bad = order.clone();
+        bad["schema_version"] = header;
+        assert!(open(&g, bad).is_err());
+    }
     let mut missing = order.clone();
     missing["lines"][0]
         .as_object_mut()
