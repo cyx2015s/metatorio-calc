@@ -217,7 +217,7 @@ fn device_picker_and_edit_accept_exactly_the_physical_family() {
             .picker
             .and_then(|p| p.options(&store, kind.defaults().unwrap()).unwrap());
         selector.accepts(store.get(group, name).unwrap())
-            && admitted.is_none_or(|mut o| o.names_mut().iter().any(|n| n == name))
+            && admitted.is_none_or(|o| matches!(o, MechanicOptions::Prototype {names, ..} if names.iter().any(|n| n == name)))
     };
     assert!(test(
         TileDispose,

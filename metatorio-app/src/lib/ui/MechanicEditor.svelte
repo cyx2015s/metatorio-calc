@@ -43,7 +43,6 @@
 
   const onPick = (kind: MechanicPickKind, a?: number, b?: number) => actions.pick(entry.id, kind, a, b);
   const onToggleEnabled = () => actions.commands.setMechanicEnabled(entry.id, !entry.enabled).catch(() => {});
-  const onAddBeacon = () => actions.addBeacon(entry.id);
   const onPickFuel = () => actions.pickFuel(entry.id);
   $effect(() => {
     const owner = actions, id = entry.id;
@@ -303,7 +302,7 @@
             </button>
           {/snippet}
           <ModuleEditor {entry} {actions} onPickModule={(slot) => onPick("module", slot)} onPickBeacon={(beacon) => onPick("beacon", beacon)}
-            onPickBeaconModule={(beacon, module) => onPick("beacon-module", beacon, module)} {onAddBeacon} />
+            onPickBeaconModule={(beacon, module) => onPick("beacon-module", beacon, module)} />
         </SecondaryMenu>
       {/if}
       {#if fields.settings}

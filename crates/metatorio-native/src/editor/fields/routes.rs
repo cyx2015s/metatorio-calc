@@ -4,7 +4,11 @@
 use super::{AppMessage, ComboBox, MechanicAction, PrototypeStore, Row, Scope, Ui, WARN};
 use metatorio_core::{LaunchChoice, Location};
 use metatorio_data::store::PrototypeGroup;
-use metatorio_runtime::{UniverseAction, analysis::AnalysisScope, validate::MechanicPicker};
+use metatorio_runtime::{
+    UniverseAction,
+    analysis::AnalysisScope,
+    validate::{MechanicOptions, MechanicPicker},
+};
 
 fn launch_title(choice: &LaunchChoice) -> &str {
     match choice {
@@ -80,20 +84,20 @@ pub(super) fn show(
                 }
             }
             match MechanicPicker::LaunchSilo.for_content(store, row.content) {
-                Ok(Some(mut choices)) => {
-                    for name in choices.names_mut().iter() {
+                Ok(Some(MechanicOptions::LaunchSilo { names })) => {
+                    for name in names {
                         if ui
-                            .selectable_label(initial.silo() == Some(name.as_str()), name)
+                            .selectable_label(initial.silo() == Some(name.as_str()), &name)
                             .clicked()
                         {
-                            selected = Some(LaunchChoice::Silo(name.clone()));
+                            selected = Some(LaunchChoice::Silo(name));
                         }
                     }
                 }
                 Err(e) => {
                     ui.colored_label(WARN, e.to_string());
                 }
-                Ok(None) => {}
+                Ok(_) => {}
             }
             selected
         })

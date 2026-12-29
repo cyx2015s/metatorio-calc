@@ -30,7 +30,7 @@ pub use category::allowed_machines;
 pub(crate) use category::machine_pair;
 mod module_edit;
 mod picker;
-pub use picker::{MechanicOptions, MechanicPicker, ModuleOptions, module_options};
+pub use picker::{MechanicOptions, MechanicPicker, ModuleOptions, beacon_options, module_options};
 mod profile;
 pub(crate) use profile::{
     check_located_profile_row, check_profile_content, factory_profile, scope_profile,
@@ -977,9 +977,9 @@ pub(crate) fn validate_mechanic_site(
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ModuleSite<'a> {
-    Recipe(&'a IdWithQuality, &'a IdWithQuality),
-    Mining(&'a IdWithQuality),
+    Device(&'a IdWithQuality, Option<&'a IdWithQuality>),
     Plan(crate::BeaconLayoutStrategy),
 }
 
@@ -998,7 +998,7 @@ impl ModuleSite<'_> {
     ) -> Result<(), RuntimeError> {
         self.accepts_towers(store)?;
         let machine = match self {
-            Self::Recipe(m, _) | Self::Mining(m) => m.id.as_str(),
+            Self::Device(m, _) => m.id.as_str(),
             Self::Plan(_) => return Ok(()),
         };
         let Some(rules) = metatorio_core::modules::beacon_channel_rules(store, machine) else {
@@ -1069,19 +1069,8 @@ pub(crate) fn module_config(
     if !config.modules.is_empty() {
         module_edit::machine_modules(store, machine, host, 0, &config.modules)?;
     }
-    // Machine edits have always treated a tower id + quality as unique.
-    // Custom plans, in contrast, can supply distinct module mixes in separate
-    // rows for the same tower. The resolver consumes each of those rows.
-    let mut seen = std::collections::HashSet::new();
-    for tower in &config.beacons {
-        let id = &tower.beacon;
-        if !seen.insert(id) {
-            return Err(RuntimeError::InvalidValue(format!(
-                "插件塔 {}（{}）重复",
-                id.id, id.quality
-            )));
-        }
-    }
+    // Distinct groups can use the very same tower with different modules
+    // or sharing. Channel occupancy is checked across ALL groups below.
     validate_towers(store, &config.beacons)?;
     metatorio_core::modules::check_beacon_channels(store, &machine.id, &config.beacons)
         .map_err(RuntimeError::InvalidValue)

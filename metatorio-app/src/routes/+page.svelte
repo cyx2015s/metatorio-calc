@@ -1769,6 +1769,7 @@
       kindOptions={selector.kinds}
       inherit={selector.inherit}
       allowedNames={selector.allowedNames}
+      allowedChoices={selector.allowedChoices}
       initialName={selector.initialName}
       initialQuality={selector.initialQuality}
       onSelect={selector.onSelect}

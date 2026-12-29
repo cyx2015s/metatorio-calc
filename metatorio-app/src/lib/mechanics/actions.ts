@@ -9,7 +9,7 @@ import type { FieldChange, MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
 export type MechanicPickKind = PrototypeField | 'module' | 'beacon' | 'beacon-module';
-type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'inherit' | 'initialName' | 'initialQuality'>>;
+type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'allowedChoices' | 'inherit' | 'initialName' | 'initialQuality'>>;
 const preset = (value?: IdWithQuality) => ({ initialName: value?.id, initialQuality: value?.quality });
 
 export interface MechanicFlowSelection {
@@ -194,17 +194,22 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           break;
         }
         case "beacon": {
-          const beacon = a ?? 0;
-          const current = m.modules?.beacons[beacon]?.beacon;
-          openSelector("beacon", "选择插件塔", (name, quality) =>
-            commands
-              .moduleMessage(mechanic, {
-                "set-beacon": { beacon, value: { id: name, quality } },
-              })
-              .catch(() => {}),
-            preset(current),
-          );
-          break;
+          const beacon = a ?? null;
+          const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, { beacon: { beacon } });
+          if (!ready()) return;
+          if (options?.kind !== "beacon") return showNotice("当前配置无法选择插件塔，请刷新后重试");
+          const { choices } = options;
+          if (!choices.length) return showNotice(beacon === null
+            ? "当前配置下没有可添加的插件塔"
+            : "当前配置下没有可替换的插件塔");
+          const current = beacon === null ? undefined : m.modules?.beacons[beacon]?.beacon;
+          return openSelector("beacon", beacon === null ? "选择插件塔（添加）" : "选择插件塔", (id, quality) => {
+            const value = choices.find(choice => choice.id === id && choice.quality === quality);
+            if (!value) return showNotice("该插件塔与品质组合不可用，请重新选择");
+            return commands.moduleMessage(mechanic, beacon === null
+              ? { "add-beacon": { beacon: value } }
+              : { "set-beacon": { beacon, value } });
+          }, { allowedChoices: choices, ...preset(current) });
         }
         case "beacon-module": {
           const beacon = a ?? 0;
@@ -283,26 +288,6 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     }
   }
 
-  /** 添加插件塔：直接打开插件塔选择器（不再先加空配置行），重复插件塔拒绝。 */
-  function addBeacon(mechanic: MechanicId) {
-    const { commands, openSelector } = beginSelection(mechanic);
-    openSelector("beacon", "选择插件塔（添加）", (name, quality) => {
-      const existing = getEntry(mechanic)?.mechanic.modules?.beacons ?? [];
-      // 重复按 IdWithQuality 判等：同种插件塔不同品质允许并存
-      if (
-        existing.some(
-          (beacon) => beacon.beacon.id === name && beacon.beacon.quality === quality,
-        )
-      ) {
-        showNotice(`插件塔 ${name}（${runtime.localizedName("quality", quality)}）已添加，不能重复`);
-        return;
-      }
-      commands
-        .moduleMessage(mechanic, { "add-beacon": { beacon: { id: name, quality } } })
-        .catch(() => {});
-    });
-  }
-
   // The choice of a silo sets a batch size. It has no quality picker.
   // Bind the buttons to the revision the physical choices were computed on.
   async function launchSilos(mechanic: MechanicId) {
@@ -316,6 +301,6 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   }
   const setLocation = (id: MechanicId, location: Location, expected: EditGuard) =>
     runtime.dispatchUniverse(scope.project, scope.factory, {'set-mechanic-location': {mechanic: id, location}}, expected);
-  return {commands, pick, pickTransport, pickFuel, addBeacon, launchSilos, loadFlow, setLocation, cancelPending};
+  return {commands, pick, pickTransport, pickFuel, launchSilos, loadFlow, setLocation, cancelPending};
 }
 export type MechanicActions = ReturnType<typeof createMechanicActions>;

@@ -10,6 +10,7 @@ use metatorio_runtime::{
     validate::module_options,
 };
 
+mod beacons;
 mod fuel;
 pub(super) mod production;
 pub(super) mod routes;
@@ -18,6 +19,7 @@ use fuel::FuelDraft;
 enum Number {
     Temperature(TemperatureEdit),
     Neighbours(Option<u8>),
+    Tower(beacons::Amount),
 }
 
 struct NumberField {
@@ -33,6 +35,7 @@ impl NumberField {
             Number::Temperature(Input(n) | Output(n) | Fuel(n)) => n.map(|n| n.to_string()),
             Number::Temperature(Heat(n)) => n.map(|n| n.to_string()),
             Number::Neighbours(n) => n.map(|n| n.to_string()),
+            Number::Tower(n) => Some(n.original()),
         }
         .unwrap_or_default();
         Self {
@@ -50,18 +53,23 @@ impl NumberField {
             Number::Temperature(Heat(_)) => "热源温度",
             Number::Temperature(Fuel(_)) => "燃料温度",
             Number::Neighbours(_) => "相邻数量",
+            Number::Tower(n) => n.label(),
         }
     }
 
     fn parse(&self) -> Result<MechanicAction, &'static str> {
         use TemperatureEdit::*;
         let s = self.text.trim();
-        let Number::Temperature(kind) = self.kind else {
-            let n = (!s.is_empty())
-                .then(|| s.parse::<u8>())
-                .transpose()
-                .map_err(|_| "请输入 0 到 255 的整数，或留空继承项目估计。")?;
-            return Ok(MechanicAction::SetNeighbours(n));
+        let kind = match self.kind {
+            Number::Tower(n) => return n.parse(s).map(MechanicAction::Module),
+            Number::Neighbours(_) => {
+                let n = (!s.is_empty())
+                    .then(|| s.parse::<u8>())
+                    .transpose()
+                    .map_err(|_| "请输入 0 到 255 的整数，或留空继承项目估计。")?;
+                return Ok(MechanicAction::SetNeighbours(n));
+            }
+            Number::Temperature(kind) => kind,
         };
         let value = (!s.is_empty())
             .then(|| s.parse::<Temperature>())
@@ -74,6 +82,44 @@ impl NumberField {
             Heat(_) => Heat(value.map(Temperature::degrees)),
         }))
     }
+
+    fn show(&mut self, ui: &mut Ui, id: usize) -> Option<MechanicAction> {
+        let result = ui
+            .horizontal(|ui| {
+                ui.label(self.label());
+                let hint = if matches!(self.kind, Number::Tower(_)) {
+                    "必填"
+                } else {
+                    "默认"
+                };
+                let input = ui.add(
+                    TextEdit::singleline(&mut self.text)
+                        .id_salt(id)
+                        .hint_text(hint)
+                        .desired_width(86.),
+                );
+                let active = self.text != self.original;
+                // Disabling a field can also surrender focus. A key sent to
+                // the modal or a newer row must not apply this draft.
+                let enter = input.enabled()
+                    && input.lost_focus()
+                    && ui.memory(|m| m.allows_interaction(input.layer_id))
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let edit = self.parse();
+                let clicked = ui
+                    .add_enabled(active && edit.is_ok(), egui::Button::new("应用"))
+                    .clicked();
+                edit.map(|value| (active && (clicked || enter)).then_some(value))
+            })
+            .inner;
+        match result {
+            Ok(action) => action,
+            Err(e) => {
+                ui.colored_label(WARN, e);
+                None
+            }
+        }
+    }
 }
 
 // A minimal catalogue may omit qualities altogether. Both editors still
@@ -83,6 +129,59 @@ pub(super) fn editor_qualities(store: Option<&PrototypeStore>) -> Vec<String> {
         [] => vec![metatorio_core::NORMAL_QUALITY.to_owned()],
         names => names.to_vec(),
     }
+}
+
+// Both machine slots and tower module groups use the recipient's allowed
+// names. Tower bodies have a different contract: a list of complete pairs.
+fn module_choice(
+    ui: &mut Ui,
+    chosen: &mut Option<IdWithQuality>,
+    choices: &[String],
+    qualities: &[String],
+    removable: bool,
+) -> bool {
+    ComboBox::from_id_salt("module")
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(
+            chosen
+                .as_ref()
+                .map_or(if removable { "空槽" } else { "选择插件" }, |m| &m.id),
+        )
+        .show_ui(ui, |ui| {
+            if removable {
+                ui.selectable_value(chosen, None, "空槽");
+            }
+            for name in choices {
+                if ui
+                    .selectable_label(chosen.as_ref().is_some_and(|v| v.id == *name), name)
+                    .clicked()
+                {
+                    let quality = chosen
+                        .as_ref()
+                        .map(|m| &m.quality)
+                        .filter(|q| qualities.contains(q))
+                        .unwrap_or(&qualities[0]);
+                    *chosen = Some(IdWithQuality::new(name, quality));
+                }
+            }
+        });
+    let Some(module) = chosen else {
+        return removable;
+    };
+    if choices.is_empty() {
+        ui.weak(format!("品质 {}", module.quality));
+    } else {
+        ComboBox::from_id_salt("quality")
+            .width(ui.available_width())
+            .selected_text(&module.quality)
+            .show_ui(ui, |ui| {
+                for q in qualities {
+                    ui.selectable_value(&mut module.quality, q.clone(), q);
+                }
+            });
+    }
+    choices.contains(&module.id) && qualities.contains(&module.quality)
 }
 
 struct Slots {
@@ -147,44 +246,8 @@ impl Slots {
                 }
             }
         });
-        ComboBox::from_id_salt("module")
-            .width(ui.available_width())
-            .truncate()
-            .selected_text(self.chosen.as_ref().map_or("空槽", |m| m.id.as_str()))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.chosen, None, "空槽");
-                for name in &self.choices {
-                    let quality = self
-                        .chosen
-                        .as_ref()
-                        .map_or_else(|| self.qualities[0].as_str(), |m| m.quality.as_str())
-                        .to_string();
-                    ui.selectable_value(
-                        &mut self.chosen,
-                        Some(IdWithQuality::new(name, quality)),
-                        name,
-                    );
-                }
-            });
-        if self.capacity == 0 {
-            if let Some(module) = &self.chosen {
-                ui.weak(format!("品质 {}", module.quality));
-            }
-        } else if let Some(module) = &mut self.chosen {
-            ComboBox::from_id_salt("quality")
-                .width(ui.available_width())
-                .selected_text(&module.quality)
-                .show_ui(ui, |ui| {
-                    for q in &self.qualities {
-                        ui.selectable_value(&mut module.quality, q.clone(), q);
-                    }
-                });
-        }
-        let available = self.chosen.as_ref().is_none_or(|v| {
-            self.index < self.capacity
-                && self.choices.contains(&v.id)
-                && self.qualities.contains(&v.quality)
-        });
+        let available = module_choice(ui, &mut self.chosen, &self.choices, &self.qualities, true)
+            && (self.chosen.is_none() || self.index < self.capacity);
         if !available && self.capacity > 0 {
             ui.colored_label(WARN, "当前原型不支持此插件、槽位或品质。");
         }
@@ -211,6 +274,8 @@ pub(super) struct Draft {
     slots: Option<Slots>,
     fuel: Option<FuelDraft>,
     picker: Option<production::Picker>,
+    tower: Option<beacons::Edit>,
+    offline_towers: Vec<metatorio_core::BeaconConfig>,
     title: String,
     detail: String,
 }
@@ -236,6 +301,7 @@ impl Draft {
         let mut heat_min = None;
         let mut slots = None;
         let mut fuel = None;
+        let mut offline_towers = Vec::new();
         if let Content::Local(m) = row.content {
             // One editable row, only when selected or changed. Use exactly
             // the same capability check as the reducer, including fuel mode.
@@ -258,6 +324,11 @@ impl Draft {
                 fields.push(NumberField::new(Number::Neighbours(*n)));
             }
             slots = Slots::read(store, m);
+            if store.is_none()
+                && let Some(config) = m.modules
+            {
+                offline_towers = config.beacons.clone();
+            }
             fuel = FuelDraft::read(store, m, supported.fuel.is_some());
         }
         Self {
@@ -266,6 +337,8 @@ impl Draft {
             base,
             fields,
             picker: None,
+            tower: None,
+            offline_towers,
             slots,
             fuel,
             heat_min,
@@ -276,6 +349,7 @@ impl Draft {
 
     pub fn dirty(&self) -> bool {
         self.picker.is_some()
+            || self.tower.is_some()
             || self.fields.iter().any(|f| f.original != f.text)
             || self.slots.as_ref().is_some_and(Slots::changed)
             || self.fuel.as_ref().is_some_and(FuelDraft::changed)
@@ -290,6 +364,12 @@ impl Draft {
         let mut action = None;
         ui.colored_label(ACCENT, RichText::new(&self.title).strong().size(17.));
         ui.weak(&self.detail);
+        if let Some(edit) = &mut self.tower {
+            // The dialog was populated from one guarded catalogue. A
+            // missing source here means the draft has since gone stale.
+            source?;
+            return edit.show(ui).map(|op| self.scope.edit(self.id, op));
+        }
         if let Some(picker) = &mut self.picker {
             let (store, rows, row) = source?;
             return picker
@@ -310,7 +390,11 @@ impl Draft {
                 ui.ctx().request_repaint();
                 return None;
             }
-        } else if self.fields.is_empty() && self.slots.is_none() && self.fuel.is_none() {
+        } else if self.fields.is_empty()
+            && self.slots.is_none()
+            && self.fuel.is_none()
+            && self.offline_towers.is_empty()
+        {
             ui.label("当前没有可用的游戏数据。");
         }
         if !self.fields.is_empty() {
@@ -329,35 +413,8 @@ impl Draft {
         let busy = module_pending || fuel_pending;
         for (i, field) in self.fields.iter_mut().enumerate() {
             ui.add_enabled_ui(!busy && pending.is_none_or(|j| i == j), |ui| {
-                let edit = ui
-                    .horizontal(|ui| {
-                        ui.label(field.label());
-                        let input = ui.add(
-                            TextEdit::singleline(&mut field.text)
-                                .id_salt(i)
-                                .hint_text("默认")
-                                .desired_width(86.),
-                        );
-                        let active = field.text != field.original;
-                        // Disabling a field can also surrender focus. A key sent
-                        // to the modal or a newer row must not apply this draft.
-                        let enter = input.enabled()
-                            && input.lost_focus()
-                            && ui.memory(|m| m.allows_interaction(input.layer_id))
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let edit = field.parse();
-                        let clicked = ui
-                            .add_enabled(active && edit.is_ok(), egui::Button::new("应用"))
-                            .clicked();
-                        edit.map(|value| {
-                            if active && (clicked || enter) {
-                                action = Some(value);
-                            }
-                        })
-                    })
-                    .inner;
-                if let Err(e) = edit {
-                    ui.colored_label(WARN, e);
+                if let Some(op) = field.show(ui, i) {
+                    action = Some(op);
                 }
                 if let Number::Neighbours(_) = field.kind {
                     ui.weak("相邻数量留空时继承项目估计。");
@@ -383,6 +440,13 @@ impl Draft {
                 }
             });
         }
+        let local = source.and_then(|(store, _, row)| Some((store, row.local()?)));
+        let enabled = !self.dirty() && action.is_none();
+        ui.add_enabled_ui(enabled, |ui| {
+            if let Some(op) = beacons::show(ui, local, &self.offline_towers, &mut self.tower) {
+                action = Some(MechanicAction::Module(op));
+            }
+        });
         action.map(|a| self.scope.edit(self.id, a))
     }
 }

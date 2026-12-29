@@ -220,8 +220,16 @@ pub(super) async fn picker(
         report.record("options.choices", total, choices.len());
         json!({"kind":"process", "choices":choices})
     } else {
-        if let Some(options) = &mut options {
-            report.trim(options.names_mut(), "options.names", page);
+        use metatorio_runtime::validate::{MechanicOptions::*, ModuleOptions};
+        match &mut options {
+            Some(Beacon { choices }) => report.trim(choices, "options.choices", page),
+            Some(
+                Prototype { names, .. }
+                | Fuel { names, .. }
+                | LaunchSilo { names }
+                | Module(ModuleOptions { names, .. }),
+            ) => report.trim(names, "options.names", page),
+            None => {}
         }
         json!(options)
     };

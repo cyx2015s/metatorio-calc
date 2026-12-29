@@ -362,6 +362,7 @@ impl MetatorioMcp {
         字段名清单、单行内的配置和表达式项保持完整。  \
         `picker` 需要 project、factory 或 universe、mechanic。仅查该行当前字段的物理候选，支持未完成的行。\
         查 picker={\"prototype\":\"process\"} 时 options.choices 列出已安装的完整选项，select 的 value 用其中的 process 原键。\
+        查插件塔用 picker={\"beacon\":{\"beacon\":null}}，替换时把 null 换成组序号。options.choices 按型号和品质成对返回。\
         options=null 表示无需名称过滤，options.names 为空且总数为零表示没有候选。返回时的 edit_guard 用于提交。  \
         `check_machines=true` 只检查启用的设备配置，需 project 及 factory 或 universe。\
         结果 issues 分页，确认后以原 edit_guard 作为 expected 提交 disable-incompatible。  \

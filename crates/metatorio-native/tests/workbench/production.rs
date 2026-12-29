@@ -66,6 +66,172 @@ fn visible(frame: &mut Frame, label: &str) -> bool {
     text(&frame.events(vec![]), label).is_some()
 }
 
+fn towers() -> Runtime {
+    let mut rt = paired(json!({
+        "type":"recipe", "machine":IdWithQuality::from("stamper"), "recipe":IdWithQuality::from("plate"),
+        "module_config":{"modules":[], "beacons":[{
+            "beacon":IdWithQuality::from("wide"), "modules":[[IdWithQuality::from("gain"),2]],
+            "count":1, "share":1.25
+        }]}
+    }));
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2,"beacon_module_slots_bonus":1}},
+        "planet":{"nauvis":{}},
+        "recipe":{"plate":{"categories":["pressing"]}},
+        "assembling-machine":{"stamper":{"crafting_categories":["pressing"],"crafting_speed":1}},
+        "module":{"gain":{"category":"boost","effect":{"speed":1.0}}},
+        "beacon":{
+            "wide":{"module_slots":2,"distribution_effectivity":1},
+            "slim":{"module_slots":1,"quality_affects_module_slots":true,"distribution_effectivity":1}
+        }
+    })).unwrap();
+    rt.install_context("demo".into(), store).unwrap();
+    rt
+}
+
+#[test]
+fn tower_pairs_keep_installed_modules_and_are_bound_to_the_originating_frame() {
+    for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, UniverseId(2))] {
+        let mut rt = towers();
+        let mut frame = Frame::new(&rt);
+        frame.editor.select(scope);
+        frame.click("更换塔");
+        assert!(!visible(&mut frame, "换为 slim · normal"));
+        frame.click("换为 slim · rare");
+        let value = IdWithQuality::new("slim", "rare");
+        apply(
+            &mut frame,
+            &mut rt,
+            scope.edit(
+                M,
+                MechanicAction::Module(ModuleAction::SetBeacon {
+                    beacon: 0,
+                    value: value.clone(),
+                }),
+            ),
+        );
+        let rows = rt.state().read_scope(P, scope.target).unwrap();
+        let saved = &rows.row(0).local().unwrap().modules.unwrap().beacons[0];
+        assert_eq!(saved.beacon, value);
+        assert_eq!(saved.share, 1.25);
+        assert_eq!(saved.modules, [(IdWithQuality::from("gain"), 2)]);
+
+        rt.undo().unwrap();
+        let mut frame = Frame::new(&rt);
+        frame.editor.select(scope);
+        frame.click("添加插件塔");
+        assert!(visible(&mut frame, "添加 slim · normal"));
+        // Identical tower bodies can represent independent groups.
+        assert!(visible(&mut frame, "添加 wide · normal"));
+        rt.remove_context("demo");
+        frame.view = View::capture(&rt);
+        assert!(visible(&mut frame, "工程已变更，旧草稿不能直接提交。"));
+        assert!(!visible(&mut frame, "添加 wide · normal"));
+        assert!(frame.action.is_none());
+    }
+}
+
+#[test]
+fn tower_groups_edit_numbers_and_can_be_repaired_without_the_catalogue() {
+    let scope = Scope::new(P, UniverseId(2));
+    let mut rt = towers();
+    let mut frame = Frame::new(&rt);
+    frame.editor.select(scope);
+    frame.click("共享比例 1.25");
+    frame.type_in("1.25", "2.5");
+    frame.click("应用");
+    apply(
+        &mut frame,
+        &mut rt,
+        scope.edit(
+            M,
+            MechanicAction::Module(ModuleAction::SetBeaconShare {
+                beacon: 0,
+                share: 2.5,
+            }),
+        ),
+    );
+
+    rt.remove_context("demo");
+    for (label, expected) in [
+        (
+            "移除插件",
+            ModuleAction::RemoveBeaconModule {
+                beacon: 0,
+                module: 0,
+            },
+        ),
+        ("移除塔组", ModuleAction::RemoveBeacon { beacon: 0 }),
+    ] {
+        let mut frame = Frame::new(&rt);
+        frame.editor.select(scope);
+        assert!(visible(&mut frame, "1. wide · normal"));
+        assert!(!visible(&mut frame, "添加插件塔"));
+        frame.click(label);
+        apply(
+            &mut frame,
+            &mut rt,
+            scope.edit(M, MechanicAction::Module(expected)),
+        );
+    }
+    let rows = rt.state().read_scope(P, scope.target).unwrap();
+    assert!(
+        rows.row(0)
+            .local()
+            .unwrap()
+            .modules
+            .unwrap()
+            .beacons
+            .is_empty()
+    );
+}
+
+#[test]
+fn adding_a_tower_or_a_module_never_overwrites_the_existing_group() {
+    let mut rt = towers();
+    let scope = Scope::new(P, FactoryId(2));
+    let mut frame = Frame::new(&rt);
+    frame.click("添加塔内插件");
+    frame.click("选择插件");
+    frame.click("gain");
+    frame.click("normal");
+    frame.click("rare");
+    frame.click("添加塔内插件");
+    let module = IdWithQuality::new("gain", "rare");
+    apply(
+        &mut frame,
+        &mut rt,
+        scope.edit(
+            M,
+            MechanicAction::Module(ModuleAction::AddBeaconModule {
+                beacon: 0,
+                module: module.clone(),
+            }),
+        ),
+    );
+    let mut frame = Frame::new(&rt);
+    frame.click("添加插件塔");
+    frame.click("添加 wide · normal");
+    apply(
+        &mut frame,
+        &mut rt,
+        scope.edit(
+            M,
+            MechanicAction::Module(ModuleAction::AddBeacon {
+                beacon: "wide".into(),
+            }),
+        ),
+    );
+    let rows = rt.state().read_scope(P, scope.target).unwrap();
+    let towers = &rows.row(0).local().unwrap().modules.unwrap().beacons;
+    assert_eq!(towers.len(), 2);
+    assert_eq!(
+        towers[0].modules,
+        [(IdWithQuality::from("gain"), 2), (module, 0)]
+    );
+    assert!(towers[1].modules.is_empty());
+}
+
 #[test]
 fn conversion_inputs_use_world_roles_and_preserve_the_selected_seed_grade() {
     for scope in [Scope::new(P, FactoryId(2)), Scope::new(P, UniverseId(2))] {

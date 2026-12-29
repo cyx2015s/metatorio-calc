@@ -38,7 +38,7 @@ export const commands = {
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey, location: Location | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
-	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
+	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: MechanicId, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
@@ -3601,22 +3601,44 @@ export type MechanicOptions = MechanicOptions_Serialize | MechanicOptions_Deseri
 
 export type MechanicOptions_Deserialize = ({ kind: "prototype"; role: PrototypeRole; names: string[];
 /**  A separate action. Selecting this very name explicitly pins it. */
-inherited_name?: string | null }) & { inlet?: never } | {
+inherited_name?: string | null }) & { choices?: never; inlet?: never } | {
 	kind: "module",
-} & ModuleOptions | ({ kind: "fuel"; inlet: Inlet; names: string[] }) & { inherited_name?: never; role?: never } | ({ kind: "launch-silo"; names: string[] }) & { inherited_name?: never; inlet?: never; role?: never };
+} & ModuleOptions |
+/**  A quality can change capacity. These are complete admissible pairs. */
+({ kind: "beacon"; choices: IdWithQuality[] }) & { inherited_name?: never; inlet?: never; names?: never; role?: never } | ({ kind: "fuel"; inlet: Inlet; names: string[] }) & { choices?: never; inherited_name?: never; role?: never } | ({ kind: "launch-silo"; names: string[] }) & { choices?: never; inherited_name?: never; inlet?: never; role?: never };
 
 export type MechanicOptions_Serialize = ({ kind: "prototype"; role: PrototypeRole; names: string[];
 /**  A separate action. Selecting this very name explicitly pins it. */
-inherited_name?: string }) & { inlet?: never } | {
+inherited_name?: string }) & { choices?: never; inlet?: never } | {
 	kind: "module",
-} & ModuleOptions | ({ kind: "fuel"; inlet: Inlet; names: string[] }) & { inherited_name?: never; role?: never } | ({ kind: "launch-silo"; names: string[] }) & { inherited_name?: never; inlet?: never; role?: never };
+} & ModuleOptions |
+/**  A quality can change capacity. These are complete admissible pairs. */
+({ kind: "beacon"; choices: IdWithQuality[] }) & { inherited_name?: never; inlet?: never; names?: never; role?: never } | ({ kind: "fuel"; inlet: Inlet; names: string[] }) & { choices?: never; inherited_name?: never; role?: never } | ({ kind: "launch-silo"; names: string[] }) & { choices?: never; inherited_name?: never; inlet?: never; role?: never };
 
 /**  A field address, independent of the host UI, machine ID and location. */
-export type MechanicPicker =
+export type MechanicPicker = MechanicPicker_Serialize | MechanicPicker_Deserialize;
+
+/**  A field address, independent of the host UI, machine ID and location. */
+export type MechanicPicker_Deserialize =
 /**  Query a single installed component by its edit address. */
-({ prototype: PrototypeRole }) & { "beacon-module"?: never } | "module" | ({ "beacon-module": {
+({ prototype: PrototypeRole }) & { "beacon-module"?: never; beacon?: never } | "module" |
+/**  Null adds a group. An index preserves its count and installed modules. */
+({ beacon: {
+	beacon?: number | null,
+} }) & { "beacon-module"?: never; prototype?: never } | ({ "beacon-module": {
 	beacon: number,
-} }) & { prototype?: never } | "fuel" | "launch-silo";
+} }) & { beacon?: never; prototype?: never } | "fuel" | "launch-silo";
+
+/**  A field address, independent of the host UI, machine ID and location. */
+export type MechanicPicker_Serialize =
+/**  Query a single installed component by its edit address. */
+({ prototype: PrototypeRole }) & { "beacon-module"?: never; beacon?: never } | "module" |
+/**  Null adds a group. An index preserves its count and installed modules. */
+({ beacon: {
+	beacon: number | null,
+} }) & { "beacon-module"?: never; prototype?: never } | ({ "beacon-module": {
+	beacon: number,
+} }) & { beacon?: never; prototype?: never } | "fuel" | "launch-silo";
 
 export type MechanicPreview = MechanicPreview_Serialize | MechanicPreview_Deserialize;
 
@@ -3727,10 +3749,7 @@ export type ModuleAction_Deserialize = ({ "replace-config": {
 	slot: number,
 	module: IdWithQuality | null,
 } }) & { "add-beacon"?: never; "add-beacon-module"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never } | "clear-modules" |
-/**
- *  添加一个插件塔配置。必须携带插件塔本体（不允许空 id），且不能与已有
- *  插件塔重复——"插件塔配置必须绑定一个有效插件塔"。
- */
+/**  添加一组插件塔。每组分别记录数量、共享比例和装填，仍受设备及频道约束。 */
 ({ "add-beacon": {
 	beacon: IdWithQuality,
 } }) & { "add-beacon-module"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | ({ "remove-beacon": {
@@ -3767,10 +3786,7 @@ export type ModuleAction_Serialize = ({ "replace-config": {
 	slot: number,
 	module: IdWithQuality | null,
 } }) & { "add-beacon"?: never; "add-beacon-module"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never } | "clear-modules" |
-/**
- *  添加一个插件塔配置。必须携带插件塔本体（不允许空 id），且不能与已有
- *  插件塔重复——"插件塔配置必须绑定一个有效插件塔"。
- */
+/**  添加一组插件塔。每组分别记录数量、共享比例和装填，仍受设备及频道约束。 */
 ({ "add-beacon": {
 	beacon: IdWithQuality,
 } }) & { "add-beacon-module"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | ({ "remove-beacon": {

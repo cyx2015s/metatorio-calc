@@ -609,12 +609,14 @@ fn a_working_fluid_picker_preserves_the_heat_grade_until_the_user_resets_it() {
         let offered = |rt: &Runtime| {
             let row = rt.state().read_scope(P, target).unwrap().row(0);
             let store = rt.context_store(P).unwrap();
-            MechanicPicker::Prototype(Fluid)
-                .for_content(store, row.content)
-                .unwrap()
-                .unwrap()
-                .names_mut()
-                .clone()
+            let Some(validate::MechanicOptions::Prototype { names, .. }) =
+                MechanicPicker::Prototype(Fluid)
+                    .for_content(store, row.content)
+                    .unwrap()
+            else {
+                panic!("missing fluid options")
+            };
+            names
         };
         assert_eq!(offered(&rt), ["steam"]);
         let water = Select(SelectionEdit::Fluid("water".into()));

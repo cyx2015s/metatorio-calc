@@ -127,6 +127,62 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
 }
 
 #[test]
+fn picker_counts_channels_across_groups_and_can_repair_a_receiver_change() {
+    use validate::beacon_options;
+    for (drill, scope) in [(false, Factory(F)), (true, Universe(U))] {
+        let host = if drill { "drill" } else { "press" };
+        let options = |rt: &Runtime, at: Option<usize>| {
+            let row = rt.state().read_scope(P, scope).unwrap().row(0);
+            beacon_options(rt.context_store(P).unwrap(), row.local().unwrap(), at).unwrap()
+        };
+        let rt = fixture(host, vec![tower("A", 1)]);
+        // A occupies AM1 and FM1 across grades. The script-only tower
+        // cannot be selected by hand. C conflicts with neither channel.
+        assert_eq!(
+            options(&rt, None),
+            [
+                IdWithQuality::new("C", "normal"),
+                IdWithQuality::new("C", "rare")
+            ]
+        );
+        assert!(options(&fixture("sealed", vec![]), None).is_empty());
+        let unrestricted = fixture("exempt", vec![tower("A", 1)]);
+        assert!(options(&unrestricted, None).contains(&"A".into()));
+        let mut stale = fixture(host, vec![tower("A", 1), tower("B", 1)]);
+        assert!(options(&stale, Some(1)).contains(&"C".into()));
+        assert!(!options(&stale, Some(1)).contains(&"A".into()));
+        let action = |value| edit(drill, ModuleAction::SetBeacon { beacon: 1, value });
+        assert!(
+            stale
+                .dispatch(action("A".into()))
+                .unwrap_err()
+                .to_string()
+                .contains("频道")
+        );
+        stale.dispatch(action("C".into())).unwrap();
+        assert!(
+            stale
+                .machine_review_snapshot(P, scope)
+                .unwrap()
+                .inspect()
+                .unwrap()
+                .issues
+                .is_empty()
+        );
+        stale.undo().unwrap();
+        assert!(
+            !stale
+                .machine_review_snapshot(P, scope)
+                .unwrap()
+                .inspect()
+                .unwrap()
+                .issues
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn physical_counts_ignore_shares_zero_rows_and_non_receivers() {
     let mut two = tower("A", 2);
     two.share = 100.;

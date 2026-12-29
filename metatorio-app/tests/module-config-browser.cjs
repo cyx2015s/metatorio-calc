@@ -22,7 +22,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
       mechanics: [local], targets: [], target_expressions: [] }];
 
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
-    const game = window.game = { revision: 1, generation: 7, attempts: [], pickerReads: [] };
+    const game = window.game = { revision: 1, generation: 7, attempts: [], pickerReads: [], towerReads: [] };
     // The menu reads the prototype display stats. The selector requests
     // effective slot counts from the pinned World. Both see the same catalog.
     const machineSlots = game.machineSlots = { module_slots: 2, module_slots_by_quality: { rare: 5 } };
@@ -33,6 +33,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
         const stamps = [[1, game.generation]];
         return { ...await invoke(command, args), revision: game.revision,
           context_generations: game.offline ? [] : stamps, offline_generations: game.offline ? stamps : [] };
+      }
+      if (command === 'catalog_index') {
+        const catalog = await invoke(command, args);
+        const tower = catalog.entries.find(e => e.kind === 'beacon' && e.name === 'beacon');
+        return { ...catalog, entries: [...catalog.entries, { ...tower, name: 'compact', localized_name: '紧凑塔' }] };
+      }
+      if (command === 'mechanic_options' && args.field?.beacon) {
+        game.towerReads.push(structuredClone(args));
+        if (game.holdTower) await game.holdTower;
+        return { kind: 'beacon', choices: args.mechanic === 2 ? [] : [
+          { id: 'beacon', quality: 'rare' }, { id: 'compact', quality: 'legendary' },
+        ] };
       }
       if (command === 'mechanic_options' && (args.field === 'module' || args.field?.['beacon-module'])) {
         const options = await invoke(command, args);
@@ -76,6 +88,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
         const { slot, module } = action['set-module-slot'];
         if (module !== null) throw Error('expected a removal');
         mechanic.modules.modules.splice(slot, 1);
+      }
+      else if (action['add-beacon']) {
+        mechanic.modules.beacons.push({beacon: structuredClone(action['add-beacon'].beacon), count: 1, share: 1, modules: []});
+      }
+      else if (action['set-beacon']) {
+        const {beacon, value} = action['set-beacon'];
+        mechanic.modules.beacons[beacon].beacon = structuredClone(value);
       }
       else if (action['set-beacon-count']) row.count = action['set-beacon-count'].count;
       else if (action['set-beacon-share']) row.share = action['set-beacon-share'].share;
@@ -131,6 +150,26 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await button('选择插件塔').click();
   assert.equal(await selected(), '插件塔');
   assert.equal(await grade(), '稀有');
+  const search = picker.getByLabel('搜索原型');
+  const confirm = picker.locator('.foot-actions .primary');
+  const choices = () => picker.locator('.sg-items > button').evaluateAll(buttons => buttons.map(b => b.getAttribute('aria-label')));
+  assert.deepEqual(await page.evaluate(() => window.game.towerReads), [{
+    request: {session: 'browser', project: 1, scope: {factory: 2}, revision: 1, context_generation: 7},
+    mechanic: 1, field: {beacon: {beacon: 0}},
+  }]);
+  assert.deepEqual(await choices(), ['插件塔']);
+  assert.ok(await picker.getByRole('button', {name: '普通', exact: true}).isDisabled());
+  await search.press('Alt+1');
+  assert.equal(await grade(), '稀有', 'a disabled quality is also disabled on the keyboard');
+  await search.press('Alt+3');
+  assert.equal(await grade(), '传说');
+  assert.deepEqual(await choices(), ['紧凑塔']);
+  assert.ok(await confirm.isDisabled(), 'the old tower cannot be crossed with an unrelated quality');
+  await search.press('Enter');
+  await search.fill('beacon');
+  await search.press('Enter');
+  assert.equal(await picker.locator('.search-list button').count(), 0);
+  assert.ok(await picker.isVisible());
   await page.keyboard.press('Escape');
   await button('选择塔内插件').click();
   assert.equal(await selected(), '速度插件 3');
@@ -211,6 +250,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await page.keyboard.press('Escape');
   await open(2);
   await button('空插件槽 2').waitFor();
+  await button('+ 添加插件塔').click();
+  await page.getByText('当前配置下没有可添加的插件塔', {exact:true}).waitFor();
+  assert.equal(await picker.count(), 0, 'an empty answer never opens a free catalog');
   const before = (await attempts()).length;
   await page.evaluate(() => window.game.reject = true);
   await button('粘贴配置').click();
@@ -328,6 +370,52 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await label.filter({hasText:'2/0'}).waitFor();
   assert.deepEqual((await attempts()).slice(prior).map(a => a.action['set-module-slot']),
     [4, 3, 1].map(slot => ({ slot, module: null })));
+
+  // Repair an imported invalid pair in the universe. Keep the original
+  // tower until a replacement is explicitly confirmed, even on Enter.
+  const beforeTowers = (await attempts()).length;
+  await button('选择插件塔').click();
+  await picker.getByText('当前品质不可用，请重选').waitFor();
+  await search.press('Enter');
+  assert.ok(await confirm.isDisabled());
+  await picker.locator('.q-chip[aria-label="稀有"]').click();
+  assert.equal(await selected(), '插件塔');
+  assert.equal((await attempts()).length, beforeTowers);
+  await confirm.click();
+  await idle();
+
+  // A second group may share its tower ID and quality with the first.
+  // Different module loads and shares are distinct configurations.
+  await button('+ 添加插件塔').click();
+  assert.equal(await grade(), '稀有');
+  await search.press('Enter');
+  await panel.locator('.me-beacon').nth(1).waitFor();
+  await button('选择插件塔').nth(1).click();
+  await search.press('Alt+3');
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await idle();
+  const same = {id:'beacon', quality:'rare'};
+  const towerWrites = (await attempts()).slice(beforeTowers);
+  assert.deepEqual(towerWrites.map(w => w.action), [
+    {'set-beacon': {beacon:0, value:same}},
+    {'add-beacon': {beacon:same}},
+    {'set-beacon': {beacon:1, value:{id:'compact',quality:'legendary'}}},
+  ]);
+  const reads = await page.evaluate(() => window.game.towerReads.slice(-3));
+  assert.deepEqual(reads, towerWrites.map(({expected}, i) => ({
+    request:{...expected, scope:{universe:7}}, mechanic:101, field:{beacon:{beacon:[0,null,1][i]}},
+  })));
+  // A lookup is tied to the exact revision and cannot open on a later row.
+  await page.evaluate(() => { game.holdTower = new Promise(resolve => game.releaseTower = resolve); });
+  await button('+ 添加插件塔').click();
+  await page.evaluate(async () => {
+    game.revision++;
+    await game.runtime.refresh();
+    game.releaseTower();
+    await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await picker.count(), 0);
   assert.deepEqual(errors, []);
   console.log('Atomic module editor passed: factory and universe, quality slots, focus guards and delayed responses.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

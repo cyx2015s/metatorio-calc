@@ -1,5 +1,5 @@
 use super::{ModuleSite, RuntimeError, missing, module, require_quality};
-use metatorio_core::{IdWithQuality, modules::ModuleHost};
+use metatorio_core::{BeaconConfig, IdWithQuality, modules::ModuleHost};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
 impl<'a> ModuleSite<'a> {
@@ -11,11 +11,7 @@ impl<'a> ModuleSite<'a> {
         let (Some(machine), Some(config)) = (row.machine, row.modules) else {
             return Err(RuntimeError::InvalidOperation("该机制没有插件配置"));
         };
-        let site = match row.recipe {
-            Some(recipe) => Self::Recipe(machine, recipe),
-            None => Self::Mining(machine),
-        };
-        Ok((site, config))
+        Ok((Self::Device(machine, row.recipe), config))
     }
 
     /// Resolve the recipient for both whole replacements and individual
@@ -25,46 +21,31 @@ impl<'a> ModuleSite<'a> {
         store: &'s PrototypeStore,
         check_recipe: bool,
     ) -> Result<(&'a IdWithQuality, ModuleHost<'s>), RuntimeError> {
-        let (machine, recipe) = match *self {
-            Self::Recipe(machine, recipe) => (machine, Some(recipe)),
-            Self::Mining(machine) => (machine, None),
-            Self::Plan(_) => {
-                return Err(RuntimeError::InvalidOperation(
-                    "插件塔规划模板没有机器插件槽",
-                ));
-            }
+        let Self::Device(machine, recipe) = *self else {
+            return Err(RuntimeError::InvalidOperation(
+                "插件塔规划模板没有机器插件槽",
+            ));
         };
         require_quality(store, &machine.quality)?;
-        let device = store
-            .entity(&machine.id)
-            .ok_or_else(|| missing("设备", &machine.id))?;
-        let host = if let Some(r) = recipe {
-            let m = device
-                .component()
-                .ok_or_else(|| missing("制造机", &machine.id))?;
-            let recipe = if check_recipe && !r.id.is_empty() {
-                Some(
-                    store
-                        .get(PrototypeGroup::Recipe, &r.id)
-                        .and_then(|r| r.component())
-                        .ok_or_else(|| missing("配方", &r.id))?,
-                )
-            } else {
-                None
+        let mut host = metatorio_core::modules::machine_host(store, &machine.id)
+            .ok_or_else(|| missing("可装插件的设备", &machine.id))?;
+        if let Some(r) = recipe {
+            let ModuleHost::Crafting(m, _) = host else {
+                return Err(missing("制造机", &machine.id));
             };
-            ModuleHost::Crafting(m, recipe)
-        } else {
-            ModuleHost::Drill(
-                device
-                    .component()
-                    .ok_or_else(|| missing("采矿机", &machine.id))?,
-            )
-        };
+            if check_recipe && !r.id.is_empty() {
+                let selected = store
+                    .get(PrototypeGroup::Recipe, &r.id)
+                    .and_then(|r| r.component())
+                    .ok_or_else(|| missing("配方", &r.id))?;
+                host = ModuleHost::Crafting(m, Some(selected));
+            }
+        }
         Ok((machine, host))
     }
 
     pub(super) fn unfinished(&self) -> bool {
-        matches!(self, Self::Recipe(m, _) | Self::Mining(m) if m.id.is_empty())
+        matches!(self, Self::Device(m, _) if m.id.is_empty())
     }
 
     /// A gap is filled with copies of the selected module. Check the last
@@ -87,6 +68,45 @@ impl<'a> ModuleSite<'a> {
             return Ok(());
         }
         receiver(self.device(store, false)?.1)
+    }
+
+    /// A picker and its eventual edit stage exactly the same replacement.
+    /// A tower group keeps its own count, loadout and sharing, even when
+    /// another group uses the same model and grade. Check only this change.
+    pub(crate) fn tower_choice(
+        self,
+        store: Option<&PrototypeStore>,
+        towers: &[BeaconConfig],
+        index: Option<usize>,
+        choice: IdWithQuality,
+    ) -> Result<BeaconConfig, RuntimeError> {
+        if choice.id.is_empty() {
+            return Err(RuntimeError::InvalidValue("插件塔未选择".into()));
+        }
+        let mut next = match index {
+            Some(i) => towers
+                .get(i)
+                .ok_or_else(|| RuntimeError::InvalidValue("插件塔下标越界".into()))?
+                .clone(),
+            None => BeaconConfig::default(),
+        };
+        next.beacon = choice;
+        if let Some(store) = store {
+            tower(store, &next.beacon)?;
+            if let Some(i) = index {
+                if next != towers[i] {
+                    super::tower_edit(store, self, towers, i, &next)?;
+                }
+            } else {
+                let proposed = towers.iter().chain([&next]);
+                if self.automatic() {
+                    super::automatic_layout(store, proposed.clone())?;
+                }
+                super::effect_count(store, proposed)?;
+                self.adding_beacon(store, &next, towers.iter())?;
+            }
+        }
+        Ok(next)
     }
 
     pub(crate) fn insert_tower_module(

@@ -775,8 +775,7 @@ pub enum ModuleAction {
         module: Option<IdWithQuality>,
     },
     ClearModules,
-    /// 添加一个插件塔配置。必须携带插件塔本体（不允许空 id），且不能与已有
-    /// 插件塔重复——"插件塔配置必须绑定一个有效插件塔"。
+    /// 添加一组插件塔。每组分别记录数量、共享比例和装填，仍受设备及频道约束。
     AddBeacon {
         beacon: IdWithQuality,
     },

@@ -986,4 +986,22 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
             .contains(&json!("speed-module"))
     );
     assert_ne!(now["edit_guard"], full["edit_guard"]);
+    let tower = |offset: usize| {
+        read(json!({"project":1,"factory":2,"mechanic":3,
+        "picker":{"beacon":{"beacon":null}}, "limit":1,"offset":offset}))
+    };
+    let first = payload(tower(0).await.unwrap());
+    let pair = &first["options"]["choices"][0];
+    assert_eq!(first["options"]["kind"], "beacon");
+    assert!(pair["id"].is_string() && pair["quality"].is_string());
+    assert_eq!(first["edit_guard"], now["edit_guard"]);
+    let total = first["page"]["totals"]["options.choices"].as_u64().unwrap();
+    let end = payload(tower(total as usize).await.unwrap());
+    assert_eq!(end["options"]["choices"], json!([]));
+    assert!(
+        read(json!({"project":1,"factory":2,"mechanic":3,
+        "picker":{"beacon":{"beacon":0}}}))
+        .await
+        .is_err()
+    );
 }

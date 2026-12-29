@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { CatalogKind } from "$lib/runtime/types";
+  import type { CatalogKind, IdWithQuality } from "$lib/runtime/types";
 
   export type SelectorRequest = {
     kind: CatalogKind;
@@ -7,6 +7,8 @@
     kinds: { kind: CatalogKind; label: string }[];
     inherit?: { label: string; active: boolean; apply: () => void };
     allowedNames?: string[];
+    /** 品质与名称共同决定合法性时，保留完整组合。 */
+    allowedChoices?: IdWithQuality[];
     initialName?: string;
     initialQuality?: string;
     onSelect: (name: string, quality: string) => void;
@@ -63,6 +65,7 @@
     flowMode = false,
     inherit,
     allowedNames,
+    allowedChoices,
     respectAccessibility = true,
     projectDefaults = false,
     multiLevelTechOnly = false,
@@ -81,6 +84,7 @@
     inherit?: SelectorRequest["inherit"];
     /** 来自当前行的物理选择范围。省略时不过滤，空数组没有候选。 */
     allowedNames?: string[];
+    allowedChoices?: SelectorRequest["allowedChoices"];
     /** 按项目可达性过滤（不可达条目隐藏）；项目"无视可达性"时自动跳过。
      *  需要完全不受可达性约束的调用方置 false。 */
     respectAccessibility?: boolean;
@@ -127,7 +131,30 @@
   let flowTab = $state<FlowTab>(
     untrack(() => (flowTabs.some((tab) => tab.id === initialTab) ? initialTab : "item") as FlowTab),
   );
-  let quality = $state(untrack(() => initialQuality || "normal"));
+  const namesByQuality = $derived.by(() => {
+    if (!allowedChoices) return null;
+    const groups = new Map<string, Set<string>>();
+    for (const { id, quality } of allowedChoices) {
+      let names = groups.get(quality);
+      if (!names) {
+        names = new Set();
+        groups.set(quality, names);
+      }
+      names.add(id);
+    }
+    return groups;
+  });
+  // Preserve catalog order and shortcut numbers, even when some grades are disabled.
+  const qualities = $derived.by(() => {
+    const catalog = runtime.catalogIndex?.qualities;
+    return catalog?.length ? catalog : [...(namesByQuality?.keys() ?? [])];
+  });
+  let quality = $state(untrack(() => {
+    if (initialQuality) return initialQuality;
+    if (!namesByQuality || namesByQuality.has("normal")) return "normal";
+    return qualities.find(q => namesByQuality?.has(q)) ?? allowedChoices?.[0]?.quality ?? "normal";
+  }));
+  const choicesAtQuality = $derived(namesByQuality?.get(quality));
   /** 用户是否主动点过品质 chips（区别于默认 normal）——点过再点条目即自动确认。 */
   let qualityPicked = $state(false);
   let query = $state("");
@@ -155,6 +182,7 @@
   let entries = $derived(
     catalogKind
       ? (runtime.catalogIndex?.entries ?? []).filter((entry) => entry.kind === catalogKind
+          && (!namesByQuality || choicesAtQuality?.has(entry.name))
           && (!flowMode || flowTab !== "virtual-science" || entry.categories.includes("science-pack")))
       : [],
   );
@@ -248,13 +276,14 @@
       : catalogKind != null && acceptsQuality(catalogKind)),
   );
   // 精简目录可能没有品质表。只有目录明确排除原品质时才要求重选。
-  const qualities = $derived(runtime.catalogIndex?.qualities ?? []);
   const unavailableQuality = $derived(
-    qualityApplies && qualities.length > 0 && !qualities.includes(quality),
+    qualityApplies && ((qualities.length > 0 && !qualities.includes(quality))
+      || (namesByQuality !== null && !choicesAtQuality)),
   );
   // 仅剩一种品质时，修复旧引用仍需显式选择。选完后保留确认按钮。
   const hasQuality = $derived(
-    qualityApplies && (qualities.length > 1 || (qualities.length === 1 && (unavailableQuality || qualityPicked))),
+    qualityApplies && (qualities.length > 1 || (qualities.length === 1 &&
+      (unavailableQuality || qualityPicked || namesByQuality !== null))),
   );
   /** 编辑模式（更改目标/外部输入时预置了初始条目/品质）：
    *  预置不算"点过"，自动确认按"两个都没点过"判定。 */
@@ -356,10 +385,18 @@
 
   /** 点击品质 chip（仅在有品质时出现）：设定品质；条目已选中且非编辑
    *  模式时"物品+品质"齐了，直接确认。 */
-  function pickQuality(name: string) {
+  function pickQuality(name: string, autoConfirm = true) {
+    if (namesByQuality) {
+      const choices = namesByQuality.get(name);
+      if (!choices) return;
+      if (selected && !choices.has(selected)) selected = null;
+      highlightedIndex = -1;
+      activeGroup = null;
+      closeSelectorHover();
+    }
     quality = name;
     qualityPicked = true;
-    if (selected && !presetMode) {
+    if (autoConfirm && selected && !presetMode) {
       confirm();
     }
   }
@@ -569,8 +606,7 @@
     if (digit < 1 || digit > qualities.length) return false;
     event.preventDefault();
     event.stopPropagation();
-    quality = qualities[digit - 1];
-    qualityPicked = true;
+    pickQuality(qualities[digit - 1], false);
     return true;
   }
 
@@ -594,9 +630,9 @@
       return;
     }
     if (event.key === "Enter") {
-      const target =
-        highlightedEntry ??
-        (searching ? flatVisible[0] : selectedEntry ?? flatVisible[0]);
+      // Never replace an invalid saved pair with an unrelated first result.
+      const fallback = namesByQuality && presetMode ? null : flatVisible[0];
+      const target = highlightedEntry ?? (searching ? flatVisible[0] : selectedEntry ?? fallback);
       if (target) {
         event.preventDefault();
         event.stopPropagation();
@@ -727,9 +763,10 @@
           <span class="q-label">{unavailableQuality ? "当前品质不可用，请重选" : quickAdd ? "按此品质添加" : "品质"}</span>
           {#each qualities as q (q)}
             <button
-              class:active={quality === q}
+              class:active={quality === q && !unavailableQuality}
               class="q-chip"
-              aria-pressed={quality === q}
+              disabled={namesByQuality !== null && !namesByQuality.has(q)}
+              aria-pressed={quality === q && !unavailableQuality}
               aria-label={runtime.localizedName("quality", q)}
               onclick={() => pickQuality(q)}
             >
@@ -786,9 +823,11 @@
         <div class="empty">
           {loading
             ? "加载中…"
-            : allowedNameSet?.size === 0
-              ? "当前行没有可用的原型"
-              : "没有匹配的原型"}
+            : namesByQuality && unavailableQuality
+              ? "请先选择可用的品质"
+              : allowedNameSet?.size === 0
+                ? "当前行没有可用的原型"
+                : "没有匹配的原型"}
         </div>
       {:else if searching || catalogKind === "tile"}
         <div class="search-list">
@@ -1062,7 +1101,12 @@
       border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .q-chip:hover {
+  .q-chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .q-chip:hover:not(:disabled) {
     color: var(--text);
     background: var(--card-hover);
     border-color: var(--line);

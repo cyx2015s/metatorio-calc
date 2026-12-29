@@ -284,6 +284,134 @@ fn both_scopes_match_individual_edits_with_one_history_step() {
 }
 
 #[test]
+fn two_loadouts_for_one_tower_model_round_trip_on_all_recipients() {
+    use ModuleAction::*;
+    for (row, scope) in [
+        (3, AnalysisScope::Factory(FactoryId(2))),
+        (5, AnalysisScope::Universe(UniverseId(4))),
+    ] {
+        let mut rt = runtime();
+        let mut groups = config();
+        groups.modules.clear();
+        groups.beacons[1] = BeaconConfig {
+            beacon: normal("tower"),
+            count: 1,
+            share: 3.,
+            modules: vec![(IdWithQuality::new("speed", "rare"), 1)],
+        };
+        // Already expressible as a custom planning template. Its actual
+        // loadouts must survive a paste or independent hand configuration.
+        rt.dispatch(plan(0, groups.clone())).unwrap();
+        rt.dispatch(replace(row, groups.clone())).unwrap();
+        let saved = rt.state().read_snapshot();
+        let read = |rt: &Runtime| {
+            rt.state()
+                .read_scope(ProjectId(1), scope)
+                .unwrap()
+                .row(0)
+                .local()
+                .unwrap()
+                .modules
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(read(&rt), groups);
+        let mut reopened = open(saved.export_document());
+        assert_eq!(read(&reopened), groups);
+        reopened
+            .dispatch(edit(row, RemoveBeacon { beacon: 1 }))
+            .unwrap();
+        reopened
+            .dispatch(edit(
+                row,
+                AddBeacon {
+                    beacon: normal("tower"),
+                },
+            ))
+            .unwrap();
+        reopened
+            .dispatch(edit(
+                row,
+                SetBeaconShare {
+                    beacon: 1,
+                    share: 3.,
+                },
+            ))
+            .unwrap();
+        reopened
+            .dispatch(edit(
+                row,
+                AddBeaconModule {
+                    beacon: 1,
+                    module: IdWithQuality::new("speed", "rare"),
+                },
+            ))
+            .unwrap();
+        reopened
+            .dispatch(edit(
+                row,
+                SetBeaconModuleCount {
+                    beacon: 1,
+                    module: 0,
+                    count: 1,
+                },
+            ))
+            .unwrap();
+        assert_eq!(read(&reopened), groups);
+        reopened.undo().unwrap();
+        assert_eq!(read(&reopened).beacons[0], groups.beacons[0]);
+        assert_eq!(
+            read(&reopened).beacons[1].modules,
+            [(IdWithQuality::new("speed", "rare"), 0)]
+        );
+        reopened.redo().unwrap();
+        assert_eq!(read(&reopened), groups);
+    }
+}
+
+#[test]
+fn tower_picker_matches_commit_for_each_grade_of_a_retained_loadout() {
+    use validate::{MechanicOptions, MechanicPicker};
+    for (id, scope) in [
+        (3, AnalysisScope::Factory(FactoryId(2))),
+        (5, AnalysisScope::Universe(UniverseId(4))),
+    ] {
+        let mut rt = runtime();
+        rt.dispatch(replace(id, config())).unwrap();
+        let options = |at: Option<usize>| {
+            let store = rt.context_store(ProjectId(1)).unwrap();
+            let row = rt.state().read_scope(ProjectId(1), scope).unwrap().row(0);
+            MechanicPicker::Beacon { beacon: at }.for_content(store, row.content)
+        };
+        assert!(options(Some(2)).is_err());
+        let Some(MechanicOptions::Beacon { choices }) = options(Some(1)).unwrap() else {
+            panic!()
+        };
+        // Three modules fit only in the rare tower. The "other" model
+        // rejects their category. Both checks apply to retained modules.
+        assert_eq!(choices, vec![IdWithQuality::new("tower", "rare")]);
+        let Some(MechanicOptions::Beacon { choices: all }) = options(None).unwrap() else {
+            panic!()
+        };
+        assert_eq!(all.len(), 4);
+        for value in all {
+            let msg = edit(
+                id,
+                ModuleAction::SetBeacon {
+                    beacon: 1,
+                    value: value.clone(),
+                },
+            );
+            if choices.contains(&value) {
+                assert!(!rt.dispatch(msg).unwrap().changed);
+            } else {
+                reject(&mut rt, msg);
+            }
+        }
+    }
+}
+
+#[test]
 fn no_partial_writes_even_when_the_last_tower_is_invalid() {
     let mut rt = runtime();
     for row in [3, 5] {

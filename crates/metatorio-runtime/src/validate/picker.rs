@@ -22,6 +22,10 @@ pub enum MechanicPicker {
     /// Query a single installed component by its edit address.
     Prototype(Role),
     Module,
+    /// Null adds a group. An index preserves its count and installed modules.
+    Beacon {
+        beacon: Option<usize>,
+    },
     BeaconModule {
         beacon: usize,
     },
@@ -50,6 +54,10 @@ pub enum MechanicOptions {
         inherited_name: Option<String>,
     },
     Module(ModuleOptions),
+    /// A quality can change capacity. These are complete admissible pairs.
+    Beacon {
+        choices: Vec<metatorio_core::IdWithQuality>,
+    },
     Fuel {
         inlet: Inlet,
         names: Vec<String>,
@@ -57,17 +65,6 @@ pub enum MechanicOptions {
     LaunchSilo {
         names: Vec<String>,
     },
-}
-
-impl MechanicOptions {
-    pub fn names_mut(&mut self) -> &mut Vec<String> {
-        match self {
-            Self::Prototype { names, .. }
-            | Self::Fuel { names, .. }
-            | Self::LaunchSilo { names }
-            | Self::Module(ModuleOptions { names, .. }) => names,
-        }
-    }
 }
 
 impl Role {
@@ -148,6 +145,40 @@ pub fn module_options(
         used,
         slots,
     }))
+}
+
+/// Only the tower identity changes. Run the same transition as the reducer:
+/// a retained loadout can fit one grade and overflow another. The user can
+/// fix one group even if unrelated groups still need attention.
+pub fn beacon_options(
+    store: &PrototypeStore,
+    row: MechanicComponents<'_>,
+    beacon: Option<usize>,
+) -> Result<Vec<metatorio_core::IdWithQuality>, RuntimeError> {
+    let (site, config) = ModuleSite::of(row)?;
+    if beacon.is_some_and(|i| i >= config.beacons.len()) {
+        return Err(RuntimeError::InvalidValue("插件塔下标越界".into()));
+    }
+    let mut out = Vec::new();
+    let order = store.quality_order();
+    let grades = order
+        .iter()
+        .map(String::as_str)
+        .chain(order.is_empty().then_some(metatorio_core::NORMAL_QUALITY));
+    for (tower, _) in store.query::<metatorio_data::BeaconComponent>() {
+        if tower.group != PrototypeGroup::Entity {
+            continue;
+        }
+        for grade in grades.clone() {
+            let choice = metatorio_core::IdWithQuality::new(&tower.name, grade);
+            if let Ok(next) = site.tower_choice(Some(store), &config.beacons, beacon, choice) {
+                out.push(next.beacon);
+            }
+        }
+    }
+    // Preserve the installed quality order within each model.
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
 }
 
 impl MechanicPicker {
@@ -238,6 +269,9 @@ impl MechanicPicker {
                 list(Role::Resource, names)
             }
             Self::Module => return Ok(module_options(store, row, None)?.map(Choices::Module)),
+            Self::Beacon { beacon } => Choices::Beacon {
+                choices: beacon_options(store, row, beacon)?,
+            },
             Self::BeaconModule { beacon } => {
                 return Ok(module_options(store, row, Some(beacon))?.map(Choices::Module));
             }

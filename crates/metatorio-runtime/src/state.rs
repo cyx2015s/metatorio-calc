@@ -1339,34 +1339,7 @@ fn apply_module_action(
             Ok(changed)
         }
         ModuleAction::AddBeacon { beacon } => {
-            if beacon.id.is_empty() {
-                return Err(RuntimeError::InvalidValue(
-                    "插件塔未选择，无法添加".to_string(),
-                ));
-            }
-            // 重复按 IdWithQuality 整体判等（id + 品质）：同种插件塔不同品质允许并存。
-            if config
-                .beacons
-                .iter()
-                .any(|existing| existing.beacon == beacon)
-            {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "插件塔 {}（{}）已添加，不能重复",
-                    beacon.id, beacon.quality
-                )));
-            }
-            let next = BeaconConfig {
-                beacon,
-                ..Default::default()
-            };
-            if let Some(store) = store {
-                let towers = config.beacons.iter().chain([&next]);
-                if site.automatic() {
-                    crate::validate::automatic_layout(store, towers.clone())?;
-                }
-                crate::validate::effect_count(store, towers)?;
-                site.adding_beacon(store, &next, config.beacons.iter())?;
-            }
+            let next = site.tower_choice(store, &config.beacons, None, beacon)?;
             config.beacons.push(next);
             Ok(true)
         }
@@ -1378,24 +1351,8 @@ fn apply_module_action(
             Ok(true)
         }
         ModuleAction::SetBeacon { beacon, value } => {
-            if value.id.is_empty() {
-                return Err(RuntimeError::InvalidValue("插件塔未选择".to_string()));
-            }
-            // 按 IdWithQuality 判等（排除自身索引）：同种不同品质不算重复。
-            if config
-                .beacons
-                .iter()
-                .enumerate()
-                .any(|(index, existing)| index != beacon && existing.beacon == value)
-            {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "插件塔 {}（{}）已添加，不能重复",
-                    value.id, value.quality
-                )));
-            }
-            edit_tower(&mut config.beacons, beacon, store, site, |row| {
-                Ok(replace(&mut row.beacon, value))
-            })
+            let next = site.tower_choice(store, &config.beacons, Some(beacon), value)?;
+            Ok(replace(&mut config.beacons[beacon], next))
         }
         ModuleAction::SetBeaconCount { beacon, count } => {
             if count == 0 {
@@ -2719,7 +2676,7 @@ mod tests {
     }
 
     #[test]
-    fn add_beacon_requires_valid_and_unique_beacon() {
+    fn beacon_groups_are_addressed_individually_even_with_the_same_model_and_grade() {
         let (mut state, project, factory) = state_with_factory();
         state
             .dispatch(AppMessage::Factory {
@@ -2757,40 +2714,48 @@ mod tests {
         assert_eq!(config.beacons[0].count, 1);
         assert_eq!(config.beacons[0].share, 1.0);
 
-        // 重复插件塔（同 id 同品质）拒绝
-        let error = state.dispatch(module(ModuleAction::AddBeacon {
-            beacon: IdWithQuality::new("beacon", "normal"),
-        }));
-        assert!(matches!(error, Err(RuntimeError::InvalidValue(_))));
-
-        // 同种插件塔不同品质：允许（重复按 IdWithQuality 判等，不是按 name）
+        for quality in ["normal", "uncommon"] {
+            state
+                .dispatch(module(ModuleAction::AddBeacon {
+                    beacon: IdWithQuality::new("beacon", quality),
+                }))
+                .unwrap();
+        }
         state
-            .dispatch(module(ModuleAction::AddBeacon {
-                beacon: IdWithQuality::new("beacon", "uncommon"),
-            }))
-            .unwrap();
-        let config = recipe_modules(factory_rows(&state, project, factory));
-        assert_eq!(config.beacons.len(), 2);
-
-        // SetBeacon 换到另一个已有插件塔（同 id 同品质）拒绝；
-        // 换成同种但不同品质允许；换成新插件塔允许
-        let error = state.dispatch(module(ModuleAction::SetBeacon {
-            beacon: 1,
-            value: IdWithQuality::new("beacon", "normal"),
-        }));
-        assert!(matches!(error, Err(RuntimeError::InvalidValue(_))));
-        state
-            .dispatch(module(ModuleAction::SetBeacon {
+            .dispatch(module(ModuleAction::SetBeaconShare {
                 beacon: 1,
-                value: IdWithQuality::new("beacon", "rare"),
+                share: 3.,
             }))
             .unwrap();
+        for quality in ["rare", "normal"] {
+            state
+                .dispatch(module(ModuleAction::SetBeacon {
+                    beacon: 2,
+                    value: IdWithQuality::new("beacon", quality),
+                }))
+                .unwrap();
+        }
+        let towers = &recipe_modules(factory_rows(&state, project, factory)).beacons;
+        assert_eq!(towers.len(), 3);
+        assert!(
+            towers
+                .iter()
+                .all(|b| b.beacon == IdWithQuality::from("beacon"))
+        );
+        assert_eq!(
+            towers.iter().map(|b| b.share).collect::<Vec<_>>(),
+            [1., 3., 1.]
+        );
         state
             .dispatch(module(ModuleAction::SetBeacon {
                 beacon: 1,
                 value: IdWithQuality::new("another-beacon", "normal"),
             }))
             .unwrap();
+        let towers = &recipe_modules(factory_rows(&state, project, factory)).beacons;
+        assert_eq!(towers[1].share, 3.);
+        assert_eq!(towers[1].beacon.id, "another-beacon");
+        assert_eq!(towers[0], towers[2]);
     }
 
     #[test]

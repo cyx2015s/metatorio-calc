@@ -26,15 +26,13 @@
     onPickModule,
     onPickBeacon,
     onPickBeaconModule,
-    onAddBeacon,
   }: {
     entry: MechanicEntry;
     actions: MechanicActions;
     onPickModule: (slot: number) => void;
-    onPickBeacon: (beacon: number) => void;
+    /** 省略索引时添加，传入索引时保留该组现有插件并替换塔。 */
+    onPickBeacon: (beacon?: number) => void;
     onPickBeaconModule: (beacon: number, module: number) => void;
-    /** 直接选一个插件塔添加（插件塔配置必须绑定有效插件塔，不允许空配置行）。 */
-    onAddBeacon: () => void;
   } = $props();
 
   const machineId = $derived(entry.mechanic.machine?.id);
@@ -55,9 +53,6 @@
   // Keep every installed module addressable for removal, even offline.
   const capacity = $derived(moduleSlots(machineDetail ?? null, quality));
   const visibleSlots = $derived(Math.max(capacity ?? 0, modules.length));
-  /** 机器是否吃插件塔效果（EffectReceiver.uses_beacon_effects，未声明按 true）。
-   *  false 时不允许添加插件塔——加了也不生效（后端同样忽略其效果与耗电）。 */
-  let usesBeaconEffects = $derived(machineDetail?.uses_beacon_effects ?? true);
 
   // 只随设备或原型库变化刷新，普通插件编辑不重置批量操作和输入。
   $effect(() => {
@@ -282,19 +277,14 @@
     {/if}
   </div>
 
+  {#snippet addTower()}
+    <button class="btn" title="选择插件塔添加到这台机器" onclick={() => onPickBeacon()}>+ 添加插件塔</button>
+  {/snippet}
   {#if beacons.length > 0}
     <div class="me-beacons">
       <div class="me-beacons-head">
         <span class="me-label">插件塔</span>
-        {#if usesBeaconEffects}
-          <button
-            class="btn"
-            title="选择插件塔添加到这台机器"
-            onclick={onAddBeacon}
-          >+ 添加插件塔</button>
-        {:else}
-          <span class="muted">该机器不受插件塔影响</span>
-        {/if}
+        {@render addTower()}
       </div>
       {#if beaconWarning}
         <div class="me-warn">{beaconWarning}</div>
@@ -382,12 +372,8 @@
         </div>
       {/each}
     </div>
-  {:else if usesBeaconEffects}
-    <button
-      class="btn"
-      title="选择插件塔添加到这台机器"
-      onclick={onAddBeacon}
-    >+ 添加插件塔</button>
+  {:else}
+    {@render addTower()}
   {/if}
 </div>
 

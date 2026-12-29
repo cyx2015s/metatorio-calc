@@ -243,7 +243,9 @@ pub fn check_beacons(store: &PrototypeStore, beacons: &[BeaconConfig]) -> Result
     Ok(())
 }
 
-fn machine_host<'a>(store: &'a PrototypeStore, machine: &str) -> Option<ModuleHost<'a>> {
+/// Read the actual recipient. Recipe restrictions, when applicable, are
+/// added by the caller. Having no recipe does not imply a mining drill.
+pub fn machine_host<'a>(store: &'a PrototypeStore, machine: &str) -> Option<ModuleHost<'a>> {
     let record = store.entity(machine)?;
     record
         .component()
