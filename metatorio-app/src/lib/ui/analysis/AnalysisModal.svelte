@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { deviceCatalogs } from "$lib/mechanics/editor";
+  import { deviceCatalogs } from "$lib/catalog";
   import { factorioEnabled } from "$lib/runtime/games.svelte";
   import { onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";

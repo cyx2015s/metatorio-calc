@@ -41,6 +41,7 @@
     markHoverInactive,
     registerHoverDismiss,
   } from "./hover-controller";
+  import { acceptsQuality } from "$lib/catalog";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import HoverIcon from "./HoverIcon.svelte";
   import Icon from "./Icon.svelte";
@@ -101,25 +102,6 @@
     onPickKind?: (kind: CatalogKind, name: string, quality: string) => void;
     onClose: () => void;
   } = $props();
-
-  // 支持品质的目录 kind（物品/配方/实体类）
-  const qualityKinds = new Set([
-    "item",
-    "recipe",
-    "entity",
-    "machine",
-    "mining-machine",
-    "offshore-pump",
-    "generator",
-    "boiler",
-    "reactor",
-    "fusion-reactor",
-    "fusion-generator",
-    "solar-panel",
-    "accumulator",
-    "beacon",
-    "module",
-  ]);
 
   const flowTabs = [
     { id: "item", label: "物品" },
@@ -264,7 +246,7 @@
   let qualityApplies = $derived(
     (flowMode
       ? flowTab === "item" || flowTab === "entity"
-      : catalogKind != null && qualityKinds.has(catalogKind)),
+      : catalogKind != null && acceptsQuality(catalogKind)),
   );
   // 精简目录可能没有品质表。只有目录明确排除原品质时才要求重选。
   const qualities = $derived(runtime.catalogIndex?.qualities ?? []);

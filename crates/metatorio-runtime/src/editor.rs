@@ -2,14 +2,16 @@
 //! This boundary has no deserializer. Edits must use checked commands,
 //! including edits initiated by a host with an older component snapshot.
 use crate::{
-    MechanicId, MechanicKind,
+    MechanicAction as Edit, MechanicId, MechanicKind,
     document::Workspace,
     state::{
         mechanism::Transport,
         read::{ReadContent, ReadRow},
     },
+    validate::MechanicPicker as Pick,
 };
-use metatorio_core::{Location, mechanic::ComponentValues};
+use metatorio_core::{IdWithQuality, Location, mechanic::ComponentValues};
+use metatorio_data::store::PrototypeGroup as Group;
 use serde::Serialize;
 
 pub type EditorDocument = Workspace<ProductionRow, ProductionRow>;
@@ -102,40 +104,71 @@ pub enum PrototypeRole {
 #[derive(Debug, Serialize)]
 pub struct Selector {
     pub role: PrototypeRole,
+    /// Only these slots have row-specific eligibility. A missing result
+    /// means unrestricted. A present result with no names means none.
+    pub picker: Option<Pick>,
     pub catalog: &'static str,
     pub label: &'static str,
     pub title: &'static str,
 }
 
+/// A borrowed selection and its matching write. Plain names (tiles,
+/// resources and fluids) cannot silently acquire a quality. A provider
+/// choice owns its machine and must be committed as a whole instead.
+pub enum Reference<'a> {
+    Name(&'a str, fn(String) -> Edit),
+    Graded(&'a IdWithQuality, fn(IdWithQuality) -> Edit),
+}
+
 impl Selector {
+    pub fn reference<'a>(&self, row: ReadRow<'a>) -> Option<Reference<'a>> {
+        use PrototypeRole::*;
+        use Reference::*;
+        Some(match self.role {
+            Recipe => Graded(row.local()?.recipe?, Edit::SetRecipe),
+            Resource => Name(row.local()?.resource?, Edit::SetResource),
+            Machine => Graded(row.local()?.machine?, Edit::SetMachine),
+            Fluid => Name(row.local()?.fluid?, Edit::SetFluid),
+            Tile => Name(row.local()?.tile?, Edit::SetTile),
+            Accumulator => Graded(row.local()?.accumulator?, Edit::SetAccumulator),
+            Item => Graded(
+                match row.content {
+                    ReadContent::Local(m) => m.item?,
+                    ReadContent::RocketExport(v) | ReadContent::OrbitalDrop(v) => v,
+                },
+                Edit::SetItem,
+            ),
+            Process => return None,
+        })
+    }
+
+    pub fn group(&self) -> Group {
+        use PrototypeRole::*;
+        match self.role {
+            Recipe => Group::Recipe,
+            Item => Group::Item,
+            Fluid => Group::Fluid,
+            Tile => Group::Tile,
+            Resource | Accumulator | Machine | Process => Group::Entity,
+        }
+    }
+
     /// Static membership for hosts reading a native catalog. Intersections
-    /// with the other selections on a row come from MechanicPicker.
+    /// with the other selections on a row come from the declared picker.
     pub fn accepts(&self, record: metatorio_data::store::PrototypeRecord<'_>) -> bool {
         use PrototypeRole::*;
-        use metatorio_data::{
-            AccumulatorComponent, ResourceEntityComponent, TileComponent,
-            store::PrototypeGroup as Group,
-        };
+        use metatorio_data::{AccumulatorComponent, ResourceEntityComponent, TileComponent};
+        if record.group != self.group() {
+            return false;
+        }
         match self.role {
-            Process => false, // A provider must issue the complete selection.
-            Recipe => record.group == Group::Recipe,
-            Item => record.group == Group::Item,
-            Fluid => record.group == Group::Fluid,
-            Machine => record.group == Group::Entity,
-            Resource => {
-                record.group == Group::Entity
-                    && record.component::<ResourceEntityComponent>().is_some()
-            }
-            Accumulator => {
-                record.group == Group::Entity
-                    && record.component::<AccumulatorComponent>().is_some()
-            }
-            Tile => {
-                record.group == Group::Tile
-                    && record.component::<TileComponent>().is_some_and(|tile| {
-                        metatorio_core::planet::tile_disposal(&record.name, tile).is_some()
-                    })
-            }
+            Process => false,
+            Recipe | Item | Fluid | Machine => true,
+            Resource => record.component::<ResourceEntityComponent>().is_some(),
+            Accumulator => record.component::<AccumulatorComponent>().is_some(),
+            Tile => record.component::<TileComponent>().is_some_and(|tile| {
+                metatorio_core::planet::tile_disposal(&record.name, tile).is_some()
+            }),
         }
     }
 }
@@ -169,6 +202,13 @@ impl Form {
         };
         self.selectors.push(Selector {
             role,
+            picker: match role {
+                Machine => Some(Pick::Machine),
+                Resource => Some(Pick::Resource),
+                Item => Some(Pick::Item),
+                Fluid => Some(Pick::WorkingFluid),
+                Recipe | Tile | Accumulator | Process => None,
+            },
             catalog,
             label,
             title,

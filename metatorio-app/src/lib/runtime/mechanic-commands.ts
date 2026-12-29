@@ -1,3 +1,4 @@
+import type { PrototypeField } from "../mechanics/editor";
 import { reorderIds } from '../reorder.ts';
 import type { AnalysisScope, LaunchChoice, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
@@ -108,24 +109,23 @@ export class MechanicCommands {
     };
   }
 
-  recipeEdit(mechanic: MechanicId, id: string, quality = "normal") {
-    return this.proposal(mechanic, { "set-recipe": { id, quality } });
-  }
-
-  machineEdit(mechanic: MechanicId, id: string, quality = "normal") {
-    return this.proposal(mechanic, { "set-machine": { id, quality } });
-  }
-
-  resourceEdit(mechanic: MechanicId, resource: string) {
-    return this.proposal(mechanic, { "set-resource": resource });
+  /** The same typed action is used for a trial and for its guarded commit.
+   * A selector binds a component, never a particular kind of production. */
+  prototypeEdit(mechanic: MechanicId, role: Exclude<PrototypeField, "process">,
+    id: string, quality = "normal"): FieldChange {
+    switch (role) {
+      case "recipe": return this.proposal(mechanic, { "set-recipe": { id, quality } });
+      case "machine": return this.proposal(mechanic, { "set-machine": { id, quality } });
+      case "resource": return this.proposal(mechanic, { "set-resource": id });
+      case "item": return this.proposal(mechanic, { "set-item": { id, quality } });
+      case "fluid": return this.proposal(mechanic, { "set-fluid": id });
+      case "tile": return this.proposal(mechanic, { "set-tile": id });
+      case "accumulator": return this.proposal(mechanic, { "set-accumulator": { id, quality } });
+    }
   }
 
   async setProcess(mechanic: MechanicId, key: ProcessKey) {
     await this.commitMechanic(mechanic, { "set-process": key });
-  }
-
-  async setItem(mechanic: MechanicId, id: string, quality = "normal"): Promise<void> {
-    await this.commitMechanic(mechanic, { "set-item": { id, quality } });
   }
 
   /** 由 Rust 对当前机制分派；null 恢复相应温度字段的默认行为。 */
@@ -134,14 +134,6 @@ export class MechanicCommands {
     const [value] = Object.values(edit);
     if (value !== null && !Number.isFinite(value)) throw new Error("温度必须是有限数值");
     return this.commitMechanic(mechanic, { "set-temperature": edit });
-  }
-
-  async setFluid(mechanic: MechanicId, fluid: string): Promise<void> {
-    await this.commitMechanic(mechanic, { "set-fluid": fluid });
-  }
-
-  async setTile(mechanic: MechanicId, tile: string): Promise<void> {
-    await this.commitMechanic(mechanic, { "set-tile": tile });
   }
 
   /** null 恢复自动燃料。 */
@@ -158,10 +150,6 @@ export class MechanicCommands {
   /** 火箭发射重量模式（true = 按重量；false = 按堆叠槽位）。 */
   async setLaunch(mechanic: MechanicId, choice: LaunchChoice): Promise<void> {
     await this.commitMechanic(mechanic, { "set-launch": choice });
-  }
-
-  async setAccumulator(mechanic: MechanicId, id: string, quality = "normal"): Promise<void> {
-    await this.commitMechanic(mechanic, { "set-accumulator": { id, quality } });
   }
 
   moduleMessage(mechanic: MechanicId, module: ModuleAction): Promise<DispatchResult> {

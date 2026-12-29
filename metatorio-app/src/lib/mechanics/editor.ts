@@ -1,8 +1,9 @@
+import type { Selector } from "../catalog.ts";
 import { PRODUCTION_FORMS } from "../runtime/bindings.ts";
 import type { CatalogKind, CargoKind, EditorFacts, IdWithQuality, Mechanic, MechanicKind } from "../runtime/types";
 
 type Template = (typeof PRODUCTION_FORMS)[number];
-export type Selector = Template['selectors'][number];
+export type { Selector } from "../catalog.ts";
 export type PrototypeField = Selector['role'];
 type ActiveRole = Exclude<PrototypeField, 'process'>;
 
@@ -35,10 +36,6 @@ export function selectors(kind: Mechanic['type']): readonly Selector[] {
 export function machineKind(kind: Mechanic['type']): CatalogKind {
   return selectors(kind).find(field => field.role === 'machine')?.catalog ?? 'entity';
 }
-
-export const deviceCatalogs = new Set<string>(
-  PRODUCTION_FORMS.flatMap(form => form.selectors.filter(s => s.role === 'machine').map(s => s.catalog)),
-);
 
 export function mechanicUnit(kind: Mechanic['type']) {
   if (isCargoKind(kind)) return "件/s";

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { catalogLabels as labels } from "$lib/catalog";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { iconTypeForKind } from "./icon-types";
   import { compactNumber } from "$lib/format";
@@ -15,7 +16,6 @@
     match?: FlowMatch; hint?: string;
     projectDefaults?: boolean;
   } = $props();
-  const labels: Record<string, string> = {item:"物品",fluid:"流体",recipe:"配方",module:"插件",machine:"制造机","mining-machine":"采矿机","offshore-pump":"抽水机",generator:"发电机",boiler:"锅炉",reactor:"反应堆",beacon:"插件塔",resource:"资源",entity:"实体",technology:"科技",planet:"星球",surface:"地表",quality:"品质",tile:"地格","solar-panel":"太阳能板",accumulator:"蓄电器"};
   const flowHelp: Record<string,string> = {
     Electricity:"电力按功率（W = J/s）结算，不随项目时间刻度改变。", Heat:"热量按热功率（W = J/s）配平。",
     HeatAt:"热源按最高温度供热，设备按最低工作温度用热。高温热量可以供给同温或低温设备，功率只计算一次。",

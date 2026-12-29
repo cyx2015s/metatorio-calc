@@ -1,5 +1,7 @@
 // 协议类型由 Rust 自动生成；本文件仅包含前端投影与辅助类型。
 import type * as Wire from "./bindings";
+import { prototypeGroup } from "../catalog.ts";
+export type { CatalogKind } from "../catalog.ts";
 // 去掉可选 never 互斥标记，便于用 `in` 收窄 action 变体类型。
 type Variant<T> = T extends readonly unknown[] ? { [K in keyof T]: Variant<T[K]> } : T extends object ? { [K in keyof T as undefined extends T[K] ? Exclude<T[K], undefined> extends never ? never : K : K]: Variant<T[K]> } : T;
 export type ProjectId = Wire.ProjectId;
@@ -126,30 +128,6 @@ export function flowQuality(flow: DualVar): string | null {
 }
 
 
-export type CatalogKind =
-  | "item"
-  | "fluid"
-  | "recipe"
-  | "module"
-  | "machine"
-  | "mining-machine"
-  | "offshore-pump"
-  | "generator"
-  | "boiler"
-  | "reactor"
-  | "fusion-reactor"
-  | "fusion-generator"
-  | "solar-panel"
-  | "accumulator"
-  | "beacon"
-  | "resource"
-  | "entity"
-  | "technology"
-  | "planet"
-  | "surface"
-  | "quality"
-  | "tile";
-
 /** 可达性对象的目录 kind（与选择器 kind 对齐：technology/recipe/…）。 */
 export function accessibleKind(node: Accessible): string {
   switch (node) {
@@ -172,36 +150,17 @@ export function accessibleName(node: Accessible): string {
 /** 目录 kind（item/recipe/machine/resource/…）→ 可达性 kind；
  *  机器/资源等按实体判断；surface 等无对应的返回 null（不做可达性过滤）。 */
 export function accessibleKindFor(kind: string): string | null {
-  switch (kind) {
+  const group = prototypeGroup(kind);
+  switch (group) {
     case "item":
-    case "module":
-      return "item";
     case "fluid":
-      return "fluid";
     case "recipe":
-      return "recipe";
     case "technology":
-      return "technology";
     case "planet":
-      return "planet";
     case "quality":
-      return "quality";
     case "space-location":
-      return "space-location";
     case "entity":
-    case "machine":
-    case "offshore-pump":
-    case "mining-machine":
-    case "generator":
-    case "boiler":
-    case "reactor":
-    case "fusion-reactor":
-    case "fusion-generator":
-    case "solar-panel":
-    case "accumulator":
-    case "beacon":
-    case "resource":
-      return "entity";
+      return group;
     default:
       return null;
   }

@@ -1,15 +1,13 @@
 //! Bind the runtime's form to a guarded World row. Only the open picker
 //! owns a choice, search results and a cached trial of the exact edit.
 use super::{
-    Content, IdWithQuality, MechanicAction as Edit, PrototypeStore, Row, Rows, Ui, WARN,
-    editor_qualities,
+    IdWithQuality, MechanicAction as Edit, PrototypeStore, Row, Rows, Ui, WARN, editor_qualities,
 };
 use crate::editor::catalog::Search;
-use metatorio_data::store::{PrototypeGroup as Group, PrototypeRecord};
+use metatorio_data::store::PrototypeRecord;
 use metatorio_runtime::{
-    editor::{PrototypeRole as Role, Selector, form},
+    editor::{PrototypeRole as Role, Reference, Selector, form},
     state::read::LocalEditPreview,
-    validate::MechanicPicker as Pick,
 };
 
 mod modes;
@@ -30,53 +28,6 @@ fn selectors<'a>(
         })
 }
 
-// One correspondence between the role, its current value, its write
-// command and its catalog. A plain name can never acquire a quality.
-enum Reference<'a> {
-    Name(&'a str, fn(String) -> Edit),
-    Graded(&'a IdWithQuality, fn(IdWithQuality) -> Edit),
-}
-
-fn reference(role: Role, row: Row<'_>) -> Option<(Reference<'_>, Group, Option<Pick>)> {
-    use Reference::*;
-    Some(match role {
-        Role::Recipe => (
-            Graded(row.local()?.recipe?, Edit::SetRecipe),
-            Group::Recipe,
-            None,
-        ),
-        Role::Resource => (
-            Name(row.local()?.resource?, Edit::SetResource),
-            Group::Entity,
-            Some(Pick::Resource),
-        ),
-        Role::Machine => (
-            Graded(row.local()?.machine?, Edit::SetMachine),
-            Group::Entity,
-            Some(Pick::Machine),
-        ),
-        Role::Item => {
-            let item = match row.content {
-                Content::Local(m) => m.item?,
-                Content::RocketExport(item) | Content::OrbitalDrop(item) => item,
-            };
-            (Graded(item, Edit::SetItem), Group::Item, Some(Pick::Item))
-        }
-        Role::Fluid => (
-            Name(row.local()?.fluid?, Edit::SetFluid),
-            Group::Fluid,
-            Some(Pick::WorkingFluid),
-        ),
-        Role::Tile => (Name(row.local()?.tile?, Edit::SetTile), Group::Tile, None),
-        Role::Accumulator => (
-            Graded(row.local()?.accumulator?, Edit::SetAccumulator),
-            Group::Entity,
-            None,
-        ),
-        Role::Process => return None, // The whole mode is selected atomically.
-    })
-}
-
 struct Names {
     selector: &'static Selector,
     results: Search,
@@ -88,7 +39,7 @@ struct Names {
 
 impl Names {
     fn new(store: &PrototypeStore, selector: &'static Selector, row: Row<'_>) -> Option<Self> {
-        let (current, group, picker) = reference(selector.role, row)?;
+        let current = selector.reference(row)?;
         let (name, quality, qualities) = match current {
             Reference::Name(name, _) => (name.to_owned(), None, vec![]),
             Reference::Graded(v, _) => (
@@ -97,12 +48,12 @@ impl Names {
                 editor_qualities(Some(store)),
             ),
         };
-        let allowed = picker.map_or(Ok(None), |p| {
+        let allowed = selector.picker.map_or(Ok(None), |p| {
             p.for_content(store, row.content)
                 .map(|options| options.map(|mut o| std::mem::take(o.names_mut())))
                 .map_err(|e| e.to_string())
         });
-        let mut results = Search::new(group);
+        let mut results = Search::new(selector.group());
         results.bind(store);
         Some(Self {
             selector,
@@ -162,7 +113,7 @@ impl Names {
                 ui.colored_label(WARN, format!("品质 {q} 不可用，请重选。"));
             }
         }
-        let (current, _, _) = reference(self.selector.role, row)?;
+        let current = self.selector.reference(row)?;
         let edit = match current {
             Reference::Name(_, edit) => {
                 trial.apply(ui, store, rows, row, valid, || edit(self.name.clone()))

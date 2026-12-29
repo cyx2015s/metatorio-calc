@@ -69,6 +69,47 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
     assert!(form(MechanicKind::Unsupported.into()).is_none());
 }
 
+#[test]
+fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
+    let item = IdWithQuality::new("cargo", "rare");
+    for form in forms() {
+        let content = match form.kind {
+            ActivityKind::Local(kind) => ReadContent::Local(kind.defaults().unwrap()),
+            ActivityKind::Cargo(Transport::RocketExport) => ReadContent::RocketExport(&item),
+            ActivityKind::Cargo(Transport::OrbitalDrop) => ReadContent::OrbitalDrop(&item),
+        };
+        let row = ReadRow {
+            id: MechanicId(2),
+            enabled: true,
+            location: None,
+            content,
+        };
+        let actual = serde_json::to_value(row.editor_row()).unwrap();
+        for field in &form.selectors {
+            let role = serde_json::to_value(field.role).unwrap();
+            let name = role.as_str().unwrap();
+            let expected = &actual["mechanic"][name];
+            let (before, after) = match field.reference(row) {
+                None => {
+                    assert_eq!(field.role, PrototypeRole::Process);
+                    continue;
+                }
+                Some(Reference::Name(current, write)) => (json!(current), write("fresh".into())),
+                Some(Reference::Graded(current, write)) => (json!(current), write(item.clone())),
+            };
+            assert_eq!(before, *expected);
+            let key = format!("set-{name}");
+            let edit = serde_json::to_value(after).unwrap();
+            let answer = if expected.is_string() {
+                json!("fresh")
+            } else {
+                json!(item)
+            };
+            assert_eq!(edit[&key], answer, "{:?} {name}", form.kind);
+        }
+    }
+}
+
 fn catalog() -> PrototypeStore {
     PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0}},

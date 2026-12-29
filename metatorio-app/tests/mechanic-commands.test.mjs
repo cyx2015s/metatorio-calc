@@ -27,7 +27,7 @@ function fixture() {
 test('the captured scope does not follow later selection or caller mutation', async () => {
   const {commands, scope, messages} = fixture();
   scope.project = 11;
-  await commands.machineEdit(1, 'assembler', 'rare').apply();
+  await commands.prototypeEdit(1, 'machine', 'assembler', 'rare').apply();
   assert.equal(messages[0].scope, 'edit');
   assert.equal(messages[0].action.project, 10);
   assert.deepEqual(messages[0].action.target, {factory: 20});
@@ -38,13 +38,13 @@ test('the captured scope does not follow later selection or caller mutation', as
 
 test('a trial creates no write and commits its exact original message once requested', async () => {
   const {commands, scope, messages} = fixture();
-  const proposed = commands.recipeEdit(1, 'iron-plate', 'rare');
+  const proposed = commands.prototypeEdit(1, 'recipe', 'iron-plate', 'rare');
   scope.factory = 33;
   assert.equal(messages.length, 0);
   await proposed.apply();
   assert.equal(messages[0], proposed.message);
   assert.deepEqual(messages[0].action.target, {factory: 20});
-  const canceled = commands.resourceEdit(2, 'uranium-ore');
+  const canceled = commands.prototypeEdit(2, 'resource', 'uranium-ore');
   assert.deepEqual(canceled.message.action.action.mechanic.action, {'set-resource': 'uranium-ore'});
   assert.equal(messages.length, 1);
 });
@@ -53,21 +53,21 @@ test('a trial belongs to one published row including its universe location', () 
   const {first, host, messages} = fixture();
   const commands = new MechanicCommands(host, {project: 10, factory: 20, kind: 'universe'});
   const row = first.mechanics[0] = {...first.mechanics[0], location: {kind:'planet', name:'nauvis'}};
-  const unchanged = commands.machineEdit(1, 'assembler').watchSource();
+  const unchanged = commands.prototypeEdit(1, 'machine', 'assembler').watchSource();
   first.mechanics.reverse();
   assert.equal(unchanged(), true);
   first.mechanics[2] = {...row, location:{kind:'space'}};
   assert.equal(unchanged(), false);
   first.mechanics.pop();
   assert.equal(unchanged(), false);
-  const missing = commands.machineEdit(1, 'assembler').watchSource();
+  const missing = commands.prototypeEdit(1, 'machine', 'assembler').watchSource();
   assert.equal(missing(), false);
   assert.deepEqual(messages, []);
 });
 
 test('machine edits send one field command without consulting the current layout with the original row ID', async () => {
   const {commands, messages} = fixture();
-  for (const id of [1, 2, 3]) await commands.machineEdit(id, 'machine', 'legendary').apply();
+  for (const id of [1, 2, 3]) await commands.prototypeEdit(id, 'machine', 'machine', 'legendary').apply();
   assert.deepEqual(messages.map(message => message.action.action.mechanic),
     [1, 2, 3].map(mechanic => ({mechanic, action: {'set-machine': {id: 'machine', quality: 'legendary'}}})));
 });
@@ -137,10 +137,10 @@ test('fusion edits preserve the device, fuel, temperature and inherited neighbou
   const {commands, first, messages} = fixture();
   first.mechanics.push({id: 4, mechanic: {type: 'fusion-reactor'}}, {id: 5, mechanic: {type: 'fusion-generator'}});
   const fuel = {kind: 'item', item: {id: 'fusion-power-cell', quality: 'normal'}};
-  await commands.machineEdit(4, 'fusion-reactor', 'rare').apply();
+  await commands.prototypeEdit(4, 'machine', 'fusion-reactor', 'rare').apply();
   await commands.setNeighbours(4, null);
   await commands.setFuel(4, fuel);
-  await commands.machineEdit(5, 'fusion-generator', 'legendary').apply();
+  await commands.prototypeEdit(5, 'machine', 'fusion-generator', 'legendary').apply();
   await commands.setTemperature(5, {input: 4000000});
   assert.deepEqual(messages.map(m => m.action.action.mechanic), [
     {mechanic: 4, action: {'set-machine': {id: 'fusion-reactor', quality: 'rare'}}},
@@ -175,14 +175,14 @@ test('temperatures do not need a type lookup and resolve one captured scope per 
 test('field commands do not scan the document or wrap null, zero and launch presets in objects', async () => {
   const {commands, host, messages} = fixture();
   host.getFactory = () => ({get mechanics() { throw new Error('unexpected type lookup'); }});
-  await commands.recipeEdit(1, 'iron-plate', 'rare').apply();
-  await commands.machineEdit(1, 'electric-furnace').apply();
+  await commands.prototypeEdit(1, 'recipe', 'iron-plate', 'rare').apply();
+  await commands.prototypeEdit(1, 'machine', 'electric-furnace').apply();
   await commands.setFuel(1, null);
-  await commands.resourceEdit(2, 'iron-ore').apply();
-  await commands.setTile(3, 'lava');
-  await commands.setItem(4, 'yumako-seed');
-  await commands.setFluid(5, 'steam');
-  await commands.setAccumulator(6, 'accumulator', 'rare');
+  await commands.prototypeEdit(2, 'resource', 'iron-ore').apply();
+  await commands.prototypeEdit(3, 'tile', 'lava').apply();
+  await commands.prototypeEdit(4, 'item', 'yumako-seed').apply();
+  await commands.prototypeEdit(5, 'fluid', 'steam').apply();
+  await commands.prototypeEdit(6, 'accumulator', 'accumulator', 'rare').apply();
   await commands.setNeighbours(7, 0);
   await commands.setLaunch(8, 'slots');
   await commands.setLaunch(8, {silo: 'small'});
@@ -222,8 +222,8 @@ test('universe lists retain their operations while local and orbital cargo share
   await commands.cloneMechanic(1);
   await commands.reorderMechanic(1, 1);
   await commands.setMechanicEnabled(1, false);
-  await commands.setItem(9, 'iron-plate');
-  await commands.setItem(1, 'steel-plate');
+  await commands.prototypeEdit(9, 'item', 'iron-plate').apply();
+  await commands.prototypeEdit(1, 'item', 'steel-plate').apply();
   await commands.removeMechanic(1);
   assert.deepEqual(messages.map(m => m.action.action), [
     {'add-mechanic': {location: {kind:'space'}, mechanic: {kind:'generator'}}},

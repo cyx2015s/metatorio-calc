@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
-  import {locationKey, locationLabel} from "$lib/mechanics/located";
+  import {locationKey, locationLabel, productionGroup} from "$lib/mechanics/located";
   import LocationIcon from "./LocationIcon.svelte";
   import { dndzone, type DndEvent } from 'svelte-dnd-action';
   import { dragOrigin } from './drag';
@@ -50,21 +50,12 @@
     const machine = entries[0]?.mechanic.machine?.id;
     return machine ? runtime.localizedName('entity', machine) || machine : '';
   }
-  /** 聚合键：合并开启时仅 recipe 按 (配方, 机器) 聚合；其余类型各自独立。 */
-  function mechGroupKey(entry: MechanicEntry): string {
-    if (!mergeRecipes) return `single:${entry.id}`;
-    const m = entry.mechanic;
-    if (m.type === "recipe") return `recipe:${JSON.stringify(entry.location)}:${m.recipe?.id ?? ""}:${m.machine?.id ?? ""}`;
-    // 非 recipe 机制：永不合并（每机制独立一组）。
-    return `single:${entry.id}`;
-  }
-
   type MechanicGroup = { key: string; entries: MechanicEntry[] };
   type DragItem = { id: string; key: string };
   const grouped = $derived.by(() => {
     const byKey = new Map<string, MechanicGroup>();
     for (const entry of visibleMechanics) {
-      const key = mechGroupKey(entry);
+      const key = productionGroup(entry, mergeRecipes);
       const group = byKey.get(key);
       if (group) group.entries.push(entry);
       else byKey.set(key, { key, entries: [entry] });

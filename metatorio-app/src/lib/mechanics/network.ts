@@ -1,4 +1,4 @@
-import {locationKey, locationLabel, visibleRows} from "./located.ts";
+import {locationKey, locationLabel, productionGroup, visibleRows} from "./located.ts";
 import type { Location, LocatedDualVar } from "../runtime/types";
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
 import { flowObjectKey, type ExpandedFlow } from '../mechanic-filter.ts';
@@ -171,8 +171,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
   for (const entry of visibleRows(source.entries, source.visibleIds, source.locationFilter)) {
     if (source.onlyEnabled && !entry.enabled) continue;
     const m = entry.mechanic;
-    const group = source.mergeRecipes && m.recipe
-      ? JSON.stringify(['recipe', locationKey(entry.location), m.recipe?.id, m.machine?.id]) : String(entry.id);
+    const group = productionGroup(entry, source.mergeRecipes);
     const id = `m:${group}`;
     let node = nodes.get(id);
     if (!node) {

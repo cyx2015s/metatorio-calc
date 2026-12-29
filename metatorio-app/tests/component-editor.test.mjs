@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { PRODUCTION_FORMS } from '../src/lib/runtime/bindings.ts';
 import { controls, selected, machineKind, mechanicUnit, mechKindGroups, isCargoKind } from '../src/lib/mechanics/editor.ts';
 import { mechanicPrimary } from '../src/lib/mechanics/presentation.ts';
+import { acceptsQuality, catalogLabels, deviceCatalogs, prototypeGroup } from '../src/lib/catalog.ts';
+import { accessibleKindFor } from '../src/lib/runtime/types.ts';
+import { productionGroup } from '../src/lib/mechanics/located.ts';
 import { buildNetwork } from '../src/lib/mechanics/network.ts';
 
 const rated = (id, quality = 'normal') => ({ id, quality });
@@ -88,4 +91,34 @@ test('a primary machine is displayed once, and a secondary machine is still name
     externalInputs:[],targets:[],implicitInputs:[],localize:(_kind,name)=>name});
   const labels = graph.nodes.map(n => n.label.split('\n'));
   for (const text of ['engine','smelt','furnace']) assert.equal(labels.flat().filter(s => s === text).length, 1);
+});
+
+test('device selectors share their prototype namespace, accessibility, quality and caption', () => {
+  for (const {selectors} of PRODUCTION_FORMS) {
+    for (const {catalog, label, role, picker} of selectors) {
+      assert.equal(picker, ({machine:'machine', fluid:'working-fluid', item:'item', resource:'resource'})[role] ?? null);
+      assert.equal(acceptsQuality(catalog), !['fluid', 'resource', 'tile'].includes(role));
+      if (role !== 'machine') continue;
+      assert(deviceCatalogs.has(catalog));
+      assert.equal(prototypeGroup(catalog), 'entity');
+      assert.equal(accessibleKindFor(catalog), 'entity');
+      assert.equal(catalogLabels[catalog], label);
+    }
+  }
+});
+
+test('merged recipes have opaque site, recipe and machine names in both views', () => {
+  const work = (id, recipe, machine, planet = 'a') => ({
+    id, location:{kind:'planet', name:planet}, mechanic:{recipe:rated(recipe),machine:rated(machine)}
+  });
+  const key = row => productionGroup(row, true);
+  const a = work(1, 'x:y', 'z');
+  assert.notEqual(key(a), key(work(2, 'x', 'y:z')));
+  assert.notEqual(key(a), key(work(3, 'x:y', 'z', 'b')));
+  const b = work(4, 'x:y', 'z');
+  b.mechanic.recipe.quality = 'rare';
+  assert.equal(key(a), key(b));
+  assert.notEqual(productionGroup(a, false), productionGroup(b, false));
+  delete b.mechanic.recipe;
+  assert.notEqual(key(a), key(b));
 });

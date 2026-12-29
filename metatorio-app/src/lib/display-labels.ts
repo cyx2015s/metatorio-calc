@@ -1,3 +1,4 @@
+import { prototypeGroup } from "./catalog.ts";
 import { mechanicPrimary } from "./mechanics/presentation.ts";
 import type { DualVar, IdWithQuality, Mechanic } from "./runtime/types";
 export type Localize = (kind: string, name: string) => string;
@@ -13,9 +14,8 @@ const flowLabels: Record<string, string> = {
 export function lookupName(names: ReadonlyMap<string, string>, kind: string, name: string): string {
   if (kind === "flow") return flowLabels[name] || name;
   const alias = kind === "planet" ? "space-location" : kind === "space-location" ? "planet"
-    : kind === "module" ? "item"
-    : ["machine", "mining-machine", "offshore-pump", "generator", "boiler", "reactor", "fusion-reactor", "fusion-generator", "beacon", "resource", "solar-panel", "accumulator"].includes(kind) ? "entity" : undefined;
-  return names.get(`${kind}/${name}`) || (alias && names.get(`${alias}/${name}`)) || name;
+    : prototypeGroup(kind);
+  return names.get(`${kind}/${name}`) || (alias !== kind && names.get(`${alias}/${name}`)) || name;
 }
 
 /** Short labels for recurring fractions. Selection and matching keep the original number. */

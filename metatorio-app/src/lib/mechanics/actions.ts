@@ -143,46 +143,29 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     };
     try {
       if (role !== "module" && role !== "beacon" && role !== "beacon-module") {
+        // The provider chooses a complete mode, including its machine.
+        if (role === "process") return;
         const field = selectors(m.type).find(f => f.role === role);
-        if (!field || m[role] === undefined) return;
-        const { catalog, title } = field;
-        switch (field.role) {
-          case "recipe":
-            return openSelector(catalog, workTitle(title),
-              (name, quality) => review(commands.recipeEdit(mechanic, name, quality)), preset(m.recipe));
-          case "machine": {
-            const result = await mechanicOptions(runtime.previewRequest(scope), mechanic, "machine");
-            if (!ready()) return;
-            if (!result || result.kind !== "machine") return showNotice("机制类型已改变，请刷新后重试");
-            const label = field.label;
-            if (!result.names.length) return showNotice("当前目录没有符合条件的" + label);
-            return openSelector(catalog, title, (name, quality) => review(commands.machineEdit(mechanic, name, quality)),
-              { ...preset(m.machine), allowedNames: result.names, kinds: [{kind: catalog, label}] });
-          }
-          case "tile":
-            return openSelector(catalog, title, name => commands.setTile(mechanic, name),
-              { kinds: [{kind: catalog, label: "地格"}], initialName: m.tile, disposalTilesOnly: true });
-          case "resource": {
-            const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "resource");
-            return openSelector(catalog, workTitle(title), name => review(commands.resourceEdit(mechanic, name)),
-              {kinds: [{kind: catalog, label: "资源"}], allowedNames: options?.names, initialName: m.resource});
-          }
-          case "fluid": {
-            const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "working-fluid");
-            return openSelector(catalog, title, name => commands.setFluid(mechanic, name),
-              {allowedNames: options?.names, initialName: m.fluid});
-          }
-          case "item": {
-            const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "item");
-            return openSelector(catalog, title, (name, quality) => commands.setItem(mechanic, name, quality),
-              {allowedNames: options?.names, ...preset(m.item)});
-          }
-          case "accumulator":
-            return openSelector(catalog, title,
-              (name, quality) => commands.setAccumulator(mechanic, name, quality), preset(m.accumulator));
-          case "process":
-            return; // ProcessChoices commits the complete opaque selection.
-        }
+        const value = m[role];
+        if (!field || value === undefined) return;
+        const { catalog, title, label, picker } = field;
+        const options = picker === null ? null
+          : await mechanicOptions(runtime.previewRequest(scope), mechanic, picker);
+        if (!ready()) return;
+        if (picker === "machine" && !options) return showNotice("机制类型已改变，请刷新后重试");
+        if (options && options.kind !== role) return showNotice("选择条件已改变，请刷新后重试");
+        if (options && !options.names.length) return showNotice("当前目录没有符合条件的" + label);
+        const work = role === "recipe" || role === "resource";
+        return openSelector(catalog, work ? workTitle(title) : title, async (name, quality) => {
+          const change = commands.prototypeEdit(mechanic, role, name, quality);
+          if (work || role === "machine") await review(change);
+          else await change.apply();
+        }, {
+          ...(typeof value === "string" ? {initialName: value} : preset(value)),
+          allowedNames: options?.names,
+          disposalTilesOnly: role === "tile",
+          kinds: ["machine", "resource", "tile"].includes(role) ? [{kind: catalog, label}] : [],
+        });
       }
       switch (role) {
         case "module": {
