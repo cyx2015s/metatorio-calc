@@ -110,6 +110,9 @@ pub enum Requirement {
     All(Vec<Requirement>),
     Any(Vec<Requirement>),
     Node(Accessible),
+    /// At least one location that satisfies *all* placement constraints.
+    /// The relax-surface option satisfies this clause only.
+    Sites(Vec<Accessible>),
 }
 
 /// 用户层可达性选项。
@@ -265,9 +268,13 @@ impl GraphData<'_> {
                 .clone();
         }
         let index = self.index();
-        let accessible = index.rules.resolve(&options.forced_inaccessible, |seed| {
-            initial_inputs(store, options, seed);
-        });
+        let accessible = index.rules.resolve(
+            &options.forced_inaccessible,
+            options.ignore_surface_conditions,
+            |seed| {
+                initial_inputs(store, options, seed);
+            },
+        );
         let ungated_grades = index
             .unguarded
             .iter()
@@ -328,9 +335,6 @@ struct Sources<'a> {
     spoil_sources: HashMap<String, Vec<String>>,
     /// 燃烧产物 → 可燃烧成它的燃料物品（ItemFuel 机制）。
     burnt_sources: HashMap<String, Vec<String>>,
-    /// 抽取流体 → 存在对应可达地格的星球/轨道地点。
-    /// 与资源物品分表，避免同名物品误解锁。
-    tile_fluid_sources: HashMap<String, Vec<Accessible>>,
     /// 实体名 → 放置后成为该实体的物品名（`item.place_result`）。
     items_by_place_result: HashMap<String, Vec<String>>,
     /// 科技名 → 科技依赖的物品。
@@ -442,6 +446,51 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<Accessible, Vec<Str
     map
 }
 
+/// Match the tile and machine at the same reachable site. An orbital
+/// platform can serve several locations, but its tiles never become
+/// ground tiles on the planet below. Only build this for devices with a
+/// placement restriction, once during construction of the shared graph.
+struct Sites<'s> {
+    platform: crate::planet::BuildSite<'s>,
+    locations: Vec<(Accessible, Option<crate::planet::BuildSite<'s>>)>,
+}
+
+impl<'s> Sites<'s> {
+    fn new(store: &'s PrototypeStore) -> Self {
+        use crate::planet::BuildSite;
+        let platform = BuildSite::new(store, None, Some("space-platform"), false);
+        let mut locations = vec![];
+        for p in store.group(PrototypeGroup::Planet) {
+            locations.push((
+                Accessible::Planet(p.name.clone()),
+                Some(BuildSite::new(store, Some(&p.name), None, false)),
+            ));
+        }
+        for site in store.group(PrototypeGroup::SpaceLocation) {
+            locations.push((space_node(store, &site.name), None));
+        }
+        Self {
+            platform,
+            locations,
+        }
+    }
+
+    fn for_device(&self, machine: PrototypeRecord<'_>, tile: Option<&str>) -> Requirement {
+        let supports = |site: &crate::planet::BuildSite| {
+            tile.is_none_or(|t| site.terrain().is_some_and(|terrain| terrain.contains(t)))
+                && site.allows(machine)
+        };
+        let orbit = supports(&self.platform);
+        Requirement::Sites(
+            self.locations
+                .iter()
+                .filter(|(_, surface)| orbit || surface.as_ref().is_some_and(supports))
+                .map(|(location, _)| location.clone())
+                .collect(),
+        )
+    }
+}
+
 /// Bootstrap uses actual ingredients, including a first charge of a catalyst,
 /// just as for a native recipe. A circulating intermediate is not a source.
 /// Only net products unlock downstream technology or placement items.
@@ -449,11 +498,8 @@ fn build_resource_planets(store: &PrototypeStore) -> HashMap<Accessible, Vec<Str
 /// prototype granularity, so one rule can serve multiple outlet grades.
 fn device_outputs(store: &PrototypeStore) -> HashMap<Accessible, Vec<Requirement>> {
     let mut rules = HashMap::<Accessible, Vec<Requirement>>::new();
+    let sites = std::cell::OnceCell::new();
     for (_, mode) in crate::Processes::modes(store) {
-        // Terrain-bound devices also require the actual location below.
-        if mode.intake.is_some() {
-            continue;
-        }
         let mut needs = AIndexSet::default();
         needs.insert(Accessible::Entity(mode.machine.id.clone()));
         if !store.quality_order().is_empty() {
@@ -474,7 +520,21 @@ fn device_outputs(store: &PrototypeStore) -> HashMap<Accessible, Vec<Requirement
                 .iter()
                 .filter_map(|(flow, ..)| Accessible::from_flow(flow)),
         );
-        let route = Requirement::All(needs.into_iter().map(Requirement::Node).collect());
+        let mut needs: Vec<_> = needs.into_iter().map(Requirement::Node).collect();
+        let tile = mode.intake().map(|site| site.tile.as_str());
+        if let Some(machine) = store.entity(&mode.machine.id)
+            && (tile.is_some()
+                || machine.component::<EntityComponent>().is_some_and(|e| {
+                    !e.surface_conditions.is_empty() || !e.tile_buildability_rules.is_empty()
+                }))
+        {
+            needs.push(
+                sites
+                    .get_or_init(|| Sites::new(store))
+                    .for_device(machine, tile),
+            );
+        }
+        let route = Requirement::All(needs);
         for output in outputs {
             rules.entry(output).or_default().push(route.clone());
         }
@@ -517,7 +577,6 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
     let mut physical_outputs = device_outputs(store);
     let mut spoil_sources: HashMap<String, Vec<String>> = HashMap::new();
     let mut burnt_sources: HashMap<String, Vec<String>> = HashMap::new();
-    let mut tile_fluid_sources: HashMap<String, Vec<Accessible>> = HashMap::new();
     let mut items_by_place_result: HashMap<String, Vec<String>> = HashMap::new();
     let mut techs_by_unlock: HashMap<Accessible, Vec<String>> = HashMap::new();
     let mut tech_units: HashMap<String, Vec<String>> = HashMap::new();
@@ -552,36 +611,6 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
                     .entry(product.name.clone())
                     .or_default()
                     .push(record.name.clone());
-            }
-        }
-    }
-    // 地格流体由注册的抽取设备供应；可达性直接读取地格，
-    // 与机制自动枚举复用初始生成 + 递归铺设闭包，不再依赖隐式输入的流形状。
-    let platform_tiles =
-        crate::planet::surface_available_tiles(store, None, Some("space-platform"));
-    for group in [PrototypeGroup::Planet, PrototypeGroup::SpaceLocation] {
-        for location in store.group(group) {
-            let mut tiles = platform_tiles.clone();
-            if group == PrototypeGroup::Planet {
-                tiles.extend(crate::planet::surface_available_tiles(
-                    store,
-                    Some(&location.name),
-                    None,
-                ));
-            }
-            let source = space_node(store, &location.name);
-            for tile in tiles {
-                if let Some(fluid) = store
-                    .get(PrototypeGroup::Tile, &tile)
-                    .and_then(|record| record.component::<TileComponent>())
-                    .and_then(|tile| tile.fluid.as_ref())
-                    .filter(|name| !name.is_empty())
-                {
-                    let locations = tile_fluid_sources.entry(fluid.clone()).or_default();
-                    if !locations.contains(&source) {
-                        locations.push(source.clone());
-                    }
-                }
             }
         }
     }
@@ -749,7 +778,6 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
         recipes_by_product,
         spoil_sources,
         burnt_sources,
-        tile_fluid_sources,
         items_by_place_result,
         tech_units,
         techs_by_unlock,
@@ -970,14 +998,6 @@ fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) 
         }
         Accessible::Fluid(name) => {
             let mut any = graph.material_routes(node);
-            // 初始生成或递归铺设可达的地格流体：对应星球/轨道地点解锁即可获取。
-            if let Some(locations) = graph.tile_fluid_sources.get(name) {
-                any.extend(
-                    locations
-                        .iter()
-                        .map(|location| Requirement::Node(location.clone())),
-                );
-            }
             // 锅炉产流体：能产出该流体的锅炉实体可达 + 其输入流体（若限定）可达。
             if let Some(sources) = graph.boiler_outputs.get(name) {
                 for (boiler, input) in sources {
@@ -1210,19 +1230,9 @@ fn initial_inputs(
     // 恒真根：电/热
     seed(Accessible::Electricity);
     seed(Accessible::Heat);
-    // 放宽地格条件时，依赖地格流体或种植物的制造链也必须能正向传播。
-    // 只补与地格有关的来源，保留矿藏分布、科技与显式锁定。LP 依然需要
-    // 实际的抽取、种植和供给列。共享的上下文依赖图本身保持不变。
+    // Terrain-bound devices activate the placement clause in the compiled
+    // graph. Only the plant source itself still needs an initial seed.
     if options.ignore_surface_conditions {
-        for tile in store.group(PrototypeGroup::Tile) {
-            if let Some(fluid) = tile
-                .component::<TileComponent>()
-                .and_then(|tile| tile.fluid.as_ref())
-                .filter(|fluid| !fluid.is_empty())
-            {
-                seed(Accessible::Fluid(fluid.clone()));
-            }
-        }
         for item in store.group(PrototypeGroup::Item) {
             if let Some(plant) = item
                 .component::<ItemComponent>()

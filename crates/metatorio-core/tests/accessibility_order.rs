@@ -138,6 +138,8 @@ fn milestone_distance_can_cross_the_catalog_boundary() {
 fn surface_seeds_propagate_only_for_this_query_and_respect_locks() {
     let store = PrototypeStore::load(&json!({
         "tile":{"lake":{"fluid":"water"},"ocean":{"fluid":"water"}},
+        "fluid":{"water":{}},
+        "offshore-pump":{"pump":{"pumping_speed":1,"energy_source":{"type":"void"}}},
         "plant":{"tree":{}},
         "item":{"pack":{}, "seed":{"plant_result":"tree"},"bad-seed":{"plant_result":"missing"}},
         "module":{"speed":{}},
@@ -163,6 +165,8 @@ fn surface_seeds_propagate_only_for_this_query_and_respect_locks() {
             ignore_surface_conditions: ignore,
             ..Default::default()
         };
+        let pump = Entity("pump".into());
+        options.forced_accessible.insert(pump.clone());
         if lock {
             options.forced_inaccessible.extend([
                 water.clone(),
@@ -171,19 +175,21 @@ fn surface_seeds_propagate_only_for_this_query_and_respect_locks() {
                 Quality("wild".into()),
             ]);
         }
-        let mut expected = vec![Electricity, Heat];
+        let mut expected = vec![pump, Electricity, Heat];
         if ignore && !lock {
-            expected.extend([water.clone(), tree.clone()]);
+            expected.push(tree.clone());
         }
         expected.extend([Recipe("wet".into()), Quality("normal".into())]);
-        // Fluid products require recipe unlock only. Item products need
-        // both recipe and ingredients, even for two outputs of one recipe.
+        // The device and its grade precede water. Both products require
+        // their common reagent, whatever the output namespace.
         if ignore && !lock {
-            expected.push(Item("pack".into()));
-        }
-        expected.push(Fluid("steam".into()));
-        if ignore && !lock {
-            expected.extend([tech("field"), Quality("rare".into())]);
+            expected.extend([
+                water.clone(),
+                Item("pack".into()),
+                Fluid("steam".into()),
+                tech("field"),
+                Quality("rare".into()),
+            ]);
         }
         for result in [
             graph.compute(&options),

@@ -111,6 +111,98 @@ pub fn orbit_asteroid_flows(store: &PrototypeStore, location: &str) -> Flow {
     flow
 }
 
+/// Facts shared by technology propagation and equipment selection.
+/// An unspecified site has no tile placement test. An explicit site with
+/// no qualifying terrain is different. Relaxed mode bypasses only surface
+/// and tile restrictions, never the availability of a machine itself.
+pub struct BuildSite<'s> {
+    store: &'s PrototypeStore,
+    pub properties: Option<BTreeMap<String, f64>>,
+    pub is_platform: bool,
+    available_tiles: Option<HashSet<String>>,
+    tiles: Option<Vec<&'s TileComponent>>,
+}
+
+impl<'s> BuildSite<'s> {
+    pub fn new(
+        store: &'s PrototypeStore,
+        planet: Option<&str>,
+        surface: Option<&str>,
+        ignore: bool,
+    ) -> Self {
+        let available_tiles = (!ignore).then(|| surface_available_tiles(store, planet, surface));
+        let tiles = available_tiles
+            .as_ref()
+            .filter(|_| planet.is_some() || surface.is_some())
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| {
+                        store
+                            .get(PrototypeGroup::Tile, name)?
+                            .component::<TileComponent>()
+                    })
+                    .collect()
+            });
+        Self {
+            store,
+            properties: if ignore {
+                None
+            } else {
+                surface_properties_of(store, planet, surface)
+            },
+            is_platform: is_space_platform(surface),
+            available_tiles,
+            tiles,
+        }
+    }
+
+    pub fn terrain(&self) -> Option<&HashSet<String>> {
+        self.available_tiles.as_ref()
+    }
+
+    pub fn allows_ground(&self) -> bool {
+        !self.is_platform || self.available_tiles.is_none()
+    }
+
+    pub fn allows(&self, record: PrototypeRecord<'_>) -> bool {
+        let Some(entity) = record.component::<EntityComponent>() else {
+            return true;
+        };
+        if let Some(properties) = &self.properties
+            && !surface_condition_satisfied(self.store, &entity.surface_conditions, properties)
+        {
+            return false;
+        }
+        let Some(tiles) = &self.tiles else {
+            return true;
+        };
+        // collision_mask 只作用于建筑本体；不同 buildability rule 的区域可以使用
+        // 不同地格（如抽水机的岸边与取水区），不能要求同一地格满足所有区域。
+        let has_layers =
+            |tile: &TileComponent,
+             layers: &std::collections::BTreeMap<String, serde_json::Value>| {
+                layers
+                    .keys()
+                    .any(|layer| tile.collision_mask.layers.contains_key(layer))
+            };
+        entity.collision_mask.as_ref().is_none_or(|mask| {
+            mask.layers.is_empty() || tiles.iter().any(|tile| !has_layers(tile, &mask.layers))
+        }) && entity.tile_buildability_rules.iter().all(|rule| {
+            tiles.iter().any(|tile| {
+                rule.required_tiles.as_ref().is_none_or(|mask| {
+                    mask.layers
+                        .keys()
+                        .all(|layer| tile.collision_mask.layers.contains_key(layer))
+                }) && rule
+                    .colliding_tiles
+                    .as_ref()
+                    .is_none_or(|mask| !has_layers(tile, &mask.layers))
+            })
+        })
+    }
+}
+
 /// 当前工厂生效的表面属性：
 /// 1. 显式设置地表 → 该地表的 surface_properties；
 /// 2. 否则星球存在同名关联地表 → 关联地表的 surface_properties；

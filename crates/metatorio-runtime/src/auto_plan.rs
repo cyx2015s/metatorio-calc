@@ -292,7 +292,7 @@ type Prepared<'a> = (
 /// Prepare the local fixed columns and each machine's admissible fuels once,
 /// before either enumerating the full product or compiling delayed groups.
 pub(crate) fn prepare_candidates<'a>(
-    store: &PrototypeStore,
+    store: &'a PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: Option<&Accessibility>,
@@ -398,7 +398,7 @@ fn enumerate_processes(
         metatorio_tasks::check_cancelled()?;
         if store
             .entity(&mode.machine().id)
-            .is_some_and(|r| entity_available(store, r, options, environment))
+            .is_some_and(|r| entity_available(r, options, environment))
         {
             out.push(LocalActivity::process(metatorio_core::ProcessMechanic {
                 process: key.clone(),
@@ -421,7 +421,7 @@ fn enumerate_tiles<'a>(
     out: &mut Vec<LocalActivity>,
 ) -> Result<metatorio_solver::AIndexSet<&'a str>, String> {
     // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
-    let generated = environment.available_tiles.as_ref();
+    let generated = environment.site.terrain();
     if generated.is_some_and(|tiles| tiles.is_empty()) {
         return Ok(Default::default());
     }
@@ -440,7 +440,7 @@ fn enumerate_tiles<'a>(
         // 放宽地形闭包不会让地面工厂获得平台边缘。
         let name = record.identity().name.as_str();
         match crate::planet::tile_disposal(name, tile) {
-            Some(TileDisposal::PlatformEdge) if environment.is_space_platform => {
+            Some(TileDisposal::PlatformEdge) if environment.site.is_platform => {
                 disposals.shift_insert(0, name);
             }
             Some(TileDisposal::Intrinsic) => {
@@ -494,7 +494,7 @@ fn pick_intake<'a>(
         .machines()
         .filter_map(|id| {
             let record = ctx.prototype.entity(id)?;
-            if !entity_available(ctx.prototype, record, options, environment) {
+            if !entity_available(record, options, environment) {
                 return None;
             }
             Some(candidates::Machine {
@@ -616,10 +616,7 @@ pub(crate) struct SurfaceEnvironment<'a> {
     pub(crate) fixed_search: CandidateCoverage,
     /// Equivalent physical columns represented by another tile or silo.
     pub(crate) fixed_aliases: usize,
-    pub(crate) properties: Option<std::collections::BTreeMap<String, f64>>,
-    tiles: Option<Vec<TileComponent>>,
-    available_tiles: Option<std::collections::HashSet<String>>,
-    is_space_platform: bool,
+    pub(crate) site: crate::planet::BuildSite<'a>,
 }
 
 fn allowed_qualities(
@@ -648,7 +645,7 @@ fn allowed_qualities(
 
 impl<'a> SurfaceEnvironment<'a> {
     pub(crate) fn new(
-        store: &PrototypeStore,
+        store: &'a PrototypeStore,
         options: &EnumerateOptions,
         providers: candidates::Providers<'a>,
     ) -> Self {
@@ -674,27 +671,11 @@ impl<'a> SurfaceEnvironment<'a> {
     }
 
     fn at(
-        store: &PrototypeStore,
+        store: &'a PrototypeStore,
         planet: Option<&str>,
         surface: Option<&str>,
         ignore: bool,
     ) -> Self {
-        let available_tiles =
-            (!ignore).then(|| crate::planet::surface_available_tiles(store, planet, surface));
-        let tiles = available_tiles
-            .as_ref()
-            .filter(|_| planet.is_some() || surface.is_some())
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(|name| {
-                        store
-                            .get(PrototypeGroup::Tile, name)
-                            .and_then(|record| record.component::<TileComponent>())
-                            .cloned()
-                    })
-                    .collect()
-            });
         Self {
             generator: &candidates::Ranked,
             variants: None,
@@ -703,75 +684,18 @@ impl<'a> SurfaceEnvironment<'a> {
             machine_preferences: Vec::new(),
             fixed_search: Default::default(),
             fixed_aliases: 0,
-            properties: if ignore {
-                None
-            } else {
-                crate::planet::surface_properties_of(store, planet, surface)
-            },
-            tiles,
-            available_tiles,
-            is_space_platform: crate::planet::is_space_platform(surface),
+            site: crate::planet::BuildSite::new(store, planet, surface, ignore),
         }
     }
-
-    pub(crate) fn allows_ground(&self) -> bool {
-        !self.is_space_platform || self.available_tiles.is_none()
-    }
-}
-
-/// 表面属性与地格放置限制都是硬约束；在候选排名/截取之前检查。
-pub(crate) fn buildable_on_surface(
-    store: &PrototypeStore,
-    record: PrototypeRecord<'_>,
-    environment: &SurfaceEnvironment,
-) -> bool {
-    let Some(entity) = record.component::<EntityComponent>() else {
-        return true;
-    };
-    if let Some(properties) = &environment.properties
-        && !crate::planet::surface_condition_satisfied(
-            store,
-            &entity.surface_conditions,
-            properties,
-        )
-    {
-        return false;
-    }
-    let Some(tiles) = &environment.tiles else {
-        return true;
-    };
-    // collision_mask 只作用于建筑本体；不同 buildability rule 的区域可以使用
-    // 不同地格（如抽水机的岸边与取水区），不能要求同一地格满足所有区域。
-    let has_layers =
-        |tile: &TileComponent, layers: &std::collections::BTreeMap<String, serde_json::Value>| {
-            layers
-                .keys()
-                .any(|layer| tile.collision_mask.layers.contains_key(layer))
-        };
-    entity.collision_mask.as_ref().is_none_or(|mask| {
-        mask.layers.is_empty() || tiles.iter().any(|tile| !has_layers(tile, &mask.layers))
-    }) && entity.tile_buildability_rules.iter().all(|rule| {
-        tiles.iter().any(|tile| {
-            rule.required_tiles.as_ref().is_none_or(|mask| {
-                mask.layers
-                    .keys()
-                    .all(|layer| tile.collision_mask.layers.contains_key(layer))
-            }) && rule
-                .colliding_tiles
-                .as_ref()
-                .is_none_or(|mask| !has_layers(tile, &mask.layers))
-        })
-    })
 }
 
 /// 在排名/截取替代机器之前过滤，避免未解锁的高速机器占满候选名额。
 pub(crate) fn entity_available(
-    store: &PrototypeStore,
     record: PrototypeRecord<'_>,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
 ) -> bool {
-    buildable_on_surface(store, record, environment)
+    environment.site.allows(record)
         && options.accessibility.as_ref().is_none_or(|accessibility| {
             accessibility.is_accessible(&Accessible::Entity(record.name.clone()))
         })
@@ -831,7 +755,7 @@ pub(crate) fn buildable_beacon_plans<'a>(
             plan.module_config.beacons.iter().all(|bc| {
                 store
                     .get(PrototypeGroup::Entity, &bc.beacon.id)
-                    .is_some_and(|record| entity_available(store, record, options, environment))
+                    .is_some_and(|record| entity_available(record, options, environment))
             })
         })
         .collect()
@@ -1139,7 +1063,7 @@ fn enumerate_simple(
     use crate::prototype::{conversion_input, fluid_conversion_input, item_conversion_input};
 
     let quality_range = options.quality_limit + 1;
-    let ground = environment.allows_ground();
+    let ground = environment.site.allows_ground();
     // 变质 / 种植 / 物品燃料 / 火箭发射
     for record in store.group(PrototypeGroup::Item) {
         if metatorio_tasks::check_cancelled().is_err() {
@@ -1186,7 +1110,7 @@ fn enumerate_simple(
                 if available
                     && store
                         .entity(plant_entity)
-                        .is_some_and(|record| buildable_on_surface(store, record, environment))
+                        .is_some_and(|record| environment.site.allows(record))
                 {
                     out.push(LocalActivity::plant(metatorio_core::PlantMechanic {
                         seed: id.clone(),
@@ -1254,7 +1178,7 @@ fn enumerate_energy<'a>(
         {
             continue;
         }
-        if !buildable_on_surface(store, record, environment) {
+        if !environment.site.allows(record) {
             continue;
         }
         solar.collect(ctx, record, &major_quality);

@@ -30,6 +30,9 @@ pub(super) struct Program {
     parents: Vec<usize>,
     remaining: Vec<usize>,
     roots: Vec<usize>,
+    // Placement gates alone may be satisfied by relaxing terrain. They
+    // still share the parent All with equipment, grades and materials.
+    placement: Vec<Watch>,
 }
 
 impl Program {
@@ -80,6 +83,11 @@ impl Program {
             Requirement::Node(name) => {
                 self.dependency(output, name);
             }
+            Requirement::Sites(sites) => {
+                for site in sites {
+                    self.dependency(output, site);
+                }
+            }
             Requirement::Any(list) | Requirement::All(list) => {
                 for child in list {
                     self.dependencies(output, child);
@@ -92,6 +100,10 @@ impl Program {
         let (needed, children) = match rule {
             Requirement::All(list) => (list.len(), list),
             Requirement::Any(list) => (1, list),
+            Requirement::Sites(sites) => {
+                self.placement.push(Watch { output, gate });
+                (1, sites.into_iter().map(Requirement::Node).collect())
+            }
             Requirement::Node(_) => (1, vec![rule]),
         };
         self.remaining[gate] = needed;
@@ -124,6 +136,7 @@ impl Program {
     pub(super) fn resolve(
         &self,
         blocked: &AIndexSet<Accessible>,
+        ignore_surface_conditions: bool,
         seeds: impl FnOnce(&mut dyn FnMut(Accessible)),
     ) -> AIndexSet<Accessible> {
         let mut run = Run {
@@ -136,6 +149,14 @@ impl Program {
         for name in blocked {
             if let Some(node) = self.names.get_index_of(name) {
                 run.seen[node] = true;
+            }
+        }
+        if ignore_surface_conditions {
+            for &Watch { output, gate } in &self.placement {
+                run.satisfy(gate);
+                if run.remaining[output] == 0 {
+                    run.enqueue(output);
+                }
             }
         }
         seeds(&mut |name| match self.names.get_index_of(&name) {
@@ -220,16 +241,19 @@ impl Run<'_> {
         self.queue.push(node);
         self.visible.insert(self.program.names[node].clone());
         for watch in &self.program.links[node].watches {
-            let mut gate = watch.gate;
-            while self.remaining[gate] != 0 {
-                self.remaining[gate] -= 1;
-                if self.remaining[gate] != 0 || gate < self.program.outputs {
-                    break;
-                }
-                // A gate emits at most one event, even if several inputs
-                // become true at the same time.
-                gate = self.program.parents[gate - self.program.outputs];
+            self.satisfy(watch.gate);
+        }
+    }
+
+    fn satisfy(&mut self, mut gate: usize) {
+        while self.remaining[gate] != 0 {
+            self.remaining[gate] -= 1;
+            if self.remaining[gate] != 0 || gate < self.program.outputs {
+                break;
             }
+            // A gate emits at most one event, even if several inputs
+            // become true at the same time.
+            gate = self.program.parents[gate - self.program.outputs];
         }
     }
 }
@@ -267,7 +291,7 @@ mod tests {
             }
         });
         for mask in 0..8 {
-            let result = rules.resolve(&AIndexSet::default(), |emit| {
+            let result = rules.resolve(&AIndexSet::default(), false, |emit| {
                 for (i, x) in inputs.iter().enumerate() {
                     if mask & (1 << i) != 0 {
                         emit(x.clone());

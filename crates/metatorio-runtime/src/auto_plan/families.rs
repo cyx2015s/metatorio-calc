@@ -237,7 +237,7 @@ pub(crate) fn visit_families<'a>(
         .group(PrototypeGroup::Entity)
         .filter(|&record| {
             record.component::<CraftingMachineComponent>().is_some()
-                && entity_available(store, record, options, environment)
+                && entity_available(record, options, environment)
                 && !environment.fuels.choices(&record.name).is_empty()
         })
         .collect();
@@ -251,7 +251,7 @@ pub(crate) fn visit_families<'a>(
         if record.recipe_inlets().is_err() {
             continue;
         }
-        if let Some(properties) = &environment.properties
+        if let Some(properties) = &environment.site.properties
             && !crate::planet::surface_condition_satisfied(
                 store,
                 &recipe.surface_conditions,
@@ -330,14 +330,14 @@ pub(crate) fn visit_families<'a>(
     }
 
     // Asteroids are space inputs, not ground resources.
-    if !environment.allows_ground() {
+    if !environment.site.allows_ground() {
         return Ok(skipped);
     }
     for record in store.group(PrototypeGroup::Entity) {
         if metatorio_tasks::check_cancelled().is_err() {
             return Ok(skipped);
         }
-        if record.type_ != "resource" || !buildable_on_surface(store, record, environment) {
+        if record.type_ != "resource" || !environment.site.allows(record) {
             continue;
         }
         let Some(resource) = record.component::<ResourceEntityComponent>() else {
@@ -361,7 +361,7 @@ pub(crate) fn visit_families<'a>(
             |r| {
                 let m = r.component::<MiningDrillComponent>()?;
                 if m.supports_resource(resource) != Some(true)
-                    || !entity_available(store, r, options, environment)
+                    || !entity_available(r, options, environment)
                     || environment.fuels.choices(&r.name).is_empty()
                 {
                     return None;

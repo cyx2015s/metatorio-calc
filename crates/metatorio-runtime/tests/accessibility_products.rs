@@ -6,11 +6,13 @@ use serde_json::json;
 #[test]
 fn cached_accessibility_tracks_product_dependencies_after_milestone_changes_and_undo() {
     let dump = json!({
-        "item": {"fuel": {"fuel_value": "1MJ", "fuel_categories": ["chemical"], "burnt_result": "ash"}, "ash": {}, "pack": {}},
+        "item": {"kit": {"place_result":"pump"},"fuel": {"fuel_value": "1MJ", "fuel_categories": ["chemical"], "burnt_result": "ash"}, "ash": {}, "pack": {}},
         "fluid": {"water": {}},
+        "offshore-pump": {"pump":{"pumping_speed":1,"energy_source":{"type":"void"}}},
         "tile": {"lake": {"fluid": "water"}},
         "planet": {"nauvis": {"map_gen_settings": {"autoplace_settings": {"tile": {"settings": {"lake": {}}}}}}},
         "recipe": {
+            "kit": {"enabled": true, "results": [{"type":"item","name":"kit","amount":1}]},
             "fuel": {"enabled": true, "results": [{"type": "item", "name": "fuel", "amount": 1}]},
             "pack": {"enabled": true, "ingredients": [{"type": "item", "name": "ash", "amount": 1}, {"type": "fluid", "name": "water", "amount": 1}], "results": [{"type": "item", "name": "pack", "amount": 1}]}
         },

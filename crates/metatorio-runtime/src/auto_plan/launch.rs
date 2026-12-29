@@ -47,11 +47,7 @@ pub(crate) fn apply_site(
     }
     let env = SurfaceEnvironment::at(store, planet, surface, false);
     for (name, site) in &mut game.launch_silos {
-        site.local = Some(
-            store
-                .entity(name)
-                .is_some_and(|r| buildable_on_surface(store, r, &env)),
-        );
+        site.local = Some(store.entity(name).is_some_and(|r| env.site.allows(r)));
     }
 }
 
@@ -70,7 +66,7 @@ fn groups<'a>(
 ) -> Vec<Group<'a>> {
     let mut groups = BTreeMap::new();
     for (r, silo) in store.query::<RocketSiloComponent>() {
-        if !buildable_on_surface(store, r, env)
+        if !env.site.allows(r)
             || access.is_some_and(|a| !a.is_accessible(&Accessible::Entity(r.name.clone())))
         {
             continue;

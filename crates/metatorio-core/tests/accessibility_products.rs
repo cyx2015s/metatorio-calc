@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 fn fixture() -> Value {
     json!({
-        "item": {
+        "item": {"kit": {"place_result":"pump"},
             "fuel": {"fuel_value": "1MJ", "fuel_categories": ["chemical"], "burnt_result": "ash"},
             "ash": {"fuel_value": "1MJ", "fuel_categories": ["chemical"], "burnt_result": "slag"},
             "slag": {}, "pack": {}, "water": {},
@@ -16,12 +16,14 @@ fn fixture() -> Value {
             "cycle-b": {"fuel_value": "1MJ", "fuel_categories": ["chemical"], "burnt_result": "cycle-a"}
         },
         "fluid": {"water": {}, "acid": {}},
+        "offshore-pump": {"pump":{"pumping_speed":1,"energy_source":{"type":"void"}}},
         "tile": {"lake": {"fluid": "water"}, "acid-lake": {"fluid": "acid"}},
         "planet": {
             "nauvis": {"map_gen_settings": {"autoplace_settings": {"tile": {"settings": {"lake": {}}}}}},
             "remote": {"map_gen_settings": {"autoplace_settings": {"tile": {"settings": {"acid-lake": {}}}}}}
         },
         "recipe": {
+            "kit": {"enabled": true, "results": [{"type":"item","name":"kit","amount":1}]},
             "fuel": {"enabled": true, "results": [{"type": "item", "name": "fuel", "amount": 1}]},
             "pack": {"enabled": true, "ingredients": [{"type": "item", "name": "ash", "amount": 1}, {"type": "fluid", "name": "water", "amount": 1}], "results": [{"type": "item", "name": "pack", "amount": 1}]}
         },
@@ -109,7 +111,7 @@ fn forced_overrides_and_alternative_burnt_sources_work_with_the_cached_graph() {
 }
 
 #[test]
-fn referenced_products_are_nodes_even_when_their_prototype_type_is_not_loaded() {
+fn an_unresolved_fluid_is_a_named_node_but_has_no_physical_pump() {
     let mut dump = fixture();
     dump["item"]["fuel"]["burnt_result"] = json!("untyped-ash");
     dump["tile"]["lake"]["fluid"] = json!("untyped-water");
@@ -123,7 +125,10 @@ fn referenced_products_are_nodes_even_when_their_prototype_type_is_not_loaded() 
             },
         );
         assert!(result.is_item_accessible("untyped-ash"));
-        assert!(result.is_accessible(&Accessible::Fluid("untyped-water".into())));
+        assert_eq!(
+            result.is_accessible(&Accessible::Fluid("untyped-water".into())),
+            all_accessible,
+        );
     }
 }
 

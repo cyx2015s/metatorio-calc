@@ -979,6 +979,10 @@ fn tile_constraints_apply_to_beacons_energy_and_launch_infrastructure() {
 #[test]
 fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones() {
     let mut dump = fixture();
+    // Grounding the site condition still needs a working device.
+    dump["item"]["pump-kit"] = json!({"place_result":"pump"});
+    dump["recipe"]["pump-kit"] = json!({"enabled":true,
+        "results":[{"type":"item","name":"pump-kit","amount":1}]});
     dump["tile"]["unobtainable"] = json!({"fluid": "brine"});
     dump["fluid"]["brine"] = json!({"default_temperature": 15});
     dump["item"]["seed"]["default_import_location"] = json!("unavailable-planet");
@@ -1034,15 +1038,21 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
             .is_accessible(&machine)
     );
     rt.dispatch(relax).unwrap();
-    let options = AccessibilityOptions {
-        ignore_surface_conditions: true,
-        forced_inaccessible: [fluid.clone()].into_iter().collect(),
-        ..Default::default()
-    };
-    let locked =
-        metatorio_core::compute_accessibility(rt.context_store(project).unwrap(), &options);
-    assert!(!locked.is_accessible(&fluid));
-    assert!(!locked.is_accessible(&machine));
+    for ban in [
+        fluid.clone(),
+        Accessible::Entity("pump".into()),
+        Accessible::Recipe("pump-kit".into()),
+    ] {
+        let options = AccessibilityOptions {
+            ignore_surface_conditions: true,
+            forced_inaccessible: [ban].into_iter().collect(),
+            ..Default::default()
+        };
+        let locked =
+            metatorio_core::compute_accessibility(rt.context_store(project).unwrap(), &options);
+        assert!(!locked.is_accessible(&fluid));
+        assert!(!locked.is_accessible(&machine));
+    }
 }
 
 #[cfg(feature = "highs")]

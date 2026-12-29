@@ -53,7 +53,7 @@ pub(crate) fn planning_notices<'a>(
                 (inputs.has_abstract_balance(s)
                     && !lossless(store, s)
                     && access.is_accessible(&Accessible::Entity(r.name.clone()))
-                    && buildable_on_surface(store, r, &environment))
+                    && environment.site.allows(r))
                 .then_some(r.identity().name.as_str())
             })
             .collect();

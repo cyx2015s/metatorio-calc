@@ -404,7 +404,7 @@ impl<'a> FuelSites<'a> {
             .group(PrototypeGroup::Entity)
             .filter_map(|r| {
                 let source = source(r)?;
-                entity_available(store, r, options, environment)
+                entity_available(r, options, environment)
                     .then_some((r.identity().name.as_str(), source))
             })
             .collect();

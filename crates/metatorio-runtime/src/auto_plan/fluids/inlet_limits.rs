@@ -93,10 +93,7 @@ pub(super) fn candidate_limits(
                     add(planet, surface);
                 }
             }
-            if environments
-                .iter()
-                .any(|e| buildable_on_surface(store, r, e))
-            {
+            if environments.iter().any(|e| e.site.allows(r)) {
                 notes.push(issue);
             }
         };
