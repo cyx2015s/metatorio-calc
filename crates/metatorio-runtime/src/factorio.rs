@@ -7,6 +7,7 @@ mod catalog;
 pub use catalog::{CatalogPass, CatalogPasses};
 mod loader;
 pub use loader::ProjectLoader;
+pub mod browse;
 pub mod network;
 mod parameters;
 pub use parameters::{Parameter, Parameters};

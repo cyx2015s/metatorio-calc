@@ -1,9 +1,5 @@
 //! 悬停详情视图共用的国际单位制计算事实，按原型缓存。
 //! 线协议只传数值与稳定语义键，不携带 HTML 或排版布局。
-use crate::{
-    CalculationDetail, CalculationStat, QualityCalculation, ResearchCalculation,
-    ResearchIngredient, StatUnit,
-};
 use metatorio_core::{
     IdWithQuality, mechanic::module_effect_at_quality, planet::tile_capabilities,
     science::science_value,
@@ -13,6 +9,10 @@ use metatorio_data::{
     AccumulatorComponent, BeaconComponent, CraftingMachineComponent, EntityComponent,
     FluidComponent, MiningDrillComponent, ModuleComponent, OffshorePumpComponent, PlanetComponent,
     QualityComponent, RecipeComponent, SolarPanelComponent, SurfaceComponent, TechnologyComponent,
+};
+use metatorio_runtime::factorio::browse::{
+    CalculationDetail, CalculationStat, QualityCalculation, ResearchCalculation,
+    ResearchIngredient, StatUnit,
 };
 
 fn stat(out: &mut Vec<CalculationStat>, key: &'static str, value: f64, unit: StatUnit) {

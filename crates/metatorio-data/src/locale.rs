@@ -1,6 +1,43 @@
 //! 供目录检索使用的 Factorio 富文本纯文本投影。
 //! 绝不改写原型 ID 或本地化原文，并通过共享测试样例与前端保持解析一致。
 
+use std::collections::HashMap;
+
+/// 按 kind 查询本地化名。
+///
+/// 目录索引里的 `kind` 是**界面归类**（`machine` / `module` / `resource` / `planet` …），
+/// 而 locale 的 section 用的是**游戏的类型名**，两者不总一致，所以要映射：
+/// - `planet` → `space-location`（星球原型的汉化就存在 `space-location-name.*` 里，
+///   实测 locale.json 里只有 `space-location/nauvis`，**没有** `planet/…`）；
+/// - 其余没有映射的 kind（`machine`/`module`/`resource`/`beacon`/…）按归类回退到
+///   `entity` / `item` / `recipe` / `fluid` / `technology`。
+///
+/// 都查不到时返回空串（调用方自己决定显示原 id）。
+pub fn localized_name(map: &HashMap<String, String>, kind: &str, name: &str) -> String {
+    let section = match kind {
+        "planet" => "space-location",
+        other => other,
+    };
+    let direct = format!("{section}/{name}");
+    if let Some(label) = map.get(&direct) {
+        return label.clone();
+    }
+    for fallback in [
+        "entity",
+        "item",
+        "recipe",
+        "fluid",
+        "technology",
+        "space-location",
+    ] {
+        let key = format!("{fallback}/{name}");
+        if let Some(label) = map.get(&key) {
+            return label.clone();
+        }
+    }
+    String::new()
+}
+
 pub fn plain_text(source: &str) -> String {
     plain_text_with(source, |_, _| None)
 }

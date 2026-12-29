@@ -19,6 +19,7 @@ pub mod adapt;
 pub mod types;
 
 pub mod dump;
+pub mod locale;
 /// 原型仓库：按 (group, name) 索引的组件化原型记录，支撑整个上层的静态数据查询。
 pub mod store;
 

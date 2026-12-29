@@ -1,6 +1,6 @@
 //! Optional projection of Factorio catalog components into display facts.
-use crate::{Browser, FlowAmount, Prototype, PrototypeDetail, install_service, localized_name};
 use ecs_app::App;
+use metatorio_data::locale::{localized_name, plain_text};
 use metatorio_data::{
     BeaconComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
     EntityComponent, FluidComponent, FusionGeneratorComponent, FusionReactorComponent,
@@ -9,6 +9,9 @@ use metatorio_data::{
     store::PrototypeGroup,
 };
 use metatorio_games::Provider;
+use metatorio_runtime::factorio::browse::{
+    Browser, FlowAmount, Prototype, PrototypeDetail, install_service,
+};
 use metatorio_runtime::prototype::{
     EditorFacts, effective_probability, effective_recipe_categories, effective_resource_category,
     surface_condition_text,
@@ -90,7 +93,7 @@ pub fn details(
                 let mut display = condition.clone();
                 if let Some(label) = locale.get(&format!("surface-property/{}", condition.property))
                 {
-                    display.property = crate::rich_text::plain_text(label);
+                    display.property = plain_text(label);
                 }
                 surface_condition_text(&display)
             })

@@ -111,24 +111,26 @@ async fn explicit_only_plugins_are_discoverable_without_defaults_or_bundled_algo
     let mut app = App::new()
         .add(metatorio_runtime::factorio::install_game)
         .add(metatorio_runtime::suggestion::install_service)
-        .add(metatorio_browser::install_service);
+        .add(metatorio_runtime::factorio::browse::install_service);
     app.provide::<Provider>(Provider::new::<Recommendations>(
         "empty",
         "Empty",
         "A deliberately empty answer",
         Arc::new(|_, _| Ok(vec![])),
     ));
-    app.provide::<Provider>(Provider::new::<metatorio_browser::Browser>(
-        "raw",
-        "Raw",
-        "Only the prototype name",
-        Arc::new(|p| {
-            Ok(Some(PrototypeDetail {
-                name: p.name.to_owned(),
-                ..Default::default()
-            }))
-        }),
-    ));
+    app.provide::<Provider>(
+        Provider::new::<metatorio_runtime::factorio::browse::Browser>(
+            "raw",
+            "Raw",
+            "Only the prototype name",
+            Arc::new(|p| {
+                Ok(Some(PrototypeDetail {
+                    name: p.name.to_owned(),
+                    ..Default::default()
+                }))
+            }),
+        ),
+    );
     let mcp = with_games(app.try_finish(Games::assemble).unwrap());
     let selected = MetatorioMcp::configured(
         mcp.host.clone(),

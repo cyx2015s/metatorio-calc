@@ -16,19 +16,17 @@ use std::{
 };
 
 use crate::host::{Host, Solution};
-use metatorio_browser::{
-    Browser, Prototype, localized_name,
-    rich_text::{self, normalize_for_match},
-};
 use metatorio_core::{Accessible, DualVar};
 #[cfg(test)]
 use metatorio_core::{IdWithQuality, Mechanic};
+use metatorio_data::locale::{self as rich_text, localized_name, normalize_for_match};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
     CraftingMachineComponent, MiningDrillComponent, ModuleComponent, ReactorComponent,
     RecipeComponent, ResourceEntityComponent, TechnologyComponent,
 };
+use metatorio_runtime::factorio::browse::{Browser, Prototype};
 use metatorio_runtime::{
     analysis::AnalysisScope,
     id::{FactoryId, ProjectId},
@@ -511,7 +509,7 @@ pub struct ResolvedName {
     pub distance: Option<usize>,
 }
 
-pub use metatorio_browser::PrototypeDetail;
+pub use metatorio_runtime::factorio::browse::PrototypeDetail;
 
 // ── Registry helpers ──────────────────────────────────────────────
 

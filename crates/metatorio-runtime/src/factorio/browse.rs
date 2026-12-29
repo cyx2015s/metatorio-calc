@@ -1,8 +1,59 @@
 //! Shared data returned by prototype browsers. The edit path always reads
 //! EditorFacts from the pinned catalog, never from a presentation provider.
+use crate::prototype::EditorFacts;
 use metatorio_core::planet::TileCapabilities;
-use metatorio_runtime::prototype::EditorFacts;
 use serde::Serialize;
+
+use ecs_app::App;
+use metatorio_data::store::PrototypeStore;
+use metatorio_games::{Capability, Service};
+use std::collections::HashMap;
+
+pub struct Browser;
+impl Capability for Browser {
+    const GAME: &'static str = super::ID;
+    const ID: &'static str = "browse";
+    type Provider = dyn Fn(Prototype<'_>) -> Result<Option<PrototypeDetail>, String> + Send + Sync;
+}
+
+pub struct Prototype<'a> {
+    pub store: &'a PrototypeStore,
+    pub locale: &'a HashMap<String, String>,
+    pub kind: &'a str,
+    pub name: &'a str,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Lookup {
+    pub kind: String,
+    pub name: String,
+}
+
+impl metatorio_games::Operation for Browser {
+    type Document = super::Project;
+    type Input = Lookup;
+    fn invoke<'a>(
+        document: &'a Self::Document,
+        inspect: metatorio_games::Selected<'a, Self>,
+        input: Lookup,
+    ) -> Result<impl metatorio_games::Response + 'a, String> {
+        let details = (inspect.provider)(Prototype {
+            store: document.store(),
+            locale: &HashMap::new(),
+            kind: &input.kind,
+            name: &input.name,
+        })?;
+        Ok(document.answer(details))
+    }
+}
+
+pub fn install_service(app: &mut App) {
+    app.provide::<Service>(Service::command::<Browser>(
+        "原型浏览",
+        "查看目录原型的属性和计算依据",
+    ));
+}
 
 /// 配方原料/产物条目（含概率/产能/品质修饰）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]

@@ -54,7 +54,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
-metatorio-browser = { path = "crates/metatorio-browser", default-features = false }
+metatorio-browser = { path = "crates/metatorio-browser" }
 metatorio-recommend = { path = "crates/metatorio-recommend" }
 metatorio-extensions = { path = "crates/metatorio-extensions", default-features = false }
 metatorio-bundle = { path = "crates/metatorio-bundle", default-features = false }

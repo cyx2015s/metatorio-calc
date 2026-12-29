@@ -17,7 +17,7 @@ def packages(names):
     return {"metatorio-" + name for name in names.split()}
 
 
-GUI = packages("app native") | {"tauri", "egui", "eframe", "webkit2gtk", "gtk", "webview2-com"}
+GUI = packages("app native game-tauri dsp-desktop") | {"tauri", "egui", "eframe", "webkit2gtk", "gtk", "webview2-com"}
 SHELL = packages("shell headless")
 MCP = packages("game-mcp") | {"rmcp"}
 HOST = GUI | SHELL | MCP
@@ -35,7 +35,13 @@ ADAPTERS = packages("activity-io lua") | FOUNDRY | DSP
 STANDALONE = SHELL | MCP | FACTORIO | packages("bundle")
 PROVIDERS = packages("blueprint browser insights network recommend")
 SCRIPTS = packages("lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
-DEFAULTS = DSP | FOUNDRY | packages("bundle insights network recommend") | {"metatorio-browser/details"}
+# Webview transports may themselves use HTTP. The independent adapter and
+# window must not install the product services or its update lifecycle.
+DESKTOP_EXTRAS = STANDALONE | SCRIPTS | FOUNDRY | packages("app native activity-io") | {
+    "tauri-plugin-updater", "tauri-plugin-opener", "tauri-plugin-single-instance",
+    "tauri-plugin-process",
+}
+DEFAULTS = DSP | FOUNDRY | packages("bundle") | (PROVIDERS - packages("blueprint"))
 
 # Root, Cargo features (None = default, "*" = all, otherwise explicit only),
 # forbidden transitive packages or package/feature pairs. New edges are allowed
@@ -65,7 +71,7 @@ CHECKS = [
     # to define its inputs, or to supply a convenient configuration default.
     *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)))
       for name in ("insights", "network", "recommend", "browser", "blueprint")),
-    ("browser", None, LIBRARY | BACKENDS | {"metatorio-browser/details"}),
+    ("browser", None, LIBRARY | BACKENDS),
     ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS | packages("blueprint")),
     ("extensions", "*", LIBRARY | DEFAULTS | packages("blueprint")),
     ("bundle", "*", HOST | HTTP),
@@ -73,6 +79,11 @@ CHECKS = [
     ("bundle", "dsp,microlp", HOST | HTTP | FACTORIO | FOUNDRY | SCRIPTS | OTHER_BACKENDS | packages("dsp-logistics")),
     ("bundle", "factorio,highs", HOST | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions")),
     ("bundle", "workspace,microlp", HOST | HTTP | FOUNDRY | DSP | SCRIPTS | PROVIDERS | OTHER_BACKENDS),
+    ("game-tauri", "*", DESKTOP_EXTRAS | MATH | DSP),
+    ("dsp-desktop", "", DESKTOP_EXTRAS | packages("dsp-logistics")),
+    ("dsp-desktop", "*", DESKTOP_EXTRAS),
+    ("app", "highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS),
+    ("app", "blueprint,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("blueprint"))),
     ("game-mcp", "*", GUI | HTTP | SHELL | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("bundle")),
     ("shell", None, GUI | DEFAULTS | SCRIPTS),
     *(("shell", mode, GUI | DEFAULTS | SCRIPTS | BACKENDS | packages("blueprint"))

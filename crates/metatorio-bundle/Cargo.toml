@@ -35,7 +35,7 @@ soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-runti
 ecs-app.workspace = true
 metatorio-games.workspace = true
 metatorio-extensions = { workspace = true, optional = true }
-metatorio-browser = { workspace = true, features = ["details"], optional = true }
+metatorio-browser = { workspace = true, optional = true }
 metatorio-recommend = { workspace = true, optional = true }
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false, optional = true }

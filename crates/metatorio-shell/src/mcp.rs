@@ -1260,7 +1260,8 @@ impl MetatorioMcp {
                     .map(drop)
             })?;
             require(Self::prototype_detail_tool_attr, |g| {
-                g.alternatives::<metatorio_browser::Browser>().map(drop)
+                g.alternatives::<metatorio_runtime::factorio::browse::Browser>()
+                    .map(drop)
             })?;
             require(Self::analyze_factory_clusters_tool_attr, |g| {
                 g.alternatives::<metatorio_runtime::factorio::network::Network>()
