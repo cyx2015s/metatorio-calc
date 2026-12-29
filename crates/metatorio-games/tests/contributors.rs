@@ -232,3 +232,83 @@ fn a_named_dependency_never_falls_back_to_a_different_default() {
             .is_err()
     );
 }
+
+#[test]
+fn appending_import_steps_preserves_service_and_provider_setup_in_order() {
+    let mut app = installation(
+        pigments()
+            .prepare(|s| s.provide::<Prepared>("base"))
+            .prepare(|s| s.provide::<Prepared>("palette")),
+    );
+    app.provide::<Provider>(colour("red").prepare(|s| s.provide::<Prepared>("oxide")));
+    app.provide::<Provider>(colour("blue").prepare(|s| s.provide::<Prepared>("lapis")));
+    let mut games = app.try_finish(Games::assemble).unwrap();
+    let imports = |host: &Games| {
+        finish(App::new(), |slots| {
+            host.bind_adapters(slots)?;
+            Ok(slots.take::<Prepared>())
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        imports(&games),
+        ["base", "palette", "red", "oxide", "blue", "lapis"]
+    );
+    games
+        .set_preference("paint", "pigments", Preference::Provider("blue".into()))
+        .unwrap();
+    assert_eq!(imports(&games), ["base", "palette", "blue", "lapis"]);
+    games
+        .set_preference("paint", "pigments", Preference::Disabled)
+        .unwrap();
+    assert!(imports(&games).is_empty());
+}
+
+#[test]
+fn failing_hook_cannot_be_replaced_by_another_or_allow_partial_imports() {
+    let mut app = installation(pigments());
+    app.provide::<Provider>(
+        colour("red")
+            .prepare(|_| Err("missing red".into()))
+            .prepare(|_| panic!("a later hook ran after failure")),
+    );
+    let games = app.try_finish(Games::assemble).unwrap();
+    let failure = finish(App::new(), |slots| games.bind_adapters(slots))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        failure.contains("paint/pigments/red") && failure.contains("missing red"),
+        "{failure}"
+    );
+}
+
+#[test]
+fn multiple_adapters_receive_one_set_of_imports_in_order() {
+    struct CanvasInput;
+    impl Slot for CanvasInput {
+        type Item = &'static str;
+    }
+    let mut app = App::new();
+    app.provide::<Game>(
+        Game::new("paint", "Paint", "Oil painting")
+            .with_adapters(|_, imports, out| {
+                assert_eq!(imports.take::<Prepared>(), ["red"]);
+                imports.provide::<CanvasInput>("dry pigment")?;
+                out.provide::<Prepared>("first")
+            })
+            .with_adapters(|_, imports, out| {
+                assert!(imports.provide::<Prepared>("cannot reopen").is_err());
+                assert_eq!(imports.take::<CanvasInput>(), ["dry pigment"]);
+                out.provide::<Prepared>("second")
+            }),
+    );
+    app.provide::<Service>(pigments());
+    app.provide::<Provider>(colour("red"));
+    let games = app.try_finish(Games::assemble).unwrap();
+    let result = finish(App::new(), |slots| {
+        games.bind_adapters(slots)?;
+        Ok(slots.take::<Prepared>())
+    })
+    .unwrap();
+    assert_eq!(result, ["first", "second"]);
+}

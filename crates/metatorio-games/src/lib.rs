@@ -182,7 +182,7 @@ pub struct Game {
     origin: Arc<()>,
     services: Vec<Service>,
     prepare_order: Vec<usize>,
-    bind: Option<Arc<Bind>>,
+    bind: Vec<Arc<Bind>>,
     reader: Option<document::Reader>,
 }
 
@@ -203,7 +203,7 @@ impl Game {
             origin: Arc::new(()),
             services: Vec::new(),
             prepare_order: Vec::new(),
-            bind: None,
+            bind: Vec::new(),
             reader: None,
         }
     }
@@ -212,6 +212,8 @@ impl Game {
     /// after provider selection. Consume native imports from the second
     /// argument, register host adapters in the third. The two sets of slots
     /// are isolated even if two games reuse the same Rust slot type.
+    /// Appends a binder. Binders run in declaration order and share the
+    /// game's prepared slots. Each slot has just one consumer.
     /// Plain document clients skip this step.
     pub fn with_adapters(
         mut self,
@@ -220,7 +222,7 @@ impl Game {
         + Sync
         + 'static,
     ) -> Self {
-        self.bind = Some(Arc::new(bind));
+        self.bind.push(Arc::new(bind));
         self
     }
 }
@@ -280,7 +282,7 @@ impl Game {
         }
         self.prepare_order.retain(|&i| {
             let service = &self.services[i];
-            (service.prepare.is_some() || service.active().any(|p| p.prepare.is_some()))
+            (!service.prepare.is_empty() || service.active().any(|p| !p.prepare.is_empty()))
                 && service.check_enabled().is_ok()
         });
         Ok(())
@@ -304,7 +306,7 @@ pub struct Service {
     preference: Preference,
     providers: Vec<Provider>,
     operation: Option<document::Handler>,
-    prepare: Option<Arc<Prepare>>,
+    prepare: Vec<Arc<Prepare>>,
 }
 
 impl Slot for Service {
@@ -322,7 +324,7 @@ impl Service {
             preference: Preference::Default,
             providers: Vec::new(),
             operation: None,
-            prepare: None,
+            prepare: Vec::new(),
         }
     }
 
@@ -330,12 +332,14 @@ impl Service {
     /// service needs. The closure can capture the installation's configuration.
     /// It runs after required services, even for an explicit-only provider,
     /// but never for unavailable services. The game defines the slots.
+    /// Appends a step. Earlier registrations stay in effect, and a failed
+    /// step aborts import before invoking subsequent ones.
     #[must_use]
     pub fn prepare(
         mut self,
         install: impl Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
-        self.prepare = Some(Arc::new(install));
+        self.prepare.push(Arc::new(install));
         self
     }
 
@@ -445,7 +449,7 @@ pub struct Provider {
     contract: Contract,
     info: ProviderDescriptor,
     preferred: bool,
-    prepare: Option<Arc<Prepare>>,
+    prepare: Vec<Arc<Prepare>>,
     implementation: Arc<dyn Any + Send + Sync>,
 }
 
@@ -468,7 +472,7 @@ impl Provider {
                 description: description.into(),
             },
             preferred: false,
-            prepare: None,
+            prepare: Vec::new(),
             // Any requires a sized payload even when the provider is a trait object.
             implementation: Arc::new(implementation),
         }
@@ -492,12 +496,14 @@ impl Provider {
     /// and cheap. A setup error rejects the whole
     /// import, even for a non-default provider. For optional metadata, store
     /// its validation result in the game catalog and report it on invocation.
+    /// Appends a step. Earlier registrations stay in effect, and a failed
+    /// step aborts import before invoking subsequent ones.
     #[must_use]
     pub fn prepare(
         mut self,
         install: impl Fn(&mut Slots<'_>) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
-        self.prepare = Some(Arc::new(install));
+        self.prepare.push(Arc::new(install));
         self
     }
 }
@@ -534,12 +540,12 @@ impl Game {
             let service = &self.services[i];
             let id = service.contract.id;
             let first = service.prepare.iter().map(move |hook| (id, None, hook));
-            first.chain(service.active().filter_map(move |provider| {
-                Some((
-                    id,
-                    Some(provider.info.id.as_str()),
-                    provider.prepare.as_ref()?,
-                ))
+            first.chain(service.active().flat_map(move |provider| {
+                let name = provider.info.id.as_str();
+                provider
+                    .prepare
+                    .iter()
+                    .map(move |hook| (id, Some(name), hook))
             }))
         })
     }
@@ -707,8 +713,13 @@ impl Games {
     /// host-global defaults are read by the registry.
     pub fn bind_adapters(&self, slots: &mut Slots<'_>) -> Result<(), String> {
         for game in self.entries.iter() {
-            if let Some(bind) = &game.bind {
-                game.with_imports(|imports| bind(self, imports, slots))?;
+            if !game.bind.is_empty() {
+                game.with_imports(|imports| {
+                    for bind in &game.bind {
+                        bind(self, imports, slots)?;
+                    }
+                    Ok(())
+                })?;
             }
         }
         Ok(())
