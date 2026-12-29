@@ -139,7 +139,7 @@ impl Edit<'_> {
         store: &PrototypeStore,
     ) -> Result<Option<String>, RuntimeError> {
         let order = store.quality_order();
-        let level = self.world.increases(p, order)?.shared;
+        let level = self.world.increases(p, store)?.shared;
         Ok((level > 0).then(|| order[level].clone()))
     }
 

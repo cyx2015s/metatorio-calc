@@ -7,6 +7,8 @@
 mod facets;
 #[path = "support/planner.rs"]
 mod planner;
+#[path = "process_families/quality.rs"]
+mod quality;
 #[path = "process_families/terrain.rs"]
 mod terrain;
 
@@ -627,8 +629,7 @@ fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
     }
 }
 
-#[test]
-fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
+fn rare_die() -> (Games, Value) {
     struct RareReturn;
     impl Mechanism for RareReturn {
         type Choice = String;
@@ -663,6 +664,12 @@ fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
     let mut data = raw();
     data["quality"]["normal"]["next"] = json!("rare");
     data["quality"]["rare"] = json!({"level":2});
+    (games, data)
+}
+
+#[test]
+fn the_catalog_owns_device_physics_and_gate_checks_include_balanced_returns() {
+    let (games, mut data) = rare_die();
     let rt = setup(document(), games.clone(), data.clone());
     let store = rt.context_store_by_id("book").unwrap();
     let modes = store.resource::<Processes>().unwrap();

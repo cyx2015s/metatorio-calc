@@ -179,7 +179,7 @@ impl DocumentWorld {
         let owner = self.owner(project, scope)?;
         let mut effective = builtin_settings().resolve(&self.w, owner)?;
         if let Some(store) = store
-            && let Some(limit) = self.raised_limit(project, scope, owner, store.quality_order())?
+            && let Some(limit) = self.raised_limit(project, scope, owner, store)?
         {
             effective.settings.quality_limit = Some(limit.to_owned());
         }
@@ -193,7 +193,7 @@ impl DocumentWorld {
         project: ProjectId,
         scope: Option<AnalysisScope>,
         owner: Entity,
-        order: &'a [String],
+        store: &'a PrototypeStore,
     ) -> Result<Option<&'a str>, RuntimeError> {
         use crate::settings::{Setting, fields::QualityLimit};
         let local = scope.filter(|_| {
@@ -202,8 +202,8 @@ impl DocumentWorld {
                 Some(Setting::Own(_))
             )
         });
-        let level = self.increases(project, order)?.floor(local);
-        Ok((level > 0).then(|| order[level].as_str()))
+        let level = self.increases(project, store)?.floor(local);
+        Ok((level > 0).then(|| store.quality_order()[level].as_str()))
     }
 
     fn project(&self, id: ProjectId) -> Option<Entity> {

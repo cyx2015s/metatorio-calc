@@ -6,7 +6,7 @@ use crate::flow::FlowKey;
 use crate::settings::{Setting, SettingField};
 mod levels;
 use levels::{Layer, Scan};
-use metatorio_core::{DualVar, LocatedDualVar, mechanic::MechanicRefs};
+use metatorio_core::{DualVar, LocatedDualVar, ProcessKey, mechanic::MechanicRefs};
 
 fn row_refs<'a>(w: &'a World) -> impl Fn(Entity) -> MechanicRefs<'a> {
     let local = mechanism::reader(w);
@@ -21,51 +21,101 @@ fn row_refs<'a>(w: &'a World) -> impl Fn(Entity) -> MechanicRefs<'a> {
 }
 
 #[derive(Clone, Default, PartialEq)]
-struct Counts(BTreeMap<Box<str>, usize>);
+struct Counts<K = String>(BTreeMap<K, usize>);
 
-impl Counts {
-    fn add(&mut self, name: &str) {
-        if let Some(count) = self.0.get_mut(name) {
+impl<K: Ord> Counts<K> {
+    fn add<Q: Ord + ?Sized + ToOwned<Owned = K>>(&mut self, key: &Q)
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        if let Some(count) = self.0.get_mut(key) {
             *count += 1;
         } else {
-            self.0.insert(name.into(), 1);
+            self.0.insert(key.to_owned(), 1);
         }
     }
 
-    fn subtract(&mut self, name: &str, n: usize) {
-        let count = self.0.get_mut(name).expect("uncounted quality");
+    fn subtract<Q: Ord + ?Sized>(&mut self, key: &Q, n: usize)
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        let count = self.0.get_mut(key).expect("uncounted reference");
         *count -= n;
         if *count == 0 {
-            self.0.remove(name);
+            self.0.remove(key);
         }
     }
 
-    fn rows(w: &World, entities: impl IntoIterator<Item = Entity>) -> Self {
+    fn adjust(dst: &mut Arc<Self>, before: Self, after: Self)
+    where
+        K: Clone,
+    {
+        if before == after {
+            return;
+        }
+        let counts = Arc::make_mut(dst);
+        for (key, n) in after.0 {
+            *counts.0.entry(key).or_default() += n;
+        }
+        for (key, n) in before.0 {
+            counts.subtract(&key, n);
+        }
+    }
+}
+
+// Keep only identities here. Reinstalling a catalog may change a mode's
+// ports without an edit, and a saved project may be examined offline.
+#[derive(Default, PartialEq)]
+struct Rows {
+    grades: Counts,
+    processes: Counts<ProcessKey>,
+}
+
+impl Rows {
+    fn read(w: &World, entities: impl IntoIterator<Item = Entity>) -> Self {
         Self::count(entities.into_iter().map(row_refs(w)))
     }
 
     fn count<'a>(rows: impl Iterator<Item = MechanicRefs<'a>>) -> Self {
         let mut counts = Self::default();
-        for id in rows.flat_map(MechanicRefs::quality_ids) {
-            counts.add(&id.quality);
+        for row in rows {
+            for id in row.quality_ids() {
+                counts.grades.add(id.quality.as_str());
+            }
+            if let Some(key) = row.process {
+                counts.processes.add(key);
+            }
         }
         counts
     }
 }
 
-// Keep target and source updates independent from the large machine list.
+// Independent CoW sets: an edit to modules must not detach the process
+// index or the references on targets and supplies.
 #[derive(Clone, Default)]
 struct QualityRefs {
     mechanics: Arc<Counts>,
+    processes: Arc<Counts<ProcessKey>>,
     flows: Arc<Counts>,
 }
 
 impl QualityRefs {
-    fn level(&self, order: &[String]) -> usize {
+    fn level(&self, store: &PrototypeStore) -> usize {
+        let order = store.quality_order();
+        // Missing choices remain editable. The solve and plan checks give
+        // their precise diagnostic. Never infer a grade from opaque JSON.
+        let modes = self
+            .processes
+            .0
+            .keys()
+            .filter_map(|key| key.get(store).ok())
+            .flat_map(|mode| mode.grades());
         self.mechanics
             .0
             .keys()
             .chain(self.flows.0.keys())
+            .map(String::as_str)
+            .chain(modes)
             .map(|name| consistency::level(order, name))
             .max()
             .unwrap_or(0)
@@ -100,8 +150,10 @@ fn flow_counts<F: FlowKey>(w: &World, scope: Entity) -> Counts {
 pub(super) fn rebuild(w: &mut World, scope: Entity, rows_changed: bool, flows_changed: bool) {
     let new = w.get::<QualityRefs>(scope).is_none();
     if new || rows_changed {
-        let rows = Counts::rows(w, nodes::<MechanicId>(w, scope));
-        stored::<QualityRefs>(w, scope).mechanics = Arc::new(rows);
+        let rows = Rows::read(w, nodes::<MechanicId>(w, scope));
+        let refs = stored::<QualityRefs>(w, scope);
+        refs.mechanics = Arc::new(rows.grades);
+        refs.processes = Arc::new(rows.processes);
     }
     if new || flows_changed {
         let flows = if w.get::<FactoryId>(scope).is_some() {
@@ -134,10 +186,10 @@ pub(super) fn change_flow(
 }
 
 pub(super) fn add_row(w: &mut World, scope: Entity, id: Entity) {
-    adjust(w, scope, Counts::default(), Counts::rows(w, [id]));
+    adjust(w, scope, Rows::default(), Rows::read(w, [id]));
 }
 pub(super) fn remove_row(w: &mut World, scope: Entity, id: Entity) {
-    adjust(w, scope, Counts::rows(w, [id]), Counts::default());
+    adjust(w, scope, Rows::read(w, [id]), Rows::default());
 }
 
 /// A setting unrelated to modules (including a compatible machine
@@ -154,25 +206,20 @@ pub(super) fn change_row(previous: &World, w: &mut World, scope: Entity, id: Ent
         old.modules = None;
         new.modules = None;
     }
-    adjust(w, scope, Counts::count(once(old)), Counts::count(once(new)));
+    adjust(w, scope, Rows::count(once(old)), Rows::count(once(new)));
 }
 
-fn adjust(w: &mut World, scope: Entity, before: Counts, after: Counts) {
-    // Temperature edits, toggles and moves between surfaces usually keep
-    // exactly the same references. Do not detach the scope's CoW page.
+fn adjust(w: &mut World, scope: Entity, before: Rows, after: Rows) {
+    // Temperature edits and moves between surfaces need not detach any page.
     if before != after {
         let refs = w.get_mut::<QualityRefs>(scope).expect("unindexed factory");
-        let counts = Arc::make_mut(&mut refs.mechanics);
-        for (name, n) in after.0 {
-            *counts.0.entry(name).or_default() += n;
-        }
-        for (name, n) in before.0 {
-            counts.subtract(&name, n);
-        }
+        Counts::adjust(&mut refs.mechanics, before.grades, after.grades);
+        Counts::adjust(&mut refs.processes, before.processes, after.processes);
     }
 }
 
-pub(super) fn increases(w: &World, project: Entity, order: &[String]) -> consistency::Increases {
+fn increases(w: &World, project: Entity, store: &PrototypeStore) -> consistency::Increases {
+    let order = store.quality_order();
     if order.len() < 2 {
         return consistency::Increases::default();
     }
@@ -182,7 +229,7 @@ pub(super) fn increases(w: &World, project: Entity, order: &[String]) -> consist
         .chain(nodes::<UniverseId>(w, project).map(|e| (AnalysisScope::Universe(*part(w, e)), e)));
     for (scope, id) in scopes {
         scan.scope(scope, &Layer(w, id), || {
-            part::<QualityRefs>(w, id).level(order)
+            part::<QualityRefs>(w, id).level(store)
         });
     }
     scan.result
@@ -192,12 +239,12 @@ impl DocumentWorld {
     pub(in crate::state) fn increases(
         &self,
         project: ProjectId,
-        order: &[String],
+        store: &PrototypeStore,
     ) -> Result<consistency::Increases, RuntimeError> {
         let id = self
             .project(project)
             .ok_or(RuntimeError::ProjectNotFound(project))?;
-        Ok(increases(&self.w, id, order))
+        Ok(increases(&self.w, id, store))
     }
 }
 
@@ -214,10 +261,10 @@ impl Edit<'_> {
         if order.len() < 2 {
             return Ok(false);
         }
-        let mut required = self.world.increases(p, order)?;
+        let mut required = self.world.increases(p, store)?;
         let old = &self.state.world;
         if self.world.context(p) == old.context(p)
-            && let Ok(prior) = old.increases(p, order)
+            && let Ok(prior) = old.increases(p, store)
         {
             if self.setting::<QualityLimit>(p, None)?
                 == self.state.setting::<QualityLimit>(p, None)?
@@ -268,7 +315,7 @@ impl DocumentWorld {
         store: &PrototypeStore,
     ) -> consistency::ImplicitQuality {
         use crate::settings::fields::QualityLimit;
-        let Ok(required) = self.increases(p, store.quality_order()) else {
+        let Ok(required) = self.increases(p, store) else {
             return Default::default();
         };
         let mut out = consistency::ImplicitQuality {

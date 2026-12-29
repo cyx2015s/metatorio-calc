@@ -48,7 +48,7 @@ impl ReadSnapshot {
         &'a self,
         project: ProjectId,
         scope: Option<AnalysisScope>,
-        order: &'a [String],
+        store: &'a PrototypeStore,
     ) -> Result<(bool, Option<&'a str>), RuntimeError> {
         use crate::settings::{Setting, fields};
         let owner = self.0.owner(project, scope)?;
@@ -56,7 +56,7 @@ impl ReadSnapshot {
             return Ok((true, None));
         }
         let saved = Setting::<fields::QualityLimit>::resolve(self.world(), owner)?;
-        let raised = self.0.raised_limit(project, scope, owner, order)?;
+        let raised = self.0.raised_limit(project, scope, owner, store)?;
         Ok((false, raised.or(saved.as_deref())))
     }
     pub fn editor_document(&self) -> crate::editor::EditorDocument {

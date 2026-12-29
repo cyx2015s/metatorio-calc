@@ -88,7 +88,9 @@ struct Terrain {
 /// Stable identity owned by one installed family. A revision change
 /// requires an explicit new selection in an existing document.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessKey {
     pub provider: String,

@@ -834,7 +834,7 @@ impl Runtime {
                 return Ok(None);
             };
             let order = store.quality_order();
-            let (all, limit) = snapshot.quality_inputs(project, target, order)?;
+            let (all, limit) = snapshot.quality_inputs(project, target, &store)?;
             Ok(order.get(max_quality_index(order, all, limit)).cloned())
         }
     }

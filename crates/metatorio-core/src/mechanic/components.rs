@@ -350,6 +350,7 @@ macro_rules! native_roles {
             pub modules: Option<&'a ModuleConfig>,
             pub fuel: Option<&'a Fuel>,
             pub silo: Option<&'a str>,
+            pub process: Option<&'a crate::ProcessKey>,
         }
 
         impl<'a> MechanicComponents<'a> {
@@ -360,11 +361,14 @@ macro_rules! native_roles {
                     modules: self.modules,
                     fuel: self.fuel.and_then(Option::as_ref),
                     silo: self.launch.and_then(LaunchChoice::silo),
+                    process: self.process,
                 }
             }
         }
 
         impl<'a> MechanicRefs<'a> {
+            /// Explicit fields only. The materials of a selected process
+            /// are owned by the active catalog, even at zero net demand.
             pub fn quality_ids(self) -> impl Iterator<Item = &'a IdWithQuality> {
                 let fuel = match self.fuel {
                     Some(Fuel::Item { item }) => Some(item),
