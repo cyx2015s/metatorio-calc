@@ -20,6 +20,8 @@ mod generation;
 mod witness;
 #[cfg(feature = "highs")]
 pub use generation::{GenerationLimits, PriceRound};
+#[cfg(feature = "highs")]
+pub use witness::Replay;
 mod reduction;
 mod support;
 mod units;
@@ -613,69 +615,131 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         solver: LpSolver,
         column_generation: bool,
     ) -> Result<Plan<I, A>, Error> {
-        let mut totals = vec![Sum::default(); self.rows.len()];
-        let mut gross = vec![0.; self.rows.len()];
-        let mut amounts = Sparse::default();
-        let mut max_violation = 0_f64;
-        let mut objective = Sum::default();
-        let mut gross_cost = 0.;
+        let mut primal = Primal::new(self.rows.len());
         for (n, value) in values.into_iter().enumerate() {
             if n.is_multiple_of(4096) {
                 crate::control::check_cancelled().map_err(Error::Str)?;
             }
             let (i, x) = value?;
-            if !x.is_finite() {
-                return Err(Error::Other("non-finite activity amount"));
-            }
-            max_violation = max_violation.max(-x);
-            // Some interior-point backends return tiny negative values at a
-            // bound. Revalidate rows and cost with these values projected to 0.
-            if x <= 0. || i >= self.keys.len() {
-                continue;
-            }
-            amounts.insert(self.keys[i].clone(), x);
-            objective.add(self.costs[i] * x);
-            gross_cost += (self.costs[i] * x).abs();
-            for &(j, a) in self.columns.terms(i) {
-                totals[j].add(a * x);
-                gross[j] += (a * x).abs();
+            if primal.active(x)? && i < self.keys.len() {
+                primal.add(
+                    self.keys[i].clone(),
+                    x,
+                    self.costs[i],
+                    self.columns.terms(i).iter().copied(),
+                );
             }
         }
-        let objective = objective.value();
+        if let Some(reduced) = &self.reduced {
+            reduced.validate(&primal.amounts, &self.keys)?;
+        }
+        let rows = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, (key, &row))| Ok((i, key.clone(), row)));
+        Ok(Plan {
+            snapshot: self.snapshot.clone(),
+            values: primal.finish(
+                rows,
+                cost,
+                solver,
+                column_generation,
+                submitted,
+                pricing_passes,
+            )?,
+        })
+    }
+}
+
+/// Rebuild native balances from the actual LP coefficients (one per row
+/// per column), independent of how the game supplied or priced the columns.
+struct Primal<A> {
+    totals: Vec<Sum>,
+    gross: Vec<f64>,
+    amounts: Sparse<A>,
+    objective: Sum,
+    gross_cost: f64,
+    max_violation: f64,
+}
+
+impl<A: IndexKey> Primal<A> {
+    fn new(rows: usize) -> Self {
+        Self {
+            totals: vec![Sum::default(); rows],
+            gross: vec![0.; rows],
+            amounts: Sparse::default(),
+            objective: Sum::default(),
+            gross_cost: 0.,
+            max_violation: 0.,
+        }
+    }
+
+    fn active(&mut self, x: f64) -> Result<bool, Error> {
+        if !x.is_finite() {
+            return Err(Error::Other("non-finite activity amount"));
+        }
+        // Some backends return tiny negative values at a bound. Revalidate
+        // rows and cost with these values projected to zero.
+        self.max_violation = self.max_violation.max(-x);
+        Ok(x > 0.)
+    }
+
+    fn add(&mut self, key: A, x: f64, cost: f64, terms: impl IntoIterator<Item = (usize, f64)>) {
+        self.amounts.insert(key, x);
+        self.objective.add(cost * x);
+        self.gross_cost += (cost * x).abs();
+        for (i, a) in terms {
+            self.totals[i].add(a * x);
+            self.gross[i] += (a * x).abs();
+        }
+    }
+
+    fn finish<I: IndexKey>(
+        self,
+        rows: impl IntoIterator<Item = Result<(usize, I, Row), Error>>,
+        cost: f64,
+        solver: LpSolver,
+        column_generation: bool,
+        submitted: usize,
+        pricing_passes: usize,
+    ) -> Result<PlanValues<I, A>, Error> {
+        let objective = self.objective.value();
         if !cost.is_finite()
             || !objective.is_finite()
-            || !gross_cost.is_finite()
-            || (cost - objective).abs() > 1e-7 * cost.abs().max(1.) + 8. * f64::EPSILON * gross_cost
+            || !self.gross_cost.is_finite()
+            || (cost - objective).abs()
+                > 1e-7 * cost.abs().max(1.) + 8. * f64::EPSILON * self.gross_cost
         {
             return Err(Error::Other("activity objective does not match solver"));
         }
-        if let Some(reduced) = &self.reduced {
-            reduced.validate(&amounts, &self.keys)?;
-        }
-        let mut by_key = Sparse::default();
-        for (((key, bound), sum), volume) in self.rows.iter().zip(totals).zip(gross) {
-            let total = sum.value();
-            let violation = bound.violation(total);
-            if !bound.accepts(total, volume) {
+        let mut max_violation = self.max_violation;
+        let mut totals = Sparse::default();
+        for row in rows {
+            let (i, key, bound) = row?;
+            let total = self.totals[i].value();
+            if !bound.accepts(total, self.gross[i]) {
                 return Err(Error::Str(format!(
                     "activity row {key:?} violates {bound:?}: {total}"
                 )));
             }
-            max_violation = max_violation.max(violation);
-            by_key.insert(key.clone(), total);
+            max_violation = max_violation.max(bound.violation(total));
+            if totals.insert(key, total).is_some() {
+                return Err(Error::Other("duplicate activity row key"));
+            }
         }
-        Ok(Plan {
-            snapshot: self.snapshot.clone(),
-            values: PlanValues {
-                solver,
-                column_generation,
-                cost: objective,
-                amounts,
-                totals: by_key,
-                max_violation,
-                submitted,
-                pricing_passes,
-            },
+        if totals.len() != self.totals.len() {
+            return Err(Error::Other("incomplete activity row mapping"));
+        }
+        Ok(PlanValues {
+            solver,
+            column_generation,
+            cost: objective,
+            amounts: self.amounts,
+            totals,
+            max_violation,
+            submitted,
+            pricing_passes,
         })
     }
 }

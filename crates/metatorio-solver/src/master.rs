@@ -139,6 +139,15 @@ impl Point {
         self.lookup(column, self.primal())
     }
 
+    /// Replay the same per-column coefficient reduction as admission and pricing.
+    pub(crate) fn accumulate(
+        &self,
+        sums: &mut Sums,
+        terms: impl IntoIterator<Item = (RowId, f64)>,
+    ) -> Result<(), Error> {
+        accumulate(sums, terms, self.space, self.prices.len())
+    }
+
     pub fn reduced_cost(&self, column: ColumnId) -> Result<f64, Error> {
         self.lookup(column, self.reduced_costs())
     }

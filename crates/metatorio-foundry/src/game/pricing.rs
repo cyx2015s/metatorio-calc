@@ -11,8 +11,8 @@ use crate::{Activity, Exclusion, Item, LOADER_ID, Machine, Mixer, Project, Resou
 use ecs_app::App;
 use metatorio_games::{Capability, Games, Provider, Selected};
 use metatorio_solver::{
-    CompensatedSum, Error, LpSolver,
-    activities::{Plan, PlanValues, Row},
+    Error,
+    activities::{Plan, PlanValues, Replay, Row},
     master::{
         Coverage, FamilyId, Generated, Generation, GenerationLimits, Offers, Phase, Prices,
         Pricing, Restricted,
@@ -381,50 +381,30 @@ impl<'a> Run<'a> {
             mixers,
             excluded,
         } = self;
-        let mut plan = PlanValues {
-            solver: LpSolver::Highs,
-            column_generation: true,
-            cost: result.point.cost,
-            amounts: Default::default(),
-            totals: Default::default(),
-            max_violation: 0.,
-            submitted: result.point.primal().len(),
-            pricing_passes: result.pricing_passes,
-        };
-        // The master checked all native bounds. Reconstruct balances only
-        // from used activities to report load and residuals in game units.
-        let mut totals = vec![CompensatedSum::default(); rows.bounds.len()];
+        let mut replay = Replay::new(&result);
         for (supply, column) in project.supplies.iter().zip(imports) {
-            let x = result.point.value(column)?;
-            if x != 0. {
-                totals[rows.materials[&supply.item].index()].add(x);
-                plan.amounts
-                    .insert(Activity::Import(supply.item.clone()), x);
-            }
+            replay.activity(column, || {
+                (
+                    Activity::Import(supply.item.clone()),
+                    supply.cost_per_unit,
+                    [(rows.materials[&supply.item], 1.)],
+                )
+            })?;
         }
         for (key, column) in result.columns(family)? {
-            let x = result.point.value(column)?;
-            if x != 0. {
+            replay.activity(column, || {
                 let mix = mixers[key];
-                for (row, rate) in rows.terms(mix) {
-                    totals[row.index()].add(x * rate);
-                }
-                plan.amounts
-                    .insert(Activity::Mix(mix.machine.id.clone()), x);
-            }
+                (
+                    Activity::Mix(mix.machine.id.clone()),
+                    mix.machine.cost,
+                    rows.terms(mix),
+                )
+            })?;
         }
-        if plan.amounts.values().any(|&x| x < 0.) {
-            return Err(Error::Other("negative foundry activity in master solution"));
-        }
-        for (key, row) in rows.keys() {
-            let i = row.index();
-            let total = totals[i].value();
-            if !total.is_finite() {
-                return Err(Error::Other("non-finite foundry balance"));
-            }
-            plan.max_violation = plan.max_violation.max(rows.bounds[i].violation(total));
-            plan.totals.insert(key, total);
-        }
+        let plan = replay.finish(
+            rows.keys()
+                .map(|(key, row)| (key, row, rows.bounds[row.index()])),
+        )?;
         Ok(Allocation {
             project,
             plan,

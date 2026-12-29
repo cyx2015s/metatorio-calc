@@ -70,6 +70,36 @@ fn compare(project: &Project, provider: &str) {
 }
 
 #[test]
+fn on_demand_balance_uses_the_submitted_net_coefficient_before_scaling() {
+    let mut project = order();
+    project.selected_machine = Some("mixer@1".into());
+    project.ticks_per_second = 1.try_into().unwrap();
+    project.recipe.ticks = 4.try_into().unwrap();
+    project.fuel.burn_ticks = 5.try_into().unwrap();
+    project.target_per_second = 1.5;
+    let coal = project.fuel.item.clone();
+    project.recipe.inputs[1] = Stack {
+        item: coal.clone(),
+        count: 2.try_into().unwrap(),
+    };
+
+    let allocation = project
+        .plan_on_demand(&games(), Some("scan"), Default::default())
+        .unwrap();
+    let plan = allocation.solution().plan();
+    let load = plan.amounts[&Activity::Mix("mixer@1".into())];
+    let bought = plan.amounts[&Activity::Import(coal.clone())];
+    // 2 coal per four ticks as feedstock, 1 per five as fuel. At load 3
+    // the LP uses (0.5 + 0.2) * 3, which differs from 0.5 * 3 + 0.2 * 3.
+    let per_mixer = 0.5 + 0.2;
+    assert!((load - 3.).abs() < 1e-9);
+    assert_eq!(
+        plan.totals[&Resource::Material(coal)],
+        bought - per_mixer * load
+    );
+}
+
+#[test]
 fn two_pricers_match_the_full_program_with_repeated_materials_and_real_input_prices() {
     let mut project = order();
     for (i, supply) in project.supplies.iter_mut().enumerate() {

@@ -1,12 +1,99 @@
-//! Check the optimum of an independently assembled, restricted problem
-//! against a frozen activity catalog. This is a *result* boundary, not a
-//! second scheduler. Games that never need a finite catalog can use the
-//! restricted master directly.
+//! Check a restricted optimum against either a frozen activity catalog
+//! or the submitted columns of a game's on-demand model.
 
-use super::{Error, IndexKey, LpSolver, Plan, Program};
+use super::{AIndexMap, Error, IndexKey, LpSolver, Plan, PlanValues, Primal, Program, Row, Sum};
 use crate::control::check_cancelled;
 use crate::master::Generated;
 use crate::matrix::{ColumnId, RowId};
+
+/// Replay a generation run expressed in native units with nonnegative
+/// activities. The game is responsible for the pricing certificate and for
+/// declaring the original rows and columns. This verifies the primal only.
+/// Without a frozen catalog, the result cannot claim ownership by a [Program].
+pub struct Replay<'a, A> {
+    run: &'a Generated,
+    primal: Primal<A>,
+    seen: Vec<bool>,
+    scratch: AIndexMap<usize, Sum>,
+}
+
+impl<'a, A: IndexKey> Replay<'a, A> {
+    pub fn new(run: &'a Generated) -> Self {
+        Self {
+            run,
+            primal: Primal::new(run.point.prices().as_slice().len()),
+            seen: vec![false; run.point.primal().len()],
+            scratch: AIndexMap::default(),
+        }
+    }
+
+    /// Visit every submitted column once. Only positive amounts need a
+    /// native key, cost and terms. Repeated terms are merged before scaling.
+    pub fn activity<T: IntoIterator<Item = (RowId, f64)>>(
+        &mut self,
+        column: ColumnId,
+        declare: impl FnOnce() -> (A, f64, T),
+    ) -> Result<(), Error> {
+        if column.index().is_multiple_of(4096) {
+            check_cancelled().map_err(Error::Str)?;
+        }
+        let x = generated_amount(self.run, column, &self.seen)?;
+        if self.primal.active(x)? {
+            let (key, cost, terms) = declare();
+            if self.primal.amounts.contains_key(&key) {
+                return Err(Error::Other("repeated generated activity or column"));
+            }
+            self.run.point.accumulate(&mut self.scratch, terms)?;
+            self.primal.add(
+                key,
+                x,
+                cost,
+                self.scratch.iter().map(|(&i, a)| (i, a.value())),
+            );
+        }
+        self.seen[column.index()] = true;
+        Ok(())
+    }
+
+    /// Bind all rows to their native keys and bounds in any order.
+    pub fn finish<I: IndexKey>(
+        self,
+        rows: impl IntoIterator<Item = (I, RowId, Row)>,
+    ) -> Result<PlanValues<I, A>, Error> {
+        check_cancelled().map_err(Error::Str)?;
+        if self.seen.contains(&false) {
+            return Err(Error::Other("incomplete generated activity mapping"));
+        }
+        let prices = self.run.point.prices();
+        let mut seen = vec![false; prices.as_slice().len()];
+        let rows = rows.into_iter().map(|(key, row, bound)| {
+            prices.get(row)?;
+            if !bound.rhs().is_finite() || std::mem::replace(&mut seen[row.index()], true) {
+                return Err(Error::Other("invalid or repeated generated row"));
+            }
+            Ok((row.index(), key, bound))
+        });
+        self.primal.finish(
+            rows,
+            self.run.point.cost,
+            LpSolver::Highs,
+            true,
+            self.seen.len(),
+            self.run.pricing_passes,
+        )
+    }
+}
+
+fn generated_amount(run: &Generated, column: ColumnId, seen: &[bool]) -> Result<f64, Error> {
+    let x = run.point.value(column)?;
+    if seen[column.index()] {
+        return Err(Error::Other("repeated generated activity or column"));
+    }
+    if x < -1e-7 {
+        return Err(Error::Other("negative activity amount"));
+    }
+    Ok(x)
+}
 
 impl<I: IndexKey, A: IndexKey> Program<I, A> {
     /// Accept a game-specific generation run in the original row and column
@@ -49,19 +136,15 @@ impl<I: IndexKey, A: IndexKey> Program<I, A> {
         let mut mapped = vec![false; self.keys.len()];
         let mut seen = vec![false; submitted];
         let values = columns.into_iter().map(|(key, column)| {
-            let x = point.value(column)?;
+            let x = generated_amount(run, column, &seen)?;
             let i = self
                 .keys
                 .get_index_of(&key)
                 .ok_or(Error::Other("unknown generated activity"))?;
-            if std::mem::replace(&mut mapped[i], true)
-                || std::mem::replace(&mut seen[column.index()], true)
-            {
+            if std::mem::replace(&mut mapped[i], true) {
                 return Err(Error::Other("repeated generated activity or column"));
             }
-            if x < -1e-7 {
-                return Err(Error::Other("negative activity amount"));
-            }
+            seen[column.index()] = true;
             Ok((i, x))
         });
         let plan = self.verify_primal(
