@@ -1129,6 +1129,12 @@ macro_rules! ty {
 /// fire_flicker_enabled 与计算无关 → 完全跳过。
 pub const DEFAULT_FIELD_RULES: &[FieldRule] = &[
     ty!("FluidBox", "production_type", "String"),
+    // Retain missing vs explicitly empty lists and index the directions once.
+    ty!(
+        "CraftingMachinePrototype",
+        "fluid_boxes",
+        "crate::crafting::FluidBoxes"
+    ),
     ty!("BoilerPrototype", "mode", "crate::types::BoilerMode"),
     skip!("BoilerPrototype", "fire_flicker_enabled"),
     skip!("EntityPrototype", "map_color"),

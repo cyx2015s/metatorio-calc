@@ -360,11 +360,57 @@ fn default_affected_by_quality() -> bool {
     true
 }
 
+/// Both FluidIngredientPrototype and FluidProductPrototype use this shape.
+/// Zero means automatic. Optional boxes only apply to a fixed primary box.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct FluidBoxClaim {
+    #[serde(
+        default,
+        deserialize_with = "read_box_index",
+        skip_serializing_if = "automatic_box"
+    )]
+    pub fluidbox_index: u32,
+    #[serde(
+        default,
+        deserialize_with = "read_optional_boxes",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub optional_fluidbox_indexes: Vec<u32>,
+}
+
+fn automatic_box(index: &u32) -> bool {
+    *index == 0
+}
+
+// Lua may print an integer as 2.0. A fractional index cannot be rounded
+// safely: truncation could silently select an unrelated pipe.
+fn box_index<E: serde::de::Error>(value: f64) -> Result<u32, E> {
+    let index = value as u32;
+    if f64::from(index) == value {
+        Ok(index)
+    } else {
+        Err(E::custom("fluidbox index must be a uint32"))
+    }
+}
+
+fn read_box_index<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    box_index(serde::Deserialize::deserialize(d)?)
+}
+
+fn read_optional_boxes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u32>, D::Error> {
+    crate::lenient::de_vec_lenient::<f64, _>(d)?
+        .into_iter()
+        .map(box_index)
+        .collect()
+}
+
 /// 流体产物/原料数据（`Product::Fluid`）。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct FluidProduct {
     pub name: String,
+    #[serde(default, flatten)]
+    pub boxes: FluidBoxClaim,
     pub amount: Option<f64>,
     #[serde(deserialize_with = "crate::lenient::de_scalar")]
     pub amount_min: Option<f64>,
@@ -546,6 +592,8 @@ pub struct ItemIngredient {
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FluidIngredient {
     pub name: String,
+    #[serde(default, flatten)]
+    pub boxes: FluidBoxClaim,
     pub amount: f64,
     pub temperature: Option<f64>,
     pub minimum_temperature: Option<f64>,

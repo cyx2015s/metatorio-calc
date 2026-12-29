@@ -310,8 +310,27 @@ fn fixed_recipe_and_partial_legacy_prototypes_do_not_turn_into_blanket_exclusion
 
 #[test]
 #[ignore = "checks every recipe and machine pair in both repository dumps"]
-fn dump_differential_only_excludes_other_fixed_recipes() {
+fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
     use metatorio_data::{AssemblingMachineComponent, CraftingMachineComponent, RecipeComponent};
+    // Independent oracle for the two dumps. There are no optional assignments,
+    // duplicate fixed claims or bidirectional boxes in these particular assets.
+    fn required(entries: &Value) -> usize {
+        let mut fixed = std::collections::BTreeSet::new();
+        let mut count = 0;
+        for fluid in entries
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["type"] == "fluid")
+        {
+            assert!(fluid["optional_fluidbox_indexes"].is_null());
+            count += 1;
+            if let Some(i) = fluid["fluidbox_index"].as_u64().filter(|i| *i != 0) {
+                assert!(fixed.insert(i as usize));
+            }
+        }
+        count.max(fixed.last().copied().unwrap_or_default())
+    }
     for file in ["data-raw-dump.json", "data-raw-dump-heavily-modded.json"] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets")
@@ -320,23 +339,40 @@ fn dump_differential_only_excludes_other_fixed_recipes() {
         let store = PrototypeStore::load(&raw).unwrap();
         let crafters: Vec<_> = store
             .group(PrototypeGroup::Entity)
-            .filter_map(|r| Some((r, r.component::<CraftingMachineComponent>()?)))
+            .filter_map(|r| {
+                let component = r.component::<CraftingMachineComponent>()?;
+                let boxes = &raw[&r.type_][&r.name]["fluid_boxes"];
+                let mut inputs = 0;
+                // Incomplete extracts only require positive evidence for inlets.
+                let mut outputs = if boxes.is_null() { usize::MAX } else { 0 };
+                for b in boxes.as_array().into_iter().flatten() {
+                    match b["production_type"].as_str() {
+                        Some("input") => inputs += 1,
+                        Some("output") => outputs += 1,
+                        other => panic!("unexpected storage {other:?}"),
+                    }
+                }
+                Some((r, component, inputs, outputs))
+            })
             .collect();
-        let (mut pairs, mut kept, mut removed) = (0, 0, 0);
+        let (mut pairs, mut kept, mut removed, mut blocked) = (0, 0, 0, 0);
         for recipe in store.group(PrototypeGroup::Recipe) {
             let component = recipe.component::<RecipeComponent>().unwrap();
-            let required = component
+            let source = &raw["recipe"][&recipe.name];
+            let inputs = required(&source["ingredients"]);
+            let outputs = required(&source["results"]);
+            let categories = component
                 .categories
                 .clone()
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| vec!["crafting".into()]);
-            for &(machine, component_m) in &crafters {
+            for &(machine, component_m, in_slots, out_slots) in &crafters {
                 pairs += 1;
-                let old = component_m
+                let category = component_m
                     .crafting_categories
                     .iter()
-                    .any(|c| required.contains(c))
-                    && component_m.supports_recipe_fluid_input(component);
+                    .any(|c| categories.contains(c));
+                let fits = inputs <= in_slots && outputs <= out_slots;
                 let eligible = machine
                     .candidate_for_recipe(&recipe.name, component)
                     .is_some();
@@ -345,22 +381,24 @@ fn dump_differential_only_excludes_other_fixed_recipes() {
                     .is_some_and(|m| !m.fixed_recipe.is_empty() && m.fixed_recipe != recipe.name);
                 assert_eq!(
                     eligible,
-                    old && !fixed_other,
+                    category && fits && !fixed_other,
                     "{file}: {} / {}",
                     machine.name,
                     recipe.name
                 );
                 kept += usize::from(eligible);
-                removed += usize::from(old && !eligible);
+                removed += usize::from(category && fits && fixed_other);
+                blocked += usize::from(category && !fixed_other && in_slots > 0 && !fits);
             }
         }
         assert!(kept > 0);
         if file.contains("modded") {
             assert!(removed > 0);
+            assert!(blocked > 0);
             modules::check_core_miner(&store);
         }
         eprintln!(
-            "{file}: checked {pairs} pairs, retained {kept}, excluded {removed} non-preset recipes"
+            "{file}: checked {pairs} pairs, retained {kept}, excluded {removed} non-preset recipes and {blocked} incompatible with present fluid slots"
         );
     }
 }

@@ -1,8 +1,11 @@
-//! 供编辑、枚举与展开共用的配方输入能力判定。
+//! 供编辑、枚举与展开共用的配方设备能力判定。
+mod slots;
+pub use crate::types::FluidBoxClaim;
 use crate::{
     AssemblingMachineComponent, CraftingMachineComponent, MiningDrillComponent, RecipeComponent,
-    ResourceEntityComponent, store::PrototypeRecord, types::Ingredient,
+    ResourceEntityComponent, store::PrototypeRecord,
 };
+pub use slots::{FluidBoxes, FluidSlotError, assign_fluid_boxes};
 
 impl RecipeComponent {
     /// Factorio 2.1.22 RecipePrototype.categories, after 2.0 normalization.
@@ -16,9 +19,7 @@ impl RecipeComponent {
     }
 
     pub fn requires_fluid_input(&self) -> bool {
-        self.ingredients
-            .iter()
-            .any(|ingredient| matches!(ingredient, Ingredient::Fluid(_)))
+        self.fluid_inputs().next().is_some()
     }
 }
 
@@ -28,6 +29,9 @@ pub enum RecipeMismatch<'a> {
     Category,
     Fixed(&'a str),
     FluidInput,
+    InputSlots(FluidSlotError),
+    OutputSlots(FluidSlotError),
+    SharedSlot,
 }
 
 impl<'w> PrototypeRecord<'w> {
@@ -56,9 +60,7 @@ impl<'w> PrototypeRecord<'w> {
         {
             return Err(RecipeMismatch::Fixed(&assembler.fixed_recipe));
         }
-        if !machine.supports_recipe_fluid_input(recipe) {
-            return Err(RecipeMismatch::FluidInput);
-        }
+        machine.check_recipe_fluids(recipe)?;
         Ok(machine)
     }
 
@@ -119,25 +121,8 @@ mod tests {
             (json!([{"production_type":"input-output"}]), true),
         ] {
             let machine: CraftingMachineComponent=serde_json::from_value(json!({"fluid_boxes":boxes,"energy_source":{"type":"fluid","fluid_box":{"production_type":"input"}}})).unwrap();
-            assert_eq!(machine.supports_recipe_fluid_input(&fluid), expected);
-            assert!(machine.supports_recipe_fluid_input(&solid));
+            assert_eq!(machine.check_recipe_fluids(&fluid).is_ok(), expected);
+            assert!(machine.check_recipe_fluids(&solid).is_ok());
         }
-    }
-}
-
-impl CraftingMachineComponent {
-    /// 只统计配方自身的流体槽；流体能源属于独立的燃料系统。
-    /// 原型默认 `production_type` 为 `"none"`，而非 `"input"`。
-    pub fn supports_fluid_input(&self) -> bool {
-        self.fluid_boxes.iter().any(|fluid_box| {
-            matches!(
-                fluid_box.production_type.as_deref(),
-                Some("input" | "input-output")
-            )
-        })
-    }
-
-    pub fn supports_recipe_fluid_input(&self, recipe: &RecipeComponent) -> bool {
-        !recipe.requires_fluid_input() || self.supports_fluid_input()
     }
 }

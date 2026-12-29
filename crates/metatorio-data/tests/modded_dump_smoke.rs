@@ -6,7 +6,8 @@
 //! 加载失败的条目会汇总在 `LoadError` 中并断言为空——新增 mod 污染形态时在此暴露。
 
 use metatorio_data::{
-    CraftingMachineComponent,
+    CraftingMachineComponent, RecipeComponent,
+    crafting::{FluidSlotError, RecipeMismatch},
     store::{PrototypeGroup, PrototypeStore},
 };
 use serde_json::Value;
@@ -57,6 +58,21 @@ fn zero_for_an_optional_table_is_read_as_unset() {
 fn heavily_modded_dump_loads_all_concerned_prototypes() {
     let dump = load_dump();
     let store = PrototypeStore::load(&dump).expect("modded dump 加载失败（详见 LoadError）");
+
+    let name = "se-kr-fertilizer-with-nutrients";
+    let recipe = store
+        .get(PrototypeGroup::Recipe, name)
+        .unwrap()
+        .component::<RecipeComponent>()
+        .unwrap();
+    let plant = store.entity("chemical-plant").unwrap();
+    assert!(matches!(
+        plant.recipe_machine(name, recipe),
+        Err(RecipeMismatch::InputSlots(FluidSlotError::Capacity {
+            required: 3,
+            available: 2,
+        }))
+    ));
 
     eprintln!(
         "modded dump 冒烟：共 {} 条原型记录（Entity {} / Item {} / Other {}）",
