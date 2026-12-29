@@ -11,6 +11,7 @@ pub mod order;
 #[cfg(feature = "highs")]
 pub mod pricing;
 pub mod report;
+#[cfg(any(feature = "browser", feature = "editors"))]
 pub mod tools;
 pub mod vanilla;
 
@@ -50,23 +51,19 @@ pub fn install_core(app: &mut App) {
 
 pub fn install(app: &mut App) {
     install_core(app);
+    #[cfg(any(feature = "browser", feature = "editors"))]
     tools::install(app);
 }
 
 pub struct Document {
     games: Games,
     families: Arc<Families>,
+    offers: Arc<[report::Offer]>,
     catalog: Arc<Catalog>,
     project: Project,
 }
 
 impl Document {
-    pub fn view(&self, plan: &model::Answer) -> metatorio_games::ReportView {
-        let mut view = plan.view();
-        tools::offer(self, plan, &mut view);
-        view
-    }
-
     pub fn project(&self) -> &Project {
         &self.project
     }
@@ -107,7 +104,7 @@ impl metatorio_games::Document for Document {
 
     fn open(
         games: &Games,
-        _: &mut Slots<'_>,
+        imports: &mut Slots<'_>,
         source: Source<'_>,
         _: Empty,
     ) -> Result<Self, String> {
@@ -117,6 +114,7 @@ impl metatorio_games::Document for Document {
         Self {
             games: games.clone(),
             families: Arc::new(Families::load(games)?),
+            offers: imports.take::<report::Offer>().into(),
             catalog: Arc::new(catalog),
             project: Project::new(file),
         }
@@ -164,6 +162,7 @@ impl Editable for Document {
         Self {
             games: self.games.clone(),
             families: self.families.clone(),
+            offers: self.offers.clone(),
             catalog: self.catalog.clone(),
             project,
         }

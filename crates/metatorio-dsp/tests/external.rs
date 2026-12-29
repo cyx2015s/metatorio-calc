@@ -1,10 +1,8 @@
 //! A game contributor built independently of all vanilla mechanisms and
 //! the installation parser. IDs and quantities are entirely synthetic.
 use ecs_app::App;
-use metatorio_dsp::{
-    Document,
-    mechanism::{self, Capacity, Context, Direction, Draw, Mechanism, Port, Process},
-    order::{Supply, Target},
+use metatorio_dsp::mechanism::{
+    self, Capacity, Context, Direction, Draw, Mechanism, Port, Process,
 };
 use metatorio_games::{Games, Provider, Session, Source};
 use schemars::JsonSchema;
@@ -106,9 +104,7 @@ impl Mechanism for Jet {
 }
 
 fn application(jet: Jet) -> App {
-    let mut app = App::new()
-        .add(metatorio_dsp::contracts)
-        .add(metatorio_dsp::tools::install);
+    let mut app = App::new().add(metatorio_dsp::contracts);
     app.provide::<Provider>(mechanism::provider(
         "jet",
         "Spray",
@@ -125,8 +121,58 @@ fn games() -> Games {
 }
 
 #[test]
+fn discovery_tracks_the_host_and_compiled_tool_set() {
+    let shipped = App::new()
+        .add(metatorio_dsp::install)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let core = App::new()
+        .add(metatorio_dsp::install_core)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let installed =
+        |g: &Games, id: &str| g.descriptors()[0].capabilities.iter().any(|c| c.id == id);
+    assert_eq!(installed(&shipped, "catalog"), cfg!(feature = "browser"));
+    assert!(!installed(&core, "catalog"));
+    for id in ["trade", "parameters", "adopt"] {
+        assert_eq!(installed(&shipped, id), cfg!(feature = "editors"));
+        assert!(!installed(&core, id));
+    }
+}
+
+#[cfg(feature = "browser")]
+#[test]
+fn a_catalog_alone_does_not_install_editors() {
+    use metatorio_dsp::tools::browser;
+    use metatorio_games::Preference;
+    let mut g = application(Jet::default())
+        .add(browser::install)
+        .try_finish(Games::assemble)
+        .unwrap();
+    assert!(g.descriptors()[0].capabilities.iter().all(|c| !c.editor));
+    let read = |g: &Games| {
+        open(g, project())
+            .unwrap()
+            .run(Some("catalog"), None, r#"{"query":"Part 4"}"#)
+    };
+    assert_eq!(read(&g).unwrap().result["items"][0]["item"]["id"], 4);
+    g.set_preference("dsp", "catalog", Preference::Disabled)
+        .unwrap();
+    assert!(read(&g).is_err());
+    assert!(open(&g, project()).unwrap().save().is_ok());
+}
+
+#[cfg(feature = "editors")]
+#[test]
 fn rejected_edits_and_noops_leave_the_original_world_unchanged() {
-    let g = games();
+    use metatorio_dsp::{
+        Document,
+        order::{Supply, Target},
+    };
+    let g = application(Jet::default())
+        .add(metatorio_dsp::tools::trade::install)
+        .try_finish(Games::assemble)
+        .unwrap();
     let session = open(&g, project()).unwrap();
     let doc = session.read::<Document>().unwrap();
     let entity = doc.project().world().iter::<Target>().next().unwrap().0;
@@ -250,6 +296,10 @@ fn manual_run_respects_machine_seconds_and_keeps_the_return_loop() {
 }
 
 #[cfg(feature = "highs")]
+#[path = "external/actions.rs"]
+mod actions;
+
+#[cfg(feature = "highs")]
 mod pricing {
     use super::*;
     use metatorio_dsp::pricing::Pricing;
@@ -262,7 +312,11 @@ mod pricing {
     fn independent_reverse_scan_respects_shared_cap_machine_limit_and_replay() {
         let calls = Arc::new(AtomicUsize::new(0));
         let heard = calls.clone();
-        let mut app = application(Jet::default());
+        #[cfg(not(feature = "editors"))]
+        use super::actions::install;
+        #[cfg(feature = "editors")]
+        use metatorio_dsp::tools::adopt::install;
+        let mut app = application(Jet::default()).add(install);
         app.provide::<Provider>(
             Provider::new::<Pricing>(
                 "reverse",

@@ -1,7 +1,76 @@
 //! Display-only projections. Keep the mathematical report in native units
 //! and format the requested preview in one place for both UIs.
-use crate::model::Answer;
-use metatorio_games::ReportView;
+use crate::{Document, model::Answer};
+use ecs_app::Slot;
+use metatorio_games::{Editor, ReportView, Selected, Service};
+use std::sync::Arc;
+
+type Suggest = dyn Fn(&Document, &Answer, &mut ReportView) -> Result<(), String> + Send + Sync;
+
+#[derive(Clone)]
+pub(crate) struct Offer(Arc<Suggest>);
+impl Slot for Offer {
+    type Item = Self;
+}
+
+/// Register a normal editor that can also suggest a change for an existing
+/// result. The function sees the selected implementation and borrows the
+/// original answer. It cannot change the report or publish an edit itself.
+/// No callback runs for a raw solve, a disabled editor or an explicit-only
+/// provider. The user still has to apply the change to the original ticket.
+pub fn plan_editor<C: Editor<Document = Document>>(
+    label: impl Into<String>,
+    description: impl Into<String>,
+    suggest: impl Fn(
+        &Document,
+        &Answer,
+        &Selected<'_, C>,
+    ) -> Result<Option<(String, C::Change)>, String>
+    + Send
+    + Sync
+    + 'static,
+) -> Service
+where
+    C::Change: serde::Serialize,
+{
+    let offer = Offer(Arc::new(move |doc, plan, view| {
+        if let Some(editor) = doc.games.preferred::<C>()?
+            && let Some((label, change)) = suggest(doc, plan, &editor)?
+        {
+            view.propose(editor, label, &change);
+        }
+        Ok(())
+    }));
+    Service::editor::<C>(label, description)
+        .prepare(move |slots| slots.provide::<Offer>(offer.clone()))
+}
+
+impl Document {
+    /// Shared by the base solve and analyses of the same native plan.
+    pub fn view(&self, plan: &Answer) -> ReportView {
+        let mut view = plan.view();
+        for offer in self.offers.iter() {
+            let mut candidate = ReportView::default();
+            if let Err(error) = (offer.0)(self, plan, &mut candidate) {
+                view.notes.push(format!("无法生成建议修改，{error}"));
+                continue;
+            }
+            view.notes.extend(candidate.notes);
+            if let Some(edit) = candidate.edit {
+                // One action fits the current host. Never turn registration
+                // order into an implicit choice between unrelated editors.
+                if view.edit.is_some() {
+                    view.edit = None;
+                    view.notes
+                        .push("多个编辑器提出修改，请在宿主中选择要启用的编辑器。".into());
+                    break;
+                }
+                view.edit = Some(edit);
+            }
+        }
+        view
+    }
+}
 
 pub fn number(x: f64) -> String {
     if x != 0. && !(0.0001..1e9).contains(&x.abs()) {

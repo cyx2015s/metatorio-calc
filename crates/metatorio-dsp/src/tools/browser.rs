@@ -260,11 +260,15 @@ impl Matches<'_> {
     }
 }
 
-pub fn install(app: &mut App) {
-    app.provide::<Service>(Service::command::<CatalogBrowser>(
+pub fn service() -> Service {
+    Service::command::<CatalogBrowser>(
         "原型查询",
         "按名称或编号查找工艺、设备、矿脉、解锁科技和扩展参数",
-    ));
+    )
+}
+
+pub fn install(app: &mut App) {
+    app.provide::<Service>(service());
     app.provide::<Provider>(
         Provider::new::<CatalogBrowser>(
             "vanilla",

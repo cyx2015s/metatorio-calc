@@ -4,6 +4,10 @@ use metatorio_games::{Games, Session, Source};
 use serde_json::{Value, json};
 
 fn order() -> Session {
+    order_with(App::new().add(metatorio_dsp::install))
+}
+
+fn order_with(app: App) -> Session {
     let items = (1..=7)
         .map(|id| json!({"id":id,"name":format!("item {id}"),"stack":20,"fluid":false,"productive":id == 1}))
         .collect::<Vec<_>>();
@@ -20,9 +24,7 @@ fn order() -> Session {
         "fractionation":[]
     })).unwrap();
     let file = json!({"targets":[{"item":2,"per_second":5}],"supplies":[{"item":1,"cost":10},{"item":5,"cost":6}]});
-    App::new()
-        .add(metatorio_dsp::install)
-        .add(metatorio_dsp_logistics::install)
+    app.add(metatorio_dsp_logistics::install)
         .try_finish(Games::assemble)
         .unwrap()
         .open(
@@ -48,6 +50,45 @@ fn settings(s: &Session) -> Value {
 
 fn activate(s: &Session) -> Session {
     edit(s, json!({"mode":"extra","agent":"5","belt":"3"})).unwrap()
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn delivery_reuses_the_same_optional_editor_and_keeps_the_plan_without_it() {
+    let solve = r#"{"automatic":true}"#;
+    let request = r#"{"solve":{"automatic":true},"transport":{"belt":3}}"#;
+    let analysis = |s: &Session| s.query(Some("transport"), None, request).unwrap();
+    let bare = activate(&order_with(App::new().add(metatorio_dsp::install_core)));
+    let plain = analysis(&bare);
+    assert!(plain.view.unwrap().edit.is_none());
+    let plan = bare.run(None, None, solve).unwrap().result;
+    let raw: Value = serde_json::from_str(&plain.raw).unwrap();
+    assert_eq!(raw["result"]["plan"], plan);
+
+    #[cfg(feature = "editors")]
+    {
+        let rich = activate(&order());
+        let delivery = analysis(&rich);
+        assert_eq!(plain.raw, delivery.raw);
+        let action = delivery.view.unwrap().edit.unwrap();
+        let basic = rich
+            .query(None, None, solve)
+            .unwrap()
+            .view
+            .unwrap()
+            .edit
+            .unwrap();
+        assert_eq!(action.input, basic.input);
+        assert_eq!(action.provider, basic.provider);
+        assert_eq!(action.capability, basic.capability);
+        let changed = rich
+            .edited(&action.capability, Some(&action.provider), &action.input)
+            .unwrap()
+            .unwrap();
+        let replay = changed.run(None, None, "{}").unwrap().result;
+        assert_eq!(replay["objective"], plan["objective"]);
+        assert_eq!(replay["balances"], plan["balances"]);
+    }
 }
 
 #[test]

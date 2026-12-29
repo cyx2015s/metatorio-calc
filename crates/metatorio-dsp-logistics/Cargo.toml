@@ -7,7 +7,10 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["highs"]
+default = ["highs", "tools"]
+tools = ["browser", "editors"]
+browser = ["metatorio-dsp/browser"]
+editors = ["metatorio-dsp/editors"]
 highs = ["metatorio-dsp/highs"]
 microlp = ["metatorio-dsp/microlp"]
 installation = ["metatorio-dsp/installation"]
@@ -35,4 +38,8 @@ required-features = ["cli"]
 
 [[example]]
 name = "feeder"
-required-features = ["cli"]
+required-features = ["cli", "editors"]
+
+[[test]]
+name = "feeder"
+required-features = ["editors"]

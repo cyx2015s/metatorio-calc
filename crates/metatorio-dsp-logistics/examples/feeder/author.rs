@@ -10,7 +10,7 @@ use metatorio_dsp::{
     constraint::{Constraints, Definition},
     mechanism::Capacity,
     order::Change,
-    tools::Parameters,
+    tools::parameters::Parameters,
 };
 use metatorio_dsp_logistics::{
     Transport,

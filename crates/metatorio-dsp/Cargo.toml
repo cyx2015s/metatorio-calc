@@ -7,8 +7,11 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["highs", "installation"]
+default = ["highs", "installation", "tools"]
 installation = []
+tools = ["browser", "editors"]
+browser = []
+editors = []
 microlp = ["metatorio-solver/microlp"]
 highs = ["metatorio-solver/highs"]
 soplex = ["metatorio-solver/soplex"]
@@ -29,3 +32,7 @@ schemars = "1"
 [[example]]
 name = "dsp"
 required-features = ["cli"]
+
+[[test]]
+name = "patch"
+required-features = ["editors"]

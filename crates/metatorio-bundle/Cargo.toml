@@ -24,7 +24,9 @@ insights = ["factorio", "dep:metatorio-insights"]
 foundry = ["dep:metatorio-foundry"]
 foundry-layout = ["foundry", "dep:metatorio-foundry-layout"]
 dsp = ["dep:metatorio-dsp", "metatorio-dsp/installation"]
-dsp-logistics = ["dsp", "dep:metatorio-dsp-logistics"]
+dsp-tools = ["dsp", "metatorio-dsp/tools"]
+# Desktop and CLI preset. The logistics crate itself needs no stock editor.
+dsp-logistics = ["dsp-tools", "dep:metatorio-dsp-logistics"]
 
 highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-runtime?/highs", "metatorio-blueprint?/highs", "metatorio-activity-io?/highs"]
 microlp = ["metatorio-dsp?/microlp", "metatorio-foundry?/microlp", "metatorio-runtime?/microlp", "metatorio-activity-io?/microlp"]

@@ -141,11 +141,12 @@ fn edit(doc: &Document, draft: &mut Draft, trade: Trade) -> Result<(), String> {
     Ok(())
 }
 
+pub fn service() -> Service {
+    Service::editor::<Boundary>("交付与外供", "按物品设置需求、购买或余量，其他物品保持原样")
+}
+
 pub fn install(app: &mut App) {
-    app.provide::<Service>(Service::editor::<Boundary>(
-        "交付与外供",
-        "按物品设置需求、购买或余量，其他物品保持原样",
-    ));
+    app.provide::<Service>(service());
     app.provide::<Provider>(
         Provider::new::<Boundary>(
             "item",
