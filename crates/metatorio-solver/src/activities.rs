@@ -21,6 +21,7 @@ mod witness;
 #[cfg(feature = "highs")]
 pub use generation::{GenerationLimits, PriceRound};
 mod reduction;
+mod support;
 mod units;
 
 pub use crate::matrix::Row;
