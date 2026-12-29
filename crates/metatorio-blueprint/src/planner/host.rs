@@ -129,7 +129,7 @@ fn accept(
     let boundary = if !c.plan.installations.is_empty() {
         equipment::measure(&mut c, options)?;
         equipment::assess(demand, &mut c)?;
-        c.plan.circuits = utility::circuits(&c.blueprint, &c.plan, options, ports)?;
+        c.plan.circuits = utility::circuits(&c.blueprint, &c.plan, options, ports, store)?;
         let mut incoming = HashSet::new();
         for circuit in &c.plan.circuits {
             if circuit.rate < 0. {

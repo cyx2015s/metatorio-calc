@@ -644,7 +644,7 @@ pub(crate) fn check(
             return Err(format!("独立设备区出现未分配的设备 #{}", e.entity_number));
         }
     }
-    if super::utility::circuits(bp, plan, options, registry)? != plan.circuits {
+    if super::utility::circuits(bp, plan, options, registry, store)? != plan.circuits {
         return Err("独立设备区的流体接点或负载与导出时不同。".into());
     }
     Ok(())

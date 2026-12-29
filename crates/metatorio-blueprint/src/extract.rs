@@ -1166,10 +1166,14 @@ pub(crate) fn physical_rows<'a>(
     mut active: Vec<crate::ProductionRow<'a>>,
     factory: &FactoryFrame,
     balances: &[metatorio_runtime::solve::FlowBalance],
+    witness: Option<(
+        &metatorio_runtime::boundary::FactoryBoundary,
+        &[metatorio_runtime::solve::ResourceTransfer],
+    )>,
     ctx: &Context<'_>,
 ) -> Result<PhysicalRows<'a>, ExtractError> {
     let mut fuel_assignments = Vec::new();
-    fuel::restore_fluid_inputs(&mut active, ctx, &mut fuel_assignments)?;
+    fuel::restore_fluid_inputs(&mut active, witness, ctx, &mut fuel_assignments)?;
     let inferred_fuels = fuel::assign(&mut active, factory, balances, ctx, &mut fuel_assignments)?;
     Ok(PhysicalRows {
         rows: active,

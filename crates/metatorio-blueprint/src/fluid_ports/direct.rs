@@ -90,27 +90,31 @@ fn parse(raw: &Value, role: PortRole, output: bool) -> Option<DeviceBox> {
 }
 
 pub(super) fn load(dump: &Value) -> HashMap<String, Vec<DeviceBox>> {
-    let mut result: HashMap<_, _> = ["generator", "boiler"]
-        .into_iter()
-        .filter_map(|cat| dump[cat].as_object())
-        .flatten()
-        .filter_map(|(name, raw)| {
+    let mut result = HashMap::new();
+    for cat in ["generator", "boiler"] {
+        let Some(devices) = dump[cat].as_object() else {
+            continue;
+        };
+        result.extend(devices.iter().filter_map(|(name, raw)| {
             let mut boxes = Vec::new();
-            let mut add = |device: &Value, role| -> Option<()> {
+            let mut add = |device: &Value, role, separate: bool| -> Option<()> {
                 boxes.push(parse(&device["fluid_box"], role, false)?);
-                if let Some(out) = device.get("output_fluid_box") {
+                if separate && let Some(out) = device.get("output_fluid_box") {
                     boxes.push(parse(out, role, true)?);
                 }
                 Some(())
             };
-            add(raw, PortRole::Operation)?;
+            // BoilerPrototype requires an output_fluid_box even when it is
+            // unused. In-box heating is the default if mode is absent.
+            let separate = cat != "boiler" || raw["mode"] == "output-to-separate-pipe";
+            add(raw, PortRole::Operation, separate)?;
             let source = &raw["energy_source"];
             if source["type"] == "fluid" {
-                add(source, PortRole::Fuel)?;
+                add(source, PortRole::Fuel, true)?;
             }
             Some((name.clone(), boxes))
-        })
-        .collect();
+        }));
+    }
     // Burner generators use item fuel and have no fluid connection. Record
     // the positive evidence, distinct from an unsupported/unknown port.
     if let Some(raw) = dump["burner-generator"].as_object() {

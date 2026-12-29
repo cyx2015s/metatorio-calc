@@ -269,7 +269,13 @@ impl<'a> ProductionDemand<'a> {
         let ctx = Context::new(store, game);
         let rows = expanded_rows(factory, mechanics, &ctx)?;
         let unplaced_heat = Self::cooling_watts(&rows, flows, transfers)?;
-        let mut active = physical_rows(rows, factory, flows, &ctx)?;
+        let mut active = physical_rows(
+            rows,
+            factory,
+            flows,
+            settlement.as_ref().zip(transfers),
+            &ctx,
+        )?;
         for row in &mut active.rows {
             row.finish()?;
         }
@@ -473,7 +479,7 @@ impl PortBalance {
 
 impl ProductionDemand<'_> {
     // Rebinding a wildcard energy inlet to a named fluid removes *both*
-    // heat ports. Check them before that substitution, while each signed
+    // energy ports. Check them before that substitution, while each signed
     // machine contribution and each named-to-wildcard edge is observable.
     fn cooling_watts(
         rows: &[ProductionRow<'_>],
@@ -481,16 +487,21 @@ impl ProductionDemand<'_> {
         transfers: Option<&[ResourceTransfer]>,
     ) -> Result<Option<f64>, ExtractError> {
         use ExtractError::TargetBalance as invalid;
-        let mut heat = AIndexMap::<&str, PortBalance>::default();
+        let mut energy = AIndexMap::<DualVar, PortBalance>::default();
+        // Status-only geometry fixtures lack transfer receipts. Only the
+        // heat residual is used there, as an estimate of unplaced cooling.
+        let tracked = |key: &DualVar| {
+            matches!(key, DualVar::FluidHeat { .. })
+                || transfers.is_some() && matches!(key, DualVar::FluidFuel { .. })
+        };
         for balance in balances {
-            if let DualVar::FluidHeat { filter } = &balance.flow {
-                heat.entry(filter).or_default().solved = Some(balance.amount);
+            if tracked(&balance.flow) {
+                energy.entry(balance.flow.clone()).or_default().solved = Some(balance.amount);
             }
         }
-        let mut add = |filter, rate| heat.entry(filter).or_default().add(rate);
         for (flow, rate) in rows.iter().flat_map(ProductionRow::ports) {
-            if let DualVar::FluidHeat { filter } = flow {
-                add(filter, rate);
+            if tracked(flow) {
+                energy.entry(flow.clone()).or_default().add(rate);
             }
         }
         let mut cooling = CompensatedSum::default();
@@ -499,22 +510,27 @@ impl ProductionDemand<'_> {
             // of each column. Never coalesce two endpoint columns first.
             match (&edge.from, &edge.to) {
                 (DualVar::Fluid { name, .. }, _) if edge.released_heat_watts > 0. => {
-                    add(name, edge.released_heat_watts);
+                    energy
+                        .entry(DualVar::FluidHeat {
+                            filter: name.clone(),
+                        })
+                        .or_default()
+                        .add(edge.released_heat_watts);
                     cooling.add(edge.released_heat_watts);
                 }
-                (DualVar::FluidHeat { filter: a }, DualVar::FluidHeat { filter: b }) => {
-                    add(a, -edge.amount);
-                    add(b, edge.amount);
+                (a, b) if tracked(a) && tracked(b) => {
+                    energy.entry(a.clone()).or_default().add(-edge.amount);
+                    energy.entry(b.clone()).or_default().add(edge.amount);
                 }
                 _ => {}
             }
         }
         #[cfg(test)]
         let mut scale = 0.;
-        for (filter, port) in heat {
+        for (key, port) in energy {
             let q = port.net.value();
             if !q.is_finite() || !port.gross.is_finite() {
-                return Err(invalid(format!("流体 {filter:?} 的热量汇总溢出")));
+                return Err(invalid(format!("流体供能 {key:?} 的功率汇总溢出")));
             }
             #[cfg(test)]
             if transfers.is_none() {
@@ -528,8 +544,13 @@ impl ProductionDemand<'_> {
             }
             let solved = port.solved.unwrap_or_default();
             if !port.agrees(q, solved) {
+                let origin = if matches!(key, DualVar::FluidHeat { .. }) {
+                    "换热与降温"
+                } else {
+                    "燃烧与燃料转换"
+                };
                 return Err(invalid(format!(
-                    "流体 {filter:?} 的换热与降温合计 {q} W，与求解记录 {solved} W 不符。"
+                    "流体供能 {key:?} 的{origin}合计 {q} W，与求解记录 {solved} W 不符。"
                 )));
             }
         }

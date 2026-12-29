@@ -6,6 +6,7 @@ use crate::{
     topology::{Geometry, Tile, contact, dir},
 };
 use metatorio_core::DualVar;
+use metatorio_data::{BoilerComponent, store::PrototypeStore, types::BoilerMode};
 use metatorio_solver::CompensatedSum;
 use std::collections::{HashMap, HashSet};
 
@@ -38,6 +39,7 @@ pub(crate) fn circuits(
     plan: &FactoryPlan,
     opts: &LayoutOptions,
     registry: &FluidPortRegistry,
+    store: &PrototypeStore,
 ) -> Result<Vec<FluidCircuit>, String> {
     if !plan.installations.iter().any(|a| thermal(a.kind)) {
         return Ok(vec![]);
@@ -59,6 +61,18 @@ pub(crate) fn circuits(
             return Err("独立热机必须对应单一主体设备。".into());
         };
         let name = &device.entity.id;
+        // A solved temperature change does not prove a second storage.
+        // Consult the installed device even when replaying an older layout
+        // whose plumbing registry still has a separate working outlet.
+        if store
+            .entity(name)
+            .and_then(|r| r.component::<BoilerComponent>())
+            .is_some_and(|boiler| boiler.mode() == BoilerMode::HeatFluidInside)
+        {
+            return Err(format!(
+                "锅炉「{name}」在同一流体箱内加热，直连布局无法确认独立的工作出口。"
+            ));
+        }
         let boxes = registry
             .device_boxes(name)
             .ok_or_else(|| format!("无法核对「{name}」的管口类型、连接类别和方向。"))?;
