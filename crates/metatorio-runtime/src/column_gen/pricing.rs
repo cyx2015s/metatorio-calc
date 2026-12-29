@@ -477,7 +477,6 @@ pub(super) fn enumerate_cached(
             };
             let first_seed = seeds.len();
             let first_group = groups.len();
-            let disabled = local.disabled();
             family.record_machines(&mut coverage);
             let module_effects: Vec<_> = family
                 .allowed_modules
@@ -499,7 +498,7 @@ pub(super) fn enumerate_cached(
             };
             // Recompute only affected families. Exclude *before* deduplication:
             // another physical module with identical effects can still be used.
-            let affected = disabled.iter().any(|mechanic| {
+            let affected = local.disabled().any(|mechanic| {
                 let row = mechanic.components();
                 row.machine == Some(&family.machine)
                     && row
@@ -543,7 +542,7 @@ pub(super) fn enumerate_cached(
                     let activity = &selections[q];
                     let table = common.clone().unwrap_or_else(|| {
                         compile(exclusions(
-                            disabled.iter().copied(),
+                            local.disabled(),
                             activity,
                             beacons,
                             fuel.as_deref(),

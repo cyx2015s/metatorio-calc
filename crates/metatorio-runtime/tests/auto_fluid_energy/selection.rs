@@ -176,3 +176,176 @@ fn a_default_is_not_an_arbitrary_grade_or_fuel() {
             .same_operation(engine(Some(at(15))).components(), &store)
     );
 }
+
+fn electric() -> (Value, ProjectDocument, LocalActivity) {
+    let mut d = data();
+    d["item"]["coal"] = json!({"stack_size":100,"fuel_value":"600J","fuel_category":"chemical"});
+    d["assembling-machine"]["plant"]["energy_source"] =
+        json!({"type":"electric","usage_priority":"secondary-input"});
+    d["assembling-machine"]["backup"] = d["assembling-machine"]["plant"].clone();
+    d["assembling-machine"]["backup"]["crafting_speed"] = json!(0.5);
+    let row = LocalActivity::recipe(metatorio_core::RecipeMechanic {
+        recipe: "make".into(),
+        machine: "plant".into(),
+        fuel: Some(Fuel::Item {
+            item: "coal".into(),
+        }),
+        module_config: Default::default(),
+    });
+    (
+        d,
+        energy_project(DualVar::Electricity, &[(product(), 1.)]),
+        row,
+    )
+}
+
+#[test]
+fn disabled_electric_machine_with_an_obsolete_fuel_is_absent_from_quotes_and_both_planners() {
+    use metatorio_runtime::analysis::AnalysisResult;
+    let (data, mut project, row) = electric();
+    retained(&mut project, &row, false);
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = install(&data, project.clone());
+        mode.install(&mut rt);
+        for (scope, location) in [
+            (AnalysisScope::Factory(F), None),
+            (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
+        ] {
+            let page = rt
+                .analysis_snapshot(P, scope)
+                .unwrap()
+                .candidate_recipe_prices(|_, _| {})
+                .unwrap()
+                .page(0, 128, Some("make"))
+                .unwrap();
+            let AnalysisResult::RecipeLoss(prices) = page.result else {
+                panic!()
+            };
+            close(prices.cost, 2.);
+            let matches = prices
+                .recipes
+                .iter()
+                .filter(|r| r.location == location)
+                .collect::<Vec<_>>();
+            assert_eq!(matches.len(), 1, "{matches:?}");
+            assert_eq!(matches[0].machine.id, "backup");
+            assert!(matches[0].fuel.is_none());
+        }
+        expect_cost(
+            rt.auto_plan(P, F).unwrap().status,
+            rt.auto_plan_universe(P, U).unwrap().status,
+            2.,
+        );
+        expect_cost(
+            rt.solve_factory(P, F).unwrap().status,
+            rt.solve_universe(P, U).unwrap().status,
+            2.,
+        );
+        for scope in [factory_scope(&rt), universe_scope(&rt)] {
+            assert_eq!(scope.len(), 2);
+            assert!(!scope.row(0).enabled);
+            assert_eq!(
+                scope.row(0).local(),
+                Some(row.components()),
+                "saved draft is untouched"
+            );
+            assert_eq!(scope.row(1).local().unwrap().machine.unwrap().id, "backup");
+        }
+    }
+}
+
+#[test]
+fn saved_active_fuel_without_an_inlet_is_diagnosed_and_repairable() {
+    let (d, mut p, row) = electric();
+    retained(&mut p, &row, true);
+    let mut rt = install(&d, p);
+    for error in [
+        rt.solve_factory(P, F).unwrap_err(),
+        rt.solve_universe(P, U).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("燃料入口"), "{error}");
+    }
+    for (scope, id) in [
+        (AnalysisScope::Factory(F), 72),
+        (AnalysisScope::Universe(U), 73),
+    ] {
+        let edit = |value| {
+            AppMessage::edit(
+                P,
+                scope,
+                ScopeAction::Mechanic {
+                    mechanic: MechanicId(id),
+                    action: MechanicAction::SetFuel(value),
+                },
+            )
+        };
+        rt.dispatch(edit(None)).unwrap();
+        let before = rt.state().checkpoint();
+        let err = rt
+            .dispatch(edit(Some(Fuel::Item {
+                item: "coal".into(),
+            })))
+            .unwrap_err();
+        assert!(err.to_string().contains("燃料入口"), "{err}");
+        assert_eq!(rt.state().checkpoint(), before);
+    }
+    expect_cost(
+        rt.solve_factory(P, F).unwrap().status,
+        rt.solve_universe(P, U).unwrap().status,
+        1.,
+    );
+}
+
+#[test]
+fn explicit_and_work_inferred_machine_changes_share_preview_and_undo() {
+    use MechanicAction::*;
+    let (mut d, mut p, mut row) = electric();
+    d["assembling-machine"]["stove"] = d["assembling-machine"]["plant"].clone();
+    d["assembling-machine"]["stove"]["energy_source"] =
+        json!({"type":"burner","fuel_categories":["chemical"]});
+    d["assembling-machine"]["stove"]["crafting_categories"] = json!(["crafting"]);
+    d["recipe"]["cast"] = d["recipe"]["make"].clone();
+    d["recipe"]["cast"]["category"] = json!("casting");
+    d["assembling-machine"]["plant"]["crafting_categories"] = json!(["crafting", "casting"]);
+    *row.components_mut().machine.unwrap() = "stove".into();
+    retained(&mut p, &row, true);
+    let mut rt = install(&d, p);
+    for (scope, id) in [
+        (AnalysisScope::Factory(F), 72),
+        (AnalysisScope::Universe(U), 73),
+    ] {
+        let id = MechanicId(id);
+        for action in [SetMachine("plant".into()), SetRecipe("cast".into())] {
+            let snapshot = rt.state().read_scope(P, scope).unwrap();
+            let preview = snapshot
+                .preview_local_edit(rt.context_store(P).unwrap(), id, action.clone())
+                .unwrap();
+            assert_eq!(preview.cleared_fields, ["燃料"]);
+            assert_eq!(preview.machine.unwrap().id, "plant");
+            assert_eq!(snapshot.row(0).local(), Some(row.components()));
+            rt.dispatch(AppMessage::edit(
+                P,
+                scope,
+                ScopeAction::Mechanic {
+                    mechanic: id,
+                    action,
+                },
+            ))
+            .unwrap();
+            let after = rt
+                .state()
+                .read_scope(P, scope)
+                .unwrap()
+                .row(0)
+                .local()
+                .unwrap();
+            assert_eq!(after.machine.unwrap().id, "plant");
+            assert_eq!(after.fuel, Some(&None));
+            rt.undo().unwrap();
+            assert_eq!(
+                rt.state().read_scope(P, scope).unwrap().row(0).local(),
+                Some(row.components())
+            );
+        }
+    }
+}

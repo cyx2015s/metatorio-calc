@@ -30,9 +30,6 @@ pub(crate) struct LocalInputs<'a> {
     pub(super) heat_temperatures: Vec<f64>,
     abstract_balance: Vec<&'a DualVar>,
     retained: Vec<&'a LocalActivity>,
-    disabled: Vec<&'a LocalActivity>,
-    // Exact membership for physical enumeration. The ordered slice above
-    // also feeds the inverse mapping to compact effect classes.
     pub(super) exclusions: super::existing::Exclusions<'a>,
 }
 
@@ -54,8 +51,8 @@ impl<'a> LocalInputs<'a> {
         &self.retained
     }
 
-    pub(crate) fn disabled(&self) -> &[&'a LocalActivity] {
-        &self.disabled
+    pub(crate) fn disabled(&self) -> impl Iterator<Item = &LocalActivity> + Clone {
+        self.exclusions.iter()
     }
 
     pub(crate) fn new(
@@ -96,20 +93,20 @@ impl<'a> LocalInputs<'a> {
         rows: impl Iterator<Item = (bool, &'a LocalActivity)>,
     ) -> Self {
         let mut local = Self::new(balances, std::iter::empty());
-        let mut excluded = super::existing::Index::new(store);
-        for (enabled, mechanic) in rows {
+        let disabled = rows.filter_map(|(enabled, mechanic)| {
             if enabled {
                 local.retained.push(mechanic);
-            } else if excluded.insert(mechanic) == local.disabled.len() {
-                local.disabled.push(mechanic);
+                None
+            } else {
+                Some(mechanic)
             }
-        }
-        local.exclusions = super::existing::Exclusions::new(excluded, &local.disabled);
+        });
+        local.exclusions = super::existing::Exclusions::new(store, disabled);
         local
     }
 
     pub(crate) fn filter_generated(&self, rows: &mut Vec<LocalActivity>) {
-        if !self.disabled.is_empty() {
+        if !self.exclusions.is_empty() {
             rows.retain(|m| self.exclusions.find(m).is_none());
         }
     }

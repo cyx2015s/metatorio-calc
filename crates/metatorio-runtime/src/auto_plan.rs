@@ -478,11 +478,11 @@ fn enumerate_tiles<'a>(
     Ok(disposals)
 }
 
-fn enumerate_disposals(
+fn enumerate_disposals<'a>(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
-    disabled: &[&LocalActivity],
+    disabled: impl Iterator<Item = &'a LocalActivity>,
     exhaustive: bool,
     disposals: metatorio_solver::AIndexSet<&str>,
     out: &mut Vec<LocalActivity>,
@@ -495,7 +495,7 @@ fn enumerate_disposals(
     // Only blocked destinations at this site need storage. Each rejected
     // probe below consumes one distinct (item, quality, tile) exclusion.
     let mut blocked = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
-    for (index, &row) in disabled.iter().enumerate() {
+    for (index, row) in disabled.enumerate() {
         if index.is_multiple_of(256) && metatorio_tasks::check_cancelled().is_err() {
             return Ok(());
         }

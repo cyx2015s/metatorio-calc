@@ -14,7 +14,7 @@ use metatorio_ecs::{Entity, World};
 use std::sync::{Arc, LazyLock};
 
 mod edit;
-pub(super) use edit::{apply, repair};
+pub(super) use edit::apply;
 
 /// Direction of an orbital cargo row, independent of its item and location.
 #[cfg_attr(feature = "specta", derive(specta::Type))]

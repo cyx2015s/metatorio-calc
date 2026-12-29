@@ -19,29 +19,6 @@ pub(in crate::state) fn apply(
     .apply(action)
 }
 
-/// A new machine can require fewer modules. Avoid detaching the heavy
-/// configuration column when the current loadout fits.
-pub(in crate::state) fn repair(
-    world: &mut World,
-    entity: Entity,
-    selected: Option<IdWithQuality>,
-    max: usize,
-) {
-    if let Some(machine) = selected {
-        world.insert(entity, Machine(machine));
-    }
-    let installed = world.get::<InstalledModules>(entity).expect("module role");
-    if installed.value().modules.len() <= max {
-        return;
-    }
-    world
-        .get_mut::<InstalledModules>(entity)
-        .unwrap()
-        .edit()
-        .modules
-        .truncate(max);
-}
-
 struct Production<'a> {
     world: &'a mut World,
     entity: Entity,
@@ -140,38 +117,58 @@ impl Production<'_> {
         Ok(true)
     }
 
-    fn burns_items(&self, machine: &IdWithQuality) -> bool {
-        self.store
-            .and_then(|s| s.entity(&machine.id))
-            .is_some_and(|r| {
-                r.component::<metatorio_data::BurnerGeneratorComponent>()
-                    .is_some()
-            })
-    }
-
     fn machine(&mut self, machine: IdWithQuality) -> Result<bool, RuntimeError> {
-        use metatorio_core::mechanic::MechanicKind as Kind;
-        let mut changed = false;
-        if let Some(row) = super::query(self.world, self.entity) {
-            if let Some(store) = self.store {
-                crate::validate::machine_pair(store, self.id, row, &machine.id)?;
-            }
-            match row.kind {
-                Kind::Process => {
-                    return Err(RuntimeError::InvalidOperation("请通过选择生产方式更换设备"));
-                }
-                // Reselecting a burner also fixes an obsolete inlet in a saved row.
-                Kind::Generator if self.burns_items(&machine) => {
-                    changed |= self.set(Fluid(String::new()))?;
-                    changed |= self.set(InputTemperature(None))?;
-                }
-                Kind::Boiler if row.machine.is_some_and(|m| m.id != machine.id) => {
-                    changed |= self.set(HeatTemperature(None))?;
-                }
-                _ => {}
-            }
+        let row = self.local()?;
+        if row.process.is_some() {
+            return Err(RuntimeError::InvalidOperation("请通过选择生产方式更换设备"));
         }
-        Ok(self.set(Machine(machine))? || changed)
+        let Some(previous) = row.machine else {
+            return Err(RuntimeError::InvalidOperation("该机制没有所需的生产组件"));
+        };
+        let Some(store) = self.store else {
+            return self.set(Machine(machine));
+        };
+        crate::validate::machine_pair(store, self.id, row, &machine.id)?;
+        let switched = previous.id != machine.id;
+        let next = MechanicComponents {
+            machine: Some(&machine),
+            ..row
+        };
+        let clear_fuel = next.fuel.and_then(Option::as_ref).is_some_and(|fuel| {
+            next.excludes_fuel(store)
+                || (switched && crate::validate::fuel_choice(store, self.id, next, fuel).is_err())
+        });
+        let clear_fluid = next.fluid.is_some() && !next.has_working_fluid(Some(store));
+        let clear_heat = next.heat.is_some() && switched;
+        let excess = row.modules.filter(|m| !m.modules.is_empty()).and_then(|m| {
+            let slots =
+                crate::prototype::effective_module_slots(store, &machine.id, &machine.quality);
+            (m.modules.len() > slots).then_some(slots)
+        });
+
+        // Every machine change, including one inferred from the selected
+        // work, follows this path. Preview reports the same removed fields.
+        let mut changed = self.set(Machine(machine))?;
+        if clear_fuel {
+            changed |= self.set(FuelSlot(None))?;
+        }
+        if clear_fluid {
+            changed |= self.set(Fluid(String::new()))?;
+            changed |= self.set(InputTemperature(None))?;
+        }
+        if clear_heat {
+            changed |= self.set(HeatTemperature(None))?;
+        }
+        if let Some(max) = excess {
+            self.world
+                .get_mut::<InstalledModules>(self.entity)
+                .expect("module role")
+                .edit()
+                .modules
+                .truncate(max);
+            changed = true;
+        }
+        Ok(changed)
     }
 
     fn fluid(&mut self, fluid: String) -> Result<bool, RuntimeError> {
@@ -181,7 +178,7 @@ impl Production<'_> {
             crate::validate::check_inlet(store, self.id, row, &fluid)?;
         }
         match row.kind {
-            Kind::Generator if row.machine.is_some_and(|m| self.burns_items(m)) => Err(
+            Kind::Generator if !row.has_working_fluid(self.store) => Err(
                 RuntimeError::InvalidOperation("固体燃料发电机没有流体入口，不能编辑流体或温度"),
             ),
             Kind::FluidFuel | Kind::FluidHeat if fluid.is_empty() => {

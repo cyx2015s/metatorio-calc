@@ -392,6 +392,16 @@ impl<'a> MechanicComponents<'a> {
         self.fluid.is_some() && !self.device(store).burner_generator()
     }
 
+    /// Positive evidence that this equipment cannot take a direct fuel.
+    /// No catalog or missing prototype is not evidence. A fusion reactor's
+    /// primary electric source does not describe its separate burner.
+    pub fn excludes_fuel(self, store: &PrototypeStore) -> bool {
+        self.fuel.is_some()
+            && self.device(Some(store)).source().is_some_and(|source| {
+                !matches!(source, EnergySource::Burner(_) | EnergySource::Fluid(_))
+            })
+    }
+
     pub fn temperature_fields(self, store: Option<&PrototypeStore>) -> TemperatureView<'a> {
         let fluid = match self.fuel {
             Some(Some(Fuel::Fluid { fluid, temperature })) => Some((fluid.as_str(), temperature)),

@@ -123,7 +123,7 @@ impl<'a> Batches<'a> {
         store: &'a PrototypeStore,
         options: &EnumerateOptions,
         env: &SurfaceEnvironment<'_>,
-        disabled: &[&'a LocalActivity],
+        disabled: impl Iterator<Item = &'a LocalActivity>,
         exhaustive: bool,
     ) -> Self {
         let mut batches = Self {
@@ -133,7 +133,7 @@ impl<'a> Batches<'a> {
             aliases: 0,
         };
         if !batches.groups.is_empty() {
-            for &m in disabled {
+            for m in disabled {
                 let fields = m.components();
                 if let (Some(item), Some(launch)) = (fields.item, fields.launch)
                     && let Some(weight) = uses_weight(store, launch)

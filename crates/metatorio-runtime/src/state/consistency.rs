@@ -1,7 +1,6 @@
 //! Dependent edits are part of the initiating transaction. A host must
 //! never repair a newer document by executing an older command receipt.
 use super::*;
-use crate::prototype::effective_module_slots;
 use crate::settings::{Setting, fields};
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
@@ -110,7 +109,6 @@ pub(super) fn apply_field(
         action,
         MechanicAction::SetItem(_) | MechanicAction::SetLaunch(_)
     );
-    let machine_edit = matches!(action, MechanicAction::SetMachine(_));
     let selection = matches!(
         action,
         MechanicAction::SetRecipe(_) | MechanicAction::SetResource(_)
@@ -118,7 +116,7 @@ pub(super) fn apply_field(
     if !mechanism::apply(w, id, mechanic, action, store)? {
         return Ok(false);
     }
-    let Some(store) = store.filter(|_| selection || machine_edit || launch_edit) else {
+    let Some(store) = store.filter(|_| selection || launch_edit) else {
         return Ok(true);
     };
     if launch_edit {
@@ -131,19 +129,16 @@ pub(super) fn apply_field(
         }
         return Ok(true);
     }
-    let current = mechanism::query(w, id).expect("edited local machine or work");
-    // Only changing the work can select a different machine. An explicit
-    // machine choice has already passed the pair check in Production::machine.
-    let selected = if selection {
-        let prefs = Setting::<fields::MachinePreferences>::resolve(w, owner)?;
-        select_machine(mechanic, current, store, prefs)
-    } else {
-        None
-    };
-    if selected.is_some() || (machine_edit && current.modules.is_some()) {
-        let machine = selected.as_ref().or(current.machine).expect("machine role");
-        let max = effective_module_slots(store, &machine.id, &machine.quality);
-        mechanism::repair(w, id, selected, max);
+    let current = mechanism::query(w, id).expect("edited local work");
+    let prefs = Setting::<fields::MachinePreferences>::resolve(w, owner)?;
+    if let Some(machine) = select_machine(mechanic, current, store, prefs) {
+        mechanism::apply(
+            w,
+            id,
+            mechanic,
+            MechanicAction::SetMachine(machine),
+            Some(store),
+        )?;
     }
     Ok(true)
 }

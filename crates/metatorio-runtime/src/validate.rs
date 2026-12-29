@@ -482,6 +482,12 @@ pub(crate) fn fuel_choice(
         return Ok(());
     };
     let Some(inlet) = fields.kind.fuel_source(store, &machine.id) else {
+        if fields.excludes_fuel(store) {
+            return Err(RuntimeError::InvalidValue(format!(
+                "机制 #{} 的 {} 没有可指定的燃料入口，请清除燃料选择",
+                id.0, machine.id
+            )));
+        }
         return Ok(());
     };
     let (name, result) = match (inlet, fuel) {
@@ -492,17 +498,30 @@ pub(crate) fn fuel_choice(
         (FuelSource::Item(_), Fuel::Fluid { fluid, .. }) => (fluid, Err("燃烧室只接受物品燃料")),
         (FuelSource::Fluid(_), Fuel::Item { item }) => (&item.id, Err("入口只接受流体燃料")),
         (FuelSource::Fluid(source), Fuel::Fluid { fluid, temperature }) => {
-            if let Some(t) = *temperature
-                && let Some(record) = store.get(PrototypeGroup::Fluid, fluid)
-                && let Some(f) = record.component::<metatorio_data::FluidComponent>()
-                && fluid_energy_inlet(source, fluid, f, Some(t)).is_none()
-            {
+            let Some(f) = store
+                .get(PrototypeGroup::Fluid, fluid)
+                .and_then(|r| r.component::<metatorio_data::FluidComponent>())
+            else {
+                return Ok(());
+            };
+            if let Some(t) = *temperature {
+                if fluid_energy_inlet(source, fluid, f, Some(t)).is_some() {
+                    return Ok(());
+                }
                 return Err(RuntimeError::InvalidValue(format!(
                     "机制 #{} 的 {} 无法使用 {t} ℃ 的流体燃料 {fluid}，请核对燃料类型和入口温度",
                     id.0, machine.id
                 )));
             }
-            return Ok(());
+            // A blank temperature is a carrier choice. Its available
+            // grades are a physical constraint at solve time, including
+            // an empty intersection after a catalog change.
+            (
+                fluid,
+                metatorio_core::energy::fluid_energy_carrier(source, fluid, f)
+                    .then_some(())
+                    .ok_or("燃料与流体入口不匹配"),
+            )
         }
     };
     result.map_err(|reason| {

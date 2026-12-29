@@ -19,35 +19,63 @@ struct Blocked<'a> {
 }
 
 impl<'a> Exclusions<'a> {
-    pub(super) fn new(rows: Index<'a, LocalActivity>, disabled: &[&'a LocalActivity]) -> Self {
-        if disabled.is_empty() {
-            return Self::default();
-        }
-        let families = disabled
-            .iter()
-            .filter_map(|&row| {
-                // A family always admits empty slots and no beacons. Without a
-                // disabled bare variant it cannot possibly be fully excluded.
-                let fields = row.components();
-                let config = fields.modules?;
-                if !config.modules.is_empty() || !config.beacons.is_empty() {
-                    return None;
-                }
-                let machine = fields.machine?;
+    pub(super) fn new(
+        store: &'a PrototypeStore,
+        disabled: impl Iterator<Item = &'a LocalActivity>,
+    ) -> Self {
+        let mut rows = Index::new(store);
+        let mut families = std::collections::HashSet::new();
+        for row in disabled {
+            let fields = row.components();
+            // Legacy rows could retain coal after a switch to electricity.
+            // Once per disabled row, remove this impossible loadout from
+            // the exclusion key ONLY. Fuel never affects its lookup bucket.
+            // All consumers (ranking, physical rows, quotes, pricing) must
+            // iterate precisely these entries in the same order.
+            let choice = if fields.fuel.is_some_and(Option::is_some) && fields.excludes_fuel(store)
+            {
+                let mut owned = Box::new(row.clone());
+                *owned.fuel_mut().expect("configured fuel role") = None;
+                Indexed::Adjusted(owned)
+            } else {
+                Indexed::Borrowed(row)
+            };
+            rows.insert_at(row.bucket(), choice);
+            // A family always admits empty slots and no beacons. Without a
+            // disabled bare variant it cannot possibly be fully excluded.
+            if let (Some(config), Some(machine)) = (fields.modules, fields.machine)
+                && config.modules.is_empty()
+                && config.beacons.is_empty()
+            {
                 let (group, operation) = if let Some(work) = fields.recipe {
                     (PrototypeGroup::Recipe, &work.id)
+                } else if let Some(work) = fields.resource {
+                    (PrototypeGroup::Entity, work)
                 } else {
-                    (PrototypeGroup::Entity, fields.resource?)
+                    continue;
                 };
-                Some((
+                families.insert((
                     group,
                     operation.as_str(),
                     machine.id.as_str(),
                     machine.quality.as_str(),
-                ))
-            })
-            .collect();
+                ));
+            }
+        }
+        if rows.items.is_empty() {
+            return Self::default();
+        }
         Self(Some(std::sync::Arc::new(Blocked { rows, families })))
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &LocalActivity> + Clone {
+        self.0
+            .iter()
+            .flat_map(|blocked| blocked.rows.items.iter().map(Indexed::value))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_none()
     }
 
     pub(super) fn find(&self, row: &LocalActivity) -> Option<usize> {
@@ -164,32 +192,52 @@ impl Configuration for LocatedMechanic {
     }
 }
 
+// Keep the ordered sequence and lookup together. Box only a legacy
+// adjustment, never copy module arrays for normal rows or large plans.
+enum Indexed<'a, M> {
+    Borrowed(&'a M),
+    Adjusted(Box<M>),
+}
+impl<M> Indexed<'_, M> {
+    fn value(&self) -> &M {
+        match self {
+            Self::Borrowed(m) => m,
+            Self::Adjusted(m) => m,
+        }
+    }
+}
+
 pub(crate) struct Index<'a, M> {
     store: &'a PrototypeStore,
-    buckets: HashMap<Bucket<'a>, Vec<(&'a M, usize)>>,
-    len: usize,
+    buckets: HashMap<Bucket<'a>, Vec<usize>>,
+    items: Vec<Indexed<'a, M>>,
 }
 
 impl<'a, M: Configuration> Index<'a, M> {
-    pub(crate) fn new(store: &'a PrototypeStore) -> Self {
+    fn new(store: &'a PrototypeStore) -> Self {
         Self {
             store,
             buckets: HashMap::new(),
-            len: 0,
+            items: Vec::new(),
         }
     }
 
-    pub(crate) fn insert(&mut self, m: &'a M) -> usize {
-        let entries = self.buckets.entry(m.bucket()).or_default();
-        if let Some((_, id)) = entries
-            .iter()
-            .find(|(item, _)| item.same_operation(m, self.store))
-        {
-            return *id;
+    fn insert(&mut self, m: &'a M) -> usize {
+        self.insert_at(m.bucket(), Indexed::Borrowed(m))
+    }
+
+    fn insert_at(&mut self, key: Bucket<'a>, choice: Indexed<'a, M>) -> usize {
+        let entries = self.buckets.entry(key).or_default();
+        if let Some(&id) = entries.iter().find(|&&i| {
+            self.items[i]
+                .value()
+                .same_operation(choice.value(), self.store)
+        }) {
+            return id;
         }
-        let id = self.len;
-        entries.push((m, id));
-        self.len += 1;
+        let id = self.items.len();
+        entries.push(id);
+        self.items.push(choice);
         id
     }
 
@@ -203,7 +251,8 @@ impl<'a, M: Configuration> Index<'a, M> {
         self.buckets
             .get(&key)?
             .iter()
-            .find_map(|(item, id)| equal(item).then_some(*id))
+            .copied()
+            .find(|&i| equal(self.items[i].value()))
     }
 }
 

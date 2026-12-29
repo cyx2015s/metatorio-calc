@@ -293,7 +293,11 @@ impl RecipeIndex {
             return Ok(());
         }
         let mut excluded = HashSet::new();
-        for &m in inputs.disabled().iter().chain(inputs.retained()) {
+        for (m, disabled) in inputs
+            .disabled()
+            .map(|m| (m, true))
+            .chain(inputs.retained().iter().map(|&m| (m, false)))
+        {
             let row = m.components();
             if row.resource.map(String::as_str) != Some(family.name)
                 || row.machine != Some(&family.machine)
@@ -315,11 +319,13 @@ impl RecipeIndex {
             if family.slots.rank(&family.allowed_modules, load).is_none() {
                 continue;
             }
-            if inputs.disabled().contains(&m) {
+            if disabled {
                 matching_ranks(family.slots, &family.allowed_modules, load, |rank| {
                     excluded.insert(rank * variants + b * family.fuels.len() + f);
                 })?;
-            } else {
+            } else if inputs.exclusions.find(m).is_none() {
+                // An enabled twin of an excluded drill will be appended as
+                // manual work. It did not keep a rank in the physical family.
                 self.plan
                     .as_mut()
                     .unwrap()

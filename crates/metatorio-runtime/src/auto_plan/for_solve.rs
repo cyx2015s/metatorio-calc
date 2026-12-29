@@ -111,7 +111,11 @@ impl Enumeration {
         packed.prices.expect("candidate price index").settle(values)
     }
 
-    pub(super) fn exclude_recipes(&mut self, disabled: &[&LocalActivity], site: Option<&Location>) {
+    pub(super) fn exclude_recipes<'a>(
+        &mut self,
+        disabled: impl Iterator<Item = &'a LocalActivity>,
+        site: Option<&Location>,
+    ) {
         let index = match self {
             Self::Index(index) => index.as_mut(),
             Self::ForSolve(packed) => {
@@ -123,8 +127,8 @@ impl Enumeration {
             _ => return,
         };
         for m in disabled {
-            if m.references().recipe.is_some() {
-                index.exclude(site.cloned(), (*m).clone(), true);
+            if m.components().recipe.is_some() {
+                index.exclude(site.cloned(), m.clone(), true);
             }
         }
     }
@@ -443,7 +447,7 @@ impl Packed {
                     // Enabled manual rows are always reinserted separately,
                     // including one with the same IDs as a disabled row.
                     let excluded = effects::exclusions(
-                        inputs.disabled().iter().chain(inputs.retained()).copied(),
+                        inputs.disabled().chain(inputs.retained().iter().copied()),
                         &activity,
                         beacons,
                         fuel.as_deref(),
