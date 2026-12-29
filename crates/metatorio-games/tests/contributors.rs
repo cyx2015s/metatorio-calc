@@ -139,3 +139,96 @@ fn a_host_can_disable_one_mechanism_and_keep_the_others() {
     }
     check(&host, &["red", "green", "blue"]);
 }
+
+#[test]
+fn a_tool_requiring_an_exact_contributor_tracks_selection_imports_and_late_installation() {
+    let mut app = installation(
+        Service::new::<Canvas>("Canvas", "Canvas prepared with red and blue")
+            .requires_provider::<Pigments>("red")
+            .requires_provider::<Pigments>("blue")
+            .prepare(|slots| slots.provide::<Prepared>("canvas")),
+    );
+    app.provide::<Provider>(
+        Provider::new::<Canvas>("pair", "Pair", "Pair", Arc::new(())).preferred(),
+    );
+    app.provide::<Service>(pigments());
+    for id in ["blue", "green"] {
+        app.provide::<Provider>(colour(id));
+    }
+    let missing = app.try_finish(Games::assemble).unwrap();
+    // The absent red contributor only blocks Canvas. Other pigments remain
+    // usable and initial preparation must not run the unavailable tool.
+    check(&missing, &["blue", "green"]);
+    assert!(
+        missing.descriptors()[0].capabilities[0]
+            .unavailable
+            .as_deref()
+            .unwrap()
+            .contains("red")
+    );
+    assert!(missing.select::<Canvas>(Some("pair")).is_err());
+
+    let mut extension = App::new();
+    extension.provide::<Provider>(colour("red"));
+    let host = finish(extension, |slots| missing.extend(slots)).unwrap();
+    let selected = host.select::<Canvas>(None).unwrap();
+    assert_eq!(
+        (selected
+            .required_provider::<Pigments>("red")
+            .unwrap()
+            .provider)(),
+        "red"
+    );
+    assert_eq!(
+        (selected
+            .required_provider::<Pigments>("blue")
+            .unwrap()
+            .provider)(),
+        "blue"
+    );
+    assert!(selected.required_provider::<Pigments>("green").is_err());
+    assert!(selected.required::<Pigments>().is_err());
+    let prepared = finish(App::new(), |slots| {
+        host.bind_adapters(slots)?;
+        Ok(slots.take::<Prepared>())
+    })
+    .unwrap();
+    assert_eq!(prepared, ["blue", "green", "red", "canvas"]);
+    let limited =
+        metatorio_games::select_providers(host.clone(), "paint/pigments=blue+green").unwrap();
+    check(&limited, &["blue", "green"]);
+    assert!(
+        limited
+            .resolve("paint", "canvas", Some("pair"))
+            .unwrap_err()
+            .contains("red")
+    );
+    assert!(limited.preferred::<Canvas>().unwrap().is_none());
+    assert_eq!(
+        selected.required_provider::<Pigments>("red").unwrap().id(),
+        "red"
+    );
+}
+
+#[test]
+fn a_named_dependency_never_falls_back_to_a_different_default() {
+    let mut app = installation(Service::new::<Canvas>("Canvas", "Canvas"));
+    app.provide::<Service>(pigments().requires_provider::<Canvas>("paper"));
+    app.provide::<Provider>(colour("blue"));
+    app.provide::<Provider>(
+        Provider::new::<Canvas>("canvas", "Canvas", "Canvas", Arc::new(())).preferred(),
+    );
+    let games = app.try_finish(Games::assemble).unwrap();
+    assert!(games.select::<Canvas>(None).is_ok());
+    assert!(
+        games
+            .contributors::<Pigments>()
+            .unwrap_err()
+            .contains("paper")
+    );
+    assert!(
+        installation(pigments().requires_provider::<Canvas>("bad/id"))
+            .try_finish(Games::assemble)
+            .is_err()
+    );
+}

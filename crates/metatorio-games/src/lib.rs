@@ -238,7 +238,11 @@ impl Game {
         for (i, service) in self.services.iter().enumerate() {
             service.validate_document(self)?;
             let mut node = Node::new(service.contract.id, i);
-            for required in &service.requires {
+            for requirement in &service.requires {
+                let required = requirement.contract;
+                if let Some(provider) = requirement.provider.as_deref() {
+                    validate_id(provider)?;
+                }
                 if required.game != self.id {
                     return Err(format!(
                         "能力 {}/{} 不能依赖其他游戏 {}",
@@ -254,11 +258,12 @@ impl Game {
         for &i in &self.prepare_order {
             let service = &self.services[i];
             let mut blocked = None;
-            for required in &service.requires {
+            for requirement in &service.requires {
+                let required = requirement.contract;
                 let reason = match self.services.iter().find(|s| s.contract.id == required.id) {
                     Some(dep) => {
                         dep.contract.check(required.marker)?;
-                        dep.resolve(None).err()
+                        dep.resolve(requirement.provider.as_deref()).err()
                     }
                     None => Some(format!("未注册能力 {}/{}", self.id, required.id)),
                 };
@@ -282,13 +287,19 @@ impl Game {
     }
 }
 
+#[derive(Clone)]
+struct Requirement {
+    contract: Contract,
+    provider: Option<String>,
+}
+
 /// Declare a capability once, independently of the available implementations.
 #[derive(Clone)]
 pub struct Service {
     contract: Contract,
     label: String,
     description: String,
-    requires: Vec<Contract>,
+    requires: Vec<Requirement>,
     blocked: Option<String>,
     preference: Preference,
     providers: Vec<Provider>,
@@ -334,7 +345,23 @@ impl Service {
     /// Borrow it from the pinned installation with [Selected::required].
     #[must_use]
     pub fn requires<C: Capability>(mut self) -> Self {
-        self.requires.push(Contract::of::<C>());
+        self.requires.push(Requirement {
+            contract: Contract::of::<C>(),
+            provider: None,
+        });
+        self
+    }
+
+    /// All implementations need this exact provider. For example, a tool
+    /// emitting a frozen rule can require its interpreter in an additive
+    /// service without choosing a default or disabling other interpreters.
+    /// A missing, disabled or excluded provider blocks the dependent tool.
+    #[must_use]
+    pub fn requires_provider<C: Capability>(mut self, id: impl Into<String>) -> Self {
+        self.requires.push(Requirement {
+            contract: Contract::of::<C>(),
+            provider: Some(id.into()),
+        });
         self
     }
 
@@ -597,22 +624,37 @@ impl<'a, C: Capability> Selected<'a, C> {
     /// reconfiguration. An ID alias or transitive dependency is not enough.
     /// Resolve outside pricing or other hot loops.
     pub fn required<D: Capability>(&self) -> Result<Selected<'a, D>, String> {
+        self.dependency::<D>(None)
+    }
+
+    /// Borrow an exact dependency declared with [Service::requires_provider].
+    /// A dependency on one contributor does not grant access to its siblings.
+    pub fn required_provider<D: Capability>(&self, id: &str) -> Result<Selected<'a, D>, String> {
+        self.dependency::<D>(Some(id))
+    }
+
+    fn dependency<D: Capability>(&self, provider: Option<&str>) -> Result<Selected<'a, D>, String> {
         let Binding { game, service, .. } = self.binding;
         let requirement = service
             .requires
             .iter()
-            .find(|r| r.game == D::GAME && r.id == D::ID)
+            .find(|r| {
+                r.contract.game == D::GAME
+                    && r.contract.id == D::ID
+                    && r.provider.as_deref() == provider
+            })
             .ok_or_else(|| {
+                let suffix = provider.map(|id| format!("/{id}")).unwrap_or_default();
                 format!(
-                    "能力 {}/{} 未声明依赖 {}/{}",
+                    "能力 {}/{} 未声明依赖 {}/{}{suffix}",
                     C::GAME,
                     C::ID,
                     D::GAME,
                     D::ID
                 )
             })?;
-        requirement.check(TypeId::of::<D>())?;
-        Ok(game.service(D::ID)?.bind(game, None)?.typed())
+        requirement.contract.check(TypeId::of::<D>())?;
+        Ok(game.service(D::ID)?.bind(game, provider)?.typed())
     }
 
     /// Move the selected implementation into a worker without retaining
@@ -622,7 +664,7 @@ impl<'a, C: Capability> Selected<'a, C> {
     }
 }
 
-fn validate(id: &str, label: &str, description: &str) -> Result<(), String> {
+fn validate_id(id: &str) -> Result<(), String> {
     if !id.starts_with(|c: char| c.is_ascii_alphanumeric())
         || !id
             .bytes()
@@ -630,6 +672,10 @@ fn validate(id: &str, label: &str, description: &str) -> Result<(), String> {
     {
         return Err(format!("无效的注册 ID {id:?}"));
     }
+    Ok(())
+}
+fn validate(id: &str, label: &str, description: &str) -> Result<(), String> {
+    validate_id(id)?;
     if [label, description]
         .into_iter()
         .any(|s| s.is_empty() || s.trim() != s || s.contains(char::is_control))
