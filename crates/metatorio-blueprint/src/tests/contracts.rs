@@ -761,17 +761,10 @@ fn burner_never_invents_fuel_for_a_real_provider_or_uses_a_target_product() {
 fn explicit_machine_fuel_works_without_a_conversion_column() {
     let (store, ports) = data();
     let (mut doc, status) = solved(&[("iron-plate", "stone-furnace", 1.)]);
-    let options = LayoutOptions::default();
+    let mut options = LayoutOptions::default();
+    options.search.placement_trials = 0;
     let get = |doc: &FactoryFrame| {
-        crate::dense::build_with_budget(
-            doc,
-            &status,
-            store,
-            ports,
-            &GameState::default(),
-            &options,
-            0,
-        )
+        build_factory_blueprint(doc, &status, store, ports, &GameState::default(), &options)
     };
     let set = |doc: &mut FactoryFrame, name| {
         let Mechanic::Recipe(r) = &mut doc.mechanics[0].mechanic else {

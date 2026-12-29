@@ -2,56 +2,10 @@
 //! proposed entities; it cannot supply the coverage declaration or verdict.
 use super::{Planner, PlannerInfo, Proposal, equipment, utility};
 use crate::{
-    FluidPortRegistry, GeneratedBlueprint, LayoutOptions, LogisticsCatalog, ProductionDemand,
-    encode_blueprint_string, sandbox_io, verify_generated,
+    GeneratedBlueprint, LayoutOptions, LogisticsCatalog, ProductionDemand, encode_blueprint_string,
+    sandbox_io, verify_generated,
 };
-use metatorio_core::GameState;
-use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::solve::{FactoryFrame, SolveStatus};
 use std::{collections::HashSet, sync::Arc};
-
-/// Select a standard planner and validate its proposal subject to the selected site and equipment limits.
-pub fn build(
-    factory: &FactoryFrame,
-    status: &SolveStatus,
-    store: &PrototypeStore,
-    ports: &FluidPortRegistry,
-    game: &GameState,
-    options: &LayoutOptions,
-) -> Result<GeneratedBlueprint, String> {
-    build_with_budget(
-        factory,
-        status,
-        store,
-        ports,
-        game,
-        options,
-        options.search.placement_trials,
-    )
-}
-
-/// Limit the number of independent floorplans proposed before route
-/// refinement. Zero runs the structured packers alone, useful as a fast
-/// baseline and for testing the fallback on small factories.
-pub fn build_with_budget(
-    factory: &FactoryFrame,
-    status: &SolveStatus,
-    store: &PrototypeStore,
-    ports: &FluidPortRegistry,
-    game: &GameState,
-    options: &LayoutOptions,
-    placement_trials: usize,
-) -> Result<GeneratedBlueprint, String> {
-    let source = crate::ProductionDemand::extract(factory, status, store, ports, game)
-        .map_err(|e| e.to_string())?;
-    if options.search.placement_trials == placement_trials {
-        source.build(options)
-    } else {
-        let mut custom = options.clone();
-        custom.search.placement_trials = placement_trials;
-        source.build(&custom)
-    }
-}
 
 impl ProductionDemand<'_> {
     /// Use the crate's standard planners. Hosts with an external registry

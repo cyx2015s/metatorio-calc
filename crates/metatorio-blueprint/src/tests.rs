@@ -1,10 +1,27 @@
 mod contracts;
+#[cfg(feature = "highs")]
+mod settlement;
 
 use crate::extract::{BranchSpec, FactoryPlan};
 use crate::fluid_ports::FluidPortRegistry;
 use crate::layout::{GridBuilder, LayoutOptions};
 use crate::schema::Direction;
 use std::path::PathBuf;
+
+// Older unit fixtures prescribe a status directly to exercise geometry
+// independently of a solver. Hosts always use a complete SolveResult.
+pub(crate) fn build_factory_blueprint(
+    factory: &metatorio_runtime::FactoryFrame,
+    status: &metatorio_runtime::SolveStatus,
+    store: &metatorio_data::store::PrototypeStore,
+    ports: &FluidPortRegistry,
+    game: &metatorio_core::GameState,
+    options: &LayoutOptions,
+) -> Result<crate::GeneratedBlueprint, String> {
+    crate::ProductionDemand::extract(factory, status, store, ports, game)
+        .map_err(|e| e.to_string())?
+        .build(options)
+}
 
 fn load_registry() -> FluidPortRegistry {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

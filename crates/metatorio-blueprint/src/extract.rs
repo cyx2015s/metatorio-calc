@@ -11,21 +11,22 @@ mod recycling;
 pub(crate) use recycling::RECOVERY_RESERVE;
 pub use recycling::RecoveryInput;
 pub(crate) mod renewal;
-pub(crate) mod targets;
 pub(crate) mod temperatures;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, Mechanic, NORMAL_QUALITY, Temperature,
-};
+#[cfg(test)]
+use metatorio_core::GameState;
+use metatorio_core::{Context, DualVar, IdWithQuality, Mechanic, NORMAL_QUALITY, Temperature};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::analysis::{EquipmentDelta, SolvedLoads};
 pub use metatorio_runtime::beacon_strategy::entity_footprint as entity_tile_footprint;
 use metatorio_runtime::beacon_strategy::{
     BeaconRow, ResolvedBeaconGeometry, effective_beacon_module_slots,
 };
-use metatorio_runtime::solve::{FactoryFrame, SolveStatus};
+use metatorio_runtime::solve::FactoryFrame;
+#[cfg(test)]
+use metatorio_runtime::solve::SolveStatus;
 use serde::{Deserialize, Serialize};
 
 use crate::{ProductionDemand, fluid_ports::FluidPortRegistry};
@@ -176,8 +177,8 @@ pub struct FactoryPlan {
     pub overflow_items: Vec<(String, f64)>,
     /// Non-strict-sink overflow fluids.
     pub overflow_fluids: Vec<(String, f64)>,
-    /// Net deliveries from this block to off-site production, excluding
-    /// materials supplied or transferred entirely outside the block.
+    /// Scheduled deliveries from this block to off-site production or a
+    /// disposal contract. Excludes trades entirely outside the block.
     pub terrain_demand_items: Vec<(String, f64)>,
     pub terrain_demand_fluids: Vec<(String, f64)>,
     /// Unplaced activities required beyond this block. Their signed ports
@@ -279,9 +280,9 @@ pub(crate) fn check_profile_recipes(
         .map_err(|error| ExtractError::Mechanic(error.to_string()))
 }
 
-/// Return the solved production rows before physical partitioning. This
-/// is also useful when the router cannot make a complete blueprint.
-pub fn production_plan(
+/// Hand-written status fixtures do not carry trade and transfer witnesses.
+#[cfg(test)]
+pub(crate) fn production_plan(
     factory: &FactoryFrame,
     status: &SolveStatus,
     store: &PrototypeStore,
@@ -651,7 +652,7 @@ impl FactoryPlan {
                 // for a negative target (handled by SolvedLoads). A shipment
                 // through the site cancels its corresponding obligation.
                 let mut inputs = BTreeMap::<_, metatorio_solver::CompensatedSum>::new();
-                for &(flow, goal) in demand.goals() {
+                for (flow, goal) in demand.goals() {
                     if goal > 0.
                         && let Some(k) = key(flow)
                     {
@@ -700,9 +701,8 @@ impl FactoryPlan {
         demand: &ProductionDemand<'_>,
         blueprint: Option<&crate::Blueprint>,
     ) {
-        if let Some(&(_, goal)) = demand
+        if let Some((_, goal)) = demand
             .goals()
-            .iter()
             .find(|(key, rate)| matches!(key, DualVar::Electricity) && *rate > 0.)
         {
             // A bill for purchased watts is not installed generating

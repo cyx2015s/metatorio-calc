@@ -3,8 +3,8 @@
 //! In particular, never implement an LP cooling conversion by silently
 //! connecting two incompatible pipe networks.
 use super::ExtractError;
+use crate::ProductionDemand;
 use metatorio_core::{DualVar, Temperature};
-use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -33,47 +33,38 @@ impl Temperatures {
 
     pub(crate) fn finish(
         mut self,
-        factory: &FactoryFrame,
-        balances: &[FlowBalance],
+        demand: &ProductionDemand<'_>,
         imports: &BTreeMap<String, f64>,
     ) -> Result<BTreeMap<String, [Temperature; 2]>, ExtractError> {
-        for name in imports.keys() {
-            // Alternative sources don't all have to be active. Prefer the
-            // one(s) the solver used, not the first one in the document.
-            let mut choices = Vec::new();
-            let mut used = false;
-            for source in &factory.external_inputs {
-                if let DualVar::Fluid {
-                    name: candidate,
-                    temperature,
-                } = &source.flow
-                    && name == candidate
-                {
-                    choices.push(*temperature);
-                    if balances
-                        .iter()
-                        .any(|b| b.flow == source.flow && b.amount < 0.)
-                    {
-                        self.require(name, *temperature)?;
-                        used = true;
-                    }
-                }
+        for (flow, port) in demand.settlement().ports() {
+            let DualVar::Fluid { name, temperature } = flow else {
+                continue;
+            };
+            if !imports.contains_key(name) {
+                continue;
             }
-            if !used && !choices.is_empty() {
-                let current = self.0.get(name).copied();
-                let range = choices
-                    .into_iter()
-                    .filter_map(|r| intersection(current.unwrap_or(r), r))
-                    .min()
-                    .ok_or_else(|| {
-                        ExtractError::Temperature(match current {
-                            Some([lo, hi]) => {
-                                format!("外部供给的 {name} 不满足管线温度 [{lo}, {hi}] °C")
-                            }
-                            None => format!("外部供给的 {name} 没有有效温区"),
-                        })
-                    })?;
-                self.require(name, range)?;
+            let supplied = match port.exchange {
+                Some(e) => e.purchase > 0. || e.open_input > 0.,
+                // Synthetic geometry fixtures can prescribe an inlet
+                // with a negative flow but do not have any receipts.
+                #[cfg(test)]
+                None => {
+                    port.solved.is_some_and(|rate| rate < 0.)
+                        && demand
+                            .factory
+                            .external_inputs
+                            .iter()
+                            .any(|s| s.flow == *flow)
+                }
+                #[cfg(not(test))]
+                None => {
+                    return Err(ExtractError::Temperature(format!(
+                        "流体 {name} 缺少外供记录，请重新求解。"
+                    )));
+                }
+            };
+            if supplied {
+                self.require(name, *temperature)?;
             }
         }
         Ok(self.0)

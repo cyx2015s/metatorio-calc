@@ -35,10 +35,11 @@ pub use layout::{
     BeltSpec, BeltTier, InputSide, LayoutError, LayoutOptions, LayoutReport, OutputChest,
     ProductionPort, SearchLimits,
 };
-pub use planner::build as build_factory_blueprint;
 pub use schema::{
     Blueprint, CodecError, FACTORIO_2_1_VERSION, decode_blueprint_string, encode_blueprint_string,
 };
+#[cfg(test)]
+pub(crate) use tests::build_factory_blueprint;
 pub use topology::ArmRateGap;
 pub use verify::{
     VerificationReport, verify_blueprint, verify_blueprint_with_prototypes, verify_generated,

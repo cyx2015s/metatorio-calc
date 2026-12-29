@@ -5,7 +5,10 @@
 
 use super::{FactoryGraph, FlowEdge, FlowKind, MechanicNode, format_dual_key, mechanic_display};
 use metatorio_core::{Context, DualVar, GameState, Mechanic};
-use metatorio_runtime::solve::{SolveResult, SolveSnapshot, SolveStatus, factory_source_prices};
+use metatorio_runtime::{
+    boundary::FactoryBoundary,
+    solve::{SolveResult, SolveSnapshot, SolveStatus},
+};
 use metatorio_solver::{AIndexMap, CompensatedSum};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -20,11 +23,6 @@ struct Port {
     // These edges instead refer to other *ports*. No virtual machines.
     transfers: Vec<(usize, f64)>,
     incoming: usize,
-    net: f64,
-    purchase: f64,
-    disposal: f64,
-    // Zero coefficients still own a balance, but are not demand.
-    expression: bool,
 }
 
 fn material(flow: &DualVar) -> bool {
@@ -49,13 +47,11 @@ pub fn extract_factory_graph(
     if (solution.project, solution.factory, solution.revision)
         != (snapshot.project, factory.id, snapshot.revision)
         || solution.report.context_generation != Some(snapshot.context_generation)
+        || solution.report.accessibility_epoch != snapshot.accessibility_epoch
     {
         return Err("工厂解与网络分析快照不匹配".into());
     }
-    let SolveStatus::Solved {
-        mechanics, flows, ..
-    } = &solution.status
-    else {
+    let SolveStatus::Solved { mechanics, .. } = &solution.status else {
         return Err(format!("工厂未求解成功: {:?}", solution.status));
     };
     if !belt_speed.is_finite() || belt_speed <= 0.0 {
@@ -149,116 +145,38 @@ pub fn extract_factory_graph(
             .transfers
             .push((to, transfer.amount));
     }
-    for balance in flows {
-        if balance.amount != 0. && material(&balance.flow) {
-            ports.entry(balance.flow.clone()).or_default().net = balance.amount;
+    let settled = FactoryBoundary::from_result(factory, solution, &snapshot.store)?;
+    for (key, balance) in settled.ports().filter(|(key, _)| material(key)) {
+        let e = balance.exchange.expect("complete solution");
+        let order = balance.goal.unwrap_or_default();
+        if e.purchase == 0. && e.disposal == 0. && e.open_input == 0. && order == 0. {
+            continue;
+        }
+        let port = ports.entry(key.clone()).or_default();
+        if e.purchase > 0. {
+            let id = boundary(&mut graph.nodes, key, Boundary::Purchase);
+            port.supply.insert(id, e.purchase);
+        }
+        if e.disposal > 0. {
+            let id = boundary(&mut graph.nodes, key, Boundary::Disposal);
+            port.demand.push((id, e.disposal));
+        }
+        if order > 0. {
+            let id = boundary(&mut graph.nodes, key, Boundary::Target);
+            port.demand.push((id, order));
+        } else if order < 0. {
+            let id = boundary(&mut graph.nodes, key, Boundary::Reverse);
+            port.supply.insert(id, -order);
+        }
+        // An open inlet is possible only with no physical producer. A
+        // missing transfer must never turn into a new external source.
+        if e.open_input > 0. && port.supply.is_empty() && port.incoming == 0 {
+            let id = boundary(&mut graph.nodes, key, Boundary::Open);
+            port.supply.insert(id, e.open_input);
         }
     }
-    add_boundaries(snapshot, solution, &mut graph.nodes, &mut ports)?;
     route(ports, &mut graph.edges, belt_speed)?;
     Ok(graph)
-}
-
-fn add_boundaries(
-    snapshot: &SolveSnapshot,
-    solution: &SolveResult,
-    nodes: &mut Vec<MechanicNode>,
-    ports: &mut Ports,
-) -> Result<(), String> {
-    let factory = snapshot.frame();
-    // One column in each direction per resource. In particular a purchase
-    // need not touch a single activity or appear in the physical net flows.
-    for (rows, purchase) in [
-        (&solution.report.supplies, true),
-        (&solution.report.disposals, false),
-    ] {
-        for receipt in rows {
-            let key = &receipt.resource.flow;
-            if !material(key) {
-                continue;
-            }
-            let port = ports.entry(key.clone()).or_default();
-            let slot = if purchase {
-                &mut port.purchase
-            } else {
-                &mut port.disposal
-            };
-            if receipt.resource.location.is_some()
-                || !receipt.amount.is_finite()
-                || receipt.amount <= 0.
-                || !receipt.cost.is_finite()
-                || *slot != 0.
-            {
-                return Err(format!("普通工厂解含无效或重复的 {key:?} 交易"));
-            }
-            *slot = receipt.amount;
-        }
-    }
-
-    let direct = factory.direct_targets();
-    for key in direct.keys().filter(|key| material(key)) {
-        ports.entry(key.clone()).or_default();
-    }
-    for term in factory
-        .target_expressions
-        .iter()
-        .flat_map(|e| e.active_terms())
-    {
-        if let Some(port) = ports.get_mut(&term.flow) {
-            port.expression = true;
-        }
-    }
-    let mut declared = None;
-    for (key, port) in ports {
-        let observed = [port.net, port.purchase, -port.disposal]
-            .into_iter()
-            .sum::<CompensatedSum>()
-            .value();
-        if !observed.is_finite() {
-            return Err(format!("{key:?} 净物流量无效"));
-        }
-        if port.purchase > 0. {
-            let id = boundary(nodes, key, Boundary::Purchase);
-            port.supply.insert(id, port.purchase);
-        }
-        if port.disposal > 0. {
-            let id = boundary(nodes, key, Boundary::Disposal);
-            port.demand.push((id, port.disposal));
-        }
-
-        // A direct target already fixes the signed order. An expression
-        // constrains a combination, not each member. Report its realized
-        // material quantities once per key, even across overlapping rows.
-        let order = direct
-            .get(key)
-            .copied()
-            .or(port.expression.then_some(observed));
-        if let Some(amount) = order {
-            if amount > 0. {
-                let id = boundary(nodes, key, Boundary::Target);
-                port.demand.push((id, amount));
-            } else if amount < 0. {
-                let id = boundary(nodes, key, Boundary::Reverse);
-                port.supply.insert(id, -amount);
-            }
-        } else if observed < 0. {
-            // Only an undeclared loose input may enter freely. An absent
-            // purchase receipt must never be reconstructed as free.
-            let open = !factory.strict_source
-                && port.supply.is_empty()
-                && port.incoming == 0
-                && !declared
-                    .get_or_insert_with(|| factory_source_prices(&snapshot.store, factory))
-                    .as_ref()
-                    .map_err(|e| e.to_string())?
-                    .contains_key(key);
-            if open {
-                let id = boundary(nodes, key, Boundary::Open);
-                port.supply.insert(id, -observed);
-            }
-        }
-    }
-    Ok(())
 }
 
 enum Boundary {

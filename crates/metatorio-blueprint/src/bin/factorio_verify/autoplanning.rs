@@ -490,23 +490,15 @@ mod tests {
         .unwrap();
         let (store, ports) = load_store_and_ports();
         let catalog = crate::LogisticsCatalog::from_store(&store, &ports, None);
-        let options = spec.logistics(&catalog).unwrap();
+        let mut options = spec.logistics(&catalog).unwrap();
+        options.search.placement_trials = metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS;
         let scenarios = spec.auto_plan.as_ref().unwrap().scenarios(&store).unwrap();
         for id in ["fv04_", "fv05_", "fv07_", "fv10_", "fv12_", "fv13_"] {
             let cfg = scenarios.iter().find(|s| s.slug.starts_with(id)).unwrap();
             let mut rt = Runtime::from_document(build_doc(cfg)).unwrap();
             rt.install_context("demo".into(), store.clone()).unwrap();
             let solved = solve_case(&mut rt, cfg).unwrap();
-            let mut bp = metatorio_blueprint::dense::build_with_budget(
-                solved.snapshot.frame(),
-                &solved.result.status,
-                &solved.snapshot.store,
-                &ports,
-                &solved.game,
-                &options,
-                metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
-            )
-            .unwrap();
+            let mut bp = solved.build(&ports, &options).unwrap();
             assert!(bp.verification.passed, "{id}");
             let ends = &bp.layout_report.fluid_ports;
             for (key, demand) in &cfg.targets {

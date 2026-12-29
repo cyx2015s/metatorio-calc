@@ -15,7 +15,7 @@ pub(crate) fn check_names(demand: &ProductionDemand<'_>) -> Result<(), ExtractEr
     for (flow, _) in demand
         .activities()
         .flat_map(|row| row.ports())
-        .chain(demand.goals().iter().copied())
+        .chain(demand.goals())
     {
         if let DualVar::Item(id) = flow
             && (id.id.contains('@') || id.quality.contains('@') || id.id.starts_with("fluid:"))
@@ -50,6 +50,7 @@ struct Balance {
     net: CompensatedSum,
     gross: f64,
     remote: CompensatedSum,
+    disposal: CompensatedSum,
     available: f64,
     /// Only one interval per local pipe. The temperatures on two circuits
     /// situated entirely outside this installation are independent.
@@ -90,26 +91,32 @@ impl Routing {
             b.net.add(-rate.input);
             b.gross += rate.input + rate.output;
             b.remote.add(rate.offsite);
+            let disposal = rate.exchange.map_or(0., |e| e.disposal);
+            b.disposal.add(disposal);
             if let DualVar::Fluid { name, temperature } = &rate.flow {
                 if rate.output > 0. || rate.input > 0. {
                     temperatures.require(name, *temperature)?;
                 }
                 if rate.offsite > 0. {
                     b.sources.push(*temperature);
-                } else if rate.offsite < 0. {
+                }
+                if rate.offsite < 0. || disposal > 0. {
                     b.sinks.push(*temperature);
                 }
             }
         }
         for (name, b) in &mut balances {
-            if !b.gross.is_finite() || !b.remote.value().is_finite() {
+            if !b.gross.is_finite()
+                || !b.remote.value().is_finite()
+                || !b.disposal.value().is_finite()
+            {
                 return Err(ExtractError::TargetBalance(format!(
                     "物料 {name} 的端口流量溢出"
                 )));
             }
             b.available = b.net().max(0.);
         }
-        for &(flow, goal) in demand.goals() {
+        for (flow, goal) in demand.goals() {
             let Some(k) = key(flow) else { continue };
             let b = balances.get_mut(&k).expect("boundary includes all goals");
             if goal <= 0. {
@@ -149,7 +156,15 @@ impl Routing {
             let net = b.net();
             let remote = b.remote.value();
             let incoming = (-net).max(0.);
-            let outgoing = b.available.min((-remote).max(0.));
+            // A contracted disposal needs a scheduled outlet even under
+            // strict consumption. Only uncontracted surplus is overflow.
+            let destination = (-remote).max(0.) + b.disposal.value();
+            if !destination.is_finite() {
+                return Err(ExtractError::TargetBalance(format!(
+                    "物料 {key} 的场外需求溢出"
+                )));
+            }
+            let outgoing = b.available.min(destination);
             let spill = b.available - outgoing;
             let (flows, name) = if let Some(name) = key.strip_prefix("fluid:") {
                 if incoming > 0. && remote > 0. {
@@ -184,7 +199,7 @@ impl Routing {
                 flows.overflow.insert(name.into(), spill);
             }
         }
-        routing.temperatures = temperatures.finish(demand.factory, demand.balances, &purchased)?;
+        routing.temperatures = temperatures.finish(demand, &purchased)?;
         Ok(routing)
     }
 }

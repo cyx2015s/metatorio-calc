@@ -387,6 +387,21 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
         );
         result.report.supplies.reverse();
     }
+    // An empty activity vector also describes a *failed* delivery if a
+    // receipt is lost. Rechecking the two equations must catch this even
+    // when there would otherwise be no port at all to route.
+    let mut stale = s.frame().clone();
+    stale.external_inputs.clear();
+    assert!(
+        metatorio_runtime::boundary::FactoryBoundary::from_result(&stale, &result, &s.store)
+            .is_err()
+    );
+    result.report.supplies.clear();
+    assert!(
+        extract_factory_graph(&s, &result, &game, 45.)
+            .unwrap_err()
+            .contains("目标表达式")
+    );
 }
 
 fn press() -> Value {

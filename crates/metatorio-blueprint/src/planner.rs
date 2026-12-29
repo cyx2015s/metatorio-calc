@@ -7,7 +7,7 @@ mod effects;
 pub use effects::{LayoutEffects, RecipeAllocation};
 mod host;
 pub(crate) mod material;
-pub use host::{build, build_with_budget, build_with_planner, build_with_planners};
+pub use host::{build_with_planner, build_with_planners};
 pub(crate) mod equipment;
 mod utility;
 

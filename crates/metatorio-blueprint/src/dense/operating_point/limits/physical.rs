@@ -570,9 +570,15 @@ fn a_grade_with_zero_net_flow_keeps_both_transfers_and_neither_is_a_pipe() {
     assert_eq!((mid.input, mid.output, mid.offsite), (0., 0., 0.));
     assert!(mid.solved.is_some_and(|v| v.abs() < 1e-8));
     let original =
-        ProductionDemand::extract(snapshot.frame(), &solved.status, store, ports, &game).unwrap();
-    assert!(original.transfers().is_none());
+        ProductionDemand::from_result(snapshot.frame(), &solved, store, ports, &game).unwrap();
+    assert_eq!(original.transfers(), Some(edges.as_slice()));
     assert_eq!(original.boundary([MechanicId(5)]).unwrap().flows, cut.flows);
+    let inlet = cut
+        .flows
+        .iter()
+        .find(|p| p.flow == fluid("steam", 500))
+        .unwrap();
+    assert!((inlet.exchange.unwrap().purchase - 30.).abs() < 1e-8);
     assert_eq!(demand.boundary([]).unwrap().transfers, cut.transfers);
 
     // Do not let the aggregate heat difference mask an incorrect quantity
@@ -710,7 +716,7 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
     });
     let (game, solved, snapshot) = solve_using(&f, &store);
     let d =
-        ProductionDemand::extract(snapshot.frame(), &solved.status, &store, &ports, &game).unwrap();
+        ProductionDemand::from_result(snapshot.frame(), &solved, &store, &ports, &game).unwrap();
     let site = d.boundary([f.mechanics[0].id]).unwrap();
     let full = ProductionDemand::from_snapshot(&snapshot, &solved, &ports, &game).unwrap();
     let full_site = full.boundary([f.mechanics[0].id]).unwrap();
@@ -727,15 +733,8 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
     assert!((load.rate - 4.).abs() < 1e-9);
     let steam = site.flows.iter().find(|r| r.flow == load.fuel).unwrap();
     assert!((steam.input - 4.).abs() < 1e-9 && (steam.offsite + 1.).abs() < 1e-9);
-    let plan = production_plan(
-        snapshot.frame(),
-        &solved.status,
-        &store,
-        &ports,
-        &game,
-        &LayoutOptions::default(),
-    )
-    .unwrap();
+    assert!((steam.exchange.unwrap().purchase - 5.).abs() < 1e-9);
+    let plan = full.production_plan(&LayoutOptions::default()).unwrap();
     assert!(plan.unverified_production.is_empty(), "{plan:?}");
     assert_eq!(plan.offsite[0].mechanic, MechanicId(6));
     assert!((plan.offsite[0].amount - 1.).abs() < 1e-9);

@@ -2389,16 +2389,8 @@ fn demand_using(
     let mut rt = Runtime::from_document(build_doc(cfg)).unwrap();
     rt.install_context("demo".into(), store.clone()).unwrap();
     let solved = solve_case(&mut rt, cfg).unwrap();
-    let bp = metatorio_blueprint::dense::build_with_budget(
-        solved.snapshot.frame(),
-        &solved.result.status,
-        &solved.snapshot.store,
-        ports,
-        &solved.game,
-        &options,
-        trials,
-    )
-    .unwrap();
+    options.search.placement_trials = trials;
+    let bp = solved.build(ports, &options).unwrap();
     assert!(bp.verification.passed, "{slug}");
     (bp, options)
 }

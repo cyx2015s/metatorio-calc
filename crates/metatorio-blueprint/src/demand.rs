@@ -10,6 +10,7 @@ use metatorio_core::{AIndexMap, Context, DualVar, Flow, GameState, Mechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     FactoryId, MechanicId,
+    boundary::{BoundaryExchange, FactoryBoundary},
     solve::{
         FactoryFrame, FlowBalance, MechanicSolution, ResourceTransfer, SolveResult, SolveSnapshot,
         SolveStatus,
@@ -20,7 +21,7 @@ use serde::Serialize;
 
 use crate::{
     ExtractError, FluidPortRegistry,
-    extract::{check_profile_recipes, physical_rows, targets},
+    extract::{check_profile_recipes, physical_rows},
 };
 
 /// Physical fuel proposed for a receiver. A source ID names an active
@@ -125,7 +126,7 @@ pub struct ProductionDemand<'a> {
     pub(crate) game: &'a GameState,
     pub(crate) balances: &'a [FlowBalance],
     transfers: Option<&'a [ResourceTransfer]>,
-    pub(crate) goals: Vec<(&'a DualVar, f64)>,
+    settlement: FactoryBoundary,
     rows: Vec<ProductionRow<'a>>,
     pub(crate) inferred_fuels: Vec<(String, f64)>,
     fuel_assignments: Vec<FuelAssignment>,
@@ -168,6 +169,10 @@ pub struct BoundaryFlow {
     pub offsite: f64,
     pub goal: Option<f64>,
     pub solved: Option<f64>,
+    /// Whole-factory transactions and uncontracted input/surplus, independent
+    /// of the on-site cut. None means the caller provided no trade witness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange: Option<BoundaryExchange>,
 }
 
 impl<'a> ProductionDemand<'a> {
@@ -203,24 +208,12 @@ impl<'a> ProductionDemand<'a> {
         registry: &'a FluidPortRegistry,
         game: &'a GameState,
     ) -> Result<Self, ExtractError> {
-        if result.factory != factory.id {
-            return Err(ExtractError::TargetBalance(
-                "求解结果来自另一座工厂。".into(),
-            ));
-        }
-        Self::read(
-            factory,
-            &result.status,
-            Some(&result.report.transfers),
-            store,
-            registry,
-            game,
-        )
+        Self::read(factory, &result.status, Some(result), store, registry, game)
     }
 
-    /// Accept a sparse custom witness. Aggregate released heat can be
-    /// inferred, but exact transfer edges are unavailable on this path.
-    pub fn extract(
+    /// Only for hand-written test fixtures, which lack a solve report.
+    #[cfg(test)]
+    pub(crate) fn extract(
         factory: &'a FactoryFrame,
         status: &'a SolveStatus,
         store: &'a PrototypeStore,
@@ -233,7 +226,7 @@ impl<'a> ProductionDemand<'a> {
     fn read(
         factory: &'a FactoryFrame,
         status: &'a SolveStatus,
-        transfers: Option<&'a [ResourceTransfer]>,
+        result: Option<&'a SolveResult>,
         store: &'a PrototypeStore,
         registry: &'a FluidPortRegistry,
         game: &'a GameState,
@@ -250,17 +243,22 @@ impl<'a> ProductionDemand<'a> {
         for row in &mut active.rows {
             row.finish(&ctx)?;
         }
-        // Real solver balances include auxiliary conversions. A caller may
-        // also supply a sparse witness with no balances for a material term.
-        let mut net = HashMap::<&DualVar, CompensatedSum>::new();
-        if !factory.target_expressions.is_empty() {
-            for row in active.rows.iter().filter(|row| !row.allocated()) {
-                for (flow, rate) in row.ports() {
-                    net.entry(flow).or_default().add(rate);
+        let settlement = if let Some(result) = result {
+            FactoryBoundary::from_result(factory, result, store)
+        } else {
+            // A hand-written witness may omit the physical balance of an
+            // expression member. Never substitute a port for a missing trade.
+            let mut net = HashMap::<&DualVar, CompensatedSum>::new();
+            if !factory.target_expressions.is_empty() {
+                for row in active.rows.iter().filter(|row| !row.allocated()) {
+                    for (flow, rate) in row.ports() {
+                        net.entry(flow).or_default().add(rate);
+                    }
                 }
             }
+            FactoryBoundary::from_status(factory, flows, |flow| net.get(flow).map(|s| s.value()))
         }
-        let goals = targets::resolve(factory, flows, |flow| net.get(flow).map(|s| s.value()))?;
+        .map_err(ExtractError::TargetBalance)?;
         let mut demand = Self {
             label: "Unnamed factory",
             factory,
@@ -269,8 +267,8 @@ impl<'a> ProductionDemand<'a> {
             registry,
             game,
             balances: flows,
-            transfers,
-            goals,
+            transfers: result.map(|r| r.report.transfers.as_slice()),
+            settlement,
             rows: active.rows,
             inferred_fuels: active.inferred_fuels,
             fuel_assignments: active.fuel_assignments,
@@ -292,8 +290,12 @@ impl<'a> ProductionDemand<'a> {
 
     /// Signed physical rates, including non-material targets and the net
     /// values selected for expression terms, in document order.
-    pub fn goals(&self) -> &[(&'a DualVar, f64)] {
-        &self.goals
+    pub fn goals(&self) -> impl Iterator<Item = (&DualVar, f64)> {
+        self.settlement.goals()
+    }
+
+    pub fn settlement(&self) -> &FactoryBoundary {
+        &self.settlement
     }
 
     pub fn fuel_assignments(&self) -> &[FuelAssignment] {
@@ -352,8 +354,6 @@ impl<'a> ProductionDemand<'a> {
             input: CompensatedSum,
             output: CompensatedSum,
             offsite: CompensatedSum,
-            goal: Option<f64>,
-            solved: Option<f64>,
         }
         let mut rates = AIndexMap::<&DualVar, Totals>::default();
         for row in &self.rows {
@@ -385,15 +385,16 @@ impl<'a> ProductionDemand<'a> {
                 id.0
             )));
         }
-        for &(flow, goal) in self.goals() {
-            rates.entry(flow).or_default().goal = Some(goal);
-        }
-        for b in self.balances {
-            // The original source can exist only in the LP, e.g. hot
-            // steam consumed by a virtual cooling column. A visible cold
-            // inlet must not make the hot source disappear.
-            if b.amount != 0. || rates.contains_key(&b.flow) {
-                rates.entry(&b.flow).or_default().solved = Some(b.amount);
+        for (flow, port) in self.settlement.ports() {
+            // Include pure purchases, disposals and conversion-only ports
+            // even when there is no corresponding physical machine.
+            if port.goal.is_some()
+                || port.solved.unwrap_or_default() != 0.
+                || port
+                    .exchange
+                    .is_some_and(|e| e != BoundaryExchange::default())
+            {
+                rates.entry(flow).or_default();
             }
         }
         for (flow, t) in rates {
@@ -403,13 +404,17 @@ impl<'a> ProductionDemand<'a> {
                     "物理边界速率溢出 {flow:?}"
                 )));
             }
+            let port = self.settlement.get(flow);
             cut.flows.push(BoundaryFlow {
                 flow: flow.clone(),
                 input,
                 output,
                 offsite,
-                goal: t.goal,
-                solved: t.solved,
+                goal: port.and_then(|p| p.goal),
+                solved: port.and_then(|p| p.solved),
+                exchange: self
+                    .transfers
+                    .map(|_| port.and_then(|p| p.exchange).unwrap_or_default()),
             });
         }
         Ok(cut)
@@ -474,34 +479,20 @@ impl ProductionDemand<'_> {
         }
     }
 
-    /// The public API also accepts sparse, hand-assembled witnesses. A stale
-    /// solve must not invent a missing purchase or cover changed equipment.
+    /// A stale solve must not invent a missing purchase or cover changed equipment.
     /// Compare temperature and heat grades individually only when the
     /// exact transfers are known. Never count them as machine ports.
     fn reconcile(&self) -> Result<Option<f64>, ExtractError> {
         use ExtractError::TargetBalance as invalid;
-        let f = self.factory;
         #[derive(Default)]
         struct Totals {
             net: CompensatedSum,
             gross: f64,
-            target: Option<f64>,
-            direct: bool,
             solved: Option<f64>,
         }
         let mut rates = AIndexMap::<&DualVar, Totals>::default();
-        for b in self.balances {
-            let flow = &b.flow;
-            if !b.amount.is_finite()
-                || rates
-                    .entry(flow)
-                    .or_default()
-                    .solved
-                    .replace(b.amount)
-                    .is_some()
-            {
-                return Err(invalid(format!("求解流量重复或无效 {flow:?}")));
-            }
+        for (flow, port) in self.settlement.ports() {
+            rates.entry(flow).or_default().solved = port.solved;
         }
         for (flow, rate) in self.activities().flat_map(ProductionRow::ports) {
             let b = rates.entry(flow).or_default();
@@ -512,12 +503,6 @@ impl ProductionDemand<'_> {
         // Undo exactly that physical substitution for this comparison.
         for a in self.fuel_assignments.iter().filter(|a| a.source.is_none()) {
             rates.entry(&a.fuel).or_default().net.add(a.rate);
-        }
-        for &(flow, rate) in self.goals() {
-            rates.entry(flow).or_default().target = Some(rate);
-        }
-        for goal in &f.targets {
-            rates.entry(&goal.flow).or_default().direct = true;
         }
 
         // Reconstruct the LP side of thermal transfers. Not every transfer
@@ -547,6 +532,7 @@ impl ProductionDemand<'_> {
             }
         }
 
+        #[cfg(test)]
         let mut sources = None;
         let mut cooling = CompensatedSum::default();
         let mut heat_scale = 0.;
@@ -578,38 +564,46 @@ impl ProductionDemand<'_> {
                 }
                 _ => continue,
             }
-            if let Some(solved) = b.solved {
-                if (physical - solved).abs() > 1e-8 * b.gross.max(1.) {
+            // Full results already settled the signed order against the
+            // actual purchases and disposals. Here only verify that the
+            // proposed physical ports reproduce the solver's machine net.
+            if let Some(solved) = b.solved.or(self.transfers.map(|_| 0.)) {
+                if (physical - solved).abs() > 1e-8 * b.gross.max(solved.abs()) {
                     return Err(invalid(format!(
                         "物理展开 {flow:?} 的净流量 {physical} 与求解记录 {solved} 不符，请重新求解。"
                     )));
                 }
-            } else if !b.direct {
-                continue;
             }
-            let target = b.target.unwrap_or_default();
-            let shortfall = target - physical;
-            let eps = 1e-8 * target.abs().max(physical.abs()).max(1.);
-            if b.direct && shortfall < -eps {
-                return Err(invalid(format!(
-                    "直接目标 {flow:?} 要求 {target}，物理净产出 {physical} 已超出，无法仅靠外供配平。"
-                )));
-            }
-            // Unpriced missing ingredients may be implicit in a loose
-            // solve. A direct target, in contrast, names an LP equality.
-            if shortfall > eps && (b.direct || f.strict_source && b.target.is_none()) {
-                let prices = if let Some(prices) = &sources {
-                    prices
-                } else {
-                    sources.insert(
-                        metatorio_runtime::solve::factory_source_prices(self.store, f)
-                            .map_err(|e| invalid(e.to_string()))?,
-                    )
-                };
-                if !prices.contains_key(flow) {
+            #[cfg(test)]
+            if self.transfers.is_none() {
+                // Geometry-only fixtures can state a purchase price but
+                // lack a receipt. Never use this inference in production.
+                let f = self.factory;
+                let goal = self.settlement.get(flow).and_then(|p| p.goal);
+                let direct = goal.is_some() && f.targets.iter().any(|t| &t.flow == flow);
+                if b.solved.is_none() && !direct {
+                    continue;
+                }
+                let target = goal.unwrap_or_default();
+                let shortfall = target - physical;
+                let eps = 1e-8 * target.abs().max(physical.abs()).max(1.);
+                if direct && shortfall < -eps {
                     return Err(invalid(format!(
-                        "流量 {flow:?} 仍缺少 {shortfall}，没有对应的外供来源。请重新求解。"
+                        "直接目标 {flow:?} 要求 {target}，物理净产出 {physical} 已超出，无法仅靠外供配平。"
                     )));
+                }
+                if shortfall > eps && (direct || f.strict_source && goal.is_none()) {
+                    let prices = sources
+                        .get_or_insert_with(|| {
+                            metatorio_runtime::solve::factory_source_prices(self.store, f)
+                        })
+                        .as_ref()
+                        .map_err(|e| invalid(e.to_string()))?;
+                    if !prices.contains_key(flow) {
+                        return Err(invalid(format!(
+                            "流量 {flow:?} 仍缺少 {shortfall}，没有对应的外供来源。请重新求解。"
+                        )));
+                    }
                 }
             }
         }

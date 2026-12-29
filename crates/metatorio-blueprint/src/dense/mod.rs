@@ -374,9 +374,9 @@ fn emit(
     assembly.finish(demand, parts, width, design.height)
 }
 
-// Retain the public convenience entry points without making the material
-// search the owner of proposal acceptance or export.
-pub use crate::planner::{build, build_with_budget};
+// Sparse witnesses are confined to the legacy geometry fixtures.
+#[cfg(test)]
+pub(crate) use crate::tests::build_factory_blueprint as build;
 
 pub(crate) fn search<'a>(
     source: &'a crate::ProductionDemand<'_>,
