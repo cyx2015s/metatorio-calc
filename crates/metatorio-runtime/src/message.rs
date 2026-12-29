@@ -964,9 +964,16 @@ mod tests {
         };
         let local = |a| scope("factory", "factory", a);
         let located = |a| scope("universe", "universe", a);
-        let add = json!({"add-mechanic":{"kind":"recipe"}});
-        let orbit =
-            json!({"add-mechanic":{"location":{"kind":"space"},"mechanic":{"kind":"recipe"}}});
+        let draft = json!({"kind":"recipe", "fields":[]});
+        let add = json!({"add-mechanic": draft});
+        let orbit = json!({"add-mechanic":{"location":{"kind":"space"},"mechanic": draft}});
+        // Requests may omit the preset. Published drafts always enumerate
+        // their component edits, including the empty list.
+        let short: AppMessage = serde_json::from_value(local(json!({
+            "add-mechanic":{"kind":"recipe"}
+        })))
+        .unwrap();
+        assert_eq!(serde_json::to_value(short).unwrap(), local(add.clone()));
         let set = |flow| json!({"table":{"target":{"set-flow":{"target":3,"flow":flow}}}});
         let item = serde_json::to_value(DualVar::Heat).unwrap();
         let at = serde_json::to_value(LocatedDualVar::new(Location::Space, DualVar::Heat)).unwrap();
