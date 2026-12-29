@@ -13,7 +13,6 @@ mod grades;
 mod inlet_limits;
 mod inlets;
 mod notices;
-use grades::is_producer;
 pub(crate) use inlet_limits::explain_inlets;
 pub(crate) use notices::planning_notices;
 
@@ -340,31 +339,36 @@ impl FuelCatalog {
         self.0.insert(id.to_owned(), choices);
     }
 
+    // An empty fuel role requests automatic binding. A fixed selection
+    // or an activity with no such role is already a complete column.
+    fn bindings(&self, row: &Mechanic) -> Option<&[Choice]> {
+        let parts = row.components();
+        if parts.fuel?.is_some() {
+            return None;
+        }
+        self.0.get(&parts.machine?.id).map(Vec::as_slice)
+    }
+
+    fn set(row: &mut Mechanic, choice: &Choice) {
+        *row.components_mut().fuel.expect("bound fuel role") = choice.as_deref().cloned();
+    }
+
     fn bind_fixed(&self, fixed: &mut Vec<Mechanic>) {
         if self.0.is_empty() {
             return;
         }
         let mut extra = Vec::new();
         fixed.retain_mut(|m| {
-            let (id, fuel) = match m {
-                Mechanic::Boiler(b) => (&b.boiler.id, &mut b.fuel),
-                Mechanic::Reactor(r) => (&r.reactor.id, &mut r.fuel),
-                _ => return true,
-            };
-            let Some(choices) = self.0.get(id) else {
+            let Some(choices) = self.bindings(m) else {
                 return true;
             };
             let Some((first, rest)) = choices.split_first() else {
                 return false;
             };
-            *fuel = first.as_deref().cloned();
+            Self::set(m, first);
             for choice in rest {
                 let mut other = m.clone();
-                match &mut other {
-                    Mechanic::Boiler(b) => b.fuel = choice.as_deref().cloned(),
-                    Mechanic::Reactor(r) => r.fuel = choice.as_deref().cloned(),
-                    _ => unreachable!(),
-                }
+                Self::set(&mut other, choice);
                 extra.push(other);
             }
             true
@@ -373,67 +377,106 @@ impl FuelCatalog {
     }
 }
 
-pub(super) fn bind(
-    ctx: &Context<'_>,
-    options: &EnumerateOptions,
-    access: Option<&Accessibility>,
-    environment: &mut SurfaceEnvironment,
-    fixed: &mut Vec<Mechanic>,
-    inputs: &mut LocalInputs<'_>,
-    enumeration: &mut Enumeration,
-) -> Result<(), String> {
-    let store = ctx.prototype;
-    let mut thermal = Vec::new();
-    for r in store.group(PrototypeGroup::Entity) {
-        let Some(s) = source(r) else { continue };
-        if !entity_available(store, r, options, environment) {
-            continue;
-        }
-        environment.fuels.compile(store, inputs, &r.name, s);
-        if !s.burns_fluid() {
-            thermal.push((&r.identity().name, s));
+/// Discover installed fuel consumers once. Chemical inlets depend only on
+/// measurements. Sensible-heat inlets additionally need the local outlets.
+pub(super) struct FuelSites<'a> {
+    all: Vec<(&'a str, &'a FluidEnergySource)>,
+    access: Option<&'a Accessibility>,
+}
+
+impl<'a> FuelSites<'a> {
+    pub(super) fn collect(
+        store: &'a PrototypeStore,
+        options: &EnumerateOptions,
+        access: Option<&'a Accessibility>,
+        environment: &SurfaceEnvironment,
+    ) -> Self {
+        let all = store
+            .group(PrototypeGroup::Entity)
+            .filter_map(|r| {
+                let source = source(r)?;
+                entity_available(store, r, options, environment)
+                    .then_some((r.identity().name.as_str(), source))
+            })
+            .collect();
+        Self { all, access }
+    }
+
+    pub(super) fn thermal(&self) -> bool {
+        self.all.iter().any(|(_, s)| !s.burns_fluid())
+    }
+
+    pub(super) fn compile(
+        &self,
+        store: &PrototypeStore,
+        inputs: &LocalInputs<'_>,
+        fuels: &mut FuelCatalog,
+    ) {
+        for &(id, s) in &self.all {
+            fuels.compile(store, inputs, id, s);
         }
     }
-    // Recipe-only quotes omit fixed columns from their result, but the
-    // candidates must see the same local boilers and other hot outlets.
-    let mut quote_basis = Vec::new();
-    let basis = if !thermal.is_empty() && fixed.is_empty() {
-        // Item launch conversions are never fluid or heat producers.
-        enumerate_simple(store, ctx, options, environment, None, &mut quote_basis);
-        super::enumerate_processes(store, options, environment, &mut quote_basis)?;
-        // Panels cannot supply hot fluid. A recipe quote must not depend
-        // on an unrelated storage provider just because a heater exists.
-        enumerate_energy(store, ctx, options, environment, inputs, &mut quote_basis);
-        quote_basis.as_slice()
-    } else {
-        fixed.as_slice()
-    };
-    // Only a thermal fuel inlet needs grades before the candidate pass. An
-    // additional inlet can expose another outlet (e.g. a lower-temperature
-    // spent fluid). Eligible grades and fuel choices grow monotonically over
-    // the finite set of local, declared outlets. Stop at the least fixed point.
-    let mut grew = !thermal.is_empty();
-    if grew && let Some(site) = &mut environment.variants {
-        site.cache_revisited_pairs();
-    }
-    while grew {
-        if metatorio_tasks::check_cancelled().is_err() {
-            return Ok(());
+
+    pub(super) fn bind(
+        self,
+        ctx: &Context<'_>,
+        options: &EnumerateOptions,
+        environment: &mut SurfaceEnvironment,
+        fixed: &mut Vec<Mechanic>,
+        inputs: &mut LocalInputs<'_>,
+        enumeration: &mut Enumeration,
+    ) -> Result<(), String> {
+        let store = ctx.prototype;
+        self.compile(store, inputs, &mut environment.fuels);
+        let thermal = self.thermal();
+        if thermal && let Some(site) = &mut environment.variants {
+            site.cache_revisited_pairs();
         }
-        let mut producers: Vec<_> = basis.iter().filter(|m| is_producer(m)).cloned().collect();
-        environment.fuels.bind_fixed(&mut producers);
-        inputs.observe_fixed(ctx, &producers);
-        families::visit_families(store, ctx, options, environment, access, |family| {
-            enumeration.probe_grades(ctx, &family, inputs)
-        })?;
-        grew = false;
-        for &(id, s) in &thermal {
-            let count = environment.fuels.choices(id).len();
-            environment.fuels.compile(store, inputs, id, s);
-            grew |= environment.fuels.choices(id).len() > count;
+
+        // Only fuel-dependent columns need re-evaluation after another
+        // supply appears. All other fixed activities contribute exactly
+        // once, regardless of their kind. Apply exclusions after binding.
+        let mut relays = Vec::new();
+        for row in fixed.iter() {
+            metatorio_tasks::check_cancelled()?;
+            if environment.fuels.bindings(row).is_some() {
+                relays.push(row);
+            } else {
+                inputs.observe_bound(ctx, row);
+            }
         }
+        loop {
+            for &relay in &relays {
+                metatorio_tasks::check_cancelled()?;
+                let mut bound = relay.clone();
+                for choice in environment.fuels.bindings(relay).expect("bound fuel role") {
+                    FuelCatalog::set(&mut bound, choice);
+                    inputs.observe_bound(ctx, &bound);
+                }
+            }
+            if !thermal {
+                break;
+            }
+            // Family probes use the same positive, enabled witnesses as
+            // pricing. The number of possible temperature grades is finite.
+            families::visit_families(store, ctx, options, environment, self.access, |family| {
+                enumeration.probe_grades(ctx, &family, inputs)
+            })?;
+            metatorio_tasks::check_cancelled()?;
+            let mut grew = false;
+            for &(id, s) in &self.all {
+                if s.burns_fluid() {
+                    continue;
+                }
+                let count = environment.fuels.choices(id).len();
+                environment.fuels.compile(store, inputs, id, s);
+                grew |= environment.fuels.choices(id).len() > count;
+            }
+            if !grew {
+                break;
+            }
+        }
+        environment.fuels.bind_fixed(fixed);
+        Ok(())
     }
-    environment.fuels.bind_fixed(fixed);
-    inputs.observe_fixed(ctx, fixed);
-    Ok(())
 }

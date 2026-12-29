@@ -1,11 +1,19 @@
 //! Local physical outlets that can support another thermal inlet or a heat converter.
 use super::*;
 
-fn outputs(ctx: &Context<'_>, grades: &mut Grades, m: &Mechanic) {
+/// Use the signed, net operating column. A circulating port cannot
+/// seed the temperature search. A sink may request work at an otherwise
+/// unlisted point or interval boundary, but supplies no heat or material.
+fn ports(ctx: &Context<'_>, grades: &mut Grades, mut controls: Option<&mut Grades>, m: &Mechanic) {
     for col in metatorio_core::expand::expand([((), m)], ctx).variables {
         for (key, amount) in col.flow {
             if amount > 0. {
                 include_grade(grades, &key);
+            } else if amount < 0.
+                && let Some(requested) = controls.as_deref_mut()
+                && let DualVar::Fluid { name, temperature } = key
+            {
+                requested.entry(name).or_default().extend(temperature);
             }
         }
     }
@@ -91,7 +99,7 @@ impl LocalInputs<'_> {
         }
         visit(&mut |candidate| {
             if self.exclusions.find(&candidate).is_none() {
-                outputs(ctx, &mut self.grades, &candidate);
+                ports(ctx, &mut self.grades, None, &candidate);
                 missing.retain(|(name, t)| !self.grades.get(name).is_some_and(|v| v.contains(t)));
             }
             !missing.is_empty()
@@ -126,39 +134,35 @@ impl LocalInputs<'_> {
         }
     }
 
-    pub(in crate::auto_plan) fn observe_retained(&mut self, ctx: &Context<'_>) {
-        // A disabled duplicate cannot erase an enabled manual outlet.
-        // Visit these once, not on each pass over the generated fuels.
+    pub(in crate::auto_plan) fn observe_retained(
+        &mut self,
+        ctx: &Context<'_>,
+    ) -> Result<(), String> {
+        // Disabled duplicates cannot erase an enabled manual configuration.
         for m in &self.retained {
-            if metatorio_tasks::check_cancelled().is_err() {
-                return;
-            }
-            outputs(ctx, &mut self.grades, m);
+            metatorio_tasks::check_cancelled()?;
+            ports(ctx, &mut self.grades, Some(&mut self.requested), m);
         }
+        Ok(())
     }
 
-    pub(super) fn observe_fixed(&mut self, ctx: &Context<'_>, fixed: &[Mechanic]) {
-        for m in fixed
-            .iter()
-            .filter(|m| is_producer(m) && self.exclusions.find(m).is_none())
-        {
-            if metatorio_tasks::check_cancelled().is_err() {
-                return;
+    pub(in crate::auto_plan) fn observe_materials(
+        &mut self,
+        ctx: &Context<'_>,
+        rows: &[Mechanic],
+    ) -> Result<(), String> {
+        for m in rows {
+            metatorio_tasks::check_cancelled()?;
+            if self.exclusions.find(m).is_none() {
+                ports(ctx, &mut self.grades, Some(&mut self.requested), m);
             }
-            outputs(ctx, &mut self.grades, m);
+        }
+        Ok(())
+    }
+
+    pub(super) fn observe_bound(&mut self, ctx: &Context<'_>, m: &Mechanic) {
+        if self.exclusions.find(m).is_none() {
+            ports(ctx, &mut self.grades, None, m);
         }
     }
-}
-
-pub(super) fn is_producer(m: &Mechanic) -> bool {
-    matches!(
-        m,
-        Mechanic::Process(_)
-            | Mechanic::Boiler(_)
-            | Mechanic::Reactor(_)
-            | Mechanic::FusionReactor(_)
-            | Mechanic::Generator(_)
-            | Mechanic::FusionGenerator(_)
-            | Mechanic::Plant(_)
-    )
 }

@@ -312,47 +312,70 @@ pub(crate) fn prepare_candidates<'a>(
     environment.exclusions = inputs.exclusions.clone();
     // A pinned user outlet may have no corresponding prototype temperature.
     // It must be visible before building the fixed columns or quoting recipes.
-    inputs.observe_retained(ctx);
+    inputs.observe_retained(ctx)?;
+    let fuels = fluids::FuelSites::collect(store, options, accessibility, &environment);
     let mut fixed = Vec::new();
-    if !enumeration.recipes_only() {
-        let mut batches = launch::Batches::new(
-            store,
-            options,
-            &environment,
-            inputs.disabled(),
-            enumeration.exhaustive_physical(),
-        );
+    let quote = enumeration.recipes_only();
+    // A quote returns no fixed columns, but a thermal recipe needs the
+    // same physical supply and working-fluid controls as a complete solve.
+    // Avoid launch batches, disposal combinations and storage searches.
+    if !quote || fuels.thermal() {
+        let mut batches = (!quote).then(|| {
+            launch::Batches::new(
+                store,
+                options,
+                &environment,
+                inputs.disabled(),
+                enumeration.exhaustive_physical(),
+            )
+        });
         enumerate_simple(
             store,
             ctx,
             options,
             &environment,
-            Some(&mut batches),
+            batches.as_mut(),
             &mut fixed,
         );
-        environment.fixed_aliases = batches.aliases;
-        let solar = enumerate_energy(store, ctx, options, &environment, &inputs, &mut fixed);
-        environment.fixed_search = solar.emit(ctx, options, &environment, &mut fixed)?;
+        environment.fixed_aliases = batches.map_or(0, |b| b.aliases);
+        let energy_position = fixed.len();
         enumerate_processes(store, options, &environment, &mut fixed)?;
-        enumerate_tiles(
-            store,
+        let disposals = enumerate_tiles(store, ctx, options, &mut environment, &mut fixed)?;
+        inputs.observe_materials(ctx, &fixed)?;
+
+        // Controllable boilers and turbines must see every local operating
+        // point, including those absent from the vanilla temperature table.
+        let mut energy = Vec::new();
+        let solar = enumerate_energy(store, ctx, options, &environment, &inputs, &mut energy);
+        fuels.bind(
             ctx,
             options,
             &mut environment,
-            inputs.disabled(),
-            enumeration.exhaustive_physical(),
-            &mut fixed,
+            &mut energy,
+            &mut inputs,
+            enumeration,
         )?;
+        if quote {
+            fixed = Vec::new();
+        } else {
+            let coverage = solar.emit(ctx, options, &environment, &mut energy)?;
+            environment.fixed_search.merge(coverage);
+            // Keep deterministic native order without expanding storage or
+            // the item×disposal-site product to look for fluid outputs.
+            fixed.splice(energy_position..energy_position, energy);
+            enumerate_disposals(
+                ctx,
+                options,
+                &mut environment,
+                inputs.disabled(),
+                enumeration.exhaustive_physical(),
+                disposals,
+                &mut fixed,
+            )?;
+        }
+    } else {
+        fuels.compile(store, &inputs, &mut environment.fuels);
     }
-    fluids::bind(
-        ctx,
-        options,
-        accessibility,
-        &mut environment,
-        &mut fixed,
-        &mut inputs,
-        enumeration,
-    )?;
     Ok((environment, fixed, inputs))
 }
 
@@ -396,20 +419,18 @@ fn enumerate_processes(
 ///
 /// 当前环境的销毁地格有相同的成本和物理流。求解时为每种物品、品质选一个
 /// 未禁用的地格代表。显式物理枚举和第三方选择器需要区分地格身份。
-fn enumerate_tiles(
-    store: &PrototypeStore,
+fn enumerate_tiles<'a>(
+    store: &'a PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &mut SurfaceEnvironment,
-    disabled: &[&Mechanic],
-    exhaustive: bool,
     out: &mut Vec<Mechanic>,
-) -> Result<(), String> {
+) -> Result<metatorio_solver::AIndexSet<&'a str>, String> {
     let major_quality = quality_name(ctx, options.major_quality);
     // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
     let generated = environment.available_tiles.as_ref();
     if generated.is_some_and(|tiles| tiles.is_empty()) {
-        return Ok(());
+        return Ok(Default::default());
     }
     // Rank unpinned alternatives at the quality that will actually be used.
     // An incompatible or unpowered pump must not consume an alternative slot.
@@ -425,9 +446,7 @@ fn enumerate_tiles(
     use crate::planet::TileDisposal;
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
-        if metatorio_tasks::check_cancelled().is_err() {
-            return Ok(());
-        }
+        metatorio_tasks::check_cancelled()?;
         if generated.is_some_and(|tiles| !tiles.contains(&record.name)) {
             continue;
         }
@@ -470,6 +489,19 @@ fn enumerate_tiles(
         }
     }
 
+    Ok(disposals)
+}
+
+fn enumerate_disposals(
+    ctx: &Context,
+    options: &EnumerateOptions,
+    environment: &mut SurfaceEnvironment,
+    disabled: &[&Mechanic],
+    exhaustive: bool,
+    disposals: metatorio_solver::AIndexSet<&str>,
+    out: &mut Vec<Mechanic>,
+) -> Result<(), String> {
+    let store = ctx.prototype;
     if disposals.is_empty() {
         return Ok(());
     }

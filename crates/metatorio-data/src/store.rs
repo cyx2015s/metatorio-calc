@@ -940,8 +940,46 @@ impl PrototypeCatalog {
                 }
             }
         }
-        // 收集点 2：2.1.22 的消费者输入温度筛选（不再位于 FluidBox）。
+        // Collect possible control settings, not proof of local supply.
+        // Mines and harvested plants share the minable product format.
+        // A single named item result takes precedence over a results list.
+        let plants: std::collections::HashSet<&str> = self
+            .group(PrototypeGroup::Item)
+            .filter_map(|r| r.component::<ItemComponent>()?.plant_result.as_deref())
+            .collect();
         for record in self.group(PrototypeGroup::Entity) {
+            if let Some(minable) = record
+                .component::<crate::EntityComponent>()
+                .and_then(crate::EntityComponent::minable)
+                .filter(|m| m.result.is_none())
+            {
+                let mined = minable.mining_time > 0.
+                    && record
+                        .component::<crate::ResourceEntityComponent>()
+                        .is_some();
+                let harvested = plants.contains(record.name.as_str())
+                    && record
+                        .component::<crate::PlantComponent>()
+                        .is_some_and(|plant| plant.growth_ticks > 0);
+                if mined || harvested {
+                    for product in &minable.results {
+                        if let Product::Fluid(f) = product
+                            && let Some(t) = f.temperature
+                            && f.normalized_output().base > 0.
+                            && self
+                                .get(PrototypeGroup::Fluid, &f.name)
+                                .and_then(|r| r.component::<FluidComponent>())
+                                .is_some_and(|fluid| {
+                                    (fluid.default_temperature..=fluid.max_temperature())
+                                        .contains(&t)
+                                })
+                        {
+                            add(&mut out, &f.name, t);
+                        }
+                    }
+                }
+            }
+            // 2.1.22 的消费者输入温度筛选（不再位于 FluidBox）。
             if let Some(b) = record.component::<BoilerComponent>() {
                 add_bounds(
                     &mut out,
