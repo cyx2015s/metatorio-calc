@@ -27,6 +27,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   await page.exposeFunction('starterBridge', (cmd, args) => {
     if (cmd === 'workspace_mounted' && !standalone) return {workspace:false,blueprint:false};
     if (cmd === 'game_capabilities') return games;
+    if (cmd === 'take_initial_game') return null;
     if (cmd === 'open_game_document') {
       assert.deepEqual(Object.keys(args).sort(), ['directory','document','game','runId','selection']);
       assert.equal(args.directory,true);

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
-  import { loadGames, nativeGames } from "$lib/runtime/documents.svelte";
+  import { documents, loadGames, nativeGames } from "$lib/runtime/documents.svelte";
   import GameTools from "$lib/ui/analysis/GameTools.svelte";
 
   let { children, workspace }: { children?: Snippet; workspace?: () => Promise<boolean> } = $props();
   let mode = $state<"loading" | "workspace" | "independent" | "error">("loading");
   let toolsOpen = $state(false);
+  let initial = $state.raw<Awaited<ReturnType<typeof documents.takeInitialGame>>>(null);
   let error = $state("");
 
   async function start() {
@@ -18,6 +19,10 @@
         return;
       }
       await loadGames();
+      initial = await documents.takeInitialGame();
+      if (initial && !nativeGames().some(g => g.id === initial?.game)) {
+        throw new Error(`启动文档指定的加载器 ${initial.game} 不可用`);
+      }
       toolsOpen = nativeGames().length > 0;
       mode = "independent";
     } catch (e) {
@@ -52,7 +57,7 @@
     {/if}
   </main>
   {#if toolsOpen}
-    <GameTools close={() => (toolsOpen = false)} />
+    <GameTools {initial} close={() => { toolsOpen = false; initial = null; }} />
   {/if}
 {/if}
 

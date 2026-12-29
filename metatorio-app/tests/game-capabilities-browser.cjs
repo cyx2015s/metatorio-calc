@@ -18,6 +18,7 @@ async function verifyIndependentGame(browser, url, standalone) {
     const empty = {type: 'object', additionalProperties: false};
     let retry = false;
     let title = '星空';
+    let opened = 0;
     let session = 'card';
     const receipt = () => ({session, modified:title !== '星空', can_undo:title !== '星空',
       can_redo:session === 'restored', data_name:null, warnings:title === '北极星' ? ['名称与已有卡片相同'] : []});
@@ -28,18 +29,25 @@ async function verifyIndependentGame(browser, url, standalone) {
           if (!retry) { retry = true; return undefined; }
           return {workspace:false,blueprint:false};
         }
+        if (cmd === 'take_initial_game') return {
+          game:'cards', source:{name:'原始 卡片.json',document:'{"id":9007199254740993}\r\n'},
+        };
         if (cmd === 'game_capabilities' && standalone && !retry) {
           retry = true;
           throw new Error('Discovery failed');
         }
         if (cmd === 'game_capabilities') return [{
+          id:'other', label:'另一个文档', description:'',
+          document:{writable:false, data:null, selection_schema:empty, solve_schema:empty}, capabilities:[],
+        }, {
           id:'cards', label:'卡片', description:'独立文档',
           document:{writable:true, data:null, selection_schema:empty, solve_schema:empty},
           capabilities:[{id:'rename', label:'卡片名称', description:'更名', editor:true,
             input_schema:empty, unavailable:null, default_provider:'basic',
             providers:[{id:'basic', label:'名称', description:''}]}],
         }];
-        if (cmd === 'open_game_document' && args.game === 'cards' && args.document === '{}')
+        if (cmd === 'open_game_document' && args.game === 'cards' &&
+            args.document === (opened++ ? '{}' : '{"id":9007199254740993}\r\n'))
           return receipt();
         if (cmd === 'query_game_document' && args.session === session && args.capability === 'rename')
           return {raw:JSON.stringify({result:{type:'object',properties:{name:{type:'string',title:'名称',default:title}}}}),view:null};
@@ -72,7 +80,7 @@ async function verifyIndependentGame(browser, url, standalone) {
   const dialog = page.getByRole('dialog', {name:'游戏工具'});
   await dialog.waitFor();
   assert.equal(await dialog.getByLabel('游戏加载器').inputValue(), 'cards');
-  await dialog.getByLabel('或粘贴游戏文档').fill('{}');
+  await dialog.getByText('原始 卡片.json', {exact:true}).waitFor();
   await dialog.getByRole('button', {name:'打开文档'}).click();
   await dialog.getByLabel('运行功能').selectOption('rename');
   const name = dialog.getByLabel('名称', {exact:true});
@@ -91,10 +99,12 @@ async function verifyIndependentGame(browser, url, standalone) {
   await page.getByRole('button', {name:'打开游戏工具'}).click();
   await dialog.waitFor();
   assert.equal(await dialog.getByLabel('或粘贴游戏文档').inputValue(), '');
+  assert.equal(await dialog.getByLabel('游戏加载器').inputValue(), 'other');
+  await dialog.getByLabel('游戏加载器').selectOption('cards');
   assert.equal(await page.locator('.project-trigger').count(), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('metatorio.firstRunGuide')), null);
   assert.deepEqual(await page.evaluate(() => window.gameCalls), [
-    first, ...(standalone ? [] : ['workspace_mounted']), 'game_capabilities',
+    first, ...(standalone ? [] : ['workspace_mounted']), 'game_capabilities', 'take_initial_game',
     'open_game_document', 'query_game_document', 'close_game_document',
   ]);
   await dialog.getByLabel('或粘贴游戏文档').fill('{}');
@@ -142,6 +152,7 @@ async function verifyDocumentWriters(browser, url) {
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, args) {
         if (cmd === 'workspace_mounted') return {workspace:false,blueprint:false};
+        if (cmd === 'take_initial_game') return null;
         if (cmd === 'game_capabilities') return [
           {id:'plain',label:'简表',description:'未装编辑器',document,capabilities:[]},
           {id:'disabled',label:'专表',description:'编辑器已禁用',document,capabilities:[editor]},
@@ -225,6 +236,7 @@ async function verifyGameReport(browser, url) {
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd,args) {
         if (cmd === 'workspace_mounted') return {workspace:false,blueprint:false};
+        if (cmd === 'take_initial_game') return null;
         if (cmd === 'game_capabilities') return [{
           id:'metrics', label:'读数', description:'原文与预览', capabilities:[],
           document:{example:'input',writable:false,selection_schema:schema,solve_schema:schema},
@@ -320,6 +332,7 @@ async function verifyDocumentSources(browser, url) {
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd,args) {
         if (cmd === 'workspace_mounted') return {workspace:false,blueprint:false};
+        if (cmd === 'take_initial_game') return null;
         if (cmd === 'game_capabilities') return [
           {id:'notes', label:'文档', description:'独立加载器', capabilities:[],
             document:{...reader,data_directory:'本机数据目录',example}},

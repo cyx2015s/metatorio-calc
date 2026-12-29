@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 metatorio-games = { workspace = true, features = ["host", "specta"] }
+serde = { version = "1", features = ["derive"] }
 specta.workspace = true
 tauri = "2"
 tauri-plugin-dialog = "2"

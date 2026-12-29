@@ -3708,6 +3708,7 @@ name = "metatorio-game-tauri"
 version = "0.1.0"
 dependencies = [
  "metatorio-games",
+ "serde",
  "specta",
  "tauri",
  "tauri-plugin-dialog",

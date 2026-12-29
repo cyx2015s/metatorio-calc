@@ -6,6 +6,11 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
+	/**
+	 *  The only file here is the one supplied to this process at launch.
+	 *  There is no argument for the webview to substitute a path or a reader.
+	 */
+	takeInitialGame: () => __TAURI_INVOKE<InitialGame_Serialize | null>("take_initial_game"),
 	openGameDocument: (runId: string, game: string, document: string, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
 	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
 	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
@@ -3200,6 +3205,23 @@ export type InfiniteTechLevel_Deserialize = {
 export type InfiniteTechLevel_Serialize = {
 	tech: string,
 	level: number,
+};
+
+export type InitialGame = InitialGame_Serialize | InitialGame_Deserialize;
+
+export type InitialGame_Deserialize = {
+	game: string,
+	source?: InitialSource | null,
+};
+
+export type InitialGame_Serialize = {
+	game: string,
+	source: InitialSource | null,
+};
+
+export type InitialSource = {
+	name: string,
+	document: string,
 };
 
 export type Inlet = "item" | "fluid";

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import type { GameDocumentEdit, GameQuery, Value } from "$lib/runtime/game-bindings";
+  import type { GameDocumentEdit, GameQuery, InitialGame, Value } from "$lib/runtime/game-bindings";
   import { documents, nativeGames } from "$lib/runtime/documents.svelte";
   import { createBackdropClose } from "../modal-backdrop";
   import { downloadFile } from "../download";
@@ -10,11 +10,13 @@
   import GameArguments from "./GameArguments.svelte";
   import GameReport from "./GameReport.svelte";
 
-  let { close }: { close: () => void } = $props();
+  let { close, initial = null }: { close: () => void; initial?: InitialGame | null } = $props();
   const { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } = documents;
   const backdrop = createBackdropClose(() => leave(close));
   const games = nativeGames();
-  let gameId = $state(games[0]?.id ?? "");
+  // Launch parameters only initialize this dialog. Neither a retry nor a
+  // picker cancellation may overwrite a user's subsequent file selection.
+  let gameId = $state(untrack(() => initial?.game ?? games[0]?.id ?? ""));
   const game = $derived(games.find(item => item.id === gameId));
   const operations = $derived(game?.capabilities.filter(item => item.input_schema !== null) ?? []);
   let operation = $state("");
@@ -26,8 +28,8 @@
   let picker = $state<HTMLInputElement>();
   let selection = $state<GameArguments>();
   let argumentsForm = $state<GameArguments>();
-  let source = $state("");
-  let filename = $state("");
+  let source = $state(untrack(() => initial?.source?.document ?? ""));
+  let filename = $state(untrack(() => initial?.source?.name ?? ""));
   let directory = $state(false);
   // Opening a starter leaves the user's file or pasted input untouched.
   let openedExample = $state(false);

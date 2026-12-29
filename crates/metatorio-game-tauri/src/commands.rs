@@ -12,6 +12,17 @@ pub fn game_capabilities(
     Ok(documents.games()?.descriptors())
 }
 
+/// The only file here is the one supplied to this process at launch.
+/// There is no argument for the webview to substitute a path or a reader.
+#[tauri::command]
+#[specta::specta]
+pub fn take_initial_game(app: tauri::AppHandle) -> Result<Option<InitialGame>, String> {
+    match app.try_state::<StartupDocument>() {
+        Some(entry) => entry.take(),
+        None => Ok(None),
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn open_game_document(

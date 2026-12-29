@@ -59,6 +59,13 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
     #[cfg(feature = "logistics")]
     let app = app.add(metatorio_dsp_logistics::install);
     let games = metatorio_games::finish(app, Games::assemble)?;
+    let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/metatorio-dsp/examples/iron.json");
+    let launch = metatorio_game_tauri::StartupDocument::new(
+        &games,
+        metatorio_dsp::GAME.into(),
+        Some(input),
+    )?;
     let attempts = AtomicUsize::new(0);
     let picker = CompanionPicker::new(move |game, _, directory| {
         if game != metatorio_dsp::GAME || directory {
@@ -83,6 +90,7 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
     let ready = confirmed.clone();
     let handler = metatorio_game_tauri::ipc().invoke_handler();
     let app = metatorio_game_tauri::desktop(games)
+        .manage(launch)
         .manage(picker)
         .invoke_handler(move |invoke| {
             // Observe only command names and dispatch through the same
@@ -139,6 +147,7 @@ fn run(catalog: PathBuf, profile: PathBuf) -> Result<()> {
     }
     for command in [
         "game_capabilities",
+        "take_initial_game",
         "open_game_document",
         "query_game_document",
         "edit_game_document",

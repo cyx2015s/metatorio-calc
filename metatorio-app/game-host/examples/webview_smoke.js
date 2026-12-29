@@ -54,14 +54,15 @@ window.addEventListener("load", async () => {
     change(field("per_second"), "2");
   }
   try {
-    phase("open");
+    phase("open launch document");
+    await wait("launch file", () => find(".setup strong")?.textContent === "iron.json");
     // A host selection failure and a user cancellation must both leave the
     // example available, without installing a partial session.
     await click("打开示例");
     await wait("picker error", () => find('[role="alert"]')?.textContent.includes("Test catalog unavailable"));
     await click("打开示例");
     await wait("picker pending", () => button("取消任务"));
-    await click("打开示例");
+    await click("选择配套数据并打开…");
     await wait("opened", () => button("运行基础求解"));
 
     phase("cancel and solve");
