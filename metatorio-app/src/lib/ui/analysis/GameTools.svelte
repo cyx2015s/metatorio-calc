@@ -2,9 +2,8 @@
   import { onDestroy } from "svelte";
   import type { UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import type { GameDocumentEdit, GameQuery, Value } from "$lib/runtime/bindings";
-  import { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } from "$lib/runtime/client";
-  import { nativeGames } from "$lib/runtime/games.svelte";
+  import type { GameDocumentEdit, GameQuery, Value } from "$lib/runtime/game-bindings";
+  import { documents, nativeGames } from "$lib/runtime/documents.svelte";
   import { createBackdropClose } from "../modal-backdrop";
   import { downloadFile } from "../download";
   import { decodeExtension } from "../input";
@@ -12,6 +11,7 @@
   import GameReport from "./GameReport.svelte";
 
   let { close }: { close: () => void } = $props();
+  const { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } = documents;
   const backdrop = createBackdropClose(() => leave(close));
   const games = nativeGames();
   let gameId = $state(games[0]?.id ?? "");

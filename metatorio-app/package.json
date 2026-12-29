@@ -4,6 +4,9 @@
   "description": "",
   "type": "module",
   "scripts": {
+    "games:dev": "vite --config vite.games.config.js",
+    "games:build": "vite build --config vite.games.config.js",
+    "test:games-browser": "pnpm games:build && node tests/standalone-games-build.cjs && node tests/standalone-games-browser.cjs",
     "test:desktop": "pnpm build && node tests/desktop-smoke.cjs",
     "test:world-sync": "node tests/world-sync.mjs",
     "test:factory-analysis": "node --test tests/factory-analysis.test.mjs",

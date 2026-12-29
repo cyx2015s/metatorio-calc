@@ -5,6 +5,13 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
+	openGameDocument: (runId: string, game: string, document: string, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
+	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
+	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
+	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
+	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
+	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 	loadBundledDump: () => __TAURI_INVOKE<ContextInfo_Serialize>("load_bundled_dump"),
 	loadGameContext: (executablePath: string, modDir: string | null) => __TAURI_INVOKE<ContextInfo_Serialize>("load_game_context", { executablePath, modDir }),
 	loadDump: (path: string) => __TAURI_INVOKE<ContextInfo_Serialize>("load_dump", { path }),
@@ -30,13 +37,6 @@ export const commands = {
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
 	workspaceMounted: () => __TAURI_INVOKE<DesktopMount>("workspace_mounted"),
-	gameCapabilities: () => __TAURI_INVOKE<GameDescriptor_Serialize[]>("game_capabilities"),
-	openGameDocument: (runId: string, game: string, document: string, selection: string, directory: boolean) => __TAURI_INVOKE<GameDocumentTicket_Serialize | null>("open_game_document", { runId, game, document, selection, directory }),
-	queryGameDocument: (runId: string, session: string, capability: string | null, provider: string | null, input: string) => __TAURI_INVOKE<GameQuery_Serialize>("query_game_document", { runId, session, capability, provider, input }),
-	editGameDocument: (runId: string, session: string, edit: GameDocumentEdit_Deserialize) => __TAURI_INVOKE<GameDocumentTicket_Serialize>("edit_game_document", { runId, session, edit }),
-	saveGameDocument: (runId: string, session: string) => __TAURI_INVOKE<SavedDocument>("save_game_document", { runId, session }),
-	closeGameDocument: (session: string) => __TAURI_INVOKE<null>("close_game_document", { session }),
-	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
 	configureActivity: (runId: string, loader: string, json: string, changes: FormChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
 	evaluateActivityCatalog: (runId: string, json: string, request: ActivityRequest_Deserialize, loader: string, expectedRevision: string | null) => __TAURI_INVOKE<ActivityReport_Serialize>("evaluate_activity_catalog", { runId, json, request, loader, expectedRevision }),
@@ -6094,4 +6094,3 @@ function makeEvent<TListen, TEmit = TListen>(name: string, serialize?: (payload:
 
     return Object.assign(fn, base);
 }
-

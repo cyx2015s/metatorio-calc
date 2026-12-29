@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Value } from "$lib/runtime/bindings";
+  import type { Value } from "$lib/runtime/game-bindings";
 
   let { schema, label, changed, disabled = false, edit = false }: {
     schema: Value;

@@ -1,12 +1,12 @@
 import { SvelteMap } from "svelte/reactivity";
-import { gameCapabilities, workspaceMounted } from "./client";
+import { workspaceMounted } from "./client";
+import { installedGame, loadGames } from "./documents.svelte";
+export { nativeGames } from "./documents.svelte";
 
-type Discovery = Awaited<ReturnType<typeof gameCapabilities>>;
 type Desktop = Awaited<ReturnType<typeof workspaceMounted>>;
 
 // The host installation is immutable during this desktop session. Read it
 // once, before publishing the first document. Files cannot choose providers.
-let installed = $state.raw<Discovery>([]);
 let desktop = $state.raw<Desktop | null>(null);
 // Window-local display choices, never serialized into a project.
 const choices = new SvelteMap<string, string>();
@@ -21,18 +21,14 @@ export async function discoverDesktop() {
 }
 
 export async function discoverGames() {
-  installed = await gameCapabilities();
+  await loadGames();
   choices.clear();
-}
-
-export function nativeGames() {
-  return installed.filter(game => !!game.document);
 }
 
 // An explicit-only service must not silently select its first provider.
 // Pass a local selection for panels whose choice belongs to a specific report.
 export function factorioService(id: string, local: string | null = choices.get(id) ?? null) {
-  const capability = installed.find(game => game.id === "factorio")
+  const capability = installedGame("factorio")
     ?.capabilities.find(capability => capability.id === id);
   // The project editor has a dedicated blueprint dialog. A generic document
   // provider remains callable through nativeGames() without that adapter.

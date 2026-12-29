@@ -280,102 +280,6 @@ fn workspace_mounted(host: HostState<'_>) -> DesktopMount {
 
 #[tauri::command]
 #[specta::specta]
-fn game_capabilities(
-    host: HostState<'_>,
-) -> Result<Vec<metatorio_shell::games::GameDescriptor>, String> {
-    Ok(host.state().games()?.descriptors())
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn open_game_document(
-    host: HostState<'_>,
-    run_id: String,
-    game: String,
-    document: String,
-    selection: String,
-    directory: bool,
-) -> Result<Option<metatorio_shell::games::host::GameDocumentTicket>, String> {
-    let app = host.app.clone();
-    metatorio_shell::games::host::open_local_game_document(
-        host.state().documents(),
-        run_id,
-        game,
-        document,
-        selection,
-        directory,
-        move |label| {
-            let dialog = app.dialog().file().set_title(format!("选择 {label}"));
-            let picked = if directory {
-                dialog.blocking_pick_folder()
-            } else {
-                dialog.blocking_pick_file()
-            };
-            picked
-                .map(|p| p.into_path().map_err(|e| e.to_string()))
-                .transpose()
-        },
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn edit_game_document(
-    host: HostState<'_>,
-    run_id: String,
-    session: String,
-    edit: metatorio_shell::games::host::GameDocumentEdit,
-) -> Result<metatorio_shell::games::host::GameDocumentTicket, String> {
-    metatorio_shell::games::host::edit_game_document(
-        host.state().documents(),
-        run_id,
-        session,
-        edit,
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn save_game_document(
-    host: HostState<'_>,
-    run_id: String,
-    session: String,
-) -> Result<metatorio_shell::games::SavedDocument, String> {
-    metatorio_shell::games::host::save_game_document(host.state().documents(), run_id, session)
-        .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn close_game_document(host: HostState<'_>, session: String) -> Result<(), String> {
-    metatorio_shell::games::host::close_game_document(host.state().documents(), &session)
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn query_game_document(
-    host: HostState<'_>,
-    run_id: String,
-    session: String,
-    capability: Option<String>,
-    provider: Option<String>,
-    input: String,
-) -> Result<metatorio_shell::games::host::GameQuery, String> {
-    metatorio_shell::games::host::query_game_document(
-        host.state().documents(),
-        run_id,
-        session,
-        capability,
-        provider,
-        input,
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
 fn activity_loaders(
     host: HostState<'_>,
 ) -> Result<Vec<metatorio_shell::activities::loaders::LoaderDescriptor>, String> {
@@ -495,12 +399,6 @@ async fn recipe_quote_window(
     recipe: Option<String>,
 ) -> Result<metatorio_runtime::analysis::AnalysisReport, String> {
     metatorio_shell::app::recipe_quote_window(&host_of(&host), run_id, offset, limit, recipe).await
-}
-
-#[tauri::command]
-#[specta::specta]
-fn cancel_analysis(host: HostState<'_>, run_id: String) -> Result<(), String> {
-    metatorio_shell::app::cancel_analysis(host.state(), &run_id)
 }
 
 #[tauri::command]
@@ -972,6 +870,7 @@ fn launch_host(
             let (state, server) =
                 prepare_host(options, installed).map_err(std::io::Error::other)?;
             let host = Arc::new(TauriHost::new(app.handle().clone(), Arc::new(state)));
+            app.manage(host.state().documents().clone());
             app.manage(host.clone());
             let shell_host: Arc<dyn Host> = host;
             metatorio_shell::app::start_host(&shell_host, server);

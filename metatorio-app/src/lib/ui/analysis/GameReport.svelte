@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { GameQuery } from "$lib/runtime/bindings";
+  import type { GameQuery } from "$lib/runtime/game-bindings";
   import { downloadFile } from "../download";
 
   // Keep the exact receipt opaque. Re-parsing a solver result on the UI

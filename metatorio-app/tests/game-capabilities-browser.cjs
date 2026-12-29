@@ -8,12 +8,12 @@ const { mockGameWindow } = require('./game-window.cjs');
 
 // No project seed or workspace event bridge. An independent host opens a native
 // document without any of the workspace endpoints, including first-run setup.
-async function verifyIndependentGame(browser, url) {
+async function verifyIndependentGame(browser, url, standalone) {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  await page.addInitScript(() => {
+  await page.addInitScript(standalone => {
     const calls = window.gameCalls = [];
     const empty = {type: 'object', additionalProperties: false};
     let retry = false;
@@ -24,9 +24,13 @@ async function verifyIndependentGame(browser, url) {
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, args) {
         calls.push(cmd);
-        if (cmd === 'workspace_mounted') {
+        if (cmd === 'workspace_mounted' && !standalone) {
           if (!retry) { retry = true; return undefined; }
           return {workspace:false,blueprint:false};
+        }
+        if (cmd === 'game_capabilities' && standalone && !retry) {
+          retry = true;
+          throw new Error('Discovery failed');
         }
         if (cmd === 'game_capabilities') return [{
           id:'cards', label:'卡片', description:'独立文档',
@@ -53,15 +57,17 @@ async function verifyIndependentGame(browser, url) {
         throw new Error('Unexpected command ' + cmd);
       },
     };
-  });
+  }, standalone);
   await mockGameWindow(page);
   await page.goto(url);
   // Cold Vite transforms can outlast the interaction timeout under load.
   // Start measuring the UI once it has actually asked its host to mount.
   await page.waitForFunction(() => window.gameCalls?.length, undefined, {timeout:60000});
-  // An absent or malformed reply must not be mistaken for either mode.
-  await page.getByRole('alert').filter({hasText:'工作区状态'}).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.gameCalls), ['workspace_mounted']);
+  // A malformed mount reply cannot choose a mode. A standalone host doesn't
+  // have that command at all and can retry discovery directly.
+  await page.getByRole('alert').filter({hasText:standalone ? 'Discovery failed' : '工作区状态'}).waitFor();
+  const first = standalone ? 'game_capabilities' : 'workspace_mounted';
+  assert.deepEqual(await page.evaluate(() => window.gameCalls), [first]);
   await page.getByRole('button', {name:'重试连接'}).click();
   const dialog = page.getByRole('dialog', {name:'游戏工具'});
   await dialog.waitFor();
@@ -88,7 +94,7 @@ async function verifyIndependentGame(browser, url) {
   assert.equal(await page.locator('.project-trigger').count(), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('metatorio.firstRunGuide')), null);
   assert.deepEqual(await page.evaluate(() => window.gameCalls), [
-    'workspace_mounted', 'workspace_mounted', 'game_capabilities',
+    first, ...(standalone ? [] : ['workspace_mounted']), 'game_capabilities',
     'open_game_document', 'query_game_document', 'close_game_document',
   ]);
   await dialog.getByLabel('或粘贴游戏文档').fill('{}');
@@ -498,14 +504,18 @@ async function verifyMissingEditorBridge(browser, url) {
   await page.close();
 }
 
-async function verifyGameCapabilities(browser, url) {
-  await verifyMissingEditorBridge(browser, url);
-  await verifyIndependentGame(browser, url);
+async function verifyDocumentTools(browser, url, {standalone = false} = {}) {
+  await verifyIndependentGame(browser, url, standalone);
   await verifyGameReport(browser, url);
   await verifyDocumentSources(browser, url);
+  await verifyDocumentWriters(browser, url);
+}
+
+async function verifyGameCapabilities(browser, url) {
+  await verifyMissingEditorBridge(browser, url);
+  await verifyDocumentTools(browser, url);
   await verifyReferenceProviders(browser, url, false);
   await verifyReferenceProviders(browser, url, true);
-  await verifyDocumentWriters(browser, url);
   for (const mode of ['absent', 'disabled', 'explicit-only']) {
     const page = await browser.newPage({ viewport: { width: 1600, height: 950 } });
     page.setDefaultTimeout(8000);
@@ -566,7 +576,7 @@ async function verifyGameCapabilities(browser, url) {
     await page.close();
   }
 }
-module.exports={verifyGameCapabilities};
+module.exports={verifyGameCapabilities, verifyDocumentTools};
 if (require.main===module) {
   withBrowser({port:Number(process.env.UI_TEST_PORT||5347)}, verifyGameCapabilities)
     .then(()=>console.log('Manual editing, analysis scopes and optional game capabilities passed.'))

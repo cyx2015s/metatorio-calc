@@ -36,7 +36,7 @@ event_contracts! {
 // replace the first handler. Omitted adapters have no wire types or commands.
 macro_rules! desktop_commands {
     ($($blueprint:ident),* $(,)?) => {
-        tauri_specta::collect_commands![
+        metatorio_game_tauri::game_commands![
             load_bundled_dump,
             load_game_context,
             load_dump,
@@ -59,13 +59,6 @@ macro_rules! desktop_commands {
             dispatch,
             parse_linear_indicator,
             workspace_mounted,
-            game_capabilities,
-            open_game_document,
-            query_game_document,
-            edit_game_document,
-            save_game_document,
-            close_game_document,
-            cancel_analysis,
             activity_loaders,
             configure_activity,
             evaluate_activity_catalog,
@@ -128,10 +121,18 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/runtime/bindings.ts")
     }
 
+    fn game_bindings_path() -> std::path::PathBuf {
+        bindings_path().with_file_name("game-bindings.ts")
+    }
+
     fn render_bindings() -> String {
+        render(super::builder())
+    }
+
+    fn render(builder: tauri_specta::Builder<tauri::Wry>) -> String {
         let path =
             std::env::temp_dir().join(format!("metatorio-bindings-{}.ts", std::process::id()));
-        super::builder()
+        builder
             .export(specta_typescript::Typescript::default(), &path)
             .expect("render IPC bindings");
         let generated = std::fs::read_to_string(&path).expect("read generated bindings");
@@ -139,7 +140,7 @@ mod tests {
         // Specta separates union variants with " | ", even when the
         // next variant starts with a newline and documentation.
         let mut output = String::with_capacity(generated.len());
-        for line in generated.lines() {
+        for line in generated.trim_end().lines() {
             output.push_str(line.trim_end());
             output.push('\n');
         }
@@ -152,6 +153,27 @@ mod tests {
     #[ignore = "explicitly regenerate checked-in frontend bindings"]
     fn export_frontend_bindings() {
         std::fs::write(bindings_path(), render_bindings()).expect("export IPC bindings");
+        std::fs::write(game_bindings_path(), render(metatorio_game_tauri::ipc()))
+            .expect("export standalone game IPC bindings");
+    }
+
+    fn check_game_bindings(full: &str) {
+        let checked_in = std::fs::read_to_string(game_bindings_path()).expect("read game bindings");
+        let shared = render(metatorio_game_tauri::ipc());
+        assert_eq!(
+            checked_in.replace("\r\n", "\n"),
+            shared,
+            "standalone IPC bindings changed; run pnpm bindings in metatorio-app"
+        );
+        for command in shared
+            .lines()
+            .filter(|line| line.contains("=> __TAURI_INVOKE<"))
+        {
+            assert!(
+                full.lines().any(|line| line == command),
+                "inconsistent game command {command}"
+            );
+        }
     }
 
     #[cfg(feature = "blueprint")]
@@ -159,6 +181,7 @@ mod tests {
     fn bindings_are_current() {
         let checked_in =
             std::fs::read_to_string(bindings_path()).expect("read checked-in bindings");
+        check_game_bindings(&checked_in);
         assert_eq!(
             checked_in.replace("\r\n", "\n"),
             render_bindings(),
@@ -176,6 +199,7 @@ mod tests {
         }
         let full = std::fs::read_to_string(bindings_path()).expect("read checked-in bindings");
         let lean = render_bindings();
+        check_game_bindings(&lean);
         assert!(!lean.contains("export type Blueprint"));
         let expected = commands(&full).filter(|line| {
             !line.contains("\"get_blueprint_logistics_catalog\"")

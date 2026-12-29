@@ -39,6 +39,7 @@ soplex = ["metatorio-bundle/soplex", "metatorio-runtime/soplex", "metatorio-shel
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+metatorio-game-tauri = { path = "../../crates/metatorio-game-tauri" }
 metatorio-bundle = { workspace = true, features = ["workspace"] }
 specta = { workspace = true }
 specta-typescript = "=0.0.13"

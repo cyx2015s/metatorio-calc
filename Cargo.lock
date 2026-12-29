@@ -3457,6 +3457,7 @@ dependencies = [
  "clap",
  "metatorio-bundle",
  "metatorio-core",
+ "metatorio-game-tauri",
  "metatorio-runtime",
  "metatorio-shell",
  "serde",
@@ -3582,6 +3583,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-dsp-desktop"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-dsp",
+ "metatorio-dsp-logistics",
+ "metatorio-game-tauri",
+ "metatorio-games",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
 name = "metatorio-dsp-logistics"
 version = "0.1.0"
 dependencies = [
@@ -3670,6 +3684,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "metatorio-game-tauri"
+version = "0.1.0"
+dependencies = [
+ "metatorio-games",
+ "specta",
+ "tauri",
+ "tauri-plugin-dialog",
+ "tauri-specta",
 ]
 
 [[package]]

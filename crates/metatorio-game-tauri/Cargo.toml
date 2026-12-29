@@ -1,0 +1,13 @@
+[package]
+name = "metatorio-game-tauri"
+version = "0.1.0"
+edition = "2024"
+description = "Tauri adapter for standalone and embedded Metatorio game documents"
+license = "MIT"
+
+[dependencies]
+metatorio-games = { workspace = true, features = ["host", "specta"] }
+specta.workspace = true
+tauri = "2"
+tauri-plugin-dialog = "2"
+tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }

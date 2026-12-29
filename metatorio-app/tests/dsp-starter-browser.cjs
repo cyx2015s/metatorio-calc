@@ -2,11 +2,12 @@
 // The native picker is replaced with an explicit local test directory.
 // The browser never receives a path, resource archive or derived catalog.
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
 const { withBrowser } = require('./browser-harness.cjs');
 const { mockGameWindow } = require('./game-window.cjs');
 const { runGameCli: run } = require('./game-tools-browser.cjs');
 
-async function verifyStarter(browser, url) {
+async function verifyStarter(browser, url, {standalone = false} = {}) {
   const root = process.env.METATORIO_DSP_ROOT;
   assert.ok(root, 'Set METATORIO_DSP_ROOT to a local game installation');
   const games = JSON.parse(run(['games'])).games;
@@ -24,7 +25,7 @@ async function verifyStarter(browser, url) {
       modified:cursor > 0,can_undo:cursor > 0,can_redo:cursor+1 < versions.length};
   }
   await page.exposeFunction('starterBridge', (cmd, args) => {
-    if (cmd === 'workspace_mounted') return {workspace:false,blueprint:false};
+    if (cmd === 'workspace_mounted' && !standalone) return {workspace:false,blueprint:false};
     if (cmd === 'game_capabilities') return games;
     if (cmd === 'open_game_document') {
       assert.deepEqual(Object.keys(args).sort(), ['directory','document','game','runId','selection']);
@@ -47,7 +48,10 @@ async function verifyStarter(browser, url) {
         versions.splice(++cursor,versions.length,saved.document);
       }
       return ticket();
-
+    }
+    if (cmd === 'save_game_document') {
+      assert.equal(args.session,'starter-'+serial);
+      return JSON.parse(run(['game-copy', ...request],versions[cursor]));
     }
     if (cmd === 'query_game_document') {
       assert.equal(args.session,'starter-'+serial);
@@ -139,6 +143,19 @@ async function verifyStarter(browser, url) {
   const changed = JSON.parse(versions[cursor]);
   assert.equal(changed.targets[0].per_second,2);
   assert.equal(changed.lines.length,4);
+  await button('下载文档副本').click();
+  const [copy] = await Promise.all([
+    page.waitForEvent('download'), button('了解变更并下载副本').click(),
+  ]);
+  assert.equal(copy.suggestedFilename(),'dsp-copy.txt');
+  const saved = await fs.readFile(await copy.path(),'utf8');
+  assert.deepEqual(JSON.parse(saved),changed);
+  // Reopen the actual downloaded bytes. Success in the editor alone does not
+  // prove that the retained plan and target still agree in a fresh host.
+  const {raw:reopened} = JSON.parse(run(['game',...request,'--view','--input','{}'],saved));
+  const iron = JSON.parse(reopened).result.balances.find(row => row.item === 1101);
+  assert.equal(iron.product,2);
+  assert.equal(iron.target,2);
   await operation.selectOption('catalog');
   await dialog.locator('[data-field="query"] input').fill('重氢');
   await button('运行原型查询').click();
@@ -148,6 +165,9 @@ async function verifyStarter(browser, url) {
   await page.close();
 }
 
-withBrowser({port:Number(process.env.UI_TEST_PORT || 5499)},verifyStarter)
-  .then(() => console.log('Installed DSP starter, full LP, columns and default selection passed.'))
-  .catch(error => {console.error(error);process.exitCode = 1;});
+module.exports = {verifyStarter};
+if (require.main === module) {
+  withBrowser({port:Number(process.env.UI_TEST_PORT || 5499)},verifyStarter)
+    .then(() => console.log('Installed DSP starter, solve, adoption, history and saved copy passed.'))
+    .catch(error => {console.error(error);process.exitCode = 1;});
+}

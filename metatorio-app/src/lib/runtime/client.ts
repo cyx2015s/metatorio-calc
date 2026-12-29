@@ -1,5 +1,6 @@
 // Rust 侧拥有线协议契约；这里只保留浏览器环境守卫和界面参数顺序适配。
 import { commands as generatedCommands, events } from "./bindings.ts";
+import { desktopCommands } from "./desktop-commands";
 import type {
   AutoPlanProgressNotification_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,
   UniverseSolveErrorEvent_Serialize, UniverseSolveResultEvent_Serialize,
@@ -7,20 +8,10 @@ import type {
 import type { ContextList, DualVar, RuntimeDiagnostic } from "./types";
 export type { ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
 
-const commands = new Proxy(generatedCommands, {
-  get(target, key, receiver) {
-    const command = Reflect.get(target, key, receiver);
-    if (typeof command !== "function") return command;
-    return (...args: unknown[]) => {
-      if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
-        return Promise.reject(new Error("不在 Tauri 环境中：请用 `pnpm tauri dev` 启动（纯浏览器没有 invoke）。"));
-      }
-      return Reflect.apply(command, undefined, args);
-    };
-  },
-});
+const commands = desktopCommands(generatedCommands);
 
 export const dispatch = commands.dispatch;
+export const workspaceMounted = commands.workspaceMounted;
 export const syncDocument = commands.syncDocument;
 export const universeSources = commands.universeSources;
 export const machineReview = commands.machineReview;
@@ -28,13 +19,6 @@ export const effectiveQualityLimit = commands.effectiveQualityLimit;
 export const getBlueprintLogisticsCatalog = commands.getBlueprintLogisticsCatalog;
 export const analyzeFactory = commands.analyzeFactory;
 export const recipeQuoteWindow = commands.recipeQuoteWindow;
-export const workspaceMounted = commands.workspaceMounted;
-export const gameCapabilities = commands.gameCapabilities;
-export const openGameDocument = commands.openGameDocument;
-export const queryGameDocument = commands.queryGameDocument;
-export const editGameDocument = commands.editGameDocument;
-export const saveGameDocument = commands.saveGameDocument;
-export const closeGameDocument = commands.closeGameDocument;
 export const editorFacts = commands.editorFacts;
 export const activityLoaders = commands.activityLoaders;
 export const configureActivity = commands.configureActivity;

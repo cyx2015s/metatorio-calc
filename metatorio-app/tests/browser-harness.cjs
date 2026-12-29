@@ -11,11 +11,12 @@ async function waitFor(check, attempts = 100) {
 }
 
 /** Own only server/browser lifetime; each regression owns its pages and assertions. */
-async function withBrowser({ port, externalUrl, preview = false, attempts = 600 }, run) {
+async function withBrowser({ port, externalUrl, config, preview = false, attempts = 600 }, run) {
   const root = path.resolve(__dirname, '..');
   const url = externalUrl || `http://127.0.0.1:${port}`;
   const server = externalUrl ? null : spawn(process.execPath, [
     path.join(root, 'node_modules/vite/bin/vite.js'), ...(preview ? ['preview'] : []),
+    ...(config ? ['--config', config] : []),
     '--host', '127.0.0.1', '--port', String(port), '--strictPort',
   ], { cwd: root, windowsHide: true, stdio: 'ignore' });
   let browser;

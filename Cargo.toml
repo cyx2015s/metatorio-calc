@@ -8,6 +8,7 @@ members = [
     "crates/metatorio-production",
     "crates/metatorio-games",
     "crates/metatorio-game-mcp",
+    "crates/metatorio-game-tauri",
     "crates/metatorio-activity-io",
     "crates/metatorio-json",
     "crates/metatorio-forms",
@@ -32,6 +33,7 @@ members = [
     "crates/metatorio-headless",
     "crates/metatorio-native",
     "metatorio-app/src-tauri",
+    "metatorio-app/game-host",
 ]
 
 [patch.crates-io]
