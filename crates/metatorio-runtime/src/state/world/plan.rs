@@ -104,6 +104,7 @@ enum Selection {
 // Index only requests. The original table may be much larger than the
 // selected set, and a single row may carry a very large physical loadout.
 fn select<M: Configuration>(
+    store: &PrototypeStore,
     scope: ReadScope<'_>,
     plan: &[M],
     preserve: bool,
@@ -113,12 +114,13 @@ fn select<M: Configuration>(
         |index: &Index<'_, M>, row: ReadRow<'_>| index.find_by(row.bucket(), |m| matches(m, row));
     if preserve {
         return Selection::Append(existing::missing(
+            store,
             plan.iter().enumerate().map(|(i, m)| (m, i)),
             scope.rows().filter(|r| r.enabled),
             lookup,
         ));
     }
-    let mut reserve = existing::reservations(plan, lookup);
+    let mut reserve = existing::reservations(store, plan, lookup);
     let mut selected = vec![None; plan.len()];
     let mut enable = Vec::new();
     let mut remaining = plan.len();
@@ -161,7 +163,10 @@ impl Edit<'_> {
             store,
             &plan,
             |store, m| crate::validate::check_profile_row(store, None, m),
-            |m, r| r.local() == Some(m.components()),
+            |m, r| {
+                r.local()
+                    .is_some_and(|row| row.same_operation(m.components(), store))
+            },
         )?;
         self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
             ReadRow::local_row(id, true, mechanic.components())
@@ -182,7 +187,13 @@ impl Edit<'_> {
             store,
             &plan,
             |store, m| crate::validate::check_located_profile_row(store, None, m),
-            |m, r| r.matches_located(m),
+            |m, r| match (m, r.local()) {
+                (LocatedMechanic::Local(s), Some(row)) => {
+                    r.location == Some(&s.location)
+                        && row.same_operation(s.mechanic.components(), store)
+                }
+                _ => r.matches_located(m),
+            },
         )?;
         self.publish_rows(project, target, store, plan, selection, |id, mechanic| {
             ReadRow::located(id, true, mechanic)
@@ -207,7 +218,7 @@ impl Edit<'_> {
                 validate(store, m)?;
             }
         }
-        Ok(select(rows, plan, preserve, matches))
+        Ok(select(store, rows, plan, preserve, matches))
     }
 
     fn publish_rows<M>(

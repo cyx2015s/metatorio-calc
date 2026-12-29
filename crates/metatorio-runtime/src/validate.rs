@@ -370,7 +370,7 @@ pub fn configured_components(
 ) -> Result<(), RuntimeError> {
     if let (Some(key), Some(machine)) = (row.process, row.machine) {
         key.check(store, machine)
-            .map_err(|e| RuntimeError::InvalidValue(format!("机制 {} 的{e}", id.0)))?;
+            .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
     }
     profile::check_refs(store, id, row.references())?;
     category::check(store, id, row)?;
@@ -412,27 +412,11 @@ pub fn configured_components(
     }
     if row.kind == metatorio_core::mechanic::MechanicKind::Boiler
         && row.fluid.is_some_and(String::is_empty)
-        && inlet_filter(store, row).is_none()
+        && row.inlet_filter(store).is_none()
     {
         return Ok(());
     }
     fuel_choice(store, id, row, fuel)
-}
-
-fn inlet_filter<'a>(
-    store: &'a PrototypeStore,
-    row: metatorio_core::mechanic::MechanicComponents<'_>,
-) -> Option<&'a str> {
-    use metatorio_core::mechanic::MechanicKind;
-    use metatorio_data::{BoilerComponent, GeneratorComponent};
-
-    let machine = store.entity(&row.machine?.id)?;
-    let inlet = match row.kind {
-        MechanicKind::Generator => &machine.component::<GeneratorComponent>()?.fluid_box,
-        MechanicKind::Boiler => &machine.component::<BoilerComponent>()?.fluid_box,
-        _ => return None,
-    };
-    inlet.filter.as_deref().filter(|name| !name.is_empty())
 }
 
 pub(crate) fn check_heat_grade(
@@ -473,7 +457,7 @@ pub(crate) fn check_inlet(
         return check_heat_grade(store, id, fluid, row.input.copied().flatten());
     }
     if !fluid.is_empty()
-        && let Some(required) = inlet_filter(store, row)
+        && let Some(required) = row.inlet_filter(store)
         && required != fluid
     {
         return Err(RuntimeError::InvalidValue(format!(

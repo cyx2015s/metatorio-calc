@@ -68,17 +68,6 @@ pub fn best_modules(
         .collect()
 }
 
-/// 自动规划算出的机制与工厂现有机制是否等价（忽略顺序、忽略条目 id/enabled）。
-///
-/// 等价时不应回写文档：那会平白 bump revision、触发落盘并让求解缓存失效
-/// （连续两次 auto-plan 会因此都重算）。
-pub fn same_mechanics(existing: &[LocalActivity], planned: &[LocalActivity]) -> bool {
-    existing.len() == planned.len()
-        && existing::assignments(existing.iter().map(Some), planned)
-            .iter()
-            .all(Option::is_some)
-}
-
 /// 当前工厂的候选生成参数。
 pub struct EnumerateOptions {
     /// None includes all eligible machine types. This limit never drops a named preference.
@@ -1707,6 +1696,13 @@ mod tests {
     /// 回写前的「结果没变」判定：忽略顺序，任何内容差异都算变。
     #[test]
     fn same_mechanics_ignores_order_and_detects_differences() {
+        let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
+        let same_mechanics = |existing: &[LocalActivity], planned: &[LocalActivity]| {
+            existing.len() == planned.len()
+                && existing::assignments(&store, existing.iter().map(Some), planned)
+                    .iter()
+                    .all(Option::is_some)
+        };
         let recipe = |machine: &str| {
             LocalActivity::recipe(metatorio_core::RecipeMechanic {
                 recipe: IdWithQuality::new("gear", "normal"),

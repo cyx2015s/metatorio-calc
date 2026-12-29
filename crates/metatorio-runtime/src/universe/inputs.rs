@@ -149,6 +149,7 @@ impl CandidateSites<'_> {
         self.options.planet = planet.map(str::to_owned);
         self.options.surface = surface.map(str::to_owned);
         let local = LocalInputs::universe(
+            store,
             universe,
             location,
             project.planning.preserve_existing_mechanics,

@@ -1087,7 +1087,9 @@ pub(crate) fn enumerate_universe_rows(
         }
     }
     if !recipes_only && effective.planning.preserve_existing_mechanics {
-        for mechanic in crate::auto_plan::existing::additional_located(universe_doc, &entries) {
+        for mechanic in
+            crate::auto_plan::existing::additional_located(store, universe_doc, &entries)
+        {
             if let Some(index) = enumeration.prices_mut() {
                 index.record_manual(match mechanic {
                     LocatedMechanic::Local(local) => Some((Some(&local.location), &local.mechanic)),
@@ -1800,7 +1802,7 @@ pub(crate) fn enumerate_factory_candidates(
     phase("enumerated", candidates.mechanics.len());
     let extras =
         if effective.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
-            include_existing_candidates(&mut candidates.mechanics, factory_doc)
+            include_existing_candidates(store, &mut candidates.mechanics, factory_doc)
         } else {
             candidates.mechanics.len()
         };
@@ -2192,11 +2194,13 @@ fn classify_balances<I: crate::flow::FlowKey, R: IndexKey>(
 
 /// 显式保留模式：将已启用的手动机制与自动生成候选一并纳入；追加写回时保持停用条目原状态不变。
 pub(crate) fn include_existing_candidates(
+    store: &PrototypeStore,
     candidates: &mut Vec<LocalActivity>,
     factory: &FactoryFrame,
 ) -> usize {
     use crate::auto_plan::existing::additions;
     let extra = additions(
+        store,
         factory
             .mechanics
             .iter()
@@ -2913,12 +2917,13 @@ mod tests {
             ..Default::default()
         };
         let mut candidates = vec![generated.clone(), disabled.clone()];
-        crate::auto_plan::fluids::LocalInputs::factory(&factory, true)
+        let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
+        crate::auto_plan::fluids::LocalInputs::factory(&store, &factory, true)
             .filter_generated(&mut candidates);
-        include_existing_candidates(&mut candidates, &factory);
+        include_existing_candidates(&store, &mut candidates, &factory);
         assert_eq!(candidates, vec![generated, manual]);
         let first = candidates.clone();
-        include_existing_candidates(&mut candidates, &factory);
+        include_existing_candidates(&store, &mut candidates, &factory);
         assert_eq!(candidates, first);
         assert!(!factory.mechanics[1].enabled);
     }

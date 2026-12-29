@@ -91,11 +91,12 @@ impl<'a> LocalInputs<'a> {
     // The same policy governs direct rows, packed aliases, fuel grades,
     // delayed pricing and quote windows at precisely one site.
     fn preserved(
+        store: &'a PrototypeStore,
         balances: impl Iterator<Item = &'a DualVar>,
         rows: impl Iterator<Item = (bool, &'a LocalActivity)>,
     ) -> Self {
         let mut local = Self::new(balances, std::iter::empty());
-        let mut excluded = super::existing::Index::new();
+        let mut excluded = super::existing::Index::new(store);
         for (enabled, mechanic) in rows {
             if enabled {
                 local.retained.push(mechanic);
@@ -113,25 +114,36 @@ impl<'a> LocalInputs<'a> {
         }
     }
 
-    pub(crate) fn factory(f: &'a crate::FactoryFrame, preserve: bool) -> Self {
+    pub(crate) fn factory(
+        store: &'a PrototypeStore,
+        f: &'a crate::FactoryFrame,
+        preserve: bool,
+    ) -> Self {
         let entries = if preserve {
             f.mechanics.as_slice()
         } else {
             &[]
         };
         Self::preserved(
+            store,
             f.balance_keys(),
             entries.iter().map(|m| (m.enabled, &m.mechanic)),
         )
     }
 
-    pub(crate) fn universe(u: &'a crate::UniverseFrame, here: &Location, preserve: bool) -> Self {
+    pub(crate) fn universe(
+        store: &'a PrototypeStore,
+        u: &'a crate::UniverseFrame,
+        here: &Location,
+        preserve: bool,
+    ) -> Self {
         let entries = if preserve {
             u.mechanics.as_slice()
         } else {
             &[]
         };
         Self::preserved(
+            store,
             u.balance_keys()
                 .filter(|e| &e.location == here)
                 .map(|e| &e.flow),

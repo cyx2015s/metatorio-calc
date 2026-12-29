@@ -1,12 +1,12 @@
 //! Match physical configurations without serializing every candidate.
 //! Index only the (small) requested or saved set. A bucket is a lookup
-//! hint, never a definition of equality. In particular fuel, beacon share,
-//! temperatures and every future field must still compare equal.
+//! hint. Catalog defaults may alias explicit values on the same machine.
+//! Fuel choices, beacon shares and every other physical role still count.
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use std::collections::HashMap;
 
 use metatorio_core::{IdWithQuality, LocalActivity, LocatedMechanic, Location};
-use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
+use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 
 // Ranking and fuel discovery can run while the site's thermal grades are
 // growing. Share only the immutable membership index, not the mutable grades.
@@ -132,15 +132,29 @@ pub(crate) fn local<'a>(
 
 pub(crate) trait Configuration: PartialEq {
     fn bucket(&self) -> Bucket<'_>;
+    fn same_operation(&self, other: &Self, store: &PrototypeStore) -> bool;
 }
 
 impl Configuration for LocalActivity {
+    fn same_operation(&self, other: &Self, store: &PrototypeStore) -> bool {
+        self.components().same_operation(other.components(), store)
+    }
+
     fn bucket(&self) -> Bucket<'_> {
         local(self.components(), None)
     }
 }
 
 impl Configuration for LocatedMechanic {
+    fn same_operation(&self, other: &Self, store: &PrototypeStore) -> bool {
+        match (self, other) {
+            (Self::Local(a), Self::Local(b)) => {
+                a.location == b.location && a.mechanic.same_operation(&b.mechanic, store)
+            }
+            _ => self == other,
+        }
+    }
+
     fn bucket(&self) -> Bucket<'_> {
         match self {
             Self::Local(m) => local(m.mechanic.components(), Some(&m.location)),
@@ -151,27 +165,26 @@ impl Configuration for LocatedMechanic {
 }
 
 pub(crate) struct Index<'a, M> {
+    store: &'a PrototypeStore,
     buckets: HashMap<Bucket<'a>, Vec<(&'a M, usize)>>,
     len: usize,
 }
 
-impl<M> Default for Index<'_, M> {
-    fn default() -> Self {
+impl<'a, M: Configuration> Index<'a, M> {
+    pub(crate) fn new(store: &'a PrototypeStore) -> Self {
         Self {
+            store,
             buckets: HashMap::new(),
             len: 0,
         }
     }
-}
-
-impl<'a, M: Configuration> Index<'a, M> {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
 
     pub(crate) fn insert(&mut self, m: &'a M) -> usize {
         let entries = self.buckets.entry(m.bucket()).or_default();
-        if let Some((_, id)) = entries.iter().find(|(item, _)| *item == m) {
+        if let Some((_, id)) = entries
+            .iter()
+            .find(|(item, _)| item.same_operation(m, self.store))
+        {
             return *id;
         }
         let id = self.len;
@@ -181,11 +194,11 @@ impl<'a, M: Configuration> Index<'a, M> {
     }
 
     pub(crate) fn find(&self, m: &M) -> Option<usize> {
-        self.find_by(m.bucket(), |item| item == m)
+        self.find_by(m.bucket(), |item| item.same_operation(m, self.store))
     }
 
     /// A borrowed component row can use the same index as a complete
-    /// configuration. A bucket hit must still pass exact value equality.
+    /// configuration. A bucket hit still requires a complete comparison.
     pub(crate) fn find_by(&self, key: Bucket<'_>, equal: impl Fn(&M) -> bool) -> Option<usize> {
         self.buckets
             .get(&key)?
@@ -197,10 +210,12 @@ impl<'a, M: Configuration> Index<'a, M> {
 /// First occurrences in request order. Scan the enumerator's output without
 /// retaining a key per generated column, even on the full-enumeration path.
 pub(crate) fn additions<'a, 'b, M: Configuration + 'a + 'b>(
+    store: &PrototypeStore,
     requested: impl IntoIterator<Item = &'a M>,
     existing: impl IntoIterator<Item = &'b M>,
 ) -> Vec<&'a M> {
     missing(
+        store,
         requested.into_iter().map(|m| (m, m)),
         existing,
         |index, m| index.find(m),
@@ -210,11 +225,12 @@ pub(crate) fn additions<'a, 'b, M: Configuration + 'a + 'b>(
 /// Share the append policy between the frozen candidate list and live
 /// component rows. Return a reference or a position chosen by the caller.
 pub(crate) fn missing<'a, M: Configuration + 'a, T, R>(
+    store: &PrototypeStore,
     requested: impl IntoIterator<Item = (&'a M, T)>,
     existing: impl IntoIterator<Item = R>,
     lookup: impl Fn(&Index<'_, M>, R) -> Option<usize>,
 ) -> Vec<T> {
-    let mut index = Index::new();
+    let mut index = Index::new(store);
     let mut missing = Vec::new();
     for (m, value) in requested {
         if index.insert(m) == missing.len() {
@@ -239,11 +255,12 @@ pub(crate) fn missing<'a, M: Configuration + 'a, T, R>(
 
 /// One FIFO per distinct request without allocating a vector per occurrence.
 /// The same policy matches frozen records and directly borrowed World rows.
-pub(crate) fn reservations<M: Configuration, R>(
-    planned: &[M],
+pub(crate) fn reservations<'a, M: Configuration, R>(
+    store: &'a PrototypeStore,
+    planned: &'a [M],
     lookup: impl Fn(&Index<'_, M>, R) -> Option<usize>,
 ) -> impl FnMut(R) -> Option<usize> {
-    let mut index = Index::new();
+    let mut index = Index::new(store);
     let mut heads: Vec<Option<usize>> = Vec::new();
     let mut next = vec![None; planned.len()];
     for (i, item) in planned.iter().enumerate().rev() {
@@ -261,11 +278,13 @@ pub(crate) fn reservations<M: Configuration, R>(
     }
 }
 
+#[cfg(all(test, feature = "highs"))]
 pub(crate) fn assignments<'a, M: Configuration + 'a>(
+    store: &PrototypeStore,
     original: impl Iterator<Item = Option<&'a M>>,
     planned: &[M],
 ) -> Vec<Option<usize>> {
-    let mut take = reservations(planned, |index, m| index.find(m));
+    let mut take = reservations(store, planned, |index, m| index.find(m));
     let mut selected = vec![None; planned.len()];
     for (i, entry) in original.enumerate() {
         if let Some(request) = entry.and_then(&mut take) {
@@ -278,10 +297,12 @@ pub(crate) fn assignments<'a, M: Configuration + 'a>(
 /// Exact disabled matches have been removed from generated candidates.
 /// An enabled twin is still a valid manual input. It keeps its entity on commit.
 pub(crate) fn additional_located<'a>(
+    store: &PrototypeStore,
     universe: &'a crate::UniverseFrame,
     generated: &[crate::document::UniverseMechanicEntry],
 ) -> Vec<&'a LocatedMechanic> {
     additions(
+        store,
         universe
             .mechanics
             .iter()
@@ -315,6 +336,7 @@ mod tests {
     #[test]
     fn matching_agrees_with_direct_comparisons_including_disabled_duplicates_and_bucket_collisions()
     {
+        let store = PrototypeStore::load(&serde_json::json!({})).unwrap();
         let mut state = 41u32;
         let mut next = || {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -335,7 +357,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(
-                assignments(old.iter().map(Option::as_ref), &requested),
+                assignments(&store, old.iter().map(Option::as_ref), &requested),
                 expected
             );
             let mut extra = Vec::new();
@@ -344,7 +366,7 @@ mod tests {
                     extra.push(m);
                 }
             }
-            assert_eq!(additions(&requested, old.iter().flatten()), extra);
+            assert_eq!(additions(&store, &requested, old.iter().flatten()), extra);
         }
     }
 }

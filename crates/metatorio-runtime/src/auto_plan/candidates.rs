@@ -106,6 +106,7 @@ impl<'a> Source<'a> {
         measured: crate::analysis::metrics::MeasuredGrades<'_>,
     ) -> Result<Self, crate::RuntimeError> {
         let inputs = super::fluids::LocalInputs::factory(
+            &snapshot.store,
             snapshot.frame(),
             snapshot.selected.planning.preserve_existing_mechanics,
         )

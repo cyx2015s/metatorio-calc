@@ -162,7 +162,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
             &ctx,
             &options,
             &access,
-            Source::standalone(LocalInputs::factory(&f, true)),
+            Source::standalone(LocalInputs::factory(&store, &f, true)),
             &mut EffectCache(budget),
             false,
         )
@@ -424,7 +424,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
                 &ctx,
                 &options,
                 &access,
-                Source::standalone(LocalInputs::factory(&f, true)),
+                Source::standalone(LocalInputs::factory(&store, &f, true)),
                 &mut EffectCache(bound),
                 false,
             )

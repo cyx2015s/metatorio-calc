@@ -385,6 +385,7 @@ pub enum Fuel {
 }
 
 mod components;
+mod operation;
 pub use components::{
     ComponentValues, FuelSource, LocalActivity, MechanicComponents, MechanicComponentsMut,
     MechanicKind, MechanicRefs, TemperatureFields, TemperatureView,

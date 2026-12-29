@@ -30,7 +30,7 @@ fn metered_seed_covers_burner_loadouts_without_deferring_the_empty_recipe() {
             &ctx,
             &options,
             &access,
-            Source::standalone(LocalInputs::factory(doc, true)),
+            Source::standalone(LocalInputs::factory(&store, doc, true)),
             &mut EffectCache(0),
             priced,
         )
