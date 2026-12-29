@@ -4,7 +4,7 @@
 //! `fulfillment` 用来表达燃料流量或热缓冲器每刻可用能量对机器速度的限制。
 
 mod working;
-pub use working::{BoilerWindow, GeneratorWindow};
+pub use working::{GeneratorWindow, WorkingWindow};
 
 use crate::Temperature;
 use crate::context::Context;
@@ -124,13 +124,7 @@ pub fn fluid_inlet(
     burns_fluid: bool,
     selected: Option<Temperature>,
 ) -> Option<[Temperature; 2]> {
-    let [lo, hi] = Temperature::range(bounds)?;
-    let point = match selected {
-        Some(t) => t,
-        None if burns_fluid => return Some([lo, hi]),
-        None => Temperature::new(fluid.default_temperature)?,
-    };
-    (lo..=hi).contains(&point).then_some(point.point())
+    WorkingWindow::inlet(fluid, bounds, burns_fluid)?.input(selected)
 }
 
 /// Fully checked physical fuel inlet for a machine. Unlike generators that

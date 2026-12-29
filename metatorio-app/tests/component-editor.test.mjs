@@ -222,7 +222,9 @@ test('opening a process index does not eagerly localize material references', ()
 
 test('a fixed working fluid is displayed as inherited without updating the persisted reference', () => {
   const base = {type:'boiler', machine:rated('kettle'), fluid:'', input:null, output:null, heat:null, fuel:null};
-  const known = installed({fluid:true, input:true, fixed_fluid:'water'});
+  const working = {grades:[15,100.25], default_input:15, separate:90.5};
+  const known = installed({fluid:true, input:true, fixed_fluid:'water', working});
+  assert.deepEqual(controls(base, known, false).working, working);
   const inferred = controls(base, known, false);
   assert.equal(base.fluid, '');
   assert.equal(inferred.workingFluid, 'water');

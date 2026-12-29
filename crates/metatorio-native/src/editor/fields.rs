@@ -413,6 +413,27 @@ impl Draft {
                 .any(|f| matches!(f.kind, Number::Temperature(_)))
             {
                 ui.weak("温度单位为 °C，留空恢复默认。");
+                if let Some((store, _, row)) = source
+                    && let Some(local) = row.local()
+                {
+                    match local.working_window(store) {
+                        Ok(Some(window)) => {
+                            let [lo, hi] = window.grades;
+                            let default = window
+                                .default_input
+                                .map_or_else(|| "全温区".to_owned(), |t| format!("{t} °C"));
+                            let fixed = window
+                                .separate
+                                .map(|t| format!(" · 固定出口 {t} °C"))
+                                .unwrap_or_default();
+                            ui.weak(format!("入口 {lo}–{hi} °C · 默认 {default}{fixed}"));
+                        }
+                        Err(e) => {
+                            ui.weak(e.reason);
+                        }
+                        Ok(None) => {}
+                    }
+                }
             }
         }
         let pending = self.fields.iter().position(|f| f.text != f.original);

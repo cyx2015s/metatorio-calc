@@ -41,15 +41,67 @@ impl GeneratorWindow {
     }
 }
 
-/// A fixed outlet can be served by one exact inlet grade. Inside a
-/// working box both ends of a strictly increasing step must fit.
-pub struct BoilerWindow {
+/// Working temperatures depend on a device AND its selected medium.
+/// An unpinned chemical inlet uses the whole interval. A sensible-heat
+/// inlet or boiler uses a specific inherited temperature, which need not
+/// itself be admissible. Never silently substitute the nearest endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct WorkingWindow {
     pub grades: [Temperature; 2],
+    pub default_input: Option<Temperature>,
+    /// Set only for a boiler with a separate, fixed outlet. In a shared
+    /// box the editable outlet inherits the upper limit of the inlet.
     pub separate: Option<Temperature>,
 }
 
-impl BoilerWindow {
-    pub fn new(
+impl WorkingWindow {
+    pub fn inlet(fluid: &FluidComponent, bounds: [f64; 2], burns_fluid: bool) -> Option<Self> {
+        let grades = Temperature::range(bounds)?;
+        let default_input = if burns_fluid {
+            None
+        } else {
+            Some(Temperature::new(fluid.default_temperature)?)
+        };
+        Some(Self {
+            grades,
+            default_input,
+            separate: None,
+        })
+    }
+
+    #[inline]
+    pub fn input(self, selected: Option<Temperature>) -> Option<[Temperature; 2]> {
+        let [lo, hi] = self.grades;
+        let Some(point) = selected.or(self.default_input) else {
+            return Some(self.grades);
+        };
+        (lo..=hi).contains(&point).then_some(point.point())
+    }
+
+    /// Only an internal heating step can use the selected output role.
+    /// A dormant setting on a fixed-outlet device is preserved but ignored.
+    pub fn heating_step(
+        self,
+        input: Option<Temperature>,
+        output: Option<Temperature>,
+    ) -> Option<[Temperature; 2]> {
+        let [from, _] = self.input(input)?;
+        let hi = self.grades[1];
+        let to = match self.separate {
+            Some(fixed) => fixed,
+            None => {
+                let chosen = output.unwrap_or(hi);
+                if chosen > hi {
+                    return None;
+                }
+                chosen
+            }
+        };
+        (to > from).then_some([from, to])
+    }
+
+    pub fn boiler(
         store: &PrototypeStore,
         b: &BoilerComponent,
         fluid: &FluidComponent,
@@ -89,6 +141,12 @@ impl BoilerWindow {
                 Some(target)
             }
         };
-        Ok(Self { grades, separate })
+        let default_input =
+            Some(Temperature::new(fluid.default_temperature).ok_or("工质默认温度无效")?);
+        Ok(Self {
+            grades,
+            default_input,
+            separate,
+        })
     }
 }

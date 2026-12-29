@@ -1200,9 +1200,9 @@ class RuntimeStore {
     return this.details.read(this.effectiveContextId, kind, name, provider.id);
   }
 
-  getDeviceFacts(kind: MechanicEntry['mechanic']['type'], name: string) {
+  getDeviceFacts(kind: MechanicEntry['mechanic']['type'], name: string, fluid?: string) {
     if (isCargoKind(kind)) return Promise.resolve(null);
-    return this.editing.read(this.effectiveContextId, {device: kind}, name);
+    return this.editing.read(this.effectiveContextId, {device: {kind, fluid: fluid || null}}, name);
   }
 
   getEditorFacts(kind: "beacon" | "fluid", name: string) {

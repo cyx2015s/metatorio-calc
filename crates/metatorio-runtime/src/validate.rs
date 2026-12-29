@@ -402,6 +402,26 @@ pub fn configured_components(
     id: MechanicId,
     row: metatorio_core::mechanic::MechanicComponents<'_>,
 ) -> Result<(), RuntimeError> {
+    bindings(store, id, row)?;
+    working_grade(store, id, row, false)
+}
+
+/// An explicit choice must be attainable. A fresh machine whose default
+/// lies outside its inlet may still be completed with the next field.
+pub(crate) fn draft_components(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
+) -> Result<(), RuntimeError> {
+    bindings(store, id, row)?;
+    working_grade(store, id, row, true)
+}
+
+fn bindings(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
+) -> Result<(), RuntimeError> {
     if let (Some(key), Some(machine)) = (row.process, row.machine) {
         key.check(store, machine)
             .map_err(|e| RuntimeError::InvalidValue(format!("机制 {}，{e}", id.0)))?;
@@ -451,6 +471,63 @@ pub fn configured_components(
         return Ok(());
     }
     fuel_choice(store, id, row, fuel)
+}
+
+/// Test the current *working* inlet independently from the machine's
+/// fuel port. The lower endpoint proves existence for an empty field
+/// during construction only. It is never installed as a new default.
+pub(crate) fn working_grade(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
+    allow_unset: bool,
+) -> Result<(), RuntimeError> {
+    let (Some(&input), Some(device)) = (row.input, row.machine) else {
+        return Ok(());
+    };
+    let problem = |reason: &str| {
+        RuntimeError::InvalidValue(format!("机制 {}（{}）的工作流体{reason}", id.0, device.id))
+    };
+    let window = match row.working_window(store) {
+        Ok(Some(w)) => w,
+        // Match the semantics of an automatic fuel inlet after a catalog
+        // change. No grade has been asserted. Expansion still needs a
+        // nonempty physical interval before it can produce a column.
+        Ok(None) => return Ok(()),
+        Err(e) if e.unpinned => return Ok(()),
+        Err(e) => return Err(problem(e.reason)),
+    };
+    let [lo, hi] = window.grades;
+    let sample = if allow_unset && input.is_none() {
+        Some(lo)
+    } else {
+        input
+    };
+    let Some([from, _]) = window.input(sample) else {
+        let grade = input
+            .or(window.default_input)
+            .expect("an unpinned range is valid");
+        let name = if input.is_some() {
+            "输入温度"
+        } else {
+            "默认温度"
+        };
+        return Err(problem(&format!(
+            "{name} {grade} ℃ 不在入口温区 {lo}–{hi} ℃ 内，请指定有效的输入温度"
+        )));
+    };
+    if let Some(&output) = row.output
+        && window.heating_step(sample, output).is_none()
+    {
+        let reason = if let Some(target) = window.separate {
+            format!("输入温度 {from} ℃ 需要低于固定出口 {target} ℃")
+        } else {
+            let to = output.unwrap_or(hi);
+            format!("加热区间 {from} → {to} ℃ 无效，出口温度需要高于入口且不超过 {hi} ℃")
+        };
+        return Err(problem(&reason));
+    }
+    Ok(())
 }
 
 pub(crate) fn check_heat_grade(

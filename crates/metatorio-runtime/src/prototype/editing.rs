@@ -14,22 +14,33 @@ use metatorio_data::{
 use std::collections::BTreeMap;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EditorTarget {
-    Device(MechanicKind),
+    Device {
+        kind: MechanicKind,
+        /// Concrete selection for a configurable inlet. A fixed medium
+        /// belongs to the machine and need not be copied into the row.
+        fluid: Option<String>,
+    },
     Beacon,
     Fluid,
 }
 
 impl EditorTarget {
     pub fn facts(self, store: &PrototypeStore, name: &str) -> Option<EditorFacts> {
-        let (kind, record) = match self {
-            Self::Device(kind) => (Some(kind), store.entity(name)?),
+        let (controls, record) = match self {
+            Self::Device { kind, fluid } => (
+                DeviceControls::read(store, kind, name, fluid.as_ref()),
+                store.entity(name)?,
+            ),
             Self::Beacon => (None, store.entity(name)?),
             Self::Fluid => (None, store.get(PrototypeGroup::Fluid, name)?),
         };
-        Some(EditorFacts::for_selection(store, kind, record))
+        Some(EditorFacts {
+            controls,
+            ..EditorFacts::read(store, record)
+        })
     }
 }
 
@@ -73,6 +84,12 @@ pub struct DeviceControls {
     /// from the fuel filter, even when both are present on one device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed_fluid: Option<String>,
+    /// Temperatures of the working port. The editor may report an
+    /// impossible pair without losing the old values needed for repair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working: Option<metatorio_core::energy::WorkingWindow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_error: Option<String>,
     /// The device consumes a fuel conversion, even without a direct inlet.
     pub converted_fuel: bool,
     pub input: bool,
@@ -90,10 +107,20 @@ pub enum Inlet {
 }
 
 impl DeviceControls {
-    fn read(store: &PrototypeStore, kind: MechanicKind, name: &str) -> Option<Self> {
+    fn read(
+        store: &PrototypeStore,
+        kind: MechanicKind,
+        name: &str,
+        fluid: Option<&String>,
+    ) -> Option<Self> {
         let machine = metatorio_core::IdWithQuality::from(name);
         let mut fields = kind.defaults()?;
+        fields.machine?;
         fields.machine = Some(&machine);
+        if let Some(id) = fluid {
+            fields.fluid?;
+            fields.fluid = Some(id);
+        }
         Some(Self::for_row(store, fields))
     }
 
@@ -111,7 +138,13 @@ impl DeviceControls {
                 FuelSource::Item(_) => Inlet::Item,
                 FuelSource::Fluid(_) => Inlet::Fluid,
             });
+        let (working, working_error) = match fields.working_window(store) {
+            Ok(window) => (window, None),
+            Err(error) => (None, Some(error.reason.to_owned())),
+        };
         Self {
+            working,
+            working_error,
             fluid: fields.has_working_fluid(Some(store)),
             fixed_fluid: fields.inlet_filter(store).map(str::to_owned),
             converted_fuel: fields.converted_fuel(store).is_some(),
@@ -124,17 +157,6 @@ impl DeviceControls {
 }
 
 impl EditorFacts {
-    pub fn for_selection(
-        store: &PrototypeStore,
-        kind: Option<MechanicKind>,
-        record: PrototypeRecord<'_>,
-    ) -> Self {
-        Self {
-            controls: kind.and_then(|kind| DeviceControls::read(store, kind, &record.name)),
-            ..Self::read(store, record)
-        }
-    }
-
     fn source(&mut self, source: &EnergySource) {
         let kind = match source {
             EnergySource::Electric(_) => "electric",

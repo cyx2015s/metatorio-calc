@@ -227,7 +227,7 @@ async function checkModuleContext(page) {
     window.__catalogSource = () => ({active:game.active,installation:game.generation});
     window.__layoutDocument.projects[0].context_id = null;
     ipc.invoke = async (command, args) => {
-      if (command === 'editor_facts' && args.kind.device === 'recipe') {
+      if (command === 'editor_facts' && args.kind.device?.kind === 'recipe') {
         // Like the shell, an empty context ID cannot resolve any machine.
         if (args.contextId !== 'test' || game.slots == null) return null;
         const facts = await invoke(command, args);
@@ -331,7 +331,7 @@ async function checkPinnedContext(page) {
     window.__layoutDocument.projects[0].context_id = 'test';
     ipc.invoke = async (command, args) => {
       if (command === 'list_contexts') return game.pendingList ?? game.list(game.active);
-      if (command === 'editor_facts' && args.kind.device === 'recipe') game.machineRequests++;
+      if (command === 'editor_facts' && args.kind.device?.kind === 'recipe') game.machineRequests++;
       if (command === 'catalog_index' && game.generation == null) throw Error('unavailable');
       return invoke(command, args);
     };

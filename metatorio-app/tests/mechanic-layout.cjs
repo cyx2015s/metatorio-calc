@@ -137,7 +137,7 @@ async function seed(page, count, withHeat = false) {
     if(command==='milestones_ordered' || command==='implicit_sources' || command==='accessibility') return [];
     if(command==='productivity') return {recipes:[],mining:0,auto_mining:0,infinite_levels:[],ignore:false};
     if(command==='editor_facts') {
-     const device=args.kind?.device;
+     const device=args.kind?.device?.kind;
      if(!device && !['beacon','fluid'].includes(args.kind))
        throw Error('expected a device role, fluid or beacon: '+JSON.stringify(args.kind));
      const machine=device==='recipe'||device==='mining';
@@ -153,7 +153,7 @@ async function seed(page, count, withHeat = false) {
        heat_working_temperature:heat,boiler_mode:boiler?'heat-fluid-inside':null,
      };
      if(device) facts.controls={
-       fluid:boiler||generator,input:boiler||generator||plasma,output:boiler,heat,fuel:fusion?'item':null,
+       fluid:boiler||generator,converted_fuel:false,input:boiler||generator||plasma,output:boiler,heat,fuel:fusion?'item':null,
      };
      return facts;
     }
@@ -284,14 +284,14 @@ async function checkFluidFuel(browser, url) {
           }
         }
       }
-      if (command === 'editor_facts' && ['recipe','mining','boiler','reactor'].includes(args.kind.device)) {
+      if (command === 'editor_facts' && ['recipe','mining','boiler','reactor'].includes(args.kind.device?.kind)) {
         result.machine_energy_source = 'fluid';
         result.controls.fuel = 'fluid';
-        if (args.kind.device === 'boiler') {
+        if (args.kind.device?.kind === 'boiler') {
           result.boiler_mode = 'output-to-separate-pipe';
           result.controls.output = false;
         }
-        result.burns_fluid = args.kind.device === 'mining';
+        result.burns_fluid = args.kind.device?.kind === 'mining';
         result.fuel_fluid_filter = result.burns_fluid ? 'water' : 'steam';
         result.fluid_filter = 'water';
       }
@@ -352,7 +352,7 @@ async function checkFluidFuel(browser, url) {
   // treating the device request as a string or caching by name is unsafe.
   const devices = await page.evaluate(() => [...new Set(window.__layoutCalls
     .filter(({command, args}) => command === 'editor_facts' && args.name === 'assembling-machine-2')
-    .map(({args}) => args.kind.device))].sort());
+    .map(({args}) => args.kind.device?.kind))].sort());
   assert.deepEqual(devices, ['mining', 'recipe']);
   assert.deepEqual(errors, []);
   await page.close();
@@ -370,7 +370,7 @@ async function checkStoredFuels(browser, url) {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__fuelRequests = 0;
     window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
-      if (command === 'editor_facts' && args.kind.device === 'boiler') return null;
+      if (command === 'editor_facts' && args.kind.device?.kind === 'boiler') return null;
       if (command === 'mechanic_options' && args.field === 'fuel') window.__fuelRequests++;
       return invoke(command,args);
     };

@@ -32,7 +32,7 @@ export const commands = {
 	pickModDir: () => __TAURI_INVOKE<string | null>("pick_mod_dir"),
 	icon: (ty: string, name: string, contextId: string) => __TAURI_INVOKE<number[] | null>("icon", { ty, name, contextId }),
 	catalogIndex: (contextId: string) => __TAURI_INVOKE<PublishedCatalog_Serialize>("catalog_index", { contextId }),
-	editorFacts: (contextId: string, kind: EditorTarget, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
+	editorFacts: (contextId: string, kind: EditorTarget_Deserialize, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
 	prototypeDetail: (contextId: string, kind: string, name: string, provider: string | null) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name, provider }),
 	suggest: (contextId: string, flow: DualVar_Deserialize, provider: string | null) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow, provider }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
@@ -1766,6 +1766,12 @@ export type DeviceControls_Deserialize = {
 	 *  from the fuel filter, even when both are present on one device.
 	 */
 	fixed_fluid?: string | null,
+	/**
+	 *  Temperatures of the working port. The editor may report an
+	 *  impossible pair without losing the old values needed for repair.
+	 */
+	working?: WorkingWindow_Deserialize | null,
+	working_error?: string | null,
 	/**  The device consumes a fuel conversion, even without a direct inlet. */
 	converted_fuel: boolean,
 	input: boolean,
@@ -1786,6 +1792,12 @@ export type DeviceControls_Serialize = {
 	 *  from the fuel filter, even when both are present on one device.
 	 */
 	fixed_fluid?: string,
+	/**
+	 *  Temperatures of the working port. The editor may report an
+	 *  impossible pair without losing the old values needed for repair.
+	 */
+	working?: WorkingWindow_Serialize,
+	working_error?: string,
 	/**  The device consumes a fuel conversion, even without a direct inlet. */
 	converted_fuel: boolean,
 	input: boolean,
@@ -2269,7 +2281,25 @@ export type EditorFacts_Serialize = {
 	fluid_temperature_range?: [number, number],
 };
 
-export type EditorTarget = { device: MechanicKind } | "beacon" | "fluid";
+export type EditorTarget = EditorTarget_Serialize | EditorTarget_Deserialize;
+
+export type EditorTarget_Deserialize = { device: {
+	kind: MechanicKind,
+	/**
+	 *  Concrete selection for a configurable inlet. A fixed medium
+	 *  belongs to the machine and need not be copied into the row.
+	 */
+	fluid?: string | null,
+} } | "beacon" | "fluid";
+
+export type EditorTarget_Serialize = { device: {
+	kind: MechanicKind,
+	/**
+	 *  Concrete selection for a configurable inlet. A fixed medium
+	 *  belongs to the machine and need not be copied into the row.
+	 */
+	fluid: string | null,
+} } | "beacon" | "fluid";
 
 /**  传统字符串错误与结构化领域诊断共用同一个事件通道。 */
 export type EventError = EventError_Serialize | EventError_Deserialize;
@@ -5920,6 +5950,46 @@ export type ValueTerm_Serialize = {
 };
 
 export type WeightSource = "explicit" | "cursor" | "recipe" | "default";
+
+/**
+ *  Working temperatures depend on a device AND its selected medium.
+ *  An unpinned chemical inlet uses the whole interval. A sensible-heat
+ *  inlet or boiler uses a specific inherited temperature, which need not
+ *  itself be admissible. Never silently substitute the nearest endpoint.
+ */
+export type WorkingWindow = WorkingWindow_Serialize | WorkingWindow_Deserialize;
+
+/**
+ *  Working temperatures depend on a device AND its selected medium.
+ *  An unpinned chemical inlet uses the whole interval. A sensible-heat
+ *  inlet or boiler uses a specific inherited temperature, which need not
+ *  itself be admissible. Never silently substitute the nearest endpoint.
+ */
+export type WorkingWindow_Deserialize = {
+	grades: [number, number],
+	default_input?: number | null,
+	/**
+	 *  Set only for a boiler with a separate, fixed outlet. In a shared
+	 *  box the editable outlet inherits the upper limit of the inlet.
+	 */
+	separate?: number | null,
+};
+
+/**
+ *  Working temperatures depend on a device AND its selected medium.
+ *  An unpinned chemical inlet uses the whole interval. A sensible-heat
+ *  inlet or boiler uses a specific inherited temperature, which need not
+ *  itself be admissible. Never silently substitute the nearest endpoint.
+ */
+export type WorkingWindow_Serialize = {
+	grades: [number, number],
+	default_input: number | null,
+	/**
+	 *  Set only for a boiler with a separate, fixed outlet. In a shared
+	 *  box the editable outlet inherits the upper limit of the inlet.
+	 */
+	separate: number | null,
+};
 
 /**
  *  The project structure is shared by two boundaries. Saved files put

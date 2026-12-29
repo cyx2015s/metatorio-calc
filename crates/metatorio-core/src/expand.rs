@@ -1044,19 +1044,12 @@ fn expand_boiler<A: FlowSink + Default>(
         BoilerMode::HeatFluidInside => {
             // The same fluid box receives and heats the fluid. Heating
             // stops at its working ceiling, even if the fluid can be hotter.
-            let [lo, hi] = input_fluid.input_bounds(
-                boiler.minimum_input_temperature,
-                boiler.maximum_input_temperature,
-            );
-            let output_temperature = fields.output?.map(f64::from).unwrap_or(hi);
-            if input_temperature < lo || output_temperature > hi {
-                return None;
-            }
+            let window =
+                crate::energy::WorkingWindow::boiler(ctx.prototype, boiler, input_fluid).ok()?;
+            let [_, to] = window.heating_step(*fields.input?, *fields.output?)?;
+            let output_temperature = to.degrees();
             let temperature_difference = output_temperature - input_temperature;
             let capacity = input_fluid.heat_capacity().amount;
-            if temperature_difference <= 0.0 || capacity <= 0.0 {
-                return None;
-            }
             let amount = boiler.energy_consumption.amount * 60.0 * fulfillment
                 / capacity
                 / temperature_difference;

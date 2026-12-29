@@ -511,3 +511,6 @@ fn direct_thermal_fuel_requires_just_the_declared_fluid() {
         }
     }
 }
+
+#[path = "temperature_edits/working.rs"]
+mod working;

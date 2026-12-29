@@ -4,7 +4,7 @@
 use super::{MechanicComponents, MechanicKind};
 use crate::{
     Context,
-    energy::{BoilerWindow, GeneratorWindow},
+    energy::{GeneratorWindow, WorkingWindow},
 };
 use metatorio_data::{
     BoilerComponent, FluidComponent, FusionGeneratorComponent, GeneratorComponent, Temperature,
@@ -44,7 +44,7 @@ impl<'s> Inlet<'s> {
             return true;
         }
         match self {
-            Self::Boiler(b) => BoilerWindow::new(store, b, fluid).is_ok(),
+            Self::Boiler(b) => WorkingWindow::boiler(store, b, fluid).is_ok(),
             Self::Generator(g) => GeneratorWindow::new(g, name, fluid).is_some(),
         }
     }
@@ -70,6 +70,15 @@ impl<'s> Inlet<'s> {
         }
         (inlet, outlet)
     }
+}
+
+/// An unpinned chemical port requests the whole physical interval. A
+/// catalog with no such grades cannot supply a column, but this is not
+/// a contradictory temperature setting in the document.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkingConflict {
+    pub reason: &'static str,
+    pub unpinned: bool,
 }
 
 impl MechanicComponents<'_> {
@@ -113,6 +122,73 @@ impl MechanicComponents<'_> {
                 .and_then(|r| r.component::<FluidComponent>())
                 .is_some_and(|fluid| inlet.accepts(store, name, fluid))
         })
+    }
+
+    /// Resolve the operational interval once the machine and medium
+    /// are known. Drafts and archived partial prototypes remain editable.
+    /// Never use a fuel inlet or a turbine's power rating as a bound.
+    pub fn working_window(
+        self,
+        store: &PrototypeStore,
+    ) -> Result<Option<WorkingWindow>, WorkingConflict> {
+        if self.input.is_none() {
+            return Ok(None);
+        }
+        let fluid = |name: &str| {
+            store
+                .get(PrototypeGroup::Fluid, name)
+                .and_then(|r| r.component::<FluidComponent>())
+        };
+        let inlet = |f: &FluidComponent, min: Option<f64>, max: Option<f64>, burns: bool| {
+            WorkingWindow::inlet(f, f.input_bounds(min, max), burns).ok_or(WorkingConflict {
+                reason: "没有有效入口温区",
+                unpinned: burns && self.input == Some(&None),
+            })
+        };
+        if self.kind == MechanicKind::FusionGenerator {
+            let Some(g) = self
+                .machine
+                .and_then(|id| store.entity(&id.id))
+                .and_then(|r| r.component::<FusionGeneratorComponent>())
+            else {
+                return Ok(None);
+            };
+            let Some(f) = g.input_fluid_box.filter.as_deref().and_then(fluid) else {
+                return Ok(None);
+            };
+            return inlet(
+                f,
+                g.minimum_input_temperature,
+                g.maximum_input_temperature,
+                g.burns_fluid,
+            )
+            .map(Some);
+        }
+        let Some(port) = self.working_inlet(store).filter(|p| p.has_throughput()) else {
+            return Ok(None);
+        };
+        let Some(f) = port
+            .fixed()
+            .or_else(|| self.fluid.map(String::as_str))
+            .and_then(fluid)
+        else {
+            return Ok(None);
+        };
+        match port {
+            Inlet::Boiler(b) => {
+                WorkingWindow::boiler(store, b, f).map_err(|reason| WorkingConflict {
+                    reason,
+                    unpinned: false,
+                })
+            }
+            Inlet::Generator(g) => inlet(
+                f,
+                g.minimum_input_temperature,
+                g.maximum_input_temperature,
+                g.burns_fluid,
+            ),
+        }
+        .map(Some)
     }
 
     /// Compare the effective choices, never the net coefficients or cost.

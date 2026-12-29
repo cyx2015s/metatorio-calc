@@ -103,7 +103,7 @@ pub(super) fn configure(
     if let Some(store) = store
         && let Some(row) = mechanism::query(w, id)
     {
-        crate::validate::configured_components(store, mechanic, row)?;
+        crate::validate::draft_components(store, mechanic, row)?;
     }
     Ok(())
 }
@@ -118,6 +118,12 @@ pub(super) fn apply_field(
     action: MechanicAction,
     store: Option<&PrototypeStore>,
 ) -> Result<bool, RuntimeError> {
+    let grade_edit = matches!(
+        &action,
+        MechanicAction::SetTemperature(
+            crate::TemperatureEdit::Input(Some(_)) | crate::TemperatureEdit::Output(Some(_))
+        )
+    );
     let launch_edit = matches!(
         action,
         MechanicAction::Select(SelectionEdit::Item(_)) | MechanicAction::SetLaunch(_)
@@ -128,6 +134,11 @@ pub(super) fn apply_field(
     );
     if !mechanism::apply(w, id, mechanic, action, store)? {
         return Ok(false);
+    }
+    if grade_edit && let Some(store) = store {
+        let local = mechanism::query(w, id).expect("working temperature on a local role");
+        crate::validate::working_grade(store, mechanic, local, true)?;
+        return Ok(true);
     }
     let Some(store) = store.filter(|_| selection || launch_edit) else {
         return Ok(true);

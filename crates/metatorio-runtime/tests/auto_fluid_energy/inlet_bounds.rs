@@ -214,3 +214,43 @@ fn narrow_inlets_include_both_endpoints_and_exclude_a_colder_source() {
         assert!(before.is_current(rt.state()));
     }
 }
+
+#[test]
+fn chemical_selection_is_an_interval_until_a_temperature_is_set() {
+    use metatorio_core::{IdWithQuality, mechanic::MechanicKind};
+    use metatorio_runtime::prototype::DeviceControls;
+    for (source_name, kind) in [
+        ("generator", MechanicKind::Generator),
+        ("fusion-generator", MechanicKind::FusionGenerator),
+    ] {
+        let (d, ..) = source(source_name, 15.9, 15.5);
+        let store = PrototypeStore::load(&d).unwrap();
+        let machine = IdWithQuality::from("motor");
+        let mut row = kind.defaults().unwrap();
+        row.machine = Some(&machine);
+        let check = |fields| {
+            metatorio_runtime::validate::configured_components(
+                &store,
+                metatorio_runtime::MechanicId(7),
+                fields,
+            )
+        };
+        assert!(check(row).is_ok());
+        let c = DeviceControls::for_row(&store, row);
+        assert!(c.working.is_none());
+        assert!(
+            c.working_error
+                .as_deref()
+                .is_some_and(|s| s.contains("温区"))
+        );
+        let chosen = Some(at(15.75));
+        row.input = Some(&chosen);
+        assert!(check(row).unwrap_err().to_string().contains("温区"));
+        let (d, ..) = source(source_name, 15.5, 15.9);
+        let store = PrototypeStore::load(&d).unwrap();
+        let c = DeviceControls::for_row(&store, row).working.unwrap();
+        assert_eq!(c.default_input, None);
+        assert_eq!(c.input(None), Some([at(15.5), at(15.9)]));
+        assert_eq!(c.input(chosen), Some(at(15.75).point()));
+    }
+}

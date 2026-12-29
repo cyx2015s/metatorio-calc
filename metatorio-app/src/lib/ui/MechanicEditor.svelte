@@ -142,9 +142,9 @@
       return;
     }
     const source = prototypeKey;
-    const layout = kind, id = machineName;
+    const layout = kind, id = machineName, fluid = entry.mechanic.fluid;
     let alive = true;
-    untrack(() => runtime.getDeviceFacts(layout, id)).then(result => {
+    untrack(() => runtime.getDeviceFacts(layout, id, fluid)).then(result => {
       if (alive && source === prototypeKey) detail = result;
     });
     return () => {
@@ -335,11 +335,18 @@
               {/if}
               {#if fields.input}
                 {@const fixedFluid = !fields.fluid}
+                {@const working = fields.working}
+                {#if working}
+                  <span class="sub">入口 {working.grades[0]}–{working.grades[1]} ℃{#if working.separate != null} · 固定出口 {working.separate} ℃{/if}</span>
+                {:else if fields.workingError}
+                  <span class="sub">{fields.workingError}</span>
+                {/if}
                 {@render fluidTemperature(
                   fixedFluid ? "输入温度" : "温度", entry.mechanic.input,
-                  fixedFluid ? "输入温度（留空使用原型默认温度）" : "输入流体温度（留空使用默认值）",
+                  working?.default_input === null ? "留空接受整个入口温区" : "输入流体温度（留空使用默认值）",
                   input => ({input}),
-                  "默认", fixedFluid ? kindText + "输入温度" : undefined,
+                  working ? String(working.default_input ?? "全温区") : "默认",
+                  fixedFluid ? kindText + "输入温度" : undefined,
                 )}
               {/if}
               {#if fields.output}

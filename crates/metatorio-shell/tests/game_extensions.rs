@@ -65,7 +65,10 @@ async fn check_editor(host: &Arc<dyn Host>) {
     let facts = app::editor_facts(
         host.state(),
         "press".into(),
-        metatorio_runtime::prototype::EditorTarget::Device(metatorio_runtime::MechanicKind::Recipe),
+        metatorio_runtime::prototype::EditorTarget::Device {
+            kind: metatorio_runtime::MechanicKind::Recipe,
+            fluid: None,
+        },
         "mill".into(),
     )
     .await

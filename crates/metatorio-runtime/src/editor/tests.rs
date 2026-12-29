@@ -258,7 +258,7 @@ fn a_selected_device_can_disable_part_of_a_layout_without_dropping_the_role() {
         let mut row = kind.defaults().unwrap();
         row.machine = Some(&machine);
         let native = DeviceControls::for_row(&store, row);
-        let ipc = EditorTarget::Device(kind)
+        let ipc = EditorTarget::Device { kind, fluid: None }
             .facts(&store, name)
             .unwrap()
             .controls

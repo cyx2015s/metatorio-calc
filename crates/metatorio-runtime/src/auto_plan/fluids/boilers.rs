@@ -1,7 +1,7 @@
 //! A working-fluid inlet is distinct from the boiler's fuel inlet. Enumerate
 //! both from their own boxes, then bind energy and heat-network choices.
 use super::*;
-use metatorio_core::{BoilerMechanic, energy::BoilerWindow};
+use metatorio_core::{BoilerMechanic, energy::WorkingWindow};
 use metatorio_data::{store::AIndexMap, types::BoilerMode};
 
 /// Inspect the working fluid independently of the energy source. A boiler
@@ -22,7 +22,7 @@ pub(super) fn working_limit(
             // No physically possible heating step, even at full precision.
             return None;
         }
-        let reason = BoilerWindow::new(store, b, f).err()?;
+        let reason = WorkingWindow::boiler(store, b, f).err()?;
         Some((name, lo, hi, reason))
     });
     let (name, lo, hi, reason) = examples.next()?;
@@ -55,10 +55,11 @@ impl LocalInputs<'_> {
         }
         let store = ctx.prototype;
         for (name, f) in store.matching_fluids(b.fluid_box.filter()) {
-            let Ok(BoilerWindow {
+            let Ok(WorkingWindow {
                 grades: [lo, hi],
                 separate,
-            }) = BoilerWindow::new(store, b, f)
+                ..
+            }) = WorkingWindow::boiler(store, b, f)
             else {
                 continue;
             };

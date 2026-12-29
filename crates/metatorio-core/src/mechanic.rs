@@ -390,6 +390,7 @@ pub use components::{
     ComponentValues, FuelSource, LocalActivity, MechanicComponents, MechanicComponentsMut,
     MechanicKind, MechanicRefs, TemperatureFields, TemperatureView,
 };
+pub use operation::WorkingConflict;
 
 /// 将带品质的科研包兑换为同名、不带品质的科研价值。
 #[cfg_attr(feature = "specta", derive(specta::Type))]

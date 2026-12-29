@@ -52,16 +52,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
         }
         return result;
       }
-      if (command === 'mechanic_options' && args.field === 'machine') {
+      if (command === 'mechanic_options' && args.field?.prototype === 'machine') {
         g.machines.push(structuredClone(args));
-        if (args.mechanic === 1) return {kind:'machine', names:['assembling-machine-3','assembling-machine-2']};
-        if (args.mechanic === 2) return {kind:'machine', names:['steam-engine','burner-generator']};
+        if (args.mechanic === 1) return {kind:'prototype',role:'machine', names:['assembling-machine-3','assembling-machine-2']};
+        if (args.mechanic === 2) return {kind:'prototype',role:'machine', names:['steam-engine','burner-generator']};
         return invoke(command, args);
       }
-      if (command === 'editor_facts' && args.kind.device === 'generator') {
+      if (command === 'editor_facts' && args.kind.device?.kind === 'generator') {
         const burner = args.name === 'burner-generator';
         return {...await invoke(command, args),
-          controls: {fluid: !burner, input: !burner, output: false, heat: null, fuel: null},
+          controls: {fluid: !burner, input: !burner, converted_fuel:burner, output: false, heat: null, fuel: null,
+            working: args.kind.device.fluid === 'steam' && !burner
+              ? {grades:[15,165.5], default_input:15, separate:null} : null},
           burner_fuel_categories: burner ? ['chemical'] : [],
           burns_fluid: burner ? null : false, machine_energy_source: burner ? 'burner' : null};
       }
@@ -230,8 +232,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   const temperatures = card(2).locator('.settings-button');
   assert.equal(await workingFluid.count(), 1);
   assert.equal(await temperatures.count(), 1);
+  await temperatures.click();
+  await page.getByText('入口 15–165.5 ℃', {exact:true}).waitFor();
+  assert.equal(await page.locator('input[placeholder="15"]').filter({visible: true}).inputValue(),'165');
+  await temperatures.click();
   await select(2, 'burner-generator');
-  assert.deepEqual((await read()).machines.at(-1), {mechanic:2,field:'machine',request:{
+  assert.deepEqual((await read()).machines.at(-1), {mechanic:2,field:{prototype:'machine'},request:{
     session:'browser',project:1,scope:{factory:2},revision:5,context_generation:19,
   }});
   await apply.waitFor();
