@@ -13,6 +13,7 @@ use metatorio_data::{
     store::PrototypeRecord,
     types::BoilerMode,
 };
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::TemperatureEdit;
 use std::fmt::Write;
 
@@ -50,11 +51,14 @@ struct Point<'a> {
 
 impl Point<'_> {
     fn device(self, kind: Kind, entity: PrototypeRecord<'_>) -> (NewMechanic, String) {
-        let mut preset =
-            NewMechanic::new(kind).with(Field::SetMachine(entity.name.as_str().into()));
+        let mut preset = NewMechanic::new(kind).with(Field::Select(SelectionEdit::Machine(
+            entity.name.as_str().into(),
+        )));
         let mut note = String::new();
         if let Some(name) = self.fluid {
-            preset.fields.push(Field::SetFluid(name.into()));
+            preset
+                .fields
+                .push(Field::Select(SelectionEdit::Fluid(name.into())));
             if entity
                 .component::<BoilerComponent>()
                 .is_some_and(|b| b.fluid_box.filter.is_none())
@@ -204,7 +208,9 @@ pub(super) fn scripted(store: &PrototypeStore, wanted: &DualVar, out: &mut Vec<S
         if ports.producer.is_none() && ports.consumer.is_none() && returning.is_none() {
             continue;
         }
-        let preset = || NewMechanic::new(Kind::Process).with(Field::SetProcess(key.clone()));
+        let preset = || {
+            NewMechanic::new(Kind::Process).with(Field::Select(SelectionEdit::Process(key.clone())))
+        };
         let mut note = format!("每台 {}（{}）。", mode.machine().id, mode.machine().quality);
         if let Some((_, input, output)) = returning {
             note.push_str(&format!("每秒输入 {}、返还 {}。", -input, output));
@@ -502,7 +508,9 @@ fn recipes(ctx: &Context, name: &str, range: [Temperature; 2], out: &mut Vec<Sug
         }
         ports.append(out, &record.name, |_| {
             (
-                NewMechanic::new(Kind::Recipe).with(Field::SetRecipe(record.name.as_str().into())),
+                NewMechanic::new(Kind::Recipe).with(Field::Select(SelectionEdit::Recipe(
+                    record.name.as_str().into(),
+                ))),
                 String::new(),
             )
         });

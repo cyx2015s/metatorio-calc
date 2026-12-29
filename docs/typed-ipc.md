@@ -75,17 +75,27 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 ### 生产字段与整行替换
 
-生产、带地点的生产和货运共用 `MechanicAction`。标量消息只提出要修改的字段。Rust 在目标实体上验证角色、原型和当前配置。下面两条分别是普通工厂与宇宙工厂的 `action` 内层值，外层的会话和版本凭据照常发送。
+`PRODUCTION_FORMS` 随绑定从 [Rust 角色定义](../crates/metatorio-runtime/src/editor.rs)生成一次。行只携带实际组件。缺少字段表示没有该槽位，显式 `null` 可以表示自动选择，`0` 和空名称也不能在合并时丢掉。文件中的 `seed`、`generator` 等旧字段分别映射到 `item`、`machine`。宿主不需要对文件标签做逆变换。
+
+生产、带地点的生产和货运共用 `MechanicAction`。原型选择统一用 `select`，`role` 决定 `value` 的类型。带品质的选择由 `graded` 标识，流体、矿物资源和地格只接受名称。`process` 提交注册者签发的整组键，设备随选择联动。标量消息只提出要修改的字段。Rust 在目标实体上验证角色、原型和当前配置。下面两条分别是普通工厂与宇宙工厂的 `action` 内层值，外层的会话和版本凭据照常发送。
 
 ```json
-{"mechanic":{"mechanic":3,"action":{"set-machine":{"id":"assembling-machine-2","quality":"normal"}}}}
+{"mechanic":{"mechanic":3,"action":{"select":{"role":"machine","value":{"id":"assembling-machine-2","quality":"normal"}}}}}
 ```
 
 ```json
-{"mechanic":{"mechanic":7,"action":{"set-item":{"id":"iron-plate","quality":"normal"}}}}
+{"mechanic":{"mechanic":7,"action":{"select":{"role":"item","value":{"id":"iron-plate","quality":"normal"}}}}}
 ```
 
-`commands.mechanicOptions(request, id, "item")` 查询当前行可选物品。种植行用 `seed` 初始化名称和品质，提交也用 `set-item`。货运行允许运输铁板等没有发射产物的物品。`working-fluid` 对应 `set-fluid`，机器供能口的 `fuel` 对应 `set-fuel`。返回 `null` 时不附加名称限制，`names: []` 表示没有可选项。仅在当前请求仍有效时显示结果。选择器可以增加搜索和里程碑筛选，不能用标签替代[行角色校验](../crates/metatorio-runtime/src/validate/picker.rs)。
+`commands.mechanicOptions(request, id, "item")` 查询当前行可选物品。种植行读写 `item`。货运行允许运输铁板等没有发射产物的物品。`working-fluid` 对应 `select` 的 `fluid` 角色，机器供能口的 `fuel` 对应 `set-fuel`。返回 `null` 时不附加名称限制，`names: []` 表示没有可选项。仅在当前请求仍有效时显示结果。选择器可以增加搜索和里程碑筛选，不能用标签替代[行角色校验](../crates/metatorio-runtime/src/validate/picker.rs)。
+
+例如选择[分拣机扩展](../example/extensions/sorter/README.md)的工作点，键以当前目录返回的值为准。
+
+```json
+{"mechanic":{"mechanic":8,"action":{"select":{"role":"process","value":{"provider":"sorter","revision":3,"id":"quiet-fine"}}}}}
+```
+
+固定工质的空值继承设备过滤器，显示名称不会写回项目。对设备参数完整的发电机和锅炉，选择器与枚举使用同一工质可用温区。保留一个名字只说明存在某个工作温度，仍需为具体温度、供给、燃料和电力配平。没有额定功率也没有固定过滤器的发电机允许手工指定工质，自动发现跳过并说明原因。
 
 有原型时，新选物品燃料需同时具有热值和类别，变质物品需有正变质时间，允许没有具名产物。流体提热要求正比热容。零比热的旧行若指定了高温，原有展开可能只消耗流体，无法供热。导入保留原行，旧模型和自动枚举逻辑不变。无目录时仍可先填写草稿。[普通和宇宙工厂回归](../crates/metatorio-runtime/tests/machine_categories/inputs.rs)核对同一份输入在选择、试改、正式编辑和整行替换中的判定。
 
@@ -94,7 +104,7 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 `replace-mechanic` 只替换本地生产内容，保留行 ID、位置、启用状态和第三方组件。机器最多指定一次，先选定设备，再按序应用其余字段。空 `fields` 显式请求空白草稿。货运行不能转成生产行。任何一步失败都不发布工作副本。
 
 ```json
-{"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[{"set-machine":{"id":"steam-engine","quality":"normal"}},{"set-fluid":"steam"},{"set-temperature":{"input":165}}]}}
+{"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[{"select":{"role":"machine","value":{"id":"steam-engine","quality":"normal"}}},{"select":{"role":"fluid","value":"steam"}},{"set-temperature":{"input":165}}]}}
 ```
 
 编辑命令已删除按机制嵌套的消息、`set-local-mechanic` 中的字符串 JSON、`set-transport-item` 以及宿主指定上限的 `clamp-modules`。`request-suggestions`、`replace-from-location` 和 `replace-external-inputs` 也已退役。读取目录建议用 `commands.suggest(contextId, flow)`，接受建议时另行提交编辑。`check-for-update`、`install-update` 与 `restart-after-update` 已由桌面端的更新流程取代。工程文件继续按其版本和原生机制形态读取。见[协议回归](../crates/metatorio-runtime/tests/ipc_shapes.rs)、[字段回归](../crates/metatorio-runtime/tests/command_fields.rs)和[实体角色回归](../crates/metatorio-runtime/tests/mechanism_roles.rs)。

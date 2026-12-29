@@ -1536,6 +1536,7 @@ fn validate_positive(name: &str, value: f64) -> Result<(), RuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SelectionEdit;
     use crate::message::{
         AppMessage, FactoryAction, FactoryTemplate, MechanicAction, MechanicListAction,
         ProjectAction,
@@ -1924,7 +1925,7 @@ mod tests {
             },
             edit(crate::ScopeAction::Mechanic {
                 mechanic,
-                action: MechanicAction::SetItem(Default::default()),
+                action: MechanicAction::Select(SelectionEdit::Item(Default::default())),
             }),
             edit(crate::ScopeAction::ReplaceMechanic(
                 crate::MechanicReplacement {
@@ -1935,7 +1936,7 @@ mod tests {
             )),
             edit(crate::ScopeAction::Mechanic {
                 mechanic,
-                action: MechanicAction::SetRecipe(Default::default()),
+                action: MechanicAction::Select(SelectionEdit::Recipe(Default::default())),
             }),
         ];
         for action in actions {
@@ -2645,7 +2646,10 @@ mod tests {
             factory,
             crate::ScopeAction::Mechanic {
                 mechanic,
-                action: MechanicAction::SetRecipe(IdWithQuality::new("iron-plate", "normal")),
+                action: MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new(
+                    "iron-plate",
+                    "normal",
+                ))),
             },
         ));
         assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
@@ -2823,7 +2827,7 @@ mod tests {
         act(
             &mut state,
             mechanic,
-            MechanicAction::SetFluid("rocket-fuel".to_string()),
+            MechanicAction::Select(SelectionEdit::Fluid("rocket-fuel".to_string())),
         )
         .unwrap();
         let ReadContent::Local(fuel) = factory_rows(&state, project, factory).row(0).content else {
@@ -2837,7 +2841,7 @@ mod tests {
         let error = act(
             &mut state,
             mechanic,
-            MechanicAction::SetFluid(String::new()),
+            MechanicAction::Select(SelectionEdit::Fluid(String::new())),
         );
         assert!(matches!(error, Err(RuntimeError::InvalidValue(_))));
 
@@ -2845,10 +2849,14 @@ mod tests {
         act(
             &mut state,
             mechanic,
-            MechanicAction::SetFluid("steam".into()),
+            MechanicAction::Select(SelectionEdit::Fluid("steam".into())),
         )
         .unwrap();
-        let error = act(&mut state, mechanic, MechanicAction::SetItem("coal".into()));
+        let error = act(
+            &mut state,
+            mechanic,
+            MechanicAction::Select(SelectionEdit::Item("coal".into())),
+        );
         assert!(matches!(error, Err(RuntimeError::InvalidOperation(_))));
     }
 
@@ -2872,12 +2880,18 @@ mod tests {
         };
         act(
             &mut state,
-            MechanicAction::SetMachine(IdWithQuality::new("solar-panel", "normal")),
+            MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                "solar-panel",
+                "normal",
+            ))),
         )
         .unwrap();
         act(
             &mut state,
-            MechanicAction::SetAccumulator(IdWithQuality::new("accumulator", "normal")),
+            MechanicAction::Select(SelectionEdit::Accumulator(IdWithQuality::new(
+                "accumulator",
+                "normal",
+            ))),
         )
         .unwrap();
         let ReadContent::Local(solar) = factory_rows(&state, project, factory).row(0).content

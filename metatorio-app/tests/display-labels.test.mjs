@@ -15,22 +15,22 @@ const localize = (kind, name) => lookupName(names, kind, name);
 test('suggestions identify the selected slot and quality, independently of the display name', () => {
   const hasSelection = (mechanic, choice) => existingSelections([{mechanic}], [choice]).has(choice.key);
   const rare = {id:'prototype', quality:'rare'};
-  for (const [kind, action, field, catalog] of [
-    ['recipe','set-recipe','recipe','recipe'],
-    ['recipe','set-machine','machine','machine'],
-    ['mining','set-machine','machine','mining-machine'],
-    ['generator','set-machine','machine','generator'],
-    ['fusion-generator','set-machine','machine','fusion-generator'],
-    ['reactor','set-machine','machine','reactor'],
-    ['fusion-reactor','set-machine','machine','fusion-reactor'],
-    ['boiler','set-machine','machine','boiler'],
-    ['solar','set-machine','machine','solar-panel'],
-    ['solar','set-accumulator','accumulator','accumulator'],
-    ['plant','set-item','item','item'],
-    ['item-fuel','set-item','item','item'],
-    ['virtual-science','set-item','item','item'],
+  for (const [kind, field, catalog] of [
+    ['recipe','recipe','recipe'],
+    ['recipe','machine','machine'],
+    ['mining','machine','mining-machine'],
+    ['generator','machine','generator'],
+    ['fusion-generator','machine','fusion-generator'],
+    ['reactor','machine','reactor'],
+    ['fusion-reactor','machine','fusion-reactor'],
+    ['boiler','machine','boiler'],
+    ['solar','machine','solar-panel'],
+    ['solar','accumulator','accumulator'],
+    ['plant','item','item'],
+    ['item-fuel','item','item'],
+    ['virtual-science','item','item'],
   ]) {
-    const selected = suggestionSelection({preset:{kind, fields:[{[action]:rare}]}, name:'bundle'});
+    const selected = suggestionSelection({preset:{kind, fields:[{select:{role:field, value:rare}}]}, name:'bundle'});
     assert.equal(selected.catalog, catalog);
     assert.equal(selected.name, rare.id);
     assert.equal(selected.quality, 'rare');
@@ -40,7 +40,7 @@ test('suggestions identify the selected slot and quality, independently of the d
     assert.ok(!hasSelection({...row, [field]:{...rare,id:'bundle'}}, selected));
   }
   for (const [kind, field] of [['mining','resource'], ['generator','fluid'], ['tile-dispose','tile']]) {
-    const selected = suggestionSelection({preset:{kind, fields:[{['set-'+field]:'one'}]}, name:'alias'});
+    const selected = suggestionSelection({preset:{kind, fields:[{select:{role:field, value:'one'}}]}, name:'alias'});
     assert.ok(hasSelection({type:kind, [field]:'one'}, selected));
     assert.ok(!hasSelection({type:kind, [field]:'alias'}, selected));
   }
@@ -50,7 +50,7 @@ test('suggestions identify the selected slot and quality, independently of the d
 test('suggestions index a slot once per row, respecting role, position and machine vs recipe', () => {
   const shared = {id:'same',quality:'rare'};
   const select = (field, value, role = 'producer') => suggestionSelection({
-    preset:{kind:'recipe',fields:[{['set-'+field]:value}]}, role, name:'example',
+    preset:{kind:'recipe',fields:[{select:{role:field,value}}]}, role, name:'example',
   });
   const recipe = select('recipe',shared);
   const consumer = select('recipe',shared,'consumer');
@@ -129,7 +129,7 @@ test('scripted operating modes on the same device have distinct selections', () 
   assert.equal(mechanicUnit('process'), '台');
   const select = process => {
     const modes = indexProcesses([{process,machine,title:'筛选',tile:null}], localize);
-    const selection = suggestionSelection({preset:{kind:'process',fields:[{'set-process':process}]}}, modes);
+    const selection = suggestionSelection({preset:{kind:'process',fields:[{select:{role:'process',value:process}}]}}, modes);
     assert.equal(selection.catalog, 'entity');
     assert.equal(selection.quality, 'rare');
     return selection;
@@ -137,7 +137,7 @@ test('scripted operating modes on the same device have distinct selections', () 
   const fast = select(mode);
   const all = [fast, select({...mode,id:'slow'}), select({...mode,revision:2}), select({...mode,provider:'other'})];
   assert.deepEqual([...existingSelections([{mechanic:row}], all)], [fast.key]);
-  assert.equal(suggestionSelection({preset:{kind:'process',fields:[{'set-machine':machine}]}}), undefined);
+  assert.equal(suggestionSelection({preset:{kind:'process',fields:[{select:{role:'machine',value:machine}}]}}), undefined);
 });
 
 test('process identity uses the opaque key and physical machine, even when both human labels collide', () => {
@@ -157,7 +157,7 @@ test('process identity uses the opaque key and physical machine, even when both 
   assert.match(mechanicPrimary(row,new Map()).mode, /不可用.*a\/b\/c@7/);
   assert.match(mechanicPrimary(changed,modes).mode, /不匹配.*a\/b\/c@7/);
   for (const process of keys) assert.equal(modes.get(processKey(process)).process.id,process.id);
-  const choices = keys.map(process => suggestionSelection({preset:{kind:'process',fields:[{'set-process':process}]}}, modes));
+  const choices = keys.map(process => suggestionSelection({preset:{kind:'process',fields:[{select:{role:'process',value:process}}]}}, modes));
   assert.deepEqual([...existingSelections([{mechanic:row}], choices)], [choices[0].key]);
   assert.deepEqual([...existingSelections([{mechanic:changed}], choices)], []);
 });
@@ -165,7 +165,7 @@ test('process identity uses the opaque key and physical machine, even when both 
 test('a device with different operating settings is not the suggested configuration', () => {
   const machine = {id:'chamber', quality:'normal'};
   function has(m, ...extra) {
-    const choice = suggestionSelection({preset:{kind:m.type, fields:[...extra, {'set-machine':machine}]}});
+    const choice = suggestionSelection({preset:{kind:m.type, fields:[...extra, {select:{role:'machine',value:machine}}]}});
     return existingSelections([{mechanic:{machine, ...m}}], [choice]).has(choice.key);
   }
   const fusion = neighbours => ({type:'fusion-reactor', neighbours});
@@ -175,7 +175,7 @@ test('a device with different operating settings is not the suggested configurat
   }
   assert.equal(has({type:'fusion-reactor'}, {'set-neighbours':null}), false);
   const row = {type:'boiler',fluid:'water',input:15,output:165};
-  const values = [{'set-fluid':'water'},{'set-temperature':{output:165}},{'set-temperature':{input:15}}];
+  const values = [{select:{role:'fluid',value:'water'}},{'set-temperature':{output:165}},{'set-temperature':{input:15}}];
   assert(has(row, ...values));
   for (const change of [{fluid:'steam'}, {input:null}, {output:500}]) {
     assert(!has({...row, ...change}, ...values));

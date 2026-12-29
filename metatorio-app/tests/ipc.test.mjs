@@ -65,7 +65,7 @@ test('a local edit trial sends the exact guarded command and propagates stale re
   const calls = [];
   const expected = {session:'browser', project:1, revision:12, context_generation:9};
   const message = {scope:'edit', action:{project:1, target:{universe:2}, action:{
-    mechanic:{mechanic:7, action:{'set-resource':'petroleum'}},
+    mechanic:{mechanic:7, action:{select:{role:'resource',value:'petroleum'}}},
   }}};
   const effect = {machine:{id:'pumpjack', quality:'rare'}, removed_modules:2,
     cleared_fields:[], issues:['当前配方不允许使用剩余插件']};

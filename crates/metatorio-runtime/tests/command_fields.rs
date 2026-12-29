@@ -256,7 +256,7 @@ fn mcp_schema_requires_the_key_and_still_advertises_null() {
 
 #[test]
 fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
-    let machine = json!({"set-machine":{"id":"turbine","quality":"normal"}});
+    let machine = json!({"select":{"role":"machine","value":{"id":"turbine","quality":"normal"}}});
     let wire = json!({"replace-mechanic":{"mechanic":3,"kind":"generator","fields":[machine,{"set-temperature":{"input":165}}]}});
     for target in [json!({"factory":2}), json!({"universe":3})] {
         let decoded = common(target, wire.clone()).unwrap();
@@ -277,15 +277,23 @@ fn replacement_and_scalar_edits_share_the_same_strict_wire_roles() {
         assert!(common(json!({"universe":3}), bad.clone()).is_err(), "{bad}");
     }
     for bad in [
-        json!({"set-machine":{"id":"turbine","quality":"normal","rank":3}}),
-        json!({"set-machine":{"machine":{"id":"turbine","quality":"normal"}}}),
+        json!({"select":{"role":"machine","value":{"id":"turbine","quality":"normal","rank":3}}}),
+        json!({"select":{"role":"machine","value":{"machine":{"id":"turbine","quality":"normal"}}}}),
         json!({"module":{"clamp-modules":{"max":0}}}),
         json!({"set-neighbors":null}),
         json!({"set-fuel":{"kind":"fluid","fluid":"steam","temperatur":500}}),
         json!({"set-fuel":{"kind":"item","item":{"id":"coal","quality":"normal","rank":1}}}),
         json!({"set-fuel":{"kind":"item","item":{"id":"coal","quality":"normal"},"temperature":165}}),
         json!({"set-fuel":{"kind":"item","item":["coal","normal"]}}),
-        json!({"set-machine":["turbine","normal"]}),
+        json!({"select":{"role":"machine","value":["turbine","normal"]}}),
+        json!({"select":{"role":"fluid","value":{"id":"steam","quality":"normal"}}}),
+        json!({"select":{"role":"item","value":"coal"}}),
+        json!({"select":{"role":"machine","value":"turbine","graded":false}}),
+        json!({"select":{"role":"fluid","value":"steam","graded":true}}),
+        json!({"select":{"role":"process","value":{"provider":"x","id":"y","revision":1,"power":0}}}),
+        json!({"select":{"role":"output","value":"steam"}}),
+        json!({"select":["fluid","steam"]}),
+        json!({"set-machine":{"id":"turbine","quality":"normal"}}),
     ] {
         for wire in [
             json!({"mechanic":{"mechanic":3,"action":bad}}),

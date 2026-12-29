@@ -3,6 +3,7 @@
 use super::{Edit, PrototypeStore, Row, Rows, Trial, Ui, WARN};
 use crate::{editor::catalog::show_results, project::matches_process};
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
+use metatorio_runtime::SelectionEdit;
 
 mod filters;
 use filters::{Filters, Source};
@@ -124,7 +125,7 @@ impl Modes {
             operating_point(ui, mode);
             let changed = current != key || mode.machine() != m.machine?;
             if let Some(edit) = trial.apply(ui, store, rows, row, changed, || {
-                Edit::SetProcess(key.clone())
+                Edit::Select(SelectionEdit::Process(key.clone()))
             }) {
                 return Some(edit);
             }

@@ -231,7 +231,7 @@ async function seed(page, count, withHeat = false) {
      }
      if(action?.mechanic){ const entry=mechanics.find(m=>m.id===action.mechanic.mechanic); const a=action.mechanic.action;
        if('set-fuel' in a) entry.mechanic.fuel=a['set-fuel'];
-       if('set-accumulator' in a) entry.mechanic.accumulator=a['set-accumulator'];
+       if(a.select?.role === 'accumulator') entry.mechanic.accumulator=a.select.value;
        const t=a['set-temperature'];
        if(t && 'input' in t) entry.mechanic.input=t.input;
        if(t && 'output' in t) entry.mechanic.output=t.output;

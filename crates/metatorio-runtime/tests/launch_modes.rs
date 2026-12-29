@@ -4,6 +4,7 @@
 
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_runtime::SelectionEdit;
 use planner::PlanMode;
 
 use metatorio_core::LaunchChoice;
@@ -464,7 +465,7 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
     let update = edit(
         AnalysisScope::Universe(U),
         13,
-        MechanicAction::SetItem("science".into()),
+        MechanicAction::Select(SelectionEdit::Item("science".into())),
     );
     assert!(rt.dispatch(update).unwrap().changed);
     let before = rt.state().read_snapshot();
@@ -486,7 +487,7 @@ fn an_item_field_only_checks_the_launch_role_when_installed() {
             })
         );
         for action in [
-            MechanicAction::SetItem("huge".into()),
+            MechanicAction::Select(SelectionEdit::Item("huge".into())),
             MechanicAction::SetLaunch(LaunchChoice::Silo("missing".into())),
             MechanicAction::SetLaunch(LaunchChoice::Silo("too-small".into())),
         ] {

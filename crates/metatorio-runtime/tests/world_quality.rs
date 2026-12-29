@@ -5,6 +5,7 @@ use metatorio_core::{
     Location, ModuleConfig, OrbitalCargoMechanic, RecipeMechanic, SolarMechanic,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
 use serde_json::json;
 
@@ -251,7 +252,7 @@ fn orbital_items_and_locations_are_independent_world_components() {
         U,
         ScopeAction::Mechanic {
             mechanic: MechanicId(5),
-            action: MechanicAction::SetItem(item("normal")),
+            action: MechanicAction::Select(SelectionEdit::Item(item("normal"))),
         },
     );
     assert!(state.dispatch(change.clone()).unwrap().changed);
@@ -308,7 +309,7 @@ fn offline_deltas_preserve_duplicate_references_across_bulk_edits_and_history() 
             U,
             ScopeAction::Mechanic {
                 mechanic: MechanicId(mechanic),
-                action: MechanicAction::SetItem(item("normal")),
+                action: MechanicAction::Select(SelectionEdit::Item(item("normal"))),
             },
         )
     };

@@ -1,5 +1,6 @@
 use super::*;
 use metatorio_core::{BeaconConfig, DualVar, LocalActivity, ModuleConfig, expand::expand};
+use metatorio_runtime::SelectionEdit;
 
 fn module() -> IdWithQuality {
     IdWithQuality::from("gain")
@@ -82,8 +83,8 @@ fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_spe
     let mut rt = installed(recipe("free", "plain"), config(1, vec![]));
     let before = rt.state().read_snapshot();
     assert!(expanded(&rt));
-    rt.dispatch(set(MechanicAction::SetMachine(IdWithQuality::from(
-        "restricted",
+    rt.dispatch(set(MechanicAction::Select(SelectionEdit::Machine(
+        IdWithQuality::from("restricted"),
     ))))
     .unwrap();
     let after = first_row(&rt);

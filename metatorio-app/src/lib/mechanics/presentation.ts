@@ -38,17 +38,15 @@ export function suggestionSelection({ preset: { kind, fields } }: Suggestion, pr
   let primary: {catalog: CatalogKind; field: PrototypeField; value: string | IdWithQuality;
     label: string; mode?: string} | undefined;
   for (const {role, catalog, label} of selectors(kind)) {
-    const key = `set-${role}` as const;
-    for (const field of fields) {
-      const v = field[key];
-      if (v === undefined) continue;
-      wanted.set(role, v);
-      if (typeof v === "object" && "provider" in v) {
-        const mode = processes?.get(processKey(v));
+    for (const {select} of fields) {
+      if (select?.role !== role) continue;
+      wanted.set(role, select.value);
+      if (select.role === "process") {
+        const mode = processes?.get(processKey(select.value));
         if (!mode) return;
         primary = {catalog, field: role, value: mode.machine, label: "设备", mode: mode.caption};
       } else {
-        primary ??= {catalog, field: role, value: v, label: role === "machine" ? "设备" : label};
+        primary ??= {catalog, field: role, value: select.value, label: role === "machine" ? "设备" : label};
       }
     }
   }
@@ -90,10 +88,12 @@ export function presetDetails({preset}: Suggestion, primary: PrototypeField | un
       const value = t[slot];
       if (value !== undefined) details.push(`${grades[slot]} ${value == null ? "自动" : value + " ℃"}`);
     }
-    for (const {role, label, catalog} of selectors(preset.kind)) {
-      if (role === primary || role === "process") continue;
-      const v = field[`set-${role}`];
-      if (v === undefined) continue;
+    const choice = field.select;
+    if (choice && choice.role !== primary && choice.role !== "process") {
+      const selector = selectors(preset.kind).find(s => s.role === choice.role);
+      if (!selector) continue;
+      const {catalog, label} = selector;
+      const v = choice.value;
       const name = localize(catalog, typeof v === "string" ? v : v.id);
       const quality = typeof v === "string" ? "" : `（${localize("quality", v.quality)}）`;
       details.push(`${label} ${name}${quality}`);

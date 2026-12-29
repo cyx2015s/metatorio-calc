@@ -1,6 +1,7 @@
 //! Dependent edits are part of the initiating transaction. A host must
 //! never repair a newer document by executing an older command receipt.
 use super::*;
+use crate::SelectionEdit;
 use crate::settings::{Setting, fields};
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
@@ -74,8 +75,18 @@ pub(super) fn configure(
         }
         Ok(Some(fields.remove(index)))
     };
-    let device = take(|v| matches!(v, SetMachine(_) | SetProcess(_)))?;
-    let work = take(|v| matches!(v, SetRecipe(_) | SetResource(_)))?;
+    let device = take(|v| {
+        matches!(
+            v,
+            Select(SelectionEdit::Machine(_)) | Select(SelectionEdit::Process(_))
+        )
+    })?;
+    let work = take(|v| {
+        matches!(
+            v,
+            Select(SelectionEdit::Recipe(_)) | Select(SelectionEdit::Resource(_))
+        )
+    })?;
     if let Some(device) = device {
         mechanism::apply(w, id, mechanic, device, store)?;
         if let Some(work) = work {
@@ -107,11 +118,12 @@ pub(super) fn apply_field(
 ) -> Result<bool, RuntimeError> {
     let launch_edit = matches!(
         action,
-        MechanicAction::SetItem(_) | MechanicAction::SetLaunch(_)
+        MechanicAction::Select(SelectionEdit::Item(_)) | MechanicAction::SetLaunch(_)
     );
     let selection = matches!(
         action,
-        MechanicAction::SetRecipe(_) | MechanicAction::SetResource(_)
+        MechanicAction::Select(SelectionEdit::Recipe(_))
+            | MechanicAction::Select(SelectionEdit::Resource(_))
     );
     if !mechanism::apply(w, id, mechanic, action, store)? {
         return Ok(false);
@@ -136,7 +148,7 @@ pub(super) fn apply_field(
             w,
             id,
             mechanic,
-            MechanicAction::SetMachine(machine),
+            MechanicAction::Select(SelectionEdit::Machine(machine)),
             Some(store),
         )?;
     }

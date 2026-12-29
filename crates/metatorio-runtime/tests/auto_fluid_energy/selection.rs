@@ -2,6 +2,7 @@
 //! the *setting on that device*, never just net LP coefficients or file tags.
 use super::*;
 use metatorio_core::{BoilerMechanic, GeneratorMechanic, LocalLocatedMechanic};
+use metatorio_runtime::SelectionEdit;
 
 fn retained(p: &mut ProjectDocument, row: &LocalActivity, enabled: bool) {
     p.planning.preserve_existing_mechanics = true;
@@ -405,7 +406,10 @@ fn explicit_and_work_inferred_machine_changes_share_preview_and_undo() {
         (AnalysisScope::Universe(U), 73),
     ] {
         let id = MechanicId(id);
-        for action in [SetMachine("plant".into()), SetRecipe("cast".into())] {
+        for action in [
+            Select(SelectionEdit::Machine("plant".into())),
+            Select(SelectionEdit::Recipe("cast".into())),
+        ] {
             let snapshot = rt.state().read_scope(P, scope).unwrap();
             let preview = snapshot
                 .preview_local_edit(rt.context_store(P).unwrap(), id, action.clone())

@@ -50,7 +50,7 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 
 例如 `{"project":1,"universe":6,"mechanic":7,"picker":"machine","offset":0,"limit":20}`。普通工厂改用 `factory`。只选其中一个工厂。`picker` 还支持 `resource`、`module`、`{"beacon-module":{"beacon":0}}`、`item`、`fuel` 和 `working-fluid`。不得同时传 `recompute` 或 `check_machines` 为真。`options` 为 `null` 时没有附加筛选。`options.names` 按 `page.totals["options.names"]` 翻页，空列表和未筛选含义不同。择定后带这次的 `edit_guard` 提交。见[选项分页和过期提交](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
 
-在种植机制上，查 `{"project":1,"factory":2,"mechanic":7,"picker":"item"}` 可取得种子名，带原品质或新选的品质提交 `set-item`。`item` 也适用于变质、物品燃料、发射产物、虚拟科研。运输和地格销毁行允许任意物品。`working-fluid` 用于锅炉、流体发电机、流体燃料和提热行。要选机器供能口的具体燃料，请查 `fuel`。这些查询可以在停用或未填完的行上执行，只核对字段自身的条件。科技、温度、发射井和整厂供需仍须分别检查。
+在种植机制上，查 `{"project":1,"factory":2,"mechanic":7,"picker":"item"}` 可取得种子名，用 `select` 的 `item` 角色提交名称和品质。`item` 也适用于变质、物品燃料、发射产物、虚拟科研。运输和地格销毁行允许任意物品。`working-fluid` 用于锅炉、流体发电机、流体燃料和提热行。要选机器供能口的具体燃料，请查 `fuel`。这些查询可以在停用或未填完的行上执行，只核对字段自身的条件。科技、温度、发射井和整厂供需仍须分别检查。
 
 ### 使用游戏规则副本
 
@@ -114,7 +114,7 @@ await call("dispatch", {
 ```js
 const target = { factory: 2 } // 宇宙工厂则用 { universe: 3 }
 const mechanic = 7
-const action = { "set-machine": { id: "assembling-machine-2", quality: "normal" } }
+const action = { select: { role: "machine", value: { id: "assembling-machine-2", quality: "normal" } } }
 const { edit_guard: expected } = await call("get_planning_state", { project: 1, ...target })
 const review = await call("preview_local_edit", { target, mechanic, action, expected })
 // 先向使用者展示 review，确认后再用原来的 expected 提交相同动作。
@@ -160,7 +160,7 @@ await call("dispatch", {
       "project": 1,
       "target": { "universe": 3 },
       "action": { "mechanic": { "mechanic": 7, "action": {
-        "set-recipe": { "id": "iron-gear-wheel", "quality": "normal" }
+        "select": { "role": "recipe", "value": { "id": "iron-gear-wheel", "quality": "normal" } }
       } } }
     }
   }

@@ -2,7 +2,7 @@
 //! This boundary has no deserializer. Edits must use checked commands,
 //! including edits initiated by a host with an older component snapshot.
 use crate::{
-    MechanicAction as Edit, MechanicId, MechanicKind,
+    MechanicAction as Edit, MechanicId, MechanicKind, SelectionEdit,
     document::Workspace,
     state::{
         mechanism::Transport,
@@ -88,22 +88,67 @@ pub struct PlanSelection {
 // *role* to issue an edit, and its catalog only for names, icons and
 // browsing. For instance, a steam turbine and a fusion generator both
 // write Machine, but do not share a prototype picker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PrototypeRole {
-    Process,
-    Recipe,
-    Resource,
-    Item,
-    Machine,
-    Fluid,
-    Tile,
-    Accumulator,
+macro_rules! selector_roles {
+    (
+        graded { $( $g:ident: $graded:ident, )+ }
+        named { $( $n:ident: $named:ident, )+ }
+        $($rest:tt)*
+    ) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum PrototypeRole {
+            $( $graded, )+
+            $( $named, )+
+            Process,
+        }
+
+        impl PrototypeRole {
+            fn graded(self) -> bool {
+                matches!(self, $( Self::$graded )|+)
+            }
+
+            // A provider owns the device and its quality as a tuple.
+            fn offered(self, row: metatorio_core::mechanic::MechanicComponents<'_>) -> bool {
+                self != Self::Machine || row.process.is_none()
+            }
+
+            fn on(row: metatorio_core::mechanic::MechanicComponents<'_>) -> impl Iterator<Item = Self> {
+                [
+                    $( row.$g.map(|_| Self::$graded), )+
+                    $( row.$n.map(|_| Self::$named), )+
+                    row.process.map(|_| Self::Process),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(move |role| role.offered(row))
+            }
+        }
+
+        impl Selector {
+            pub fn reference<'a>(&self, row: ReadRow<'a>) -> Option<Reference<'a>> {
+                use Reference::*;
+                use PrototypeRole::*;
+                Some(match row.content {
+                    ReadContent::Local(m) if self.role.offered(m) => match self.role {
+                        $( $graded => Graded(m.$g?, |v| Edit::Select(SelectionEdit::$graded(v))), )+
+                        $( $named => Name(m.$n?, |v| Edit::Select(SelectionEdit::$named(v))), )+
+                        Process => return None,
+                    },
+                    ReadContent::RocketExport(item) | ReadContent::OrbitalDrop(item)
+                        if self.role == Item => Graded(item, |v| Edit::Select(SelectionEdit::Item(v))),
+                    _ => return None,
+                })
+            }
+        }
+    };
 }
+
+metatorio_core::production_roles!(selector_roles);
 
 #[derive(Debug, Serialize)]
 pub struct Selector {
     pub role: PrototypeRole,
+    pub graded: bool,
     /// Only these slots have row-specific eligibility. A missing result
     /// means unrestricted. A present result with no names means none.
     pub picker: Option<Pick>,
@@ -112,36 +157,14 @@ pub struct Selector {
     pub title: &'static str,
 }
 
-/// A borrowed selection and its matching write. Plain names (tiles,
-/// resources and fluids) cannot silently acquire a quality. A provider
-/// choice owns its machine and must be committed as a whole instead.
+/// A borrowed selection and its matching write. A provider choice must
+/// instead be committed as a whole, through the installed provider.
 pub enum Reference<'a> {
     Name(&'a str, fn(String) -> Edit),
     Graded(&'a IdWithQuality, fn(IdWithQuality) -> Edit),
 }
 
 impl Selector {
-    pub fn reference<'a>(&self, row: ReadRow<'a>) -> Option<Reference<'a>> {
-        use PrototypeRole::*;
-        use Reference::*;
-        Some(match self.role {
-            Recipe => Graded(row.local()?.recipe?, Edit::SetRecipe),
-            Resource => Name(row.local()?.resource?, Edit::SetResource),
-            Machine => Graded(row.local()?.machine?, Edit::SetMachine),
-            Fluid => Name(row.local()?.fluid?, Edit::SetFluid),
-            Tile => Name(row.local()?.tile?, Edit::SetTile),
-            Accumulator => Graded(row.local()?.accumulator?, Edit::SetAccumulator),
-            Item => Graded(
-                match row.content {
-                    ReadContent::Local(m) => m.item?,
-                    ReadContent::RocketExport(v) | ReadContent::OrbitalDrop(v) => v,
-                },
-                Edit::SetItem,
-            ),
-            Process => return None,
-        })
-    }
-
     pub fn group(&self) -> Group {
         use PrototypeRole::*;
         match self.role {
@@ -179,36 +202,48 @@ pub struct Form {
     pub label: &'static str,
     pub group: &'static str,
     pub cargo: bool,
+    /// A draft without an installed machine still has its layout limits.
+    pub allows_fluid_fuel: bool,
+    pub default_neighbours: Option<u8>,
     pub selectors: Vec<Selector>,
 }
 
 impl Form {
-    fn select(&mut self, role: PrototypeRole, catalog: &'static str, title: &'static str) {
+    fn select(&mut self, role: PrototypeRole, caption: &'static str) {
         use PrototypeRole::*;
-        let label = match role {
-            Machine => match self.kind {
-                ActivityKind::Local(kind) => {
-                    crate::prototype::equipment(kind).map_or("设备", |d| d.label)
-                }
-                ActivityKind::Cargo(_) => "设备",
-            },
-            Process => "生产方式",
-            Recipe => "配方",
-            Resource => "资源",
-            Item => "物品",
-            Fluid => "流体",
-            Tile => "地格",
-            Accumulator => "蓄电器",
+        let (label, title, catalog, picker) = match role {
+            Machine => {
+                let ActivityKind::Local(kind) = self.kind else {
+                    unreachable!()
+                };
+                let device =
+                    crate::prototype::equipment(kind).expect("device selector needs a catalog");
+                (
+                    device.label,
+                    device.title,
+                    device.catalog,
+                    Some(Pick::Machine),
+                )
+            }
+            Process => ("生产方式", caption, "entity", None),
+            Recipe => ("配方", caption, "recipe", None),
+            Resource => ("资源", caption, "resource", Some(Pick::Resource)),
+            Item => ("物品", caption, "item", Some(Pick::Item)),
+            Fluid => {
+                let title = if self.selectors.is_empty() {
+                    caption
+                } else {
+                    "选择流体"
+                };
+                ("流体", title, "fluid", Some(Pick::WorkingFluid))
+            }
+            Tile => ("地格", "选择可销毁物品的地格", "tile", None),
+            Accumulator => ("蓄电器", "选择蓄电器", "accumulator", None),
         };
         self.selectors.push(Selector {
             role,
-            picker: match role {
-                Machine => Some(Pick::Machine),
-                Resource => Some(Pick::Resource),
-                Item => Some(Pick::Item),
-                Fluid => Some(Pick::WorkingFluid),
-                Recipe | Tile | Accumulator | Process => None,
-            },
+            graded: role.graded(),
+            picker,
             catalog,
             label,
             title,
@@ -246,41 +281,25 @@ impl Form {
             label,
             group,
             cargo: false,
+            allows_fluid_fuel: fields.allows_fluid_fuel(),
+            default_neighbours: fields
+                .neighbours
+                .map(|_| metatorio_data::fusion::DEFAULT_REACTOR_NEIGHBOURS),
             selectors: vec![],
         };
-        if fields.process.is_some() {
-            // A single choice owns the equipment, its grade, and all
-            // provider-private parameters. No separate machine mutation.
-            f.select(PrototypeRole::Process, "entity", caption);
-        }
-        if fields.recipe.is_some() {
-            f.select(PrototypeRole::Recipe, "recipe", caption);
-        }
-        if fields.resource.is_some() {
-            f.select(PrototypeRole::Resource, "resource", caption);
-        }
-        if fields.item.is_some() {
-            f.select(PrototypeRole::Item, "item", caption);
-        }
-        if let Some(device) = machine {
-            f.select(PrototypeRole::Machine, device.catalog, device.title);
-        }
-        if fields.fluid.is_some() {
-            f.select(
-                PrototypeRole::Fluid,
-                "fluid",
-                if fields.machine.is_some() {
-                    "选择流体"
-                } else {
-                    caption
-                },
-            );
-        }
-        if fields.tile.is_some() {
-            f.select(PrototypeRole::Tile, "tile", "选择可销毁物品的地格");
-        }
-        if fields.accumulator.is_some() {
-            f.select(PrototypeRole::Accumulator, "accumulator", "选择蓄电器");
+        // Layout controls presence, the game's presentation policy controls
+        // ordering. Prefer the work over the machine and its auxiliary ports.
+        let mut roles: Vec<_> = PrototypeRole::on(fields).collect();
+        roles.sort_by_key(|role| {
+            use PrototypeRole as R;
+            match role {
+                R::Recipe | R::Resource | R::Item | R::Process => 0,
+                R::Machine => 1,
+                R::Fluid | R::Tile | R::Accumulator => 2,
+            }
+        });
+        for role in roles {
+            f.select(role, caption);
         }
         Some(f)
     }
@@ -302,9 +321,11 @@ fn build_forms() -> Vec<Form> {
             label,
             group: "太空物流",
             cargo: true,
+            allows_fluid_fuel: false,
+            default_neighbours: None,
             selectors: vec![],
         };
-        f.select(PrototypeRole::Item, "item", title);
+        f.select(PrototypeRole::Item, title);
         forms.push(f);
     }
     forms

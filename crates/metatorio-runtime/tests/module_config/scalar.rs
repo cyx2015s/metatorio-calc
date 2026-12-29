@@ -2,6 +2,7 @@
 //! without requiring a legacy configuration to be repaired in one step.
 use super::*;
 use ModuleAction::*;
+use metatorio_runtime::SelectionEdit;
 
 fn slot(index: usize, name: Option<&str>) -> ModuleAction {
     SetModuleSlot {
@@ -52,8 +53,10 @@ fn machine_capacity_uses_the_actual_quality_before_filling_a_gap() {
         assert_saved_state(&r, &expected.state().read_snapshot());
     }
     let mut r = runtime();
-    r.dispatch(set_recipe(MechanicAction::SetMachine(normal("assembler"))))
-        .unwrap();
+    r.dispatch(set_recipe(MechanicAction::Select(SelectionEdit::Machine(
+        normal("assembler"),
+    ))))
+    .unwrap();
     r.dispatch(edit(3, slot(0, Some("speed")))).unwrap();
     reject(&mut r, edit(3, slot(1, Some("speed"))));
 }
@@ -77,11 +80,15 @@ fn reject_non_modules_incompatible_categories_effects_and_recipients() {
         );
     }
     let mut r = runtime();
-    r.dispatch(set_recipe(MechanicAction::SetRecipe(normal("locked"))))
-        .unwrap();
+    r.dispatch(set_recipe(MechanicAction::Select(SelectionEdit::Recipe(
+        normal("locked"),
+    ))))
+    .unwrap();
     reject(&mut r, edit(3, slot(0, Some("speed"))));
-    r.dispatch(set_recipe(MechanicAction::SetMachine(normal("sealed"))))
-        .unwrap();
+    r.dispatch(set_recipe(MechanicAction::Select(SelectionEdit::Machine(
+        normal("sealed"),
+    ))))
+    .unwrap();
     reject(&mut r, edit(3, slot(0, Some("speed"))));
     reject(
         &mut r,

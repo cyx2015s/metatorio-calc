@@ -30,7 +30,7 @@ withBrowser({ port: 5222 }, async (browser, url) => {
      if(a['set-temperature'])entry.mechanic.input=a['set-temperature'].input;
      if('set-neighbours' in a)entry.mechanic.neighbours=a['set-neighbours'];
      if('set-fuel' in a)entry.mechanic.fuel=a['set-fuel'];
-     if(a['set-machine'])entry.mechanic.machine=a['set-machine'];
+     if (a.select?.role === 'machine')entry.mechanic.machine=a.select.value;
      return {revision:window.__fusionEdits.length,changed:true,created:[],commands:[],history:{can_undo:true,can_redo:false}};
     }
     return raw(command,args);

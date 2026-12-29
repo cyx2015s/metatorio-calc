@@ -20,18 +20,18 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
     factory.mechanics.push({id:4,enabled:true,mechanic:{type:'process',machine,process:process('{"serial":9007199254740992}')}});
     const preset = (kind, ...fields) => ({kind,fields});
     const gen = (quality, role, note, t = 165) => ({
-      name:'steam-engine', preset:preset('generator', {'set-machine':q('steam-engine', quality)}, {'set-fluid':'steam'}, {'set-temperature':{input:t}}), role, note,
+      name:'steam-engine', preset:preset('generator', {select:{role:'machine',value:q('steam-engine', quality)}}, {select:{role:'fluid',value:'steam'}}, {'set-temperature':{input:t}}), role, note,
     });
     const items = [
       gen('normal','producer','基础方案'), gen('normal','producer','高温方案',500), gen('rare','producer','第一推荐'),
       gen('rare','producer','相同推荐'), gen('rare','consumer','另一角色'),
       ...['normal','rare'].flatMap(quality => [
-        {name:'iron-plate', role:'producer', preset:preset('recipe',{'set-recipe':q('iron-plate',quality)})},
-        {name:'coal', role:'consumer', preset:preset('item-fuel',{'set-item':q('coal',quality)})},
+        {name:'iron-plate', role:'producer', preset:preset('recipe',{select:{role:'recipe',value:q('iron-plate',quality)}})},
+        {name:'coal', role:'consumer', preset:preset('item-fuel',{select:{role:'item',value:q('coal',quality)}})},
       ]),
-      {name:'自选机型', role:'producer', preset:preset('recipe',{'set-machine':q('assembling-machine-2')})},
+      {name:'自选机型', role:'producer', preset:preset('recipe',{select:{role:'machine',value:q('assembling-machine-2')}})},
       ...['{"serial":9007199254740992}', '{"serial":9007199254740993}', 'retired'].map(id => ({
-        name:'field/test/'+id+'@3',role:'producer',preset:preset('process',{'set-process':process(id)}),
+        name:'field/test/'+id+'@3',role:'producer',preset:preset('process',{select:{role:'process',value:process(id)}}),
       })),
       ...[0, 2].map(count => ({name:'nuclear-reactor', role:'producer', preset:preset('reactor',{'set-neighbours':count})})),
     ];
@@ -46,8 +46,8 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         window.picks.push({add, revision:expected?.revision});
         if (!revision) await new Promise(resolve => { window.finishPick = resolve; });
         const id = 100 + revision;
-        const mechanic = add.kind === 'generator' ? {...engine(add.fields[0]['set-machine'].quality),fluid:add.fields[1]['set-fluid'],input:add.fields[2]['set-temperature'].input}
-          : add.kind === 'process' ? {type:'process',machine,process:add.fields[0]['set-process']}
+        const mechanic = add.kind === 'generator' ? {...engine(add.fields[0].select.value.quality),fluid:add.fields[1].select.value,input:add.fields[2]['set-temperature'].input}
+          : add.kind === 'process' ? {type:'process',machine,process:add.fields[0].select.value}
           : {type:'reactor', machine:q(''), neighbours:add.fields[0]['set-neighbours'], fuel:null};
         factory.mechanics.push({id, enabled:true, mechanic});
         return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:{can_undo:true,can_redo:false}};
@@ -111,9 +111,9 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   await add('循环抽取 · 盐湖').click();
   await row('循环抽取 · 盐湖').getByText('✓ 已添加',{exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(() => window.picks),[
-    {revision:0,add:{kind:'generator',fields:[{'set-machine':{id:'steam-engine',quality:'rare'}},{'set-fluid':'steam'},{'set-temperature':{input:165}}]}},
+    {revision:0,add:{kind:'generator',fields:[{select:{role:'machine',value:{id:'steam-engine',quality:'rare'}}},{select:{role:'fluid',value:'steam'}},{'set-temperature':{input:165}}]}},
     {revision:1,add:{kind:'reactor',fields:[{'set-neighbours':0}]}},
-    {revision:2,add:{kind:'process',fields:[{'set-process':{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}}]}},
+    {revision:2,add:{kind:'process',fields:[{select:{role:'process',value:{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}}}]}},
   ]);
   assert.deepEqual(errors,[]);
   await page.close();

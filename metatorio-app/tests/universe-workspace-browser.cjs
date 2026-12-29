@@ -40,7 +40,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      ctx.fillRect(0,0,64,64);ctx.fillStyle='#fff';ctx.font='bold 14px sans-serif';ctx.fillText(args.name.slice(0,3),6,35);
      return Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
     }
-    if(command==='suggest')return [{kind:'recipe',name:'iron-plate',role:'producer',initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}];
+    if(command==='suggest')return [{name:'iron-plate',role:'producer',preset:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}];
     const plan=command==='dispatch' && args.message.scope==='edit' && args.message.action.action.solve==='auto-plan';
     if(command==='solve_universe' || plan) {
      window.__universeSolves++;
@@ -86,8 +86,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      if ((external.reorder || external['set-order'] || target.reorder || expr['reorder-term']) && args.expected?.revision !== revision)
        throw Error('stale table drag');
      if(a['add-mechanic']){
-      const {location,mechanic:{initial}}=a['add-mechanic'], entry=local(next++,location);
-      if(initial)entry.mechanic.recipe=initial['set-recipe'];
+      const {location,mechanic:{fields}}=a['add-mechanic'], entry=local(next++,location);
+      const work=fields?.find(a=>a.select?.role==='recipe');
+      if(work)entry.mechanic.recipe=work.select.value;
       created.push(entry.id);u.mechanics.push(entry);
      }
      if(external.reorder){const v=external.reorder,i=u.external_inputs.findIndex(e=>e.id===v.input);u.external_inputs.splice(v.position,0,...u.external_inputs.splice(i,1));}
@@ -127,9 +128,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      if(list?.['set-order'])u.mechanics=list['set-order'].mechanics.map(find);
      if(a.mechanic){
       const row=find(a.mechanic.mechanic).mechanic, edit=a.mechanic.action;
-      if(edit['set-recipe'])row.recipe=edit['set-recipe'];
-      if(edit['set-machine'])row.machine=edit['set-machine'];
-      if(edit['set-item'])row.item=edit['set-item'];
+      if (edit.select?.role === 'recipe')row.recipe=edit.select.value;
+      if (edit.select?.role === 'machine')row.machine=edit.select.value;
+      if (edit.select?.role === 'item')row.item=edit.select.value;
       if(edit.module?.['remove-beacon-module']){const {beacon,module}=edit.module['remove-beacon-module'];row.modules.beacons[beacon].modules.splice(module,1);}
      }
      if(target['set-flow']){const v=target['set-flow'];u.targets.find(t=>t.id===v.target).flow=v.flow;}
@@ -283,7 +284,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     await rocket.getByRole('button',{name:`更换火箭发运：${label}`,exact:true}).waitFor();
     const edit=await page.evaluate(()=>window.__universeWrites.at(-1));
     assert.deepEqual(edit,{scope:'edit',action:{project:1,target:{universe:7},action:{
-      mechanic:{mechanic:103,action:{'set-item':{id,quality:'normal'}}},
+      mechanic:{mechanic:103,action:{select:{role:'item',value:{id,quality:'normal'}}}},
     }}});
   }
   const card=page.locator('[data-mechanic-id="101"]');
@@ -483,11 +484,11 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.locator('.targets-panel .row-item').first().locator('.hover-icon').first().click({button:'right'});
   const beforeSuggestion=await page.evaluate(()=>window.__universeWrites.length);
   await page.getByRole('button',{name:'添加',exact:true}).click();
-  await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['add-mechanic']?.mechanic.initial)));
+  await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['add-mechanic']?.mechanic.fields?.length)));
   assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics.at(-1).location.kind),'space');
   await page.getByRole('button',{name:'✓ 已添加',exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n).map(w=>w.action.action),beforeSuggestion),
-    [{'add-mechanic':{location:{kind:'space'},mechanic:{kind:'recipe',initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}}}]);
+    [{'add-mechanic':{location:{kind:'space'},mechanic:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}}]);
   await page.getByRole('button',{name:'关闭',exact:true}).click();
   assert.equal(await scopeStrip.getByRole('button',{name:/^全部/}).getAttribute('aria-pressed'),'true',
     'a space-target recommendation must be visible even when editing a planet');

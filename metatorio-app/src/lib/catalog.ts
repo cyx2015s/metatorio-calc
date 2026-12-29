@@ -5,8 +5,10 @@ import { PRODUCTION_FORMS } from "./runtime/bindings.ts";
 export type Selector = (typeof PRODUCTION_FORMS)[number]["selectors"][number];
 export type CatalogKind = Selector["catalog"] | "module" | "beacon" | "offshore-pump"
   | "technology" | "planet" | "surface" | "quality";
-const devices = PRODUCTION_FORMS.flatMap(form =>
-  form.selectors.filter(field => field.role === "machine"));
+const fields = PRODUCTION_FORMS.flatMap(form =>
+  form.selectors.filter(field => field.role !== "process"));
+const grades = new Map<string, boolean>(fields.map(field => [field.catalog, field.graded]));
+const devices = fields.filter(field => field.role === "machine");
 export const deviceCatalogs = new Set<string>(devices.map(field => field.catalog));
 const entities = new Set([...deviceCatalogs, "entity", "offshore-pump", "accumulator", "beacon", "resource"]);
 
@@ -22,6 +24,5 @@ export function prototypeGroup(kind: string) {
 }
 
 export function acceptsQuality(kind: string) {
-  const group = prototypeGroup(kind);
-  return group === "item" || group === "recipe" || (group === "entity" && kind !== "resource");
+  return grades.get(kind) ?? (kind === "module" || prototypeGroup(kind) === "entity");
 }

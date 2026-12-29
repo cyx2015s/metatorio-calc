@@ -2,6 +2,7 @@
 use super::*;
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::SelectionEdit;
 use serde_json::{Value, json};
 
 const P: ProjectId = ProjectId(1);
@@ -74,14 +75,17 @@ fn conversion_inputs_use_world_roles_and_preserve_the_selected_seed_grade() {
                 "选择种子",
                 "plain",
                 "second-seed",
-                MechanicAction::SetItem(IdWithQuality::new("second-seed", "rare")),
+                MechanicAction::Select(SelectionEdit::Item(IdWithQuality::new(
+                    "second-seed",
+                    "rare",
+                ))),
             ),
             (
                 json!({"type":"fluid-fuel","fluid":""}),
                 "选择热值流体（燃料）",
                 "water",
                 "oil",
-                MechanicAction::SetFluid("oil".into()),
+                MechanicAction::Select(SelectionEdit::Fluid("oil".into())),
             ),
         ] {
             let mut rt = paired(row);
@@ -151,9 +155,9 @@ fn changing_work_and_quality_is_one_guarded_step_in_either_scope() {
             assert!(f.action.is_none());
             f.click("应用选择");
             let edit = if mining {
-                MechanicAction::SetResource(choice.into())
+                MechanicAction::Select(SelectionEdit::Resource(choice.into()))
             } else {
-                MechanicAction::SetRecipe(IdWithQuality::new(choice, "rare"))
+                MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new(choice, "rare")))
             };
             apply(&mut f, &mut rt, scope.edit(M, edit));
             let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
@@ -206,7 +210,9 @@ fn manual_machine_picker_uses_the_opening_row_and_catalog_generation() {
                 &mut rt,
                 here.edit(
                     M,
-                    MechanicAction::SetMachine(IdWithQuality::new("stamper", "rare")),
+                    MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                        "stamper", "rare",
+                    ))),
                 ),
             );
         }
@@ -235,7 +241,10 @@ fn a_missing_grade_requires_an_explicit_choice_even_if_only_normal_exists() {
     apply(
         &mut f,
         &mut rt,
-        Scope::new(P, FactoryId(2)).edit(M, MechanicAction::SetMachine("press".into())),
+        Scope::new(P, FactoryId(2)).edit(
+            M,
+            MechanicAction::Select(SelectionEdit::Machine("press".into())),
+        ),
     );
 }
 
@@ -309,7 +318,10 @@ fn retooling_previews_module_loss_and_resets_it_when_the_choice_changes() {
     apply(
         &mut f,
         &mut rt,
-        scope.edit(M, MechanicAction::SetRecipe("wire".into())),
+        scope.edit(
+            M,
+            MechanicAction::Select(SelectionEdit::Recipe("wire".into())),
+        ),
     );
     let row = rt
         .state()
@@ -336,7 +348,7 @@ fn machine_and_auxiliary_controls_are_independent() {
             "选择流体",
             "heater",
             "engine",
-            MechanicAction::SetMachine("heater".into()),
+            MechanicAction::Select(SelectionEdit::Machine("heater".into())),
         ),
         (
             json!({"type":"solar","solar_panel":IdWithQuality::from("panel")}),
@@ -344,7 +356,7 @@ fn machine_and_auxiliary_controls_are_independent() {
             "选择太阳能板",
             "cell",
             "engine",
-            MechanicAction::SetAccumulator("cell".into()),
+            MechanicAction::Select(SelectionEdit::Accumulator("cell".into())),
         ),
         (
             json!({"type":"tile-dispose","item":IdWithQuality::from("plain")}),
@@ -352,7 +364,7 @@ fn machine_and_auxiliary_controls_are_independent() {
             "选择物品",
             "pit",
             "stone",
-            MechanicAction::SetTile("pit".into()),
+            MechanicAction::Select(SelectionEdit::Tile("pit".into())),
         ),
     ] {
         let mut rt = paired(row);
@@ -385,7 +397,10 @@ fn switching_generator_rebinds_fluid_and_temperature_without_losing_the_machine_
     apply(
         &mut f,
         &mut rt,
-        scope.edit(M, MechanicAction::SetMachine("engine".into())),
+        scope.edit(
+            M,
+            MechanicAction::Select(SelectionEdit::Machine("engine".into())),
+        ),
     );
     let mut f = Frame::new(&rt);
     f.editor.select(scope);
@@ -402,7 +417,10 @@ fn switching_generator_rebinds_fluid_and_temperature_without_losing_the_machine_
     apply(
         &mut f,
         &mut rt,
-        scope.edit(M, MechanicAction::SetFluid("water".into())),
+        scope.edit(
+            M,
+            MechanicAction::Select(SelectionEdit::Fluid("water".into())),
+        ),
     );
 }
 
@@ -444,7 +462,7 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
         apply(
             &mut f,
             &mut rt,
-            scope.edit(M, MechanicAction::SetItem(next.clone())),
+            scope.edit(M, MechanicAction::Select(SelectionEdit::Item(next.clone()))),
         );
         let row = rt.state().read_scope(P, scope.target).unwrap().row(0);
         assert_eq!(row.location, Some(&Location::Planet("vulcanus".into())));
@@ -498,7 +516,10 @@ fn a_provider_mode_owns_the_machine_and_grade_and_a_reinstall_invalidates_cached
             apply(
                 &mut f,
                 &mut rt,
-                scope.edit(M, MechanicAction::SetProcess(selected.key())),
+                scope.edit(
+                    M,
+                    MechanicAction::Select(SelectionEdit::Process(selected.key())),
+                ),
             );
             let m = rt
                 .state()
@@ -600,7 +621,7 @@ fn scripted_parameters_only_stage_complete_published_modes() {
     apply(
         &mut f,
         &mut rt,
-        scope.edit(M, MechanicAction::SetProcess(key(next))),
+        scope.edit(M, MechanicAction::Select(SelectionEdit::Process(key(next)))),
     );
     assert_eq!(
         rt.state()
@@ -660,7 +681,10 @@ fn leaving_a_missing_launch_silo_unlocks_the_item_picker() {
     apply(
         &mut f,
         &mut rt,
-        scope.edit(M, MechanicAction::SetItem("payload".into())),
+        scope.edit(
+            M,
+            MechanicAction::Select(SelectionEdit::Item("payload".into())),
+        ),
     );
 }
 
@@ -678,7 +702,10 @@ fn reselecting_the_same_burner_can_repair_a_retired_inlet_in_one_step() {
     apply(
         &mut f,
         &mut rt,
-        scope.edit(M, MechanicAction::SetMachine("wheel".into())),
+        scope.edit(
+            M,
+            MechanicAction::Select(SelectionEdit::Machine("wheel".into())),
+        ),
     );
     let m = rt
         .state()

@@ -4,6 +4,7 @@
 
 #[path = "support/planner.rs"]
 mod planner;
+use metatorio_runtime::SelectionEdit;
 use planner::PlanMode;
 
 use metatorio_core::{
@@ -318,7 +319,7 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
             scope,
             ScopeAction::Mechanic {
                 mechanic,
-                action: MechanicAction::SetProcess(key.clone()),
+                action: MechanicAction::Select(SelectionEdit::Process(key.clone())),
             },
         ))
         .unwrap();

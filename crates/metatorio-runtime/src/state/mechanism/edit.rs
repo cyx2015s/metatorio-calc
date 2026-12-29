@@ -1,6 +1,7 @@
 //! Read each role from the private working World, including earlier writes
 //! in the same replacement. Nothing is published until the command succeeds.
 use super::*;
+use crate::SelectionEdit;
 use crate::state::*;
 
 pub(in crate::state) fn apply(
@@ -198,9 +199,9 @@ impl Production<'_> {
         }
         match action {
             MechanicAction::SetTemperature(edit) => self.temperature(edit),
-            MechanicAction::SetMachine(machine) => self.machine(machine),
-            MechanicAction::SetRecipe(recipe) => self.set(Recipe(recipe)),
-            MechanicAction::SetProcess(key) => {
+            MechanicAction::Select(SelectionEdit::Machine(machine)) => self.machine(machine),
+            MechanicAction::Select(SelectionEdit::Recipe(recipe)) => self.set(Recipe(recipe)),
+            MechanicAction::Select(SelectionEdit::Process(key)) => {
                 let store = self
                     .store
                     .ok_or(RuntimeError::InvalidOperation("选择生产方式需要游戏数据"))?;
@@ -211,13 +212,17 @@ impl Production<'_> {
                 let changed = self.set(Process(key))?;
                 Ok(self.set(Machine(machine))? || changed)
             }
-            MechanicAction::SetResource(resource) => self.set(Resource(resource)),
+            MechanicAction::Select(SelectionEdit::Resource(resource)) => {
+                self.set(Resource(resource))
+            }
             MechanicAction::SetFuel(fuel) => self.set_fuel(fuel),
             MechanicAction::Module(action) => self.modules(action),
-            MechanicAction::SetItem(item) => self.set(Item(item)),
-            MechanicAction::SetFluid(fluid) => self.fluid(fluid),
-            MechanicAction::SetTile(tile) => self.set(Tile(tile)),
-            MechanicAction::SetAccumulator(value) => self.set(Accumulator(value)),
+            MechanicAction::Select(SelectionEdit::Item(item)) => self.set(Item(item)),
+            MechanicAction::Select(SelectionEdit::Fluid(fluid)) => self.fluid(fluid),
+            MechanicAction::Select(SelectionEdit::Tile(tile)) => self.set(Tile(tile)),
+            MechanicAction::Select(SelectionEdit::Accumulator(value)) => {
+                self.set(Accumulator(value))
+            }
             MechanicAction::SetNeighbours(value) => self.set(Neighbours(value)),
             MechanicAction::SetLaunch(choice) => self.set(Launch(choice)),
         }

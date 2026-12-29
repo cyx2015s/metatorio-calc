@@ -1,6 +1,6 @@
 //! 编辑消息的原型名校验。
 //!
-//! `set-recipe: "not-a-real-recipe"` 这类输入应在查找编辑目标前拒绝。旧行为是**静默写入
+//! `select { role: "recipe", value: { id: "not-a-real-recipe", quality: "normal" } }` 这类输入应在查找编辑目标前拒绝。旧行为是**静默写入
 //! 垃圾**并返回 `changed: true`。对 LLM agent 尤其危险：它会把幻觉出的名字
 //! 当成成功。
 //!
@@ -11,6 +11,7 @@
 //! 按名删除设置时，World 中当前生效的完整键优先。更换 Mod 后仍可清理旧条目。
 //! 未命中时再查目录，已知键允许重复删除，拼错名称或品质则报错。
 
+use crate::SelectionEdit;
 use metatorio_core::{BeaconConfig, DualVar, Fuel, IdWithQuality, LocalActivity};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
@@ -897,22 +898,28 @@ pub(crate) fn validate_mechanic(
     use MechanicAction::*;
     match action {
         SetTemperature(TemperatureEdit::Heat(t)) => validate_heat_temperature(*t, 15.),
-        SetMachine(machine) => require_id(store, PrototypeGroup::Entity, "机器", machine),
-        SetRecipe(recipe) => require_id(store, PrototypeGroup::Recipe, "配方", recipe),
-        SetProcess(key) => key
+        Select(SelectionEdit::Machine(machine)) => {
+            require_id(store, PrototypeGroup::Entity, "机器", machine)
+        }
+        Select(SelectionEdit::Recipe(recipe)) => {
+            require_id(store, PrototypeGroup::Recipe, "配方", recipe)
+        }
+        Select(SelectionEdit::Process(key)) => key
             .machine(store)
             .map(drop)
             .map_err(RuntimeError::InvalidValue),
-        SetResource(resource) => {
+        Select(SelectionEdit::Resource(resource)) => {
             require(store, PrototypeGroup::Entity, "资源", resource)?;
             category::resource(store, resource).map(|_| ())
         }
         SetFuel(fuel) => require_fuel(store, fuel),
         Module(action) => validate_module(store, action),
-        SetItem(item) => require_id(store, PrototypeGroup::Item, "物品", item),
-        SetFluid(fluid) => require(store, PrototypeGroup::Fluid, "流体", fluid),
-        SetTile(tile) => require_tile(store, tile),
-        SetAccumulator(value) => require_id(store, PrototypeGroup::Entity, "蓄电器", value),
+        Select(SelectionEdit::Item(item)) => require_id(store, PrototypeGroup::Item, "物品", item),
+        Select(SelectionEdit::Fluid(fluid)) => require(store, PrototypeGroup::Fluid, "流体", fluid),
+        Select(SelectionEdit::Tile(tile)) => require_tile(store, tile),
+        Select(SelectionEdit::Accumulator(value)) => {
+            require_id(store, PrototypeGroup::Entity, "蓄电器", value)
+        }
         SetLaunch(metatorio_core::LaunchChoice::Silo(name)) => launch_silo(store, name).map(drop),
         SetTemperature(_) | SetLaunch(_) | SetNeighbours(_) => Ok(()),
     }
@@ -931,7 +938,7 @@ pub(crate) fn validate_mechanic_site(
             .map_err(|e| RuntimeError::InvalidValue(format!("{label} {name} {e}")))
     };
     match (kind, action) {
-        (kind, SetMachine(m)) => {
+        (kind, Select(SelectionEdit::Machine(m))) => {
             let family = crate::prototype::equipment(kind)
                 .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
             if kind == Kind::Recipe
@@ -944,14 +951,18 @@ pub(crate) fn validate_mechanic_site(
                 .ok_or_else(|| missing(family.label, &m.id))?;
             family.check(record).map_err(RuntimeError::InvalidValue)
         }
-        (Kind::Solar, SetAccumulator(m)) => {
+        (Kind::Solar, Select(SelectionEdit::Accumulator(m))) => {
             require_component::<metatorio_data::AccumulatorComponent>(store, m, "蓄电器")
         }
-        (_, SetItem(item)) => conversion(PrototypeGroup::Item, "物品", &item.id),
-        (Kind::FluidFuel | Kind::FluidHeat, SetFluid(fluid)) => {
+        (_, Select(SelectionEdit::Item(item))) => {
+            conversion(PrototypeGroup::Item, "物品", &item.id)
+        }
+        (Kind::FluidFuel | Kind::FluidHeat, Select(SelectionEdit::Fluid(fluid))) => {
             conversion(PrototypeGroup::Fluid, "流体", fluid)
         }
-        (Kind::TileDispose, SetTile(tile)) => require_disposal_tile(store, tile),
+        (Kind::TileDispose, Select(SelectionEdit::Tile(tile))) => {
+            require_disposal_tile(store, tile)
+        }
         _ => Ok(()),
     }
 }
@@ -1304,15 +1315,13 @@ mod tests {
     #[test]
     fn unknown_recipe_and_machine_are_rejected() {
         let store = store();
-        let bad_recipe = mechanic_action(MechanicAction::SetRecipe(IdWithQuality::new(
-            "not-a-real-recipe",
-            "normal",
+        let bad_recipe = mechanic_action(MechanicAction::Select(SelectionEdit::Recipe(
+            IdWithQuality::new("not-a-real-recipe", "normal"),
         )));
         assert!(validate_message(&store, &bad_recipe).is_err());
 
-        let bad_machine = mechanic_action(MechanicAction::SetMachine(IdWithQuality::new(
-            "not-a-real-machine",
-            "normal",
+        let bad_machine = mechanic_action(MechanicAction::Select(SelectionEdit::Machine(
+            IdWithQuality::new("not-a-real-machine", "normal"),
         )));
         assert!(validate_message(&store, &bad_machine).is_err());
     }
@@ -1320,14 +1329,13 @@ mod tests {
     #[test]
     fn known_names_and_qualities_pass() {
         let store = store();
-        let ok = mechanic_action(MechanicAction::SetRecipe(IdWithQuality::new(
-            "gear", "normal",
+        let ok = mechanic_action(MechanicAction::Select(SelectionEdit::Recipe(
+            IdWithQuality::new("gear", "normal"),
         )));
         assert!(validate_message(&store, &ok).is_ok());
 
-        let bad_quality = mechanic_action(MechanicAction::SetRecipe(IdWithQuality::new(
-            "gear",
-            "legendary",
+        let bad_quality = mechanic_action(MechanicAction::Select(SelectionEdit::Recipe(
+            IdWithQuality::new("gear", "legendary"),
         )));
         assert!(validate_message(&store, &bad_quality).is_err());
 
@@ -1617,7 +1625,9 @@ mod tests {
             (Kind::Boiler, "steam-boiler"),
             (Kind::Mining, "drill"),
         ] {
-            let select = |name| MechanicAction::SetMachine(IdWithQuality::new(name, "normal"));
+            let select = |name| {
+                MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(name, "normal")))
+            };
             validate_mechanic_site(&store, kind, &select(name)).unwrap();
             let other = if kind == Kind::Reactor {
                 "panel"
@@ -1630,7 +1640,7 @@ mod tests {
             );
         }
         let inactive = IdWithQuality::from("script-only");
-        let action = MechanicAction::SetMachine(inactive.clone());
+        let action = MechanicAction::Select(SelectionEdit::Machine(inactive.clone()));
         let reason = validate_mechanic_site(&store, Kind::Reactor, &action).unwrap_err();
         assert!(reason.to_string().contains("无法向热网供热"));
         let saved: LocalActivity = serde_json::from_value(serde_json::json!({
@@ -1643,7 +1653,11 @@ mod tests {
                 .to_string()
                 .contains("无法向热网供热")
         );
-        let cell = |name| MechanicAction::SetAccumulator(IdWithQuality::new(name, "normal"));
+        let cell = |name| {
+            MechanicAction::Select(SelectionEdit::Accumulator(IdWithQuality::new(
+                name, "normal",
+            )))
+        };
         validate_mechanic_site(&store, Kind::Solar, &cell("cell")).unwrap();
         assert!(validate_mechanic_site(&store, Kind::Solar, &cell("nuclear-reactor")).is_err());
     }
@@ -1684,15 +1698,15 @@ mod tests {
                     crate::ScopeAction::Mechanic {
                         mechanic: crate::MechanicId(id),
                         action: if id == 3 {
-                            MechanicAction::SetProcess(
+                            MechanicAction::Select(SelectionEdit::Process(
                                 metatorio_core::process::offshore::Choice {
                                     tile: tile.into(),
                                     machine: "pump".into(),
                                 }
                                 .key(),
-                            )
+                            ))
                         } else {
-                            MechanicAction::SetTile(tile.into())
+                            MechanicAction::Select(SelectionEdit::Tile(tile.into()))
                         },
                     },
                 ));

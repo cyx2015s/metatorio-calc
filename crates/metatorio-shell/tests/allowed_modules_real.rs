@@ -1,4 +1,5 @@
 //! Exercise a real context load and the same World picker as the desktop.
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, MechanicKind,
     ModuleAction, NewMechanic, ProjectAction, ScopeAction,
@@ -168,7 +169,9 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
             factory,
             action: FactoryAction::AddMechanic(NewMechanic {
                 kind: MechanicKind::Recipe,
-                fields: vec![MechanicAction::SetRecipe("electronic-circuit".into())],
+                fields: vec![MechanicAction::Select(SelectionEdit::Recipe(
+                    "electronic-circuit".into(),
+                ))],
             }),
         },
     )
@@ -179,7 +182,7 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
     let edit =
         |action| AppMessage::edit(project, factory, ScopeAction::Mechanic { mechanic, action });
     for action in [
-        MechanicAction::SetMachine("assembling-machine-1".into()),
+        MechanicAction::Select(SelectionEdit::Machine("assembling-machine-1".into())),
         MechanicAction::Module(ModuleAction::AddBeacon {
             beacon: "beacon".into(),
         }),

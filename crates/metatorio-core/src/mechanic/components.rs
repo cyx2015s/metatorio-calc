@@ -434,6 +434,12 @@ impl<'a> MechanicComponents<'a> {
             })
     }
 
+    /// Whether a retained fluid fuel can expose a temperature field even
+    /// without a catalog. The presence of a fuel slot alone is insufficient.
+    pub fn allows_fluid_fuel(self) -> bool {
+        self.fuel.is_some() && !self.kind.dedicated_burner()
+    }
+
     pub fn temperature_fields(self, store: Option<&PrototypeStore>) -> TemperatureView<'a> {
         let fluid = match self.fuel {
             Some(Some(Fuel::Fluid { fluid, temperature })) => Some((fluid.as_str(), temperature)),
@@ -452,13 +458,17 @@ pub enum FuelSource<'a> {
 }
 
 impl MechanicKind {
+    fn dedicated_burner(self) -> bool {
+        self == Self::FusionReactor
+    }
+
     pub fn fuel_source<'a>(
         self,
         store: &'a PrototypeStore,
         machine: &str,
     ) -> Option<FuelSource<'a>> {
         let record = store.entity(machine)?;
-        if self == Self::FusionReactor {
+        if self.dedicated_burner() {
             return Some(FuelSource::Item(
                 &record.component::<FusionReactorComponent>()?.burner,
             ));
@@ -551,7 +561,7 @@ impl<'a> Device<'a> {
         let fuel = fluid_fuel.and_then(|(fluid, t)| {
             // Fusion reactors use a burner. Their plasma temperature is
             // derived from neighbours and is never an editable fuel value.
-            if self.kind == MechanicKind::FusionReactor {
+            if self.kind.dedicated_burner() {
                 return None;
             }
             match source {

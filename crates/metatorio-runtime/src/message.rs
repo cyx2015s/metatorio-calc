@@ -637,6 +637,39 @@ fn requested_fuel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Fuel>
     Ok(Option::<Requested>::deserialize(d)?.map(|value| value.0))
 }
 
+// The only two encodings for individual prototype references are a
+// graded id and a name. A provider selection owns a whole tuple, including
+// its device. None of these edits accepts a client-supplied role type.
+macro_rules! selection_edits {
+    (
+        graded { $( $gfield:ident: $graded:ident, )+ }
+        named { $( $nfield:ident: $named:ident, )+ }
+        $($other:tt)*
+    ) => {
+        #[cfg_attr(feature = "specta", derive(specta::Type))]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[serde(tag = "role", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+        pub enum SelectionEdit {
+            $(
+                $graded(
+                    #[serde(deserialize_with = "named_input")]
+                    #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
+                    IdWithQuality,
+                ),
+            )+
+            $( $named(String), )+
+            /// 同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。
+            Process(
+                #[serde(deserialize_with = "named_input")]
+                #[cfg_attr(feature = "specta", specta(type = metatorio_core::ProcessKey))]
+                metatorio_core::ProcessKey,
+            ),
+        }
+    };
+}
+
+metatorio_core::production_roles!(selection_edits);
+
 /// 修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。
 /// 普通生产、带地点的生产和轨道货运共用这组操作。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -644,22 +677,10 @@ fn requested_fuel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Fuel>
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MechanicAction {
     SetTemperature(TemperatureEdit),
-    SetMachine(
+    Select(
         #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
-        IdWithQuality,
-    ),
-    SetRecipe(
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
-        IdWithQuality,
-    ),
-    SetResource(String),
-    /// 同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。
-    SetProcess(
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = metatorio_core::ProcessKey))]
-        metatorio_core::ProcessKey,
+        #[cfg_attr(feature = "specta", specta(type = SelectionEdit))]
+        SelectionEdit,
     ),
     SetFuel(
         #[serde(deserialize_with = "requested_fuel")]
@@ -667,18 +688,6 @@ pub enum MechanicAction {
         Option<Fuel>,
     ),
     Module(ModuleAction),
-    SetItem(
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
-        IdWithQuality,
-    ),
-    SetFluid(String),
-    SetTile(String),
-    SetAccumulator(
-        #[serde(deserialize_with = "named_input")]
-        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
-        IdWithQuality,
-    ),
     SetNeighbours(Option<u8>),
     SetLaunch(metatorio_core::LaunchChoice),
 }

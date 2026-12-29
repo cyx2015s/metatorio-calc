@@ -1,6 +1,7 @@
 //! Typed edits, old projects and whole-row replacement meet the same burner.
 use metatorio_core::{Fuel, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
 use serde_json::json;
 
@@ -110,8 +111,8 @@ fn invalid_burner_choices_cannot_change_document_history_or_revision() {
         .local()
         .unwrap();
     let fields = vec![
-        MechanicAction::SetRecipe(row.recipe.unwrap().clone()),
-        MechanicAction::SetMachine(row.machine.unwrap().clone()),
+        MechanicAction::Select(SelectionEdit::Recipe(row.recipe.unwrap().clone())),
+        MechanicAction::Select(SelectionEdit::Machine(row.machine.unwrap().clone())),
         MechanicAction::SetFuel(Some(item("iron-plate"))),
     ];
     let before = r.state().checkpoint();

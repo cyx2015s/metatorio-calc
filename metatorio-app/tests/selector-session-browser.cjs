@@ -167,7 +167,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     assert.deepEqual(shared.machines, deviceCatalogs.map(([id, catalog]) => [catalog, ['allowed-' + id]]));
     assert.ok(shared.messages.every(message => message.scope === 'edit' && message.action.project === 1 && message.action.target.factory === 2));
     assert.deepEqual(shared.messages.map(message => message.action.action.mechanic), [
-      {mechanic: 16, action: {'set-tile': 'lava'}},
+      {mechanic: 16, action: {select:{role:'tile',value:'lava'}}},
     ]);
     await page.keyboard.press('Escape');
     // External input editing uses the same flow tabs and captures the opening scope.
@@ -263,7 +263,7 @@ async function checkProcessEdits(browser, url) {
       if (expected?.revision !== game.revision) throw {code:'stale-edit',message:'文档已更新'};
       const edit = message.action.action.mechanic;
       if (edit) {
-        const key = edit.action['set-process'];
+        const key = edit.action.select.value;
         const mode = game.runtime.catalogIndex.processes.find(({process:p}) =>
           p.provider === key.provider && p.revision === key.revision && p.id === key.id);
         if (!mode) throw Error('not a complete catalog choice');
@@ -307,7 +307,7 @@ async function checkProcessEdits(browser, url) {
   await committed(1);
   assert.deepEqual((await writes())[0],{expected:guard(3),message:{scope:'edit',action:{
     project:1,target:{factory:2},action:{mechanic:{mechanic:15,action:{
-      'set-process':{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'},
+      select:{role:'process',value:{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}},
     }}},
   }}});
   assert.match(await card(15).getAttribute('aria-label'), /循环抽取 · 盐湖/);
@@ -345,7 +345,7 @@ async function checkProcessEdits(browser, url) {
   await committed(2);
   assert.deepEqual((await writes())[1],{expected:guard(5),message:{scope:'edit',action:{
     project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{
-      'set-process':{provider:'field/test',revision:3,id:'high'},
+      select:{role:'process',value:{provider:'field/test',revision:3,id:'high'}},
     }}},
   }}});
   await add.click();
@@ -362,7 +362,7 @@ async function checkProcessEdits(browser, url) {
   assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'universe',action:{
     project:1,universe:7,action:{'add-mechanic':{
       location:{kind:'planet',name:'fulgora'},mechanic:{kind:'process',fields:[{
-        'set-process':{provider:'external',revision:4,id:'closed'},
+        select:{role:'process',value:{provider:'external',revision:4,id:'closed'}},
       }]},
     }},
   }}});
@@ -406,7 +406,7 @@ async function checkProcessEdits(browser, url) {
   await committed(5);
   assert.deepEqual((await writes())[4],{expected:guard(8),message:{scope:'edit',action:{
     project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{
-      'set-process':{provider:'script/sorter',revision:3,id:'quiet-fine'},
+      select:{role:'process',value:{provider:'script/sorter',revision:3,id:'quiet-fine'}},
     }}},
   }}});
   assert.match(await card(101).getAttribute('aria-label'), /驱动 静音 · 筛网 细筛/);
@@ -451,7 +451,7 @@ async function checkProcessEdits(browser, url) {
   await dialog.locator('.choice').click();
   await committed(6);
   assert.deepEqual((await writes()).at(-1).message.action.action.mechanic.action,
-    {'set-process':{provider:'press',revision:3,id:'cycle'}});
+    {select:{role:'process',value:{provider:'press',revision:3,id:'cycle'}}});
   await page.getByRole('button',{name:'筛选',exact:true}).click();
   const filter = page.getByRole('region',{name:'机制流筛选'});
   for (const [term,count] of [['profile eco-a',0],['profile eco-b',1]]) {
@@ -526,11 +526,11 @@ async function checkMechanicEdits(browser, url) {
       const row = game.rows.find(r => r.id === edit.mechanic).mechanic;
       if (edit.action['set-temperature']) row.input = edit.action['set-temperature'].input;
       if ('set-neighbours' in edit.action) row.neighbours = edit.action['set-neighbours'];
-      if ('set-machine' in edit.action) row.machine = edit.action['set-machine'];
-      if ('set-recipe' in edit.action) row.recipe = edit.action['set-recipe'];
+      if (edit.action.select?.role === 'machine') row.machine = edit.action.select.value;
+      if (edit.action.select?.role === 'recipe') row.recipe = edit.action.select.value;
       if ('set-fuel' in edit.action) row.fuel = edit.action['set-fuel'];
-      if (row.type === 'plant' && 'set-item' in edit.action) row.item = edit.action['set-item'];
-      if ('set-fluid' in edit.action) row.fluid = edit.action['set-fluid'];
+      if (row.type === 'plant' && edit.action.select?.role === 'item') row.item = edit.action.select.value;
+      if (edit.action.select?.role === 'fluid') row.fluid = edit.action.select.value;
       return {revision: ++game.revision, changed: true, history: {}, commands: [], created: []};
     };
   });
@@ -741,7 +741,7 @@ async function checkMechanicEdits(browser, url) {
   const repaired = (await writes())[7];
   assert.deepEqual(repaired.expected, guard(revision));
   assert.deepEqual(repaired.edit, {
-    mechanic:1, action:{'set-machine':{id:'assembling-machine-2', quality:'normal'}},
+    mechanic:1, action:{select:{role:'machine',value:{id:'assembling-machine-2', quality:'normal'}}},
   });
   await machine.click();
   await modal.waitFor();
@@ -772,7 +772,7 @@ async function checkMechanicEdits(browser, url) {
   await confirm.click();
   await committed(9);
   assert.deepEqual((await writes())[8], {
-    edit:{mechanic:1,action:{'set-item':{id:'steel-plate',quality:'rare'}}},expected:guard(conversionRevision),
+    edit:{mechanic:1,action:{select:{role:'item',value:{id:'steel-plate',quality:'rare'}}}},expected:guard(conversionRevision),
   });
   await card(2).locator('.primary').click();
   await modal.waitFor();
@@ -780,7 +780,7 @@ async function checkMechanicEdits(browser, url) {
   await modal.getByRole('button',{name:'蒸汽',exact:true}).click();
   await committed(10);
   assert.deepEqual((await writes())[9], {
-    edit:{mechanic:2,action:{'set-fluid':'steam'}},expected:guard(conversionRevision + 1),
+    edit:{mechanic:2,action:{select:{role:'fluid',value:'steam'}}},expected:guard(conversionRevision + 1),
   });
   assert.deepEqual(errors, []);
 }

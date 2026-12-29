@@ -1,7 +1,8 @@
 //! An explicitly selected input must be one that the device can use.
 use super::*;
-use MechanicAction::{SetFluid, SetMachine, SetResource};
+use MechanicAction::Select;
 use analysis::AnalysisScope::{self, Factory, Universe};
+use metatorio_runtime::SelectionEdit;
 
 fn game(row: Value) -> Runtime {
     let mut rt = Runtime::from_document(document(row, true)).unwrap();
@@ -66,7 +67,6 @@ fn replace(target: AnalysisScope, kind: MechanicKind, fields: Vec<MechanicAction
 
 #[test]
 fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
-    use MechanicAction::SetItem;
     use MechanicKind as Kind;
     use validate::{MechanicOptions as Choices, MechanicPicker as Pick};
     let store = PrototypeStore::load(&json!({
@@ -85,7 +85,7 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
         }
     }))
     .unwrap();
-    let item = |id: &str| SetItem(IdWithQuality::new(id, "rare"));
+    let item = |id: &str| Select(SelectionEdit::Item(IdWithQuality::new(id, "rare")));
     for (kind, label, allowed, bad) in [
         (Kind::Plant, "plantable", "seed", "part"),
         (Kind::Spoil, "spoilable", "egg", "bad-time"),
@@ -101,7 +101,7 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
                 Choices::Fluid {
                     names: vec![allowed.into()],
                 },
-                SetFluid(allowed.into()),
+                Select(SelectionEdit::Fluid(allowed.into())),
             )
         } else {
             (
@@ -120,7 +120,7 @@ fn a_conversion_offer_and_a_manual_commit_share_the_same_intrinsic_inputs() {
         assert!(tags(&store, allowed).iter().any(|t| t == label));
         assert!(!tags(&store, bad).iter().any(|t| t == label));
         let wrong = if fluid {
-            SetFluid(bad.into())
+            Select(SelectionEdit::Fluid(bad.into()))
         } else {
             item(bad)
         };
@@ -175,7 +175,7 @@ fn rejected(
     reason: &str,
 ) {
     let before = rt.state().read_snapshot();
-    let machine = SetMachine(name.into());
+    let machine = Select(SelectionEdit::Machine(name.into()));
     for command in [
         edit(target, bad.clone()),
         replace(target, kind, vec![machine.clone(), bad.clone()]),
@@ -207,14 +207,17 @@ fn a_dismantlable_machine_is_not_a_mining_resource() {
             target,
             MechanicKind::Mining,
             "drill",
-            SetResource("mill".into()),
+            Select(SelectionEdit::Resource("mill".into())),
             "mill",
         );
         // A reduced dump can omit both category metadata and the drill's list.
         rt.dispatch(replace(
             target,
             MechanicKind::Mining,
-            vec![SetResource("bare".into()), SetMachine("unlisted".into())],
+            vec![
+                Select(SelectionEdit::Resource("bare".into())),
+                Select(SelectionEdit::Machine("unlisted".into())),
+            ],
         ))
         .unwrap();
         assert!(issues(&rt, target).is_empty());
@@ -222,8 +225,11 @@ fn a_dismantlable_machine_is_not_a_mining_resource() {
         // Loading preserves the bad reference. The user can repair and undo it.
         let mut rt = game(mining("mill"));
         assert_eq!(issues(&rt, target).len(), 1);
-        rt.dispatch(edit(target, SetResource("modded-node".into())))
-            .unwrap();
+        rt.dispatch(edit(
+            target,
+            Select(SelectionEdit::Resource("modded-node".into())),
+        ))
+        .unwrap();
         assert!(issues(&rt, target).is_empty());
         rt.undo().unwrap();
         assert_eq!(issues(&rt, target).len(), 1);
@@ -251,10 +257,11 @@ fn explicit_inlets_must_agree_with_device_filters() {
                 target,
                 kind,
                 machine,
-                SetFluid(wrong.into()),
+                Select(SelectionEdit::Fluid(wrong.into())),
                 right,
             );
-            rt.dispatch(edit(target, SetFluid(right.into()))).unwrap();
+            rt.dispatch(edit(target, Select(SelectionEdit::Fluid(right.into()))))
+                .unwrap();
             assert!(issues(&rt, target).is_empty());
         }
     }
@@ -265,14 +272,19 @@ fn switching_devices_keeps_the_explicit_fluid_available_for_repair() {
     for target in [Factory(F), Universe(U)] {
         let mut rt =
             game(json!({"type":"generator","generator":IdWithQuality::from("unfiltered-engine")}));
-        rt.dispatch(edit(target, SetFluid("water".into()))).unwrap();
-        assert!(issues(&rt, target).is_empty());
-        rt.dispatch(edit(target, SetMachine("engine".into())))
+        rt.dispatch(edit(target, Select(SelectionEdit::Fluid("water".into()))))
             .unwrap();
+        assert!(issues(&rt, target).is_empty());
+        rt.dispatch(edit(
+            target,
+            Select(SelectionEdit::Machine("engine".into())),
+        ))
+        .unwrap();
         let scope = rt.state().read_scope(P, target).unwrap();
         assert_eq!(scope.row(0).local().unwrap().fluid.unwrap(), "water");
         assert_eq!(issues(&rt, target).len(), 1);
-        rt.dispatch(edit(target, SetFluid("steam".into()))).unwrap();
+        rt.dispatch(edit(target, Select(SelectionEdit::Fluid("steam".into()))))
+            .unwrap();
         assert!(issues(&rt, target).is_empty());
         rt.undo().unwrap();
         assert_eq!(issues(&rt, target).len(), 1);
@@ -304,20 +316,20 @@ fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missin
     for target in [Factory(F), Universe(U)] {
         for (action, manual, incompatible, replacement) in [
             (
-                MechanicAction::SetRecipe("second".into()),
+                MechanicAction::Select(SelectionEdit::Recipe("second".into())),
                 "legacy",
                 "fixed",
                 "mill",
             ),
             (
-                SetResource("second".into()),
+                Select(SelectionEdit::Resource("second".into())),
                 "unlisted",
                 "hard-only",
                 "drill",
             ),
         ] {
             for machine in [manual, incompatible, "removed", ""] {
-                let mut row = if matches!(action, SetResource(_)) {
+                let mut row = if matches!(action, Select(SelectionEdit::Resource(_))) {
                     json!({"type":"mining","resource":"first","machine":IdWithQuality::from(machine)})
                 } else {
                     recipe(machine, "first")
@@ -372,7 +384,7 @@ fn generator_preview_sees_the_fields_which_will_disappear() {
         let before = rt.state().read_snapshot();
         let scope = before.scope(P, target).unwrap();
         let id = scope.row(0).id;
-        let action = SetMachine("wheel".into());
+        let action = Select(SelectionEdit::Machine("wheel".into()));
         let trial = scope
             .preview_local_edit(rt.context_store(P).unwrap(), id, action.clone())
             .unwrap();
@@ -443,11 +455,15 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
                 row.to_activity().unwrap()
             })
         };
-        assert!(preview(SetResource("missing".into())).is_err());
-        assert!(preview(SetMachine("pumpjack".into())).is_err());
-        let expected = preview(SetResource("crude-oil".into())).unwrap();
+        assert!(preview(Select(SelectionEdit::Resource("missing".into()))).is_err());
+        assert!(preview(Select(SelectionEdit::Machine("pumpjack".into()))).is_err());
+        let expected = preview(Select(SelectionEdit::Resource("crude-oil".into()))).unwrap();
         let plan = scope
-            .preview_local_edit(store, id, SetResource("crude-oil".into()))
+            .preview_local_edit(
+                store,
+                id,
+                Select(SelectionEdit::Resource("crude-oil".into())),
+            )
             .unwrap();
         assert_eq!(
             plan.machine.as_ref(),
@@ -462,11 +478,17 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
         assert_eq!(scope.row(0).local(), Some(ore));
         assert_eq!(ore.modules.unwrap().modules, installed);
         assert!(
-            rt.dispatch(edit(target, SetMachine("pumpjack".into())))
-                .is_err()
+            rt.dispatch(edit(
+                target,
+                Select(SelectionEdit::Machine("pumpjack".into()))
+            ))
+            .is_err()
         );
-        rt.dispatch(edit(target, SetResource("crude-oil".into())))
-            .unwrap();
+        rt.dispatch(edit(
+            target,
+            Select(SelectionEdit::Resource("crude-oil".into())),
+        ))
+        .unwrap();
         let oil = rt
             .state()
             .read_scope(P, target)

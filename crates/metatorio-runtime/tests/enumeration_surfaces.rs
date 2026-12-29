@@ -3,6 +3,8 @@ use metatorio_core::{Accessibility, BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_core::{AccessibilityOptions, Accessible, Context, GameState, LocalActivity};
 use metatorio_data::store::PrototypeStore;
 #[cfg(feature = "highs")]
+use metatorio_runtime::SelectionEdit;
+#[cfg(feature = "highs")]
 use metatorio_runtime::analysis::AnalysisScope;
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_all},
@@ -1264,7 +1266,7 @@ fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
             factory,
             ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
-                action: MechanicAction::SetRecipe("make".into()),
+                action: MechanicAction::Select(SelectionEdit::Recipe("make".into())),
             },
         ))
         .unwrap();

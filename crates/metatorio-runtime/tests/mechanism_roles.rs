@@ -1,6 +1,7 @@
 //! Changes to a local production component cannot detach unrelated columns,
 //! move a third-party component, or change another scope's binding.
 use metatorio_core::{IdWithQuality, Location};
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     analysis::AnalysisScope,
     state::{
@@ -173,7 +174,9 @@ fn changing_place_and_replacing_a_disabled_local_keep_the_same_entity() {
                 UNIVERSE,
                 ScopeAction::Mechanic {
                     mechanic: ROW,
-                    action: MechanicAction::SetItem(IdWithQuality::new("part", "normal"))
+                    action: MechanicAction::Select(SelectionEdit::Item(IdWithQuality::new(
+                        "part", "normal"
+                    )))
                 }
             ))
             .is_err()
@@ -302,11 +305,13 @@ fn creation_publishes_only_the_final_roles_in_one_guarded_step() {
         };
         let before = runtime.state().checkpoint();
         let guard = runtime.edit_guard(PROJECT).unwrap();
-        let invalid = submit(MechanicAction::SetItem("ore".into()));
+        let invalid = submit(MechanicAction::Select(SelectionEdit::Item("ore".into())));
         assert!(runtime.dispatch_checked(&guard, invalid).is_err());
         assert_eq!(runtime.state().checkpoint(), before);
         let machine = IdWithQuality::new("custom", "rare");
-        let add = submit(MechanicAction::SetMachine(machine.clone()));
+        let add = submit(MechanicAction::Select(SelectionEdit::Machine(
+            machine.clone(),
+        )));
         let receipt = runtime.dispatch_checked(&guard, add.clone()).unwrap();
         let [id] = receipt.created.mechanics.as_slice() else {
             panic!("expected exactly one new row");
@@ -427,12 +432,18 @@ fn every_kind_accepts_exactly_its_independently_editable_roles_without_a_catalog
             // A scripted mode owns its equipment. The machine still has
             // a normal read role, but both must change in one catalog edit.
             (
-                SetMachine("machine".into()),
+                Select(SelectionEdit::Machine("machine".into())),
                 row.machine.is_some() && row.process.is_none(),
             ),
-            (SetProcess(Default::default()), false),
-            (SetRecipe("recipe".into()), row.recipe.is_some()),
-            (SetResource("ore".into()), row.resource.is_some()),
+            (Select(SelectionEdit::Process(Default::default())), false),
+            (
+                Select(SelectionEdit::Recipe("recipe".into())),
+                row.recipe.is_some(),
+            ),
+            (
+                Select(SelectionEdit::Resource("ore".into())),
+                row.resource.is_some(),
+            ),
             (SetFuel(None), row.fuel.is_some()),
             (
                 Module(ModuleAction::SetModuleSlot {
@@ -441,10 +452,22 @@ fn every_kind_accepts_exactly_its_independently_editable_roles_without_a_catalog
                 }),
                 row.modules.is_some(),
             ),
-            (SetItem("item".into()), row.item.is_some()),
-            (SetFluid("water".into()), row.fluid.is_some()),
-            (SetTile("tile".into()), row.tile.is_some()),
-            (SetAccumulator("cell".into()), row.accumulator.is_some()),
+            (
+                Select(SelectionEdit::Item("item".into())),
+                row.item.is_some(),
+            ),
+            (
+                Select(SelectionEdit::Fluid("water".into())),
+                row.fluid.is_some(),
+            ),
+            (
+                Select(SelectionEdit::Tile("tile".into())),
+                row.tile.is_some(),
+            ),
+            (
+                Select(SelectionEdit::Accumulator("cell".into())),
+                row.accumulator.is_some(),
+            ),
             (SetNeighbours(None), row.neighbours.is_some()),
             (
                 SetLaunch(metatorio_core::LaunchChoice::Weight),
@@ -496,8 +519,8 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
                 target,
                 MechanicKind::Boiler,
                 vec![
-                    SetMachine("boiler".into()),
-                    SetFluid("steam".into()),
+                    Select(SelectionEdit::Machine("boiler".into())),
+                    Select(SelectionEdit::Fluid("steam".into())),
                     SetTemperature(TemperatureEdit::Input(Some(165.into()))),
                     last,
                 ],
@@ -506,8 +529,8 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
         let heat = |t| SetTemperature(TemperatureEdit::Heat(Some(t)));
         for invalid in [
             change(heat(0.)),
-            change(SetMachine("duplicate".into())),
-            change(SetItem("ore".into())),
+            change(Select(SelectionEdit::Machine("duplicate".into()))),
+            change(Select(SelectionEdit::Item("ore".into()))),
             replace_local(target, MechanicKind::Unsupported, vec![]),
         ] {
             assert!(rt.dispatch_checked(&guard, invalid).is_err());
@@ -520,8 +543,8 @@ fn replace_commits_once_keeps_entity_and_checks_all_fields_in_order() {
             vec![
                 heat(750.5),
                 SetTemperature(TemperatureEdit::Input(Some(165.into()))),
-                SetFluid("steam".into()),
-                SetMachine("boiler".into()),
+                Select(SelectionEdit::Fluid("steam".into())),
+                Select(SelectionEdit::Machine("boiler".into())),
             ],
         );
         assert!(rt.dispatch_checked(&guard, edit.clone()).unwrap().changed);

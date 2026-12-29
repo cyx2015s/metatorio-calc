@@ -10,6 +10,7 @@ use metatorio_data::{
     store::{PrototypeGroup, PrototypeStore},
     types::{Ingredient, Product},
 };
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     MechanicAction as Field, MechanicKind as Kind, NewMechanic,
     solve::catalog_game,
@@ -49,7 +50,7 @@ pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion
     let mut out = Vec::new();
     let mut push_item = |kind, name: &str| {
         out.push(Suggestion {
-            preset: NewMechanic::new(kind).with(Field::SetItem(name.into())),
+            preset: NewMechanic::new(kind).with(Field::Select(SelectionEdit::Item(name.into()))),
             name: name.to_string(),
             role: "producer".into(),
             note: None,
@@ -144,7 +145,7 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
         if yields_item {
             out.push(Suggestion {
                 preset: NewMechanic::new(Kind::Mining)
-                    .with(Field::SetResource(record.name.clone())),
+                    .with(Field::Select(SelectionEdit::Resource(record.name.clone()))),
                 name: record.name.clone(),
                 role: "producer".into(),
                 note: Some("仅按物品名匹配。采矿产物的品质需结合矿机和插件配置核对。".into()),
@@ -171,9 +172,8 @@ fn item_recipe<T>(
             .find(|&base| ports.clone().any(|port| matches(port, base, level)))
     });
     Some(Suggestion {
-        preset: NewMechanic::new(Kind::Recipe).with(Field::SetRecipe(IdWithQuality::new(
-            name,
-            &qualities[selected.unwrap_or(0)],
+        preset: NewMechanic::new(Kind::Recipe).with(Field::Select(SelectionEdit::Recipe(
+            IdWithQuality::new(name, &qualities[selected.unwrap_or(0)]),
         ))),
         name: name.into(),
         role: role.into(),
@@ -268,8 +268,9 @@ mod tests {
                     let quality = expected.map(String::as_str).unwrap_or("normal");
                     assert_eq!(
                         actual.preset,
-                        NewMechanic::new(Kind::Recipe)
-                            .with(Field::SetRecipe(IdWithQuality::new(name, quality))),
+                        NewMechanic::new(Kind::Recipe).with(Field::Select(SelectionEdit::Recipe(
+                            IdWithQuality::new(name, quality)
+                        ))),
                         "{name} {role} {wanted}"
                     );
                     if wanted == "middle" && name == "shift" {
@@ -294,13 +295,15 @@ mod tests {
             assert_eq!(choices.len(), 2);
             assert_eq!(
                 choices[0].preset,
-                NewMechanic::new(Kind::Recipe).with(Field::SetRecipe("stamp".into()))
+                NewMechanic::new(Kind::Recipe)
+                    .with(Field::Select(SelectionEdit::Recipe("stamp".into())))
             );
             let json = serde_json::to_value(&choices[0]).unwrap();
             assert_eq!(json.get("note").is_some(), level != "normal");
             assert_eq!(
                 choices[1].preset,
-                NewMechanic::new(Kind::Mining).with(Field::SetResource("vein".into()))
+                NewMechanic::new(Kind::Mining)
+                    .with(Field::Select(SelectionEdit::Resource("vein".into())))
             );
             assert!(choices[1].note.is_some());
         }

@@ -52,19 +52,24 @@ export function selected(m: Mechanic, role: PrototypeField): string | IdWithQual
  * undefined = device lookup in flight, null = no prototype (draft).
  * No lookup or display plugin is needed for a component without equipment. */
 export function controls(m: Mechanic, detail: EditorFacts | null | undefined, continuous: boolean) {
+  const template = templates.get(m.type);
   const installed = detail?.controls;
   const pending = detail === undefined && !!m.machine?.id;
   const fluid = m.fluid !== undefined && (!m.machine || (installed?.fluid ?? (!pending || !!m.fluid)));
   const pickers = selectors(m.type).filter(({role}) =>
     m[role] !== undefined && (role !== 'fluid' || fluid)
   );
+  // Resolve display only. Inheritance stays blank in the editable row.
+  const workingFluid = fluid ? m.fluid || installed?.fixed_fluid : undefined;
+  const inheritsFluid = !!workingFluid && !m.fluid;
   const fuel = m.fuel;
   const input = m.input !== undefined && (installed?.input ?? (!pending || !!m.fluid));
   const output = m.output !== undefined && (installed?.output ?? !pending);
   const heat = m.heat === undefined || pending ? null : installed ? installed.heat : 15;
   const acceptsFuel = m.fuel !== undefined && !!m.machine?.id && !!installed?.fuel;
   const fuelTemperature = fuel?.kind === 'fluid' &&
-    (detail === null || (installed?.fuel === 'fluid' && (!detail?.fuel_fluid_filter || detail.fuel_fluid_filter === fuel.fluid)));
+    (detail === null ? !!template?.allows_fluid_fuel
+      : installed?.fuel === 'fluid' && (!detail?.fuel_fluid_filter || detail.fuel_fluid_filter === fuel.fluid));
   const neighbours = m.neighbours !== undefined;
   // A move into orbit changes storage demand, not the editable reference.
   // A retained accumulator still counts towards the quality ceiling.
@@ -72,7 +77,7 @@ export function controls(m: Mechanic, detail: EditorFacts | null | undefined, co
   const launch = m.launch !== undefined;
   return {
     pickers, pending, input, output, heat, acceptsFuel, fuelTemperature,
-    fluid, neighbours, accumulator, launch,
+    fluid, workingFluid, inheritsFluid, neighbours, defaultNeighbours: template?.default_neighbours, accumulator, launch,
     modules: m.modules !== undefined,
     settings: !!fuel || acceptsFuel || input || output || heat !== null || neighbours || !!accumulator || launch,
   };

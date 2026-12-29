@@ -8,6 +8,8 @@ async function verifyBlueprintEditor(page) {
   const blueprint = page.getByRole('dialog', {name: 'Factorio 2.1 工厂蓝图', exact: true});
   const ready = blueprint.getByText('静态校验通过', {exact: true});
   await ready.waitFor();
+  assert.equal(await blueprint.getByLabel('蓝图规划器').locator('option:checked').innerText(), '默认 · 紧凑生产区');
+  assert.equal(await page.evaluate(() => window.__layoutRequests[0].planner), undefined);
   await blueprint.getByText('18.0%', {exact: true}).waitFor();
   await blueprint.getByText('含附加设施导出 12 × 10 格', {exact: true}).waitFor();
   await blueprint.getByText('按需溢流', {exact: true}).waitFor();
@@ -134,9 +136,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
       // The rare grade comes from a solved expression. Keep its control
       // visible if a later attempt exceeds the requested footprint.
       factory.target_expressions = [{id:2,constant:1.5,terms:[
-        {flow:{Item:{id:'iron-gear-wheel',quality:'rare'}},coefficient:1},
+        {id:3,flow:{Item:{id:'iron-gear-wheel',quality:'rare'}},coefficient:1},
       ]}];
       const raw = window.__TAURI_INTERNALS__.invoke;
+      // Installation owns provider choice. The default is deliberately
+      // second, and the logistics catalog only describes equipment.
+      const planners = [
+        {id:'test.external-grid',label:'场外供电'},
+        {id:'test.default',label:'紧凑生产区'},
+      ];
+      const defaultPlanner = 'test.default';
       window.__pngExports = [];
       window.__layoutRequests = [];
       window.__logisticsCatalogs = [];
@@ -145,12 +154,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
       });
       let failed = false;
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === 'game_capabilities') {
+          const games = await raw(command, args);
+          const layout = games.find(g => g.id === 'factorio').capabilities.find(c => c.id === 'blueprint');
+          layout.default_provider = defaultPlanner;
+          layout.providers = planners.map(p => ({...p, description:p.label}));
+          return games;
+        }
         if (command === 'get_blueprint_logistics_catalog') {
           window.__logisticsCatalogs.push(args.manual);
           const belts = ['transport-belt'];
           if (args.manual) belts.push('modded-belt');
           return {
-            planners:[{id:'test.default',label:'紧凑生产区'},{id:'test.external-grid',label:'场外供电'}],
             output_container: args.manual ? 'mod-bin' : null,
             belts: belts.map(belt_name => ({belt_name, underground_name: 'underground-belt', splitter_name: 'splitter',
               base_items_per_sec: 15, max_underground_gap: 4})),
@@ -177,10 +192,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           const boxed = args.options.boxed_outputs.some(p => p.quality === 'rare');
           const relief = {resource: {kind: 'item', name: 'ice'}, rate: 0};
           const bounds = {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100};
-          const external = args.options.planner === 'test.external-grid';
+          const planner = planners.find(p => p.id === (args.options.planner ?? defaultPlanner));
+          if (!planner) throw Error('Unknown planner: ' + args.options.planner);
+          const external = planner.id === 'test.external-grid';
           const roboport = args.options.roboport_name ? {name:'station', footprint:[4,2], construction_radius:37.5, connection_distance:12} : null;
           return {
-            planner:external ? {id:'test.external-grid',label:'场外供电'} : {id:'test.default',label:'紧凑生产区'},
+            planner,
             boundary:{factory:args.factory,planet:'nauvis',onsite:[5],offsite:external ? [7] : [],allocated:[],fuel_assignments:[],
               flows:external ? [{flow:'Electricity',input:42000,output:0,offsite:42000,goal:null,solved:0}] : []},
             effects:{recipes:[{mechanic:5,recipe:{id:'iron-gear-wheel',quality:'normal'},
@@ -255,8 +272,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           const edit = args.message.action?.action?.mechanic;
           const entry = window.__layoutDocument.projects[0].factories[0].mechanics.find(entry => entry.id === edit?.mechanic);
           const action = edit?.action;
-          if (action?.['set-recipe']) entry.mechanic.recipe = action['set-recipe'];
-          if (action?.['set-machine']) entry.mechanic.machine = action['set-machine'];
+          if (action?.select?.role === 'recipe') entry.mechanic.recipe = action.select.value;
+          if (action?.select?.role === 'machine') entry.mechanic.machine = action.select.value;
         }
         return value;
       };
@@ -274,7 +291,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     });
     await page.addInitScript(installNetworkPngMock,{deferDialog:true});
     await page.goto(url);
-    await page.locator('.mech-card').first().waitFor();
+    try {
+      await page.locator('.mech-card').first().waitFor();
+    } catch (error) {
+      const text = (await page.locator('body').innerText()).slice(0, 1500);
+      throw Error(`Initial mechanism list did not render: ${JSON.stringify({errors, text})}`, {cause: error});
+    }
     assert.equal(await page.getByRole('button', {name: '列表', exact: true}).getAttribute('aria-pressed'), 'true');
     assert.ok(!requests.some(request => /cytoscape|elk\.bundled/.test(request)), 'graph engines remain lazy in the default list');
     // 聚类推荐在默认列表视图下即可直接访问，不依赖网络模式。

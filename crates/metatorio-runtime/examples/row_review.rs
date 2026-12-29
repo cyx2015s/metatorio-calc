@@ -1,6 +1,7 @@
 //! A display-only tool built against the public runtime. No prototype load,
 //! privileged World mutation, application registration or file sidecar.
 use metatorio_core::IdWithQuality;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, FactoryId, MechanicAction, MechanicId, ProjectId, ProjectImport, RuntimeState,
     ScopeAction, UniverseId,
@@ -107,7 +108,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         FactoryId(2),
         ScopeAction::Mechanic {
             mechanic: MechanicId(3),
-            action: MechanicAction::SetMachine("steam-turbine".into()),
+            action: MechanicAction::Select(SelectionEdit::Machine("steam-turbine".into())),
         },
     ))?;
     report(&reopened.read_snapshot())?;

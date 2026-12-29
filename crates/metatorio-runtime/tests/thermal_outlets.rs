@@ -10,6 +10,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Provider};
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     auto_plan::{EnumerateOptions, enumerate_with_coverage},
     factorio::{
@@ -141,7 +142,7 @@ fn add_bath(rt: &mut Runtime, enabled: bool) {
         factory: F,
         action: FactoryAction::AddMechanic(NewMechanic {
             kind: MechanicKind::Process,
-            fields: vec![MechanicAction::SetProcess(key)],
+            fields: vec![MechanicAction::Select(SelectionEdit::Process(key))],
         }),
     };
     let id = rt.dispatch(edit).unwrap().created.mechanics[0];

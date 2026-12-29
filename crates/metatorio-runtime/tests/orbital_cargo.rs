@@ -196,7 +196,7 @@ fn transport_commands_are_editable_clonable_and_undoable() {
     let reply=r.dispatch(serde_json::from_value(json!({"scope":"universe","action":{"project":1,"universe":3,"action":{"add-orbital-drop":{"location":{"kind":"planet","name":"b"},"item":{"id":"ore","quality":"normal"}}}}})).unwrap()).unwrap();
     let id = reply.created.mechanics[0];
     for action in [
-        json!({"mechanic":{"mechanic":id,"action":{"set-item":{"id":"ore","quality":"rare"}}}}),
+        json!({"mechanic":{"mechanic":id,"action":{"select":{"role":"item","value":{"id":"ore","quality":"rare"}}}}}),
         json!({"mechanic-list":{"clone":{"mechanic":id}}}),
     ] {
         r.dispatch(

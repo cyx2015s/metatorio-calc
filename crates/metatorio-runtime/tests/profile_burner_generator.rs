@@ -2,6 +2,7 @@
 //! when its machine is replaced with a different force's burner prototype.
 use metatorio_core::{DualVar, IdWithQuality, Location};
 use metatorio_data::profile::{context_id, prepare};
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     analysis::AnalysisScope::{self, Factory, Universe},
     *,
@@ -81,7 +82,7 @@ fn edit(scope: AnalysisScope, action: MechanicAction) -> AppMessage {
 }
 
 fn select(id: &str) -> MechanicAction {
-    MechanicAction::SetMachine(id.into())
+    MechanicAction::Select(SelectionEdit::Machine(id.into()))
 }
 
 #[test]
@@ -115,7 +116,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             assert!(!rt.dispatch(request).unwrap().changed);
             assert_eq!(rt.state().checkpoint(), switched);
             for bad in [
-                MechanicAction::SetFluid("steam".into()),
+                MechanicAction::Select(SelectionEdit::Fluid("steam".into())),
                 MechanicAction::SetTemperature(TemperatureEdit::Input(None)),
                 MechanicAction::SetTemperature(TemperatureEdit::Input(Some(500.into()))),
                 select("old-generator"),
@@ -135,7 +136,7 @@ fn switching_or_reselecting_a_burner_clears_the_whole_inlet_in_one_edit() {
             // A genuine fluid machine must restore both editing capabilities.
             for action in [
                 select("steam-generator"),
-                MechanicAction::SetFluid("steam".into()),
+                MechanicAction::Select(SelectionEdit::Fluid("steam".into())),
                 MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165.into()))),
             ] {
                 assert!(rt.dispatch(edit(scope, action)).unwrap().changed);
@@ -181,9 +182,8 @@ fn a_whole_row_and_a_saved_row_cannot_downgrade_a_missing_quality_to_normal() {
         ScopeAction::ReplaceMechanic(MechanicReplacement {
             mechanic: MechanicId(5),
             kind: MechanicKind::Generator,
-            fields: vec![MechanicAction::SetMachine(IdWithQuality::new(
-                "new-generator",
-                "rare",
+            fields: vec![MechanicAction::Select(SelectionEdit::Machine(
+                IdWithQuality::new("new-generator", "rare"),
             ))],
         }),
     );
@@ -236,7 +236,9 @@ fn another_entity_is_rejected_in_saved_and_replacement_generators() {
         ScopeAction::ReplaceMechanic(MechanicReplacement {
             mechanic: MechanicId(5),
             kind: MechanicKind::Generator,
-            fields: vec![MechanicAction::SetMachine("assembler".into())],
+            fields: vec![MechanicAction::Select(SelectionEdit::Machine(
+                "assembler".into(),
+            ))],
         }),
     );
     assert!(
@@ -318,7 +320,7 @@ fn a_whole_replacement_never_repairs_away_an_explicit_inlet() {
     let before = rt.state().read_snapshot();
     for scope in [Factory(F), Universe(U)] {
         for inlet in [
-            MechanicAction::SetFluid("steam".into()),
+            MechanicAction::Select(SelectionEdit::Fluid("steam".into())),
             MechanicAction::SetTemperature(TemperatureEdit::Input(Some(165.into()))),
         ] {
             let burner = select("new-generator");

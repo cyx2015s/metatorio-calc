@@ -69,6 +69,10 @@ pub fn fluid_temperature_range(fluid: &FluidComponent) -> Option<[metatorio_core
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct DeviceControls {
     pub fluid: bool,
+    /// An empty working-fluid role inherits this name. It is separate
+    /// from the fuel filter, even when both are present on one device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_fluid: Option<String>,
     pub input: bool,
     pub output: bool,
     pub heat: Option<f64>,
@@ -107,6 +111,7 @@ impl DeviceControls {
             });
         Self {
             fluid: fields.has_working_fluid(Some(store)),
+            fixed_fluid: fields.inlet_filter(store).map(str::to_owned),
             input: limits.input.is_some(),
             output: limits.output.is_some(),
             heat: limits.heat.map(|(_, min)| min),

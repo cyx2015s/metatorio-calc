@@ -285,11 +285,11 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     assert_fusion_pair(table);
     send(
         &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target": {"factory": f},"action":{"mechanic":{"mechanic":ids[0],"action":{"set-machine":{"id":"r","quality":"rare"}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": {"factory": f},"action":{"mechanic":{"mechanic":ids[0],"action":{"select":{"role":"machine","value":{"id":"r","quality":"rare"}}}}}}}),
     );
     send(
         &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target": {"factory": f},"action":{"mechanic":{"mechanic":ids[1],"action":{"set-machine":{"id":"g","quality":"normal"}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": {"factory": f},"action":{"mechanic":{"mechanic":ids[1],"action":{"select":{"role":"machine","value":{"id":"g","quality":"normal"}}}}}}}),
     );
     send(
         &mut rt,
@@ -306,7 +306,7 @@ fn both_new_mechanisms_are_editable_in_factories_and_universe_locations() {
     let id = row.id;
     send(
         &mut rt,
-        json!({"scope":"edit","action":{"project":p,"target": {"universe": u},"action":{"mechanic":{"mechanic":id,"action":{"set-machine":{"id":"r","quality":"normal"}}}}}}),
+        json!({"scope":"edit","action":{"project":p,"target": {"universe": u},"action":{"mechanic":{"mechanic":id,"action":{"select":{"role":"machine","value":{"id":"r","quality":"normal"}}}}}}}),
     );
 }
 

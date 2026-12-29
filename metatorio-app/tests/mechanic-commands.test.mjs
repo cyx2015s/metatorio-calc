@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MechanicCommands } from '../src/lib/runtime/mechanic-commands.ts';
 
+import { PRODUCTION_FORMS } from '../src/lib/runtime/bindings.ts';
+
+function selector(role) {
+  return PRODUCTION_FORMS.flatMap(form => form.selectors).find(field => field.role === role);
+}
+
 function fixture() {
   const first = {mechanics: [
     {id: 1, mechanic: {type: 'recipe'}},
@@ -27,25 +33,25 @@ function fixture() {
 test('the captured scope does not follow later selection or caller mutation', async () => {
   const {commands, scope, messages} = fixture();
   scope.project = 11;
-  await commands.prototypeEdit(1, 'machine', 'assembler', 'rare').apply();
+  await commands.prototypeEdit(1, selector('machine'), 'assembler', 'rare').apply();
   assert.equal(messages[0].scope, 'edit');
   assert.equal(messages[0].action.project, 10);
   assert.deepEqual(messages[0].action.target, {factory: 20});
   assert.deepEqual(messages[0].action.action.mechanic.action,
-    {'set-machine': {id: 'assembler', quality: 'rare'}});
+    {select:{role:'machine',value:{id: 'assembler', quality: 'rare'}}});
   assert.ok(Object.isFrozen(commands.scope));
 });
 
 test('a trial creates no write and commits its exact original message once requested', async () => {
   const {commands, scope, messages} = fixture();
-  const proposed = commands.prototypeEdit(1, 'recipe', 'iron-plate', 'rare');
+  const proposed = commands.prototypeEdit(1, selector('recipe'), 'iron-plate', 'rare');
   scope.factory = 33;
   assert.equal(messages.length, 0);
   await proposed.apply();
   assert.equal(messages[0], proposed.message);
   assert.deepEqual(messages[0].action.target, {factory: 20});
-  const canceled = commands.prototypeEdit(2, 'resource', 'uranium-ore');
-  assert.deepEqual(canceled.message.action.action.mechanic.action, {'set-resource': 'uranium-ore'});
+  const canceled = commands.prototypeEdit(2, selector('resource'), 'uranium-ore');
+  assert.deepEqual(canceled.message.action.action.mechanic.action, {select:{role:'resource',value:'uranium-ore'}});
   assert.equal(messages.length, 1);
 });
 
@@ -53,23 +59,23 @@ test('a trial belongs to one published row including its universe location', () 
   const {first, host, messages} = fixture();
   const commands = new MechanicCommands(host, {project: 10, factory: 20, kind: 'universe'});
   const row = first.mechanics[0] = {...first.mechanics[0], location: {kind:'planet', name:'nauvis'}};
-  const unchanged = commands.prototypeEdit(1, 'machine', 'assembler').watchSource();
+  const unchanged = commands.prototypeEdit(1, selector('machine'), 'assembler').watchSource();
   first.mechanics.reverse();
   assert.equal(unchanged(), true);
   first.mechanics[2] = {...row, location:{kind:'space'}};
   assert.equal(unchanged(), false);
   first.mechanics.pop();
   assert.equal(unchanged(), false);
-  const missing = commands.prototypeEdit(1, 'machine', 'assembler').watchSource();
+  const missing = commands.prototypeEdit(1, selector('machine'), 'assembler').watchSource();
   assert.equal(missing(), false);
   assert.deepEqual(messages, []);
 });
 
 test('machine edits send one field command without consulting the current layout with the original row ID', async () => {
   const {commands, messages} = fixture();
-  for (const id of [1, 2, 3]) await commands.prototypeEdit(id, 'machine', 'machine', 'legendary').apply();
+  for (const id of [1, 2, 3]) await commands.prototypeEdit(id, selector('machine'), 'machine', 'legendary').apply();
   assert.deepEqual(messages.map(message => message.action.action.mechanic),
-    [1, 2, 3].map(mechanic => ({mechanic, action: {'set-machine': {id: 'machine', quality: 'legendary'}}})));
+    [1, 2, 3].map(mechanic => ({mechanic, action: {select:{role:'machine',value:{id: 'machine', quality: 'legendary'}}}})));
 });
 
 test('one guarded list write per gesture, including a merged group permutation', async () => {
@@ -92,7 +98,7 @@ test('accepting a suggestion uses its typed selection and original location in t
   const {commands, scope, host, messages} = fixture();
   const universe = new MechanicCommands(host, {...scope, kind: 'universe'});
   host.universeAddLocation = () => { throw new Error('location must already be bound'); };
-  const initial = {'set-resource': 'iron-ore'};
+  const initial = {select:{role:'resource',value:'iron-ore'}};
   const location = {kind: 'planet', name: 'fulgora'};
   assert.equal(await commands.addMechanic({kind: 'mining', fields:[initial]}), 42);
   assert.equal(await universe.addMechanic({kind: 'mining', fields:[initial]}, location), 42);
@@ -137,16 +143,16 @@ test('fusion edits preserve the device, fuel, temperature and inherited neighbou
   const {commands, first, messages} = fixture();
   first.mechanics.push({id: 4, mechanic: {type: 'fusion-reactor'}}, {id: 5, mechanic: {type: 'fusion-generator'}});
   const fuel = {kind: 'item', item: {id: 'fusion-power-cell', quality: 'normal'}};
-  await commands.prototypeEdit(4, 'machine', 'fusion-reactor', 'rare').apply();
+  await commands.prototypeEdit(4, selector('machine'), 'fusion-reactor', 'rare').apply();
   await commands.setNeighbours(4, null);
   await commands.setFuel(4, fuel);
-  await commands.prototypeEdit(5, 'machine', 'fusion-generator', 'legendary').apply();
+  await commands.prototypeEdit(5, selector('machine'), 'fusion-generator', 'legendary').apply();
   await commands.setTemperature(5, {input: 4000000});
   assert.deepEqual(messages.map(m => m.action.action.mechanic), [
-    {mechanic: 4, action: {'set-machine': {id: 'fusion-reactor', quality: 'rare'}}},
+    {mechanic: 4, action: {select:{role:'machine',value:{id: 'fusion-reactor', quality: 'rare'}}}},
     {mechanic: 4, action: {'set-neighbours': null}},
     {mechanic: 4, action: {'set-fuel': fuel}},
-    {mechanic: 5, action: {'set-machine': {id: 'fusion-generator', quality: 'legendary'}}},
+    {mechanic: 5, action: {select:{role:'machine',value:{id: 'fusion-generator', quality: 'legendary'}}}},
     {mechanic: 5, action: {'set-temperature': {input: 4000000}}},
   ]);
 });
@@ -175,14 +181,14 @@ test('temperatures do not need a type lookup and resolve one captured scope per 
 test('field commands do not scan the document or wrap null, zero and launch presets in objects', async () => {
   const {commands, host, messages} = fixture();
   host.getFactory = () => ({get mechanics() { throw new Error('unexpected type lookup'); }});
-  await commands.prototypeEdit(1, 'recipe', 'iron-plate', 'rare').apply();
-  await commands.prototypeEdit(1, 'machine', 'electric-furnace').apply();
+  await commands.prototypeEdit(1, selector('recipe'), 'iron-plate', 'rare').apply();
+  await commands.prototypeEdit(1, selector('machine'), 'electric-furnace').apply();
   await commands.setFuel(1, null);
-  await commands.prototypeEdit(2, 'resource', 'iron-ore').apply();
-  await commands.prototypeEdit(3, 'tile', 'lava').apply();
-  await commands.prototypeEdit(4, 'item', 'yumako-seed').apply();
-  await commands.prototypeEdit(5, 'fluid', 'steam').apply();
-  await commands.prototypeEdit(6, 'accumulator', 'accumulator', 'rare').apply();
+  await commands.prototypeEdit(2, selector('resource'), 'iron-ore').apply();
+  await commands.prototypeEdit(3, selector('tile'), 'lava').apply();
+  await commands.prototypeEdit(4, selector('item'), 'yumako-seed').apply();
+  await commands.prototypeEdit(5, selector('fluid'), 'steam').apply();
+  await commands.prototypeEdit(6, selector('accumulator'), 'accumulator', 'rare').apply();
   await commands.setNeighbours(7, 0);
   await commands.setLaunch(8, 'slots');
   await commands.setLaunch(8, {silo: 'small'});
@@ -190,14 +196,14 @@ test('field commands do not scan the document or wrap null, zero and launch pres
   await commands.clearModules(1);
   await assert.rejects(commands.setNeighbours(7, NaN), /有限数值/);
   assert.deepEqual(messages.map(m => m.action.action.mechanic.action), [
-    {'set-recipe': {id: 'iron-plate', quality: 'rare'}},
-    {'set-machine': {id: 'electric-furnace', quality: 'normal'}},
+    {select:{role:'recipe',value:{id: 'iron-plate', quality: 'rare'}}},
+    {select:{role:'machine',value:{id: 'electric-furnace', quality: 'normal'}}},
     {'set-fuel': null},
-    {'set-resource': 'iron-ore'},
-    {'set-tile': 'lava'},
-    {'set-item': {id: 'yumako-seed', quality: 'normal'}},
-    {'set-fluid': 'steam'},
-    {'set-accumulator': {id: 'accumulator', quality: 'rare'}},
+    {select:{role:'resource',value:'iron-ore'}},
+    {select:{role:'tile',value:'lava'}},
+    {select:{role:'item',value:{id: 'yumako-seed', quality: 'normal'}}},
+    {select:{role:'fluid',value:'steam'}},
+    {select:{role:'accumulator',value:{id: 'accumulator', quality: 'rare'}}},
     {'set-neighbours': 0},
     {'set-launch': 'slots'},
     {'set-launch': {silo: 'small'}},
@@ -222,16 +228,16 @@ test('universe lists retain their operations while local and orbital cargo share
   await commands.cloneMechanic(1);
   await commands.reorderMechanic(1, 1);
   await commands.setMechanicEnabled(1, false);
-  await commands.prototypeEdit(9, 'item', 'iron-plate').apply();
-  await commands.prototypeEdit(1, 'item', 'steel-plate').apply();
+  await commands.prototypeEdit(9, selector('item'), 'iron-plate').apply();
+  await commands.prototypeEdit(1, selector('item'), 'steel-plate').apply();
   await commands.removeMechanic(1);
   assert.deepEqual(messages.map(m => m.action.action), [
     {'add-mechanic': {location: {kind:'space'}, mechanic: {kind:'generator'}}},
     {'mechanic-list': {clone: {mechanic:1}}},
     {'mechanic-list': {reorder: {mechanic:1, position:1}}},
     {'mechanic-list': {'set-enabled': {mechanic:1, enabled:false}}},
-    {mechanic: {mechanic:9, action:{'set-item': {id:'iron-plate', quality:'normal'}}}},
-    {mechanic: {mechanic:1, action:{'set-item': {id:'steel-plate', quality:'normal'}}}},
+    {mechanic: {mechanic:9, action:{select:{role:'item',value:{id:'iron-plate', quality:'normal'}}}}},
+    {mechanic: {mechanic:1, action:{select:{role:'item',value:{id:'steel-plate', quality:'normal'}}}}},
     {'mechanic-list': {remove: {mechanic:1}}},
   ]);
   assert.equal(messages[0].scope, 'universe');
@@ -252,7 +258,7 @@ test('new mechanism selection uses the receipt even when the list grows again', 
 
 test('a process selection is one keyed edit, with no separately supplied device or rates', async () => {
   const selected = { provider:'wet', id:'recycle', revision:1 };
-  const initial = { 'set-process':selected };
+  const initial = { select:{role:'process',value:selected} };
   const location = { kind:'planet', name:'nauvis' };
   for (const kind of ['factory', 'universe']) {
     const { host, scope, messages } = fixture();
@@ -263,7 +269,7 @@ test('a process selection is one keyed edit, with no separately supplied device 
       kind === 'universe' ? { location, mechanic } : mechanic);
     const second = { ...selected, id:'{"serial":18446744073709551615,"literal":"}"}' };
     await commands.setProcess(id, second);
-    assert.deepEqual(messages[1].action.action.mechanic, {mechanic:id, action:{'set-process':second}});
+    assert.deepEqual(messages[1].action.action.mechanic, {mechanic:id, action:{select:{role:'process',value:second}}});
     assert.equal(messages.length, 2);
   }
 });

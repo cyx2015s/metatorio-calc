@@ -2,6 +2,7 @@
 //! a host can persist, solve, broadcast, or receive another edit.
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
 use metatorio_runtime::{
     analysis::AnalysisScope,
@@ -119,7 +120,7 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
         let guard = r.edit_guard(P).unwrap();
         let msg = edit(
             u,
-            MechanicAction::SetRecipe(IdWithQuality::new("chip", "rare")),
+            MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new("chip", "rare"))),
         );
         let receipt = r.dispatch_checked(&guard, msg.clone()).unwrap();
         let after = r.state().read_snapshot();
@@ -181,8 +182,11 @@ fn preferred_machine_clamp_and_project_quality_are_one_undoable_request() {
 fn replacing_a_selected_incompatible_machine_preserves_its_grade() {
     for u in [false, true] {
         let mut rt = with_preference("rare");
-        rt.dispatch(edit(u, MechanicAction::SetRecipe("chip".into())))
-            .unwrap();
+        rt.dispatch(edit(
+            u,
+            MechanicAction::Select(SelectionEdit::Recipe("chip".into())),
+        ))
+        .unwrap();
         let selected = row(rt.state().read_scope(P, scope(u)).unwrap());
         assert_eq!(
             selected.machine,
@@ -199,7 +203,9 @@ fn shrinking_a_machine_drops_excess_modules_in_the_same_snapshot() {
         let receipt = r
             .dispatch(edit(
                 u,
-                MechanicAction::SetMachine(IdWithQuality::new("small", "normal")),
+                MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                    "small", "normal",
+                ))),
             ))
             .unwrap();
         assert_eq!(receipt.revision, 1);
@@ -285,7 +291,9 @@ fn invalid_machine_cannot_change_quality_or_trim_to_a_preference() {
             let error = rt
                 .dispatch(edit(
                     universe,
-                    MechanicAction::SetMachine(IdWithQuality::new("fast", "rare")),
+                    MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                        "fast", "rare",
+                    ))),
                 ))
                 .unwrap_err()
                 .to_string();
@@ -301,7 +309,7 @@ fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
     let mut r = runtime();
     let change = edit(
         false,
-        MechanicAction::SetRecipe(IdWithQuality::new("chip", "rare")),
+        MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new("chip", "rare"))),
     );
     r.dispatch(change.clone()).unwrap();
     r.undo().unwrap();
@@ -309,7 +317,9 @@ fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
     let receipt = r
         .dispatch(edit(
             false,
-            MechanicAction::SetMachine(IdWithQuality::new("basic", "normal")),
+            MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                "basic", "normal",
+            ))),
         ))
         .unwrap();
     assert!(!receipt.changed);
@@ -319,7 +329,7 @@ fn unchanged_or_rejected_machine_and_unchanged_limit_do_not_erase_redo() {
     let error = r
         .dispatch(edit(
             false,
-            MechanicAction::SetMachine(IdWithQuality::new("fast", "normal")),
+            MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new("fast", "normal"))),
         ))
         .unwrap_err()
         .to_string();

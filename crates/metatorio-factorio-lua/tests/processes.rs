@@ -5,8 +5,9 @@ use ecs_app::App;
 use metatorio_data::store::PrototypeStore;
 use metatorio_factorio_lua::install_processes;
 use metatorio_games::{Games, select_providers};
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    MechanicAction::SetProcess,
+    MechanicAction::Select,
     factorio::{
         self, ProjectLoader,
         processes::{DualVar, IdWithQuality, Temperature},
@@ -48,9 +49,9 @@ fn load(games: &Games, dump: &Value) -> Result<PrototypeStore, String> {
 }
 
 fn selection(provider: &str, revision: u32, id: &str) -> metatorio_runtime::MechanicAction {
-    serde_json::from_value(json!({"set-process":{
+    serde_json::from_value(json!({"select":{"role":"process","value":{
         "provider":provider, "revision":revision, "id":id
-    }}))
+    }}}))
     .unwrap()
 }
 
@@ -76,7 +77,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
     let basic = load(&games, &dump).unwrap();
     let item = |id: &str| DualVar::Item(id.into());
     for (id, rate, watts) in [("fast", 3., 3e6), ("quiet", 1., 5e5)] {
-        let SetProcess(key) = selection("sorter", 3, id) else {
+        let Select(SelectionEdit::Process(key)) = selection("sorter", 3, id) else {
             unreachable!()
         };
         let mode = key.get(&basic).unwrap();
@@ -95,7 +96,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
         assert!(!mode.net().contains_key(&item("die")));
         assert_eq!(mode.returns(), &[(item("die"), -2. * rate, 2. * rate)]);
     }
-    let SetProcess(fine) = selection("sorter", 3, "quiet-fine") else {
+    let Select(SelectionEdit::Process(fine)) = selection("sorter", 3, "quiet-fine") else {
         unreachable!()
     };
     assert!(fine.get(&basic).is_err());
@@ -110,7 +111,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
         selection("sorter", 4, "quiet-fine"),
         selection("other", 3, "quiet-fine"),
     ] {
-        let SetProcess(key) = action else {
+        let Select(SelectionEdit::Process(key)) = action else {
             unreachable!()
         };
         assert!(key.get(&extended).is_err());
@@ -147,7 +148,7 @@ fn registration_snapshots_code_but_every_import_gets_a_fresh_bounded_view() {
     );
     let games = install(&path).unwrap();
     fs::write(dir.path().join("main.lua"), "error('new revision')").unwrap();
-    let SetProcess(key) = selection("trial", 7, "boil") else {
+    let Select(SelectionEdit::Process(key)) = selection("trial", 7, "boil") else {
         unreachable!()
     };
     for _ in 0..2 {

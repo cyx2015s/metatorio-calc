@@ -1,4 +1,4 @@
-import type { PrototypeField } from "../mechanics/editor";
+import type { Selector } from "../mechanics/editor";
 import { reorderIds } from '../reorder.ts';
 import type { AnalysisScope, LaunchChoice, NewMechanic_Deserialize as NewMechanic, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
@@ -110,21 +110,16 @@ export class MechanicCommands {
 
   /** The same typed action is used for a trial and for its guarded commit.
    * A selector binds a component, never a particular kind of production. */
-  prototypeEdit(mechanic: MechanicId, role: Exclude<PrototypeField, "process">,
+  prototypeEdit(mechanic: MechanicId, field: Exclude<Selector, {role: "process"}>,
     id: string, quality = "normal"): FieldChange {
-    switch (role) {
-      case "recipe": return this.proposal(mechanic, { "set-recipe": { id, quality } });
-      case "machine": return this.proposal(mechanic, { "set-machine": { id, quality } });
-      case "resource": return this.proposal(mechanic, { "set-resource": id });
-      case "item": return this.proposal(mechanic, { "set-item": { id, quality } });
-      case "fluid": return this.proposal(mechanic, { "set-fluid": id });
-      case "tile": return this.proposal(mechanic, { "set-tile": id });
-      case "accumulator": return this.proposal(mechanic, { "set-accumulator": { id, quality } });
-    }
+    const select = field.graded
+      ? { role: field.role, value: { id, quality } }
+      : { role: field.role, value: id };
+    return this.proposal(mechanic, { select });
   }
 
   async setProcess(mechanic: MechanicId, key: ProcessKey) {
-    await this.commitMechanic(mechanic, { "set-process": key });
+    await this.commitMechanic(mechanic, { select: { role: "process", value: key } });
   }
 
   /** 由 Rust 对当前机制分派；null 恢复相应温度字段的默认行为。 */

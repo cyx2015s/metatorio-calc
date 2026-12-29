@@ -2,6 +2,7 @@
 //! table must not turn off force restrictions in solvers or old documents.
 use metatorio_core::{Accessible, DualVar, IdWithQuality, Location};
 use metatorio_data::profile::{context_id, prepare};
+use metatorio_runtime::SelectionEdit;
 #[cfg(feature = "highs")]
 use metatorio_runtime::analysis::{
     AnalysisScope::{Factory, Universe},
@@ -198,8 +199,8 @@ fn disabled_routes_replaced_machines_and_scripted_equipment_are_repairable() {
                 mechanic: LOCAL,
                 kind: MechanicKind::Recipe,
                 fields: vec![
-                    MechanicAction::SetRecipe(recipe.recipe.unwrap().clone()),
-                    MechanicAction::SetMachine(recipe.machine.unwrap().clone()),
+                    MechanicAction::Select(SelectionEdit::Recipe(recipe.recipe.unwrap().clone())),
+                    MechanicAction::Select(SelectionEdit::Machine(recipe.machine.unwrap().clone())),
                     MechanicAction::Module(ModuleAction::ReplaceConfig {
                         config: recipe.modules.unwrap().clone().into(),
                     }),

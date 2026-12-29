@@ -3508,7 +3508,9 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     choice.preset.fields,
-                    [MechanicAction::SetRecipe(IdWithQuality::new(name, quality))]
+                    [MechanicAction::Select(
+                        metatorio_runtime::SelectionEdit::Recipe(IdWithQuality::new(name, quality))
+                    )]
                 );
             }
         }
@@ -5008,11 +5010,11 @@ mod tests {
             let empty = preview_request(app.state(), project, target);
             for (edit, valid) in [
                 (
-                    serde_json::json!({"set-recipe":{"id":"reduce-iron-chloride","quality":"normal"}}),
+                    serde_json::json!({"select":{"role":"recipe","value":{"id":"reduce-iron-chloride","quality":"normal"}}}),
                     true,
                 ),
                 (
-                    serde_json::json!({"set-machine":{"id":"stone-furnace","quality":"normal"}}),
+                    serde_json::json!({"select":{"role":"machine","value":{"id":"stone-furnace","quality":"normal"}}}),
                     false,
                 ),
             ] {
@@ -5168,8 +5170,12 @@ mod tests {
             .row_id(0)
             .unwrap();
         for action in [
-            MechanicAction::SetRecipe(IdWithQuality::new("iron-gear-wheel", "normal")),
-            MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
+            MechanicAction::Select(metatorio_runtime::SelectionEdit::Recipe(
+                IdWithQuality::new("iron-gear-wheel", "normal"),
+            )),
+            MechanicAction::Select(metatorio_runtime::SelectionEdit::Machine(
+                IdWithQuality::new("assembling-machine-1", "normal"),
+            )),
         ] {
             runtime
                 .dispatch(AppMessage::edit(
@@ -6647,11 +6653,13 @@ mod fusion_tests {
                 .iter()
                 .any(
                     |s| s.preset.kind == metatorio_runtime::MechanicKind::FusionGenerator
-                        && s.preset.fields.contains(
-                            &metatorio_runtime::MechanicAction::SetMachine(
-                                metatorio_core::IdWithQuality::from("g")
-                            )
-                        )
+                        && s.preset
+                            .fields
+                            .contains(&metatorio_runtime::MechanicAction::Select(
+                                metatorio_runtime::SelectionEdit::Machine(
+                                    metatorio_core::IdWithQuality::from("g")
+                                )
+                            ))
                 )
         );
         let reactor = prototype_detail(

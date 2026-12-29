@@ -90,13 +90,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
         if (edit.mechanic === 3) return clean;
         return {...clean, machine:normal('assembling-machine-2'), removed_modules:2};
       }
-      if (located) local.recipe = edit.action['set-recipe'];
+      if (located) local.recipe = edit.action.select.value;
       else if (edit.mechanic === 2) Object.assign(generator, {
-        machine:edit.action['set-machine'], fluid:'', input:null,
+        machine:edit.action.select.value, fluid:'', input:null,
       });
-      else if (edit.mechanic === 3) mining.resource = edit.action['set-resource'];
+      else if (edit.mechanic === 3) mining.resource = edit.action.select.value;
       else {
-        ordinary.machine = edit.action['set-machine'];
+        ordinary.machine = edit.action.select.value;
         ordinary.modules.modules.length = 2;
       }
       return { revision: ++g.revision, changed: true, commands: [], created: {}, history: {can_undo:true, can_redo:false} };
@@ -135,7 +135,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
     message: {scope:'edit', action:{project:1, target, action:{mechanic:{mechanic, action}}}},
     expected: {session:'browser', project:1, revision, context_generation:19},
   });
-  const swap = expected(3, {factory:2}, 1, {'set-machine':{id:'assembling-machine-2', quality:'normal'}});
+  const swap = expected(3, {factory:2}, 1, {select:{role:'machine',value:{id:'assembling-machine-2', quality:'normal'}}});
   await machine();
   await page.getByText('确认更换', {exact:true}).waitFor();
   await removed.waitFor();
@@ -204,7 +204,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   // A retained incompatible module is a reason to confirm even at zero removals.
   await select(1, 'transport-belt');
   await page.getByText(/传送带配方不支持保留的产能插件/).first().waitFor();
-  const recipe = expected(3, {universe:2}, 1, {'set-recipe':{id:'transport-belt', quality:'normal'}});
+  const recipe = expected(3, {universe:2}, 1, {select:{role:'recipe',value:{id:'transport-belt', quality:'normal'}}});
   assert.deepEqual((await read()).trials, [swap, swap, swap, swap, recipe]);
   assert.deepEqual((await read()).writes, []);
   assert.equal(await removed.count(), 0);
@@ -241,12 +241,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   assert.deepEqual((await read()).writes, [recipe, machineEdit]);
   await apply.click();
   await published(6);
-  const generatorEdit = expected(5, {factory:2}, 2, {'set-machine':{id:'burner-generator',quality:'normal'}});
+  const generatorEdit = expected(5, {factory:2}, 2, {select:{role:'machine',value:{id:'burner-generator',quality:'normal'}}});
 
   // A safe change keeps the one-step UX, with no quality on a resource.
   await select(3, 'coal');
   await published(7);
-  const miningEdit = expected(6, {factory:2}, 3, {'set-resource':'coal'});
+  const miningEdit = expected(6, {factory:2}, 3, {select:{role:'resource',value:'coal'}});
   const done = await read();
   assert.equal(await apply.count(), 0);
   assert.deepEqual(done.trials.slice(5), [machineEdit, generatorEdit, miningEdit]);

@@ -6,6 +6,7 @@ use metatorio_core::DualVar;
 #[cfg(feature = "highs")]
 use metatorio_games::Request;
 use metatorio_games::{Games, Source};
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::factorio;
 #[cfg(feature = "highs")]
 use metatorio_shell::extensions::select_providers;
@@ -362,7 +363,9 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
                 let mut rows = suggest_for_flow(store, flow);
                 for row in &mut rows {
                     if let Some(id) = row.preset.fields.iter().find_map(|field| match field {
-                        metatorio_runtime::MechanicAction::SetRecipe(id) => Some(id),
+                        metatorio_runtime::MechanicAction::Select(SelectionEdit::Recipe(id)) => {
+                            Some(id)
+                        }
                         _ => None,
                     }) && let Some(recipe) = store.get(PrototypeGroup::Recipe, &id.id)
                         && let Some(note) = recipe.component::<Note>()

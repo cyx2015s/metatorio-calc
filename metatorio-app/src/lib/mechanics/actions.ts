@@ -147,7 +147,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         if (role === "process") return;
         const field = selectors(m.type).find(f => f.role === role);
         const value = m[role];
-        if (!field || value === undefined) return;
+        if (!field || field.role === "process" || value === undefined) return;
         const { catalog, title, label, picker } = field;
         const options = picker === null ? null
           : await mechanicOptions(runtime.previewRequest(scope), mechanic, picker);
@@ -157,7 +157,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
         if (options && !options.names.length) return showNotice("当前目录没有符合条件的" + label);
         const work = role === "recipe" || role === "resource";
         return openSelector(catalog, work ? workTitle(title) : title, async (name, quality) => {
-          const change = commands.prototypeEdit(mechanic, role, name, quality);
+          const change = commands.prototypeEdit(mechanic, field, name, quality);
           if (work || role === "machine") await review(change);
           else await change.apply();
         }, {

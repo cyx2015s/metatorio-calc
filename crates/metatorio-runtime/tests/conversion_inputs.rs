@@ -7,6 +7,7 @@ use metatorio_core::{
     VirtualScienceMechanic,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, FactoryId, MechanicAction, MechanicId, MechanicKind, ProjectId, Runtime,
     ScopeAction, SolveStatus, UniverseId, UniverseSolveStatus,
@@ -202,15 +203,17 @@ fn heat_edits_and_previews_share_the_grade_check_before_commit() {
         grade(Some(-11)),
         grade(Some(-10)),
         grade(Some(-5)),
-        MechanicAction::SetFluid("water".into()),
+        MechanicAction::Select(SelectionEdit::Fluid("water".into())),
     ] {
         assert!(view.preview_local_edit(&store, id, action.clone()).is_err());
         assert!(rt.dispatch(set(action)).is_err());
         assert!(before.is_current(rt.state()));
     }
     rt.dispatch(set(grade(None))).unwrap();
-    rt.dispatch(set(MechanicAction::SetFluid("water".into())))
-        .unwrap();
+    rt.dispatch(set(MechanicAction::Select(SelectionEdit::Fluid(
+        "water".into(),
+    ))))
+    .unwrap();
     rt.dispatch(set(grade(Some(100)))).unwrap();
 }
 
@@ -294,7 +297,7 @@ fn a_catalog_change_reports_only_active_conflicts_and_allows_repair() {
         };
         assert_eq!(issues(&rt).len(), 1);
         assert_eq!(issues(&rt)[0].mechanic, id);
-        let action = MechanicAction::SetItem("fuel".into());
+        let action = MechanicAction::Select(SelectionEdit::Item("fuel".into()));
         let saved = rt.state().read_snapshot();
         let old = saved.scope(P, scope).unwrap();
         let preview = old.preview_local_edit(&store, id, action.clone()).unwrap();

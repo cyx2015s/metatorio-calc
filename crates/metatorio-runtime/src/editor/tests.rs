@@ -1,4 +1,5 @@
 use super::*;
+use crate::SelectionEdit;
 use crate::{
     MechanicAction,
     prototype::{DeviceControls, EQUIPMENT, EditorTarget, Inlet},
@@ -24,24 +25,26 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
         let row = kind.defaults().unwrap();
         let values = serde_json::to_value(row.values::<ActivityKind>()).unwrap();
         assert!(row.valid_shape());
-        for (role, present) in [
-            (Machine, row.machine.is_some() && row.process.is_none()),
-            (Recipe, row.recipe.is_some()),
-            (Process, row.process.is_some()),
-            (Resource, row.resource.is_some()),
-            (Fluid, row.fluid.is_some()),
-            (Item, row.item.is_some()),
-            (Accumulator, row.accumulator.is_some()),
-            (Tile, row.tile.is_some()),
-        ] {
-            assert_eq!(has(role), usize::from(present), "{kind:?} {role:?}");
+        // Inspect the serialized component map rather than repeating the
+        // prototype role roster. A new column needs either a single selector
+        // or an explicit check for its dedicated control below.
+        let mut unmatched = values.as_object().unwrap().clone();
+        unmatched.remove("type");
+        if unmatched.contains_key("process") {
+            assert!(unmatched.remove("machine").is_some());
         }
         for field in &template.selectors {
-            let role = serde_json::to_value(field.role).unwrap();
-            assert!(
-                values.get(role.as_str().unwrap()).is_some(),
+            let key = serde_json::to_value(field.role).unwrap();
+            let role = key.as_str().unwrap();
+            let selection = unmatched
+                .remove(role)
+                .unwrap_or_else(|| panic!("missing or duplicate selector {kind:?} {role}"));
+            assert_eq!(
+                field.graded,
+                selection.get("quality").is_some(),
                 "{kind:?} {role}"
             );
+            assert!(!field.label.is_empty() && !field.title.is_empty());
         }
         for (name, present) in [
             ("input", row.input.is_some()),
@@ -52,8 +55,12 @@ fn every_declared_selector_has_a_role_and_every_prototype_role_has_one_editor() 
             ("launch", row.launch.is_some()),
             ("neighbours", row.neighbours.is_some()),
         ] {
-            assert_eq!(values.get(name).is_some(), present, "{kind:?} {name}");
+            assert_eq!(unmatched.remove(name).is_some(), present, "{kind:?} {name}");
         }
+        assert!(
+            unmatched.is_empty(),
+            "missing editors for {kind:?} {unmatched:?}"
+        );
         if row.fuel == Some(&None) {
             assert!(
                 values.get("fuel").unwrap().is_null(),
@@ -85,6 +92,18 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
             content,
         };
         let actual = serde_json::to_value(row.editor_row()).unwrap();
+        // A selector retained from a different row must not decompose
+        // a provider tuple or write an absent prototype column.
+        for field in forms().iter().flat_map(|f| &f.selectors) {
+            let offered = form.selectors.iter().any(|s| field.role == s.role);
+            assert_eq!(
+                field.reference(row).is_some(),
+                offered && field.role != PrototypeRole::Process,
+                "{:?} {:?}",
+                form.kind,
+                field.role,
+            );
+        }
         for field in &form.selectors {
             let role = serde_json::to_value(field.role).unwrap();
             let name = role.as_str().unwrap();
@@ -98,14 +117,19 @@ fn each_reference_reads_the_live_slot_and_constructs_a_typed_edit() {
                 Some(Reference::Graded(current, write)) => (json!(current), write(item.clone())),
             };
             assert_eq!(before, *expected);
-            let key = format!("set-{name}");
             let edit = serde_json::to_value(after).unwrap();
             let answer = if expected.is_string() {
                 json!("fresh")
             } else {
                 json!(item)
             };
-            assert_eq!(edit[&key], answer, "{:?} {name}", form.kind);
+            assert_eq!(
+                edit,
+                json!({"select":{"role":name,"value":answer}}),
+                "{:?} {name}",
+                form.kind
+            );
+            serde_json::from_value::<MechanicAction>(edit).unwrap();
         }
     }
 }
@@ -164,7 +188,7 @@ fn device_picker_and_edit_accept_exactly_the_physical_family() {
         assert_eq!(names, accepted, "{kind:?}");
         for entity in store.group(PrototypeGroup::Entity) {
             let name = entity.name.as_str();
-            let action = MechanicAction::SetMachine(IdWithQuality::from(name));
+            let action = MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::from(name)));
             assert_eq!(
                 validate_mechanic_site(&store, kind, &action).is_ok(),
                 accepted.contains(&name),
@@ -237,6 +261,10 @@ fn a_selected_device_can_disable_part_of_a_layout_without_dropping_the_role() {
     assert!(!a.fluid && !a.input && a.fuel.is_none());
     let b = limits(Generator, "engine");
     assert!(b.fluid && b.input && !b.output);
+    assert_eq!(b.fixed_fluid.as_deref(), Some("steam"));
+    assert_eq!(a.fixed_fluid, None);
+    assert!(form(Reactor.into()).unwrap().allows_fluid_fuel);
+    assert!(!form(FusionReactor.into()).unwrap().allows_fluid_fuel);
     let hot = limits(Boiler, "inside");
     assert!(hot.fluid && hot.input && hot.output && hot.heat.is_none());
     let pipe = limits(Boiler, "pipe");

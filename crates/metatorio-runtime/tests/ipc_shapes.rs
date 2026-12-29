@@ -121,7 +121,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
                 "action": {
                     "mechanic": {
                         "mechanic": mechanic,
-                        "action": {"set-recipe":{ "id": "iron-gear-wheel", "quality": "normal" }}
+                        "action": {"select":{"role":"recipe","value":{ "id": "iron-gear-wheel", "quality": "normal" }}}
                     }
                 }
             }
@@ -137,7 +137,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
                 "action": {
                     "mechanic": {
                         "mechanic": mechanic,
-                        "action": {"set-machine":{ "id": "assembling-machine-1", "quality": "normal" }}
+                        "action": {"select":{"role":"machine","value":{ "id": "assembling-machine-1", "quality": "normal" }}}
                     }
                 }
             }

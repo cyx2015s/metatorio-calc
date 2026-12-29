@@ -9,6 +9,7 @@ use metatorio_data::{
     profile::{context_id, materialize},
     store::PrototypeStore,
 };
+use metatorio_runtime::SelectionEdit;
 #[cfg(feature = "highs")]
 use metatorio_runtime::analysis::{
     AnalysisQuery, Budget, Indicator, LinearIndicator, LinearTerm, Measure,
@@ -204,9 +205,9 @@ fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
             rt.dispatch(edit(
                 scope,
                 if recipe == "basic" {
-                    MechanicAction::SetRecipe("advanced".into())
+                    MechanicAction::Select(SelectionEdit::Recipe("advanced".into()))
                 } else {
-                    MechanicAction::SetMachine("oil-refinery".into())
+                    MechanicAction::Select(SelectionEdit::Machine("oil-refinery".into()))
                 },
             ))
             .unwrap();
@@ -254,8 +255,14 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
     }
     let before = rt.state().checkpoint();
     for scope in [Factory(F), Universe(U)] {
-        rejected(rt.dispatch(edit(scope, MechanicAction::SetRecipe("basic".into()))));
-        rejected(rt.dispatch(edit(scope, MechanicAction::SetMachine("fixed".into()))));
+        rejected(rt.dispatch(edit(
+            scope,
+            MechanicAction::Select(SelectionEdit::Recipe("basic".into())),
+        )));
+        rejected(rt.dispatch(edit(
+            scope,
+            MechanicAction::Select(SelectionEdit::Machine("fixed".into())),
+        )));
     }
     let obsolete = runtime("basic", "oil-refinery", true, false);
     let saved = obsolete.state().read_project(P).unwrap();
@@ -276,8 +283,12 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
             mechanic: U_ROW,
             kind: MechanicKind::Recipe,
             fields: vec![
-                MechanicAction::SetRecipe(old.components().recipe.unwrap().clone()),
-                MechanicAction::SetMachine(old.components().machine.unwrap().clone()),
+                MechanicAction::Select(SelectionEdit::Recipe(
+                    old.components().recipe.unwrap().clone(),
+                )),
+                MechanicAction::Select(SelectionEdit::Machine(
+                    old.components().machine.unwrap().clone(),
+                )),
             ],
         },
     ))));

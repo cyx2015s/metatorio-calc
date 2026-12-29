@@ -405,8 +405,8 @@ async function verifyReferenceProviders(browser, url, useDefault) {
       if (cmd === 'suggest') {
         const index = reads.recommend.push(args.provider);
         if (index === 1) await new Promise(resolve => { window.finishOld = resolve; });
-        return [{kind:'recipe', name:'iron-plate', role:'producer', note:args.provider + ' #' + index,
-          initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}];
+        return [{name:'iron-plate', role:'producer', note:args.provider + ' #' + index,
+          preset:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}];
       }
       return raw(cmd,args);
     };

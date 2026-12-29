@@ -113,7 +113,6 @@
   const primary = $derived(mechanicPrimary(entry.mechanic, runtime.processes));
   const primaryName = $derived(primary.name);
   let machineName = $derived(entry.mechanic.machine?.id ?? "");
-  let fluidName = $derived(entry.mechanic.fluid ?? "");
 
   // An equipment lookup is shared across visible rows. A fixed process
   // consumes an entire selection and never opens an unrelated machine picker.
@@ -158,11 +157,13 @@
   let primaryLabel = $derived(primary.mode ?? (primaryName ? runtime.localizedName(primary.kind, primaryName) : ""));
   const neighbourEstimate = $derived(
     fields.neighbours
-      ? (runtime.projectFor(actions.commands.scope)?.settings.reactor_neighbours?.[primaryName] ?? 3)
-      : 3,
+      ? (runtime.projectFor(actions.commands.scope)?.settings.reactor_neighbours?.[primaryName] ?? fields.defaultNeighbours)
+      : undefined,
   );
   let machineLabel = $derived(machineName ? runtime.localizedName(machineKind(kind), machineName) : "");
-  let fluidLabel = $derived(fluidName ? runtime.localizedName("fluid", fluidName) : "");
+  const fluidLabel = $derived(fields.workingFluid
+    ? runtime.localizedName("fluid", fields.workingFluid) + (fields.inheritsFluid ? "（设备默认）" : "")
+    : "");
 
   /** 燃料显示名：Fuel::Item → 物品（带品质），Fuel::Fluid → 流体。 */
   function fuelLabel(fuel: import("$lib/runtime/types").Fuel | null | undefined): string {
@@ -257,7 +258,7 @@
           </SecondaryMenu>
         {:else}
           {@const value = selected(entry.mechanic, picker.role)}
-          {@const name = typeof value === "string" ? value : value?.id}
+          {@const name = picker.role === "fluid" ? fields.workingFluid : typeof value === "string" ? value : value?.id}
           {@const quality = typeof value === "object" ? value.quality : undefined}
           {@const unused = picker.role === "accumulator" && fields.accumulator === "unused"}
           {@const label = unused ? picker.title + '（持续日照，不参与配平）'
@@ -333,10 +334,7 @@
           {#if fields.input || fields.output || fields.neighbours || fields.accumulator}
             <div class="row2">
               {#if fields.fluid && entry.mechanic.machine}
-                <button class="icon-btn" class:empty={!fluidName} aria-label={`流体：${fluidLabel || "未选择"} · 点击更换`} onclick={() => onPick("fluid")}>
-                  <HoverIcon type="fluid" name={fluidName || "fluid"} size={24} detailKind={fluidName ? "fluid" : undefined} hint={fluidName ? "点击更换流体" : undefined} />
-                </button>
-                <span class="sub">{fluidLabel || "选择流体"}</span>
+                <span class="sub">工质 · {fluidLabel || "未选择"}</span>
               {/if}
               {#if fields.input}
                 {@const fixedFluid = !fields.fluid}
@@ -353,7 +351,7 @@
                   output => ({output}), "最高")}
               {/if}
               {#if fields.neighbours}
-                <label class="sub temp" title="相邻反应堆数量；留空继承项目估计">
+                <label class="sub temp" title="相邻反应堆数量，留空继承当前工厂的估计">
                   相邻
                   <input
                     type="number"
@@ -361,11 +359,11 @@
                     max="255"
                     step="1"
                     aria-label="反应堆邻居数"
-                    placeholder={`项目估计 ${neighbourEstimate}`}
+                    placeholder={`继承 ${neighbourEstimate}`}
                     value={entry.mechanic.neighbours ?? ""}
                     onfocus={focusNumber}
                     oninput={event => event.currentTarget.setCustomValidity(
-                      underflowed(event.currentTarget) ? "相邻数必须为 0–255 的整数，或留空继承项目估计" : "")}
+                      underflowed(event.currentTarget) ? "相邻数必须为 0–255 的整数，或留空继承工厂设置" : "")}
                     onchange={event => saveNumber(event.currentTarget, () => entry.mechanic.neighbours,
                       (commands, n) => commands.setNeighbours(entry.id, n))}
                   />

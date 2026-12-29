@@ -3,6 +3,7 @@ use metatorio_core::{
     Flow, ItemFuelMechanic, Location, Temperature, expand::expand_one, mechanic::MechanicComponents,
 };
 use metatorio_games::{Games, Preference, Provider};
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, FactoryAction, FactoryId, ProjectId, TemperatureEdit, UniverseAction, UniverseId,
     analysis::AnalysisScope, solve::add_conversion_flows,
@@ -273,7 +274,10 @@ fn equipment_uses_real_inlets_not_rated_temperature_or_filter_alone() {
     for name in ["hot", "fusion", "rated"] {
         let hit = pick(&high, name, "consumer").unwrap();
         assert!(hit.note.as_ref().unwrap().contains("500"));
-        assert_eq!(hit.preset.fields[0], Field::SetMachine(name.into()));
+        assert_eq!(
+            hit.preset.fields[0],
+            Field::Select(SelectionEdit::Machine(name.into()))
+        );
         assert!(
             hit.preset
                 .fields
@@ -363,7 +367,10 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
     );
     let partial = pick(&two, "missing", "consumer").unwrap();
     assert!(partial.note.as_ref().unwrap().contains("原型不完整"));
-    assert_eq!(partial.preset.fields, [Field::SetMachine("missing".into())]);
+    assert_eq!(
+        partial.preset.fields,
+        [Field::Select(SelectionEdit::Machine("missing".into()))]
+    );
     let five = at(500);
     let estimate = pick(&five, "core", "producer")
         .unwrap()
@@ -379,7 +386,7 @@ fn a_fusion_temperature_depends_on_the_actual_neighbour_choice() {
     assert_eq!(
         hot.preset.fields,
         [
-            Field::SetMachine("core".into()),
+            Field::Select(SelectionEdit::Machine("core".into())),
             Field::SetNeighbours(Some(4)),
         ]
     );
@@ -428,8 +435,8 @@ fn an_open_generator_must_select_a_working_inlet_even_for_an_exhaust_query() {
     assert_eq!(
         direct.preset.fields,
         [
-            Field::SetMachine("open".into()),
-            Field::SetFluid("steam".into()),
+            Field::Select(SelectionEdit::Machine("open".into())),
+            Field::Select(SelectionEdit::Fluid("steam".into())),
             Field::SetTemperature(TemperatureEdit::Input(Some(165.into()))),
         ]
     );
@@ -445,8 +452,8 @@ fn an_open_generator_must_select_a_working_inlet_even_for_an_exhaust_query() {
     assert_eq!(
         sink.preset.fields,
         [
-            Field::SetMachine("open".into()),
-            Field::SetFluid("steam".into())
+            Field::Select(SelectionEdit::Machine("open".into())),
+            Field::Select(SelectionEdit::Fluid("steam".into()))
         ]
     );
     replay(
@@ -512,7 +519,7 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0].preset,
-        NewMechanic::new(Kind::ItemFuel).with(Field::SetItem("coal".into()))
+        NewMechanic::new(Kind::ItemFuel).with(Field::Select(SelectionEdit::Item("coal".into())))
     );
     let original = games.select::<Recommendations>(Some("catalog")).unwrap();
     assert_eq!((original.provider)(&store, flow).unwrap().len(), 2);
@@ -616,7 +623,9 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
         ("exhaust", "consumer"),
     ] {
         let choice = pick(&suggestions, &format!("screen/{id}@1"), role).unwrap();
-        assert!(matches!(choice.preset.fields.as_slice(), [Field::SetProcess(key)] if key.id==id));
+        assert!(
+            matches!(choice.preset.fields.as_slice(), [Field::Select(SelectionEdit::Process(key))] if key.id==id)
+        );
         assert!(choice.note.as_deref().unwrap().contains("返还"));
     }
     assert!(

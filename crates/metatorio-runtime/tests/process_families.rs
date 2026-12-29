@@ -12,10 +12,11 @@ use ecs_app::App;
 use metatorio_core::{
     Context, DualVar, GameState, LocalActivity, LocatedDualVar, Location, Process, ProcessKey,
     Processes,
-    expand::{expand, port_flows},
+    expand::{expand, port_flows, port_flows_components},
 };
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Preference, Provider, Source};
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     analysis::{Budget, Indicator},
     factorio::{
@@ -282,7 +283,7 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         factory: F,
         action: FactoryAction::AddMechanic(NewMechanic {
             kind: MechanicKind::Process,
-            fields: vec![MechanicAction::SetProcess(key("quiet"))],
+            fields: vec![MechanicAction::Select(SelectionEdit::Process(key("quiet")))],
         }),
     };
     let id = rt.dispatch(add).unwrap().created.mechanics[0];
@@ -296,11 +297,13 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
             },
         )
     };
-    rt.dispatch(edit(MechanicAction::SetProcess(key("fast"))))
-        .unwrap();
+    rt.dispatch(edit(MechanicAction::Select(SelectionEdit::Process(key(
+        "fast",
+    )))))
+    .unwrap();
     for action in [
-        MechanicAction::SetMachine("press".into()),
-        MechanicAction::SetProcess(key("bogus")),
+        MechanicAction::Select(SelectionEdit::Machine("press".into())),
+        MechanicAction::Select(SelectionEdit::Process(key("bogus"))),
     ] {
         assert!(rt.dispatch(edit(action)).is_err());
     }
@@ -313,8 +316,8 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
                 mechanic: id,
                 kind: MechanicKind::Process,
                 fields: vec![
-                    MechanicAction::SetProcess(key("quiet")),
-                    MechanicAction::SetProcess(key("fast"))
+                    MechanicAction::Select(SelectionEdit::Process(key("quiet"))),
+                    MechanicAction::Select(SelectionEdit::Process(key("fast")))
                 ],
             })
         ))

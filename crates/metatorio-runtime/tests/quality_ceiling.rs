@@ -2,6 +2,7 @@
 //! an unrelated toggle happens to reconcile the same configuration.
 use metatorio_core::{Accessible, DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
 use serde_json::json;
@@ -508,7 +509,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
         for local in [false, true] {
             let mut r = implicit_runtime(universe, local);
             let original = r.state().read_snapshot();
-            let action = MechanicAction::SetMachine(q("assembler", "normal"));
+            let action = MechanicAction::Select(SelectionEdit::Machine(q("assembler", "normal")));
             let mechanic = MechanicId(6);
             let edit = if universe {
                 AppMessage::edit(P, UniverseId(5), ScopeAction::Mechanic { mechanic, action })
@@ -819,7 +820,7 @@ fn offline_rows_history_and_bulk_changes_invalidate_project_quality() {
             UniverseId(5),
             ScopeAction::Mechanic {
                 mechanic: MechanicId(6),
-                action: MechanicAction::SetMachine(q("assembler", quality)),
+                action: MechanicAction::Select(SelectionEdit::Machine(q("assembler", quality))),
             },
         )
     };

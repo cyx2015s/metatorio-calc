@@ -49,7 +49,8 @@
     const label = selection
       ? [selection.mode, runtime.localizedName(selection.catalog, selection.name)].filter(Boolean).join(" · ")
       : candidate.name;
-    const process = candidate.preset.fields.find(f => f["set-process"])?.["set-process"];
+    const choice = candidate.preset.fields.find(f => f.select?.role === "process")?.select;
+    const process = choice?.role === "process" ? choice.value : undefined;
     const named = candidate.name !== selection?.name && (!process || candidate.name !== processLabel(process));
     const details = presetDetails(candidate, selection?.field, (kind, id) => runtime.localizedName(kind, id));
     return { candidate, selection, label, named, details, unavailable: !!process && !selection };

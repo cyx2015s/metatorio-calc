@@ -1,4 +1,5 @@
 use super::*;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, ApplicationAction, FactoryAction, HistoryAction, ScopeAction, TableAction,
 };
@@ -24,8 +25,8 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
     let f = AnalysisScope::Factory(FactoryId(2));
     let u = AnalysisScope::Universe(UniverseId(2));
     let id = MechanicId(3);
-    let machine = Field::SetMachine("assembling-machine-2".into());
-    let recipe = Field::SetRecipe("transport-belt".into());
+    let machine = Field::Select(SelectionEdit::Machine("assembling-machine-2".into()));
+    let recipe = Field::Select(SelectionEdit::Recipe("transport-belt".into()));
     let (view, guard) = {
         let mut rt = state.runtime.lock().unwrap();
         // Direct mount intentionally exercises matching numeric IDs. A
@@ -73,9 +74,12 @@ async fn local_edit_preview_uses_the_published_row_and_never_commits_it() {
         "{issue}"
     );
     assert!(
-        trial(f, &Field::SetMachine("solar-panel".into()))
-            .await
-            .is_err()
+        trial(
+            f,
+            &Field::Select(SelectionEdit::Machine("solar-panel".into()))
+        )
+        .await
+        .is_err()
     );
     assert!(
         crate::app::preview_local_edit(
@@ -960,7 +964,7 @@ async fn field_choices_share_the_world_even_before_expansion_and_page_before_del
     let modules = || read(json!({"project":1,"factory":2,"mechanic":3,"picker":"module"}));
     assert_eq!(payload(modules().await.unwrap())["options"], Value::Null);
     let message = json!({"scope":"edit","action":{"project":1,"target":{"factory":2},
-        "action":{"mechanic":{"mechanic":3,"action":{"set-machine":{"id":"assembling-machine-2","quality":"normal"}}}}}});
+        "action":{"mechanic":{"mechanic":3,"action":{"select":{"role":"machine","value":{"id":"assembling-machine-2","quality":"normal"}}}}}}});
     let send = |id| {
         mcp.dispatch(params(
             json!({"message":message,"expected":full["edit_guard"],"request_id":id}),

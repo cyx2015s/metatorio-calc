@@ -2760,6 +2760,7 @@ pub fn apply_environment_to_game_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SelectionEdit;
     use crate::document::{MechanicKind, RecipeProductivity};
     #[cfg(feature = "highs")]
     use crate::message::ExternalInputAction;
@@ -3923,10 +3924,10 @@ mod tests {
                 factory_id,
                 crate::ScopeAction::Mechanic {
                     mechanic: mechanic_id,
-                    action: MechanicAction::SetRecipe(IdWithQuality::new(
+                    action: MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new(
                         "iron-gear-wheel",
                         "normal",
-                    )),
+                    ))),
                 },
             ))
             .unwrap();
@@ -3936,10 +3937,10 @@ mod tests {
                 factory_id,
                 crate::ScopeAction::Mechanic {
                     mechanic: mechanic_id,
-                    action: MechanicAction::SetMachine(IdWithQuality::new(
+                    action: MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
                         "assembling-machine-1",
                         "normal",
-                    )),
+                    ))),
                 },
             ))
             .unwrap();
@@ -4014,9 +4015,8 @@ mod tests {
                 factory,
                 crate::ScopeAction::Mechanic {
                     mechanic,
-                    action: MechanicAction::SetRecipe(metatorio_core::IdWithQuality::new(
-                        "iron-gear-wheel",
-                        "normal",
+                    action: MechanicAction::Select(SelectionEdit::Recipe(
+                        metatorio_core::IdWithQuality::new("iron-gear-wheel", "normal"),
                     )),
                 },
             ))
@@ -4027,9 +4027,8 @@ mod tests {
                 factory,
                 crate::ScopeAction::Mechanic {
                     mechanic,
-                    action: MechanicAction::SetMachine(metatorio_core::IdWithQuality::new(
-                        "assembling-machine-1",
-                        "normal",
+                    action: MechanicAction::Select(SelectionEdit::Machine(
+                        metatorio_core::IdWithQuality::new("assembling-machine-1", "normal"),
                     )),
                 },
             ))
@@ -4111,8 +4110,14 @@ mod tests {
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [
-            MechanicAction::SetRecipe(IdWithQuality::new("iron-gear-wheel", "normal")),
-            MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
+            MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new(
+                "iron-gear-wheel",
+                "normal",
+            ))),
+            MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                "assembling-machine-1",
+                "normal",
+            ))),
         ] {
             runtime
                 .dispatch(AppMessage::edit(
@@ -4390,8 +4395,14 @@ mod tests {
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [
-            MechanicAction::SetRecipe(IdWithQuality::new("iron-gear-wheel", "normal")),
-            MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
+            MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new(
+                "iron-gear-wheel",
+                "normal",
+            ))),
+            MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                "assembling-machine-1",
+                "normal",
+            ))),
         ] {
             runtime
                 .dispatch(AppMessage::edit(
@@ -4618,8 +4629,14 @@ mod tests {
             .unwrap();
         let mechanic = factory_rows(&runtime, project, factory).row(0).id;
         for action in [
-            MechanicAction::SetRecipe(IdWithQuality::new("iron-gear-wheel", "normal")),
-            MechanicAction::SetMachine(IdWithQuality::new("assembling-machine-1", "normal")),
+            MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new(
+                "iron-gear-wheel",
+                "normal",
+            ))),
+            MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(
+                "assembling-machine-1",
+                "normal",
+            ))),
         ] {
             runtime
                 .dispatch(AppMessage::edit(

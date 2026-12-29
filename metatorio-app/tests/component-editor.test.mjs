@@ -26,7 +26,7 @@ test('primary icons, picker slots and new row menus share the generated registry
         row.machine = rated('fixed');
         row.process = {provider: 'peer', id: 'flow', revision: 1};
       } else {
-        row[selector.role] = ['tile','resource','fluid'].includes(selector.role) ? '' : rated(selector.role);
+        row[selector.role] = selector.graded ? rated(selector.role) : '';
       }
       if (selector.role === 'machine') assert.equal(machineKind(row.type), selector.catalog);
       assert.notEqual(selected(row, selector.role), undefined);
@@ -175,4 +175,28 @@ test('a process tile contributes its native fluid alias without scanning for unr
   assert.equal(picker.matching({},'lake brine 卤水').length,1);
   const noScan = { [Symbol.iterator]() { throw Error('unexpected catalog walk'); } };
   indexProcesses([{...mode,tile:null}],localize,noScan);
+});
+
+test('a fixed working fluid is displayed as inherited without updating the persisted reference', () => {
+  const base = {type:'boiler', machine:rated('kettle'), fluid:'', input:null, output:null, heat:null, fuel:null};
+  const known = installed({fluid:true, input:true, fixed_fluid:'water'});
+  const inferred = controls(base, known, false);
+  assert.equal(base.fluid, '');
+  assert.equal(inferred.workingFluid, 'water');
+  assert(inferred.inheritsFluid);
+  assert.deepEqual(roles(inferred), ['machine','fluid']);
+  const explicit = controls({...base,fluid:'steam'}, known, false);
+  assert.equal(explicit.workingFluid, 'steam');
+  assert(!explicit.inheritsFluid);
+  assert.equal(controls(base, null, false).workingFluid, undefined);
+});
+
+test('a missing prototype does not turn a dedicated burner into a fluid port', () => {
+  for (const type of ['reactor','fusion-reactor']) {
+    const row = {type,machine:rated('missing'),neighbours:null,fuel:{kind:'fluid', fluid:'oil',temperature:80}};
+    const config = controls(row, null, false);
+    assert.equal(config.fuelTemperature, type === 'reactor');
+    assert(config.settings, 'the old fuel can still be cleared');
+    assert.equal(config.defaultNeighbours, 3);
+  }
 });

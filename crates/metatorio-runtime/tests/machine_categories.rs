@@ -1,6 +1,7 @@
 //! Manual, automatic and imported configurations share physical eligibility.
 use metatorio_core::{Context, GameState, IdWithQuality, expand::expand_components};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 
@@ -171,7 +172,7 @@ fn explicit_machine_choices_and_manual_picker_share_the_same_physical_pairs() {
                     target,
                     ScopeAction::Mechanic {
                         mechanic,
-                        action: MechanicAction::SetMachine(machine.into()),
+                        action: MechanicAction::Select(SelectionEdit::Machine(machine.into())),
                     },
                 ));
                 if expected.contains(&machine) {
@@ -204,7 +205,7 @@ fn disabled_incompatible_row_rejects_an_invalid_reselection_and_can_be_repaired(
             F,
             ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
-                action: MechanicAction::SetMachine(machine.into()),
+                action: MechanicAction::Select(SelectionEdit::Machine(machine.into())),
             },
         )
     };
@@ -228,7 +229,7 @@ fn editor_preserves_the_unmatched_row_and_replaces_only_with_a_compatible_machin
             F,
             ScopeAction::Mechanic {
                 mechanic: MechanicId(4),
-                action: MechanicAction::SetRecipe(IdWithQuality::from(name)),
+                action: MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::from(name))),
             },
         )
     };

@@ -236,7 +236,7 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
         .unwrap();
     send(
         &mut runtime,
-        json!({"mechanic":{"mechanic":m,"action":{"set-item":{"id":"copper","quality":"normal"}}}}),
+        json!({"mechanic":{"mechanic":m,"action":{"select":{"role":"item","value":{"id":"copper","quality":"normal"}}}}}),
     );
     send(
         &mut runtime,
@@ -259,7 +259,7 @@ fn universe_editor_commands_clone_and_transfer_edits_are_undoable_and_scoped() {
     assert_eq!(before.scope(p, scope).unwrap().len(), 1);
     let expected = before.export_document();
     assert_eq!(expected.projects[0].factories[0], initial.factories[0]);
-    let invalid:AppMessage=serde_json::from_value(json!({"scope":"edit","action":{"project":p,"target": scope,"action":{"mechanic":{"mechanic":m,"action":{"set-item":{"id":"missing","quality":"normal"}}}}}})).unwrap();
+    let invalid:AppMessage=serde_json::from_value(json!({"scope":"edit","action":{"project":p,"target": scope,"action":{"mechanic":{"mechanic":m,"action":{"select":{"role":"item","value":{"id":"missing","quality":"normal"}}}}}}})).unwrap();
     assert!(runtime.dispatch(invalid).is_err());
     assert!(before.is_current(runtime.state()));
     assert_eq!(runtime.state().read_snapshot().export_document(), expected);

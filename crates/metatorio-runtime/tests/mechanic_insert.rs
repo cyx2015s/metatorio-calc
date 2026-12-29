@@ -2,6 +2,7 @@
 //! machine selection and any change to the implicit quality ceiling.
 use metatorio_core::{IdWithQuality, Location};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{analysis::AnalysisScope, *};
 use serde_json::json;
 
@@ -78,7 +79,7 @@ fn preset(
 }
 
 fn choose() -> MechanicAction {
-    MechanicAction::SetRecipe(IdWithQuality::new("stamp", "rare"))
+    MechanicAction::Select(SelectionEdit::Recipe(IdWithQuality::new("stamp", "rare")))
 }
 
 #[test]
@@ -172,7 +173,7 @@ fn initial_machine_preserves_effective_preference_quality_on_a_blank_row() {
         rt.dispatch(create(
             owner,
             location,
-            MechanicAction::SetRecipe("stamp".into()),
+            MechanicAction::Select(SelectionEdit::Recipe("stamp".into())),
         ))
         .unwrap();
         let scope = rt.state().read_scope(P, owner).unwrap();
@@ -197,7 +198,7 @@ fn failed_selection_neither_publishes_a_blank_nor_consumes_its_key() {
         let invalid = create(
             scope,
             location.clone(),
-            MechanicAction::SetItem(IdWithQuality::from("gear")),
+            MechanicAction::Select(SelectionEdit::Item(IdWithQuality::from("gear"))),
         );
         assert!(rt.dispatch_checked(&guard, invalid).is_err());
         // A wrong location shape is now impossible to construct in Rust.
@@ -238,11 +239,23 @@ fn a_preset_is_atomic_and_explicit_devices_override_preferences_in_either_order(
         let pinned = rt.state().checkpoint();
         let guard = rt.edit_guard(P).unwrap();
         let device = IdWithQuality::new("fast", "rare");
-        let machine = SetMachine(device.clone());
+        let machine = Select(SelectionEdit::Machine(device.clone()));
         for fields in [
-            vec![machine.clone(), choose(), SetItem("gear".into())],
-            vec![choose(), machine.clone(), SetMachine("first".into())],
-            vec![choose(), machine.clone(), SetRecipe("stamp".into())],
+            vec![
+                machine.clone(),
+                choose(),
+                Select(SelectionEdit::Item("gear".into())),
+            ],
+            vec![
+                choose(),
+                machine.clone(),
+                Select(SelectionEdit::Machine("first".into())),
+            ],
+            vec![
+                choose(),
+                machine.clone(),
+                Select(SelectionEdit::Recipe("stamp".into())),
+            ],
         ] {
             let bad = preset(scope, site.clone(), fields);
             assert!(rt.dispatch_checked(&guard, bad).is_err());

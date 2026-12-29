@@ -1,6 +1,7 @@
 //! A whole module paste is one transaction, including all beacon rows.
 use metatorio_core::{BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     analysis::AnalysisScope,
     settings::fields::{EnumerateBeacons, QualityLimit},
@@ -572,13 +573,19 @@ fn recipe_permissions_and_receivers_belong_to_the_current_target() {
             },
         )
     };
-    rt.dispatch(set(MechanicAction::SetRecipe(normal("locked"))))
-        .unwrap();
+    rt.dispatch(set(MechanicAction::Select(SelectionEdit::Recipe(normal(
+        "locked",
+    )))))
+    .unwrap();
     reject(&mut rt, replace(3, config()));
-    rt.dispatch(set(MechanicAction::SetRecipe(normal("part"))))
-        .unwrap();
-    rt.dispatch(set(MechanicAction::SetMachine(normal("sealed"))))
-        .unwrap();
+    rt.dispatch(set(MechanicAction::Select(SelectionEdit::Recipe(normal(
+        "part",
+    )))))
+    .unwrap();
+    rt.dispatch(set(MechanicAction::Select(SelectionEdit::Machine(normal(
+        "sealed",
+    )))))
+    .unwrap();
     let mut modules = config();
     modules.beacons.clear();
     reject(&mut rt, replace(3, modules));
