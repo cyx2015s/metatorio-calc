@@ -3,8 +3,26 @@
 //! cancellation registry used by their other long-running tasks.
 
 use metatorio_games::{Games, host::DocumentHost};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 pub mod commands;
+
+type Choose = dyn Fn(&str, &str, bool) -> Result<Option<PathBuf>, String> + Send + Sync;
+
+/// Optional per-app override for the native companion dialog. An embedding
+/// desktop can supply its own trusted catalog or prompt via Builder::manage.
+/// The web client still receives no path and cannot choose an arbitrary file.
+pub struct CompanionPicker(Box<Choose>);
+
+impl CompanionPicker {
+    /// The callback receives the game ID, display label and whether a
+    /// directory was requested. Return Ok(None) on cancellation. It runs on
+    /// the open worker, outside the document lock.
+    pub fn new(
+        choose: impl Fn(&str, &str, bool) -> Result<Option<PathBuf>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Box::new(choose))
+    }
+}
 
 /// Tauri supports one invoke handler. Append app-specific commands before
 /// building it so embedding these commands never displaces another handler.

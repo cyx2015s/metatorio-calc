@@ -1,4 +1,5 @@
 use super::*;
+use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 type Documents<'a> = tauri::State<'a, Arc<DocumentHost>>;
@@ -22,6 +23,7 @@ pub async fn open_game_document(
     selection: String,
     directory: bool,
 ) -> Result<Option<metatorio_games::host::GameDocumentTicket>, String> {
+    let id = game.clone();
     metatorio_games::host::open_local_game_document(
         &documents,
         run_id,
@@ -30,6 +32,9 @@ pub async fn open_game_document(
         selection,
         directory,
         move |label| {
+            if let Some(picker) = app.try_state::<CompanionPicker>() {
+                return (picker.inner().0)(&id, label, directory);
+            }
             let dialog = app.dialog().file().set_title(format!("选择 {label}"));
             let picked = if directory {
                 dialog.blocking_pick_folder()

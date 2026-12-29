@@ -21,3 +21,7 @@ metatorio-dsp-logistics = { path = "../../crates/metatorio-dsp-logistics", optio
 metatorio-games.workspace = true
 metatorio-game-tauri = { path = "../../crates/metatorio-game-tauri" }
 tauri = "2"
+
+[[example]]
+name = "webview_smoke"
+required-features = ["custom-protocol"]
