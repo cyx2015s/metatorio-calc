@@ -305,9 +305,11 @@ async function checkProcessEdits(browser, url) {
   assert.equal(await chooseProcess.count(),0);
   await page.keyboard.press('Escape');
   await page.evaluate(async () => {
-    game.runtime.catalogIndex = game.catalog;
+    game.runtime.catalogIndex = {...game.catalog, entries: [...game.catalog.entries,
+      ...['nauvis', 'fulgora'].map(name => ({kind:'planet', name, localized_name:name, categories:[]}))
+    ]};
     await game.runtime.selectUniverse(7);
-    game.runtime.universeAddLocation = {kind:'planet',name:'fulgora'};
+    game.runtime.selectUniverseLocation({entries:{kind:'planet',name:'fulgora'}});
   });
   await open(101);
   await dialog.getByLabel('品质').selectOption('legendary');
@@ -321,7 +323,7 @@ async function checkProcessEdits(browser, url) {
   await add.click();
   await chooseProcess.click();
   await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
-  await page.evaluate(() => { game.runtime.universeAddLocation = {kind:'space'}; });
+  await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'space'}}));
   await page.locator('.picker .choice').click();
   await committed(3);
   assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'universe',action:{

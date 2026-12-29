@@ -478,6 +478,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   })), 'ordinary mode restores transport connections');
   await page.getByRole('button',{name:'列表',exact:true}).click();
   assert.equal(await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories)),before);
+  const scopeStrip = page.getByRole('group', { name: '宇宙星球快速筛选', exact: true });
+  await scopeStrip.getByRole('button',{name:/fulgora/}).click();
   await page.locator('.targets-panel .row-item').first().locator('.hover-icon').first().click({button:'right'});
   const beforeSuggestion=await page.evaluate(()=>window.__universeWrites.length);
   await page.getByRole('button',{name:'添加',exact:true}).click();
@@ -487,8 +489,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.deepEqual(await page.evaluate(n=>window.__universeWrites.slice(n).map(w=>w.action.action),beforeSuggestion),
     [{'add-mechanic':{location:{kind:'space'},mechanic:{kind:'recipe',initial:{'set-recipe':{id:'iron-plate',quality:'normal'}}}}}]);
   await page.getByRole('button',{name:'关闭',exact:true}).click();
+  assert.equal(await scopeStrip.getByRole('button',{name:/^全部/}).getAttribute('aria-pressed'),'true',
+    'a space-target recommendation must be visible even when editing a planet');
   // Stage 2 cross-view verification: universe scope strip filters both list & network, and SolvePanel traces flows.
-  const scopeStrip = page.getByRole('group', { name: '宇宙星球快速筛选', exact: true });
   await scopeStrip.getByRole('button', { name: /fulgora/ }).click();
   await waitFor(async () => (await page.locator('.mech-card').count()) < 8);
   await page.getByRole('button', { name: '网络', exact: true }).click();
@@ -556,8 +559,49 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.equal(await scopeStrip.getByRole('button',{name:/fulgora/}).getAttribute('aria-pressed'),'true');
   await scopeStrip.getByRole('button',{name:/^全部/}).click();
   assert.equal(await page.evaluate(()=>window.__universeWrites.length),beforeTrace);
+  // Changing a supply destination must not silently move targets or cargo to a
+  // hidden site. The guard must also survive the target's own publication.
+  await page.getByRole('button',{name:'列表',exact:true}).click();
+  const site=page.getByRole('button',{name:'新增机制与目标地点',exact:true});
+  await scopeStrip.getByRole('button',{name:/fulgora/}).click();
+  await defaults.click();
+  await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'太空',exact:true}).click();
+  assert.match(await defaults.getAttribute('title'),/太空/);
+  assert.match(await site.getAttribute('title'),/fulgora/);
+  await page.getByRole('button',{name:'+ 添加目标',exact:true}).click();
+  const targetSearch=page.getByRole('dialog',{name:'添加生产目标'}).getByLabel('搜索原型');
+  await targetSearch.fill('铁矿石');
+  await targetSearch.press('Enter');
+  await waitFor(async()=>page.evaluate(()=>window.__publishedUniverse()?.targets.at(-1).flow.flow.Item?.id==='iron-ore'));
+  assert.deepEqual(await page.evaluate(()=>window.__publishedUniverse().targets.at(-1).flow.location),
+    {kind:'planet',name:'fulgora'});
+  assert.match(await defaults.getAttribute('title'),/太空/);
+  await page.getByRole('button',{name:'+ 轨道投送',exact:true}).click();
+  await picker.getByLabel('搜索原型').fill('iron-plate');
+  await picker.getByRole('button',{name:'铁板',exact:true}).dblclick();
+  await waitFor(async()=>(await rows())?.length===table.length+1);
+  const cargo=(await rows()).at(-1);
+  assert.deepEqual(cargo.location,{kind:'planet',name:'fulgora'});
+  await page.locator('[data-mechanic-id="'+cargo.id+'"]').waitFor();
+  assert.equal(await scopeStrip.getByRole('button',{name:/fulgora/}).getAttribute('aria-pressed'),'true');
   await page.getByRole('button',{name:'65 机制 · 混合品质',exact:true}).click();await page.getByRole('button',{name:'列表',exact:true}).click();await page.locator('.mech-card').first().waitFor();
   assert.equal(await page.getByLabel('机制地点').count(),0);
+  await page.getByRole('button',{name:'宇宙工厂',exact:true}).click();
+  assert.match(await site.getAttribute('title'),/nauvis/);
+  assert.match(await defaults.getAttribute('title'),/nauvis/);
+  // Same context ID, a new catalog without the old default planet.
+  await page.evaluate(async()=>{
+    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
+    const catalog=runtime.catalogIndex;
+    runtime.catalogIndex={...catalog,entries:catalog.entries.filter(e=>e.kind!=='planet'||e.name!=='nauvis')};
+  });
+  assert.match(await site.getAttribute('title'),/fulgora/);
+  assert.match(await defaults.getAttribute('title'),/fulgora/);
+  await site.click();
+  const choices=page.getByRole('dialog',{name:'新增机制与目标地点',exact:true});
+  await choices.getByRole('button',{name:'fulgora',exact:true}).waitFor();
+  assert.equal(await choices.getByRole('button',{name:'nauvis',exact:true}).count(),0);
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors,[]);
   console.log('Universe shared workspace passed: tabs, targets/temperature/selector, expressions, scoped edits/clone/location, solved panel, network editor and ordinary factory isolation.');
 }).catch(e=>{console.error(e);process.exitCode=1});

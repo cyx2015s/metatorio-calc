@@ -1,11 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {universeView} from '../src/lib/mechanics/located.ts';
+import {chooseLocation, initialLocations, planetChoices} from '../src/lib/mechanics/universe-locations.ts';
 import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
 import {isCargoKind,mechanicPrimary,mechanicUnit} from '../src/lib/mechanics/presentation.ts';
 
 const planet=name=>({kind:'planet',name}), space={kind:'space'};
+
+test('input location overrides cannot redirect a filtered target, activity or cargo', () => {
+  const fulgora = planet('fulgora'), nauvis = planet('nauvis');
+  const defaults = initialLocations([fulgora, nauvis]);
+  assert.deepEqual(defaults.entries, nauvis);
+  const filtered = chooseLocation(defaults, {filter: planet('fulgora')});
+  const split = chooseLocation(filtered, {inputs: space});
+  assert.deepEqual(split.inputs, space);
+  assert.deepEqual(split.entries, fulgora);
+  assert.deepEqual(split.filter, fulgora);
+  const all = chooseLocation(split, {filter: null});
+  assert.equal(all.filter, null);
+  assert.deepEqual(all.entries, fulgora);
+  assert.deepEqual(all.inputs, space);
+  const moved = chooseLocation(split, {entries: nauvis});
+  assert.deepEqual(moved.entries, nauvis);
+  assert.deepEqual(moved.inputs, space, 'switching entry sites preserves an explicit supply override');
+  assert.equal(moved.filter, null, 'an explicit move must not leave the destination hidden');
+  assert.deepEqual(chooseLocation(split, {filter: space}).entries, space);
+  assert.equal(defaults.filter, null);
+});
+
+test('only current catalog planets and space can be selected for new entries', () => {
+  const catalog = {entries: [planet('fulgora'), {kind:'recipe', name:'nauvis'}, planet('fulgora')]};
+  const choice = initialLocations(planetChoices(catalog));
+  assert.deepEqual(choice.choices, [planet('fulgora'), space]);
+  assert.deepEqual(choice.entries, planet('fulgora'));
+  assert.equal(chooseLocation(choice, {filter: planet('nauvis')}), choice);
+  assert.equal(chooseLocation(choice, {entries: planet('nauvis')}), choice);
+  assert.equal(chooseLocation(choice, {inputs: planet('nauvis')}), choice);
+  assert.deepEqual(initialLocations(planetChoices(null)).entries, space);
+});
+
 const item={Item:{id:'iron',quality:'normal'}};
 const local=(id,location)=>({id,enabled:true,location,mechanic:{type:'recipe',fuel:null,modules:{modules:[],beacons:[]},recipe:{id:'iron',quality:'normal'},machine:{id:'furnace',quality:'normal'}}});
 const universe={id:7,name:'宇宙',strict_source:true,strict_sink:false,mechanics:[local(1,planet('nauvis')),local(2,planet('fulgora')),{id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:item.Item}}],targets:[{id:4,flow:{location:space,flow:item},amount:1}],target_expressions:[{id:5,constant:0,terms:[{id:6,flow:{location:planet('fulgora'),flow:item},coefficient:1}]}]};

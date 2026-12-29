@@ -1209,6 +1209,11 @@ async function universeEdits(browser, url) {
 
   // A picker stays attached to its opening universe. A background edit of
   // another factory advances the document, but cannot renew that edit guard.
+  await page.evaluate(() => {
+    const {runtime} = window.__syncProbe, catalog = runtime.catalogIndex;
+    runtime.catalogIndex = {...catalog, entries: [...catalog.entries,
+      {kind:'planet', name:'fulgora', localized_name:'fulgora', categories:[]}]};
+  });
   for (const label of ['火箭发运', '轨道投送']) {
     await page.evaluate(() => window.__syncProbe.runtime.selectUniverse(7));
     const before = await page.evaluate(() => window.__syncProbe.runtime.captureEdit(1));
@@ -1220,6 +1225,7 @@ async function universeEdits(browser, url) {
       s.edit(0, !s.rows[0].enabled);
       await r.refresh();
       await r.selectUniverse(9);
+      r.selectUniverseLocation({filter:{kind:'space'}});
     });
     await picker.getByLabel('搜索原型').fill('iron-plate');
     await picker.getByRole('button',{name:'铁板',exact:true}).dblclick();
@@ -1227,9 +1233,11 @@ async function universeEdits(browser, url) {
     await page.waitForFunction(() => !window.__syncProbe.runtime.busy);
     const write = await page.evaluate(() => window.__server.transports.at(-1));
     assert.equal(write.universe, 7);
+    assert.deepEqual(write.cargo.location, {kind:'planet', name:'fulgora'});
     assert.equal(write.cargo.item.id, 'iron-plate');
     assert.deepEqual(write.expected, before);
     assert.equal(await page.evaluate(() => window.__syncProbe.runtime.selectedUniverse.mechanics.length), 0);
+    assert.deepEqual(await page.evaluate(() => window.__syncProbe.runtime.universeLocations.filter), {kind:'space'});
   }
   await close();
   console.log(mode, 'universe first solve, numerical invalidation and captured transport destination passed');

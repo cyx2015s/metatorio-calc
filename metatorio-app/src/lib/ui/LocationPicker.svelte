@@ -2,29 +2,38 @@
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
   import type { Location, ProjectId } from '$lib/runtime/types';
   import { locationKey, locationLabel } from '$lib/mechanics/located';
+  import type { Destination } from '$lib/mechanics/universe-locations';
   import LocationIcon from './LocationIcon.svelte';
   import SecondaryMenu from './SecondaryMenu.svelte';
-  type Destination =
-    | { forNew: true; project?: never; value?: never; onChange?: never }
-    | { forNew?: false; project: ProjectId; value: Location; onChange: (value: Location, expected: EditGuard) => void };
-  let picker: Destination & { planetsOnly?: boolean; label?: string } = $props();
+  type Picker =
+    | { forNew: Destination; project?: never; value?: never; onChange?: never }
+    | { forNew?: never; project: ProjectId; value: Location; onChange: (value: Location, expected: EditGuard) => void };
+  let picker: Picker & { planetsOnly?: boolean; label?: string } = $props();
   const label = $derived(picker.label ?? '地点');
-  const value = $derived(picker.forNew ? runtime.universeAddLocation : picker.value);
+  const value = $derived(picker.forNew ? runtime.universeLocations[picker.forNew] : picker.value);
 
   // Only the default for new rows is local. Bind a persisted edit to the
   // publication shown when the user opened this menu, including across undo.
   let choose: (location: Location) => void;
   function beginChoice() {
-    if (picker.forNew) return (location: Location) => { runtime.universeAddLocation = location; };
+    if (picker.forNew) {
+      const destination = picker.forNew, owner = runtime.universeLocations;
+      return (location: Location) => {
+        if (owner !== runtime.universeLocations) return;
+        runtime.selectUniverseLocation(destination === "inputs" ? { inputs: location } : { entries: location });
+      };
+    }
     const expected = runtime.captureEdit(picker.project);
     const apply = picker.onChange;
     return (location: Location) => apply(location, expected);
   }
 
   const choices=$derived.by(()=>{
-    const planets:Location[]=(runtime.catalogIndex?.entries.filter(e=>e.kind==='planet')??[]).map(e=>({kind:'planet',name:e.name}));
-    if(value.kind==='planet'&&!planets.some(p=>locationKey(p)===locationKey(value)))planets.unshift(value);
-    return picker.planetsOnly?planets:[...planets,{kind:'space'} as Location];
+    const sites = picker.planetsOnly ? runtime.planets : runtime.universeLocations.choices;
+    if (!picker.forNew && value.kind === "planet" && !sites.some(p => locationKey(p) === locationKey(value))) {
+      return [value, ...sites];
+    }
+    return sites;
   });
   const name=(location:Location)=>locationLabel(location,(k,n)=>runtime.localizedName(k,n));
 </script>

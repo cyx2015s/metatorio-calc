@@ -9,6 +9,7 @@ import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
 import { locationKey, universeView } from "$lib/mechanics/located";
+import { chooseLocation, initialLocations, planetChoices, type LocationChange } from "$lib/mechanics/universe-locations";
 import { isCargoKind } from "$lib/mechanics/presentation";
 import { indexProcesses } from "$lib/mechanics/processes";
 import { MechanicCommands, scopeMessage, scopeTarget, type MechanicScope } from "./mechanic-commands";
@@ -1775,7 +1776,26 @@ class RuntimeStore {
   universeSolving = $state(false);
   private universeOperationVersion = 0;
 
-  universeAddLocation = $state<Location>({kind: 'planet', name: 'nauvis'});
+  readonly planets = $derived(planetChoices(this.catalogIndex));
+  // A local choice can override this default only for this universe and
+  // catalog binding. Ordinary row publications must leave the choice alone.
+  private locations = $derived.by(() => {
+    void this.workspace;
+    void this.selectedProjectId;
+    void this.selectedUniverseId;
+    void this.detailGeneration;
+    return initialLocations(this.planets);
+  });
+  get universeLocations() { return this.locations; }
+  get universeAddLocation() { return this.locations.entries; }
+  selectUniverseLocation(change: LocationChange) {
+    this.locations = chooseLocation(this.locations, change);
+  }
+  ensureUniverseLocationVisible(location?: Location) {
+    if (this.locations.filter && locationKey(this.locations.filter) !== locationKey(location)) {
+      this.selectUniverseLocation({ filter: null });
+    }
+  }
   private mechanicDestination({project, factory, kind}: MechanicScope) {
     const p = this.document?.projects.find(p => p.id === project);
     if (kind === 'universe') {
@@ -1790,18 +1810,30 @@ class RuntimeStore {
     if (!source) return null;
     return source.kind === 'universe' ? universeView(source.document) : source.document;
   }
-  dispatchUniverse(project: ProjectId, universe: UniverseId, action: UniverseAction, expected?: EditGuard) {
+  async dispatchUniverse(project: ProjectId, universe: UniverseId, action: UniverseAction, expected?: EditGuard) {
     // Only a new solve or a published change of the selected scope's inputs
     // supersedes its in-flight solve. Reorders and rejected edits may produce
     // no result of their own, and this write can even target another tab.
-    return this.send({scope:'universe', action:{project, universe, action}}, expected);
+    const sites = project === this.selectedProjectId && universe === this.selectedUniverseId ? this.locations : null;
+    const base = this.publishedRevision;
+    const result = await this.send({scope:'universe', action:{project, universe, action}}, expected);
+    // A recommendation refers to the target's site, even when a different
+    // site is selected. Only reveal the row created by this exact receipt.
+    const id = result.created.mechanics[0];
+    if (id != null && sites?.filter && sites === this.locations && this.isCurrentStep(base, result)) {
+      const row = this.selectedUniverse?.mechanics.find(entry => entry.id === id);
+      if (row) this.ensureUniverseLocationVisible(row.location);
+    }
+    return result;
   }
   /** Scope captured once; a universe projection never becomes the selected factory. */
   mechanicCommands(scope: MechanicScope = this.requireFactory(), expected?: EditGuard): MechanicCommands {
     return new MechanicCommands({
       getFactory: scope => this.mechanicDestination(scope)?.document ?? null,
       universeAddLocation: () => this.universeAddLocation,
-      send: message => this.send(message, expected),
+      send: message => message.scope === "universe"
+        ? this.dispatchUniverse(message.action.project, message.action.universe, message.action.action, expected)
+        : this.send(message, expected),
     }, scope);
   }
 

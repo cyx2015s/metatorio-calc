@@ -20,7 +20,7 @@ export function createPlanningInputs(
     getFactory: current,
     send: (message, expected) => runtime.send(message, expected),
   }, scope);
-  const here = () => universe ? runtime.universeAddLocation : undefined;
+  const inputLocation = () => universe ? runtime.universeLocations.inputs : undefined;
   let addingEnergy = $state(false);
   const pending = new Set<Promise<boolean>>();
 
@@ -79,7 +79,7 @@ export function createPlanningInputs(
   }
 
   function addInput() {
-    const location = runtime.universeAddLocation;
+    const location = inputLocation();
     const expected = runtime.captureEdit(project);
     selectFlow({
       title: "添加外部输入流",
@@ -89,7 +89,7 @@ export function createPlanningInputs(
   }
 
   // 普通添加绝不替换已有成本。是否命中同一资源以 Runtime 的回执为准。
-  function addFlow(flow: DualVar, location = runtime.universeAddLocation, expected = runtime.captureEdit(project)) {
+  function addFlow(flow: DualVar, location = inputLocation(), expected = runtime.captureEdit(project)) {
     const work = runtime.addExternalInputFlow(flow, 1, scope, expected, location);
     return save(work.then(({ existing_external_input: existing }) => {
       if (!existing) return notice("已添加外部输入");
@@ -128,7 +128,7 @@ export function createPlanningInputs(
     if (addingEnergy) return;
     addingEnergy = true;
     try {
-      await save(shortcuts.addFreeEnergy(here(), runtime.captureEdit(project)));
+      await save(shortcuts.addFreeEnergy(inputLocation(), runtime.captureEdit(project)));
     } finally {
       addingEnergy = false;
     }
@@ -138,7 +138,7 @@ export function createPlanningInputs(
     scope, writeTarget, addTarget, addTargetFlow, editTarget, setAmount,
     addInput, addFlow, addFreeEnergy, setCost, setInputPrice, setInputFlow, startInputDrag, removeInput,
     get addingEnergy() { return addingEnergy; },
-    get hasFreeEnergy() { return shortcuts.hasFreeEnergy(here()); },
+    get hasFreeEnergy() { return shortcuts.hasFreeEnergy(inputLocation()); },
     async flush() {
       while (pending.size) {
         if (!(await Promise.all(pending)).every(Boolean)) return false;

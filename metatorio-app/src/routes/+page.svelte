@@ -514,7 +514,7 @@
   }
 
   // ── 宇宙星球快速筛选条 & 跨组件联动接口 ──────────────────────────
-  let universeLocationFilter = $state<Location | null>(null);
+  const universeLocationFilter = $derived(runtime.universeLocations.filter);
   let searchFocusSeq = $state(0);
   let linkageSeq = 0;
   let workspaceFocusRequest = $state<MechanicFocusRequest | null>(null);
@@ -527,7 +527,6 @@
       lastScopeTag = nextTag;
       resetResultsScroll = true;
       if (!guiding) pane = "line";
-      universeLocationFilter = null;
       activeClusterZone = null;
     }
   });
@@ -602,8 +601,10 @@
   });
 
   function selectUniverseScope(loc: Location | null) {
-    universeLocationFilter = loc;
-    if (loc) runtime.universeAddLocation = loc;
+    runtime.selectUniverseLocation({ filter: loc });
+    if (loc && locationKey(universeLocationFilter ?? undefined) !== locationKey(loc)) {
+      showNotice("当前目录中没有该星球，请先更换条目地点。");
+    }
   }
 
   function triggerSearchFocus() {
@@ -619,18 +620,11 @@
     });
   }
 
-  function ensureUniverseLocationVisible(location?: Location) {
-    if (!universe || !universeLocationFilter) return;
-    if (!location || locationKey(universeLocationFilter) !== locationKey(location)) {
-      universeLocationFilter = null;
-    }
-  }
-
   function handleRevealInList(mechanicId: number) {
     pane = "line";
     if (universe && universeLocationFilter) {
       const entry = mechanics.find((m) => m.id === mechanicId);
-      ensureUniverseLocationVisible(entry?.location);
+      runtime.ensureUniverseLocationVisible(entry?.location);
     }
     if (activeClusterZone && !activeClusterZone.mechanicIds.includes(mechanicId)) {
       activeClusterZone = null;
@@ -648,7 +642,7 @@
     pane = "line";
     if (universe && universeLocationFilter) {
       const entry = mechanics.find((m) => m.id === mechanicId);
-      ensureUniverseLocationVisible(entry?.location);
+      runtime.ensureUniverseLocationVisible(entry?.location);
     }
     mechanicView = "network";
     workspaceFocusRequest = { mechanicId, targetView: "network", seq: ++linkageSeq };
@@ -665,7 +659,7 @@
     }
     pane = "line";
     // 追踪的是流端口。太空的发运与投送分别挂在起点和终点星球。
-    if (universe && location) universeLocationFilter = null;
+    if (universe && location) selectUniverseScope(null);
     if (mode === "network") {
       mechanicView = "network";
       workspaceFocusRequest = { flow, location, targetView: "network", seq: ++linkageSeq };
@@ -1298,10 +1292,6 @@
             {#if universe}
               <details class="panel universe-settings">
                 <summary>环境与约束 <span>跨星球 · 太空</span></summary>
-                <div class="env-row">
-                  <span>新增条目地点</span>
-                  <LocationPicker forNew />
-                </div>
                 {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
               </details>
             {:else}
@@ -1395,6 +1385,9 @@
             </button>
             {#if autoPlanning}
               <AutoPlanProgress progress={runtime.autoPlanProgress} />
+            {/if}
+            {#if universe}
+              <LocationPicker forNew="entries" label="新增机制与目标地点" />
             {/if}
             <SecondaryMenu title="选择要添加的机制" onOpenChange={open => { if (!open) choosingProcess = false; }}>
               {#snippet trigger(toggle, open)}

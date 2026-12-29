@@ -70,8 +70,8 @@
       <p>{budgetOnly ? "未指定产品产量。若只设置了上限，停产也可能满足预算。" : ready ? "直接输入产量或算式，例如 60/min、2/s 或 45*4。" : factorioEnabled("plan") ? "选择物品或流体，设置产量，再让自动规划挑选配方和机器。" : "选择物品或流体，设置产量，再添加生产机制。"}</p>
       {#if runtime.selectedUniverse}
         <div class="location">
-          新增目标与输入的地点
-          <LocationPicker forNew label="起步区新增地点" />
+          新增目标地点
+          <LocationPicker forNew="entries" label="起步区新增地点" />
         </div>
       {/if}
       <div class="goals">
