@@ -14,7 +14,7 @@ use metatorio_core::{
     LocalActivity, RecipeMechanic,
     expand::{expand, recipe_port_flows},
 };
-use metatorio_data::{ItemComponent, profile, store::PrototypeStore};
+use metatorio_data::{ItemComponent, dump, store::PrototypeStore};
 use std::{fs, path::PathBuf};
 
 #[path = "real_turd/bench.rs"]
@@ -236,10 +236,9 @@ fn force_exports_have_the_expected_physical_columns_and_plans() {
         ("latent", "@none", "@none"),
     ] {
         eprintln!("checking {case}");
-        let raw = fs::read(directory.join(format!("{case}.json"))).unwrap();
-        let dump = serde_json::from_slice(&raw).unwrap();
-        drop(raw);
-        let rules = profile::provenance(&dump).unwrap().unwrap();
+        let path = directory.join(format!("{case}.json"));
+        let dump::Parsed { profile, store, .. } = dump::parse(&fs::read(path).unwrap()).unwrap();
+        let rules = profile.expect("expected a derived force profile");
         assert_eq!(rules.version, 2);
         assert_eq!(rules.force, case);
         let choices = rules.authoring.unwrap().values;
@@ -247,8 +246,6 @@ fn force_exports_have_the_expected_physical_columns_and_plans() {
         assert_eq!(choice("@scope"), "force");
         assert_eq!(choice("incubator-upgrade"), incubation);
         assert_eq!(choice("data-array-upgrade"), array);
-        let store = PrototypeStore::load(&dump).unwrap();
-        drop(dump);
         assert_eq!(store.quality_order(), ["normal"]);
         let game = GameState::default();
         let ctx = Context::new(&store, &game);

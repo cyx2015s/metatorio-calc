@@ -1,8 +1,11 @@
 //! Repository dump and the user-facing rule example. Check both material
 //! and power rates, then compare the freshly built and reopened snapshots.
 use metatorio_core::{Context, DualVar, GameState, IdWithQuality, LocalActivity, expand::expand};
-use metatorio_data::{profile, store::PrototypeStore};
+use metatorio_data::{dump, profile, store::PrototypeStore};
 use serde_json::json;
+
+#[path = "../../../tests/support/dump_bytes.rs"]
+mod dump_bytes;
 
 fn refinery(recipe: &str) -> LocalActivity {
     serde_json::from_value(json!({
@@ -14,15 +17,11 @@ fn refinery(recipe: &str) -> LocalActivity {
 
 #[test]
 fn oil_profile_uses_the_actual_refinery_and_exact_context() {
-    let raw = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/data-raw-dump.json"
-    ))
-    .unwrap();
+    let raw = dump_bytes::read("data-raw-dump.json");
     let rules = include_str!("../../../example/extensions/oil-profile.json");
     let prepared = profile::prepare(&raw, rules).unwrap();
     let game = GameState::default();
-    let base = PrototypeStore::load(&serde_json::from_slice(&raw).unwrap()).unwrap();
+    let base = dump::parse(&raw).unwrap().store;
     let old = refinery("basic-oil-processing");
     let advanced = refinery("advanced-oil-processing");
     let check = |store: &PrototypeStore, speed: f64, power: f64| {
@@ -64,7 +63,7 @@ fn oil_profile_uses_the_actual_refinery_and_exact_context() {
         1
     );
     drop(base);
-    let reopened = PrototypeStore::load(&serde_json::from_slice(&prepared.raw).unwrap()).unwrap();
+    let reopened = dump::parse(&prepared.raw).unwrap().store;
     assert!(prepared.store.profile_id().is_some());
     assert_eq!(prepared.store.profile_id(), reopened.profile_id());
     assert_ne!(

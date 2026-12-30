@@ -4,6 +4,9 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::solve::apply_environment_to_game_state;
 use serde_json::json;
 
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+
 fn fixture() -> PrototypeStore {
     PrototypeStore::load(&json!({
         "planet": {
@@ -303,17 +306,7 @@ fn conversions_and_entities_without_heating_do_not_invent_buildings() {
 
 #[test]
 fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
-    let store = PrototypeStore::load(
-        &serde_json::from_slice(
-            &std::fs::read(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../assets/data-raw-dump.json"
-            ))
-            .unwrap(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let store = &*factorio::VANILLA;
     let mechanic = LocalActivity::recipe(RecipeMechanic {
         recipe: "iron-gear-wheel".into(),
         machine: "assembling-machine-2".into(),
@@ -325,11 +318,7 @@ fn real_aquilo_consumes_heating_but_its_orbit_and_nauvis_do_not() {
         ("nauvis", None, 0.),
     ] {
         near(
-            heat(
-                &store,
-                &environment(&store, Some(planet), surface),
-                &mechanic,
-            ),
+            heat(store, &environment(store, Some(planet), surface), &mechanic),
             expected,
         );
     }

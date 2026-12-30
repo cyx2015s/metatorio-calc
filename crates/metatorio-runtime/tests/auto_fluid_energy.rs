@@ -1,5 +1,5 @@
 //! A liquid power source must bind the actual fluid before pricing the machine.
-//! No game dump is required. Column checks select both registered planning modes.
+//! Only opt-in cases use a game dump. Column checks select both registered planning modes.
 #![cfg(feature = "highs")]
 
 #[path = "support/planner.rs"]
@@ -202,14 +202,12 @@ fn check_column(dump: &Value, project: ProjectDocument, expected: LocalActivity,
 }
 
 fn install(data: &Value, project: ProjectDocument) -> Runtime {
-    let mut runtime = Runtime::from_document(AppDocument {
-        projects: vec![project],
-        ..Default::default()
-    })
-    .unwrap();
-    runtime
-        .install_context("energy".into(), PrototypeStore::load(data).unwrap())
-        .unwrap();
+    install_store(PrototypeStore::load(data).unwrap(), project)
+}
+
+fn install_store(store: PrototypeStore, project: ProjectDocument) -> Runtime {
+    let mut runtime = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
+    runtime.install_context("energy".into(), store).unwrap();
     runtime
 }
 

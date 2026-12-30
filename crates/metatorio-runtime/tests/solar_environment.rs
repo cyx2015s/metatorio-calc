@@ -10,6 +10,9 @@ use metatorio_runtime::auto_plan::{EnumerateOptions, enumerate_all};
 use metatorio_runtime::solve::apply_environment_to_game_state;
 use serde_json::json;
 
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+
 fn fixture() -> PrototypeStore {
     PrototypeStore::load(&json!({
         "planet": {
@@ -215,17 +218,7 @@ fn orbit_enumeration_works_without_any_accumulator_prototype() {
 
 #[test]
 fn real_assets_match_ground_and_orbit_power() {
-    let store = PrototypeStore::load(
-        &serde_json::from_slice(
-            &std::fs::read(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../assets/data-raw-dump.json"
-            ))
-            .unwrap(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let store = &*factorio::VANILLA;
     let mechanic = SolarMechanic {
         solar_panel: IdWithQuality::from("solar-panel"),
         accumulator: IdWithQuality::from("accumulator"),
@@ -235,12 +228,12 @@ fn real_assets_match_ground_and_orbit_power() {
         ("fulgora", 8_400.0, 72_000.0, 180.0),
         ("vulcanus", 168_000.0, 360_000.0, 90.0),
     ] {
-        let state = game(&store, location, None);
-        let balance = solar_balance(&Context::new(&store, &state), &mechanic).unwrap();
+        let state = game(store, location, None);
+        let balance = solar_balance(&Context::new(store, &state), &mechanic).unwrap();
         near(balance.average_power, ground);
         near(balance.cycle_seconds, cycle);
-        let state = game(&store, location, Some("space-platform"));
-        let balance = solar_balance(&Context::new(&store, &state), &mechanic).unwrap();
+        let state = game(store, location, Some("space-platform"));
+        let balance = solar_balance(&Context::new(store, &state), &mechanic).unwrap();
         near(balance.average_power, orbit);
         near(balance.recommended_accumulators, 0.0);
     }

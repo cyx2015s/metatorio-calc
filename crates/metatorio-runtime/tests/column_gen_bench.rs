@@ -5,6 +5,10 @@
 
 #![cfg(feature = "highs")]
 
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+#[path = "../../../tests/support/planet_factory.rs"]
+mod planet_factory;
 #[path = "support/planner.rs"]
 mod planner;
 use planner::PlanMode;
@@ -36,8 +40,8 @@ use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::document::{
-    AppDocument, AutoBeaconPlan, ExternalInput, FactoryDocument, FactorySettings, FlowTarget,
-    PlanningPreferences, ProjectDocument, ProjectSettings,
+    AppDocument, AutoBeaconPlan, ExternalInput, FlowTarget, PlanningPreferences, ProjectDocument,
+    ProjectSettings,
 };
 use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
@@ -60,13 +64,7 @@ fn column_generation_session(run: impl FnOnce()) {
 }
 
 fn load_real_store() -> PrototypeStore {
-    let dump_path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/data-raw-dump.json"
-    );
-    let raw = std::fs::read(dump_path).expect("读取 assets/data-raw-dump.json 失败");
-    let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump JSON 失败");
-    PrototypeStore::load(&dump).expect("加载 PrototypeStore 失败")
+    factorio::VANILLA.clone()
 }
 
 fn make_nauvis_project(
@@ -76,97 +74,34 @@ fn make_nauvis_project(
     amount: f64,
     beacons: Vec<AutoBeaconPlan>,
 ) -> AppDocument {
-    let project_id = ProjectId(1);
-    let factory_id = FactoryId(2);
-    let mut settings = ProjectSettings::default();
-    settings.all_accessible = true;
-    settings.quality_limit = Some(quality_limit.to_string());
-    settings.major_quality = quality_limit.to_string();
-    settings.solver = LpSolver::Highs;
-
-    let planning = PlanningPreferences {
-        alternative_count: Some(2),
-        machine_preferences: Vec::new(),
-        enumerate_modules: vec![
-            IdWithQuality::new("productivity-module-3", quality_limit),
-            IdWithQuality::new("quality-module-3", quality_limit),
-            IdWithQuality::new("speed-module-3", quality_limit),
-            IdWithQuality::new("efficiency-module-3", quality_limit),
-        ],
-        enumerate_beacons: beacons,
-        preserve_existing_mechanics: false,
-        ignore_surface_conditions: false,
-        process_filters: Vec::new(),
-    };
-
-    let factory = FactoryDocument {
-        id: factory_id,
-        overrides: Default::default(),
-        inspection_settings: Default::default(),
-        name: format!("{item_id}-{target_quality}"),
-        settings: FactorySettings {
-            planet: Some("nauvis".to_string()),
-            surface: None,
-            ..FactorySettings::default()
+    let target = DualVar::Item(IdWithQuality::new(item_id, target_quality));
+    let factory =
+        planet_factory::nauvis(&format!("{item_id}-{target_quality}"), [(target, amount)]);
+    AppDocument::from_projects(vec![ProjectDocument {
+        id: ProjectId(1),
+        name: "bench".into(),
+        context_id: Some("bench".into()),
+        settings: ProjectSettings {
+            all_accessible: true,
+            quality_limit: Some(quality_limit.into()),
+            major_quality: quality_limit.into(),
+            solver: LpSolver::Highs,
+            ..Default::default()
         },
-        strict_source: true,
-        strict_sink: false,
-        budgets: Vec::new(),
-        targets: vec![FlowTarget {
-            id: TargetId(1),
-            flow: DualVar::Item(IdWithQuality::new(item_id, target_quality)),
-            amount,
-        }],
-        target_expressions: Vec::new(),
-        external_inputs: vec![
-            ExternalInput {
-                id: ExternalInputId(1),
-                flow: DualVar::Entity(IdWithQuality::new("iron-ore", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(2),
-                flow: DualVar::Entity(IdWithQuality::new("copper-ore", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(3),
-                flow: DualVar::Entity(IdWithQuality::new("coal", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(4),
-                flow: DualVar::Entity(IdWithQuality::new("crude-oil", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(5),
-                flow: DualVar::Entity(IdWithQuality::new("stone", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(6),
-                flow: DualVar::Electricity,
-                penalty: 1e-6,
-            },
-        ],
-        mechanics: Default::default(),
-    };
-
-    AppDocument {
-        origin: Default::default(),
-        projects: vec![ProjectDocument {
-            row_annotations: Default::default(),
-            inspection_settings: Default::default(),
-            id: project_id,
-            name: "bench".to_string(),
-            settings,
-            planning,
-            context_id: Some("bench".to_string()),
-            factories: vec![factory],
-            universes: Vec::new(),
-        }],
-    }
+        planning: PlanningPreferences {
+            alternative_count: Some(2),
+            enumerate_modules: vec![
+                IdWithQuality::new("productivity-module-3", quality_limit),
+                IdWithQuality::new("quality-module-3", quality_limit),
+                IdWithQuality::new("speed-module-3", quality_limit),
+                IdWithQuality::new("efficiency-module-3", quality_limit),
+            ],
+            enumerate_beacons: beacons,
+            ..Default::default()
+        },
+        factories: vec![factory],
+        ..Default::default()
+    }])
 }
 
 fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
@@ -589,12 +524,10 @@ fn stress_universe_file() {
         );
         project.settings.solver = LpSolver::Highs;
         let mut rt = Runtime::from_document(doc).unwrap();
-        let dump = read("METATORIO_STRESS_DUMP");
-        rt.install_context(
-            context,
-            PrototypeStore::load(&serde_json::from_slice(&dump).unwrap()).unwrap(),
-        )
-        .unwrap();
+        let store = metatorio_data::dump::parse(&read("METATORIO_STRESS_DUMP"))
+            .unwrap()
+            .store;
+        rt.install_context(context, store).unwrap();
         let target = metatorio_runtime::analysis::AnalysisScope::Universe(uid);
         let effective = *rt
             .state()

@@ -5,6 +5,11 @@
 
 #![cfg(feature = "highs")]
 
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+#[path = "../../../tests/support/planet_factory.rs"]
+mod planet_factory;
+
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -15,21 +20,32 @@ use metatorio_network::{
     NodePlacement, Role, SplitCostConfig, fafp_ns_partition, louvain_baseline,
 };
 use metatorio_runtime::document::{
-    AppDocument, ExternalInput, FactoryDocument, FactorySettings, FlowTarget, PlanningPreferences,
-    ProjectDocument, ProjectSettings,
+    AppDocument, FactoryDocument, Milestone, PlanningPreferences, ProjectDocument, ProjectSettings,
 };
-use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
+use metatorio_runtime::id::ProjectId;
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
-fn load_real_store() -> PrototypeStore {
-    let dump_path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/data-raw-dump.json"
-    );
-    let raw = std::fs::read(dump_path).expect("读取 assets/data-raw-dump.json 失败");
-    let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump JSON 失败");
-    PrototypeStore::load(&dump).expect("加载 PrototypeStore 失败")
+fn cluster_doc(project: &str, factory: FactoryDocument) -> AppDocument {
+    AppDocument::from_projects(vec![ProjectDocument {
+        id: ProjectId(1),
+        name: project.into(),
+        context_id: Some("real".into()),
+        settings: ProjectSettings {
+            all_accessible: true,
+            quality_limit: Some("normal".into()),
+            major_quality: "normal".into(),
+            solver: LpSolver::Highs,
+            ..Default::default()
+        },
+        planning: PlanningPreferences {
+            alternative_count: Some(1),
+            enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
+            ..Default::default()
+        },
+        factories: vec![factory],
+        ..Default::default()
+    }])
 }
 
 fn build_nauvis_doc(
@@ -38,176 +54,27 @@ fn build_nauvis_doc(
     all_accessible: bool,
     milestones: Vec<&str>,
 ) -> AppDocument {
-    let project_id = ProjectId(1);
-    let factory_id = FactoryId(2);
-    let mut settings = ProjectSettings::default();
-    settings.all_accessible = all_accessible;
-    settings.quality_limit = Some("normal".to_string());
-    settings.major_quality = "normal".to_string();
-    settings.solver = LpSolver::Highs;
+    let mut doc = cluster_doc("cluster-exp", planet_factory::nauvis(name, targets));
     if !all_accessible {
+        let settings = &mut doc.projects[0].settings;
+        settings.all_accessible = false;
         settings.milestones = milestones
             .into_iter()
-            .map(|m| metatorio_runtime::document::Milestone {
-                node: Accessible::Planet(m.to_string()),
+            .map(|m| Milestone {
+                node: Accessible::Planet(m.into()),
                 unlocked: false,
             })
             .collect();
     }
-
-    let planning = PlanningPreferences {
-        alternative_count: Some(1),
-        machine_preferences: Vec::new(),
-        enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
-        enumerate_beacons: Vec::new(),
-        preserve_existing_mechanics: false,
-        ignore_surface_conditions: false,
-        process_filters: Vec::new(),
-    };
-
-    let flow_targets = targets
-        .into_iter()
-        .enumerate()
-        .map(|(i, (flow, amount))| FlowTarget {
-            id: TargetId((i + 1) as u64),
-            flow,
-            amount,
-        })
-        .collect();
-
-    let factory = FactoryDocument {
-        id: factory_id,
-        overrides: Default::default(),
-        inspection_settings: Default::default(),
-        name: name.to_string(),
-        settings: FactorySettings {
-            planet: Some("nauvis".to_string()),
-            surface: None,
-            ..FactorySettings::default()
-        },
-        strict_source: true,
-        strict_sink: false,
-        budgets: Vec::new(),
-        targets: flow_targets,
-        target_expressions: Vec::new(),
-        external_inputs: vec![
-            ExternalInput {
-                id: ExternalInputId(1),
-                flow: DualVar::Entity(IdWithQuality::new("iron-ore", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(2),
-                flow: DualVar::Entity(IdWithQuality::new("copper-ore", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(3),
-                flow: DualVar::Entity(IdWithQuality::new("coal", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(4),
-                flow: DualVar::Entity(IdWithQuality::new("crude-oil", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(5),
-                flow: DualVar::Entity(IdWithQuality::new("stone", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(6),
-                flow: DualVar::Electricity,
-                penalty: 1e-6,
-            },
-        ],
-        mechanics: Default::default(),
-    };
-
-    AppDocument {
-        origin: Default::default(),
-        projects: vec![ProjectDocument {
-            row_annotations: Default::default(),
-            inspection_settings: Default::default(),
-            id: project_id,
-            name: "cluster-exp".to_string(),
-            settings,
-            planning,
-            context_id: Some("real".to_string()),
-            factories: vec![factory],
-            universes: Vec::new(),
-        }],
-    }
+    doc
 }
 
 fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
-    let project_id = ProjectId(1);
-    let factory_id = FactoryId(2);
-    let mut settings = ProjectSettings::default();
-    settings.all_accessible = true;
-    settings.quality_limit = Some("normal".to_string());
-    settings.major_quality = "normal".to_string();
-    settings.solver = LpSolver::Highs;
-
-    let planning = PlanningPreferences {
-        alternative_count: Some(1),
-        machine_preferences: Vec::new(),
-        enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
-        enumerate_beacons: Vec::new(),
-        preserve_existing_mechanics: false,
-        ignore_surface_conditions: false,
-        process_filters: Vec::new(),
-    };
-
-    let factory = FactoryDocument {
-        id: factory_id,
-        overrides: Default::default(),
-        inspection_settings: Default::default(),
-        name: name.to_string(),
-        settings: FactorySettings {
-            planet: Some("fulgora".to_string()),
-            surface: None,
-            ..FactorySettings::default()
-        },
-        strict_source: true,
-        strict_sink: false,
-        budgets: Vec::new(),
-        targets: vec![FlowTarget {
-            id: TargetId(1),
-            flow: DualVar::Item(IdWithQuality::new("electromagnetic-science-pack", "normal")),
-            amount,
-        }],
-        target_expressions: Vec::new(),
-        external_inputs: vec![
-            ExternalInput {
-                id: ExternalInputId(1),
-                flow: DualVar::Entity(IdWithQuality::new("scrap", "normal")),
-                penalty: 1.0,
-            },
-            ExternalInput {
-                id: ExternalInputId(2),
-                flow: DualVar::Electricity,
-                penalty: 1e-6,
-            },
-        ],
-        mechanics: Default::default(),
-    };
-
-    AppDocument {
-        origin: Default::default(),
-        projects: vec![ProjectDocument {
-            row_annotations: Default::default(),
-            inspection_settings: Default::default(),
-            id: project_id,
-            name: "cluster-fulgora".to_string(),
-            settings,
-            planning,
-            context_id: Some("real".to_string()),
-            factories: vec![factory],
-            universes: Vec::new(),
-        }],
-    }
+    let target = DualVar::Item(IdWithQuality::new("electromagnetic-science-pack", "normal"));
+    cluster_doc(
+        "cluster-fulgora",
+        planet_factory::with_resources("fulgora", name, &["scrap"], [(target, amount)]),
+    )
 }
 
 fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
@@ -362,12 +229,11 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
 
 #[test]
 fn real_factory_clustering_experiments() {
-    let store = load_real_store();
+    let store = &*factorio::VANILLA;
 
     // 场景 1：Nauvis 经典原版科技火箭发射场（1 火箭/分钟 = 50/60 火箭部件/s 或 100/60）
-    // 使用原版科技里程碑（rocket-silo），避免 Foundry 跨星科技混淆经典铜矿冶炼场景
     run_scenario(
-        &store,
+        store,
         build_nauvis_doc(
             "Nauvis 经典火箭发射场 (100 rocket-part/min, 原版科技)",
             vec![(DualVar::RocketWeightCapacity, 1_000_000.0 / 60.0)],
@@ -378,7 +244,7 @@ fn real_factory_clustering_experiments() {
 
     // 场景 2：Nauvis 6 瓶科研包联合工厂（红/绿/灰/蓝/紫/黄各 5/s，多目标大规模共享网络）
     run_scenario(
-        &store,
+        store,
         build_nauvis_doc(
             "Nauvis 六瓶科研包联合工厂 (各 5/s, 原版科技)",
             vec![
@@ -414,7 +280,7 @@ fn real_factory_clustering_experiments() {
 
     // 场景 3：Space Age Fulgora 电磁科研包（2/s，废料回收多产物强耦合场景）
     run_scenario(
-        &store,
+        store,
         build_fulgora_doc("Fulgora 电磁科研包 (2/s, 太空时代废料回收)", 2.0),
     );
 }

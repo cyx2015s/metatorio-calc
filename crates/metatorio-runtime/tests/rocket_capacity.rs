@@ -7,6 +7,8 @@
     feature = "soplex"
 ))]
 
+#[path = "../../../tests/support/dump_bytes.rs"]
+mod dump_bytes;
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]
 mod planner;
@@ -461,12 +463,7 @@ fn stock_space_age_silo_lifts_a_reactor_but_cannot_split_an_atomic_bomb() {
         ammo: Value,
         planet: Value,
     }
-    let bytes = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/data-raw-dump.json"
-    ))
-    .unwrap();
-    let raw: Stock = serde_json::from_slice(&bytes).unwrap();
+    let raw: Stock = serde_json::from_slice(&dump_bytes::read("data-raw-dump.json")).unwrap();
     assert_eq!(raw.rocket_silo.as_object().unwrap().len(), 1);
     let data = json!({
         "rocket-silo":raw.rocket_silo, "utility-constants":raw.utility_constants,

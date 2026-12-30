@@ -1,16 +1,16 @@
 //! Real SE regression with archived prices and a pinned set of invalid
 //! configurations. Input files never become save destinations.
-use metatorio_data::store::PrototypeStore;
+use metatorio_data::dump;
 use metatorio_runtime::{analysis::AnalysisScope, *};
 use std::{fs, path::PathBuf, time::Instant};
 
 #[test]
 #[ignore = "requires the archived SE projects and their game dump"]
 fn disable_only_the_known_fixed_recipe_conflicts() {
-    let path = PathBuf::from(std::env::var_os("METATORIO_SE_EXAMPLES").unwrap());
-    let dump = std::env::var_os("METATORIO_CONTEXT_DUMP").unwrap();
-    let store =
-        PrototypeStore::load(&serde_json::from_slice(&fs::read(dump).unwrap()).unwrap()).unwrap();
+    let path =
+        PathBuf::from(std::env::var_os("METATORIO_SE_EXAMPLES").expect("METATORIO_SE_EXAMPLES"));
+    let source = std::env::var_os("METATORIO_CONTEXT_DUMP").expect("METATORIO_CONTEXT_DUMP");
+    let store = dump::parse(&fs::read(source).unwrap()).unwrap().store;
     let out = std::env::var_os("METATORIO_REVIEW_COPIES").map(PathBuf::from);
     if let Some(dir) = &out {
         fs::create_dir(dir).unwrap(); // Always a new directory

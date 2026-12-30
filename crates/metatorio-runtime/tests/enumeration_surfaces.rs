@@ -12,6 +12,9 @@ use metatorio_runtime::{
 };
 use serde_json::{Value, json};
 
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+
 fn fixture() -> Value {
     let mut dump = json!({
         "item": {
@@ -459,10 +462,11 @@ fn resources_and_plants_obey_their_own_surface_conditions() {
 #[cfg(feature = "highs")]
 #[test]
 fn vanilla_planets_keep_their_ground_resources_out_of_orbit_candidates() {
-    let dump = serde_json::from_str(include_str!("../../../assets/data-raw-dump.json")).unwrap();
-    let store = PrototypeStore::load(&dump).unwrap();
     for planet in ["nauvis", "vulcanus", "gleba"] {
-        let space = enumerate(&store, &options(Some(planet), Some("space-platform")));
+        let space = enumerate(
+            &factorio::VANILLA,
+            &options(Some(planet), Some("space-platform")),
+        );
         assert!(
             !space.iter().any(|m| matches!(
                 m.kind(),
@@ -795,23 +799,22 @@ fn platform_starter_tiles_are_roots_and_do_not_require_an_orbit_planet() {
 
 #[test]
 fn vanilla_tile_closure_reaches_foundations_without_importing_planet_terrain() {
-    let dump = serde_json::from_str(include_str!("../../../assets/data-raw-dump.json")).unwrap();
-    let store = PrototypeStore::load(&dump).unwrap();
+    let store = &*factorio::VANILLA;
     let space = metatorio_core::planet::surface_available_tiles(
-        &store,
+        store,
         Some("vulcanus"),
         Some("space-platform"),
     );
     assert!(space.contains("empty-space"));
     assert!(
-        metatorio_core::planet::tile_capabilities(&store, "empty-space")
+        metatorio_core::planet::tile_capabilities(store, "empty-space")
             .unwrap()
             .destroys_dropped_items
     );
     assert!(space.contains("space-platform-foundation"));
     assert!(!space.contains("lava"));
     assert!(!space.contains("water"));
-    let ground = metatorio_core::planet::surface_available_tiles(&store, Some("vulcanus"), None);
+    let ground = metatorio_core::planet::surface_available_tiles(store, Some("vulcanus"), None);
     assert!(ground.contains("foundation"));
     assert!(ground.contains("concrete"));
     assert!(!ground.contains("space-platform-foundation"));

@@ -1,15 +1,20 @@
 use super::*;
 
+#[path = "../../../../tests/support/factorio.rs"]
+mod factorio;
+
+const MODDED: &str = "data-raw-dump-heavily-modded.json";
+
 #[test]
 #[ignore = "loads the repository's heavy mod pack"]
 fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
     use metatorio_core::{Context, GameState, expand::expand};
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets/data-raw-dump-heavily-modded.json");
-    let dump: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let name = "se-energy-transmitter-fluid";
     let key = fluid(name, 15);
-    let rt = make_runtime(&dump, key.clone(), &[]);
+    let rt = install_store(
+        factorio::load(MODDED).store,
+        energy_project(key.clone(), &[]),
+    );
     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
     let candidates = factory_candidates(&snapshot).unwrap();
     let game = GameState::default();
@@ -51,9 +56,6 @@ fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
 #[ignore = "loads the repository's vanilla dump and enumerates every accessible planet"]
 fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     use metatorio_runtime::analysis::{Budget, Indicator, Resource};
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-    let dump: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let mut p = energy_project(
         fluid("steam", 165),
         &[(
@@ -83,7 +85,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
     };
     p.factories[0].budgets = vec![budget.clone(), supply(None)];
     p.universes[0].budgets = vec![budget, supply(Some(Location::planet("nauvis")))];
-    let mut rt = install(&dump, p);
+    let mut rt = install_store(factorio::VANILLA.clone(), p);
     let f = rt.auto_plan(P, F);
     let u = rt.auto_plan_universe(P, U);
     assert!(
@@ -130,9 +132,7 @@ fn vanilla_165_degree_steam_supplies_30_kj_without_equipment() {
 #[ignore = "loads two unfiltered generators and their fluids from the repository's heavy mod pack"]
 fn se_and_k2_fluid_burners_convert_the_expected_amount_without_a_filter() {
     use metatorio_core::{Context, GameState, GeneratorMechanic, expand::expand};
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets/data-raw-dump-heavily-modded.json");
-    let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let data: Value = serde_json::from_slice(&factorio::read(MODDED)).unwrap();
     for (id, carrier, usage, power, area) in [
         ("se-fluid-burner-generator", "kr-hydrogen", 40., 2e6, 15.),
         ("kr-gas-power-station", "petroleum-gas", 5., 4.5e6, 25.),

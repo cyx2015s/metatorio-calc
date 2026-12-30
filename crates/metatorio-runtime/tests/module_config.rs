@@ -10,6 +10,8 @@ use metatorio_runtime::{
 };
 use serde_json::json;
 
+#[path = "../../../tests/support/dump_bytes.rs"]
+mod dump_bytes;
 #[path = "module_config/scalar.rs"]
 mod scalar;
 
@@ -725,9 +727,8 @@ fn recipe_permissions_and_receivers_belong_to_the_current_target() {
 #[test]
 fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
     use metatorio_core::{Context, GameState};
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-    let source: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(&dump_bytes::read("data-raw-dump.json")).unwrap();
     let mut selected = json!({});
     for (kind, name) in [
         ("assembling-machine", "assembling-machine-2"),

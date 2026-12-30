@@ -1,8 +1,11 @@
 //! Opt-in fixture bridge: load a saved project inside test code, expand/solve it
 //! with real prototypes, then let the browser test render that exact topology.
-use metatorio_data::store::PrototypeStore;
+use metatorio_data::dump;
 use metatorio_runtime::{AppMessage, LpSolver, Runtime, SettingAction, settings::fields};
 use serde_json::json;
+
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
 
 #[test]
 #[ignore = "requires METATORIO_PROJECT_FIXTURE and METATORIO_NETWORK_FIXTURE_OUT"]
@@ -26,17 +29,12 @@ fn prepare(override_for_soplex: bool) {
     let input = std::env::var("METATORIO_PROJECT_FIXTURE").expect("saved project path");
     let output =
         std::env::var("METATORIO_NETWORK_FIXTURE_OUT").expect("browser fixture output path");
-    let dump = std::env::var("METATORIO_CONTEXT_DUMP").unwrap_or_else(|_| {
-        format!(
-            "{}/../../assets/data-raw-dump.json",
-            env!("CARGO_MANIFEST_DIR")
-        )
-    });
     let mut runtime = Runtime::new();
     runtime.load_document_file(input).unwrap();
-    let store =
-        PrototypeStore::load(&serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap())
-            .unwrap();
+    let store = match std::env::var_os("METATORIO_CONTEXT_DUMP") {
+        Some(path) => dump::parse(&std::fs::read(path).unwrap()).unwrap().store,
+        None => factorio::VANILLA.clone(),
+    };
     let contexts: Vec<_> = runtime
         .state()
         .project_rows()

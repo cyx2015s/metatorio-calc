@@ -6,7 +6,8 @@ use std::{hint::black_box, time::Instant};
 #[test]
 #[ignore = "run in release with METATORIO_TURD_DUMPS (and optionally METATORIO_TURD_BASE)"]
 fn measure_projected_expansion() {
-    let dir = PathBuf::from(std::env::var_os("METATORIO_TURD_DUMPS").unwrap());
+    let dir =
+        PathBuf::from(std::env::var_os("METATORIO_TURD_DUMPS").expect("METATORIO_TURD_DUMPS"));
     let mut sources = vec![
         ("unselected", dir.join("unselected.json"), 1.0),
         ("booster", dir.join("path1.json"), 1.1),
@@ -18,9 +19,7 @@ fn measure_projected_expansion() {
     let machine = LocalActivity::recipe(recipe("data-array", SAMPLE));
     let target = item(SAMPLE);
     for (name, path, factor) in sources {
-        let store =
-            PrototypeStore::load(&serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
-                .unwrap();
+        let store = dump::parse(&fs::read(path).unwrap()).unwrap().store;
         let ctx = Context::new(&store, &game);
         let run = |count: usize| {
             let mut total = 0.;

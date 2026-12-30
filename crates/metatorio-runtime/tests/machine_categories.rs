@@ -340,11 +340,9 @@ fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
         count.max(fixed.last().copied().unwrap_or_default())
     }
     for file in ["data-raw-dump.json", "data-raw-dump-heavily-modded.json"] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets")
-            .join(file);
-        let raw: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let store = PrototypeStore::load(&raw).unwrap();
+        let metatorio_data::dump::Parsed {
+            dump: raw, store, ..
+        } = factorio::load(file);
         let crafters: Vec<_> = store
             .group(PrototypeGroup::Entity)
             .filter_map(|r| {
