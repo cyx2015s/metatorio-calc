@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const {withBrowser} = require('./browser-harness.cjs');
-const {mockGameWindow} = require('./game-window.cjs');
+const {gameSession, installGameSession} = require('./game-session.cjs');
 const {lineSession} = require('./line-session.cjs');
 
 const binary = require('./rust-hosts.cjs').kiln();
@@ -45,19 +45,7 @@ async function verify(page, url, file) {
   let downloads = 0;
   page.on('download', () => { downloads++; });
   const evaluate = await connectMcp(page);
-  const {invoke} = lineSession(page, binary, ['session', file], {env, timeout});
-  await page.exposeFunction('kilnInvoke', invoke);
-  await page.addInitScript(() => {
-    window.__TAURI_INTERNALS__ = {
-      async invoke(command, args = {}) {
-        if (command === 'take_initial_game') return null;
-        const reply = await window.kilnInvoke(JSON.stringify([command, args]));
-        if ('Err' in reply) throw reply.Err;
-        return reply.Ok;
-      },
-    };
-  });
-  await mockGameWindow(page);
+  await installGameSession(page, gameSession(page, binary, ['session', file], {env, timeout}));
   await page.goto(url);
   const panel = page.getByRole('region', {name:'游戏文档'});
   const button = name => panel.getByRole('button', {name, exact:true});

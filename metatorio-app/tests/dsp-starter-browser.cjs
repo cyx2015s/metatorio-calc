@@ -1,102 +1,72 @@
-// Opt-in local smoke test. Requires a DSP-enabled CLI and an installation.
-// The native picker is replaced with an explicit local test directory.
-// The browser never receives a path, resource archive or derived catalog.
+// Opt-in local smoke test. Only the native window and picker are simulated.
+// A single Rust session owns the imported catalog, proposals and document history.
 const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
 const fs = require('node:fs/promises');
-const { withBrowser } = require('./browser-harness.cjs');
-const { mockGameWindow } = require('./game-window.cjs');
-const { runGameCli: run } = require('./game-tools-browser.cjs');
+const path = require('node:path');
+const {withBrowser} = require('./browser-harness.cjs');
+const {gameSession, installGameSession} = require('./game-session.cjs');
+const {dsp, dspSession} = require('./rust-hosts.cjs');
 
 async function verifyStarter(browser, url, {standalone = false} = {}) {
-  const root = process.env.METATORIO_DSP_ROOT;
-  assert.ok(root, 'Set METATORIO_DSP_ROOT to a local game installation');
-  const games = JSON.parse(run(['games'])).games;
-  const game = games.find(game => game.id === 'dsp');
-  const reader = game?.document;
-  assert.ok(reader?.example && reader.data_directory, 'The CLI must include the DSP plugin');
+  assert.ok(process.env.METATORIO_DSP_ROOT, 'Set METATORIO_DSP_ROOT to a local game installation');
+  const root = path.resolve(process.env.METATORIO_DSP_ROOT);
+  const cli = dsp();
+  const env = {...process.env};
+  delete env.METATORIO_PROVIDERS;
+  const timeout = 60000;
   const page = await browser.newPage({viewport:{width:1120,height:820}});
+  page.setDefaultTimeout(timeout);
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
+  const invoke = gameSession(page, dspSession(), [root], {env, timeout});
   const queries = [];
-  let request, offered, cursor = 0, serial = 0;
-  const versions = [reader.example];
-  function ticket(warnings = []) {
-    return {session:'starter-' + (++serial),warnings,data_name:'本机数据',
-      modified:cursor > 0,can_undo:cursor > 0,can_redo:cursor+1 < versions.length};
-  }
-  await page.exposeFunction('starterBridge', (cmd, args) => {
-    if (cmd === 'workspace_mounted' && !standalone) return false;
-    if (cmd === 'game_capabilities') return games;
-    if (cmd === 'take_initial_game') return null;
-    if (cmd === 'open_game_document') {
-      assert.deepEqual(Object.keys(args).sort(), ['directory','document','game','runId','selection']);
-      assert.equal(args.directory,true);
-      assert.equal(args.game,'dsp');
-      assert.equal(args.document, reader.example);
-      request = [args.game, '-', '--selection', args.selection, '--data', root];
-      const { warnings } = JSON.parse(run(['game-copy',...request],args.document));
-      return ticket(warnings);
-    }
-    if (cmd === 'edit_game_document') {
-      assert.equal(args.session,'starter-'+serial);
-      const e = args.edit;
-      if (e.kind === 'undo') cursor--;
-      else if (e.kind === 'redo') cursor++;
-      else {
-        if (e.capability === 'adopt') {
-          const {capability, provider, input} = offered;
-          assert.deepEqual(e,{kind:'apply',capability,provider,input});
-        }
-        const {changed,saved} = JSON.parse(run(['game-edit',...request,'--capability',e.capability,
-          '--input',e.input,...(e.provider ? ['--provider',e.provider]:[])],versions[cursor]));
-        assert.equal(changed,true);
-        versions.splice(++cursor,versions.length,saved.document);
-      }
-      return ticket();
-    }
-    if (cmd === 'save_game_document') {
-      assert.equal(args.session,'starter-'+serial);
-      return JSON.parse(run(['game-copy', ...request],versions[cursor]));
-    }
-    if (cmd === 'query_game_document') {
-      assert.equal(args.session,'starter-'+serial);
-      queries.push(JSON.parse(args.input));
-      const reply = JSON.parse(run(['game',...request,'--view','--input',args.input,
-        ...(args.capability ? ['--capability',args.capability] : []),
-        ...(args.provider ? ['--provider',args.provider] : [])], versions[cursor]));
-      if (!args.capability && queries.at(-1).automatic) {
-        assert.equal(reply.view.edits.length,1);
-        [offered] = reply.view.edits;
-        assert.equal(offered.capability,'adopt');
-        assert.equal(offered.provider,'append');
-      }
-      return reply;
-    }
-    if (cmd === 'close_game_document') return null;
-    throw new Error('Unexpected command ' + cmd);
-  });
-  await page.addInitScript(() => {
-    window.__TAURI_INTERNALS__ = {invoke:(cmd,args) => window.starterBridge(cmd,args)};
-  });
-  await mockGameWindow(page);
+  let game, opened;
+  await installGameSession(page, async (cmd, args) => {
+    const result = await invoke(cmd, args);
+    if (cmd === 'game_capabilities') game = result.find(game => game.id === 'dsp');
+    if (cmd === 'open_game_document') opened = args;
+    if (cmd === 'query_game_document' && !args.capability) queries.push(JSON.parse(args.input));
+    return result;
+  }, {standalone});
   await page.goto(url);
   const dialog = page.getByRole('region', {name:'游戏文档'});
-  await dialog.getByLabel('游戏加载器').selectOption('dsp',{timeout:60000});
+  const button = name => dialog.getByRole('button',{name,exact:true});
+  const operation = dialog.getByLabel('运行功能');
+  const loaders = dialog.getByLabel('游戏加载器');
+  await loaders.waitFor();
+  const reader = game?.document;
+  assert.ok(reader?.example && reader.data_directory, 'The session must include the DSP plugin');
+  await loaders.selectOption('dsp');
   await dialog.getByRole('radio',{name:'目录 · ' + reader.data_directory}).check();
-  await dialog.getByRole('button',{name:'打开示例',exact:true}).click();
+  await button('打开示例').click();
+  await operation.waitFor();
+  assert.deepEqual(Object.keys(opened).sort(), ['directory','document','game','runId','selection']);
+  assert.equal(opened.directory,true);
+  assert.equal(opened.game,'dsp');
+  assert.equal(opened.document, reader.example);
   const method = dialog.locator('[data-field="method"] select');
   const reply = dialog.getByLabel('原始运行结果');
   const report = dialog.getByRole('region',{name:'结果概览'});
-  const raw = dialog.getByRole('button',{name:'原始 JSON',exact:true});
+  async function result() {
+    await button('原始 JSON').click();
+    return JSON.parse(await reply.inputValue()).result;
+  }
+  async function download() {
+    await button('下载文档副本').click();
+    const [copy] = await Promise.all([
+      page.waitForEvent('download'), button('了解变更并下载副本').click(),
+    ]);
+    assert.equal(copy.suggestedFilename(),'dsp-copy.txt');
+    return fs.readFile(await copy.path(),'utf8');
+  }
   async function solve() {
-    await dialog.getByRole('button',{name:'运行基础求解',exact:true}).click();
+    await button('运行基础求解').click();
     await report.getByText('等效设备',{exact:true}).waitFor();
     const lines = report.getByRole('table',{name:'生产线',exact:true});
     assert.equal(await lines.locator('tbody tr').count(),2);
     assert.equal(await lines.getByRole('cell',{name:'电弧熔炉'}).count(),1);
-    await raw.click();
-    await reply.waitFor();
-    return JSON.parse(await reply.inputValue()).result;
+    return result();
   }
   const baseline = await solve();
   assert.equal(baseline.active_machines,4);
@@ -110,41 +80,41 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   assert.equal((await solve()).column_generation,false);
   await method.selectOption('columns');
   assert.equal((await solve()).column_generation,true);
-  await method.selectOption({label:'未指定'});
+  await method.selectOption({index:0});
   assert.deepEqual(await solve(),baseline);
   assert.deepEqual(queries,[{}, {method:'full'}, {method:'columns'}, {}]);
   const transport = game.capabilities.find(c => c.id === 'transport');
-  if (transport && !transport.unavailable) {
-    await dialog.getByLabel('运行功能').selectOption(transport.id);
-    await dialog.locator('[data-field="transport"] input').fill('{"belt":2003}');
-    await dialog.getByRole('button',{name:'运行' + transport.label,exact:true}).click();
-    await report.getByText('30 /s',{exact:true}).waitFor();
-    assert.equal(await report.getByRole('table',{name:'设备输送截面'}).locator('tbody tr').count(),3);
-    await raw.click();
-    await reply.waitFor();
-    const {result} = JSON.parse(await reply.inputValue());
-    assert.equal(result.capacity,30);
-    assert.equal(result.cuts.length,3);
-    assert.ok(result.cuts.every(cut => cut.per_second === 3 && cut.minimum_lanes === 1));
-    assert.deepEqual(result.plan,baseline);
-  }
-  const operation = dialog.getByLabel('运行功能');
-  const button = name => dialog.getByRole('button',{name,exact:true});
+  assert.ok(transport && !transport.unavailable, 'The session must include DSP logistics');
+  await operation.selectOption(transport.id);
+  await dialog.locator('[data-field="transport"] input').fill('{"belt":2003}');
+  await button('运行' + transport.label).click();
+  await report.getByText('30 /s',{exact:true}).waitFor();
+  assert.equal(await report.getByRole('table',{name:'设备输送截面'}).locator('tbody tr').count(),3);
+  const delivery = await result();
+  assert.equal(delivery.capacity,30);
+  assert.equal(delivery.cuts.length,3);
+  assert.ok(delivery.cuts.every(cut => cut.per_second === 3 && cut.minimum_lanes === 1));
+  assert.deepEqual(delivery.plan,baseline);
+
   await operation.selectOption('');
   await dialog.locator('[data-field="automatic"] input').check();
   await button('运行基础求解').click();
+  const plan = await result();
+  assert.ok(plan.automatic && plan.column_generation);
+  const additions = plan.lines.filter(row => !row.candidate.configured).map(row => row.candidate.line);
+  assert.equal(additions.length,2);
   await button('采纳方案 · 追加 2 条产线').click();
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
-  assert.equal(JSON.parse(versions[cursor]).lines.length,4);
   assert.equal(queries.filter(q=>q.automatic).length,1);
   await page.evaluate(() => window.gameWindow.request());
-  await button('继续编辑').click();
+  await page.getByRole('dialog',{name:'确认退出'}).getByRole('button',{name:'继续编辑'}).click();
   await button('撤销').click();
   await dialog.getByText('已撤销',{exact:true}).waitFor();
-  assert.equal(cursor,0);
+  const original = JSON.parse(await download());
+  assert.deepEqual(original.lines,baseline.lines.map(row => row.candidate.line));
+  assert.equal(original.targets[0].per_second,3);
   await button('重做').click();
   await dialog.getByText('已重做',{exact:true}).waitFor();
-  assert.equal(cursor,1);
   await operation.selectOption('trade');
   const choose = dialog.locator('[data-field="item"] select');
   await choose.selectOption('1101');
@@ -152,22 +122,18 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   await dialog.locator('[data-field="per_second"] input').fill('2');
   await button('应用修改').click();
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
-  const changed = JSON.parse(versions[cursor]);
+  const saved = await download();
+  const changed = JSON.parse(saved);
   assert.equal(changed.targets[0].per_second,2);
-  assert.equal(changed.lines.length,4);
-  await button('下载文档副本').click();
-  const [copy] = await Promise.all([
-    page.waitForEvent('download'), button('了解变更并下载副本').click(),
-  ]);
-  assert.equal(copy.suggestedFilename(),'dsp-copy.txt');
-  const saved = await fs.readFile(await copy.path(),'utf8');
-  assert.deepEqual(JSON.parse(saved),changed);
+  assert.deepEqual(changed.lines,[...original.lines,...additions]);
   // Reopen the actual downloaded bytes. Success in the editor alone does not
   // prove that the retained plan and target still agree in a fresh host.
-  const {raw:reopened} = JSON.parse(run(['game',...request,'--view','--input','{}'],saved));
-  const iron = JSON.parse(reopened).result.balances.find(row => row.item === 1101);
+  const reopened = JSON.parse(execFileSync(cli, ['game','dsp','-','--selection',opened.selection,'--data',root],
+    {input:saved, encoding:'utf8', windowsHide:true, env, timeout})).result;
+  const iron = reopened.balances.find(row => row.item === 1101);
   assert.equal(iron.product,2);
   assert.equal(iron.target,2);
+  assert.deepEqual(reopened.lines.map(row => row.candidate.line),additions);
   await operation.selectOption('catalog');
   await dialog.locator('[data-field="query"] input').fill('重氢');
   await button('运行原型查询').click();

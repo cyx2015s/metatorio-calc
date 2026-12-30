@@ -28,8 +28,13 @@ function host(variable, pkg, {example, features} = {}) {
   };
 }
 
+const product = 'product,highs';
+const dsp = 'stdio,dsp-tools,dsp-logistics,highs';
 module.exports = {
-  product: host('METATORIO_HEADLESS', 'metatorio-headless', {features:'product,highs'}),
+  product: host('METATORIO_HEADLESS', 'metatorio-headless', {features:product}),
+  productSession: host('METATORIO_GAME_SESSION', 'metatorio-headless', {example:'game_session', features:product}),
+  dsp: host('METATORIO_HEADLESS', 'metatorio-headless', {features:dsp}),
+  dspSession: host('METATORIO_DSP_SESSION', 'metatorio-headless', {example:'game_session', features:dsp}),
   kiln: host('METATORIO_KILN', 'metatorio-game-mcp', {example:'kiln'}),
   editSession: host('METATORIO_EDIT_SESSION', 'metatorio-shell', {example:'edit_session', features:'highs'}),
   replay: host('METATORIO_DOCUMENT_REPLAY', 'metatorio-native', {example:'document_replay', features:'workspace,highs'}),

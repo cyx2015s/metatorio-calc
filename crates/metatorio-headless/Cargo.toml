@@ -44,6 +44,10 @@ serde = "1"
 serde_json.workspace = true
 clap = { version = "4.6.6", features = ["derive", "env"] }
 
+[[example]]
+name = "game_session"
+required-features = ["stdio"]
+
 [[test]]
 name = "activities"
 required-features = ["product"]

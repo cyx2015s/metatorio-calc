@@ -1,24 +1,15 @@
-// Uses the actual discovery and game commands for a native author. The
-// in-process companion picker and stale reads are covered by game_document.rs.
+// One real Rust host owns the Foundry, Lua and Factorio documents throughout
+// this run. Two synthetic forms exercise schema and transport edge cases.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { spawnSync } = require('node:child_process');
+const { gameSession } = require('./game-session.cjs');
 const { withBrowser, waitFor } = require('./browser-harness.cjs');
 const { seed } = require('./mechanic-layout.cjs');
 const { mockGameWindow } = require('./game-window.cjs');
 
 const root = path.resolve(__dirname, '../..');
-const {product} = require('./rust-hosts.cjs');
-function run(args, input, adapter) {
-  const env = {...process.env};
-  delete env.METATORIO_PROVIDERS;
-  if (adapter) env.METATORIO_LUA_ADAPTERS = adapter;
-  const proc = spawnSync(product(), args, { input, env, encoding: 'utf8', windowsHide: true, timeout: 20000 });
-  if (proc.error) throw proc.error;
-  if (proc.status) throw new Error(proc.stderr);
-  return proc.stdout;
-}
+const {productSession} = require('./rust-hosts.cjs');
 
 async function verifyGameTools(browser, url) {
   const page = await browser.newPage({ viewport: {width: 1420, height: 910} });
@@ -27,7 +18,11 @@ async function verifyGameTools(browser, url) {
   page.on('pageerror', e => errors.push(String(e)));
   const mill = path.join(root, 'example/extensions/twin-mill');
   const adapter = path.join(mill, 'adapter.json');
-  const games = JSON.parse(run(['games'],undefined,adapter)).games;
+  const env = {...process.env, METATORIO_LUA_ADAPTERS:adapter};
+  delete env.METATORIO_PROVIDERS;
+  const dump = path.join(root, 'example/extensions/purchases/dump.json');
+  const invoke = gameSession(page, productSession(), [dump], {env, timeout:60000});
+  const games = await invoke('game_capabilities');
   const foundry = games.find(g => g.id === 'foundry');
   assert.equal(foundry?.document?.writable,true);
   const empty = {type:'object',additionalProperties:false};
@@ -46,73 +41,47 @@ async function verifyGameTools(browser, url) {
       providers:[...cap.providers,{id:'batch',label:'批量',description:'按编号'}]}]});
   await seed(page,3);
   const opened = [], requests = [], released = [], canceled = [], edits = [];
-  const calibration = '{"meter-9":18446744073709551615}';
-  // Model only the in-memory host stack. The reader, editor, writer, schema
-  // and solve are real registered providers, invoked through the binary.
-  const companion = game => game === 'factorio'
-    ? ['--data', path.join(root, 'example/extensions/purchases/dump.json')] : [];
-  let history, session, cursor, serial = 0;
-  function receipt(advance) {
-    if (advance) session = String(++serial);
-    return {session, modified: cursor !== 0, can_undo: cursor > 0, can_redo: cursor+1 < history.length,
-      warnings: history[cursor].game === 'weigh' ? ['称量数据只供本次查询'] : history[cursor].warnings ?? [],
-      data_name: history[cursor].game === 'weigh' ? 'weight.dat' : null};
+  let session;
+  const synthetic = new Set();
+  function formTicket(id, modified = false) {
+    synthetic.add(id);
+    session = id;
+    return {session, modified, can_undo:modified, can_redo:id === 'restored',
+      warnings:id === 'weigh' ? ['称量数据只供本次查询'] : [],
+      data_name:id === 'weigh' ? 'weight.dat' : null};
   }
   await page.exposeFunction('gameBridge', async (cmd, args) => {
     if (cmd === 'game_capabilities') return games;
     if (cmd === 'open_game_document') {
       opened.push(args);
-      // The real host shows reader notices before an edit. Ask the actual
-      // reader for them without substituting a migrated copy for its input.
-      const warnings = args.game === 'factorio'
-        ? JSON.parse(run(['game-copy',args.game,'-','--selection',args.selection,...companion(args.game)],args.document)).warnings
-        : [];
-      history = [{...args,warnings}];
-      cursor = 0;
-      return receipt(true);
+      if (['weigh','meters'].includes(args.game)) return formTicket(args.game);
     }
-    if (cmd === 'close_game_document') { released.push(args.session); return null; }
-    if (cmd === 'cancel_analysis') { canceled.push(args.runId); return null; }
+    if (cmd === 'edit_game_document') edits.push(args.edit);
+    if (cmd === 'query_game_document') requests.push(args);
+    if (cmd === 'cancel_analysis') canceled.push(args.runId);
+    if (cmd === 'close_game_document') released.push(args.session);
+    if (!synthetic.has(args.session)) {
+      const result = await invoke(cmd, args);
+      if (result?.session) session = result.session;
+      return result;
+    }
+
+    if (cmd === 'close_game_document') return null;
     assert.equal(args.session,session);
-    const doc = history[cursor];
-    const data = companion(doc.game);
-    const reader = doc.game === 'catalog' ? adapter : undefined;
     if (cmd === 'edit_game_document') {
-      const edit = args.edit;
-      edits.push(edit);
-      if (doc.game === 'meters' && edit.kind === 'apply') {
-        if (edit.input !== calibration) return receipt(false);
-        history.splice(++cursor,history.length,{...doc,document:edit.input});
-        return receipt(true);
-      }
-      if (edit.kind === 'undo') cursor--;
-      else if (edit.kind === 'redo') cursor++;
-      else {
-        const {saved,changed} = JSON.parse(run(['game-edit',doc.game,'-','--selection',doc.selection,...data,
-          '--capability',edit.capability,'--input',edit.input,
-          ...(edit.provider ? ['--provider',edit.provider] : [])],doc.document,reader));
-        if (!changed) return receipt(false);
-        history.splice(++cursor,history.length,{...doc,...saved});
-      }
-      return receipt(true);
+      if (args.edit.kind === 'undo') return formTicket('restored');
+      if (args.edit.kind === 'adopt' && args.edit.id === 'calibrate-batch') return formTicket('calibrated', true);
+      if (args.edit.kind === 'apply') return formTicket(session);
+      throw Error('Unexpected calibration ' + JSON.stringify(args.edit));
     }
-    if (cmd === 'save_game_document') {
-      const {document,selection,warnings = []} = doc;
-      return {document,selection,warnings};
-    }
-    requests.push(args);
-    if (doc.game === 'weigh') return {raw:'{"id":18446744073709551615}', view:null};
-    if (doc.game === 'meters') {
-      if (!args.capability) return {raw:args.input, view:{facts:[],notes:[],tables:[],edits:[
-        {game:'meters',capability:'adjust',provider:'scale',label:'校准读数',input:'{"piece":1}'},
-        {game:'meters',capability:'adjust',provider:'batch',label:'校准读数',input:calibration},
-      ]}};
-      return {raw:JSON.stringify({result:args.provider === 'batch' ? readings :
-        {type:'object',properties:{piece:{type:'integer'}}}}), view:null};
-    }
-    return JSON.parse(run(['game',doc.game,'-','--view','--selection',doc.selection,...data,'--input',args.input,
-      ...(args.capability ? ['--capability',args.capability] : []),
-      ...(args.provider ? ['--provider',args.provider] : [])],doc.document,reader));
+    assert.equal(cmd,'query_game_document');
+    if (args.session === 'weigh') return {raw:'{"id":18446744073709551615}', view:null};
+    if (!args.capability) return {raw:args.input,view:null,actions:[
+      {id:'calibrate-one',capability:'adjust',provider:'scale',label:'校准读数'},
+      {id:'calibrate-batch',capability:'adjust',provider:'batch',label:'校准读数'},
+    ]};
+    return {raw:JSON.stringify({result:args.provider === 'batch' ? readings :
+      {type:'object',properties:{piece:{type:'integer'}}}}), view:null};
   });
   await page.addInitScript(() => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -281,7 +250,7 @@ async function verifyGameTools(browser, url) {
   await offers.getByRole('button',{name:/校准读数.*adjust\/batch/}).click();
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
   assert.notEqual(session,originalTicket);
-  assert.deepEqual(edits.at(-1),{kind:'apply',capability:'adjust',provider:'batch',input:calibration});
+  assert.deepEqual(edits.at(-1),{kind:'adopt',id:'calibrate-batch'});
   assert.equal(await offers.count(),0);
   await button('撤销').click();
   await dialog.getByText('已撤销',{exact:true}).waitFor();
@@ -454,7 +423,7 @@ async function verifyGameTools(browser, url) {
   await page.close();
 }
 
-module.exports = {verifyGameTools, runGameCli:run};
+module.exports = {verifyGameTools};
 if (require.main===module) {
   withBrowser({port:Number(process.env.UI_TEST_PORT||5498)}, verifyGameTools)
     .then(()=>console.log('Native documents, explicit/disabled providers, exact IDs, cancellation and independent game tools passed.'))
