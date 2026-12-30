@@ -7,7 +7,9 @@ use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 
 /// The provider emits suggestions in its chosen order. One preset may
-/// serve several roles. Discard any partial result if the provider fails.
+/// serve several roles. For the same installation and input, emit the
+/// same sequence on every call so different pages refer to the same
+/// occurrences. Discard any partial result if the provider fails.
 pub struct Recommendations;
 
 impl metatorio_games::Capability for Recommendations {

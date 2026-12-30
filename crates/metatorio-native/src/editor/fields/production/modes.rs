@@ -149,12 +149,12 @@ impl Modes {
         if query.is_empty() {
             rows.extend(candidates);
         } else {
-            let mut modes = Processes::modes(store);
-            let mut cursor = 0;
+            let modes = Processes::active(store);
+            let mut search = metatorio_shell::app::ProcessSearch::interactive(labels, &query);
             rows.extend(candidates.filter(|&i| {
-                let entry = modes.nth(i - cursor);
-                cursor = i + 1;
-                entry.is_some_and(|(key, mode)| matches_process(key, Some(mode), labels, &query))
+                modes
+                    .at(i)
+                    .is_some_and(|(key, mode)| search.matches(key, Some(mode)))
             }));
         }
         true

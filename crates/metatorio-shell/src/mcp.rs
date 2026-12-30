@@ -164,18 +164,18 @@ struct SuggestFlow {
 }
 
 fn prototype_page<T: serde::Serialize>(
-    index: &CatalogIndex,
+    context_id: &str,
+    qualities: &[String],
     total: usize,
-    matched: Vec<&T>,
+    matched_total: usize,
+    entries: &[T],
     page: Page,
 ) -> CallToolResult {
-    let entries = &matched[page.window(matched.len())];
-    let matched_total = matched.len();
     let mut report = PageReport::default();
     report.record("entries", matched_total, entries.len());
     let mut value = serde_json::json!({
-        "context_id": index.context_id,
-        "qualities": index.qualities,
+        "context_id": context_id,
+        "qualities": qualities,
         "total": total,
         "matched": matched_total,
         "returned": entries.len(),
@@ -1019,13 +1019,20 @@ impl MetatorioMcp {
         let state = self.host.state();
         let id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|e| McpError::invalid_params(e, None))?;
-        let rows = suggest(state, &id, params.flow, params.provider.as_deref())
-            .await
-            .map_err(|e| McpError::invalid_params(e, None))?;
         let page = params.page.resolve();
-        let (entries, _) = page.slice(&rows);
+        let result = suggest(
+            state,
+            &id,
+            params.flow,
+            params.provider.as_deref(),
+            page.offset,
+            page.limit,
+        )
+        .await
+        .map_err(|e| McpError::invalid_params(e, None))?;
         let mut report = PageReport::default();
-        report.record("suggestions", rows.len(), entries.len());
+        report.record("suggestions", result.total, result.entries.len());
+        let entries = result.into_suggestions();
         Ok(CallToolResult::structured(serde_json::json!({
             "context_id":id,"suggestions":entries,"page":report.value(page)
         })))
@@ -1059,24 +1066,55 @@ impl MetatorioMcp {
         // 只是读一次 runtime 里的激活上下文 id（短锁），无需阻塞线程。
         let context_id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|error| McpError::invalid_params(error, None))?;
+        if kind
+            .as_deref()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case("process"))
+        {
+            let (qualities, total, result) = if context_id.is_empty() {
+                (
+                    Vec::new(),
+                    0,
+                    ProcessPage {
+                        matched: 0,
+                        entries: Vec::new(),
+                        selection: Default::default(),
+                    },
+                )
+            } else {
+                read_catalog(state, &context_id, None, move |store, labels| {
+                    Ok((
+                        store.quality_order().to_vec(),
+                        metatorio_core::Processes::modes(store).len(),
+                        list_processes(store, labels, needle.as_deref(), page.offset, page.limit),
+                    ))
+                })
+                .await
+                .map_err(|e| McpError::invalid_params(e, None))?
+            };
+            return Ok(prototype_page(
+                &context_id,
+                &qualities,
+                total,
+                result.matched,
+                &result.entries,
+                page,
+            ));
+        }
         let index = catalog_index_for(state, &context_id)
             .await
             .map_err(|error| {
                 McpError::invalid_params(format!("list_prototypes 执行失败: {error}"), None)
             })?;
-        if kind
-            .as_deref()
-            .is_some_and(|name| name.trim().eq_ignore_ascii_case("process"))
-        {
-            return Ok(prototype_page(
-                &index,
-                index.processes.len(),
-                filter_processes(&index, needle.as_deref()),
-                page,
-            ));
-        }
         let matched = filter_index_entries(&index.entries, kind.as_deref(), needle.as_deref());
-        Ok(prototype_page(&index, index.entries.len(), matched, page))
+        let entries = &matched[page.window(matched.len())];
+        Ok(prototype_page(
+            &index.context_id,
+            &index.qualities,
+            index.entries.len(),
+            matched.len(),
+            entries,
+            page,
+        ))
     }
 
     /// 名字 ↔ 本地化名互查：把求解结果里的 id 换成人话，或把群友口述的名字换成 id。

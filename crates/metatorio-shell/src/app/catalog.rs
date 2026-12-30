@@ -2,6 +2,7 @@
 //! Readers share the same slot while a load is in flight. Replacing the slot never lets an
 //! old worker publish into the new one.
 use super::*;
+pub mod processes;
 use std::sync::{OnceLock, Weak};
 
 pub(super) struct Slot {
@@ -218,7 +219,7 @@ impl Slot {
         &self,
         state: &AppState,
         index: CatalogIndex,
-        process_menu: metatorio_runtime::editor::ProcessMenu,
+        process_menu: ProcessDirectory,
     ) -> Result<PublishedCatalog, String> {
         // Leave the large index outside the validation closure. On
         // failure it must be dropped after releasing the runtime lock.
@@ -238,7 +239,6 @@ impl Slot {
             qualities: store.quality_order().to_vec(),
             names: auxiliary_names(locale),
             entries: catalog_index_from_store(store, locale),
-            processes: metatorio_core::Processes::options(store).collect(),
         }
     }
 }
@@ -250,14 +250,10 @@ pub(super) async fn desktop(
     let store = context_store_arc(state, context_id).await?;
     let slot = Slot::for_store(state, context_id, &store)?;
     let worker = slot.clone();
-    let (index, menu) = tokio::task::spawn_blocking(move || {
-        (
-            worker.build(&store),
-            metatorio_runtime::editor::ProcessMenu::build(&store),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?;
+    let (index, menu) =
+        tokio::task::spawn_blocking(move || (worker.build(&store), ProcessDirectory::read(&store)))
+            .await
+            .map_err(|error| error.to_string())?;
     slot.publish(state, index, menu)
 }
 

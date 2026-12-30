@@ -1,6 +1,5 @@
 //! Borrowed views over the two existing document scopes. A transport row
 //! is never presented to the local mechanic editor as a fictitious recipe.
-use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::state::read::ReadSnapshot;
 pub(crate) use metatorio_runtime::state::read::{
@@ -374,59 +373,7 @@ pub(crate) fn matches_process(
     labels: Option<&CatalogLabels>,
     query: &str,
 ) -> bool {
-    let names = labels.map(|l| &l.names).filter(|m| !m.is_empty());
-    let mut path = String::new();
-    query.split_whitespace().all(|word| {
-        let hit = |s: &str| {
-            s.contains(word)
-                || (s.chars().any(char::is_uppercase) && s.to_lowercase().contains(word))
-        };
-        // A tile and a fluid may share a name. Only match translations for
-        // the actual kind, never a fallback from a different prototype group.
-        let mut named = |kind: &str, id: &str| {
-            if hit(id) {
-                return true;
-            }
-            let Some(names) = names else {
-                return false;
-            };
-            path.clear();
-            path.push_str(kind);
-            path.push('/');
-            path.push_str(id);
-            names.get(&path).is_some_and(|text| {
-                if text.contains('[') {
-                    hit(&metatorio_data::locale::plain_text(text))
-                } else {
-                    hit(text)
-                }
-            })
-        };
-        hit(&key.provider)
-            || hit(&key.id)
-            || word
-                .strip_prefix('@')
-                .is_some_and(|n| n.parse::<u32>() == Ok(key.revision))
-            || mode.is_some_and(|m| {
-                hit(m.title())
-                    || named("entity", &m.machine().id)
-                    || named("quality", &m.machine().quality)
-                    || m.required_tile().is_some_and(|tile| named("tile", tile))
-                    || m.required_technology()
-                        .is_some_and(|tech| named("technology", tech))
-                    || m.port_keys().any(|flow| match flow {
-                        DualVar::Item(item) => {
-                            named("item", &item.id) || named("quality", &item.quality)
-                        }
-                        DualVar::Fluid { name, .. } => named("fluid", name),
-                        DualVar::Pollution { name } => named("airborne-pollutant", name),
-                        _ => false,
-                    })
-                    || m.facets()
-                        .iter()
-                        .any(|f| hit(&f.label) || hit(&f.text) || hit(&f.key) || hit(&f.value))
-            })
-    })
+    metatorio_shell::app::ProcessSearch::interactive(labels, query).matches(key, mode)
 }
 
 #[test]

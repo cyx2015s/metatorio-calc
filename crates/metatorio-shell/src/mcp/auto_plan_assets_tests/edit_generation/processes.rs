@@ -277,22 +277,26 @@ fn pollutant_search_uses_the_auxiliary_locale_without_crossing_namespaces() {
     let mcp = workshop();
     let rt = mcp.host.state().runtime.lock().unwrap();
     let store = rt.context_store_by_id("shop").unwrap();
-    let index = crate::app::CatalogIndex {
-        processes: metatorio_core::Processes::options(store).collect(),
-        names: [
-            (
-                "airborne-pollutant/mist".into(),
-                "酸[color=red]雾[/color]".into(),
-            ),
-            ("airborne-pollutant/plate".into(), "错误别名".into()),
-        ]
-        .into(),
-        ..Default::default()
-    };
-    let results = crate::app::filter_processes(&index, Some("酸雾"));
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].process, index.processes[0].process);
-    assert!(crate::app::filter_processes(&index, Some("错误别名")).is_empty());
+    let labels = [
+        (
+            "airborne-pollutant/mist".into(),
+            "酸[color=red]雾[/color]".into(),
+        ),
+        ("airborne-pollutant/plate".into(), "错误别名".into()),
+    ]
+    .into();
+    let search = |text| crate::app::list_processes(store, &labels, Some(text), 0, 10);
+    let results = search("酸雾");
+    assert_eq!(results.matched, 1);
+    assert_eq!(
+        results.entries[0].process,
+        metatorio_core::Processes::modes(store)
+            .next()
+            .unwrap()
+            .0
+            .clone()
+    );
+    assert_eq!(search("错误别名").matched, 0);
 }
 
 #[tokio::test]

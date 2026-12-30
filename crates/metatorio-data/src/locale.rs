@@ -183,7 +183,15 @@ pub fn plain_text_with(
 /// 比较用的字符串**去掉这些字符；返回给调用方的 `name` / `localized_name`
 /// 仍是原型原名（要拿它去 dispatch）。
 pub fn normalize_for_match(value: &str) -> String {
-    plain_text(value)
+    if value.contains('[') {
+        normalized_chars(&plain_text(value)).collect()
+    } else {
+        normalized_chars(value).collect()
+    }
+}
+
+fn normalized_chars(value: &str) -> impl Iterator<Item = char> + '_ {
+    value
         .chars()
         .map(|ch| {
             if ('\u{ff01}'..='\u{ff5e}').contains(&ch) {
@@ -194,7 +202,29 @@ pub fn normalize_for_match(value: &str) -> String {
         })
         .flat_map(char::to_lowercase)
         .filter(|ch| !is_separator(*ch))
-        .collect()
+}
+
+/// Search plain labels and opaque identifiers. Normalize the query once.
+/// Keep the common case (including already-normalized misses) allocation-free.
+/// Rich text needs its icon references resolved by the caller first.
+pub fn plain_contains(value: &str, normalized: &str) -> bool {
+    if value.contains(normalized) {
+        return true;
+    }
+    if value.is_ascii() {
+        if !normalized.is_ascii()
+            || !value
+                .bytes()
+                .any(|b| b.is_ascii_uppercase() || is_separator(char::from(b)))
+        {
+            return false;
+        }
+    } else if normalized_chars(value).eq(value.chars()) {
+        return false;
+    }
+    normalized_chars(value)
+        .collect::<String>()
+        .contains(normalized)
 }
 
 fn is_separator(ch: char) -> bool {

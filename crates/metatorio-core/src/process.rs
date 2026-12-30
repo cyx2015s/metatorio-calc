@@ -539,6 +539,42 @@ pub struct ProcessOption {
     pub facets: Vec<Facet>,
 }
 
+impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
+    fn from((process, def): (&ProcessKey, &FrozenProcess)) -> Self {
+        let mut items = std::collections::BTreeSet::new();
+        let mut fluids = std::collections::BTreeSet::new();
+        let mut pollutants = std::collections::BTreeSet::new();
+        for key in def.port_keys() {
+            match key {
+                DualVar::Item(item) => {
+                    items.insert((&item.id, &item.quality));
+                }
+                DualVar::Fluid { name, .. } => {
+                    fluids.insert(name);
+                }
+                DualVar::Pollution { name } => {
+                    pollutants.insert(name);
+                }
+                _ => {}
+            }
+        }
+        ProcessOption {
+            process: process.clone(),
+            machine: def.machine.clone(),
+            title: def.title.clone(),
+            facets: def.facets.to_vec(),
+            tile: def.required_tile().map(str::to_owned),
+            required_technology: def.required_technology().map(str::to_owned),
+            items: items
+                .into_iter()
+                .map(|(id, quality)| IdWithQuality::new(id, quality))
+                .collect(),
+            fluids: fluids.into_iter().cloned().collect(),
+            pollutants: pollutants.into_iter().cloned().collect(),
+        }
+    }
+}
+
 impl Processes {
     pub fn active(store: &PrototypeStore) -> &Self {
         store
@@ -559,39 +595,17 @@ impl Processes {
     }
 
     pub fn options(store: &PrototypeStore) -> impl ExactSizeIterator<Item = ProcessOption> + '_ {
-        Self::modes(store).map(|(process, def)| {
-            let mut items = std::collections::BTreeSet::new();
-            let mut fluids = std::collections::BTreeSet::new();
-            let mut pollutants = std::collections::BTreeSet::new();
-            for key in def.port_keys() {
-                match key {
-                    DualVar::Item(item) => {
-                        items.insert((&item.id, &item.quality));
-                    }
-                    DualVar::Fluid { name, .. } => {
-                        fluids.insert(name);
-                    }
-                    DualVar::Pollution { name } => {
-                        pollutants.insert(name);
-                    }
-                    _ => {}
-                }
-            }
-            ProcessOption {
-                process: process.clone(),
-                machine: def.machine.clone(),
-                title: def.title.clone(),
-                facets: def.facets.to_vec(),
-                tile: def.required_tile().map(str::to_owned),
-                required_technology: def.required_technology().map(str::to_owned),
-                items: items
-                    .into_iter()
-                    .map(|(id, quality)| IdWithQuality::new(id, quality))
-                    .collect(),
-                fluids: fluids.into_iter().cloned().collect(),
-                pollutants: pollutants.into_iter().cloned().collect(),
-            }
-        })
+        Self::modes(store).map(ProcessOption::from)
+    }
+
+    /// Catalog-local offsets are valid only with this exact installation.
+    /// Persist, edit and preview by ProcessKey, never by position.
+    pub fn at(&self, row: usize) -> Option<(&ProcessKey, &FrozenProcess)> {
+        self.modes.get_index(row)
+    }
+
+    pub fn position(&self, key: &ProcessKey) -> Option<usize> {
+        self.modes.get_index_of(key)
     }
 
     fn insert(

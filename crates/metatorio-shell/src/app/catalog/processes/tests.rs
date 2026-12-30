@@ -1,0 +1,231 @@
+use super::*;
+use metatorio_core::{LaunchChoice, Temperature};
+use metatorio_games::{Games, Provider};
+use metatorio_runtime::{
+    MechanicAction as Edit, MechanicKind as Kind, NewMechanic, SelectionEdit as Select,
+    TemperatureEdit,
+    factorio::processes::{Declaration, Facet, Process, compiled_provider},
+    suggestion::Recommendations,
+};
+use serde_json::json;
+
+fn modes(name: &str) -> Vec<Declaration> {
+    let grade = if name == "survey" { "rare" } else { "normal" };
+    let point = |id: &str, tile: Option<&str>, mesh: Option<&str>, ports| Declaration {
+        id: id.into(),
+        title: "收集".into(),
+        facets: mesh
+            .into_iter()
+            .map(|value| Facet {
+                key: "__proto__".into(),
+                label: "筛网".into(),
+                value: value.into(),
+                text: "同名".into(),
+            })
+            .collect(),
+        process: Process {
+            machine: IdWithQuality::new("platform", grade),
+            required_tile: tile.map(str::to_owned),
+            watts: 0.,
+            ports,
+        },
+    };
+    let item = |name: &str| DualVar::Item(name.into());
+    if name == "survey" {
+        return vec![
+            point("E", None, Some("fine"), vec![(item("ore"), 1.)]),
+            point("F", Some("null"), None, vec![(item("ore"), 1.)]),
+        ];
+    }
+    // A shares the brine tile with B and C. It handles only fish and a returned bait.
+    let lake = Some("lake");
+    let bait = DualVar::Item(IdWithQuality::new("bait", "rare"));
+    let fluid = |name: &str| DualVar::Fluid {
+        name: name.into(),
+        temperature: [15.into(); 2],
+    };
+    let mist = DualVar::Pollution {
+        name: "mist".into(),
+    };
+    let fishing = vec![(item("catch"), 1.), (bait.clone(), -1.), (bait, 1.)];
+    let cooling = vec![(item("brine"), 1.), (fluid("coolant"), -1.)];
+    vec![
+        point("A", lake, None, fishing),
+        point("B", lake, Some("fine"), vec![(fluid("brine"), 1.)]),
+        point("C", lake, Some("fine"), cooling),
+        point("D", lake, Some("coarse"), vec![(mist, -1.)]),
+    ]
+}
+
+async fn coast(root: &Path) -> Result<(AppState, CatalogPin, ProcessDirectory), String> {
+    let mut app = ecs_app::App::new().add(metatorio_bundle::bundled_games);
+    for (name, revision) in [("coastal", 3), ("survey", 4)] {
+        app.provide::<Provider>(compiled_provider(
+            name,
+            revision,
+            name,
+            "Shoreline",
+            move |_| Ok(modes(name)),
+        ));
+    }
+    app.provide::<Provider>(Provider::new::<Recommendations>(
+        "guide",
+        "Guide",
+        "Typed presets",
+        Arc::new(|_, _, emit| {
+            for preset in [
+                NewMechanic::new(Kind::FluidHeat)
+                    .with(Edit::Select(Select::Fluid("brine".into())))
+                    .with(Edit::SetTemperature(TemperatureEdit::Input(
+                        Temperature::new(72.25),
+                    ))),
+                NewMechanic::new(Kind::ItemLaunch)
+                    .with(Edit::Select(Select::Item("brine".into())))
+                    .with(Edit::SetLaunch(LaunchChoice::Silo("pad".into()))),
+            ] {
+                emit(Suggestion {
+                    preset,
+                    name: "Guide".into(),
+                    role: "consumer".into(),
+                    note: None,
+                });
+            }
+            Ok(())
+        }),
+    ));
+    let games = app.try_finish(Games::assemble)?;
+    let state = AppState::with_extensions(
+        metatorio_bundle::BUNDLED.with_games(games, Vec::<PathBuf>::new())?,
+    );
+    state.contexts.lock().unwrap().dir = root.join("contexts");
+    let raw = json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "airborne-pollutant":{"mist":{}},
+        "container":{"platform":{"inventory_size":1,"collision_box":[[0,0],[1,1]]}},
+        "tile":{"lake":{"fluid":"brine"},"null":{}},
+        "item":{"catch":{"stack_size":1},"bait":{"stack_size":2},"ore":{"stack_size":1},
+                "mist":{"stack_size":1},"pad":{"stack_size":1},
+                "brine":{"stack_size":1,"rocket_launch_products":[{"name":"ore","amount":1}]}},
+        "rocket-silo":{"pad":{"launch_to_space_platforms":false,"to_be_inserted_to_rocket_inventory_size":1}},
+        "fluid":{"brine":{"default_temperature":15,"max_temperature":100,"heat_capacity":"1kJ"},
+                 "coolant":{"default_temperature":15}}
+    });
+    let labels = json!({
+        "entity/platform":"渔台", "quality/rare":"稀有", "tile/lake":"湖面",
+        "item/catch":"鲜鱼", "item/brine":"盐晶", "fluid/brine":"卤水",
+        "item/mist":"雾瓶", "airborne-pollutant/mist":"酸[color=red]雾[/color]",
+        "entity/pad":"发射井", "item/pad":"垫片"
+    });
+    let (context, _) = register_context_files(
+        &state,
+        "coast".into(),
+        None,
+        vec![],
+        raw.to_string().as_bytes(),
+        Some(labels.to_string().as_bytes()),
+        &IconSource::None,
+    )?;
+    let catalog = desktop(&state, &context.id).await?;
+    let pin = CatalogPin {
+        session: catalog.session,
+        stamp: catalog.stamp,
+        context_id: context.id,
+    };
+    Ok((state, pin, catalog.process_menu))
+}
+
+fn ids(page: ProcessPage) -> Vec<String> {
+    page.entries.into_iter().map(|e| e.process.id).collect()
+}
+
+#[tokio::test]
+async fn pages_intersect_sparse_facets_and_localized_ports() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, pin, menu) = coast(dir.path()).await?;
+    let page = |query| process_page(&state, pin.clone(), query);
+    for (search, expected) in [
+        ("coastal@3 湖面", vec!["A", "B", "C", "D"]),
+        ("3", vec!["A", "B", "C", "D"]),
+        ("渔台 - 鲜鱼 CATCH bait 稀有", vec!["A"]),
+        ("rare 稀有", vec!["A", "E", "F"]),
+        ("鲜鱼 卤水", vec![]),
+        ("lake brine 卤水", vec!["B"]),
+        ("brine 盐晶 coolant", vec!["C"]),
+        ("mist 酸雾", vec!["D"]),
+        ("雾瓶", vec![]),
+        ("survey __proto__ fine", vec!["E"]),
+    ] {
+        let result = page(ProcessQuery {
+            search: search.into(),
+            ..Default::default()
+        })
+        .await?;
+        assert_eq!(ids(result), expected, "{search}");
+    }
+    let axis = |source, key: &str| {
+        menu.axes
+            .iter()
+            .position(|a| a.source == source && a.key == key)
+            .unwrap()
+    };
+    let source = menu.sources.iter().position(|s| s.provider == "survey");
+    let tile = axis(None, "tile");
+    let mesh = axis(source, "__proto__");
+    let select = |picks| {
+        page(ProcessQuery {
+            selection: ProcessSelection { source, picks },
+            ..Default::default()
+        })
+    };
+    let no_tile = process_values(&state, pin.clone(), tile, "无地格".into(), 0).await?;
+    assert_eq!(no_tile.entries[0].value, None);
+    assert_eq!(ids(select(vec![(tile, None)]).await?), ["E"]);
+    let literal = (tile, Some("null".into()));
+    assert_eq!(ids(select(vec![literal.clone()]).await?), ["F"]);
+    assert!(ids(select(vec![literal, (mesh, Some("fine".into()))]).await?).is_empty());
+    assert!(select(vec![(tile, Some("removed".into()))]).await.is_err());
+
+    let focus = ProcessMechanic {
+        process: ProcessKey::new("coastal", 3, &"C".to_owned())?,
+        machine: "platform".into(),
+    };
+    let focused = page(ProcessQuery {
+        focus: Some(focus),
+        ..Default::default()
+    })
+    .await?;
+    let selection = focused.selection.clone();
+    assert_eq!(ids(focused), ["C", "B"]);
+    let reopened = page(ProcessQuery {
+        selection,
+        ..Default::default()
+    })
+    .await?;
+    assert_eq!(ids(reopened), ["B", "C"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, pin, _) = coast(dir.path()).await?;
+    let flow = DualVar::Item("catch".into());
+    let offers = |provider, text: &str| {
+        suggest_page(&state, pin.clone(), flow.clone(), provider, text.into(), 0)
+    };
+    let fish = offers(None, "湖面 鲜鱼 稀有").await?;
+    assert_eq!(fish.processes[0].process.id, "A");
+    for (text, ordinal) in [
+        ("卤水 72.25 ℃", Some(0)),
+        ("盐晶 发射井", Some(1)),
+        ("盐晶 72.25", None),
+        ("卤水 发射井", None),
+        ("垫片", None),
+    ] {
+        let page = offers(Some("guide"), text).await?;
+        assert_eq!(page.total, 2);
+        assert_eq!(page.matched, usize::from(ordinal.is_some()), "{text}");
+        assert_eq!(page.entries.first().map(|e| e.ordinal), ordinal, "{text}");
+    }
+    Ok(())
+}

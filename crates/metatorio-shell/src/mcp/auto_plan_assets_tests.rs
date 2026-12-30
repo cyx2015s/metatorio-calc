@@ -66,7 +66,6 @@ fn payload(result: CallToolResult) -> Value {
 #[test]
 fn desktop_and_mcp_keep_the_exact_fluid_interval() {
     let index = CatalogIndex {
-        processes: vec![],
         context_id: "fixture".into(),
         qualities: vec!["normal".into()],
         names: Default::default(),

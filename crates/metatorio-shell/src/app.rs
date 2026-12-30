@@ -479,15 +479,12 @@ pub struct CatalogIndex {
     /// 包含分组、燃料/插件/配方/资源类别、表面属性等辅助原型，严格保留所属命名空间。
     pub names: std::collections::BTreeMap<String, String>,
     pub entries: Vec<IndexEntry>,
-    /// 仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub processes: Vec<metatorio_core::process::ProcessOption>,
 }
 
 /// Physical identity of a desktop catalog. An installation may acquire a
 /// locale without replacing the prototype store. Detached stores have no locale.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogStamp {
     pub installation: u64,
     pub locale: Option<u64>,
@@ -498,9 +495,7 @@ pub struct CatalogStamp {
 pub struct PublishedCatalog {
     pub session: String,
     pub stamp: CatalogStamp,
-    /// Row numbers belong exclusively to this response's process list.
-    /// Paged searches use keyed, self-contained choices instead.
-    pub process_menu: metatorio_runtime::editor::ProcessMenu,
+    pub process_menu: ProcessDirectory,
     #[serde(flatten)]
     pub index: CatalogIndex,
 }
@@ -1764,63 +1759,6 @@ pub(crate) fn filter_index_entries<'a>(
         .collect()
 }
 
-/// A process is a whole operating point, not a prototype name. Preserve
-/// catalog order and aliases, including choices with identical captions.
-pub(crate) fn filter_processes<'a>(
-    index: &'a CatalogIndex,
-    needle: Option<&str>,
-) -> Vec<&'a metatorio_core::process::ProcessOption> {
-    let Some(needle) = needle.filter(|v| !v.trim().is_empty()) else {
-        return index.processes.iter().collect();
-    };
-    let needle = normalize_for_match(needle);
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    let mut labels = catalog_label_map(&index.entries);
-    // Pollutants are auxiliary prototypes. Resolve the exact section
-    // without falling back to an item or fluid of the same name.
-    for (path, label) in &index.names {
-        if let Some(name) = path.strip_prefix("airborne-pollutant/") {
-            labels.insert(("airborne-pollutant", name), label);
-        }
-    }
-    let matches = |s: &str| normalize_for_match(s).contains(&needle);
-    let reference = |kind: &str, name: &str| {
-        matches(name)
-            || labels.get(&(kind, name)).is_some_and(|label| {
-                matches(label) || normalized_catalog_label(label, &labels).contains(&needle)
-            })
-    };
-    index
-        .processes
-        .iter()
-        .filter(|p| {
-            matches(&p.title)
-                || matches(&p.process.provider)
-                || matches(&p.process.id)
-                || reference("entity", &p.machine.id)
-                || reference("quality", &p.machine.quality)
-                || p.tile.as_deref().is_some_and(|s| reference("tile", s))
-                || p.required_technology
-                    .as_deref()
-                    .is_some_and(|s| reference("technology", s))
-                || p.items
-                    .iter()
-                    .any(|item| reference("item", &item.id) || reference("quality", &item.quality))
-                || p.fluids.iter().any(|s| reference("fluid", s))
-                || p.pollutants
-                    .iter()
-                    .any(|s| reference("airborne-pollutant", s))
-                || p.facets.iter().any(|f| {
-                    [&f.key, &f.label, &f.value, &f.text]
-                        .iter()
-                        .any(|v| matches(v))
-                })
-        })
-        .collect()
-}
-
 /// 解析「查询用的上下文 id」：显式给出优先，否则用当前激活上下文。
 ///
 /// MCP 的只读工具（list_prototypes / suggest）因此不必让 agent 先 list_contexts
@@ -1866,26 +1804,6 @@ pub(crate) fn auxiliary_names(
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
-}
-
-/// 一条流（物品/流体）的候选机制建议：GUI 的 `suggest` 命令与 MCP 的 `suggest`
-/// 工具共用。
-pub async fn suggest(
-    state: &AppState,
-    context_id: &str,
-    flow: DualVar,
-    provider: Option<&str>,
-) -> Result<Vec<Suggestion>, String> {
-    let provider = state
-        .games()?
-        .select::<metatorio_runtime::suggestion::Recommendations>(provider)?
-        .shared();
-    let store = context_store_arc(state, context_id).await?;
-    tokio::task::spawn_blocking(move || {
-        metatorio_runtime::suggestion::Recommendations::collect(provider.as_ref(), &store, flow)
-    })
-    .await
-    .map_err(|error| error.to_string())?
 }
 
 pub use metatorio_runtime::suggestion::Suggestion;
@@ -2162,7 +2080,7 @@ pub struct ProjectFileOpen {
 
 mod cache;
 mod catalog;
-pub use catalog::{CatalogLabels, catalog_labels};
+pub use catalog::{CatalogLabels, catalog_labels, processes::*};
 pub(crate) use catalog::{catalog_for_store, catalog_index_for};
 mod profiles;
 pub use profiles::{ProfileSummary, install_profile, preview_profile, profile_rules};
@@ -3367,9 +3285,12 @@ mod tests {
                 "gears",
                 DualVar::Item(IdWithQuality::new("gear", quality)),
                 None,
+                0,
+                50,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .into_suggestions();
             for (name, role) in [("stamp", "producer"), ("use", "consumer")] {
                 let choice = suggestions
                     .iter()
@@ -6214,9 +6135,10 @@ mod fusion_tests {
             .install_context("fusion".into(), store)
             .unwrap();
         assert!(
-            suggest(&state, "fusion", DualVar::Electricity, None)
+            suggest(&state, "fusion", DualVar::Electricity, None, 0, 50)
                 .await
                 .unwrap()
+                .into_suggestions()
                 .iter()
                 .any(
                     |s| s.preset.kind == metatorio_runtime::MechanicKind::FusionGenerator.into()

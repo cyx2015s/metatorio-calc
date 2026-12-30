@@ -99,9 +99,16 @@ async fn no_extra_service_is_required_for_manual_edits_or_solving() {
     assert_eq!(games.descriptors().len(), 1);
     assert!(games.descriptors()[0].capabilities.is_empty());
     assert!(
-        app::suggest(host.state(), "press", DualVar::Item("plate".into()), None)
-            .await
-            .is_err()
+        app::suggest(
+            host.state(),
+            "press",
+            DualVar::Item("plate".into()),
+            None,
+            0,
+            50
+        )
+        .await
+        .is_err()
     );
     assert!(
         app::prototype_detail(
@@ -130,7 +137,7 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
         )
         .unwrap_err();
         assert!(error.contains("factorio/browse"), "{error}");
-        let error = app::suggest(bare.state(), context, DualVar::Electricity, None)
+        let error = app::suggest(bare.state(), context, DualVar::Electricity, None, 0, 50)
             .await
             .unwrap_err();
         assert!(error.contains("factorio/recommend"), "{error}");
@@ -138,29 +145,40 @@ async fn unavailable_recommendations_and_an_empty_catalog_match_are_distinct() {
     let contract = local(
         Extensions::assemble(base().add(metatorio_runtime::suggestion::install_service)).unwrap(),
     );
-    let error = app::suggest(contract.state(), "press", DualVar::Electricity, None)
+    let error = app::suggest(contract.state(), "press", DualVar::Electricity, None, 0, 50)
         .await
         .unwrap_err();
     assert!(error.contains("未安装任何实现"), "{error}");
 
     let installed = local(Extensions::assemble(base().add(metatorio_recommend::install)).unwrap());
     assert!(
-        app::suggest(installed.state(), "", DualVar::Electricity, None)
+        app::suggest(installed.state(), "", DualVar::Electricity, None, 0, 50)
             .await
             .is_err()
     );
-    let none = app::suggest(installed.state(), "press", DualVar::Electricity, None)
-        .await
-        .unwrap();
+    let none = app::suggest(
+        installed.state(),
+        "press",
+        DualVar::Electricity,
+        None,
+        0,
+        50,
+    )
+    .await
+    .unwrap()
+    .into_suggestions();
     assert!(none.is_empty());
     let hits = app::suggest(
         installed.state(),
         "press",
         DualVar::Item("plate".into()),
         None,
+        0,
+        50,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .into_suggestions();
     assert_eq!(hits[0].name, "stamp");
 }
 
@@ -380,19 +398,30 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
     .unwrap();
     assert_eq!(original.editor.module_slots, Some(3));
     assert!(
-        app::suggest(host.state(), "press", DualVar::Item("plate".into()), None)
-            .await
-            .unwrap()
-            .is_empty()
+        app::suggest(
+            host.state(),
+            "press",
+            DualVar::Item("plate".into()),
+            None,
+            0,
+            50
+        )
+        .await
+        .unwrap()
+        .into_suggestions()
+        .is_empty()
     );
     let catalog = app::suggest(
         host.state(),
         "press",
         DualVar::Item("plate".into()),
         Some("catalog"),
+        0,
+        50,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .into_suggestions();
     assert_eq!(catalog[0].name, "stamp");
     check_editor(&host).await;
 }

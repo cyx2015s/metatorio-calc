@@ -111,6 +111,18 @@ macro_rules! selector_roles {
             }
         }
 
+        impl SelectionEdit {
+            /// Borrow the selected catalog name and optional quality without
+            /// applying a draft to a dummy entity. A mode owns a whole tuple.
+            pub fn prototype(&self) -> Option<(&str, Option<&str>)> {
+                match self {
+                    $( Self::$graded(v) => Some((&v.id, Some(&v.quality))), )+
+                    $( Self::$named(v) => Some((v, None)), )+
+                    Self::Process(_) => None,
+                }
+            }
+        }
+
         impl Selector {
             pub fn reference<'a>(&self, content: ReadContent<'a>) -> Option<Reference<'a>> {
                 use Reference::*;
