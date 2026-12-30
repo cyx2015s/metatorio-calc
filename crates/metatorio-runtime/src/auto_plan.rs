@@ -1163,7 +1163,22 @@ fn enumerate_simple(
         let has_spoil = admits(Kind::Spoil)
             && item.spoil_to_trigger_result.is_none()
             && item.spoil_result.as_deref() != Some("");
-        let has_plant = admits(Kind::Plant);
+        // The growing entity obeys the same placement and milestone gates
+        // as other equipment. The seed itself may be bought or recirculated.
+        let has_plant = ground
+            && admits(Kind::Plant)
+            && item.plant_result.as_deref().is_some_and(|plant| {
+                store
+                    .entity(plant)
+                    .is_some_and(|r| entity_available(r, options, environment))
+                    && (options.ignore_surface_conditions
+                        || crate::planet::seed_available_on_planet(
+                            store,
+                            item,
+                            plant,
+                            options.planet.as_deref(),
+                        ))
+            });
         let has_fuel = admits(Kind::ItemFuel);
         let has_launch = admits(Kind::ItemLaunch);
         let has_science = admits(Kind::VirtualScience);
@@ -1182,25 +1197,10 @@ fn enumerate_simple(
                     item: id.clone(),
                 }));
             }
-            // 种子可用性：种植物要求的 tile 与星球生成 tile 交集，回退 default_import_location
-            if has_plant && ground {
-                let plant_entity = item.plant_result.as_deref().unwrap_or("");
-                let available = options.ignore_surface_conditions
-                    || crate::planet::seed_available_on_planet(
-                        store,
-                        item,
-                        plant_entity,
-                        options.planet.as_deref(),
-                    );
-                if available
-                    && store
-                        .entity(plant_entity)
-                        .is_some_and(|record| environment.site.allows(record))
-                {
-                    out.push(LocalActivity::plant(metatorio_core::PlantMechanic {
-                        seed: id.clone(),
-                    }));
-                }
+            if has_plant {
+                out.push(LocalActivity::plant(metatorio_core::PlantMechanic {
+                    seed: id.clone(),
+                }));
             }
             if has_fuel {
                 out.push(LocalActivity::item_fuel(metatorio_core::ItemFuelMechanic {
@@ -1256,14 +1256,7 @@ fn enumerate_energy<'a>(
         if metatorio_tasks::check_cancelled().is_err() {
             return solar::Devices::default();
         }
-        // 能量机器（发电机/锅炉/反应堆）可达性过滤：当前项目科技未解锁的机器不枚举。
-        if let Some(accessibility) = &options.accessibility
-            && !accessibility
-                .is_accessible(&metatorio_core::Accessible::Entity(record.name.clone()))
-        {
-            continue;
-        }
-        if !environment.site.allows(record) {
+        if !entity_available(record, options, environment) {
             continue;
         }
         solar.collect(ctx, record, &major_quality);

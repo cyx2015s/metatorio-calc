@@ -14,6 +14,12 @@ use serde_json::{Value, json};
 
 #[path = "../../../tests/support/factorio.rs"]
 mod factorio;
+#[cfg(feature = "highs")]
+#[path = "support/order.rs"]
+mod order;
+#[cfg(feature = "highs")]
+#[path = "support/planner.rs"]
+mod planner;
 
 fn fixture() -> Value {
     let mut dump = json!({
@@ -214,6 +220,7 @@ fn ignoring_surface_conditions_relaxes_both_prototype_and_tile_filters() {
         m.kind(),
         MechanicKind::Recipe
             | MechanicKind::Mining
+            | MechanicKind::Plant
             | MechanicKind::Process
             | MechanicKind::ItemLaunch
             | MechanicKind::Generator
@@ -457,6 +464,77 @@ fn resources_and_plants_obey_their_own_surface_conditions() {
     let ground = enumerate(&store, &options(Some("nauvis"), None));
     assert!(ground.iter().any(|m| m.kind() == MechanicKind::Mining));
     assert!(ground.iter().any(|m| m.kind() == MechanicKind::Plant));
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn locking_the_seed_recipe_still_allows_imports_but_locking_the_plant_stops_growth() {
+    use metatorio_core::DualVar;
+    use order::{F, P, U};
+    use planner::PlanMode;
+
+    // Nauvis tree loop with a shorter growing time. Replanting uses two
+    // of four wood, so a steady 2 wood/s needs no purchases.
+    let data = json!({
+        "quality":{"normal":{"level":0}}, "planet":{"nauvis":{}},
+        "item":{"wood":{"stack_size":100},
+            "seed":{"stack_size":100,"plant_result":"tree","default_import_location":"nauvis"}},
+        "plant":{"tree":{"growth_ticks":60,"minable":{"mining_time":0.5,
+            "results":[{"type":"item","name":"wood","amount":4}]}}},
+        "assembling-machine":{"press":{"crafting_speed":1,"crafting_categories":["crafting"],
+            "collision_box":[[0,0],[1,1]],"energy_source":{"type":"void"}}},
+        "recipe":{"seed":{"enabled":true,"energy_required":2,
+            "ingredients":[{"type":"item","name":"wood","amount":2}],
+            "results":[{"type":"item","name":"seed","amount":1}]}}
+    });
+    let seed = DualVar::Item("seed".into());
+    let wood = DualVar::Item("wood".into());
+    let mut project = order::project(
+        "trees",
+        [([TargetId(4), TargetId(5)], wood.clone(), 2.)],
+        [
+            ([ExternalInputId(6), ExternalInputId(7)], seed.clone(), 50.),
+            ([ExternalInputId(8), ExternalInputId(9)], wood.clone(), 100.),
+        ],
+    );
+    project.settings.solver = LpSolver::Highs;
+    project.settings.all_accessible = false;
+    project.settings.milestones.push(Milestone {
+        node: Accessible::Entity("press".into()),
+        unlocked: true,
+    });
+    let lock = |node| AppMessage::Settings {
+        project: P,
+        target: None,
+        action: SettingAction::AddMilestone {
+            node,
+            unlocked: false,
+        },
+    };
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = order::install(&data, project.clone());
+        mode.install(&mut rt);
+        let check = |rt: &mut Runtime, rows: usize, expected: &[(&DualVar, f64)]| {
+            for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+                let solved = rt.auto_plan_scope(P, scope).unwrap();
+                assert_eq!(rt.state().read_scope(P, scope).unwrap().len(), rows);
+                let supplies: Vec<_> = solved
+                    .report()
+                    .supplies
+                    .iter()
+                    .map(|s| (&s.resource.flow, s.amount))
+                    .collect();
+                assert_eq!(supplies, expected, "{scope:?} {mode:?}");
+            }
+        };
+        check(&mut rt, 2, &[]);
+        rt.dispatch(lock(Accessible::Recipe("seed".into())))
+            .unwrap();
+        check(&mut rt, 1, &[(&seed, 0.5)]);
+        rt.dispatch(lock(Accessible::Entity("tree".into())))
+            .unwrap();
+        check(&mut rt, 0, &[(&wood, 2.)]);
+    }
 }
 
 #[cfg(feature = "highs")]
