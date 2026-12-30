@@ -205,7 +205,20 @@ impl AnalysisSnapshot {
         self,
         progress: impl FnMut(AutoPlanProgress),
     ) -> Result<PreparedAutoPlan, RuntimeError> {
-        let (rows, report) = planning::run(self.source(), progress)?;
+        self.prepare_with(None, progress)
+    }
+
+    /// A game command already has a selected implementation. A workspace
+    /// task resolves its default from the frozen installation instead.
+    pub(crate) fn prepare_with(
+        self,
+        planner: Option<&dyn planning::Planner>,
+        progress: impl FnMut(AutoPlanProgress),
+    ) -> Result<PreparedAutoPlan, RuntimeError> {
+        let (rows, report) = match planner {
+            Some(provider) => planning::run_with(self.source(), provider, progress),
+            None => planning::run(self.source(), progress),
+        }?;
         Ok(PreparedAutoPlan {
             source: self,
             rows,
@@ -215,6 +228,15 @@ impl AnalysisSnapshot {
 }
 
 impl PreparedAutoPlan {
+    pub(crate) fn rows(&self) -> &crate::state::ProductionPlan {
+        &self.rows
+    }
+
+    /// A read-only caller can consume the verified rows without publishing.
+    pub(crate) fn into_result(self) -> (crate::state::ProductionPlan, AutoPlanReport) {
+        (self.rows, self.report)
+    }
+
     /// Single use. Verify before warming caches or opening the World edit.
     pub fn publish(self, runtime: &mut Runtime) -> Result<CommittedAutoPlan, RuntimeError> {
         let Self {

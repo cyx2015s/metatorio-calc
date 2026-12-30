@@ -11,6 +11,7 @@ pub mod browse;
 pub mod labels;
 pub mod network;
 mod parameters;
+mod plan;
 pub mod processes;
 pub use parameters::{Parameter, Parameters};
 mod project;

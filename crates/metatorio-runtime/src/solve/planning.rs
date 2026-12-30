@@ -218,7 +218,7 @@ pub trait Planner: Send + Sync {
 
 pub fn install_service(app: &mut ecs_app::App) {
     app.provide::<Service>(
-        Service::command::<Planning>("自动规划", "在独立快照上选择可行生产方式，核对后一次写入")
+        Service::proposal::<Planning>("自动规划", "在独立快照上选择可行生产方式，核对后一次写入")
             .requires::<crate::auto_plan::candidates::Candidates>(),
     );
 }
@@ -452,7 +452,7 @@ pub(super) fn run(
     run_with(source, planner.provider, progress)
 }
 
-fn run_with(
+pub(super) fn run_with(
     source: PlanSource<'_>,
     planner: &dyn Planner,
     mut progress: impl FnMut(AutoPlanProgress),
@@ -473,43 +473,4 @@ fn run_with(
         return Err(RuntimeError::InvalidOperation("规划结果与输入快照不一致"));
     }
     Ok((verified.rows, verified.report))
-}
-
-impl metatorio_games::Operation for Planning {
-    type Document = crate::factorio::Project;
-    type Input = metatorio_games::Empty;
-
-    fn invoke<'a>(
-        document: &'a Self::Document,
-        planner: metatorio_games::Selected<'a, Self>,
-        _: Self::Input,
-    ) -> Result<impl metatorio_games::Response + 'a, String> {
-        use crate::analysis::{AnalysisSnapshot, PlanColumn};
-
-        #[derive(serde::Serialize)]
-        struct Proposal {
-            report: AutoPlanReport,
-            mechanics: Vec<PlanColumn>,
-        }
-
-        let snapshot = document
-            .runtime()
-            .analysis_snapshot(document.id(), document.scope())
-            .map_err(|e| e.to_string())?;
-        let source = match &snapshot {
-            AnalysisSnapshot::Factory(s) => PlanSource::Factory(s),
-            AnalysisSnapshot::Universe(s) => PlanSource::Universe(s),
-        };
-        let (rows, report) =
-            run_with(source, planner.provider, |_| {}).map_err(|e| e.to_string())?;
-        let mechanics = match rows {
-            ProductionPlan::Factory(_, items) => {
-                items.into_iter().map(PlanColumn::Factory).collect()
-            }
-            ProductionPlan::Universe(_, items) => {
-                items.into_iter().map(PlanColumn::Universe).collect()
-            }
-        };
-        Ok(document.answer(Proposal { report, mechanics }))
-    }
 }

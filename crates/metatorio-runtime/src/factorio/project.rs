@@ -88,6 +88,20 @@ impl ScopeDraft<'_> {
         Ok(value)
     }
 
+    /// Planning must capture and publish on this branch. A snapshot of
+    /// the source document belongs to a different workspace.
+    pub(super) fn plan(
+        &mut self,
+        planner: &dyn crate::solve::planning::Planner,
+    ) -> Result<super::plan::Plan, RuntimeError> {
+        self.step(|draft| {
+            let source = draft
+                .runtime
+                .analysis_snapshot(draft.project, draft.scope)?;
+            super::plan::calculate(source, planner, Some(draft.runtime))
+        })
+    }
+
     /// Validate the address even for an empty patch or a no-op. Once a
     /// command fails the whole proposal is invalid, including prior changes.
     pub fn dispatch(

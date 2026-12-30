@@ -75,10 +75,39 @@ fn broken_manifests_do_not_publish_partial_modes_or_abort_discovery() {
     }
 }
 
+fn propose(doc: &Value, scope: &Value, provider: &str) -> Value {
+    run(
+        &[
+            "game-edit",
+            "factorio",
+            "-",
+            "--data",
+            "dump.json",
+            "--capability",
+            "plan",
+            "--provider",
+            provider,
+            "--selection",
+            &json!({"scope":scope}).to_string(),
+            "--input",
+            "{}",
+        ],
+        Some(&doc.to_string()),
+    )
+    .unwrap()
+}
+
+fn project(copy: &Value) -> Value {
+    serde_json::from_str(copy["saved"]["document"].as_str().unwrap()).unwrap()
+}
+
 #[test]
 fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
-    for scope in [r#"{"factory":2}"#, r#"{"universe":3}"#] {
-        let selection = format!(r#"{{"scope":{scope}}}"#);
+    for (scope, orders) in [
+        (json!({"factory":2}), "factories"),
+        (json!({"universe":3}), "universes"),
+    ] {
+        let selection = json!({"scope":scope}).to_string();
         for (provider, method) in [
             ("physical", "enumerated"),
             ("optimize", "column-generation"),
@@ -114,7 +143,7 @@ fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
                     .unwrap();
                 assert_eq!(row["mechanic"]["machine"]["id"], "sorter");
                 assert!(row["mechanic"].get("facets").is_none());
-                if scope.contains("universe") {
+                if scope.get("universe").is_some() {
                     assert_eq!(row["location"], json!({"kind":"planet","name":"nauvis"}));
                 } else {
                     assert!(row.get("location").is_none());
@@ -125,6 +154,42 @@ fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
                 .find(|r| r["mechanic"]["recipe"]["id"] == "gear")
                 .unwrap();
             assert_eq!(press["mechanic"]["modules"]["modules"][0]["id"], "fast");
+            // Request the exact reviewed copy with this provider. Reopen the
+            // game's full file, including the machine's real module loadout.
+            let mut doc: Value = serde_json::from_str(DOC).unwrap();
+            doc["projects"][0][orders][0]["strict_source"] = json!(false);
+            let applied = propose(&doc, &scope, provider);
+            assert_eq!(applied["changed"], true);
+            assert_eq!(applied["provider"], provider);
+            let actual = &applied["result"]["result"];
+            assert_eq!(actual["report"]["plan"]["method"]["kind"], method);
+            let choices = actual["mechanics"].as_array().unwrap();
+            assert_eq!(choices.len(), rows.len());
+            assert!(rows.iter().all(|column| choices.contains(column)));
+            let saved = &applied["saved"];
+            let replay = run(
+                &[
+                    "game",
+                    "factorio",
+                    "-",
+                    "--data",
+                    "dump.json",
+                    "--selection",
+                    saved["selection"].as_str().unwrap(),
+                ],
+                saved["document"].as_str(),
+            )
+            .unwrap();
+            let cost = replay["result"]["result"]["status"]["cost"]
+                .as_f64()
+                .unwrap();
+            assert!((cost - 10.).abs() < 1e-8);
+            let doc = project(&applied);
+            assert_eq!(doc["projects"][0][orders][0]["strict_source"], true);
+            let repeated = propose(&doc, &scope, provider);
+            assert_eq!(repeated["changed"], false);
+            assert_eq!(project(&repeated), doc);
+
             let err = offline::run_configured(DIR, &args, None, |cmd| {
                 cmd.env(LUA_PROCESSES, Path::new(DIR).join("manifest.json"))
                     .env(metatorio_games::PROVIDERS, "factorio/processes=offshore");
@@ -150,19 +215,7 @@ fn fine_plate_order() -> Value {
 #[test]
 fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
     let doc = fine_plate_order();
-    let plan = run(
-        &[
-            "game",
-            "factorio",
-            "-",
-            "--data",
-            "dump.json",
-            "--capability",
-            "plan",
-        ],
-        Some(&doc.to_string()),
-    )
-    .unwrap();
+    let plan = propose(&doc, &json!({"factory":2}), "optimize");
     let result = &plan["result"]["result"];
     let rows = result["mechanics"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
@@ -170,15 +223,12 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
         "process":{"id":"quiet-fine","provider":"sorter","revision":3}});
     assert_eq!(rows[0]["mechanic"], expected);
     assert!((result["report"]["plan"]["objective"].as_f64().unwrap() - 11.).abs() < 1e-8);
-    let file = |choice: &Value, requires: Value| {
-        let mut file = doc.clone();
-        file["schema_version"]["requires"] = requires;
-        file["projects"][0]["factories"][0]["mechanics"] =
-            json!([{"id":10,"enabled":true,"mechanic":choice}]);
-        file.to_string()
-    };
     let args = ["game", "factorio", "-", "--data", "dump.json"];
-    let undeclared = file(&expected, json!([]));
+    let mut file = project(&plan);
+    let raw = file.to_string();
+    let mut undeclared = file.clone();
+    undeclared["schema_version"]["requires"] = json!([]);
+    let undeclared = undeclared.to_string();
     let missing_header = run(&args, Some(&undeclared)).unwrap_err();
     assert!(
         missing_header["message"]
@@ -186,7 +236,6 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
             .unwrap()
             .contains("process-keys")
     );
-    let raw = file(&expected, json!(["process-keys"]));
     let solve = run(&args, Some(&raw)).unwrap();
     let answer = &solve["result"]["result"];
     assert!((answer["status"]["cost"].as_f64().unwrap() - 11.).abs() < 1e-8);
@@ -200,7 +249,8 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
             .contains("sorter/quiet-fine@3")
     );
     expected["process"]["id"] = json!("fast-fine");
-    let unknown = run(&args, Some(&file(&expected, json!(["process-keys"])))).unwrap_err();
+    file["projects"][0]["factories"][0]["mechanics"][0]["mechanic"] = expected;
+    let unknown = run(&args, Some(&file.to_string())).unwrap_err();
     assert!(
         unknown["message"]
             .as_str()

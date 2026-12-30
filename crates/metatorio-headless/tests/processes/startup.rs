@@ -1,4 +1,4 @@
-use super::{Value, fine_plate_order, json, run};
+use super::{Value, fine_plate_order, json, project, propose, run};
 
 fn report(doc: &Value, scope: &Value, capability: &str) -> Value {
     let selection = json!({"scope":scope}).to_string();
@@ -20,30 +20,25 @@ fn report(doc: &Value, scope: &Value, capability: &str) -> Value {
     answer["result"]["result"].take()
 }
 
-fn planned_row(doc: &Value, scope: &Value) -> Value {
-    let plan = report(doc, scope, "plan");
-    let rows = plan["mechanics"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "{plan}");
-    rows[0].clone()
-}
-
 #[test]
 fn a_returned_die_needs_an_actual_supply_and_a_working_route() {
-    let mut doc = fine_plate_order();
     let factory = json!({"factory":2});
     let universe = json!({"universe":3});
-    let local = planned_row(&doc, &factory);
-    let located = planned_row(&doc, &universe);
-    let site = &located["location"];
-    assert_eq!(site, &json!({"kind":"planet","name":"nauvis"}));
+    // Each step starts from the full native copy returned by the last one.
+    let doc = project(&propose(&fine_plate_order(), &factory, "physical"));
+    let mut doc = project(&propose(&doc, &universe, "optimize"));
+    let f = &doc["projects"][0]["factories"][0]["mechanics"][0];
+    let u = &doc["projects"][0]["universes"][0]["mechanics"][0];
+    let local_id = f["id"].clone();
+    let located_id = u["id"].clone();
+    let site = u["mechanic"]["location"].clone();
+    assert_eq!(site, json!({"kind":"planet","name":"nauvis"}));
     let die = json!({"id":"die","quality":"normal"});
     let item = json!({"Item":die});
     let ground = json!({"location":site,"flow":item});
     let orbit = json!({"location":{"kind":"space"},"flow":item});
 
-    doc["schema_version"]["requires"] = json!(["process-keys"]);
     let f = &mut doc["projects"][0]["factories"][0];
-    f["mechanics"] = json!([{"id":10,"enabled":true,"mechanic":local["mechanic"]}]);
     f["external_inputs"]
         .as_array_mut()
         .unwrap()
@@ -58,10 +53,9 @@ fn a_returned_die_needs_an_actual_supply_and_a_working_route() {
     // Move only the extra order. The purchase stays in orbit, but now the
     // already enabled drop actually carries a die to the sorter.
     let u = &mut doc["projects"][0]["universes"][0];
-    u["mechanics"] = json!([
-        {"id":11,"enabled":true,"mechanic":{"type":"local","location":site,"mechanic":located["mechanic"]}},
-        {"id":14,"enabled":true,"mechanic":{"type":"orbital-drop","location":site,"item":die}}
-    ]);
+    u["mechanics"].as_array_mut().unwrap().push(
+        json!({"id":14,"enabled":true,"mechanic":{"type":"orbital-drop","location":site,"item":die}}),
+    );
     u["external_inputs"]
         .as_array_mut()
         .unwrap()
@@ -76,7 +70,7 @@ fn a_returned_die_needs_an_actual_supply_and_a_working_route() {
 
     // Six plates/s turn over two dies each. Net die consumption is zero.
     let plain = json!({"location":null,"flow":item});
-    for (point, id, resource) in [(&quoted, 10, &plain), (&idle, 11, &ground)] {
+    for (point, id, resource) in [(&quoted, local_id, &plain), (&idle, located_id, &ground)] {
         assert_eq!(point["active"], 1, "{point}");
         assert_eq!(point["blocked"], 1, "{point}");
         assert_eq!(
