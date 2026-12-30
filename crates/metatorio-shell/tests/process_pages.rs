@@ -6,17 +6,17 @@ mod heap;
 pub mod support;
 
 use fixture::plating;
-use metatorio_core::{DualVar, ProcessKey, ProcessMechanic};
+use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, ProcessMechanic};
 use metatorio_runtime::{
-    AppMessage, DocumentUpdate, EditGuard, ScopeAction, analysis::AnalysisScope,
-    editor::EditorDocument,
+    AppMessage, DocumentUpdate, EditGuard, MechanicAction, MechanicKind, NewMechanic,
+    SelectionEdit, analysis::AnalysisScope, editor::EditorDocument,
 };
 use metatorio_shell::{
     Host,
     app::{self, AppState, CatalogPin, ProcessQuery},
 };
 use serde_json::json;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 fn project(racks: u16) -> metatorio_runtime::document::ProjectDocument {
     serde_json::from_value(json!({
@@ -25,7 +25,8 @@ fn project(racks: u16) -> metatorio_runtime::document::ProjectDocument {
             "provider": plating::ID, "revision": plating::REVISION,
             "facets": {"current": "4", "rack": (racks - 1).to_string()}
         }]},
-        "factories": [{"id": 2, "settings": {"planet": "nauvis"}}]
+        "factories": [{"id": 2, "settings": {"planet": "nauvis"}}],
+        "universes": [{"id": 3}]
     }))
     .unwrap()
 }
@@ -55,11 +56,87 @@ async fn frame(host: &Arc<dyn Host>) -> Result<(EditGuard, EditorDocument), Stri
     Ok((guard, document))
 }
 
+fn point(current: u8, rack: u16) -> ProcessKey {
+    ProcessKey::new(
+        plating::ID,
+        plating::REVISION,
+        &plating::Setting { current, rack },
+    )
+    .unwrap()
+}
+
+// Both consumers submit the original preset. Read the actual row back before
+// asking for its gross ports, since different racks share the same net flow.
+async fn add_and_preview_rated(
+    host: &Arc<dyn Host>,
+    guard: EditGuard,
+    target: AnalysisScope,
+    preset: NewMechanic,
+) -> Result<ProcessMechanic, String> {
+    let location = matches!(target, AnalysisScope::Universe(_)).then(|| Location::planet("nauvis"));
+    let message = AppMessage::Edit {
+        project: guard.project,
+        target,
+        action: preset.at(location.clone()),
+    };
+    let result = app::dispatch_desktop(host, Some(app::DispatchGuard::Project(guard)), message)
+        .await
+        .unwrap();
+    assert!(result.changed);
+    let (after, document) = frame(host).await?;
+    assert_eq!(after.revision, result.revision);
+    let project = &document.projects[0];
+    let (rows, other) = match target {
+        AnalysisScope::Factory(_) => (
+            &project.factories[0].mechanics,
+            &project.universes[0].mechanics,
+        ),
+        AnalysisScope::Universe(_) => (
+            &project.universes[0].mechanics,
+            &project.factories[0].mechanics,
+        ),
+    };
+    assert!(other.is_empty());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(result.created.mechanics, [rows[0].id]);
+    assert_eq!(rows[0].location, location);
+    let row = &rows[0].mechanic;
+    let focus = ProcessMechanic {
+        process: row.process.clone().unwrap(),
+        machine: row.machine.clone().unwrap(),
+    };
+    assert_eq!(focus.process, point(4, 64));
+    assert_eq!(focus.machine, IdWithQuality::from(plating::BATH));
+    let preview = app::process_preview(
+        host,
+        app::PreviewRequest {
+            session: after.session,
+            project: after.project,
+            scope: target,
+            revision: after.revision,
+            context_generation: Some(after.context_generation),
+        },
+        focus.process.clone(),
+        location,
+    )
+    .await?;
+    assert_eq!(preview.site.planet.as_deref(), Some("nauvis"));
+    assert_eq!(preview.machine, focus.machine);
+    assert!(preview.net.contains(&(DualVar::Item("plated".into()), 1.)));
+    assert_eq!(
+        preview.returns,
+        [(DualVar::Item("hanger".into()), -2.25, 2.25)]
+    );
+    Ok(focus)
+}
+
 #[tokio::test]
 async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(), String> {
     use metatorio_games::Source;
     let (host, _, pin) = open(65).await;
     let state = host.state();
+    let (guard, document) = frame(&host).await?;
+    let target = AnalysisScope::Universe(document.projects[0].universes[0].id);
     let file = metatorio_runtime::AppDocument::from_projects(vec![project(65)]);
     let saved = serde_json::to_string(&file).unwrap();
     let games = state.games()?;
@@ -71,11 +148,10 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
                 "../../../example/extensions/plating/dump.json"
             )),
         },
-        "{}",
+        &json!({"scope": target}).to_string(),
     )?;
     let flow = DualVar::Item("hanger".into());
     let mut offset = 0;
-    let mut ordinals = Vec::new();
     // Every current and rack requires and returns the hanger. Its zero
     // net balance should not hide it in an independent game workspace.
     while offset < 455 {
@@ -94,18 +170,34 @@ async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(
         assert_eq!((page.total, page.matched), (455, 455));
         assert!(!page.entries.is_empty() && page.entries.len() < 455);
         assert_eq!(page.processes.len(), page.entries.len());
+        // Both callers use the same pager. A repeated page can agree on
+        // every ordinal while offering the wrong settings to both clients.
+        let mut options: HashSet<_> = page.processes.into_iter().map(|o| o.process).collect();
         for entry in page.entries {
+            let expected = point((offset / 65 + 1) as u8, (offset % 65) as u16);
+            assert_eq!(entry.ordinal, offset);
+            assert!(options.remove(&expected), "missing {expected} at {offset}");
             assert_eq!(entry.suggestion.role, "return");
-            ordinals.push(entry.ordinal);
+            let preset = entry.suggestion.preset;
+            assert_eq!(preset.kind, MechanicKind::Process.into());
+            let [MechanicAction::Select(SelectionEdit::Process(selected))] =
+                preset.fields.as_slice()
+            else {
+                panic!("unexpected preset at {offset}: {preset:?}");
+            };
+            assert_eq!(selected, &expected);
+            offset += 1;
         }
-        offset = ordinals.len();
     }
-    assert!(ordinals.into_iter().eq(0..455));
+    assert_eq!(offset, 455);
     let request = json!({"flow":flow,"search":"hanger 64","offset":3});
     let tail = session.run(Some("recommend"), None, &request.to_string())?;
     let entries = tail.result["result"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 4);
     assert_eq!(entries[0]["ordinal"], 3 * 65 + 64);
+    let preset = serde_json::from_value(entries[0]["suggestion"]["preset"].clone())
+        .map_err(|error| error.to_string())?;
+    add_and_preview_rated(&host, guard, target, preset).await?;
     Ok(())
 }
 
@@ -157,76 +249,24 @@ async fn saved_rack_and_paged_offer_address_the_same_installed_point() -> Result
     query.offset = first.entries.len();
     let tail = app::process_page(state, pin.clone(), query).await?;
     assert_eq!(first.entries.len() + tail.entries.len(), first.matched);
-    let expected = ProcessKey::new(
-        plating::ID,
-        plating::REVISION,
-        &plating::Setting {
-            current: 4,
-            rack: 64,
-        },
-    )?;
+    let expected = point(4, 64);
     assert_eq!(tail.entries.last().unwrap().process, expected);
 
     // The fourth matching recommendation is far from the fourth unfiltered
     // row. Submit its real preset unchanged, including its opaque choice key.
     let plated = DualVar::Item("plated".into());
-    let offers =
-        app::suggest_page(state, pin.clone(), plated.clone(), None, "64".into(), 3).await?;
+    let offers = app::suggest_page(state, pin.clone(), plated, None, "64".into(), 3).await?;
     assert_eq!(
         (offers.total, offers.matched, offers.entries.len()),
         (455, 7, 4)
     );
     assert_eq!(offers.processes.len(), offers.entries.len());
-    assert_eq!(offers.processes[0].process, expected);
+    assert!(offers.processes.iter().any(|o| o.process == expected));
     let offer = offers.entries.into_iter().next().unwrap();
     assert_eq!(offer.ordinal, 3 * 65 + 64);
     assert_eq!(offer.suggestion.role, "producer");
     let target = AnalysisScope::Factory(project.factories[0].id);
-    let result = app::dispatch_desktop(
-        &host,
-        Some(app::DispatchGuard::Project(guard)),
-        AppMessage::Edit {
-            project: project.id,
-            target,
-            action: ScopeAction::AddMechanic {
-                location: None,
-                mechanic: offer.suggestion.preset,
-            },
-        },
-    )
-    .await
-    .unwrap();
-    assert!(result.changed);
-    let (after, document) = frame(&host).await?;
-    assert_eq!(after.revision, result.revision);
-    let rows = &document.projects[0].factories[0].mechanics;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(result.created.mechanics, [rows[0].id]);
-    let row = &rows[0].mechanic;
-    assert_eq!(row.process.as_ref(), Some(&expected));
-    let focus = ProcessMechanic {
-        process: row.process.clone().unwrap(),
-        machine: row.machine.clone().unwrap(),
-    };
-    let preview = app::process_preview(
-        &host,
-        app::PreviewRequest {
-            session: after.session,
-            project: after.project,
-            scope: target,
-            revision: after.revision,
-            context_generation: Some(after.context_generation),
-        },
-        focus.process.clone(),
-        None,
-    )
-    .await?;
-    assert_eq!(preview.machine, focus.machine);
-    assert!(preview.net.contains(&(plated, 1.)));
-    assert_eq!(
-        preview.returns,
-        [(DualVar::Item("hanger".into()), -2.25, 2.25)]
-    );
+    let focus = add_and_preview_rated(&host, guard, target, offer.suggestion.preset).await?;
     let reopened = app::process_page(
         state,
         pin.clone(),
