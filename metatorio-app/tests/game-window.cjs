@@ -26,6 +26,7 @@ async function mockGameWindow(page) {
       if (cmd === 'plugin:event|listen' && args.event === event) {
         if (args.target.kind !== 'Window' || args.target.label !== 'main') throw Error('Wrong close target');
         events.push('listen');
+        if (window.gameWindow.pauseListen) await window.gameWindow.pauseListen;
         listeners.set(args.handler, callbacks.get(args.handler));
         return args.handler;
       }

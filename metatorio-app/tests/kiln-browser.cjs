@@ -90,6 +90,23 @@ async function verify(page, url, file) {
   await compare(original, 3, ['normalized order']);
 
   const operation = panel.getByLabel('运行功能');
+  const adopt = button('Fill last tray');
+  // The first write must wait for native close protection. Cancelling here
+  // must leave the original nine pieces, warning and empty history intact.
+  await operation.selectOption('fill');
+  await button('运行Full trays').click();
+  await page.evaluate(() => {
+    const guard = window.gameWindow;
+    guard.pauseListen = new Promise(resolve => { guard.resumeListen = resolve; });
+  });
+  await adopt.click();
+  await page.waitForFunction(() => window.gameWindow.events.includes('listen'));
+  await button('取消任务').click();
+  await page.evaluate(() => window.gameWindow.resumeListen());
+  await operation.selectOption('');
+  assert.ok(await button('撤销').isDisabled());
+  assert.ok(await warning.isVisible());
+
   await operation.selectOption('resize');
   const pieces = panel.getByLabel('Resize JSON');
   await pieces.fill('9');
@@ -136,7 +153,6 @@ async function verify(page, url, file) {
   // the exact proposal while another tab runs a different command.
   await operation.selectOption('fill');
   await button('运行Full trays').click();
-  const adopt = button('Fill last tray');
   await adopt.waitFor();
   // Run this tab's first query only after the other tab has changed twice.
   await tabs.getByRole('button', {name:path.basename(other)}).click();

@@ -234,7 +234,8 @@
     void run("writing", async id => {
       // A result can offer an edit before a form has ever been opened.
       await tabs.protect(tab);
-      if (ticket?.session !== session || job !== id) return;
+      // Until the close guard is ready there is no host job to cancel.
+      if (cancelling || ticket?.session !== session || job !== id) return;
       const next = await editGameDocument(id, session, edit);
       if (ticket?.session !== session) {
         await closeGameDocument(next.session);

@@ -60,9 +60,10 @@ async fn invoke(
     command: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    let run = || arg(args, "runId");
+    let run = || arg::<String>(args, "runId");
     let session = || arg::<String>(args, "session");
     Ok(match command {
+        "cancel_analysis" => json!(host.tasks().cancel(&run()?)?),
         "game_capabilities" => json!(host.games()?.descriptors()),
         "open_game_document" => {
             let path = tray.to_owned();
