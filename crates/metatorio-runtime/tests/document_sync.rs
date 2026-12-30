@@ -138,7 +138,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     // Finishing an old job after a reinstall must never give it the new stamp.
     let ordinary = solve_snapshot(&factory).unwrap();
     let located = universe.solve().unwrap();
-    for report in [ordinary.report, located.report] {
+    for report in [&ordinary.report, &located.report] {
         assert_eq!(report.context_generation, Some(pinned));
         assert_eq!(
             serde_json::to_value(report).unwrap()["context_generation"],

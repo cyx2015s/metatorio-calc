@@ -271,9 +271,10 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
         .unwrap();
     let (point, _) = snapshot.solve_with_environment().unwrap();
     assert!(snapshot.delivery(&point).is_ok());
-    let mut point: SolveResult =
+    let point: crate::Published<SolveResult> =
         serde_json::from_value(serde_json::to_value(point).unwrap()).unwrap();
     assert!(snapshot.delivery(&point).is_err());
+    let mut point = point.into_result();
     let settle = |result: &SolveResult| snapshot.frame().settlement(result, &snapshot.store);
     let boundary = settle(&point).unwrap();
     assert_eq!(boundary.get(&item("ore")).unwrap().exchange.open_input, 1.);

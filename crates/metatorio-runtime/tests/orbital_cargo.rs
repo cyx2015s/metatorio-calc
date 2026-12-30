@@ -222,10 +222,10 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
         panic!("{added:?}")
     };
     assert_ne!(*drop_id, MechanicId(10));
-    let result = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
     let snapshot = r
         .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
         .unwrap();
+    let result = snapshot.solve().unwrap();
     let delivered = snapshot.delivery(&result).unwrap();
     let item = |location| LocatedDualVar::new(location, DualVar::Item(ore()));
     let source = item(Location::planet("a"));
@@ -254,15 +254,7 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
     assert_eq!(rate(MechanicId(10), &transit), 100.);
     assert_eq!(rate(*drop_id, &transit), -100.);
     assert_eq!(rate(*drop_id, &destination), 100.);
-    let mut moved = result.clone();
-    if let UniverseSolveStatus::Solved { mechanics, .. } = &mut moved.status {
-        mechanics
-            .iter_mut()
-            .find(|m| m.mechanic == *drop_id)
-            .unwrap()
-            .location = Location::Space;
-    }
-    assert!(snapshot.delivery(&moved).is_err());
+    let result = result.into_result();
     let UniverseSolveStatus::Solved {
         cost, mechanics, ..
     } = result.status

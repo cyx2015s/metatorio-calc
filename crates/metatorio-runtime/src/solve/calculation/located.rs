@@ -115,7 +115,6 @@ fn compare(rt: &Runtime, result: &UniverseSolveResult, expected: f64) {
         result.report.context_generation,
         Some(current.context_generation)
     );
-    assert_eq!(result.report.source, Some(current.version()));
     assert_eq!(result.project, P);
     assert_eq!(result.universe, U);
     assert_eq!(result.status, cold(&current));
@@ -203,6 +202,12 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
         panic!("wrong scope")
     };
     compare(&rt, &answer, 44.);
+    assert!(
+        rt.universe_snapshot_inputs(P, U)
+            .unwrap()
+            .delivery(&answer)
+            .is_ok()
+    );
     assert!(Arc::ptr_eq(&slot(&rt), base));
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
@@ -230,6 +235,12 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
         panic!("wrong scope")
     };
     assert_eq!(held.status, answer.status);
+    assert!(
+        rt.universe_snapshot_inputs(P, U)
+            .unwrap()
+            .delivery(&held)
+            .is_err()
+    );
     assert_eq!(held.revision, answer.revision);
     assert_eq!(
         held.report.context_generation,
@@ -338,7 +349,7 @@ fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
     let missing = draft.solve().unwrap();
     assert_eq!(missing.status, cold(&draft));
     assert!(
-        matches!(missing.status,UniverseSolveStatus::NotSolved{no_provider,..} if no_provider.contains(&heat))
+        matches!(&missing.status,UniverseSolveStatus::NotSolved{no_provider,..} if no_provider.contains(&heat))
     );
     assert!(Arc::ptr_eq(&cached, &slot(&rt)));
 }

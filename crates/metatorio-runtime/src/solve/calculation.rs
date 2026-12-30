@@ -279,15 +279,10 @@ pub(super) fn solve_frame(
 }
 
 impl ProjectSnapshot {
-    fn stamp_report(&self, report: &mut crate::solve::SolveDiagnostics) {
-        report.source = Some(self.version());
-        report.context_generation = Some(self.context_generation);
-    }
-
-    pub(super) fn stamp(&self, mut result: SolveResult) -> SolveResult {
+    pub(super) fn stamp(&self, mut result: SolveResult) -> Published<SolveResult> {
         result.revision = self.revision;
-        self.stamp_report(&mut result.report);
-        result
+        result.report.context_generation = Some(self.context_generation);
+        Published::calculated(result, self.version())
     }
 }
 
@@ -381,7 +376,7 @@ fn solve_cold(
 
 pub(super) fn solve_universe_document(
     snapshot: &UniverseSnapshot,
-) -> Result<UniverseSolveResult, RuntimeError> {
+) -> Result<Published<UniverseSolveResult>, RuntimeError> {
     check_solve_cancelled()?;
     let draft = snapshot.frame();
     let table = Input::bind(
@@ -399,12 +394,12 @@ impl UniverseInput<'_> {
         &self,
         inputs: &ProjectSnapshot,
         universe: UniverseId,
-    ) -> Result<UniverseSolveResult, RuntimeError> {
+    ) -> Result<Published<UniverseSolveResult>, RuntimeError> {
         let session = &inputs.edit_sessions.universe;
         let stamp = |mut result: UniverseSolveResult| {
             result.revision = inputs.revision;
-            inputs.stamp_report(&mut result.report);
-            result
+            result.report.context_generation = Some(inputs.context_generation);
+            Published::calculated(result, inputs.version())
         };
         let restored;
         let doc = match self {
@@ -598,7 +593,7 @@ mod tests {
             panic!("wrong scope")
         };
         assert_eq!(pinned.revision, saved.revision);
-        assert!((cost(pinned) - 56.).abs() < 1e-7);
+        assert!((cost(pinned.into_result()) - 56.).abs() < 1e-7);
     }
 
     #[test]

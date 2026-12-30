@@ -316,10 +316,10 @@ fn check_command(
     assert_eq!(solved.report().conversion_witnesses, protected);
     match (target, solved) {
         (AnalysisScope::Factory(F), metatorio_runtime::ScopedSolution::Factory(s)) => {
-            verify_ordinary(rt, s, product, multiplier);
+            verify_ordinary(rt, s.into_result(), product, multiplier);
         }
         (AnalysisScope::Universe(U), metatorio_runtime::ScopedSolution::Universe(s)) => {
-            verify_located(rt, s, product, multiplier);
+            verify_located(rt, s.into_result(), product, multiplier);
         }
         (_, other) => panic!("expected a witness-preserving solve: {other:?}"),
     }

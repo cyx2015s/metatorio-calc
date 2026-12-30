@@ -746,7 +746,13 @@ fn finish(session: &mut Session, ctx: &Context) {
 
 // Installing a host's inspector registry can create a new document
 // lifetime. Pin both calculations *after* Session::new, before rendering.
-fn captured_solutions(session: &Session) -> (InputVersion, SolveResult, UniverseSolveResult) {
+fn captured_solutions(
+    session: &Session,
+) -> (
+    InputVersion,
+    Published<SolveResult>,
+    Published<UniverseSolveResult>,
+) {
     let (version, local, remote) = session
         .host()
         .state()
@@ -901,8 +907,17 @@ fn mounted_workspaces_do_not_share_readings_even_with_the_same_ids_and_versions(
     let universe = Scope::new(project, UniverseId(21));
     let installation = runtime.games().clone();
     let old = View::capture(&runtime);
-    let old_local = runtime.solve_factory(project, FactoryId(2)).unwrap();
-    let old_remote = runtime.solve_universe(project, UniverseId(21)).unwrap();
+    let old_local = metatorio_runtime::solve::solve_snapshot(
+        &runtime
+            .solve_snapshot_inputs(project, FactoryId(2))
+            .unwrap(),
+    )
+    .unwrap();
+    let old_remote = runtime
+        .universe_snapshot_inputs(project, UniverseId(21))
+        .unwrap()
+        .solve()
+        .unwrap();
 
     let mut next = scenario::demo();
     next.projects[0].factories[0].targets[0].amount *= 2.;

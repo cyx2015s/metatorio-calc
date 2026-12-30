@@ -175,8 +175,8 @@ mod tests {
     use super::*;
     use metatorio_core::Location;
     use metatorio_runtime::{
-        FactoryId, ProjectId, Runtime, SolveResult, SolveStatus, UniverseId, UniverseSolveResult,
-        UniverseSolveStatus,
+        FactoryId, ProjectId, Published, Runtime, SolveResult, SolveStatus, UniverseId,
+        UniverseSolveResult, UniverseSolveStatus,
         analysis::{Resource, SupplyUsage},
     };
 
@@ -233,7 +233,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let text = render(ScopedSolution::Factory(result));
+        let text = render(ScopedSolution::Factory(Published::detached(result)));
         for expected in ["实际外供 · A", "3 /s", "费用 3", "无机制净流量"] {
             assert!(text.iter().any(|s| s == expected), "{text:?}");
         }
@@ -271,7 +271,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let text = render(ScopedSolution::Universe(result));
+        let text = render(ScopedSolution::Universe(Published::detached(result)));
         for expected in [
             "fulgora",
             "实际处置",

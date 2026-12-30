@@ -23,7 +23,7 @@ use metatorio_runtime::document::{
     AppDocument, FactoryDocument, Milestone, PlanningPreferences, ProjectDocument, ProjectSettings,
 };
 use metatorio_runtime::id::ProjectId;
-use metatorio_runtime::solve::{Runtime, SolveStatus};
+use metatorio_runtime::solve::{Runtime, ScopedSolution, SolveStatus};
 use metatorio_solver::LpSolver;
 
 fn cluster_doc(project: &str, factory: FactoryDocument) -> AppDocument {
@@ -87,9 +87,12 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         .unwrap();
 
     let t0 = Instant::now();
-    let res = rt
-        .auto_plan(project_id, factory_id)
-        .expect("auto_plan 调用失败");
+    let ScopedSolution::Factory(res) = rt
+        .auto_plan_scope(project_id, factory_id.into())
+        .expect("auto_plan 调用失败")
+    else {
+        panic!("普通工厂规划返回了宇宙解")
+    };
     let plan_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     assert!(

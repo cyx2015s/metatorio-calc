@@ -113,7 +113,6 @@ impl PageReport {
         let (open_inputs, open) = page.slice(&report.open_inputs);
         let (budgets, limits) = page.slice(&report.budgets);
         let report = SolveDiagnostics {
-            source: report.source,
             context_generation: report.context_generation,
             solver: report.solver,
             columns: report.columns,

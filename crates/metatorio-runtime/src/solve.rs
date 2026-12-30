@@ -3,6 +3,8 @@ use std::sync::{Mutex, OnceLock};
 use std::{collections::HashMap, sync::Arc};
 
 mod access;
+mod answer;
+pub use answer::{Published, ScopedSolution};
 mod calculation;
 mod frame;
 pub use frame::{
@@ -119,11 +121,6 @@ pub struct SolveResult {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SolveDiagnostics {
-    /// Live World identity, document revision and accessibility epoch.
-    /// A deserialized report is suitable for display, never for rebinding
-    /// activities or looking up prototypes in another workspace.
-    #[serde(skip)]
-    pub source: Option<InputVersion>,
     /// Effective game data at capture, for clients that can receive
     /// solve events after the active or installed store has changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,70 +195,6 @@ pub enum ProductionStatus<M, F> {
 pub type SolveStatus = ProductionStatus<MechanicSolution, DualVar>;
 
 pub use metatorio_factorio_output::{FlowBalance, FuelDraw, MechanicSolution, ResourceBalance};
-
-/// The result carries its table kind even if both tables use the same ID.
-/// Preserve each model's native flow keys and row details.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "scope", content = "result", rename_all = "snake_case")]
-pub enum ScopedSolution {
-    Factory(SolveResult),
-    Universe(crate::UniverseSolveResult),
-}
-
-impl ScopedSolution {
-    pub fn scope_key(&self) -> (ProjectId, crate::analysis::AnalysisScope) {
-        match self {
-            Self::Factory(r) => (r.project, r.factory.into()),
-            Self::Universe(r) => (r.project, r.universe.into()),
-        }
-    }
-
-    pub fn report(&self) -> &SolveDiagnostics {
-        match self {
-            Self::Factory(r) => &r.report,
-            Self::Universe(r) => &r.report,
-        }
-    }
-
-    pub fn revision(&self) -> u64 {
-        match self {
-            Self::Factory(r) => r.revision,
-            Self::Universe(r) => r.revision,
-        }
-    }
-
-    pub fn report_mut(&mut self) -> &mut SolveDiagnostics {
-        match self {
-            Self::Factory(r) => &mut r.report,
-            Self::Universe(r) => &mut r.report,
-        }
-    }
-
-    /// A cache hit may be validated at a more recent document revision.
-    /// Never transfer the catalog or accessibility stamp to another model.
-    pub fn at_revision(mut self, revision: u64) -> Self {
-        match &mut self {
-            Self::Factory(r) => r.revision = revision,
-            Self::Universe(r) => r.revision = revision,
-        }
-        self
-    }
-
-    fn into_factory(self) -> SolveResult {
-        let Self::Factory(result) = self else {
-            unreachable!("factory scope")
-        };
-        result
-    }
-
-    fn into_universe(self) -> crate::UniverseSolveResult {
-        let Self::Universe(result) = self else {
-            unreachable!("universe scope")
-        };
-        result
-    }
-}
 
 /// 纯运行时命令的执行结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -918,10 +851,12 @@ impl Runtime {
             .prepare_auto_plan(|_| {})?;
         let report = prepared.publish(self)?.report;
         let mut result = self.solve_scope(project, target)?;
-        result.report_mut().attach_plan(report);
+        result.attach_plan(report);
         Ok(result)
     }
 
+    /// Consuming shortcuts return the plain DTO. Use `solve_scope` or
+    /// a snapshot when handing the point to a live analysis provider.
     pub fn solve_factory(
         &self,
         project: ProjectId,
@@ -986,7 +921,9 @@ impl Runtime {
                     return Ok(CommandEffect::Nothing);
                 }
                 let mut result = self.solve_scope(*project, *target)?;
-                result.report_mut().conversion_witnesses = witnesses;
+                if let Some(count) = witnesses {
+                    result.record_witnesses(count);
+                }
                 Ok(CommandEffect::Solve(result))
             }
             _ => Ok(CommandEffect::Nothing),
@@ -1004,7 +941,7 @@ impl UniverseSnapshot {
     ///     let _ = u.solve_with(f.resolve_accessibility());
     /// }
     /// ```
-    pub fn solve(&self) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
+    pub fn solve(&self) -> Result<Published<crate::UniverseSolveResult>, RuntimeError> {
         calculation::solve_universe_document(self)
     }
 }
@@ -1592,7 +1529,7 @@ pub(crate) fn check_solve_cancelled() -> Result<(), RuntimeError> {
 ///     let _ = metatorio_runtime::solve_snapshot_with(a, b.resolve_accessibility());
 /// }
 /// ```
-pub fn solve_snapshot(snapshot: &SolveSnapshot) -> Result<SolveResult, RuntimeError> {
+pub fn solve_snapshot(snapshot: &SolveSnapshot) -> Result<Published<SolveResult>, RuntimeError> {
     snapshot.prepare_solve()?;
     snapshot.solve_in(std::borrow::Cow::Owned(snapshot.game_state()))
 }
@@ -1643,14 +1580,19 @@ impl SolveSnapshot {
     ///     let _ = a.solve_with_environment(b.resolve_accessibility());
     /// }
     /// ```
-    pub fn solve_with_environment(&self) -> Result<(SolveResult, GameState), RuntimeError> {
+    pub fn solve_with_environment(
+        &self,
+    ) -> Result<(Published<SolveResult>, GameState), RuntimeError> {
         self.prepare_solve()?;
         let game = self.game_state();
         let result = self.solve_in(std::borrow::Cow::Borrowed(&game))?;
         Ok((result, game))
     }
 
-    fn solve_in(&self, game: std::borrow::Cow<'_, GameState>) -> Result<SolveResult, RuntimeError> {
+    fn solve_in(
+        &self,
+        game: std::borrow::Cow<'_, GameState>,
+    ) -> Result<Published<SolveResult>, RuntimeError> {
         let result = solve_frame(
             self,
             self.frame(),
@@ -4312,7 +4254,7 @@ mod tests {
             })
             .unwrap();
         let after = runtime.solve_factory(project, factory).unwrap();
-        assert_ne!(after, before, "改目标量后求解结果应变化");
+        assert_ne!(after.status, before.status, "改目标量后求解结果应变化");
         assert_eq!(
             solve_snapshot(&snapshot).unwrap(),
             before,
@@ -4331,7 +4273,7 @@ mod tests {
             snapshot.revision
         );
         assert_eq!(snapshot.revision, runtime.state.revision());
-        assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
+        assert_eq!(solve_snapshot(&snapshot).unwrap().into_result(), after);
 
         let cached = || {
             snapshot
@@ -4349,19 +4291,19 @@ mod tests {
             .targets
             .push(snapshot.frame().targets[0].clone());
         duplicate.trial().targets[0].amount = 0.0;
-        assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
+        assert_eq!(solve_snapshot(&duplicate).unwrap().into_result(), after);
         let merged = cached();
         assert!(!Arc::ptr_eq(&initial, &merged));
         duplicate.trial().targets[0].amount = 2.0;
         duplicate.trial().targets[1].amount -= 2.0;
-        assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
+        assert_eq!(solve_snapshot(&duplicate).unwrap().into_result(), after);
         assert!(Arc::ptr_eq(&merged, &cached()));
         duplicate.trial().mechanics[0].enabled = false;
         assert!(matches!(
             solve_snapshot(&duplicate).unwrap().status,
             SolveStatus::NotSolved { .. }
         ));
-        assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
+        assert_eq!(solve_snapshot(&snapshot).unwrap().into_result(), after);
     }
 
     /// 暂存和放弃保存都应保留旧工程。提交后重新打开只能看到新版本。

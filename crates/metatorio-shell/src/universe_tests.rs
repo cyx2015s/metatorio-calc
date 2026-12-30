@@ -35,7 +35,7 @@ impl TestHost {
             (result.project, result.universe),
             (ProjectId(1), UniverseId(3))
         );
-        result
+        result.into_result()
     }
 }
 impl Host for TestHost {

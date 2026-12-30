@@ -214,7 +214,7 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
     assert!(settle(&swapped).is_err());
     let mut billed = local.clone();
     billed.report.supplies[0].cost = 1.;
-    assert!(f.delivery(&billed).is_err());
+    assert!(f.frame().settlement(&billed, &f.store).is_err());
     check(local.status, local.report, DualVar::Heat, None, 2.5e6, 0.);
     check(
         planet.status,

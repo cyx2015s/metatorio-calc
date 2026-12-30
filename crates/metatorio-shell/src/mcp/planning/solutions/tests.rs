@@ -4,7 +4,7 @@ use super::*;
 use metatorio_core::{DualVar, LocatedDualVar, Location};
 use metatorio_runtime::{
     FactoryId, FlowBalance, LocatedFlow, LocatedMechanicSolution, MechanicId, MechanicSolution,
-    ProjectId, SolveStatus, UniverseId, UniverseSolveStatus,
+    ProjectId, Published, SolveStatus, UniverseId, UniverseSolveStatus,
     analysis::{BudgetUsage, Resource, SupplyUsage},
     solve::SolveDiagnostics,
     solve::{FailureReason, ResourceTransfer},
@@ -160,6 +160,7 @@ fn factory_recompute_and_poll_preserve_both_namespaces_and_their_order() {
         },
         ..solution.clone()
     };
+    let planned = ScopedSolution::Factory(Published::detached(solution.clone()));
     for request in [&solution, &failed] {
         for page in windows() {
             let mut report = PageReport::default();
@@ -168,21 +169,10 @@ fn factory_recompute_and_poll_preserve_both_namespaces_and_their_order() {
                 r.record("mechanics", 4, 1);
             }
             let mut value = json!({"auto_plan":{"status":"done"}});
-            value["auto_plan"]["result"] = report
-                .scoped_solve(
-                    &ScopedSolution::Factory(solution.clone()),
-                    page,
-                    "auto_plan",
-                )
-                .unwrap();
-            let actual = report
-                .finish_read(
-                    value,
-                    Some(ScopedSolution::Factory(request.clone())),
-                    43,
-                    page,
-                )
-                .unwrap();
+            value["auto_plan"]["result"] =
+                report.scoped_solve(&planned, page, "auto_plan").unwrap();
+            let current = ScopedSolution::Factory(Published::detached(request.clone()));
+            let actual = report.finish_read(value, Some(current), 43, page).unwrap();
 
             let keys = ["mechanics", "flows", "no_provider", "no_consumer"];
             let plan = reference(
@@ -257,11 +247,10 @@ fn universe_pages_include_location_and_infeasibility_windows() {
         ..solved.clone()
     };
     for result in [&solved, &failed] {
+        let scoped = ScopedSolution::Universe(Published::detached(result.clone()));
         for page in windows() {
             let (mut report, mut old) = (PageReport::default(), PageReport::default());
-            let actual = report
-                .scoped_solve(&ScopedSolution::Universe(result.clone()), page, "solve")
-                .unwrap();
+            let actual = report.scoped_solve(&scoped, page, "solve").unwrap();
             let expected = reference(
                 &mut old,
                 json!(result),
@@ -319,7 +308,8 @@ fn poll_pages_10k() {
         sync::Arc,
         time::{Duration, Instant},
     };
-    let solution = Arc::new(ScopedSolution::Factory(factory(10_000)));
+    let result = Published::detached(factory(10_000));
+    let solution = Arc::new(ScopedSolution::Factory(result));
     let ScopedSolution::Factory(baseline) = solution.as_ref() else {
         unreachable!()
     };

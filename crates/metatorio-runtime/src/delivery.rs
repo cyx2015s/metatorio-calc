@@ -1,7 +1,7 @@
 //! Bind a complete solve to its own World before sharing it with providers.
 //! Settlement can also be checked offline. Binding live entities cannot.
 use crate::{
-    MechanicId, ProjectId, SolveResult, SolveSnapshot, SolveStatus, UniverseSolveResult,
+    MechanicId, ProjectId, Published, SolveResult, SolveSnapshot, SolveStatus, UniverseSolveResult,
     UniverseSolveStatus,
     flow::FlowKey,
     solve::{ScopeSnapshot, SolveDiagnostics, UniverseSnapshot},
@@ -16,18 +16,19 @@ use metatorio_factorio_output::{
 use std::collections::{HashMap, HashSet};
 
 mod replay;
+#[cfg(test)]
+mod tests;
 
 impl<T> ScopeSnapshot<T> {
-    fn check_delivery(
+    fn check_delivery<R>(
         &self,
+        result: &Published<R>,
         project: ProjectId,
-        revision: u64,
         report: &SolveDiagnostics,
     ) -> Result<(), String> {
         if project != self.project
-            || revision != self.revision
             || report.context_generation != Some(self.context_generation)
-            || report.source != Some(self.version())
+            || !result.belongs_to(self.version())
         {
             return Err("求解结果与工厂快照的工作区、项目、版本或数据目录不符。".into());
         }
@@ -37,7 +38,10 @@ impl<T> ScopeSnapshot<T> {
 
 impl SolveSnapshot {
     /// Read a cached result with the production rules captured by this snapshot.
-    pub fn delivery<'a>(&'a self, result: &'a SolveResult) -> Result<Solution<'a>, String> {
+    pub fn delivery<'a>(
+        &'a self,
+        result: &'a Published<SolveResult>,
+    ) -> Result<Solution<'a>, String> {
         self.bind_solution(result, self.game_state())
     }
 
@@ -45,10 +49,10 @@ impl SolveSnapshot {
     /// the handoff. Callers outside the runtime cannot substitute another.
     pub(crate) fn bind_solution<'a>(
         &'a self,
-        result: &'a SolveResult,
+        result: &'a Published<SolveResult>,
         game: GameState,
     ) -> Result<Solution<'a>, String> {
-        self.check_delivery(result.project, result.revision, &result.report)?;
+        self.check_delivery(result, result.project, &result.report)?;
         let SolveStatus::Solved { mechanics, .. } = &result.status else {
             return Err("工厂未求解成功。".into());
         };
@@ -80,9 +84,9 @@ impl SolveSnapshot {
 impl UniverseSnapshot {
     pub fn delivery<'a>(
         &'a self,
-        result: &'a UniverseSolveResult,
+        result: &'a Published<UniverseSolveResult>,
     ) -> Result<UniverseSolution<'a>, String> {
-        self.check_delivery(result.project, result.revision, &result.report)?;
+        self.check_delivery(result, result.project, &result.report)?;
         let UniverseSolveStatus::Solved { mechanics, .. } = &result.status else {
             return Err("宇宙工厂未求解成功。".into());
         };

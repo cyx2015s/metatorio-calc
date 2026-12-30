@@ -5577,7 +5577,7 @@ mod tests {
     /// 这是「求解失败必须让 agent 看见」的实现基础。
     #[tokio::test]
     async fn run_commands_collects_errors_and_solve() {
-        use metatorio_runtime::message::RuntimeCommand;
+        use metatorio_runtime::{Published, SolveResult, message::RuntimeCommand};
         let commands = vec![
             RuntimeCommand::SaveProject {
                 project: ProjectId(1),
@@ -5601,7 +5601,7 @@ mod tests {
                     CommandOutcome::failed(diagnostic)
                 } else {
                     CommandOutcome::done(
-                        ScopedSolution::Factory(metatorio_runtime::SolveResult {
+                        ScopedSolution::Factory(Published::detached(SolveResult {
                             revision: 0,
                             project: ProjectId(1),
                             factory: FactoryId(2),
@@ -5612,7 +5612,7 @@ mod tests {
                                 no_consumer: Vec::new(),
                                 description: "test".to_string(),
                             },
-                        }),
+                        })),
                         SolveOrigin::capture(&Runtime::new(), ProjectId(1)),
                     )
                 }

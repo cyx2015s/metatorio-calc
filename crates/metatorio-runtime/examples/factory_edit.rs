@@ -77,7 +77,7 @@ fn main() {
                 let start = Instant::now();
                 let result = if mode == 0 {
                     let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
-                    solve_snapshot(&snapshot).unwrap()
+                    solve_snapshot(&snapshot).unwrap().into_result()
                 } else {
                     rt.solve_factory(P, F).unwrap()
                 };

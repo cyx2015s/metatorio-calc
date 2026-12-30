@@ -27,7 +27,7 @@ impl Host for Recorder {
             else {
                 panic!("wrong scope")
             };
-            *self.solved.lock().unwrap() = Some(result);
+            *self.solved.lock().unwrap() = Some(result.into_result());
         }
     }
 }

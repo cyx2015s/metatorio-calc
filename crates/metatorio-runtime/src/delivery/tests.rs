@@ -1,0 +1,139 @@
+//! Physical replay checks the LP-to-game conversion independently of the
+//! publication guard. A bad decoded row can never be injected by a client.
+use super::*;
+use crate::solve::FuelDraw;
+use metatorio_factorio_output::{BalanceTransfer, BoundaryPort, Settlement};
+
+fn row(id: u64) -> MechanicSolution {
+    MechanicSolution {
+        mechanic: MechanicId(id),
+        amount: 1.,
+        cost: 0.,
+        fuel_draws: None,
+    }
+}
+
+#[test]
+fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_same_watt_twice() {
+    // Two burners can use 75 kW each. Only 100 kW is available at the source.
+    let converter = row(1);
+    let mut burner = row(2);
+    burner.fuel_draws = Some(vec![FuelDraw {
+        source: converter.mechanic,
+        watts: 75_000.,
+        emission_delta: vec![("smog".into(), -0.5)],
+    }]);
+    let mut other = row(3);
+    let enabled = HashMap::from([
+        (converter.mechanic, &true),
+        (burner.mechanic, &false),
+        (other.mechanic, &false),
+    ]);
+    let check = |rows: [&MechanicSolution; 3]| {
+        bind(
+            &enabled,
+            rows.into_iter().map(|r| (None, r)),
+            |_| None,
+            |&producer, load| {
+                let category = vec!["chemical".to_owned()];
+                let port = if producer {
+                    (
+                        DualVar::ItemFuelSupply {
+                            category,
+                            has_burnt_result: false,
+                        },
+                        load * 100_000.,
+                    )
+                } else {
+                    (
+                        DualVar::ItemFuel {
+                            category,
+                            has_burnt_result: true,
+                        },
+                        -load * 75_000.,
+                    )
+                };
+                Ok(ActivityPorts {
+                    working: vec![],
+                    fuel: vec![port],
+                })
+            },
+        )
+        .map(|_| ())
+    };
+    check([&converter, &burner, &other]).unwrap();
+    let reject = |edit: &dyn Fn(&mut FuelDraw)| {
+        let mut bad = burner.clone();
+        edit(&mut bad.fuel_draws.as_mut().unwrap()[0]);
+        assert!(check([&converter, &bad, &other]).is_err());
+    };
+    reject(&|d| d.source = MechanicId(99));
+    reject(&|d| d.source = burner.mechanic);
+    for watts in [90_000., 0., -1., f64::NAN] {
+        reject(&|d| d.watts = watts);
+    }
+    reject(&|d| d.emission_delta[0].1 = f64::INFINITY);
+    let mut idle = converter.clone();
+    idle.amount = 0.;
+    assert!(check([&idle, &burner, &other]).is_err());
+    other.fuel_draws = burner.fuel_draws.clone();
+    assert!(check([&converter, &burner, &other]).is_err());
+    other.fuel_draws.as_mut().unwrap()[0].watts = 25_000.;
+    check([&converter, &burner, &other]).unwrap();
+}
+
+#[test]
+fn an_idle_draft_is_not_a_source_and_a_load_cannot_change_sites() {
+    let mut draft = row(1);
+    let home = Location::planet("nauvis");
+    let enabled = HashMap::from([(draft.mechanic, &home)]);
+    let check = |r: &MechanicSolution, site: &Location| {
+        bind(
+            &enabled,
+            [(Some(site), r)].into_iter(),
+            |s| Some(s),
+            |_, _| Err::<ActivityPorts<LocatedDualVar>, _>("incomplete draft".to_string()),
+        )
+        .map(|_| ())
+    };
+    draft.amount = 0.;
+    check(&draft, &home).unwrap();
+    assert!(check(&draft, &Location::Space).is_err());
+    for amount in [-1., 1e-12] {
+        draft.amount = amount;
+        assert!(check(&draft, &home).is_err());
+    }
+}
+
+#[test]
+fn a_downgrade_must_explain_both_signed_heat_orders_even_without_machines() {
+    let from = DualVar::heat_at(500.);
+    let to = DualVar::heat_at(100.);
+    let ports = [(from.clone(), -1e6), (to.clone(), 1e6)]
+        .into_iter()
+        .map(|(key, amount)| {
+            (
+                key,
+                BoundaryPort {
+                    solved: Some(amount),
+                    goal: Some(amount),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let mut settlement = Settlement::new(
+        ports,
+        vec![BalanceTransfer {
+            from,
+            to,
+            amount: 1e6,
+            heat: None,
+        }],
+    );
+    replay::check::<(), _>(&[], &settlement).unwrap();
+    settlement.transfers[0].amount *= 0.5;
+    assert!(replay::check::<(), _>(&[], &settlement).is_err());
+    settlement.transfers.clear();
+    assert!(replay::check::<(), _>(&[], &settlement).is_err());
+}

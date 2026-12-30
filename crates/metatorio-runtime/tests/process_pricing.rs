@@ -383,6 +383,51 @@ fn equal_net_ports_still_charge_the_actual_hanger_returns() {
     }
 }
 
+// A plausible edit to the DTO, not a failed mass balance. At 1/s the two
+// modes draw the same power and blanks, but a 50/50 mix uses 3 hangers/s
+// instead of 3.5 and violates the 0.25 allowance for the first rack.
+fn check_edited_mix(rt: &Runtime, replay: &ScopedSolution, ids: [MechanicId; 2]) {
+    use metatorio_runtime::{MechanicSolution, Published};
+    let shift = |m: &mut MechanicSolution| {
+        if ids.contains(&m.mechanic) {
+            m.amount = 0.5;
+        }
+    };
+    let v = replay.revision();
+    let redisplayed = replay.clone().at_revision(v + 1).at_revision(v);
+    match (replay, redisplayed) {
+        (ScopedSolution::Factory(point), ScopedSolution::Factory(cache)) => {
+            let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+            let mut edited = point.clone().into_result();
+            let SolveStatus::Solved { mechanics, .. } = &mut edited.status else {
+                unreachable!()
+            };
+            mechanics.iter_mut().for_each(shift);
+            snapshot
+                .frame()
+                .settlement(&edited, &snapshot.store)
+                .unwrap();
+            assert!(snapshot.delivery(&Published::detached(edited)).is_err());
+            assert!(snapshot.delivery(&cache).is_err());
+        }
+        (ScopedSolution::Universe(point), ScopedSolution::Universe(cache)) => {
+            let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
+            let mut edited = point.clone().into_result();
+            let UniverseSolveStatus::Solved { mechanics, .. } = &mut edited.status else {
+                unreachable!()
+            };
+            mechanics.iter_mut().for_each(|m| shift(&mut m.load));
+            snapshot
+                .frame()
+                .settlement(&edited, &snapshot.store, snapshot.resolve_accessibility())
+                .unwrap();
+            assert!(snapshot.delivery(&Published::detached(edited)).is_err());
+            assert!(snapshot.delivery(&cache).is_err());
+        }
+        _ => unreachable!(),
+    }
+}
+
 #[test]
 fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode() {
     use metatorio_runtime::{
@@ -448,6 +493,7 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
         for (scope, ids) in SCOPES.into_iter().zip(saved) {
             let replay = restored.solve_scope(P, scope).unwrap();
             assert_eq!(check_delivery(&restored, scope, &replay, loads, 3.75), ids);
+            check_edited_mix(&restored, &replay, ids);
             let prices = restored
                 .analysis_snapshot(P, scope)
                 .unwrap()

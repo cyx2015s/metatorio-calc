@@ -102,13 +102,10 @@ impl Publication {
         match self {
             Self::Plan(origin, report) => {
                 if origin.covers_plan(read) && solution.scope_key() == key {
-                    solution.report_mut().attach_plan(report);
+                    solution.attach_plan(report);
                 } else {
                     let notice = stale_plan();
-                    solution
-                        .report_mut()
-                        .planning_notices
-                        .push(notice.message.clone());
+                    solution.push_notice(notice.message.clone());
                     return Some(notice);
                 }
             }
@@ -121,7 +118,7 @@ impl Publication {
                     && origin.context_generation == solution.report().context_generation
                     && solution.scope_key() == key
                 {
-                    solution.report_mut().conversion_witnesses = Some(count);
+                    solution.record_witnesses(count);
                 }
             }
         }

@@ -437,8 +437,8 @@ impl Document for Project {
             .solve_scope(self.id, self.scope)
             .map_err(|e| e.to_string())?;
         let result = match solved {
-            crate::ScopedSolution::Factory(r) => Solved::Factory(r),
-            crate::ScopedSolution::Universe(r) => Solved::Universe(r),
+            crate::ScopedSolution::Factory(r) => Solved::Factory(r.into_result()),
+            crate::ScopedSolution::Universe(r) => Solved::Universe(r.into_result()),
         };
         Ok(metatorio_games::present(
             self.answer(result),

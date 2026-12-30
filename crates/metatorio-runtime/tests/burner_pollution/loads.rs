@@ -109,7 +109,7 @@ fn only_a_live_converter_can_cover_the_combined_draws_and_still_export_fuel() {
     });
     let rt = runtime(fixture(), vec![f]);
     let snap = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let mut result = metatorio_runtime::solve_snapshot(&snap).unwrap();
+    let result = metatorio_runtime::solve_snapshot(&snap).unwrap();
     // 0.04 carbon/s at 2.5 MJ supplies the burner and a separate 25 kW order.
     check(&result, &[0.7, 0.04]);
     let converter = MechanicId(26);
@@ -127,40 +127,6 @@ fn only_a_live_converter_can_cover_the_combined_draws_and_still_export_fuel() {
         answer.settlement.get(&supply()).unwrap().goal.unwrap(),
         25_000.,
     );
-
-    // Change only the receipt. The factory, balances and World stamp still agree.
-    let reject = |edit: &dyn Fn(&mut Vec<metatorio_runtime::solve::FuelDraw>)| {
-        let mut changed = result.clone();
-        let SolveStatus::Solved { mechanics, .. } = &mut changed.status else {
-            unreachable!()
-        };
-        edit(
-            mechanics
-                .iter_mut()
-                .find_map(|m| m.fuel_draws.as_mut())
-                .unwrap(),
-        );
-        assert!(snap.delivery(&changed).is_err());
-    };
-    reject(&|d| d[0].source = MechanicId(999));
-    reject(&|d| d[0].source = burner.row.mechanic);
-    // The source supplies 100 kW, but the burner needs only 75 kW.
-    reject(&|d| d[0].watts = 90_000.);
-    reject(&|d| d[0].watts = 0.);
-    reject(&|d| d[0].watts = -1.);
-    reject(&|d| d[0].watts = f64::NAN);
-    reject(&|d| d[0].emission_delta[0].1 = f64::INFINITY);
-    reject(&|d| d.push(d[0].clone())); // Each draw fits. Together they exceed 100 kW.
-
-    let SolveStatus::Solved { mechanics, .. } = &mut result.status else {
-        unreachable!()
-    };
-    mechanics
-        .iter_mut()
-        .find(|m| m.mechanic == converter)
-        .unwrap()
-        .amount = 0.;
-    assert!(snap.delivery(&result).is_err());
 }
 
 #[test]
