@@ -9,7 +9,7 @@
 | 完整稀疏矩阵 | [matrix](../crates/metatorio-solver/src/matrix.rs) | 行、列、上下界、成本与变量解释 |
 | 已知的有限活动目录 | [activities](../crates/metatorio-solver/src/activities.rs) 的 `Program` | 资源身份、每个活动及其净系数、支持程度 |
 | 能按需生成的列 | [master](../crates/metatorio-solver/src/master.rs) 的 `Restricted` 与 `Generation` | 哪些变量必须预置，如何证明漏列不会改善，如何从接受的列还原游戏状态 |
-| Factorio 候选与定价 | [Candidates](../crates/metatorio-runtime/src/auto_plan/candidates.rs) 与 [Pricing](../crates/metatorio-runtime/src/column_gen/pricing/providers.rs) 两个能力 | 在合法机型中选择新候选族，或实现局部配方和采矿的搜索与报价策略 |
+| Factorio 候选与定价 | [Candidates](../crates/metatorio-runtime/src/auto_plan/candidates.rs) 与 [Pricing](../crates/metatorio-runtime/src/column_gen/pricing/providers.rs) 两个能力 | 在合法机型中选择新候选族，或实现局部配方、采矿和作者工作点的搜索与报价策略 |
 
 增量求解需要 `highs` 特性。`Restricted` 只持有数值模型，不认识游戏、物流、星球、品质、污染、外供或缺料政策。[生产适配器](../crates/metatorio-production/src/column_gen.rs) 把守恒、目标表达式、独立预算等投影到这个模型。非严格供给下“没有任何生产者才允许免费缺料”依赖完整目录，不能由一个开放种子集推出。生产列生成不接受该策略。Factorio 自动规划原本就按严格供给建模，手工求解仍按工厂设置执行。
 
@@ -92,6 +92,12 @@ let runtime = Runtime::with_games(games);
 - 检查的是 Factorio 既有的检验数标准。可行性阶段和免费列接收任何负值，正成本列的相对阈值由原始成本下界决定，不会因对偶量大而放宽。这不证明后端无舍入误差。没有可用的默认定价服务时，在可走列生成的场景中给出提示并使用完整模型。机器、配方与二者的指定组合、外购、设备耗电和带符号污染可参加专用定价，允许上下界各自付费偏离。成本上下限纳入同一目标的采购、处置和付费偏差。不能按该机制族可靠计算的逐列净流约束等走完整模型。指定了不存在的提供者、服务已禁用时的显式请求以及定价器自身报错，都不能伪装成成功的空批次。
 
 [成本行](../crates/metatorio-production/src/column_gen.rs)的影响贯穿两个阶段。实际报价提交原始成本。若需要自行估算，取 `Round::cost_factor` 乘以实际列价，可行性阶段也不能一概忽略列价。成本行在上下界两侧都可能有价格。设目标阶段指示为 `I`，成本行有效价格和为 `πc`，则乘数为 `I − πc`。可行性阶段 `I = 0`，乘数仍可能为负。若至少花费 3、最多一台机器，空机成本 2 而装模块后为 3，物料对偶即便为零仍必须找到装模块的列。[组合反例](../crates/metatorio-runtime/tests/energy_pricing/combinations.rs)验证这条路径。再扣除真实物料的对偶贡献，并按 `Round::probe` 中的约定计入独立约束。快速排序不能替代正式检查。示例见[总成本](../crates/metatorio-production/tests/cost_rows.rs)和[排放与用电](../crates/metatorio-runtime/tests/energy_pricing.rs)。
+
+### 由作者声明的有限设备
+
+[电镀槽的定价器](../example/extensions/plating/pricing.rs)用 `proposal.process()` 取得完整 `ProcessKey`，按作者的类型构造偏好键。它选择查哪些候选，不能自己填写报价、净流或预算。即使两列的资源余额相同，毛搬运量、单档额度或禁用状态也可能不同。单独的 `mode` 测量可计量特定选择的设备负荷。全量物理对照、限制重排与反例见[电镀试验](../example/extensions/plating/README.md)。
+
+这里延迟的是决定是否把选择物化为主问题列。当前宿主先取得作者声明的完整有限集合。手工选择、生成限制、科技和地点评估在报价之前完成。只有通过筛选的点才参与当前问题的覆盖检查。用于判定物理可行的候选不可按单个字段的命中数或菜单页截断。
 
 ### 品质效果的组合与候选去重
 

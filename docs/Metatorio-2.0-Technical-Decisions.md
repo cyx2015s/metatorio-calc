@@ -1,6 +1,6 @@
 # Metatorio 2.0 技术决策报告
 
-## 当前实施结论 · 2026-12-30
+## 当前实施结论 · 2026-12-31
 
 最新实施、实机对照和失败实验见[沿用户操作复查架构](Metatorio-2.0-Audit.md)。前两阶段记录见[从游戏接入到物理交付](Metatorio-2.0-Components.md)与[游戏、文档和数学内核](Metatorio-2.0-Architecture.md)。本文下半保留 12 月 25 日讨论时的候选方案，方便比较哪些设想落地、哪些被推翻。
 
@@ -9,7 +9,8 @@
 | 一个独立游戏应依赖什么 | 游戏拥有原生数据与解释。应用选择游戏再选择工具。工具开关只作用于已装游戏 | [游戏接入和精简程序](Metatorio-2.0-Games.md)、[构建边界](../scripts/check-architecture.py)、[Factorio 游戏包](../crates/metatorio-factorio) |
 | ECS 用到哪里 | 保留 CECS 的 World 和 App。工程 World 是编辑与历史的权威，安装目录共享只读组件，求解消费冻结的紧凑列 | [World 迁移](Metatorio-2.0-World.md)、[文件能力](project-files.md)、[作用域](settings-scopes.md) |
 | 两套求解器如何收口 | 统一阶段控制、原始矩阵校验与分析。保留有限活动编译和动态交易平衡两种建模入口。DSP 复用生产交付 | [定价协议](Metatorio-2.0-Pricing.md)、[主问题](../crates/metatorio-solver/src/master/driver.rs)、[原版 DSP](Metatorio-2.0-DSP.md) |
-| 增加一种机制 | 旧 `Mechanic` 仅解码旧形状。内置角色组合绑定物理运算，有限工作点由作者定义，界面从角色和作者筛选项生成。内生连续物理仍可能要加原生代码 | [脚本分拣机](../example/extensions/sorter)、[地格限制](../example/extensions/shore)、[共享进料](../crates/metatorio-dsp-logistics/examples/feeder) |
+| 增加一种机制 | 旧 `Mechanic` 仅解码旧形状。内置角色组合绑定物理运算，有限工作点由作者定义，界面从角色和作者筛选项生成。内生连续物理仍可能要加原生代码 | [独立电镀设备与报价](../example/extensions/plating/README.md)、[脚本分拣机](../example/extensions/sorter)、[地格限制](../example/extensions/shore)、[共享进料](../crates/metatorio-dsp-logistics/examples/feeder) |
+| 能否靠分页或列生成免掉枚举 | 有限工作点安装时仍需完整声明。编辑、检索与选列共享身份，延迟构造入选列。报价插件可以先试偏好，宣告无改善前仍要覆盖其余候选 | [57,344 个设置的内存与列数对照](Metatorio-2.0-Audit.md)、[两种作用域的独立核算](../crates/metatorio-runtime/tests/process_pricing.rs) |
 | 哪些分析能跨游戏 | 原型关系、解后网络和经济对偶分别采用适合的信息。保留原生名称、键、版本和单位，不能靠格式化名称反解 | [目录](../crates/metatorio-browser)、[网络](../crates/metatorio-network)、[边际](../crates/metatorio-insights)、[准入传播](../crates/metatorio-reachability) |
 | 应校验哪些条件 | 游戏负责原型是否合法。计算器负责原型转换的保真、可组合性、选择及工程契约。只在启动图合并相同前提，物理选择仍逐项保留 | [实机边界与启动图对照](Metatorio-2.0-Audit.md)、[太阳能配平](solar-and-lightning.md) |
 | 能交付哪些事实 | 解必须绑定到同一个 World。保留活动、毛流、分派和交易结算，移除旧 Factorio 蓝图生成器。Foundry 的独立布局不受影响 | [退役范围与复查入口](Metatorio-2.0-Blueprint.md)、[解的来源](../crates/metatorio-runtime/src/delivery.rs)、[Foundry 独立布局](../crates/metatorio-foundry-layout) |

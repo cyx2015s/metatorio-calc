@@ -182,6 +182,8 @@ fn install() -> Result<Games, String> {
 }
 ```
 
+在通用游戏入口中，Factorio 的 `recommend` 接受含 `flow` 的 JSON 对象。可选 `search` 为关键字，`offset` 为跳过的匹配数。结果中 `total` 是该提供者的推荐总数，`matched` 是符合查询的数量。`entries` 每页最多 40 条，每项保留 `ordinal` 和可执行的 `suggestion`。`processes` 只附带本页用到的工作点。下一页按本页实际条数推进，不能用原始序号替代匹配偏移。通用入口没有桌面本地化包。参见[同一扩展的两路对照](../crates/metatorio-shell/tests/process_pages.rs)。
+
 要用自己的实现，把最后一个 `add` 换成 `.add(metatorio_runtime::suggestion::install_service).add(my_recommender)`。参照[第三方推荐回归](../crates/metatorio-runtime/tests/recommendations.rs)注册 `Provider::new::<Recommendations>`，该用例只使用契约和真实工程。网络分析由 `metatorio_runtime::factorio::network::install_service` 安装操作，`metatorio_factorio_network::install_providers::<Network>` 提供两种可选实现。第三方只需读取 [Factorio 求解结果](../crates/metatorio-factorio-output/src/lib.rs)，无需链接整个 Runtime 来实现算法。浏览契约由 `metatorio_browser::install_service` 安装，内置实现另外开启 `details`。旧版 Factorio 蓝图服务已经[退役](Metatorio-2.0-Blueprint.md)。
 
 需要完整桌面组合时使用 [metatorio_bundle::BUNDLED](../crates/metatorio-bundle/src/lib.rs)。`BUNDLED.install()?` 用编译时的清单，`AppState::configured(BUNDLED)` 读取用户的宿主配置。宿主完全自建时用 `metatorio_extensions::Extensions::assemble(app)?`，`AppState::with_extensions(extensions)` 直接接收结果。读取含规则副本的 dump 要使用该安装的目录步骤，不能把另一个安装缓存的私有列当成本次插件的产物。
