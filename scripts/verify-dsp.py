@@ -399,11 +399,15 @@ def check_outlets(client, iron):
             close(result["plan"]["active_machines"], rate / (speed * 3))
             if rate == 12:
                 saved = json.loads(client.apply(order, client.preview(order, request["solve"]))["saved"]["document"])
-                replayed = client.run(saved, {**request, "solve": {}}, "transport")
+                manual = {**request, "solve": {}}
+                replayed = client.run(saved, manual, "transport")
                 assert replayed["sites"] == result["sites"]
-                # Tamper only with packing. It changes no LP coefficient.
-                saved["lines"][0]["replay"]["ports"][0][-1] = 4
-                assert client.run(saved, request, "transport", ok=False)
+                # Alter only the saved packing limit. A four-field port
+                # ends with the LP quantity, which must remain unchanged.
+                port, = saved["lines"][0]["replay"]["ports"]
+                assert port == ["product", 1001, 0, 12, 1], port
+                port[4] = 4
+                assert client.run(saved, manual, "transport", ok=False)
 
         for machine, item, deposit, speed, target, load in [
             (2306, 1000, {"kind": "ocean", "item": 1000}, 40, 4, Fraction(3, 25)),
