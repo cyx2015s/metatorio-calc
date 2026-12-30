@@ -77,17 +77,17 @@ function installLayoutEdits(host = globalThis) {
     if (list.reorder) return move(rows, list.reorder.mechanic, list.reorder.position);
     if (list['set-order']) return reorder(rows, list['set-order'].mechanics);
   }
-  function editTable(owner, table, created, extra) {
+  function editTable(owner, table, created) {
     const rows = owner.external_inputs;
     const input = table['external-input'];
     const target = table.target;
-    const lookup = flow => rows.find(row => same(row.flow, flow));
     function insert(key, entry) {
       const list = owner[key];
-      const id = Math.max(nextId, ...list.map(row => row.id + 1));
-      nextId = id + 1;
+      const id = entry.id ?? Math.max(nextId, ...list.map(row => row.id + 1));
+      if (list.some(row => row.id === id)) throw Error('Repeated layout id ' + id);
+      nextId = Math.max(nextId, id + 1);
       (created[key] ??= []).push(id);
-      list.push({id, ...entry});
+      list.push({...entry, id});
       return true;
     }
     if (target?.add) return insert('targets', target.add);
@@ -102,30 +102,15 @@ function installLayoutEdits(host = globalThis) {
       const {target:id, flow} = target['set-flow'];
       return set(find(owner.targets, id), 'flow', flow);
     }
-    if (input?.add) {
-      const old = lookup(input.add.flow);
-      if (!old) return insert('external_inputs', input.add);
-      extra.existing_external_input = {id:old.id, penalty:old.penalty};
-      created.external_inputs = [];
-      return false;
-    }
-    if (input?.['set-prices']) {
-      let changed = false;
-      for (const price of input['set-prices'].prices) {
-        const old = lookup(price.flow);
-        if (!old) changed = insert('external_inputs', price);
-        else if (set(old, 'penalty', price.penalty)) changed = true;
-      }
-      return changed;
-    }
+    // Selector/layout probes need simple inserts. Price identity, conflicts,
+    // batch operations and history are exercised by the Rust edit session.
+    if (input?.add) return insert('external_inputs', input.add);
     if (input?.['set-penalty']) {
       const {input:id, penalty} = input['set-penalty'];
       return set(find(rows, id), 'penalty', penalty);
     }
     if (input?.['set-flow']) {
       const {input:id, flow} = input['set-flow'];
-      const old = lookup(flow);
-      if (old && old.id !== id) throw Error('目标资源已有外部输入，不能覆盖价格');
       return set(find(rows, id), 'flow', flow);
     }
     if (input?.remove) {
@@ -138,14 +123,14 @@ function installLayoutEdits(host = globalThis) {
     const {scope, action:address} = JSON.parse(JSON.stringify(message));
     const projects = host.__layoutDocument.projects;
     const created = {};
-    const publish = (project, changed, affected = [], extra = {}) => {
+    const publish = (project, changed, affected = []) => {
       if (typeof changed !== 'boolean') {
         const error = Error('Unhandled fixture dispatch ' + JSON.stringify(message));
         host.reportError?.(error); // UI error banners can otherwise swallow fixture mistakes.
         throw error;
       }
       if (changed) publishChange(project, affected);
-      return {revision, changed, created, commands:[], history, ...extra};
+      return {revision, changed, created, commands:[], history};
     };
     if (scope === 'application' && address?.['new-project']) {
       const id = Math.max(0, ...projects.map(p => p.id)) + 10;
@@ -184,10 +169,9 @@ function installLayoutEdits(host = globalThis) {
     if ((scope === 'factory' || scope === 'universe') && action.table) {
       const owner = scope === 'factory' ? find(project.factories, address.factory)
         : find(project.universes, address.universe);
-      const extra = {};
       const orderOnly = action.table.target?.reorder || action.table['external-input']?.reorder ||
         action.table['external-input']?.['set-order'];
-      return publish(project, editTable(owner, action.table, created, extra), orderOnly ? [] : [owner], extra);
+      return publish(project, editTable(owner, action.table, created), orderOnly ? [] : [owner]);
     }
     if (scope === 'edit') {
       const owner = 'factory' in target ? find(project.factories, target.factory) : find(project.universes, target.universe);

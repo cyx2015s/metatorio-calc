@@ -67,9 +67,8 @@
     }), expected));
   }
   function addExpression() {
-    // Preserve the two editors' original initial constants.
-    const constant = scope.kind === 'universe' ? 1 : 0;
-    return inputs.writeTarget({'target-expression': {add: {constant, terms: []}}});
+    // The empty row must leave the feasible set unchanged until the user edits it.
+    return inputs.writeTarget({'target-expression': {add: {constant: 0, terms: []}}});
   }
 
   async function setNumber(input: HTMLInputElement, read: () => number | null, build: (value: number) => TableEdit) {

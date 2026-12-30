@@ -1,61 +1,84 @@
-const { withBrowser } = require('./browser-harness.cjs');
-const {seed, waitFor} = require('./mechanic-layout.cjs');
+const {withBrowser, waitFor} = require('./browser-harness.cjs');
+const {editSession} = require('./edit-session.cjs');
 const assert = require('node:assert/strict');
 
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, url) => {
     const page = await browser.newPage({viewport: {width: 1600, height: 1100}});
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
-    await seed(page, 16);
-    await page.addInitScript(() => {
-      const factory = window.__layoutDocument.projects[0].factories[0];
-      factory.external_inputs.push({id: 300, flow: 'Electricity', penalty: 123});
-      const resources = [{Entity: {id: 'coal', quality: 'normal'}}, {Fluid: {name: 'water', temperature: [15, 15]}}];
-      const raw = window.__TAURI_INTERNALS__.invoke;
-      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
-        if (command === 'implicit_sources') return resources.filter(flow => !factory.external_inputs.some(input => JSON.stringify(input.flow) === JSON.stringify(flow)));
-        return raw(command, args);
-      };
-    });
+    const water = low => ({Fluid: {name:'water', temperature:[low, 15]}});
+    const initial = [
+      {id:300, flow:'Electricity', penalty:123},
+      {id:298, flow:water(15), penalty:7},
+      {id:299, flow:water(14.5), penalty:2},
+    ];
+    await editSession(page, [{id:1, name:'外供', settings:{time_scale:'minutes'}, factories:[
+      {id:2, name:'能源与温度', settings:{planet:'nauvis'}, external_inputs:initial},
+    ]}]);
     await page.goto(url);
     const panel = page.getByRole('region', {name: '外部输入', exact: true});
     const freeEnergy = panel.getByRole('button', {name: /免费电力与热量$/});
-    const inputs = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].external_inputs);
-    const writes = () => page.evaluate(() => window.__layoutCalls.filter(c => c.command === 'dispatch')
-      .map(c => c.args.message.action?.action?.table?.['external-input']).filter(Boolean));
+    const snapshot = () => page.evaluate(() => {
+      const r = window.editor;
+      return {
+        inputs:r.document.projects[0].factories[0].external_inputs,
+        revision:r.captureEdit(1).revision, diagnostic:r.lastDiagnostic?.code ?? null,
+        busy:r.busy, canUndo:r.history.can_undo, canRedo:r.history.can_redo,
+      };
+    });
+    const inputs = async () => (await snapshot()).inputs;
+    const idle = () => waitFor(async () => !(await snapshot()).busy);
+    const energies = rows => rows.filter(row => ['Electricity','Heat'].includes(row.flow));
     const power = panel.locator('[data-external-input-id="300"]').getByRole('spinbutton');
+    await power.waitFor();
+    await page.evaluate(async () => {
+      window.editor = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
+    });
     await panel.getByRole('button', {name: '+ 添加外部输入', exact:true}).click();
     const modal = page.getByRole('dialog', {name: '添加外部输入流'});
     await modal.locator('.kind-tabs').getByRole('button', {name: '电', exact: true}).click();
     await modal.getByRole('button', {name: '添加', exact: true}).click();
-    await page.getByText(/外部输入 #300 已存在，已保留原价 123000000（每 MW）/).waitFor();
     await waitFor(() => power.evaluate(node => document.activeElement === node));
-    assert.deepEqual(await inputs(), [{id: 300, flow: 'Electricity', penalty: 123}]);
-    assert.deepEqual(await writes(), [{add:{flow:'Electricity', penalty:1}}]);
+    await idle();
+    const start = await snapshot();
+    assert.deepEqual(start.inputs, initial);
+    assert.equal(start.canUndo, false);
+    assert.equal(start.diagnostic, null);
     for (const value of ['', '1e-500', '1e-320', '-1']) {
       await power.fill(value);
       await power.press('Tab');
       await waitFor(async () => await power.inputValue() === '123000000');
     }
-    assert.equal((await writes()).length, 1, 'invalid costs never reach dispatch');
+    assert.deepEqual(await snapshot(), start, 'invalid editor values do not change prices or history');
     await power.fill('1e-9');
     await power.press('Tab');
     await waitFor(async () => (await inputs())[0].penalty === 1e-9 / 1e6);
     assert.equal(Number(await power.inputValue()), 1e-9);
+    await idle();
+    const paid = await snapshot();
+    assert.equal(paid.revision, start.revision + 1);
     await freeEnergy.click();
     await waitFor(async () => await freeEnergy.isDisabled());
-    await panel.getByRole('button', { name: '已接入免费电力与热量', exact: true }).waitFor();
-    assert.deepEqual((await inputs()).map(({id, flow, penalty}) => ({id, flow, penalty})), [
-      {id: 300, flow: 'Electricity', penalty: 0}, {id: 301, flow: 'Heat', penalty: 0},
+    await idle();
+    const free = await snapshot();
+    assert.deepEqual(energies(free.inputs).map(({flow, penalty}) => [flow, penalty]), [
+      ['Electricity', 0], ['Heat', 0],
     ]);
-    assert.deepEqual((await writes()).slice(2), [{'set-prices': {prices: [
-      {flow: 'Electricity', penalty: 0}, {flow: 'Heat', penalty: 0},
-    ]}}], 'free energy has one undo boundary');
+    assert.equal(free.inputs.find(row => row.flow === 'Electricity').id, 300);
+    assert.equal(free.revision, paid.revision + 1);
+    await page.evaluate(() => window.editor.undo());
+    const restored = await snapshot();
+    assert.deepEqual(restored.inputs, paid.inputs, 'one undo restores the price and removes the new supply');
+    assert.equal(restored.canRedo, true);
+    assert.equal(Number(await power.inputValue()), 1e-9);
+    await page.evaluate(() => window.editor.redo());
+    assert.deepEqual(await inputs(), free.inputs);
+    assert.equal(await freeEnergy.isDisabled(), true);
     const manualRows = panel.locator('.rows').first().locator('.row-item');
     await manualRows.filter({has: page.locator('[data-flow-kind="Heat"]')}).getByRole('button', {name: '移除外部输入', exact: true}).click();
     await waitFor(async () => !(await freeEnergy.isDisabled()));
     await freeEnergy.click();
-    await waitFor(async () => (await inputs()).length === 2 && await freeEnergy.isDisabled());
+    await waitFor(async () => energies(await inputs()).length === 2 && await freeEnergy.isDisabled());
     assert.equal((await inputs()).filter(input => input.flow === 'Electricity').length, 1);
 
     await panel.getByRole('button', {name: /^禁用环境资源：.*煤炭/}).click();
@@ -70,39 +93,29 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     assert.equal((await inputs()).some(input => input.flow?.Entity?.id === 'coal'), false);
 
     // Display time scale is minutes: disabling still sends the same internal cost.
-    await panel.getByRole('button', {name: /^禁用环境资源：.*水/}).click();
-    await waitFor(async () => (await inputs()).some(input => input.flow?.Fluid?.name === 'water' && input.penalty === 1e12));
+    await panel.getByRole('button', {name: /^禁用环境资源：.*铁矿石/}).click();
+    await waitFor(async () => (await inputs()).some(input => input.flow?.Entity?.id === 'iron-ore' && input.penalty === 1e12));
     const coalRow = panel.locator('.row-item.implicit').filter({hasText: '煤炭'});
     await coalRow.getByRole('button', {name: '设为手动外部输入', exact: true}).click();
     await waitFor(async () => (await inputs()).some(input => input.flow?.Entity?.id === 'coal' && input.penalty === 0));
     assert.equal(await panel.getByRole('button', {name: /^撤销禁用：.*煤炭/}).count(), 0);
-    await page.evaluate(async () => {
-      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      window.__layoutDocument.projects[0].factories[0].external_inputs.push({
-        id: 598, flow: {Fluid: {name: 'water', temperature: [14.5, 15]}}, penalty: 2,
-      });
-      await runtime.refresh();
-    });
-    const low = panel.locator('[data-external-input-id="598"]').getByLabel('期望温度下限（℃）');
+    const low = panel.locator('[data-external-input-id="299"]').getByLabel('期望温度下限（℃）');
     await low.fill('14.9999');
     await low.press('Tab');
-    await waitFor(async () => (await inputs()).find(row => row.id === 598).flow.Fluid.temperature[0] === 14.9999);
-    const before = await inputs();
+    await waitFor(async () => (await inputs()).find(row => row.id === 299).flow.Fluid.temperature[0] === 14.9999);
+    await idle();
+    const before = await snapshot();
     await low.fill('15');
     await low.press('Tab');
-    await page.getByText(/目标资源已有外部输入，不能覆盖价格/).first().waitFor();
+    await waitFor(async () => (await snapshot()).diagnostic === 'duplicate-external-price');
+    await idle();
     assert.equal(await low.inputValue(), '14.9999', 'a rejected identity change restores the visible range');
-    assert.deepEqual(await inputs(), before);
-    const calls = await page.evaluate(() => window.__layoutCalls.filter(call => call.command === 'dispatch'));
-    assert.ok(calls.every(call => call.args.message.scope === 'factory' && call.args.message.action.project === 1 && call.args.message.action.factory === 2 && call.args.message.action.action.table['external-input']));
-    for (const {args} of calls) {
-      assert.equal(args.expected?.session, 'browser');
-      assert.equal(args.expected?.project, 1);
-    }
-    assert.deepEqual(calls.slice(0,3).map(c => c.args.expected.revision), [0,0,1],
-      'the duplicate request leaves the cursor unchanged and the price edit advances it');
+    assert.deepEqual(await snapshot(), {...before, diagnostic:'duplicate-external-price'});
+    await page.evaluate(() => window.editor.undo());
+    assert.deepEqual((await inputs()).filter(row => row.flow.Fluid), initial.slice(1),
+      'the rejected edit left no undo step');
     await page.setViewportSize({width: 800, height: 700});
     assert.equal(await page.evaluate(() => document.body.scrollWidth > innerWidth), false);
     assert.deepEqual(errors, []);
-    console.log('External input shortcuts passed: zero-cost energy, reuse, suppression, restore, unit independence, implicit promotion and existing scoped messages only.');
+    console.log('Desktop edit session passed energy pricing, undo/redo, implicit sources and temperature conflict recovery.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
