@@ -7,9 +7,9 @@
 //! Neither measures peak memory or native HiGHS heaps.
 #![cfg(feature = "highs")]
 
-use metatorio_production::{BalanceModel, FlowSpec, TargetSpec, analysis::Model};
+use metatorio_production::{BalanceModel, FlowSpec, analysis::Model};
 use metatorio_solver::{
-    EditSession, LpSolver,
+    EditSession, LpSolver, Sparse,
     lp_model::{Expression, ProblemVariables},
     matrix::{Bounds, Matrix},
     study::Study,
@@ -129,26 +129,26 @@ fn repeated_target_edits() {
     assert_eq!(algebra.num_rows(), PRODUCTS + 4);
     assert_eq!(algebra.solve(H).unwrap().cost, PRODUCTS as f64);
 
-    let mut data = BalanceModel::new_simple(Default::default(), Default::default()).with_solver(H);
-    data.target = (0..PRODUCTS)
-        .map(|id| TargetSpec {
-            constant: 1.,
-            coefficients: [(id, 1.)].into_iter().collect(),
-        })
-        .collect();
-    for j in 0..N {
-        data.flows.insert(
-            j,
-            FlowSpec {
-                coefficients: std::iter::once((j / 16, 1.))
-                    .chain((1..=4).map(|k| (PRODUCTS + k, k as f64)))
-                    .collect(),
-                fixed: None,
-                cost: cost(j),
-            },
-        );
-    }
-    let for_edits = data.clone();
+    // Compare the same five coefficients per column, including the order
+    // map in both measurements. Avoid timing an artificial clone. Both
+    // builds continue into an independent solve (study and RHS replay).
+    let orders = || (0..PRODUCTS).map(|id| (id, 1.)).collect();
+    let coefficients = |j: usize| -> Sparse<usize> {
+        std::iter::once((j / 16, 1.))
+            .chain((1..=4).map(|k| (PRODUCTS + k, k as f64)))
+            .collect()
+    };
+    let data = measure("staged columns", || {
+        let columns = (0..N).map(|j| (j, (coefficients(j), cost(j)))).collect();
+        BalanceModel::new_simple(orders(), columns).with_solver(H)
+    });
+    let for_edits = measure("in-place columns", || {
+        let mut model = BalanceModel::from_targets(orders()).with_solver(H);
+        model
+            .flows
+            .extend((0..N).map(|j| (j, FlowSpec::variable(coefficients(j), cost(j)))));
+        model
+    });
     let model = measure("production", || Model::new(data).unwrap());
     let size = model.size();
     assert_eq!((size.variables, size.constraints), (N, PRODUCTS + 4));

@@ -42,6 +42,21 @@
 
 **重复项必须在稀疏化之前发现。** 外供按实际资源键唯一，单个目标表达式也按资源键唯一，地点和温度属于键。重复输入正反次序都拒绝，普通和宇宙的手工求解、自动规划及显式定价入口都传递结构化错误。取消也不再根据一段错误文字判断。合法零系数不引入资源、品质或自然供给，空表达式自身仍可能不可行。候选数按实际活动和货运计算，不含保留的编辑草稿或温度转换列。旧文件覆盖规则见[工程格式](project-files.md)。
 
+### 一份订单，一个列容器
+
+[同一个工厂框架](../crates/metatorio-runtime/src/solve/inputs.rs)把同资源的多笔直接订单相加，保留顺序和抵消后的零等式，然后追加已校验的目标表达式。普通手工求解、开列的初始矩阵、显式枚举和宇宙工厂都直接装入最终的 [BalanceModel](../crates/metatorio-production/src/balance.rs)。普通工厂规划时只复用订单、价格和设置的模板。没有复制一份带占位数值的目标表来制造温度转换，也无需在只有真实设备列时遍历一遍所有编号去寻找上一个转换列。规划坚持严格供给。不同地点的自然来源、货运和燃烧路由仍在 Factorio 层解释。
+
+[镜像订单](../crates/metatorio-runtime/tests/support/order.rs)在两种工厂复用同一需求与外供价格，保留各行的编辑 ID。实际跨地点用例另写出发地、目的地和供给，避免强迫所有案例对称。[负载约束的独立验算](../crates/metatorio-runtime/tests/factory_analysis/linear.rs)中两条工艺每件消耗的预算为 10 与 5，后者每件贵 9。产量为 `q`，预算 `B`，两者都工作时昂贵工艺占 `2q − B/5`。订一件且预算为 7.5 时，两条线各用半台、采购矿石 1.5/s 和铜 3/s。总成本增加 4.5，预算边际价格 −1.8，产品边际价比不受限时高 18。手工求解、规划、采纳和重新分析均用这些量验收，不要求两端变量编号相同。
+
+### 身份如何从界面走到模型
+
+| 反例 | 修正与验证 |
+| --- | --- |
+| 确认同名蒸汽会把 500°C 的目标恢复成原型默认温区，165°C 的来源因此可能变得可用 | 目标、表达式和外供把原值交给[选择器](../metatorio-app/src/lib/ui/Selector.svelte)，确认旧流保留原温区。新选流体才取默认值。热量等级用数值，不再经过展示字符串。两端重选、换种类、换品质和不变版本都在[实际编辑会话](../metatorio-app/tests/target-edit-browser.cjs)中验证 |
+| 两种插件、两个品质共用译名，分析显示一种插件装了 4 枚 | [安装量](../metatorio-app/src/lib/mechanics/inventory.ts)按原型及品质合并。编辑器、备料与分析使用同一分组，冲突时追加原始标识。核对机内数量 2、1、1 和塔内数量 1、2 |
+| 将铁板的译名人为设为 `steam`，或注册仅分隔符有别的物品，原来的检索结果首项可能劫持订单 | [MCP](mcp-design.md)先认原始 ID，别名必须唯一。省略类型仍有歧义时拒绝，用品质或温度指明种类。塔、插件、外供等类型化字段只接受原生 ID。排除列表未命中时普通物品不能冒充插件，仍可清理旧引用。[反例](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/identities.rs)验证拒绝无副作用、实际订单和独立重算 |
+| 组合命令安装红、绿、蓝，只启用蓝和红，两种工作台仍让用户选绿 | [原生](../crates/metatorio-native/src/games.rs)和 [Svelte](../metatorio-app/src/lib/ui/analysis/GameDocument.svelte)区分已安装清单和可用贡献。原生测试点选蓝色并验收独立命令实际返回。普通的非组合服务保留显式选择 |
+
 ## 5. 让失败能被观察到
 
 | 原有盲点 | 替代证据 |
@@ -54,6 +69,10 @@
 
 字符串确实是外部协议时继续按协议验证。专门检查错误码、编码兼容、稀疏存储或性能的测试也各有用途。保留可控时序来模拟乱序发布。浏览器编辑用的是真实状态机，但这些回放并没有把原生窗口、求解事件、GPU 和输入法全部实机化。
 
+[分拣机](../example/extensions/sorter)的同一份导出与工程供独立 Rust 设备、Lua 和宿主测试使用。两端在 4.5 MW 上限下检查快档 1、低耗档 3、压机 3、总成本 10，以及电力上限与齿轮需求的边际值。真实写文件、重开再核对选择和负荷。曾经一条测试禁止整份存档出现“分拣”，恰好会误伤样例的合法项目名。现在只核对选项里不得保存的派生属性。
+
+两次值得记录的验证失败。首次加载浏览器开发页面用了 19.3 秒，超过功能测试的 8 秒等待。预热开发服务器后按原时限执行，原生组合命令和桌面浏览器都通过。另两份 MCP 纯外购订单因净生产为零而在旧助手中失败。修正了对照条件，原始回执与复算均按已提交目标和实际交易结算，另查明细的物品、地点、数量和成本。
+
 ## 6. 如何复核与理解代价
 
 从仓库根目录使用 nightly。下列命令可分开运行，实机脚本的独立目录和参数见各脚本文件头。代码生成绑定只能由 Rust 生成。
@@ -63,11 +82,13 @@ python -B scripts/check-architecture.py
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test pricing_extensions --test energy_pricing
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test machine_categories --test process_families
 cargo test --locked -p metatorio-dsp --test external
+cargo test --locked -p metatorio-production --no-default-features --features highs --test assembly_cost -- --ignored --nocapture --test-threads=1
 pnpm --dir metatorio-app bindings:check
 pnpm --dir metatorio-app check
 node metatorio-app/tests/target-edit-browser.cjs
 ```
 
 - 依赖检查覆盖 87 种装配。定向跑原型、物理、预算、枚举和列生成、游戏插件、后台任务、工程、桌面编辑和浏览器交互，另用实机反例验证两条游戏路径。测试过程中发现过期夹具、错误的能力头、失效的预览解包及歧义的错误断言，逐组修复后复查。不同二进制会重用测试，不累计为一个总数。
+- [组装对照](../crates/metatorio-production/tests/assembly_cost.rs)使用 Windows 测试配置，3,000 个订单、每项 16 个候选，每列 5 项非零。两种组装分别继续执行固定矩阵分析和可改目标的求解。累计 Rust 申请量从 23,308,560 字节降到 18,538,752 字节，少约 20.5%。本次一次观测为 19.87 ms 和 14.23 ms。按固定顺序执行，后者可能受益于预热，时间只作记录。累计量不含 HiGHS 原生堆，也不代表峰值。
 - 无仪表行的单厂报价借用原价，跨地点复用拆分后的价格。设备候选计数使用已有长度，品质分布不再先构造两份整链向量。没有用这几处局部开销推断端到端求解变快。本轮未承诺百万列下的新时间或内存上界，未跑发布矩阵或跨平台打包。
 - 下一次扩展优先挑战完整设备族的选择、报价与交付。作者是否漏报了整个搜索空间，不能只凭一根入列后的检验数证明。对小问题用独立枚举审计，对缺少证据的搜索保留适用范围。SE 特例仍采用已知近似。
