@@ -96,7 +96,6 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
         assert_eq!(mode.machine(), &IdWithQuality::new("sorter", "normal"));
         assert_eq!(
             mode.facets()
-                .iter()
                 .map(|f| (f.key.as_str(), f.value.as_str()))
                 .collect::<Vec<_>>(),
             [("drive", id), ("screen", "coarse")]
@@ -115,7 +114,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
     let extended = load(&games, &dump).unwrap();
     let mode = fine.get(&extended).unwrap();
     assert_eq!(mode.net()[&item("fine-plate")], 0.75);
-    assert_eq!(mode.facets()[1].value, "fine");
+    assert_eq!(mode.facets().nth(1).unwrap().value, "fine");
     assert!(fine.get(&basic).is_err());
     for action in [
         selection("sorter", 3, "fast-fine"),

@@ -281,7 +281,7 @@ fn quality(store: &PrototypeCatalog, q: &str) -> bool {
 #[derive(Debug)]
 pub struct FrozenProcess {
     pub(crate) title: String,
-    facets: Box<[Facet]>,
+    facets: Box<[Arc<Facet>]>,
     terrain: Option<Terrain>,
     // Borrow the same typed node for every site. Never rebuild a technology
     // name inside the planning or pricing loops.
@@ -299,8 +299,9 @@ impl FrozenProcess {
     pub fn title(&self) -> &str {
         &self.title
     }
-    pub fn facets(&self) -> &[Facet] {
-        &self.facets
+    /// Attributes in the order supplied for this particular choice.
+    pub fn facets(&self) -> impl ExactSizeIterator<Item = &Facet> {
+        self.facets.iter().map(Arc::as_ref)
     }
 
     pub fn caption(&self) -> String {
@@ -562,7 +563,7 @@ impl From<(&ProcessKey, &FrozenProcess)> for ProcessOption {
             process: process.clone(),
             machine: def.machine.clone(),
             title: def.title.clone(),
-            facets: def.facets.to_vec(),
+            facets: def.facets().cloned().collect(),
             tile: def.required_tile().map(str::to_owned),
             required_technology: def.required_technology().map(str::to_owned),
             items: items
@@ -618,7 +619,7 @@ impl Processes {
         &mut self,
         key: ProcessKey,
         title: String,
-        facets: Vec<Facet>,
+        facets: Vec<Arc<Facet>>,
         support: Support,
     ) -> Result<(), String> {
         if key.provider.is_empty()

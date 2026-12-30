@@ -92,7 +92,7 @@ fn compiled_modes_and_typed_choices_share_identity_physics_and_effective_plans()
         let typed = key.get(source).unwrap();
         assert_eq!(mode.net(), typed.net());
         assert_eq!(mode.returns(), typed.returns());
-        assert_eq!(option.facets, mode.facets());
+        assert!(option.facets.iter().eq(mode.facets()));
         assert_eq!(option.facets[0].value, key.id);
         assert_eq!(option.machine, *mode.machine());
         captions.push(mode.caption());

@@ -20,7 +20,7 @@ type Compile = dyn Fn(&mut Import<'_>) -> Result<(), String> + Send + Sync;
 
 struct Vocabulary {
     label: String,
-    names: HashMap<String, String>,
+    values: HashMap<String, Arc<Facet>>,
 }
 
 const MAX_SHARED_NETS: usize = 1024;
@@ -53,11 +53,59 @@ struct Import<'a> {
     catalog: &'a PrototypeCatalog,
     output: &'a mut Processes,
     check: &'a dyn Fn() -> Result<(), String>,
-    facets: HashMap<String, Vocabulary>,
+    facets: AIndexMap<String, Vocabulary>,
     nets: AIndexMap<u64, Arc<Flow>>,
 }
 
 impl Import<'_> {
+    /// The validation table owns the first spelling of each (key, value).
+    /// Unsupported choices must agree too, even though they retain no facets.
+    fn freeze_facets(
+        &mut self,
+        key: &ProcessKey,
+        facets: Vec<Facet>,
+    ) -> Result<Vec<Arc<Facet>>, String> {
+        let mut ordered = Vec::with_capacity(facets.len());
+        let mut seen = HashSet::with_capacity(facets.len());
+        for f in facets {
+            for s in [&f.key, &f.label, &f.value, &f.text] {
+                if s.is_empty() || s.trim() != s || s.contains(char::is_control) {
+                    return Err(format!("生产方式 {key} 的选择项标识或名称无效"));
+                }
+            }
+            // A stable slot tracks duplicate keys without borrowing an
+            // author's strings after they have moved into the vocabulary.
+            let slot = self.facets.get_index_of(&f.key).unwrap_or_else(|| {
+                self.facets
+                    .insert_full(
+                        f.key.clone(),
+                        Vocabulary {
+                            label: f.label.clone(),
+                            values: HashMap::new(),
+                        },
+                    )
+                    .0
+            });
+            if !seen.insert(slot) {
+                return Err(format!("生产方式 {key} 有重复选择项 {}", f.key));
+            }
+            let vocab = &mut self.facets[slot];
+            let known = vocab.values.get(&f.value);
+            if vocab.label != f.label || known.is_some_and(|entry| entry.text != f.text) {
+                return Err(format!("生产方式 {key} 的选择项 {} 名称不一致", f.key));
+            }
+            ordered.push(match known {
+                Some(entry) => Arc::clone(entry),
+                None => {
+                    let entry = Arc::new(f);
+                    vocab.values.insert(entry.value.clone(), Arc::clone(&entry));
+                    entry
+                }
+            });
+        }
+        Ok(ordered)
+    }
+
     fn record<C, P>(
         &mut self,
         choice: &C,
@@ -75,33 +123,7 @@ impl Import<'_> {
         if title.trim().is_empty() {
             return Err(format!("生产方式 {key} 缺少名称"));
         }
-        let mut seen = HashSet::new();
-        for f in &facets {
-            for s in [&f.key, &f.label, &f.value, &f.text] {
-                if s.is_empty() || s.trim() != s || s.contains(char::is_control) {
-                    return Err(format!("生产方式 {key} 的选择项标识或名称无效"));
-                }
-            }
-            if !seen.insert(f.key.as_str()) {
-                return Err(format!("生产方式 {key} 有重复选择项 {}", f.key));
-            }
-            let entries = self
-                .facets
-                .entry(f.key.clone())
-                .or_insert_with(|| Vocabulary {
-                    label: f.label.clone(),
-                    names: HashMap::new(),
-                });
-            if entries.label != f.label
-                || entries
-                    .names
-                    .entry(f.value.clone())
-                    .or_insert_with(|| f.text.clone())
-                    != &f.text
-            {
-                return Err(format!("生产方式 {key} 的选择项 {} 名称不一致", f.key));
-            }
-        }
+        let facets = self.freeze_facets(&key, facets)?;
         let mut mode = expand(self.catalog)
             .and_then(|declaration| declaration.freeze(self.catalog))
             .map_err(|e| format!("生产方式 {key}：{e}"))?;
@@ -196,7 +218,7 @@ impl Family {
             output: &mut output,
             family: self,
             check: &check,
-            facets: HashMap::new(),
+            facets: AIndexMap::default(),
             nets: AIndexMap::default(),
         })
         .map_err(|e| format!("{}：{e}", self.id))?;

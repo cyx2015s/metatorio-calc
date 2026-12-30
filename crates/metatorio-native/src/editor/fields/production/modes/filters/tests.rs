@@ -96,7 +96,7 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
         let choice = &axis.choices[authored.selection.unwrap()];
         assert_eq!(choice.value.as_deref(), Some("beta"));
         let text = choice.text.as_deref().unwrap();
-        assert_eq!(text, mode.facets()[0].text);
+        assert_eq!(text, mode.facets().next().unwrap().text);
         assert!(picker.refresh(&store, true, None));
         // alpha has the same displayed text, the third has no field,
         // and the other providers and revisions declare the same key.

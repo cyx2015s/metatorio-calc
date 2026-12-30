@@ -408,7 +408,7 @@ impl<'s> Term<'s> {
             || mode
                 .required_technology()
                 .is_some_and(|v| self.reference(labels, "technology", v))
-            || mode.facets().iter().any(|f| {
+            || mode.facets().any(|f| {
                 [&f.key, &f.value, &f.label, &f.text]
                     .into_iter()
                     .any(|s| self.text(s))

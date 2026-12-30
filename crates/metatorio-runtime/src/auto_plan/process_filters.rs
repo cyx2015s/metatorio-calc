@@ -8,11 +8,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 impl ProcessFilter {
     fn matches(&self, mode: &FrozenProcess) -> bool {
-        self.facets.iter().all(|(key, value)| {
-            mode.facets()
-                .iter()
-                .any(|f| f.key == *key && f.value == *value)
-        })
+        self.facets
+            .iter()
+            .all(|(key, value)| mode.facets().any(|f| f.key == *key && f.value == *value))
     }
 }
 

@@ -45,7 +45,7 @@ fn gear_selects_a_tile_and_never_implies_a_fluid_port() {
         assert_eq!(mode.machine().id, "shore-basket");
         assert_eq!(mode.required_tile(), Some(tile));
         assert_eq!(mode.intake_rate(), None);
-        assert_eq!(mode.facets()[0].value, id);
+        assert_eq!(mode.facets().next().unwrap().value, id);
         assert_eq!(mode.net()[&DualVar::Item(item.into())], rate);
         assert_eq!(mode.net().len(), if id == "trap" { 2 } else { 1 });
         if id == "trap" {
