@@ -12,36 +12,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
       factory.external_inputs.push({id: 300, flow: 'Electricity', penalty: 123});
       const resources = [{Entity: {id: 'coal', quality: 'normal'}}, {Fluid: {name: 'water', temperature: [15, 15]}}];
       const raw = window.__TAURI_INTERNALS__.invoke;
-      let nextId = 301;
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
         if (command === 'implicit_sources') return resources.filter(flow => !factory.external_inputs.some(input => JSON.stringify(input.flow) === JSON.stringify(flow)));
-        const value = await raw(command, args);
-        if (command === 'dispatch') {
-          const action = args.message.action?.action?.table?.['external-input'];
-          // Match Tauri's JSON boundary: do not retain Svelte proxy objects in
-          // the mock document, which sync_document later structured-clones.
-          const find = flow => factory.external_inputs.find(input => JSON.stringify(input.flow) === JSON.stringify(flow));
-          if (action?.add) {
-            const old = find(action.add.flow);
-            if (old) return {...value, changed: false, created: {external_inputs: []},
-              existing_external_input: {id: old.id, penalty: old.penalty}};
-            factory.external_inputs.push({...JSON.parse(JSON.stringify(action.add)), id: nextId++});
-          }
-          for (const price of action?.['set-prices']?.prices ?? []) {
-            const old = find(price.flow);
-            if (old) old.penalty = price.penalty;
-            else factory.external_inputs.push({...JSON.parse(JSON.stringify(price)), id: nextId++});
-          }
-          if (action?.['set-flow']) {
-            const {input, flow} = action['set-flow'];
-            const old = find(flow);
-            if (old && old.id !== input) throw Error('目标资源已有外部输入，不能覆盖价格');
-            factory.external_inputs.find(i => i.id === input).flow = JSON.parse(JSON.stringify(flow));
-          }
-          if (action?.['set-penalty']) factory.external_inputs.find(input => input.id === action['set-penalty'].input).penalty = action['set-penalty'].penalty;
-          if (action?.remove) factory.external_inputs.splice(factory.external_inputs.findIndex(input => input.id === action.remove.input), 1);
-        }
-        return value;
+        return raw(command, args);
       };
     });
     await page.goto(url);
@@ -123,11 +96,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     const calls = await page.evaluate(() => window.__layoutCalls.filter(call => call.command === 'dispatch'));
     assert.ok(calls.every(call => call.args.message.scope === 'factory' && call.args.message.action.project === 1 && call.args.message.action.factory === 2 && call.args.message.action.action.table['external-input']));
     for (const {args} of calls) {
-      if (!args.message.action.action.table['external-input'].remove) {
-        assert.equal(args.expected?.session, 'browser');
-        assert.equal(args.expected?.project, 1);
-      }
+      assert.equal(args.expected?.session, 'browser');
+      assert.equal(args.expected?.project, 1);
     }
+    assert.deepEqual(calls.slice(0,3).map(c => c.args.expected.revision), [0,0,1],
+      'the duplicate request leaves the cursor unchanged and the price edit advances it');
     await page.setViewportSize({width: 800, height: 700});
     assert.equal(await page.evaluate(() => document.body.scrollWidth > innerWidth), false);
     assert.deepEqual(errors, []);

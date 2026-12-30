@@ -13,6 +13,8 @@ async function waitFor(check, attempts = 100) {
 /** Own only server/browser lifetime; each regression owns its pages and assertions. */
 async function withBrowser({ port, externalUrl, config, preview = false, attempts = 600 }, run) {
   const root = path.resolve(__dirname, '..');
+  // Several regressions can share one already running workspace dev server.
+  if (!config && !preview) externalUrl ??= process.env.UI_TEST_URL;
   const url = externalUrl || `http://127.0.0.1:${port}`;
   const server = externalUrl ? null : spawn(process.execPath, [
     path.join(root, 'node_modules/vite/bin/vite.js'), ...(preview ? ['preview'] : []),

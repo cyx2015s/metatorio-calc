@@ -14,25 +14,18 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5382)}, async (browser,url)
     const row = doc.projects[0].factories[0].mechanics[0];
     row.mechanic = {type:'item-launch', item:{id:'iron-plate',quality:'normal'},launch:'weight'};
     window.__launches = [];
-    let revision = 0;
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
       if (cmd === 'mechanic_options' && args.field === 'launch-silo') {
-        if (args.mechanic !== row.id || args.request.revision !== revision) throw Error('stale launch picker');
+        if (args.mechanic !== row.id || args.request.revision !== window.__layoutEdits.revision) throw Error('stale launch picker');
         return {kind:'launch-silo',names:['small','large']};
       }
-      const result = await invoke(cmd,args);
       if (cmd === 'dispatch') {
         const edit = args.message.action?.action?.mechanic;
-        if (edit && 'set-launch' in edit.action) {
-          if (edit.mechanic !== row.id) throw Error('wrong mechanism');
-          window.__launches.push(edit.action);
-          row.mechanic.launch = edit.action['set-launch'];
-          result.revision = ++revision;
-        }
+        if (edit?.mechanic !== row.id || !('set-launch' in edit.action)) throw Error('unexpected launch edit');
+        window.__launches.push(edit.action);
       }
-      if (cmd === 'sync_document') result.revision = revision;
-      return result;
+      return invoke(cmd,args);
     };
   });
   await page.goto(url);

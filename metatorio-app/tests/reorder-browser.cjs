@@ -13,11 +13,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
     project.factories.push({...structuredClone(first), id: 3, name: 'Other factory'});
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__reorderWrites = [];
-    window.__reorderRevision = 0;
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (command === 'sync_document') {
         const snapshot = await invoke(command, args);
-        snapshot.revision = window.__reorderRevision;
         if (snapshot.revision === 3 && !window.__publishDrag) {
           await new Promise(resolve => {window.__publishDrag = resolve;});
         }
@@ -27,14 +25,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
       if (!edit?.reorder && !edit?.['set-order']) return invoke(command, args);
       window.__reorderWrites.push(JSON.parse(JSON.stringify(args)));
       if (window.__reorderWrites.length === 1) await new Promise(resolve => window.__releaseReorder = resolve);
-      const factory = project.factories.find(f => f.id === args.message.action.factory);
-      const entries = factory.external_inputs;
-      if (args.expected?.revision !== window.__reorderRevision) throw Error('stale reorder');
-      if (edit.reorder) {
-        const move = edit.reorder;
-        entries.splice(move.position, 0, ...entries.splice(entries.findIndex(e => e.id === move.input), 1));
-      } else factory.external_inputs = edit['set-order'].inputs.map(id => entries.find(e => e.id === id));
-      return {revision: ++window.__reorderRevision, changed: true, commands: [], created: {}, history: {can_undo: true, can_redo: false}};
+      if (args.expected?.revision !== window.__layoutEdits.revision) throw Error('stale reorder');
+      return invoke(command, args);
     };
   });
   await page.goto(url); await page.locator('.mech-card').first().waitFor();
@@ -63,8 +55,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   await rows.first().focus(); await page.keyboard.press('Space'); await page.keyboard.press('Space');
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    window.__layoutDocument.projects[0].factories[1].external_inputs[0].penalty = 99;
-    window.__reorderRevision++;
+    const project = window.__layoutDocument.projects[0], owner = project.factories[1];
+    owner.external_inputs[0].penalty = 99;
+    window.__layoutEdits.publishChange(project, [owner]);
     await runtime.refresh();
   });
   await rows.first().focus(); await page.keyboard.press('Space'); await page.keyboard.press('ArrowDown');
@@ -149,12 +142,15 @@ async function checkDropRaces(browser, url) {
   // Two complete drops, both receipts still pending. Rejecting the first
   // may not revert the second. Rejecting the second restores the World order.
   const order = await page.evaluate(async () => {
+    const {productionGroup} = await import('/src/lib/mechanics/located.ts');
+    const keys = new Map(window.__layoutDocument.projects[0].factories[0].mechanics
+      .map(entry => [entry.id, productionGroup(entry, false)]));
     const zone = document.querySelector('.mech-list');
     const rows = () => [...zone.querySelectorAll('[data-mechanic-row]')].map(e => Number(e.dataset.mechanicRow));
     const drop = async (before, after) => {
-      const items = ids => ids.map(id => ({id: 'single:' + id, key: 'single:' + id}));
-      window.__drop(zone, 'consider', items(before), 'single:3');
-      window.__drop(zone, 'finalize', items(after), 'single:3');
+      const items = ids => ids.map(id => ({id: keys.get(id), key: keys.get(id)}));
+      window.__drop(zone, 'consider', items(before), keys.get(3));
+      window.__drop(zone, 'finalize', items(after), keys.get(3));
       await window.__paint();
     };
     await drop([3, 4, 5], [4, 3, 5]);

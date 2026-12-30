@@ -9,18 +9,6 @@ withBrowser({port:5223},async(browser,url)=>{
   await page.addInitScript(()=>{
     const doc=window.__layoutDocument,p=doc.projects[0];
     p.factories.push({...structuredClone(p.factories[0]),id:3,name:'empty',mechanics:[],targets:[]});
-    const invoke=window.__TAURI_INTERNALS__.invoke;
-    let revision=1;
-    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
-      if(command==='dispatch'){
-        const action=args.message.action.action;
-        const edit=window.__projectSetting(args.message)?.['set-value'];
-        if(edit)p.settings[edit.field]=edit.value;
-        if(args.message.scope==='project' && action['set-name'])p.name=action['set-name'].name;
-        return {revision:++revision,changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}};
-      }
-      return invoke(command,args);
-    };
   });
   await page.goto(url);await page.locator('.mech-card').first().waitFor();await pause(600);
   const result=await page.evaluate(async()=>{

@@ -20,8 +20,6 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
     const api = window.__TAURI_INTERNALS__, raw = api.invoke;
     api.invoke = async (command, args) => {
       if (command === 'milestones_ordered') return structuredClone(p.settings.milestones);
-      const change = window.__projectSetting(args?.message)?.['set-milestone-unlocked'];
-      if (command === 'dispatch' && change) p.settings.milestones[0].unlocked = change.unlocked;
       return raw(command, args);
     };
   });
@@ -34,8 +32,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
       path: process.env.SITE_TEST_DIR + '/bar-' + label + '.png',
     });
   };
-  await page.goto(url);
-  await button('科技里程碑').waitFor();
+  await page.goto(url, {timeout:60_000});
+  await button('科技里程碑').waitFor({timeout:60000});
   await waitFor(() => button('新建工厂').innerText().then(text => text.includes('新建工厂')));
   await capture('wide');
   for (const [name, label] of [['齿轮', '工厂'], ['轨道', '宇宙工厂']]) {
@@ -49,6 +47,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
     assert.deepEqual(await lastMessage(), {scope: 'edit', action: {
       project: 1, target: name === '轨道' ? {universe: 3} : {factory: 3}, action: {'set-name': {name: name + '二'}},
     }});
+    await button(name + '二').waitFor();
+    await button(name === '齿轮' ? '轨道' : '齿轮二').waitFor();
     assert.equal(await page.locator('.ftab.active').innerText(), '起点');
   }
   await button('工厂操作').click();
@@ -63,6 +63,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5298) }, async (browser, 
   assert.deepEqual(await lastMessage(), {scope: 'settings', action: {
     project: 1, target: null, action: {'set-milestone-unlocked': {node: {Item: 'iron-plate'}, unlocked: false}},
   }});
+  await page.waitForFunction(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    return !runtime.busy && runtime.captureEdit(1).revision === 3 &&
+      runtime.selectedProject.settings.milestones[0].unlocked === false;
+  });
+  assert.deepEqual(await page.evaluate(() => window.__layoutCalls
+    .filter(c => c.command === 'dispatch').map(c => c.args.expected.revision)), [0, 1, 2]);
   await editor.getByText('+ 添加里程碑').click();
   await page.getByText('选择里程碑', { exact: true }).first().waitFor();
   await page.keyboard.press('Escape');

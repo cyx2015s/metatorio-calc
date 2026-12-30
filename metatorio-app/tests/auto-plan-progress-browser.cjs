@@ -12,6 +12,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
       const callbacks = new Map(), listeners = new Map();
       const rawCallback = window.__TAURI_INTERNALS__.transformCallback;
       const invoke = window.__TAURI_INTERNALS__.invoke;
+      // This scenario completes a job without changing any production rows.
+      window.__layoutEdits.plan = () => false;
       window.__TAURI_INTERNALS__.transformCallback = callback => {
         const id = rawCallback(callback); callbacks.set(id, callback); return id;
       };

@@ -32,15 +32,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           ctx.fillRect(0, 0, 32, 32);
           return Array.from(atob(canvas.toDataURL().split(',')[1]), c => c.charCodeAt(0));
         }
-        const value = await raw(command, args);
-        if (command === 'dispatch') {
-          const edit = args.message.action?.action?.mechanic;
-          const entry = window.__layoutDocument.projects[0].factories[0].mechanics.find(entry => entry.id === edit?.mechanic);
-          const action = edit?.action;
-          if (action?.select?.role === 'recipe') entry.mechanic.recipe = action.select.value;
-          if (action?.select?.role === 'machine') entry.mechanic.machine = action.select.value;
-        }
-        return value;
+        return raw(command, args);
       };
       window.__expandRow = async args => {
         if (args.mechanic === 95 && !failed) { failed = true; throw Error('retryable expansion failure'); }
@@ -243,13 +235,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     assert.match(await variantTwo.textContent(), /稀有/);
     await variantTwo.click();
     const editor = await card.elementHandle();
-    const editPrototype = async (button, name) => {
+    const editPrototype = async (button, name, field, id) => {
       await card.locator(button).click();
       const modal = page.locator('.backdrop [aria-modal="true"]');
       await modal.getByRole('textbox', {name: '搜索原型'}).fill(name);
       await modal.getByRole('button', {name, exact: true}).dblclick();
       await modal.waitFor({state: 'hidden'});
       await ready();
+      assert.equal(await page.evaluate(field => window.__layoutDocument.projects[0].factories[0]
+        .mechanics.find(m => m.id === 2).mechanic[field].id, field), id);
       assert.equal(await editor.evaluate(node => node.isConnected), true, 'editing does not remount the card');
       assert.equal(await card.getAttribute('data-mechanic-editor'), '2', 'keep the same mechanism, not the first group member');
       assert.equal(await graph.locator('.network-canvas').evaluate(node => {
@@ -257,10 +251,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
         return cy.$(':selected').length === 1 && cy.$(':selected').first().isNode();
       }), true, 'selection follows the changed graph node');
     };
-    await editPrototype('.primary', '钢材');
-    await editPrototype('.machine-button', '锅炉');
-    await editPrototype('.primary', '铁板');
-    await editPrototype('.machine-button', '组装机 2 型');
+    await editPrototype('.primary', '钢材', 'recipe', 'steel-plate');
+    await editPrototype('.machine-button', '锅炉', 'machine', 'boiler');
+    await editPrototype('.primary', '铁板', 'recipe', 'iron-plate');
+    await editPrototype('.machine-button', '组装机 2 型', 'machine', 'assembling-machine-2');
     assert.equal(await graph.locator('.variant-options .active').getAttribute('data-mechanic-id'), '2');
     // Cross-view reveal: network -> list -> network preserves target focus without leaving stale highlight.
     await graph.getByRole('button', {name: '在列表中定位', exact: true}).click();

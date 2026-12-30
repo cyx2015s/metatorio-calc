@@ -31,6 +31,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
       noteBase = undefined;
       session = 'mounted';
       revision = 0;
+      doc.projects = [a, b];
       for (const project of [a, b]) {
         project.universes = [{ id: 17, name: '宇宙', mechanics: [], targets: [], external_inputs: [],
           target_expressions: [], strict_source: true, strict_sink: true }];
@@ -53,29 +54,31 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
           update: noteBase != null && args.base === revision - 1
             ? { kind: 'revision-only', base: args.base }
             : { kind: 'full', document: structuredClone(doc) } };
-      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{
+      if (command === 'solve_scope' && 'universe' in args.target) return {session,scope:'universe',result:{
         project: args.project, universe: args.target.universe, revision, report: {},
         status: { status: 'solved', cost: args.project, mechanics: [], flows: [] },
       }};
       if (command !== 'dispatch') return invoke(command, args);
       const { message, expected } = args, created = {};
-      if (message.action?.action?.solve)
-        return { revision, changed: false, created, commands: [], history };
-      if (message.scope === 'history') {
+      if (message.scope === 'history' && ['undo','redo'].includes(message.action)) {
         history = noteBase == null
           ? { can_undo: false, can_redo: true, focus: { project: b.id, factory: b.factories[0].id } }
           : { can_undo: message.action === 'redo', can_redo: message.action === 'undo' };
       } else {
-        if (expected && expected.revision !== revision)
+        if (expected?.session !== session || expected.revision !== revision || expected.project !== a.id)
           throw Error('stale workspace edit');
-        window.edits.push(args);
-        const add = message.action.action?.['add-factory'];
+        const action = message.scope === 'project' && message.action.project === a.id && message.action.action;
+        const add = action?.['add-factory'];
+        const close = message.scope === 'application' && message.action['close-project'];
         if (add) {
           created.factories = [7];
           a.factories.push({ ...structuredClone(a.factories[0]), id: 7, name: add.name });
           // An unrelated addition can arrive before the next snapshot.
           a.factories.push({ ...structuredClone(a.factories[0]), id: 8, name: '同步添加' });
-        }
+        } else if (action?.['set-name']) a.name = action['set-name'].name;
+        else if (close?.project === a.id && close.decision === 'discard') doc.projects = [b];
+        else throw Error('Unexpected workspace edit: ' + JSON.stringify(message));
+        window.edits.push(args);
       }
       return { revision: ++revision, changed: true, created, commands: [], history };
     };
@@ -151,9 +154,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
   await name.fill('新名称');
   await name.press('Enter');
   await busyDone();
+  assert.equal(await page.evaluate(() => window.workspace.selectedProject.name), '新名称');
   await openProjectAction('关闭项目…');
   await button('不保存关闭').click();
   await busyDone();
+  assert.deepEqual(await page.evaluate(() => window.workspace.document.projects.map(p => p.id)), [3]);
   const [created, renamed, closed] = await edits();
   assert.equal(created.action['add-factory'].name, '我的新工厂');
   assert.equal(renamed.action['set-name'].name, '新名称');
@@ -272,7 +277,9 @@ async function environmentControls(browser, url) {
       if (probe.reject) throw Error('约束写入失败');
       if (args.message.scope === 'project') {
         const [key, options] = Object.entries(action)[0];
-        const table = key.endsWith('universe') ? 'universes' : 'factories';
+        const table = {'add-factory':'factories', 'clone-factory':'factories',
+          'add-universe':'universes', 'clone-universe':'universes'}[key];
+        if (!table) throw Error('Unexpected project edit: ' + key);
         const rows = project[table], id = probe.nextId++;
         const source = rows.find(row => row.id === (options.factory ?? options.universe)) ?? rows[0];
         rows.push({ ...structuredClone(source), id, name: options.name ?? '副本' + id });
@@ -305,7 +312,8 @@ async function environmentControls(browser, url) {
         const row = target.universe != null ? project.universes.find(u => u.id === target.universe)
           : project.factories.find(f => f.id === target.factory);
         if ('set-strict-source' in action) row.strict_source = action['set-strict-source'].strict;
-        else row.strict_sink = action['set-strict-sink'].strict;
+        else if ('set-strict-sink' in action) row.strict_sink = action['set-strict-sink'].strict;
+        else throw Error('Unexpected environment edit: ' + JSON.stringify(action));
       }
       return { revision: ++probe.revision, changed: true, created: {}, commands: [],
         history: { can_undo: true, can_redo: false } };

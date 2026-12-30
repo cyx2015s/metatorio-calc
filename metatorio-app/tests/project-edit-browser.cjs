@@ -12,31 +12,16 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     p.factories.push({ ...structuredClone(p.factories[0]), id: 3, name: 'empty', mechanics: [] });
     p.universes = [{ id: 9, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false }];
     const invoke = window.__TAURI_INTERNALS__.invoke;
-    let revision = 1, generation = 0;
-    window.__externalEdit = () => { generation = ++revision; };
     window.__previewRequests = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
       if (command === 'sync_document') {
-        const publication = { ...await invoke(command, args), revision,
-          solve_generations: window.__scopeVersions(doc, generation) };
+        const publication = await invoke(command, args);
         if (!window.__delayDocument) return publication;
         const signal = window.__delayDocument;
         window.__delayDocument = null;
         return new Promise(resolve => signal(() => resolve(publication)));
       }
       if (command === 'universe_sources') return new Promise((resolve, reject) => window.__previewRequests.push({ resolve, reject }));
-      if (command === 'dispatch') {
-        const action = args.message.action.action;
-        if (args.message.scope === 'project' && action['set-name']) p.name = action['set-name'].name;
-        const edit = window.__projectSetting(args.message)?.['set-value'];
-        if (edit) {
-          const { field, value } = edit;
-          if (!['time_scale', 'mining_productivity'].includes(field)) throw Error(field);
-          p.settings[field] = value;
-          if (field === 'mining_productivity') generation = revision + 1;
-        }
-        return { revision: ++revision, changed: true, created: {}, commands: [], history: { can_undo: true, can_redo: false } };
-      }
       return invoke(command, args);
     };
   });
@@ -64,8 +49,9 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     const oldValue = before.projects[0].settings.mining_productivity;
     // One changed mechanic replaces its path, retaining siblings and the empty factory.
     const previous = runtime.selectedFactory.mechanics;
-    window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.recipe.id = 'steel-plate';
-    window.__externalEdit();
+    const project = window.__layoutDocument.projects[0];
+    project.factories[0].mechanics[0].mechanic.recipe.id = 'steel-plate';
+    window.__layoutEdits.publishChange(project, [project.factories[0]]);
     await runtime.refresh(); await paint();
     const changed = { array: previous !== runtime.selectedFactory.mechanics,
       entry: previous[0] !== runtime.selectedFactory.mechanics[0], sibling: previous[1] === runtime.selectedFactory.mechanics[1],
@@ -74,13 +60,13 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     const hold = () => new Promise(resolve => { window.__delayDocument = resolve; });
     const original = runtime.selectedProject.name;
     const paused = hold();
-    window.__layoutDocument.projects[0].name = 'superseded';
-    window.__externalEdit();
+    project.name = 'superseded';
+    window.__layoutEdits.publishChange(project);
     const first = runtime.refresh();
     const release = await paused;
     const queued = hold();
-    window.__layoutDocument.projects[0].name = 'latest';
-    window.__externalEdit();
+    project.name = 'latest';
+    window.__layoutEdits.publishChange(project);
     const second = runtime.refresh();
     release();
     const finish = await queued;
@@ -102,8 +88,9 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   const cache = await page.evaluate(async () => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     const old = runtime.loadUniverseSources(1, 9).catch(() => 'old failure');
-    window.__layoutDocument.projects[0].settings.mining_productivity = 1;
-    window.__externalEdit();
+    const project = window.__layoutDocument.projects[0];
+    project.settings.mining_productivity = 1;
+    window.__layoutEdits.publishChange(project, [...project.factories, ...project.universes]);
     await runtime.refresh();
     const current = runtime.loadUniverseSources(1, 9);
     const reused = runtime.loadUniverseSources(1, 9) === current;

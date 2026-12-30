@@ -145,7 +145,7 @@ async function checkCardDiagnostics(browser, url) {
   const page = await browser.newPage({viewport:{width:1280,height:900}});
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  await seed(page, 3);
+  await seed(page, 4);
   await page.addInitScript(() => {
     const row = window.__layoutDocument.projects[0].factories[0].mechanics[0];
     row.enabled = false; // No solve failure to explain this invalid saved configuration.
@@ -162,6 +162,7 @@ async function checkCardDiagnostics(browser, url) {
       if (command !== 'mechanic_preview_batch') return invoke(command, args);
       if (game.offline) throw '项目尚未载入游戏数据';
       const result = args.rows.map(([, id]) => {
+        if (id === 4) return {id, flows:null};
         if (id === 3) return null;
         if (id === 2) return {id, flows:[]};
         if (!game.revision) return {id, flows:[], error:'配方不支持已装的品质插件'};
@@ -179,8 +180,9 @@ async function checkCardDiagnostics(browser, url) {
   const first = card(1), details = page.locator('.full-flow-list');
   await first.getByText('机制展开失败', {exact:true}).waitFor();
   await card(3).getByText('预览暂不可用', {exact:true}).waitFor();
-  await card(2).getByText('—', {exact:true}).first().waitFor();
-  assert.deepEqual(await card(2).locator('.no-flow').allTextContents(), ['—', '—']);
+  await card(2).getByText('单位负荷下的净流量为零', {exact:true}).waitFor();
+  await card(4).getByText('当前配置没有展开出生产列', {exact:true}).waitFor();
+  assert.equal(await page.locator('.mech-card .no-flow').count(), 0);
   await first.locator('.all-flows').click();
   await details.getByText('配方不支持已装的品质插件', {exact:true}).waitFor();
   assert.equal(await details.locator('h4').count(), 0, 'failed rows must not report zero inputs and outputs');

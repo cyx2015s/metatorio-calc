@@ -47,7 +47,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
       const action = setting?.planning ?? (['process_filters','ignore_surface_conditions'].includes(direct?.field) ? direct : null);
       if (command !== 'dispatch' || !action) return invoke(command, args);
       const guard = args.expected;
-      if (guard?.project !== 1 || guard.revision !== revision || guard.context_generation !== 6) {
+      if (args.message.action.project !== 1 || guard?.session !== 'browser' || guard.project !== 1 ||
+          guard.revision !== revision || guard.context_generation !== 6) {
         window.probe.stale++;
         throw Error('规划偏好已更新');
       }
@@ -57,14 +58,23 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
         window.probe.reject = null;
         throw Error(message);
       }
-      window.probe.writes.push(action);
-      if (action.field === 'process_filters') doc.projects[0].planning.process_filters = structuredClone(action.value);
       const edit = action['enumerated-beacon-module'];
       const config = edit?.action['replace-config']?.config;
-      if (config) plans[edit.beacon].module_config = structuredClone(config);
+      const add = edit?.action['add-beacon'];
       const strategy = action['set-enumerated-beacon-strategy'];
-      if (strategy) plans[strategy.beacon].strategy = strategy.strategy;
-      return { revision: ++revision, history, changed: true, created: {}, commands: [] };
+      const planning = doc.projects[0].planning;
+      const before = JSON.stringify(planning);
+      if (action.field === 'process_filters') planning.process_filters = structuredClone(action.value);
+      else if (config) plans[edit.beacon].module_config = structuredClone(config);
+      else if (add) plans[edit.beacon].module_config.beacons.push({
+        beacon: structuredClone(add.beacon), count: 1, share: 1, modules: [],
+      });
+      else if (strategy) plans[strategy.beacon].strategy = strategy.strategy;
+      else throw Error('Unexpected planning edit: ' + JSON.stringify(action));
+      window.probe.writes.push(action);
+      const changed = before !== JSON.stringify(planning);
+      if (changed) revision++;
+      return { revision, history, changed, created: {}, commands: [] };
     };
   });
   await page.goto(url);
@@ -121,6 +131,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
   const add = (await commands()).at(-1)['enumerated-beacon-module'];
   assert.equal(add.beacon, 1);
   assert.equal(add.action['add-beacon'].beacon.quality, 'legendary');
+  assert.deepEqual(await page.evaluate(() =>
+    window.probe.runtime.selectedProject.planning.enumerate_beacons[1].module_config.beacons.map(row => row.beacon)),
+    [{id:'beacon', quality:'legendary'}]);
 
   // Guard a draft when it acquires focus, before another edit is published.
   await first.focus();
@@ -165,6 +178,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
     await layout.selectOption(mode);
     await idle();
     assert.equal(await layout.inputValue(), mode);
+    assert.equal(await page.evaluate(() => window.probe.runtime.selectedProject.planning.enumerate_beacons[1].strategy), mode);
     assert.equal(await layout.evaluate(input => input === document.activeElement), true);
   }
   // Use real catalog memberships, including repeated labels and a property name

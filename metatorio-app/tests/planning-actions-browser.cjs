@@ -66,6 +66,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
     return {
       selected:r.selectedProjectId, revision:r.captureEdit(r.selectedProjectId).revision,
       busy:r.busy, diagnostic:r.lastDiagnostic?.code ?? null, canUndo:r.history.can_undo,
+      unsaved:r.document.projects.filter(p => r.projectUnsaved(p.id)).map(p => p.id),
       plans:r.document.projects.map(p => p.planning.enumerate_beacons.map(plan =>
         plan.module_config.beacons.map(tower => tower.beacon.quality))),
     };
@@ -83,7 +84,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
   await waitFor(async () => !(await snapshot()).busy);
   assert.deepEqual(await snapshot(), {
     selected:project.id, revision:accepted.result.Ok.revision, busy:false,
-    diagnostic:'stale-edit', canUndo:true, plans:[[['legendary']], []],
+    diagnostic:'stale-edit', canUndo:true, unsaved:[project.id], plans:[[['legendary']], []],
   });
   assert.equal(writes.length, 2, 'a conflict must not silently retry');
 
@@ -100,13 +101,13 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5225)}, async (browser, ur
   await page.evaluate(() => window.peerEdit);
   assert.deepEqual(await snapshot(), {
     selected:peer.id, revision:independent.result.Ok.revision, busy:true,
-    diagnostic:null, canUndo:true, plans:[[['legendary']], [['normal']]],
+    diagnostic:null, canUndo:true, unsaved:[project.id,peer.id], plans:[[['legendary']], [['normal']]],
   });
   await release(2, retry);
   await waitFor(async () => !(await snapshot()).busy);
   assert.deepEqual(await snapshot(), {
     selected:peer.id, revision:retry.result.Ok.revision, busy:false,
-    diagnostic:null, canUndo:true, plans:[[['legendary'], ['rare']], [['normal']]],
+    diagnostic:null, canUndo:true, unsaved:[project.id,peer.id], plans:[[['legendary'], ['rare']], [['normal']]],
   });
   assert.equal(writes.length, 4, 'one atomic dispatch per selection');
   assert.deepEqual(errors, []);

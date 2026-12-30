@@ -44,9 +44,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     const plan=command==='dispatch' && args.message.scope==='edit' && args.message.action.action.solve==='auto-plan';
     if((command==='solve_scope' && 'universe' in args.target) || plan) {
      window.__universeSolves++;
-     if(plan) {
+      const changed=plan && !u.mechanics.some(e=>e.id===104);
+      if(plan) {
       window.__planArgs=JSON.parse(JSON.stringify(args));
-      if(!u.mechanics.some(e=>e.id===104)){u.mechanics.push(local(104,planet('nauvis')));inputs=++revision;}
+      if(changed){u.mechanics.push(local(104,planet('nauvis')));inputs=++revision;}
      }
      await new Promise(r=>setTimeout(r,40));
      const result={project:1,universe:7,revision,status:{status:'solved',cost:12.345,mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.location,amount:0.5,cost:4,rate:0.5})),flows:u.targets.map(t=>({flow:t.flow,amount:t.amount,rate:t.amount}))}};
@@ -57,7 +58,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      const solution={session:'browser',scope:'universe',result};
      if(!plan) return solution;
      await window.__publishSolve(solution);
-     return {revision,changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}};
+     return {revision,changed,created:{},commands:[],history:window.__layoutEdits.history};
     }
     if(command==='universe_sources')return [{location:planet('nauvis'),flow},{location:planet('fulgora'),flow},{location:{kind:'space'},flow}];
     if(command==='mechanic_preview_batch' && 'universe' in args.request.scope)return args.rows.map(([index,id])=>{
@@ -75,75 +76,61 @@ withBrowser({ port: 5214 }, async (browser, url) => {
        || (args.message.scope==='edit' && args.message.action.target.universe != null))){
      const owner=args.message.scope==='edit'?args.message.action.target.universe:args.message.action.universe;
      if(owner!==u.id || args.message.action.project!==1)throw Error('wrong universe');
-     const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;window.__universeWrites.push(message);const created=[];
+     const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;
+     window.__universeWrites.push(message);
      const list=a['mechanic-list'], table=a.table;
      const external=table?.['external-input']??{}, target=table?.target??{}, expr=table?.['target-expression']??{};
-     if(list && args.message.scope!=='edit')throw Error('unscoped mechanism list edit');
-     if(table && args.message.scope!=='universe')throw Error('missing located edit');
-     if ((external.reorder || external['set-order'] || target.reorder || expr['reorder-term']) && args.expected?.revision !== revision)
-       throw Error('stale table drag');
+     const orderOnly=external.reorder||external['set-order']||target.reorder||expr['reorder-term']||list?.reorder||list?.['set-order'];
+     if(orderOnly && args.expected?.revision!==revision)throw Error('stale drag');
+     if(list?.clone || list?.remove || list?.['set-enabled']){
+      window.__listEdit={list,expected:args.expected};
+      if(args.expected?.revision!==revision)throw {code:'stale-edit',message:'机制已变更'};
+     }
+     const find=id=>u.mechanics.find(e=>e.id===id);
+     const created={mechanics:[]};
+     let receipt;
      if(a['add-mechanic']){
       const {location,mechanic:{kind,fields}}=a['add-mechanic'];
       if(message.scope!=='edit' || !location || args.expected?.revision!==revision)
        throw Error('missing location or stale insertion');
       const entry=kind==='recipe'?local(next++,location):{id:next++,enabled:true,location,mechanic:{type:kind}};
       for(const {select} of fields)entry.mechanic[select.role]=select.value;
-      created.push(entry.id);u.mechanics.push(entry);
-     }
-     if(external.reorder){const v=external.reorder,i=u.external_inputs.findIndex(e=>e.id===v.input);u.external_inputs.splice(v.position,0,...u.external_inputs.splice(i,1));}
-     if(external['set-order'])u.external_inputs=external['set-order'].inputs.map(id=>u.external_inputs.find(e=>e.id===id));
-     const findInput=flow=>u.external_inputs.find(i=>JSON.stringify(i.flow)===JSON.stringify(flow));
-     if(external.add){
-      const old=findInput(external.add.flow);
-      if(old)return {revision,changed:false,created:{external_inputs:[]},
-       existing_external_input:{id:old.id,penalty:old.penalty},commands:[],history:{can_undo:true,can_redo:false}};
-      u.external_inputs.push({id:next++,...external.add});
-     }
-     for(const price of external['set-prices']?.prices??[]){
-      const old=findInput(price.flow);
-      if(old)old.penalty=price.penalty;else u.external_inputs.push({id:next++,...price});
-     }
-     if(external['set-penalty']){const v=external['set-penalty'];u.external_inputs.find(i=>i.id===v.input).penalty=v.penalty;}
-     if(external['set-flow']){
-      const v=external['set-flow'],old=findInput(v.flow);
-      if(old&&old.id!==v.input)throw Error('该地点已有相同资源，拒绝更换');
-      u.external_inputs.find(i=>i.id===v.input).flow=v.flow;
-     }
-     if(external.remove)u.external_inputs=u.external_inputs.filter(i=>i.id!==external.remove.input);
-     const find=id=>u.mechanics.find(e=>e.id===id);
-     if(list?.clone || list?.remove || list?.['set-enabled']){
-      window.__listEdit={list,expected:args.expected};
-      if(args.expected?.revision!==revision)throw {code:'stale-edit',message:'机制已变更'};
-     }
-     if(list?.['set-enabled']){const v=list['set-enabled'];find(v.mechanic).enabled=v.enabled;}
-     if(a['set-mechanic-location']){
+      created.mechanics.push(entry.id);
+      u.mechanics.push(entry);
+     } else if(a['set-mechanic-location']){
       window.__locationGuard=args.expected;
       if(args.expected?.revision!==revision)throw {code:'stale-edit',message:'机制地点已变更'};
-      const v=a['set-mechanic-location'];find(v.mechanic).location=v.location;
+      const v=a['set-mechanic-location'];
+      find(v.mechanic).location=v.location;
+     } else if(list?.clone){
+      const entry=structuredClone(find(list.clone.mechanic));
+      entry.id=next++;
+      created.mechanics.push(entry.id);
+      u.mechanics.push(entry);
+     } else if(list?.remove){
+      const index=u.mechanics.findIndex(e=>e.id===list.remove.mechanic);
+      if(index<0)throw Error('missing row');
+      u.mechanics.splice(index,1);
+     } else if(expr['set-term-coefficient']||expr['set-term-flow']||expr['reorder-term']){
+      const edit=expr['set-term-coefficient']??expr['set-term-flow']??expr['reorder-term'];
+      const terms=u.target_expressions.find(e=>e.id===edit.expression).terms;
+      const index=terms.findIndex(t=>t.id===edit.term);
+      if(index<0)throw Error('missing expression term');
+      if(expr['set-term-coefficient'])terms[index].coefficient=edit.coefficient;
+      else if(expr['set-term-flow'])terms[index].flow=edit.flow;
+      else terms.splice(edit.position,0,...terms.splice(index,1));
+     } else {
+      // Share the actual table, list and row changes. This scenario owns
+      // the clock because it can inject an edit+undo between user actions.
+      receipt=await raw(command,args);
+      if(!receipt.changed)return {...receipt, revision};
      }
-     if(list?.clone){const e=structuredClone(find(list.clone.mechanic));e.id=next++;u.mechanics.push(e);}
-     if(list?.remove)u.mechanics=u.mechanics.filter(e=>e.id!==list.remove.mechanic);
-     if(list?.reorder){const {mechanic,position}=list.reorder;u.mechanics.splice(position,0,...u.mechanics.splice(u.mechanics.findIndex(e=>e.id===mechanic),1));}
-     if(list?.['set-order'])u.mechanics=list['set-order'].mechanics.map(find);
-     if(a.mechanic){
-      const row=find(a.mechanic.mechanic).mechanic, edit=a.mechanic.action;
-      if (edit.select?.role === 'recipe')row.recipe=edit.select.value;
-      if (edit.select?.role === 'machine')row.machine=edit.select.value;
-      if (edit.select?.role === 'item')row.item=edit.select.value;
-      if(edit.module?.['remove-beacon-module']){const {beacon,module}=edit.module['remove-beacon-module'];row.modules.beacons[beacon].modules.splice(module,1);}
-     }
-     if(target['set-flow']){const v=target['set-flow'];u.targets.find(t=>t.id===v.target).flow=v.flow;}
-     if(target['set-amount']){const v=target['set-amount'];u.targets.find(t=>t.id===v.target).amount=v.amount;}
-     if(target.reorder){const v=target.reorder,i=u.targets.findIndex(t=>t.id===v.target);u.targets.splice(v.position,0,...u.targets.splice(i,1));}
-     if(expr['set-term-coefficient']){const v=expr['set-term-coefficient'];u.target_expressions.find(e=>e.id===v.expression).terms.find(t=>t.id===v.term).coefficient=v.coefficient;}
-     if(expr['set-term-flow']){const v=expr['set-term-flow'];u.target_expressions.find(e=>e.id===v.expression).terms.find(t=>t.id===v.term).flow=v.flow;}
-     if(expr['reorder-term']){const v=expr['reorder-term'],e=u.target_expressions.find(e=>e.id===v.expression),i=e.terms.findIndex(t=>t.id===v.term);e.terms.splice(v.position,0,...e.terms.splice(i,1));}
-     if(target.add)u.targets.push({id:next++,flow:target.add.flow,amount:target.add.amount});
-     const orderOnly=external.reorder||external['set-order']||target.reorder||expr.reorder||expr['reorder-term']||list?.reorder||list?.['set-order'];
      ++revision;
-     if(!orderOnly)inputs=revision;
-     if (!orderOnly) await window.__publishSolve(await window.__TAURI_INTERNALS__.invoke('solve_scope',{project:p.id,target:{universe:u.id}}));
-     return {revision,changed:true,created:{mechanics:created,external_inputs:[]},commands:[],history:{can_undo:true,can_redo:false}};
+     if(!orderOnly){
+      inputs=revision;
+      await window.__publishSolve(await window.__TAURI_INTERNALS__.invoke('solve_scope',{project:p.id,target:{universe:u.id}}));
+     }
+     return {revision,changed:true,created:receipt?.created??created,commands:[],history:window.__layoutEdits.history};
     }
     const value=await raw(command,args);
     if(command==='catalog_index') for(const name of ['nauvis','fulgora'])value.entries.push({kind:'planet',name,localized_name:name,categories:[],group:'environment',subgroup:'planet',order:name});
@@ -247,7 +234,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     ['Electricity','Heat'].map(flow=>({flow:{location:{kind:'space'},flow},penalty:0})));
   await inputRows.first().getByRole('button',{name:'外部输入地点',exact:true}).click();
   await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
-  await page.getByText(/该地点已有相同资源，拒绝更换/).first().waitFor();
+  await page.getByText(/目标资源已有外部输入，不能覆盖价格/).first().waitFor();
   assert.deepEqual(await readInputs(),allInputs);
   await defaults.click();
   await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'nauvis',exact:true}).click();

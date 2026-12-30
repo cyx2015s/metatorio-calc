@@ -46,7 +46,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       const result = changed => ({ changed, revision: probe.rev, history, created: {}, commands: [] });
       if (cmd === 'sync_document') return {
         ...window.__catalogFrame(), revision: probe.rev, history, context_generations: [[1, 5]],
-        solve_generations: { factories: [[1, 2, solves.factory]], universes: [[1, 9, solves.universe]] },
+        solve_generations: [[1, {factory:f.id}, solves.factory], [1, {universe:u.id}, solves.universe]],
         dirty_projects: [], project_paths: [], offline_generations: [],
         update: { kind: 'full', document: structuredClone(doc) },
       };

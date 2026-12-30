@@ -218,7 +218,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
   await page.setViewportSize({ width: 1024, height: 690 });
   const transfer = page.locator('.scope:not(.compact) fieldset');
-  assert.equal(await transfer.locator('input[type=checkbox]').count(), 19);
+  const catalog = await page.evaluate(async () => (await import('/src/lib/runtime/bindings.ts')).SETTINGS_CATALOG);
+  assert.deepEqual(await transfer.locator('input[type=checkbox]').evaluateAll(fields =>
+    fields.map(field => field.getAttribute('aria-label'))), [null, ...catalog.map(entry => '选择' + entry.label)]);
   assert.deepEqual(await transfer.locator('strong').allTextContents(),
     ['品质与求解', '科技与产能', '自动规划', '成本估算']);
   await transfer.locator('label[title="影响可达性、求解与自动规划"]')

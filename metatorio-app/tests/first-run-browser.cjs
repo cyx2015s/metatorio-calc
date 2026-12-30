@@ -50,7 +50,7 @@ async function exercise(page, url) {
     }).catch(async () => { throw Error(key + ' ' + await guide.textContent() + errors); });
     return target;
   }
-  await page.goto(url);
+  await page.goto(url, {timeout:60_000});
   await page.locator('.appbar').waitFor({ timeout: 20000 }).catch(async e => {
     console.error('startup', errors, (await page.locator('body').innerText()).slice(0,500)); throw e;
   });

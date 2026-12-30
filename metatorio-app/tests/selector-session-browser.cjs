@@ -200,6 +200,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.add)));
     const inputAdd = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.add).args.message);
     assert.deepEqual(inputAdd, {scope: 'factory', action: {project: 1, factory: 99, action: {table: {'external-input': {add: {flow: 'Heat', penalty: 1}}}}}});
+    assert.deepEqual(await page.evaluate(async () => {
+      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+      return runtime.selectedProject.factories.map(f => [f.id, f.external_inputs.map(i => i.flow)]);
+    }), [[2, ['Heat']], [99, ['Electricity', 'Heat']]], 'each picker writes to its original factory');
     // Full keyboard loop in Selector: Space in search box does not close modal, ArrowDown + Enter confirms selection.
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
@@ -241,9 +245,14 @@ async function checkInitialChoices(browser, url) {
         await new Promise(resolve => game.release = resolve);
         return {kind:'prototype',role:'item',names:['iron-plate']};
       }
-      if (command === 'dispatch' && args.message.action?.action?.['add-mechanic']) {
+      if (command === 'dispatch' && args.message.action?.action?.['add-mechanic']?.mechanic.kind === 'plant') {
         game.writes.push(structuredClone(args));
-        return {revision:1,history:{},changed:true,commands:[],created:{mechanics:[50]}};
+        const project = window.__layoutDocument.projects.find(p => p.id === args.message.action.project);
+        const owner = project.factories.find(f => f.id === args.message.action.target.factory);
+        owner.mechanics.push({id:50, enabled:true, mechanic:{type:'plant', item:{id:'',quality:'normal'}}});
+        const edits = window.__layoutEdits;
+        edits.publishChange(project,[owner]);
+        return {revision:edits.revision,history:edits.history,changed:true,commands:[],created:{mechanics:[50]}};
       }
       return invoke(command,args);
     };
@@ -272,6 +281,10 @@ async function checkInitialChoices(browser, url) {
   assert.deepEqual(writes[0].message,{scope:'edit',action:{project:1,target:{factory:2},action:{
     'add-mechanic':{mechanic:{kind:'plant'}},
   }}});
+  await page.locator('[data-mechanic-id="50"]').waitFor();
+  assert.deepEqual(await page.evaluate(async () =>
+    (await import('/src/lib/runtime/store.svelte.ts')).runtime.selectedFactory.mechanics.at(-1).mechanic),
+    {type:'plant', item:{id:'',quality:'normal'}});
   assert.deepEqual(errors,[]);
   await page.close();
 }
@@ -323,16 +336,25 @@ async function checkProcessEdits(browser, url) {
       const {expected,message} = args;
       game.writes.push({expected,message});
       if (expected?.revision !== game.revision) throw {code:'stale-edit',message:'文档已更新'};
-      const edit = message.action.action.mechanic;
-      if (edit) {
-        const key = edit.action.select.value;
-        const mode = game.runtime.catalogIndex.processes.find(({process:p}) =>
-          p.provider === key.provider && p.revision === key.revision && p.id === key.id);
-        if (!mode) throw Error('not a complete catalog choice');
-        const destination = edit.mechanic === row.id ? row : placed;
-        destination.mechanic = {type:'process',process:{...key},machine:{...mode.machine}};
+      const {action, target} = message.action;
+      const edit = action.mechanic, add = action['add-mechanic'];
+      const choice = edit?.action.select ?? add?.mechanic.fields?.[0]?.select;
+      if (message.scope !== 'edit' || message.action.project !== project.id || choice?.role !== 'process')
+        throw Error('unexpected process action');
+      const key = choice.value;
+      const mode = game.runtime.catalogIndex.processes.find(({process:p}) =>
+        p.provider === key.provider && p.revision === key.revision && p.id === key.id);
+      if (!mode) throw Error('not a complete catalog choice');
+      const mechanic = {type:'process',process:{...key},machine:{...mode.machine}};
+      const owner = 'factory' in target ? project.factories.find(f => f.id === target.factory)
+        : project.universes.find(u => u.id === target.universe);
+      const created = {mechanics:[]};
+      if (edit) owner.mechanics.find(entry => entry.id === edit.mechanic).mechanic = mechanic;
+      else {
+        owner.mechanics.push({id:102, enabled:true, location:add.location, mechanic});
+        created.mechanics.push(102);
       }
-      return {revision:++game.revision,changed:true,commands:[],created:{mechanics:edit ? [] : [102]},history:{}};
+      return {revision:++game.revision,changed:true,commands:[],created,history:{}};
     };
   });
   await page.goto(url);
@@ -461,6 +483,8 @@ async function checkProcessEdits(browser, url) {
   await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
   await page.locator('.picker .choice').click();
   await committed(3);
+  assert.deepEqual(await page.evaluate(() => game.runtime.selectedUniverse.mechanics.map(row => row.mechanic.process.id)),
+    ['high', 'closed']);
   assert.deepEqual((await writes())[2],{expected:guard(6),message:{scope:'edit',action:{
     project:1,target:{universe:7},action:{'add-mechanic':{
       location:{kind:'planet',name:'fulgora'},mechanic:{kind:'process',fields:[{
@@ -600,7 +624,7 @@ async function checkProcessEdits(browser, url) {
   const filter = page.getByRole('region',{name:'机制流筛选'});
   async function rowMatches(term,count) {
     await filter.getByLabel('即时搜索机制').fill(term);
-    await filter.getByText('显示 '+count+' / 1 个机制',{exact:true}).waitFor();
+    await filter.getByText('显示 '+count+' / 2 个机制',{exact:true}).waitFor();
   }
   await rowMatches('profile eco-a',0);
   await rowMatches('profile eco-b',1);
@@ -713,16 +737,9 @@ async function checkMechanicEdits(browser, url) {
       const {expected} = args;
       game.writes.push({expected, edit});
       if (expected && expected.revision !== game.revision) throw {code: 'stale-edit', message: '文档已更新'};
-      const row = game.rows.find(r => r.id === edit.mechanic).mechanic;
-      if (edit.action['set-temperature']) row.input = edit.action['set-temperature'].input;
-      if ('set-neighbours' in edit.action) row.neighbours = edit.action['set-neighbours'];
-      if (edit.action.select?.role === 'machine') row.machine = edit.action.select.value;
-      if (edit.action.select?.role === 'recipe') row.recipe = edit.action.select.value;
-      if ('set-fuel' in edit.action) row.fuel = edit.action['set-fuel'];
-      if (row.type === 'plant' && edit.action.select?.role === 'item') row.item = edit.action.select.value;
-      if (edit.action.select?.role === 'fluid') row.fluid = edit.action.select.value;
-      if (edit.action.inherit === 'fluid') row.fluid = '';
-      return {revision: ++game.revision, changed: true, history: {}, commands: [], created: []};
+      const result = await invoke(command, args);
+      if (result.changed) game.revision++;
+      return {...result, revision:game.revision};
     };
   });
   await page.goto(url);

@@ -13,22 +13,11 @@ withBrowser({ port: 5223 }, async (browser, url) => {
    window.__updatePending=[];window.__updateDeferred=new Set();
    const p=window.__layoutDocument.projects[0];p.factories.push({...structuredClone(p.factories[0]),id:9,name:'second'});
    window.__layoutDocument.projects.push({...structuredClone(p),id:10,name:'other project',factories:[{...structuredClone(p.factories[0]),id:11}]});
-   // The numerical writes in this scenario all affect factory 2. Snapshot
-   // the stamp at invocation, before either the read or receipt is held.
-   let revision=0;
    const invoke=async(command,args)=>{
     const edit=command==='dispatch' && args.message.action?.action?.['mechanic-list']?.['set-enabled'];
     if(edit && (args.message.scope!=='edit' || args.message.action.project!==1 || args.message.action.target?.factory!==2))
      throw Error('Unexpected owner for the numerical edit');
-    const changed=edit && p.factories[0].mechanics.find(row=>row.id===edit.mechanic).enabled!==edit.enabled;
-    const stamp=changed ? ++revision : revision;
-    const value=await raw(command,args);
-    if(command==='sync_document'){
-     value.revision=stamp;
-     value.solve_generations.find(([project,target])=>project===1 && target.factory===2)[2]=stamp;
-    }
-    if(command==='dispatch') return {...value,revision:stamp,...(edit && {changed})};
-    return value;
+    return raw(command,args);
    };
    internals.invoke=async(command,args={})=>{
     if(command==='plugin:event|listen')events.set(args.event,args.handler);
@@ -40,7 +29,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
     return invoke(command,args);
    };
   });
-  await page.goto(url);await page.locator('[data-mechanic-id="1"]').waitFor();
+  await page.goto(url);await page.locator('[data-mechanic-id="1"]').waitFor({timeout:60000});
   await waitFor(async()=>await page.evaluate(async()=>{const {runtime}=await import('/src/lib/runtime/store.svelte.ts');return runtime.ready&&runtime.solve!==null}));
   const run=fn=>page.evaluate(fn);
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');const factory=r.selectedFactory;await r.refresh();return factory===r.selectedFactory}),true,'unchanged snapshots preserve reactive object identity');
@@ -55,7 +44,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   await waitFor(async()=>await run(()=>window.__updatePending.some(p=>p.command==='sync_document')));
   await run(async()=>{
     const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
-    await window.__TAURI_INTERNALS__.invoke('dispatch',{message:{scope:'edit',action:{project:1,target:{factory:2},
+    await window.__TAURI_INTERNALS__.invoke('dispatch',{expected:r.captureEdit(1),message:{scope:'edit',action:{project:1,target:{factory:2},
       action:{'mechanic-list':{'set-enabled':{mechanic:1,enabled:false}}}}}});
     window.__updateDeferred.delete('sync_document');
     window.__newRefresh=r.refresh();

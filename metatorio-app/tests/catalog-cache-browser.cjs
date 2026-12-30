@@ -131,13 +131,19 @@ async function checkColdInstall(browser, url) {
         // The 'removed' store disappeared before the sync. No generation for it.
         return index;
       }
-      if (cmd === 'dispatch') {
+      if (cmd === 'solve_scope') {
         // Selecting another project starts a recompute. Control whether
         // the resulting document refresh arrives before or after the index.
-        if (args.message.action?.action?.solve) await game.solves.promise;
-        else game.guards.push(args.expected);
-        return {revision:0,changed:false,commands:[],created:{},history:{}};
+        await game.solves.promise;
+        const project = projects.find(p => p.id === args.project);
+        const generation = game.installed[project.context_id];
+        if (generation == null) throw Error('目录不可用');
+        return {session:'browser', scope:'factory', result:{
+          project:project.id, ...args.target, revision:window.__layoutEdits.revision,
+          report:{context_generation:generation}, status:{status:'solved', cost:0, mechanics:[], flows:[]},
+        }};
       }
+      if (cmd === 'dispatch') game.guards.push(args.expected);
       return invoke(cmd,args);
     };
   });
@@ -151,9 +157,9 @@ async function checkColdInstall(browser, url) {
     const observed = {marker:r.catalogIndex?.names.marker, reads:cold.loads.test,
       bases:cold.bases.slice(), preview:r.previewRequest(scope).context_generation};
     await r.setFactoryName('同一目录',scope);
-    return {...observed,edit:cold.guards.at(-1).context_generation};
+    return {...observed,edit:cold.guards.at(-1).context_generation,name:r.selectedFactory.name};
   });
-  assert.deepEqual(first, {marker:'test-12-2',reads:2,bases:[null,0],preview:12,edit:12},
+  assert.deepEqual(first, {marker:'test-12-2',reads:2,bases:[null,0],preview:12,edit:12,name:'同一目录'},
     'obtain the new generation with one incremental sync and never certify the first index under it');
 
   const switched = await page.evaluate(async () => {
@@ -170,7 +176,7 @@ async function checkColdInstall(browser, url) {
     return {marker,unrelated,selected:index?.names.marker,guard:r.captureEdit(3).context_generation,
       bases:cold.bases.slice(before),reads:cold.loads.slow};
   });
-  assert.deepEqual(switched, {marker:'live-70-1',unrelated:0,selected:'slow-30-2',guard:30,bases:[0],reads:2});
+  assert.deepEqual(switched, {marker:'live-70-1',unrelated:0,selected:'slow-30-2',guard:30,bases:[1],reads:2});
 
   const offline = await page.evaluate(async () => {
     const r = cold.runtime, before = cold.bases.length;
@@ -180,18 +186,19 @@ async function checkColdInstall(browser, url) {
     const scope = {project:5,factory:6};
     const preview = r.previewRequest(scope).context_generation;
     await r.setFactoryName('仍可编辑',scope);
+    const name = r.selectedFactory.name;
     const guard = cold.guards.at(-1).context_generation;
     const start = cold.bases.length;
     await r.selectProject(9);
     const index = await r.loadCatalogIndex();
     await new Promise(resolve => requestAnimationFrame(resolve));
-    return {failed,preview,guard,installed:index != null || r.catalogIndex != null,
+    return {failed,preview,guard,name,installed:index != null || r.catalogIndex != null,
       bases:cold.bases.slice(start),reads:cold.loads.removed};
   });
-  assert.deepEqual(offline,{failed:0,preview:null,guard:105,installed:false,bases:[0],reads:1},
+  assert.deepEqual(offline,{failed:0,preview:null,guard:105,name:'仍可编辑',installed:false,bases:[2],reads:1},
     'missing and removed stores retain offline guards and cannot drive a refresh loop');
   await page.evaluate(() => cold.solves.resolve());
-  await page.waitForFunction(() => !cold.runtime.busy);
+  await page.waitForFunction(() => !cold.runtime.isSolvingCurrent);
   assert.equal(await page.evaluate(() => cold.loads.removed),1,'unrelated solver replies do not retry a failed read');
   await page.evaluate(() => cold.runtime.selectProject(11));
   await page.waitForFunction(() => cold.race && cold.runtime.captureEdit(11).context_generation === 110);
@@ -311,6 +318,8 @@ async function checkModuleContext(page) {
   assert.equal(await page.evaluate(() => window.__layoutCalls.findLast(call =>
     call.command === 'dispatch' && call.args.message.action?.action?.mechanic)
     .args.message.action.action.mechanic.action.module['set-beacon-module-count'].count), 0);
+  assert.equal(await page.evaluate(() =>
+    window.__equipment.runtime.selectedFactory.mechanics[0].mechanic.modules.beacons[0].modules[0][1]), 0);
   assert.equal(await page.evaluate(async () => {
     window.__layoutDocument.projects[0].context_id = 'not-installed';
     await window.__equipment.runtime.refresh();
@@ -376,6 +385,10 @@ async function checkPinnedContext(page) {
       game.machineRequests - requests, game.writes - writes];
   });
   assert.deepEqual(latest, ['C', 'test', true, 0, 1], 'unrelated active context changes keep pinned editors live');
+  await page.waitForFunction(() => !window.__equipment.runtime.busy);
+  assert.deepEqual(await page.evaluate(() =>
+    window.__equipment.runtime.selectedFactory.mechanics[0].mechanic.modules.modules[0]),
+    {id:'speed-module-3', quality:'normal'});
 }
 
 async function checkColdStartup(browser, url) {

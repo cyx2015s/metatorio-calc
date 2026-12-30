@@ -132,7 +132,7 @@ async function verifyGameTools(browser, url) {
     };
   });
   await mockGameWindow(page);
-  await page.goto(url);
+  await page.goto(url, {timeout:60_000});
   await page.locator('.project-trigger').click();
   await page.getByRole('button',{name:'游戏文档…'}).click();
   const dialog = page.getByRole('region', {name:'游戏文档'});

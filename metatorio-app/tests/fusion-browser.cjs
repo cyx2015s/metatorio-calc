@@ -26,12 +26,7 @@ withBrowser({ port: 5222 }, async (browser, url) => {
      return Array.from(atob(c.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
     }
     if(command==='dispatch'&&args.message.action?.action?.mechanic){
-     const value=args.message.action.action.mechanic,entry=factory.mechanics.find(e=>e.id===value.mechanic),a=value.action;window.__fusionEdits.push(value);
-     if(a['set-temperature'])entry.mechanic.input=a['set-temperature'].input;
-     if('set-neighbours' in a)entry.mechanic.neighbours=a['set-neighbours'];
-     if('set-fuel' in a)entry.mechanic.fuel=a['set-fuel'];
-     if (a.select?.role === 'machine')entry.mechanic.machine=a.select.value;
-     return {revision:window.__fusionEdits.length,changed:true,created:[],commands:[],history:{can_undo:true,can_redo:false}};
+     window.__fusionEdits.push(args.message.action.action.mechanic);
     }
     return raw(command,args);
    };

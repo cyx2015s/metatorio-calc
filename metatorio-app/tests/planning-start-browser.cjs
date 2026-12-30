@@ -34,8 +34,24 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       ...structuredClone(f), id: 15, name: '仅限额',
       budgets: [{metric: 'power', min: 2, max: null, penalty: null}],
     });
-    let solve, nextId = 20;
+    let solve;
     window.plans = [];
+    window.__layoutEdits.plan = owner => {
+      if (owner !== f) throw Error('Unexpected planning destination');
+      if (window.failEmptyPlan) {
+        window.failEmptyPlan = false;
+        throw {code: 'auto-plan-not-solved', reason: 'infeasible', message: '测试规划矛盾',
+          no_provider: [], no_consumer: [], flows: []};
+      }
+      window.plans.push(f.targets[0].amount);
+      window.priceAtPlan = f.external_inputs.find(i => i.flow === 'Electricity')?.penalty;
+      if (window.plans.length === 1) {
+        throw {code: 'auto-plan-not-solved', message: '测试缺少供给',
+          no_provider: [f.targets[0].flow], no_consumer: [], flows: []};
+      }
+      f.mechanics = machines;
+      return true;
+    };
     api.transformCallback = fn => {
       const id = transform(fn);
       callbacks.set(id, fn);
@@ -43,7 +59,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
     };
     api.invoke = async (command, args) => {
       if (command === 'plugin:event|listen' && args.event === 'solve-result') {
-        solve = (status, report, factory = 2) => callbacks.get(args.handler)({payload: {session: 'browser', scope:'factory', result:{revision: 0, project: 1, factory, status, report}}});
+        solve = (status, report, factory = 2, revision = window.__layoutEdits.revision) =>
+          callbacks.get(args.handler)({payload: {session: 'browser', scope:'factory', result:{revision, project: 1, factory, status, report}}});
         window.publishSolve = solve;
         return 900;
       }
@@ -54,48 +71,16 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
           note: i === 13 ? '仅按物品名匹配。' : undefined,
         }));
       }
-      const result = await invoke(command, args);
-      if (command !== 'dispatch') return result;
-      const action = args.message.action?.action?.table;
-      const goal = action?.target?.add;
-      const input = action?.['external-input']?.add;
-      const edit = action?.target?.['set-amount'];
-      const change = action?.target?.['set-flow'];
-      if (change) f.targets.find(t => t.id === change.target).flow = change.flow;
-      if (goal) f.targets.push({...JSON.parse(JSON.stringify(goal)), id: nextId++});
-      if (input) {
-        const old = f.external_inputs.find(i => JSON.stringify(i.flow) === JSON.stringify(input.flow));
-        if (old) return {...result, changed: false, created: {external_inputs: []},
-          existing_external_input: {id: old.id, penalty: old.penalty}};
-        f.external_inputs.push({...JSON.parse(JSON.stringify(input)), id: nextId++});
-      }
-      const priceEdit = action?.['external-input']?.['set-penalty'];
-      if (priceEdit) {
+      if (command !== 'dispatch') return invoke(command, args);
+      const action = args.message.action.action;
+      if (action.table?.['external-input']?.['set-penalty']) {
         await new Promise(resolve => { window.resumePrice = resolve; });
-        f.external_inputs.find(i => i.id === priceEdit.input).penalty = priceEdit.penalty;
       }
-      for (const price of action?.['external-input']?.['set-prices']?.prices ?? []) {
-        const old = f.external_inputs.find(i => i.flow === price.flow);
-        if (old) old.penalty = price.penalty;
-        else f.external_inputs.push({...price, id: nextId++});
+      if (window.holdWrite && action.table?.target?.['set-amount']) {
+        await new Promise(resolve => { window.resumeWrite = resolve; });
       }
-      if (edit) {
-        if (window.holdWrite) await new Promise(resolve => { window.resumeWrite = resolve; });
-        f.targets.find(t => t.id === edit.target).amount = edit.amount;
-      }
-      if (args.message.scope === 'edit' && args.message.action.action.solve === 'auto-plan') {
-        if (window.failEmptyPlan) {
-          window.failEmptyPlan = false;
-          throw {code: 'auto-plan-not-solved', reason: 'infeasible', message: '测试规划矛盾',
-            no_provider: [], no_consumer: [], flows: []};
-        }
-        window.plans.push(f.targets[0].amount);
-        window.priceAtPlan = f.external_inputs.find(i => i.flow === 'Electricity')?.penalty;
-        if (window.plans.length === 1) {
-          throw {code: 'auto-plan-not-solved', message: '测试缺少供给',
-            no_provider: [f.targets[0].flow], no_consumer: [], flows: []};
-        }
-        f.mechanics = machines;
+      const result = await invoke(command, args);
+      if (action.solve === 'auto-plan') {
         setTimeout(() => solve({status: 'solved',
           cost: 100, mechanics: [
             {mechanic: 1, amount: 1.2, cost: 4, rate: 1.2, scale: 1},
@@ -106,11 +91,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
           from: {Fluid: {name:'steam', temperature:[500,500]}},
           to: {Fluid: {name:'steam', temperature:[165,165]}},
           amount: 30, released_heat_watts: 2010000,
-        }]}), 20);
-      } else if (goal || action?.solve === 'recompute') {
-        setTimeout(() => solve(goal
-          ? {status: 'not-solved', reason: 'infeasible', description: '没有可用的配方', no_provider: [], no_consumer: []}
-          : {status: 'solved', cost: 0, mechanics: [], flows: []}), 10);
+        }]}, f.id, result.revision), 20);
+      } else if (action.table?.target?.add) {
+        setTimeout(() => solve({status:'not-solved', reason:'infeasible',
+          description:'没有可用的配方', no_provider:[], no_consumer:[]}, undefined,
+          args.message.action.factory, result.revision), 10);
       }
       return result;
     };

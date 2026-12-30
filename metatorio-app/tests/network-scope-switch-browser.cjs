@@ -7,34 +7,34 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   page.on('pageerror',error=>{errors.push(String(error));console.log('PAGE ERROR:',error.stack||String(error));});
   await seed(page,0);
   await page.addInitScript(()=>{
-   const doc=window.__layoutDocument,raw=window.__TAURI_INTERNALS__.invoke;let next=100,revision=0;
+   const doc=window.__layoutDocument,raw=window.__TAURI_INTERNALS__.invoke,edits=window.__layoutEdits;
+   let next=100;
    doc.projects[0].universes=[];
    doc.projects[0].settings.time_scale='seconds';
    window.__additions=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
-    if(command==='sync_document') {
-      const reply=await raw(command,args);
-      revision=Math.max(revision,reply.revision);
-      return {...reply,revision,solve_generations:window.__scopeVersions(doc,revision)};
-    }
-    if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:args.project,universe:args.target.universe,revision,status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}}};
+    if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:args.project,universe:args.target.universe,revision:edits.revision,status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}}};
     if(command==='dispatch'&&args.message.action?.action){
-     const {project:p,factory:f,target,action:a}=args.message.action,project=doc.projects.find(pj=>pj.id===p),factory=project?.factories.find(fa=>fa.id===(target?.factory??f));
-     const table=a.table;
-     const created={mechanics:[],universes:[],targets:[],external_inputs:[]};
-     if(a['add-universe']) {const id=next++;project.universes.push({id,name:a['add-universe'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false});created.universes.push(id);}
-     else if(a['add-mechanic']){
+     const {project:p,target,action:a}=args.message.action,project=doc.projects.find(pj=>pj.id===p);
+     const created={};
+     if(args.message.scope==='project' && a['add-universe']) {
+      const id=next++;
+      const universe={id,name:a['add-universe'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false};
+      project.universes.push(universe);
+      created.universes=[id];
+      edits.publishChange(project,[universe]);
+     }
+     else if(args.message.scope==='edit' && a['add-mechanic']?.mechanic?.kind==='item-fuel'){
+      const factory=project.factories.find(fa=>fa.id===target.factory);
       window.__additions.push(JSON.parse(JSON.stringify(args.message)));
       const id=next++, {kind,fields}=a['add-mechanic'].mechanic;
       const item=fields.find(f=>f.select?.role==='item').select.value;
-      factory.mechanics.push({id,enabled:true,mechanic:{type:kind,item}});created.mechanics.push(id);
+      factory.mechanics.push({id,enabled:true,mechanic:{type:kind,item}});
+      created.mechanics=[id];
+      edits.publishChange(project,[factory]);
      }
-     else if(table?.target?.add){const id=next++;factory.targets.push({id,...table.target.add});created.targets.push(id);}
-     else if(table?.['external-input']?.add){const id=next++;factory.external_inputs.push({...table['external-input'].add,id});created.external_inputs.push(id);}
-     else if(table?.target?.['set-amount']){const v=table.target['set-amount'];factory.targets.find(t=>t.id===v.target).amount=v.amount;}
-     else if(table?.['external-input']?.['set-penalty']){const v=table['external-input']['set-penalty'];factory.external_inputs.find(i=>i.id===v.input).penalty=v.penalty;}
      else return raw(command,args);
-     return {revision:++revision,changed:true,created,commands:[],history:{can_undo:true,can_redo:false}};
+     return {revision:edits.revision,changed:true,created,commands:[],history:edits.history};
     }
     return raw(command,args);
    };
@@ -68,7 +68,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   assert.deepEqual(await page.evaluate(() => window.__layoutCalls
     .filter(c=>c.command==='mechanic_options' && c.args.field?.prototype==='item')
     .map(({args:{request,mechanic}})=>({project:request.project,target:request.scope,mechanic}))),
-    [{...owner,mechanic:{create:'item-fuel'}}]);
+    [{...owner,mechanic:{template:{kind:'item-fuel'}}}]);
   assert.deepEqual(await picker.locator('.sg-items > button').evaluateAll(
     buttons=>buttons.map(button=>button.getAttribute('aria-label'))),['煤炭']);
   await page.keyboard.press('Escape');

@@ -1,9 +1,11 @@
 // Browser regression for the mechanism workspace. IPC is mocked: this tests UI
 // layout/interactions, not Factorio data or the LP solver. See docs/mechanic-workspace.md.
 const { withBrowser, waitFor, pause } = require("./browser-harness.cjs");
+const { installLayoutEdits } = require("./layout-edits.cjs");
 const assert = require("node:assert/strict");
 
 async function seed(page, count, withHeat = false) {
+ await page.addInitScript(installLayoutEdits);
  await page.addInitScript(({count,withHeat})=>{
   const q=(id,quality='normal')=>({id,quality});
   const names = {
@@ -77,8 +79,6 @@ async function seed(page, count, withHeat = false) {
   const index={context_id:'test',qualities:['normal','rare','legendary'],names:{},entries:[],processes,process_menu};
   for(const [name,localized_name] of Object.entries(names)) for(const kind of ['item','entity','recipe','machine','module','fluid','quality','beacon','mining-machine','generator','boiler','reactor','solar-panel','accumulator','tile','resource']) index.entries.push({kind,name,localized_name,group:'test',subgroup:'test',icon_type:kind==='fluid'?'fluid':'item',module_slots:3,categories:['crafting','basic-solid'],fuel_categories:[],fuel_value_j:null,technology_base_level:0,technology_max_level:null});
   for(const entry of index.entries) if(entry.kind==='tile') {entry.tile={fluid:entry.name==='water'?'water':null,destroys_dropped_items:entry.name==='lava'}; if(entry.name==='water') entry.localized_name='湖面';}
-  const history={can_undo:false,can_redo:false};
-  let creationRevision=0;
   // Both sides of the desktop catalog contract read the same installation.
   // A scenario can supply a different session, active context or installation.
   window.__catalogFrame=()=>{
@@ -87,11 +87,10 @@ async function seed(page, count, withHeat = false) {
     const catalog_stamps=installation==null ? [] : [...ids].map(id=>[id,{installation,locale:0}]);
     return {session, active_context:active, catalog_stamps};
   };
-  // A static fixture has one initial stamp. Scenarios that mutate numerical
-  // inputs publish their own advancing generations.
-  window.__scopeVersions=(document,stamp=0)=>document.projects.flatMap(p=>[
-    ...(p.factories??[]).map(f=>[p.id,{factory:f.id},stamp]),
-    ...(p.universes??[]).map(u=>[p.id,{universe:u.id},stamp]),
+  // Custom scenarios can still supply their own uniform stamp.
+  window.__scopeVersions=(document,stamp)=>document.projects.flatMap(p=>[
+    ...(p.factories??[]).map(f=>[p.id,{factory:f.id},stamp ?? window.__layoutEdits.version(f)]),
+    ...(p.universes??[]).map(u=>[p.id,{universe:u.id},stamp ?? window.__layoutEdits.version(u)]),
   ]);
   // These mocks update project defaults only. A missing target must not be
   // treated as null, nor should a local change be applied to the project.
@@ -135,9 +134,9 @@ async function seed(page, count, withHeat = false) {
     }
     if(command==='sync_document') {
      // One publication owns both the history cursor and the displayed rows.
-     const document=structuredClone(doc);
-     return {...window.__catalogFrame(),revision:creationRevision,history,dirty_projects: [], project_paths: [], offline_generations:[],context_generations:[],
-       solve_generations:window.__scopeVersions(document),update:{kind:'full',document}};
+     const {revision, history, dirty}=window.__layoutEdits;
+     return {...window.__catalogFrame(),revision,history,dirty_projects:dirty,project_paths:[],offline_generations:[],context_generations:[],
+       solve_generations:window.__scopeVersions(doc),update:{kind:'full',document:structuredClone(doc)}};
     }
     if(command==='list_contexts') return {active:'test',contexts:[ctx]};
     if(command==='catalog_index') {
@@ -184,7 +183,7 @@ async function seed(page, count, withHeat = false) {
      const {project,scope}=args.request;
      const p=doc.projects.find(p=>p.id===project);
      const table='universe' in scope?p?.universes?.find(u=>u.id===scope.universe):p?.factories?.find(f=>f.id===scope.factory);
-     const template=args.mechanic?.create;
+     const template=args.mechanic?.template?.kind;
      const row=table && template ? {type:template} : table?.mechanics.find(row=>row.id===args.mechanic)?.mechanic;
      if(!row) throw Error('missing picker row');
      if(args.field?.prototype==='item'&&row.type==='item-fuel') return {kind:'prototype',role:'item',names:['coal']};
@@ -226,36 +225,7 @@ async function seed(page, count, withHeat = false) {
       } catch { return null; }
      }));
     }
-    if(command==='dispatch') {
-     if(args.message.action?.['new-project']) {
-      const id=Math.max(0,...doc.projects.map(p=>p.id))+10;
-      const created=structuredClone(project);
-      created.id=id; created.name=args.message.action['new-project'].name;
-      created.factories=[{...structuredClone(project.factories[0]),id:id+1,mechanics:[],targets:[],external_inputs:[],target_expressions:[]}];
-      doc.projects.push(created);
-      return {revision:++creationRevision,changed:true,created:{projects:[id],factories:[id+1]},commands:[],history};
-     }
-     const action=args.message.action?.action;
-     if(action?.['mechanic-list']?.['set-enabled']) {const a=action['mechanic-list']['set-enabled']; mechanics.find(m=>m.id===a.mechanic).enabled=a.enabled;}
-     if(action?.['mechanic-list']?.reorder) {const a=action['mechanic-list'].reorder; const i=mechanics.findIndex(m=>m.id===a.mechanic); mechanics.splice(a.position,0,...mechanics.splice(i,1));}
-     if(action?.['mechanic-list']?.['set-order']) {
-      const order=action['mechanic-list']['set-order'].mechanics;
-      const rows=new Map(mechanics.map(row=>[row.id,row]));
-      if(order.length!==mechanics.length || new Set(order).size!==order.length || order.some(id=>!rows.has(id)))
-       throw Error('Expected a permutation of all mechanism IDs');
-      mechanics.splice(0,mechanics.length,...order.map(id=>rows.get(id)));
-     }
-     if(action?.mechanic){ const entry=mechanics.find(m=>m.id===action.mechanic.mechanic); const a=action.mechanic.action;
-       if('set-fuel' in a) entry.mechanic.fuel=a['set-fuel'];
-       if(a.select?.role === 'accumulator') entry.mechanic.accumulator=a.select.value;
-       const t=a['set-temperature'];
-       if(t && 'input' in t) entry.mechanic.input=t.input;
-       if(t && 'output' in t) entry.mechanic.output=t.output;
-       if(t && 'heat' in t) entry.mechanic.heat=t.heat;
-       if(t && 'fuel' in t) entry.mechanic.fuel.temperature=t.fuel;
-     }
-     return {revision:1,changed:true,created:[],commands:[],history};
-    }
+    if(command==='dispatch') return window.__layoutEdits.dispatch(args,project);
     throw Error(`Unmocked command ${command}`);
    }
   };
