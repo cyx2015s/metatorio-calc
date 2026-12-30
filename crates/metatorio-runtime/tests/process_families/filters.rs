@@ -161,7 +161,13 @@ fn match_a_real_tuple_by_provider_revision_and_keys_never_display_strings() {
         }],
         vec![quiet.clone(), rule("fast", "coarse")],
     ] {
-        assert!(rt.dispatch(edit(None, invalid)).is_err());
+        // Typed and wire callers must both reject the entire update. Some
+        // errors require the catalog, others can be caught during decoding.
+        let message = edit(None, invalid);
+        if let Ok(decoded) = serde_json::from_value::<AppMessage>(json!(message)) {
+            assert!(rt.dispatch(decoded).is_err());
+        }
+        assert!(rt.dispatch(message).is_err());
         assert!(before.is_current(rt.state()));
     }
     assert!(
@@ -170,7 +176,8 @@ fn match_a_real_tuple_by_provider_revision_and_keys_never_display_strings() {
         )
         .is_err()
     );
-    rt.dispatch(edit(None, vec![quiet])).unwrap();
+    let wire = json!(edit(None, vec![quiet]));
+    rt.dispatch(serde_json::from_value(wire).unwrap()).unwrap();
     assert_eq!(modes(&rt), [("sorter".into(), "quiet".into())]);
     rt.dispatch(edit(None, vec![rule("fast", "coarse")]))
         .unwrap();

@@ -117,10 +117,6 @@ fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values
         let action = serde_json::from_value::<SettingAction>(wire.clone());
         assert_eq!(action.is_ok(), names.contains(field), "{field}");
         if let Ok(action) = action {
-            assert!(
-                !value.is_array(),
-                "a list would bypass item checks: {field}"
-            );
             assert_eq!(json!(action), wire);
         }
     }
@@ -133,7 +129,13 @@ fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values
         json!({"field":"all_accessible","value":1}),
         json!({"field":"orbital_transport_costs","value":[]}),
         json!({"field":"orbital_transport_costs","value":{"rocket_expor_per_kg":2}}),
+        // Row-based collections cannot be replaced even with an empty list.
         json!({"field":"machine_preferences","value":[]}),
+        json!({"field":"milestones","value":[]}),
+        json!({"field":"infinite_levels","value":[]}),
+        json!({"field":"recipe_productivity","value":[]}),
+        json!({"field":"enumerate_modules","value":[]}),
+        json!({"field":"enumerate_beacons","value":[]}),
         json!({"field":"unsupported","value":1}),
     ] {
         assert!(
