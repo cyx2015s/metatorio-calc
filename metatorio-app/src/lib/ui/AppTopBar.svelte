@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { windowExit } from "$lib/documents/exit.svelte";
   import ReferenceProvider from "./ReferenceProvider.svelte";
   import { onMount, tick } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -134,6 +135,7 @@
   }
 
   let appMenuOpen = $state(false);
+  const exit = windowExit();
   let updating = $state(false);
 
   /** 当前主题的可读标签（应用菜单里显示当前选中项）。 */
@@ -181,19 +183,25 @@
         onShowNotice("当前已是最新版本");
         return;
       }
-      onRequestConfirm({
-        message: `发现新版本 ${update.version}，是否立即下载并重启更新？`,
-        confirmLabel: "立即更新",
-        action: () => {
-          onShowNotice("正在下载更新…");
-          update
-            .downloadAndInstall()
-            .then(() => relaunch())
-            .catch((error) => onShowNotice(`更新失败：${String(error)}`));
-        },
-      });
+      try {
+        const accepted = await new Promise<boolean>(resolve => onRequestConfirm({
+          message: `发现新版本 ${update.version}。下载完成后会检查未保存的修改，再安装并重启。`,
+          confirmLabel: "下载并更新",
+          action: () => resolve(true),
+          cancel: () => resolve(false),
+        }));
+        if (!accepted) return;
+        onShowNotice("正在下载更新…");
+        await update.download();
+        await exit.request(async () => {
+          await update.install();
+          await relaunch();
+        });
+      } finally {
+        await update.close().catch(() => {});
+      }
     } catch (error) {
-      onShowNotice(`检查更新失败：${String(error)}`);
+      onShowNotice(`更新失败：${String(error)}`);
     } finally {
       updating = false;
     }
@@ -574,7 +582,7 @@
           onclick={() => { closeMenus(); onGuide(); }}
         >新手引导</button>
         <button disabled={updating} onclick={() => { appMenuOpen = false; checkForUpdate(); }}>
-          {updating ? "正在检查更新…" : "检查更新…"}
+          {updating ? "正在处理更新…" : "检查更新…"}
         </button>
         <div class="menu-note">
           切向量化 v{appVersion || "—"} · 当前 {themeLabel}

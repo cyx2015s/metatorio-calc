@@ -31,6 +31,14 @@ enum Request {
     SyncDocument {
         base: Option<u64>,
     },
+    PrepareWorkspaceExit {
+        expected: app::DocumentCursor,
+        dirty: Vec<ProjectId>,
+    },
+    #[serde(rename = "plugin:resources|close")]
+    CloseResource {
+        rid: u32,
+    },
     OpenProjectFile {
         path: String,
     },
@@ -176,9 +184,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let state = host.state();
+    // Model the window's resource lifetime, including recovery from a
+    // rejected system close. Access to the live workspace is real.
+    let mut resources = std::collections::HashMap::new();
+    let mut serial = 0_u32;
     for line in lines {
         match serde_json::from_str::<Request>(&line?)? {
             Request::SyncDocument { base } => reply(app::sync_document(&host, base).await)?,
+            Request::PrepareWorkspaceExit { expected, dirty } => {
+                reply(state.prepare_workspace_exit(&expected, &dirty).map(|hold| {
+                    serial += 1;
+                    resources.insert(serial, hold);
+                    serial
+                }))?;
+            }
+            Request::CloseResource { rid } => {
+                reply(
+                    resources
+                        .remove(&rid)
+                        .map(drop)
+                        .ok_or("unknown test resource"),
+                )?;
+            }
             Request::OpenProjectFile { path } => {
                 if !files.contains(&path) {
                     return Err("unsupported browser fixture path".into());

@@ -43,6 +43,7 @@ import {
   dispatch,
   applyFrontier,
   syncDocument,
+  prepareWorkspaceExit,
   listContexts,
   loadBundledDump,
   loadDump,
@@ -225,12 +226,12 @@ class RuntimeStore {
   private refreshGeneration = 0;
   private refreshTask: Promise<void> | null = null;
   private progressProbe?: { session: string; task: Promise<void> };
-  private pendingSends = 0;
+  private pendingSends = $state(0);
   private milestonesGeneration = 0;
   private productivityGeneration = 0;
   private accessibilityGeneration = $state(0);
   revision = $state(0);
-  busy = $state(false);
+  readonly busy = $derived(this.pendingSends > 0);
   openingProjectPath = $state<string | null>(null);
   fileOpenNotice = $state<string | null>(null);
   readonly fileOpenWarnings = new SvelteMap<string, string[]>();
@@ -632,7 +633,6 @@ class RuntimeStore {
     operation: () => Promise<DispatchResult>, feedback: "banner" | "solve" | "modal",
   ): Promise<DispatchResult> {
     this.pendingSends++;
-    this.busy = true;
     this.lastError = null;
     this.lastDiagnostic = null;
     const workspace = this.workspace;
@@ -660,7 +660,7 @@ class RuntimeStore {
       if (feedback !== "solve" && diagnosticFrom(error).code === "stale-edit") await this.refresh().catch(() => {});
       throw error;
     } finally {
-      this.busy = --this.pendingSends > 0;
+      this.pendingSends--;
     }
     return result;
   }
@@ -986,10 +986,10 @@ class RuntimeStore {
 
   /** 对话框、启动参数以及系统拖放/打开事件共用同一条串行队列。 */
   openProjectPath(path: string): Promise<boolean> {
+    this.pendingSends++;
     const task = this.fileOpenQueue.then(async () => {
       this.openingProjectPath = path;
       this.fileOpenNotice = null;
-      this.busy = true;
       this.lastError = null; this.lastDiagnostic = null;
       try {
         const opened = await openProjectFile(path);
@@ -1006,7 +1006,7 @@ class RuntimeStore {
         throw error;
       } finally {
         this.openingProjectPath = null;
-        this.busy = false;
+        this.pendingSends--;
       }
     });
     this.fileOpenQueue = task.catch(() => {});
@@ -1014,7 +1014,7 @@ class RuntimeStore {
   }
 
   async openProject(): Promise<boolean> {
-    this.busy = true;
+    this.pendingSends++;
     try {
       const path = await pickProjectFile();
       if (!path) return false;
@@ -1023,7 +1023,7 @@ class RuntimeStore {
       this.setOperationError(error);
       throw error;
     } finally {
-      this.busy = false;
+      this.pendingSends--;
     }
   }
 
@@ -1039,7 +1039,7 @@ class RuntimeStore {
     // External clients can edit or replace the workspace while the native
     // file picker is open. Keep the identity the user chose to save.
     const expected = this.captureEdit(project);
-    this.busy = true;
+    this.pendingSends++;
     try {
       const path = await pickProjectSavePath();
       if (!path) return false;
@@ -1052,7 +1052,7 @@ class RuntimeStore {
       this.setOperationError(error);
       throw error;
     } finally {
-      this.busy = this.pendingSends > 0;
+      this.pendingSends--;
     }
   }
 
@@ -1279,6 +1279,26 @@ class RuntimeStore {
   /** 只有已绑定且允许自动写回的项目才有保存位置。 */
   projectSavePath(project: ProjectId): string | null {
     return this.projectPaths.get(project) ?? null;
+  }
+
+  // Capture a publication, not the selected project or a live getter
+  // read after the user answers. Saves may change only the dirty set.
+  exitReview() {
+    const expected = {session: this.session, revision: this.publishedRevision};
+    const dirty = [...this.dirtyProjects];
+    const unsaved = this.document?.projects
+      .filter(p => this.projectUnsaved(p.id))
+      .map(p => `项目 · ${p.name} (#${p.id})`) ?? ["尚未读取工程保存状态"];
+    return {
+      unsaved, writing: this.busy,
+      hold: this.document ? async () => {
+        try { return await prepareWorkspaceExit(expected, dirty); }
+        catch (error) {
+          await this.refresh().catch(() => {});
+          throw error;
+        }
+      } : undefined,
+    };
   }
 
   projectUnsaved(project: ProjectId): boolean {

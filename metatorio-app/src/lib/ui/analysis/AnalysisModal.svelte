@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { guardWindow } from "$lib/documents/exit.svelte";
   import { deviceCatalogs } from "$lib/catalog";
   import { factorioEnabled } from "$lib/runtime/games.svelte";
   import { onMount, untrack } from "svelte";
@@ -141,6 +142,10 @@
   const draftKeys = $derived(budgets.flatMap(budgetKeys));
   const baselineKeys = $derived(expected.flatMap(budgetKeys));
   const modified = $derived(!sameKeys(draftKeys, baselineKeys));
+  guardWindow(() => ({
+    unsaved: modified || invalidFields.size ? ["工厂优化分析 · 预算草稿"] : [],
+    writing: saving,
+  }));
   const activeQuery = $derived(mode === "frontier"
     ? [mode, scope, metricKey(x), metricKey(y), budget, tolerance, invalidFields.size, ...draftKeys, ...inspections]
     : [mode, scope]);

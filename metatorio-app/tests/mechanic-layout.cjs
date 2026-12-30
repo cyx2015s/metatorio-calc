@@ -137,6 +137,7 @@ async function seed(page, count, withHeat = false) {
      return args.mechanic===1 ? [...base,...Array.from({length:18},(_,i)=>output(`extra-${i}`,'normal',i+1))] : base;
   };
   window.__TAURI_INTERNALS__={
+   metadata:{currentWindow:{label:'main'}},
    transformCallback(callback){const id=callbackId++;callbacks.set(id,callback);return id;},
    unregisterCallback(id){callbacks.delete(id);},
    async invoke(command,args={}) {

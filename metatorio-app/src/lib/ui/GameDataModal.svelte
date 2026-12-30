@@ -13,6 +13,7 @@
 </script>
 
 <script lang="ts">
+  import { guardWindow } from "$lib/documents/exit.svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { pickDumpFile, pickGameExecutable, pickModDir } from "$lib/runtime/client";
   import { previewProfile, profileRules } from "$lib/runtime/client";
@@ -216,6 +217,11 @@
     }
     return lines.join("\n");
   }
+
+  guardWindow(() => {
+    const state = profileForm?.exitState();
+    return { unsaved: state === "draft" ? ["游戏数据 · 规则草稿"] : [], writing: state === "publishing" };
+  });
 
   function leaveProfile(destination: "list" | "close") {
     const session = editor;

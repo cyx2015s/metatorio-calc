@@ -1,4 +1,5 @@
 // Rust 侧拥有线协议契约；这里只保留浏览器环境守卫和界面参数顺序适配。
+import { Resource } from "@tauri-apps/api/core";
 import { commands as generatedCommands, events } from "./bindings.ts";
 import { desktopCommands } from "./desktop-commands.ts";
 import type {
@@ -11,6 +12,9 @@ const commands = desktopCommands(generatedCommands);
 
 export const dispatch = commands.dispatch;
 export const workspaceMounted = commands.workspaceMounted;
+export async function prepareWorkspaceExit(...args: Parameters<typeof commands.prepareWorkspaceExit>) {
+  return new Resource(await commands.prepareWorkspaceExit(...args));
+}
 export const syncDocument = commands.syncDocument;
 export const machineReview = commands.machineReview;
 export const effectiveQualityLimit = commands.effectiveQualityLimit;

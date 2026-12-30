@@ -17,6 +17,7 @@
     "test:analysis-generation-browser": "node tests/analysis-generation-browser.cjs",
     "test:project-estimates-browser": "node tests/project-estimates-browser.cjs",
     "test:game-tools-browser": "node tests/game-tools-browser.cjs",
+    "test:window-exit-browser": "node tests/window-exit-browser.cjs",
     "test:settings-scope-browser": "node tests/settings-scope-browser.cjs",
     "test:machine-review-browser": "node tests/machine-review-browser.cjs",
     "test:universe-sources-browser": "node tests/universe-sources-browser.cjs",

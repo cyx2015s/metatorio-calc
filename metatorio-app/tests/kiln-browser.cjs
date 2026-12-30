@@ -45,7 +45,7 @@ async function verify(page, url, file) {
   let downloads = 0;
   page.on('download', () => { downloads++; });
   const evaluate = await connectMcp(page);
-  await installGameSession(page, gameSession(page, binary, ['session', file], {env, timeout}));
+  await installGameSession(page, gameSession(page, binary, ['session', file], {env, timeout}), {pauseConnect:true});
   await page.goto(url);
   const panel = page.getByRole('region', {name:'游戏文档'});
   const button = name => panel.getByRole('button', {name, exact:true});
@@ -70,6 +70,11 @@ async function verify(page, url, file) {
     return fs.readFile(await copy.path(), 'utf8');
   }
 
+  // No editor may accept input before the host can protect the window.
+  await page.waitForFunction(() => !!window.gameWindow?.connect);
+  assert.equal(await panel.count(), 0);
+  await page.evaluate(() => window.gameWindow.connect());
+  await panel.waitFor();
   const original = '0009';
   assert.equal(await panel.getByLabel('游戏加载器').inputValue(), 'kiln');
   await panel.getByLabel('或粘贴游戏文档').fill(original);
@@ -79,24 +84,16 @@ async function verify(page, url, file) {
 
   const operation = panel.getByLabel('运行功能');
   const adopt = button('Fill last tray');
-  // The first write must wait for native close protection. Cancelling here
-  // must leave the original nine pieces, warning and empty history intact.
-  await operation.selectOption('fill');
-  await button('运行Full trays').click();
-  await page.evaluate(() => {
-    const guard = window.gameWindow;
-    guard.pauseListen = new Promise(resolve => { guard.resumeListen = resolve; });
-  });
-  await adopt.click();
-  await page.waitForFunction(() => window.gameWindow.events.includes('listen'));
-  await button('取消任务').click();
-  await page.evaluate(() => window.gameWindow.resumeListen());
-  await operation.selectOption('');
-  assert.ok(await button('撤销').isDisabled());
-  assert.ok(await warning.isVisible());
-
+  // Cancel a close with a draft on this first, not-yet-written ticket.
+  // The warning, history and document must still be usable together.
   await operation.selectOption('resize');
   const pieces = panel.getByLabel('Resize JSON');
+  await pieces.fill('19');
+  await page.evaluate(() => window.gameWindow.request());
+  await page.getByRole('dialog',{name:'确认退出'}).getByRole('button',{name:'继续编辑'}).click();
+  assert.equal(await pieces.inputValue(), '19');
+  assert.ok(await button('撤销').isDisabled());
+  assert.ok(await warning.isVisible());
   await pieces.fill('9');
   await button('应用修改').click();
   await panel.getByText('参数没有变化', {exact:true}).waitFor();

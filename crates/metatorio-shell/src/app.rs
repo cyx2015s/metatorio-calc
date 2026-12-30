@@ -55,6 +55,7 @@ pub(crate) const DEMO_DUMP: &str = include_str!("../../../assets/demo_dump.json"
 // ── 受管状态 ──────────────────────────────────────────────────────
 
 mod workspace;
+pub use workspace::WorkspaceExit;
 
 pub struct AppState {
     /// Immutable installation, shared with adapters and any live editor.
@@ -227,17 +228,6 @@ impl AppState {
                 .map_err(|e| format!("{} · {e}", path.display()))?;
         }
         Ok(self)
-    }
-
-    /// Pin a read snapshot and its version/guards under the same short lock.
-    /// Render, search and submit edits only after returning from this closure.
-    /// A busy writer returns None. The native host can reuse its last frame.
-    pub fn try_read<T>(&self, read: impl FnOnce(&Runtime) -> T) -> Result<Option<T>, String> {
-        match self.runtime.mounted()?.try_lock() {
-            Ok(runtime) => Ok(Some(read(&runtime))),
-            Err(std::sync::TryLockError::WouldBlock) => Ok(None),
-            Err(std::sync::TryLockError::Poisoned(_)) => Err("runtime 锁已损坏".into()),
-        }
     }
 
     pub fn with_extensions(extensions: crate::extensions::Extensions) -> Self {

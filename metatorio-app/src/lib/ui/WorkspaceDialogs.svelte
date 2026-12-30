@@ -8,6 +8,7 @@
     message: string;
     action: () => void;
     confirmLabel?: string;
+    cancel?: () => void;
     danger?: boolean;
     expected?: EditGuard;
     trial?: {
@@ -120,7 +121,11 @@
 
   const newProjectBackdrop = createBackdropClose(() => (newProjectOpen = false));
   const newFactoryBackdrop = createBackdropClose(() => (newFactory = null));
-  const confirmBackdrop = createBackdropClose(() => (confirmState = null));
+  function cancelConfirm() {
+    confirmState?.cancel?.();
+    confirmState = null;
+  }
+  const confirmBackdrop = createBackdropClose(cancelConfirm);
   const renameCtxBackdrop = createBackdropClose(() => (renameCtx = null));
   const renameTargetBackdrop = createBackdropClose(() => (renameTarget = null));
   const closeProjectBackdrop = createBackdropClose(() => (closeProjectState = null));
@@ -201,7 +206,7 @@
         {#key confirm}<TemplatePreview {...confirm.trial} expected={confirm.expected} />{/key}
       {/if}
       <div class="mini-actions">
-        <button class="btn ghost" onclick={() => (confirmState = null)}>取消</button>
+        <button class="btn ghost" onclick={cancelConfirm}>取消</button>
         <button
           class="btn {confirm.danger ? 'danger' : 'primary'}"
           onclick={() => {

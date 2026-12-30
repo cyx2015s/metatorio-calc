@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { guardWindow } from "$lib/documents/exit.svelte";
   // Metatorio 主界面：紧凑布局，圆角卡片分区；游戏内物品一律图标按钮，
   // 一般操作一律文字按钮。
   import { onMount, tick } from "svelte";
@@ -312,6 +313,7 @@
   }
   let activityCatalogOpen = $state(false);
   const tabs = documentTabs();
+  guardWindow(() => runtime.exitReview());
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   const solve = $derived(runtime.solve);
@@ -1004,7 +1006,7 @@
   /** 全局快捷键：Ctrl/Cmd+K 命令面板；Ctrl/Cmd+S 保存；Ctrl/Cmd+F 或 / 搜索聚焦；
    *  [ / ] 折展左右栏；Ctrl/Cmd+Z 撤销；Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做。 */
   function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (tabs.current || tabs.confirmingExit || tabs.exiting || event.isComposing) return;
+    if (tabs.current || tabs.exit.question || tabs.exit.busy || event.isComposing) return;
     if (event.key === "Escape" && mechMenuOpen) {
       closeMenus();
       return;

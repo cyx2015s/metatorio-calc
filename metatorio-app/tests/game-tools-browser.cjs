@@ -170,7 +170,7 @@ async function verifyGameTools(browser, url) {
   await page.evaluate(() => window.gameWindow.request());
   const exit = page.getByRole('dialog',{name:'确认退出'});
   assert.equal(await exit.count(),0);
-  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), ['listen']);
+  assert.equal(await page.evaluate(() => window.gameWindow.closed), false);
   await page.evaluate(() => window.releaseWrite());
   await dialog.getByText('已应用修改',{exact:true}).waitFor();
   assert.deepEqual(JSON.parse(edits.at(-1).input),{'orientation/mixer@1':'mirror-east'});
@@ -444,7 +444,7 @@ async function verifyGameTools(browser, url) {
   await waitFor(()=>released.length===sessions.length);
   assert.deepEqual(downloads,['review-copy.metatorio']);
   assert.deepEqual(released,sessions);
-  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), Array(4).fill(['listen','unlisten']).flat());
+  assert.equal(await page.evaluate(() => window.gameWindow.closed), false);
   assert.deepEqual(errors,[]);
   await page.close();
 }

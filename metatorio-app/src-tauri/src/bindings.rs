@@ -60,6 +60,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
         dispatch,
         parse_linear_indicator,
         workspace_mounted,
+        prepare_workspace_exit,
         activity_loaders,
         configure_activity,
         evaluate_activity_catalog,

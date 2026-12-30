@@ -99,16 +99,17 @@ async function verifyIndependentGame(browser, url, standalone) {
   await page.evaluate(() => window.gameWindow.request());
   const exit = page.getByRole('dialog', {name:'确认退出'});
   await exit.getByText('原始 卡片.json', {exact:true}).waitFor();
+  await exit.getByText('另一个文档', {exact:true}).waitFor();
   await exit.getByRole('button', {name:'继续编辑'}).click();
   assert.equal(await dialog.getByLabel('或粘贴游戏文档').inputValue(), 'second document');
   await dialog.getByRole('button', {name:'关闭文档'}).click();
+  await dialog.getByRole('button', {name:'放弃修改', exact:true}).click();
   assert.equal(await name.inputValue(), '星河');
   await dialog.getByRole('button', {name:'关闭文档'}).click();
   // A system request cannot turn an existing modal discard into an exit.
   await page.evaluate(() => window.gameWindow.request());
   await page.getByRole('button', {name:'放弃修改', exact:true}).click();
   await dialog.waitFor({state:'detached'});
-  await page.waitForFunction(() => window.gameWindow.events.includes('unlisten'));
   await page.getByRole('button', {name:'打开游戏文档'}).click();
   await dialog.waitFor();
   assert.equal(await dialog.getByLabel('或粘贴游戏文档').inputValue(), '');
@@ -136,14 +137,12 @@ async function verifyIndependentGame(browser, url, standalone) {
     return window.gameWindow.request();
   });
   await exit.getByRole('button', {name:'放弃并退出'}).click();
-  await dialog.getByRole('alert').filter({hasText:'Close rejected'}).waitFor();
+  await page.getByRole('alert').filter({hasText:'Close rejected'}).waitFor();
   assert.equal(await name.inputValue(), '新星');
   await page.evaluate(() => window.gameWindow.request());
   await exit.getByRole('button', {name:'放弃并退出'}).click();
-  await dialog.waitFor({state:'detached'});
-  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), [
-    'listen', 'unlisten', 'listen', 'unlisten', 'close', 'listen', 'unlisten', 'close',
-  ]);
+  await page.waitForFunction(() => window.gameWindow.closed);
+  assert.equal(await page.evaluate(() => window.gameWindow.destroyed), false);
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -220,7 +219,9 @@ async function verifyDocumentWriters(browser, url) {
     }
   }
   assert.deepEqual(await page.evaluate(() => window.gameCalls), expected);
-  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), []);
+  // Browsing and downloading a clean document must not prompt on exit.
+  await page.evaluate(() => window.gameWindow.request());
+  await page.waitForFunction(() => window.gameWindow.closed);
   assert.deepEqual(errors, []);
   await page.close();
 }

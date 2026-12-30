@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
   import { documents, loadGames, nativeGames } from "./session.svelte";
+  import { WindowExit } from "./exit.svelte";
   import { DocumentTabs } from "./tabs.svelte";
   import GameDocument from "./GameDocument.svelte";
 
   let { children, workspace }: { children?: Snippet; workspace?: () => Promise<boolean> } = $props();
+  const exit = new WindowExit();
   const tabs = new DocumentTabs();
   let mode = $state<"loading" | "workspace" | "independent" | "error">("loading");
   let error = $state("");
@@ -12,6 +14,7 @@
   async function start() {
     mode = "loading";
     try {
+      await exit.connect();
       // Only the mounted project editor subscribes to workspace events.
       // Both configurations use the very same document tabs and controls.
       if (children && workspace && await workspace()) {
@@ -52,7 +55,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="desk" inert={tabs.exiting}>
+<div class="desk" inert={exit.busy}>
   {#if tabs.items.length}
     <nav aria-label="已打开的文档" bind:this={nav}>
       {#if mode === "workspace"}
@@ -71,7 +74,9 @@
       <button class="new" title="在新标签打开游戏文档" onclick={() => tabs.add()}>＋ 打开文档</button>
     </nav>
   {/if}
-  {#if tabs.error}<p role="alert">{tabs.error}</p>{/if}
+  {#if exit.error}
+    <div role="alert">{exit.error} <button class="btn" onclick={() => (exit.error = "")}>知道了</button></div>
+  {/if}
 
   {#if mode === "workspace" && children}
     <div class="page" hidden={!!tabs.current} inert={!!tabs.current}>
@@ -105,15 +110,16 @@
   {/each}
 </div>
 
-{#if tabs.confirmingExit}
-  <dialog class="confirm" aria-label="确认退出" use:show
-    oncancel={e => { e.preventDefault(); tabs.confirmingExit = false; }}>
-    <h3>放弃修改并关闭窗口？</h3>
-    <p>以下文档仍有修改或未应用的草稿。请先下载需要保留的副本。</p>
-    <ul>{#each tabs.dirty as tab (tab.id)}<li>{tab.pane?.title}</li>{/each}</ul>
+{#if exit.question}
+  {@const question = exit.question}
+  <dialog class="confirm" aria-label={question.updating ? "确认更新" : "确认退出"} use:show
+    oncancel={e => { e.preventDefault(); question.answer(false); }}>
+    <h3>{question.updating ? "放弃修改并安装更新？" : "放弃修改并关闭窗口？"}</h3>
+    <p>以下内容有未保存的修改或未应用的草稿。要保留这些内容，请先继续编辑，保存项目或下载副本。</p>
+    <ul>{#each question.unsaved as title}<li>{title}</li>{/each}</ul>
     <footer>
-      <button class="btn primary" onclick={() => (tabs.confirmingExit = false)}>继续编辑</button>
-      <button class="btn" onclick={() => tabs.exit()}>放弃并退出</button>
+      <button class="btn primary" onclick={() => question.answer(false)}>继续编辑</button>
+      <button class="btn" onclick={() => question.answer(true)}>{question.updating ? "放弃并更新" : "放弃并退出"}</button>
     </footer>
   </dialog>
 {/if}

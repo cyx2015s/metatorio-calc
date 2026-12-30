@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
+  import { guardWindow } from "./exit.svelte";
   import { documentTabs, type DocumentTab } from "./tabs.svelte";
   import type { GameDocumentEdit, GameQuery, Value } from "$lib/runtime/game-bindings";
   import { documents, nativeGames } from "./session.svelte";
@@ -48,6 +49,7 @@
   let editor = $state<GameArguments>();
   let form = $state.raw<Value>();
   let pending = $state(false);
+  let pasted = $state(false);
   let proposal = $state.raw<(() => void) | null>(null);
   let proposalText = $state("");
   let feedback = $state("");
@@ -86,8 +88,14 @@
     phase = null;
   }
 
+  function closeTab() {
+    if (!pasted) return leave(close);
+    proposalText = "这份粘贴的原文还没有打开。关闭文档会丢弃原文和本页的修改。";
+    proposal = close;
+  }
+
   function leave(action: () => void, dropDocument = true) {
-    if (writing || tabs.exiting || proposal) return;
+    if (writing || tabs.exit.busy || proposal) return;
     if (pending || (dropDocument && ticket?.modified)) {
       proposalText = dropDocument && ticket?.modified
         ? "修改只保留在这个窗口。离开会丢弃当前副本和历史，请先下载需要保留的内容。"
@@ -103,7 +111,6 @@
 
   function release() {
     stop();
-    void tabs.release(tab).catch(() => {});
     if (ticket) void closeGameDocument(ticket.session).catch(() => {});
     ticket = null;
     openedExample = false;
@@ -112,10 +119,10 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.isComposing || proposal || tabs.confirmingExit || tabs.exiting || event.defaultPrevented) return;
+    if (event.isComposing || proposal || tabs.exit.question || tabs.exit.busy || event.defaultPrevented) return;
     if (event.key === "Escape" && !event.repeat) {
       event.preventDefault();
-      leave(close);
+      closeTab();
       return;
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -140,13 +147,17 @@
   untrack(() => {
     tab.pane = {
       get title() { return filename && !openedExample ? filename : game?.label ?? gameId; },
-      get modified() { return pending || !!ticket?.modified; },
+      get modified() { return pending || !!ticket?.modified || pasted; },
       get busy() { return !!phase; },
-      get writing() { return writing; },
-      get confirming() { return !!proposal; },
-      stop, keydown, showError(message) { error = message; },
+      keydown,
     };
   });
+
+  guardWindow(() => ({
+    unsaved: tab.pane?.modified ? [tab.pane.title] : [],
+    writing: writing || phase === "saving",
+    confirming: !!proposal,
+  }));
 
   function acceptLeave() {
     const action = proposal;
@@ -203,6 +214,7 @@
       if (job !== id) return;
       source = text;
       filename = file.name;
+      pasted = false;
     });
   }
 
@@ -212,6 +224,7 @@
       const current = await openGameDocument(id, gameId, input, selection.argumentText(), directory);
       if (job === id) {
         ticket = current;
+        if (ticket && input !== null) pasted = false;
         openedExample = !!current && input === null;
         if (ticket && service?.write === "editor" && !unavailable) await loadForm(id);
       } else if (current) await closeGameDocument(current.session);
@@ -222,8 +235,6 @@
     if (!ticket || service?.write !== "editor" || unavailable) return;
     const session = ticket.session;
     const reply = await queryGameDocument(id, session, service.id, provider || null, "{}");
-    if (job !== id || ticket?.session !== session) return;
-    await tabs.protect(tab);
     if (job === id && ticket?.session === session) {
       // Only the form schema enters JS. Native documents and actual edits
       // stay text, including decimal strings and file identifiers.
@@ -236,10 +247,6 @@
     if (origin && (origin !== response || origin.session !== ticket.session || pending)) return;
     const session = ticket.session;
     void run("writing", async id => {
-      // A result can offer an edit before a form has ever been opened.
-      await tabs.protect(tab);
-      // Until the close guard is ready there is no host job to cancel.
-      if (cancelling || ticket?.session !== session || job !== id) return;
       const next = await editGameDocument(id, session, edit);
       if (ticket?.session !== session) {
         await closeGameDocument(next.session);
@@ -302,7 +309,7 @@
     <header>
       <h2>{game?.label ?? "游戏文档"}</h2>
       <span>{pending ? "待应用" : ticket?.modified ? "已修改" : editable ? "可编辑" : writable ? "可下载副本" : "只读"}</span>
-      <button class="btn ghost" aria-label="关闭文档" title="关闭此文档（Esc）" disabled={writing} onclick={() => leave(close)}>×</button>
+      <button class="btn ghost" aria-label="关闭文档" title="关闭此文档（Esc）" disabled={writing} onclick={closeTab}>×</button>
     </header>
     {#if game?.document}
       <div class="columns">
@@ -328,7 +335,7 @@
             {:else}
               <label>或粘贴游戏文档
                 <textarea disabled={!!phase} rows="8" spellcheck="false" value={source}
-                  oninput={e => { source = e.currentTarget.value; clearResult(); }}></textarea>
+                  oninput={e => { source = e.currentTarget.value; pasted = !!source; clearResult(); }}></textarea>
               </label>
             {/if}
           {/if}

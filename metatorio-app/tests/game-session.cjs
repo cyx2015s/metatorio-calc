@@ -12,7 +12,7 @@ function gameSession(page, binary, args, options) {
   };
 }
 
-async function installGameSession(page, invoke, {standalone = true} = {}) {
+async function installGameSession(page, invoke, {standalone = true, pauseConnect = false} = {}) {
   await page.exposeFunction('gameSessionInvoke', invoke);
   await page.addInitScript(standalone => {
     window.__TAURI_INTERNALS__ = {
@@ -23,7 +23,7 @@ async function installGameSession(page, invoke, {standalone = true} = {}) {
       },
     };
   }, standalone);
-  await mockGameWindow(page);
+  await mockGameWindow(page, {pauseConnect});
 }
 
 module.exports = {gameSession, installGameSession};

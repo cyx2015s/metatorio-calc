@@ -330,6 +330,25 @@ fn workspace_mounted(host: HostState<'_>) -> bool {
     host.state().has_workspace()
 }
 
+// The resource owns the pause until process exit. A failed close or
+// installation releases this exact handle via the standard resource API.
+struct WorkspaceExit {
+    _hold: metatorio_shell::app::WorkspaceExit,
+}
+impl tauri::Resource for WorkspaceExit {}
+
+#[tauri::command]
+#[specta::specta]
+fn prepare_workspace_exit(
+    app: AppHandle,
+    host: HostState<'_>,
+    expected: metatorio_shell::app::DocumentCursor,
+    dirty: Vec<ProjectId>,
+) -> Result<u32, String> {
+    let hold = host.state().prepare_workspace_exit(&expected, &dirty)?;
+    Ok(app.resources_table().add(WorkspaceExit { _hold: hold }))
+}
+
 #[tauri::command]
 #[specta::specta]
 fn activity_loaders(

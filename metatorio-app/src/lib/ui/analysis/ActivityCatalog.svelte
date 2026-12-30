@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { guardWindow } from "$lib/documents/exit.svelte";
   import { onDestroy, onMount } from "svelte";
   import {
     activityLoaders, cancelAnalysis, configureActivity, evaluateActivityCatalog,
@@ -74,6 +75,11 @@
   // reached disk. Redo entries are also lost when the session closes.
   const hasEdits = $derived(!!original || history.length > 1 || !!editor?.changes.length);
   const dirty = $derived(hasEdits || !!repair?.changes.length);
+  guardWindow(() => ({
+    unsaved: dirty ? ["外部生产模型"] : [],
+    writing: phase === "editing" || phase === "packing",
+    confirming: !!confirmation,
+  }));
   const canSolve = $derived(!phase && !review && !editor && !candidate && method !== "" && loaded?.loader === loader &&
     (preview?.model.fidelity === "exact" || (approximate && accepted)));
   const rowUnits = $derived(new Map(preview?.rows.map(row => [row.id, row.unit])));

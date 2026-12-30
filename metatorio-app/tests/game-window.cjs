@@ -1,17 +1,16 @@
 // Exercise the installed Tauri JS close-request handler, including its
 // automatic destroy() fallback. Only the native window side is simulated.
-async function mockGameWindow(page) {
-  await page.addInitScript(() => {
+async function mockGameWindow(page, {pauseConnect = false} = {}) {
+  await page.addInitScript(pauseConnect => {
     const api = window.__TAURI_INTERNALS__;
     const invoke = api.invoke.bind(api);
     const callback = api.transformCallback?.bind(api);
     const callbacks = new Map(), listeners = new Map();
     const event = 'tauri://close-requested';
-    const events = [];
     api.metadata = { currentWindow: { label: 'main' } };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ ??= { unregisterListener() {} };
     window.gameWindow = {
-      events,
+      closed:false, destroyed:false,
       async request() {
         if (listeners.size !== 1) throw Error('Expected a single close guard');
         for (const [id, handler] of [...listeners]) await handler({ event, id, payload:null });
@@ -25,8 +24,10 @@ async function mockGameWindow(page) {
     api.invoke = async (cmd, args) => {
       if (cmd === 'plugin:event|listen' && args.event === event) {
         if (args.target.kind !== 'Window' || args.target.label !== 'main') throw Error('Wrong close target');
-        events.push('listen');
-        if (window.gameWindow.pauseListen) await window.gameWindow.pauseListen;
+        if (pauseConnect) {
+          await new Promise(resolve => { window.gameWindow.connect = resolve; });
+          pauseConnect = false;
+        }
         listeners.set(args.handler, callbacks.get(args.handler));
         return args.handler;
       }
@@ -34,22 +35,21 @@ async function mockGameWindow(page) {
         // Replaying close before the native listener is gone would recurse.
         await new Promise(resolve => setTimeout(resolve, 0));
         if (!listeners.delete(args.eventId)) throw Error('Unknown close listener');
-        events.push('unlisten');
         return;
       }
       if (cmd === 'plugin:window|close') {
         if (args.label !== 'main' || listeners.size) throw Error('Unsafe window close');
-        events.push('close');
         if (window.gameWindow.failClose) {
           window.gameWindow.failClose = false;
           throw Error('Close rejected');
         }
+        window.gameWindow.closed = true;
         return;
       }
-      if (cmd === 'plugin:window|destroy') { events.push('destroy'); return; }
+      if (cmd === 'plugin:window|destroy') { window.gameWindow.destroyed = true; return; }
       return invoke(cmd, args);
     };
-  });
+  }, pauseConnect);
 }
 
 module.exports = { mockGameWindow };
