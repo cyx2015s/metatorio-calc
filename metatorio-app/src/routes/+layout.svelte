@@ -3,7 +3,7 @@
   import { onMount, type Snippet } from "svelte";
   import { discoverDesktop } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte";
-  import DocumentWindow from "$lib/ui/DocumentWindow.svelte";
+  import DocumentWindow from "$lib/documents/DocumentWindow.svelte";
 
   let { children }: { children: Snippet } = $props();
 

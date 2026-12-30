@@ -167,7 +167,7 @@ cargo run -p metatorio-app --no-default-features --features dsp-tools,highs,taur
 
 ### 6.2 产品和游戏工作区
 
-- [通用会话](../crates/metatorio-games/src/document.rs)持有工作副本、修订及可用服务。Factorio 也提供可编辑的游戏入口。[主窗口](../metatorio-app/src/routes/+page.svelte)内可以创建不同游戏的文档页，复用同一个 [GameDocument](../metatorio-app/src/lib/ui/analysis/GameDocument.svelte)。独立精简窗口也使用该组件。隐藏的文档仍参加关闭检查。
+- [通用会话](../crates/metatorio-games/src/document.rs)持有工作副本、修订及可用服务。Factorio 也提供可编辑的游戏入口。[主窗口](../metatorio-app/src/routes/+page.svelte)内可以创建不同游戏的文档页，复用同一个 [GameDocument](../metatorio-app/src/lib/documents/GameDocument.svelte)。独立精简窗口也使用该组件。隐藏的文档仍参加关闭检查。
 - [产品组合](../crates/metatorio-bundle/Cargo.toml)允许只用 `catalog` 加有限模型，也可安装 Lua 适配器。一个适配器声明失败不应使其它游戏消失。选中游戏、可用提供者及正文所需能力分别校验。通用文档的选择器不能凭已安装的游戏列表猜测可编辑项。
 - 专用编辑器仍有单独的 Tauri 绑定和项目会话。使用旧工程工作区需要 Factorio 服务。通用页能打开 Factorio 文件，不会与另一编辑器共享一份可写内存。多个入口同时修改同一文件仍要处理保存冲突。还没有把图标、全量编辑画布及后台队列抽成可随意拼装的组件。
 

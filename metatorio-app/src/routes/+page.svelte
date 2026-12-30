@@ -26,7 +26,7 @@
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
   import AnalysisModal from "$lib/ui/analysis/AnalysisModal.svelte";
   import MachineReviewDialog, { type ReviewOwner } from "$lib/ui/MachineReviewDialog.svelte";
-  import { documentTabs } from "$lib/runtime/document-tabs.svelte";
+  import { documentTabs } from "$lib/documents/tabs.svelte";
   import ActivityCatalog from "$lib/ui/analysis/ActivityCatalog.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";

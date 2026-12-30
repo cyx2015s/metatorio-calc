@@ -1,7 +1,7 @@
 import "$lib/app.css";
 import { mount } from "svelte";
 import { applyThemeToDocument } from "$lib/runtime/theme-fonts";
-import DocumentWindow from "$lib/ui/DocumentWindow.svelte";
+import DocumentWindow from "$lib/documents/DocumentWindow.svelte";
 
 const followSystem = () => applyThemeToDocument("system");
 followSystem();

@@ -8,13 +8,12 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const entry = 'vite.games.config.js';
+// Copy the public document UI as a unit. Only these assets and platform
+// primitives may come from the main application's other directories.
 const sources = [
-  entry, 'src/games/index.html', 'src/games/main.ts', 'src/lib/app.css',
-  'src/lib/runtime/desktop-commands.ts', 'src/lib/runtime/documents.svelte.ts',
-  'src/lib/runtime/game-bindings.ts', 'src/lib/runtime/theme-fonts.ts',
-  'src/lib/ui/DocumentWindow.svelte', 'src/lib/ui/download.ts', 'src/lib/ui/input.ts',
-  'src/lib/ui/modal-backdrop.ts', 'src/lib/ui/analysis/GameTools.svelte',
-  'src/lib/ui/analysis/GameArguments.svelte', 'src/lib/ui/analysis/GameReport.svelte',
+  entry, 'src/games', 'src/lib/documents', 'src/lib/app.css',
+  'src/lib/runtime/desktop-commands.ts', 'src/lib/runtime/game-bindings.ts',
+  'src/lib/runtime/theme-fonts.ts', 'src/lib/ui/download.ts', 'src/lib/ui/input.ts',
 ];
 const packages = ['vite', 'svelte', '@sveltejs/vite-plugin-svelte', 'typescript', '@tauri-apps/api'];
 
@@ -36,7 +35,7 @@ try {
   for (const name of sources) {
     const target = path.join(sandbox, name);
     fs.mkdirSync(path.dirname(target), {recursive:true});
-    fs.copyFileSync(path.join(root, name), target);
+    fs.cpSync(path.join(root, name), target, {recursive:true});
   }
   // Reuse only these package trees at their installed versions, offline.
   const dependencies = {};

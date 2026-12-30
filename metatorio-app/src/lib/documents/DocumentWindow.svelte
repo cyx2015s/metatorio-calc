@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
-  import { documents, loadGames, nativeGames } from "$lib/runtime/documents.svelte";
-  import { DocumentTabs } from "$lib/runtime/document-tabs.svelte";
-  import GameDocument from "./analysis/GameDocument.svelte";
+  import { documents, loadGames, nativeGames } from "./session.svelte";
+  import { DocumentTabs } from "./tabs.svelte";
+  import GameDocument from "./GameDocument.svelte";
 
   let { children, workspace }: { children?: Snippet; workspace?: () => Promise<boolean> } = $props();
   const tabs = new DocumentTabs();

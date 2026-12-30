@@ -10,6 +10,9 @@ export default defineConfig({
   root: local("./src/games"),
   base: "./",
   publicDir: false,
+  // An embedder has no SvelteKit tsconfig. Keep the tab/session classes'
+  // field initialization semantics identical in both builds.
+  esbuild: { tsconfigRaw: { compilerOptions: { useDefineForClassFields: true } } },
   cacheDir: local("./node_modules/.vite-games"),
   resolve: { alias: { $lib: local("./src/lib") } },
   plugins: [

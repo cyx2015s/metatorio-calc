@@ -1,7 +1,7 @@
 import { SvelteMap } from "svelte/reactivity";
 import { workspaceMounted } from "./client";
-import { installedGame, loadGames } from "./documents.svelte";
-export { nativeGames } from "./documents.svelte";
+import { installedGame, loadGames } from "$lib/documents/session.svelte";
+export { nativeGames } from "$lib/documents/session.svelte";
 
 // Window-local display choices, never serialized into a project.
 const choices = new SvelteMap<string, string>();

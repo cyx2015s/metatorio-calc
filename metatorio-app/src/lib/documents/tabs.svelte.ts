@@ -1,7 +1,7 @@
 import { getContext, setContext } from "svelte";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import type { InitialGame } from "./game-bindings";
+import type { InitialGame } from "$lib/runtime/game-bindings";
 
 // A tab owns its native session, query, history and draft. The frame reads
 // these getters directly, including while the visible tab is a project.

@@ -79,7 +79,7 @@
 | 接收器关闭，求解不计插件效果与塔占地，采购却照买 | [同一组开关](../crates/metatorio-core/src/modules.rs)供校验、展开、规划、预览和前沿分析使用。只有存在停用配置才附加信息，清单复用现有批量预览。原配置保留可编辑。每工序正负荷都向上取整，`1.0000005` 台不再少买一台。按地点、品质和实际机内、塔内装配分别对账。缺失预览单独提示 |
 | 两种插件、两个品质共用译名，分析显示一种插件装了 4 枚 | [安装量](../metatorio-app/src/lib/mechanics/inventory.ts)按原型及品质合并。编辑器、备料与分析使用同一分组，冲突时追加原始标识。核对机内数量 2、1、1 和塔内数量 1、2 |
 | 将铁板的译名人为设为 `steam`，或注册仅分隔符有别的物品，原来的检索结果首项可能劫持订单 | [MCP](mcp-design.md)先认原始 ID，别名必须唯一。省略类型仍有歧义时拒绝，用品质或温度指明种类。塔、插件、外供等类型化字段只接受原生 ID。排除列表未命中时普通物品不能冒充插件，仍可清理旧引用。[反例](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/identities.rs)验证拒绝无副作用、实际订单和独立重算 |
-| 组合命令安装红、绿、蓝，只启用蓝和红，两种工作台仍让用户选绿 | [原生](../crates/metatorio-native/src/games.rs)和 [Svelte](../metatorio-app/src/lib/ui/analysis/GameDocument.svelte)区分已安装清单和可用贡献。原生测试点选蓝色并验收独立命令实际返回。普通的非组合服务保留显式选择 |
+| 组合命令安装红、绿、蓝，只启用蓝和红，两种工作台仍让用户选绿 | [原生](../crates/metatorio-native/src/games.rs)和 [Svelte](../metatorio-app/src/lib/documents/GameDocument.svelte)区分已安装清单和可用贡献。原生测试点选蓝色并验收独立命令实际返回。普通的非组合服务保留显式选择 |
 
 ### 第三方设备能否从编辑走到交付
 

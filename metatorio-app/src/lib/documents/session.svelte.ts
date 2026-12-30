@@ -1,5 +1,5 @@
-import { commands } from "./game-bindings";
-import { desktopCommands } from "./desktop-commands";
+import { commands } from "$lib/runtime/game-bindings";
+import { desktopCommands } from "$lib/runtime/desktop-commands";
 
 export const documents = desktopCommands(commands);
 type Discovery = Awaited<ReturnType<typeof documents.gameCapabilities>>;

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
-  import { documentTabs, type DocumentTab } from "$lib/runtime/document-tabs.svelte";
+  import { documentTabs, type DocumentTab } from "./tabs.svelte";
   import type { GameDocumentEdit, GameQuery, Value } from "$lib/runtime/game-bindings";
-  import { documents, nativeGames } from "$lib/runtime/documents.svelte";
-  import { downloadFile } from "../download";
-  import { decodeExtension } from "../input";
+  import { documents, nativeGames } from "./session.svelte";
+  import { downloadFile } from "$lib/ui/download";
+  import { decodeExtension } from "$lib/ui/input";
   import GameArguments from "./GameArguments.svelte";
   import GameReport from "./GameReport.svelte";
 

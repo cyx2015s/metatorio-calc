@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { GameQuery } from "$lib/runtime/game-bindings";
-  import { downloadFile } from "../download";
+  import { downloadFile } from "$lib/ui/download";
 
   // Keep the exact receipt opaque. Re-parsing a solver result on the UI
   // thread costs memory and can silently round native document identifiers.
