@@ -96,6 +96,7 @@ fn synthetic_quality_store() -> PrototypeStore {
                 "crafting_speed": 0.75,
                 "crafting_categories": ["electronics"],
                 "module_slots": 2,
+                "allowed_effects": ["speed","quality"],
                 "energy_usage": "150kW",
                 "energy_source": { "type": "electric", "usage_priority": "secondary-input" }
             }

@@ -19,10 +19,7 @@ pub use crate::temp_flow::PhysicalFlows;
 use crate::temp_flow::{ActivityFlow, Balance, FlowSink};
 use crate::{NORMAL_QUALITY, Temperature};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore, SciencePack};
-use metatorio_data::types::{
-    BoilerMode, Effect, EffectType, EffectTypeLimitation, EnergyAmount, EnergySource, Ingredient,
-    Product,
-};
+use metatorio_data::types::{BoilerMode, Effect, EnergyAmount, EnergySource, Ingredient, Product};
 use metatorio_data::{
     AccumulatorComponent, BoilerComponent, CraftingMachineComponent, EntityComponent,
     FusionGeneratorComponent, FusionReactorComponent, GeneratorComponent, ItemComponent,
@@ -356,8 +353,7 @@ fn machine_effects(
     let base = receiver.base_effect.unwrap_or_default();
     let mut total = effects + base;
     if effects.quality != 0. && base.quality != 0. {
-        // A disallowed positive bonus was already discarded. Otherwise
-        // include any remainder that becomes visible after cancellation.
+        // Include any remainder that becomes visible after cancellation.
         total.quality = (raw + base).total().quality;
     }
     let mut result = total.clamped();
@@ -387,48 +383,8 @@ fn machine_effects(
     result
 }
 
-fn restrict_effect(
-    mut effect: Effect,
-    machine_allowed: Option<&EffectTypeLimitation>,
-    recipe: Option<&RecipeComponent>,
-) -> Effect {
-    let allowed = |kind: EffectType, recipe_allowed: bool| {
-        recipe_allowed && machine_allowed.is_none_or(|limits| limits[kind])
-    };
-    if !allowed(
-        EffectType::Consumption,
-        recipe.is_none_or(|recipe| recipe.allow_consumption),
-    ) {
-        effect.consumption = effect.consumption.max(0.0);
-    }
-    if !allowed(
-        EffectType::Speed,
-        recipe.is_none_or(|recipe| recipe.allow_speed),
-    ) {
-        effect.speed = effect.speed.min(0.0);
-    }
-    if !allowed(
-        EffectType::Productivity,
-        recipe.is_none_or(|recipe| recipe.allow_productivity),
-    ) {
-        effect.productivity = 0.0;
-    }
-    if !allowed(
-        EffectType::Pollution,
-        recipe.is_none_or(|recipe| recipe.allow_pollution),
-    ) {
-        effect.pollution = effect.pollution.max(0.0);
-    }
-    if !allowed(
-        EffectType::Quality,
-        recipe.is_none_or(|recipe| recipe.allow_quality),
-    ) {
-        effect.quality = effect.quality.min(0.0);
-    }
-    effect
-}
-
-/// Apply the craft's and the machine's effect limits in simulation order.
+/// Combine admitted modules with intrinsic effects, limits and research.
+/// Filtering after summation would transfer penalties from rejected modules.
 /// Accept a precomputed raw module sum so candidate deduplication uses the
 /// exact same transformation as physical expansion.
 pub fn recipe_effects(
@@ -437,7 +393,7 @@ pub fn recipe_effects(
     technology_productivity: f64,
     raw: ModuleEffects,
 ) -> Effect {
-    let mut effects = restrict_effect(raw.total(), machine.allowed_effects.as_ref(), Some(recipe));
+    let mut effects = raw.total();
     effects.pollution += recipe.emissions_multiplier - 1.0;
     let mut effects = machine_effects(
         effects,
@@ -455,7 +411,7 @@ pub fn mining_effects(
     mining_productivity: f64,
     raw: ModuleEffects,
 ) -> Effect {
-    let effects = restrict_effect(raw.total(), machine.allowed_effects.as_ref(), None);
+    let effects = raw.total();
     let research = if machine.uses_force_mining_productivity_bonus {
         mining_productivity
     } else {
@@ -582,9 +538,8 @@ impl Operation for operands::Mining<'_> {
         let fuel = fuel.as_ref();
         let machine_record = ctx.prototype.entity(&device.id)?;
         let machine = machine_record.component::<MiningDrillComponent>()?;
-        crate::modules::ModuleHost::Drill(machine)
-            .check_installed(ctx.prototype, device, modules)
-            .ok()?;
+        let host = crate::modules::ModuleHost::Drill(machine);
+        host.check_installed(ctx.prototype, device, modules).ok()?;
         let resource = ctx
             .prototype
             .entity(deposit)?
@@ -599,7 +554,7 @@ impl Operation for operands::Mining<'_> {
         let effects = mining_effects(
             machine,
             ctx.game.mining_productivity,
-            modules.combined_effect(ctx, None, machine.effect_receiver.as_ref()),
+            modules.combined_effect(ctx, &device.id, host),
         );
         let drain_rate = machine.resource_drain_rate_percent.unwrap_or(100) as f64 / 100.0
             * quality_by_level(ctx, machine_quality)
@@ -627,7 +582,7 @@ impl Operation for operands::Mining<'_> {
             -scale * drain_rate,
         );
 
-        let module_consumption = modules.get_consumption_for(ctx, machine.effect_receiver.as_ref());
+        let module_consumption = modules.beacon_watts(ctx, host);
         if module_consumption > 0.0 {
             temp.add(DualVar::Electricity, -module_consumption);
         }

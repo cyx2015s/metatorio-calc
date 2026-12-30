@@ -46,16 +46,16 @@ fn with_planning(
             "slow":{"results":out,"energy_required":1,"allow_speed":false}
         },
         "assembling-machine":{
-            "free":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
+            "free":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,"allowed_effects":["speed"],
                 "quality_affects_module_slots":true,"energy_source":{"type":"void"}},
-            "restricted":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
+            "restricted":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,"allowed_effects":["speed"],
                 "allowed_module_categories":["other"],"energy_source":{"type":"void"}},
-            "override":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
+            "override":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,"allowed_effects":["speed"],
                 "quality_affects_module_slots":true,"module_slots_quality_bonus":{"rare":0},"energy_source":{"type":"void"}}
         },
         "beacon":{
-            "tower":{"module_slots":1,"quality_affects_module_slots":true,"distribution_effectivity":1},
-            "reserved":{"module_slots":2,"distribution_effectivity":1,"allowed_module_categories":["other"]},
+            "tower":{"module_slots":1,"allowed_effects":["speed"],"quality_affects_module_slots":true,"distribution_effectivity":1},
+            "reserved":{"module_slots":2,"allowed_effects":["speed"],"distribution_effectivity":1,"allowed_module_categories":["other"]},
             "none":{"module_slots":0,"distribution_effectivity":1},
             "legacy":{"energy_usage":"6kW","energy_source":{"type":"electric"},"distribution_effectivity":1}
         },
@@ -156,8 +156,8 @@ fn capacities_are_quality_aware_and_towers_cannot_borrow_slots_from_neighbours()
         "1 槽",
     );
     let with = |towers| installed(recipe("restricted", "plain"), config(0, towers));
-    // Both towers can send effects, even though this machine does not
-    // accept the same module in its internal slots.
+    // The towers accept this module. The receiver filters the broadcast
+    // without making the stored tower configurations invalid.
     assert!(expanded(&with(vec![
         beacon("tower", 1),
         beacon("tower", 1)

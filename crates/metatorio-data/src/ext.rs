@@ -618,6 +618,31 @@ impl RocketSiloComponent {
 }
 
 impl ModuleComponent {
+    /// Decide whether the *whole* module participates. Beneficial effects
+    /// need permission. Penalties travel with an admitted module. Absent
+    /// category lists are open, explicit empty lists accept no categories.
+    pub fn fits(
+        &self,
+        categories: Option<&[String]>,
+        effects: EffectTypeLimitation,
+        recipe: Option<&RecipeComponent>,
+    ) -> bool {
+        use crate::types::EffectType::*;
+        let category = |list: &[String]| list.contains(&self.category);
+        let e = self.effect;
+        categories.is_none_or(category)
+            && recipe
+                .and_then(RecipeComponent::allowed_module_categories)
+                .is_none_or(category)
+            && (e.speed <= 0. || effects[Speed] && recipe.is_none_or(|r| r.allow_speed))
+            && (e.productivity <= 0.
+                || effects[Productivity] && recipe.is_none_or(|r| r.allow_productivity))
+            && (e.quality <= 0. || effects[Quality] && recipe.is_none_or(|r| r.allow_quality))
+            && (e.consumption >= 0.
+                || effects[Consumption] && recipe.is_none_or(|r| r.allow_consumption))
+            && (e.pollution >= 0. || effects[Pollution] && recipe.is_none_or(|r| r.allow_pollution))
+    }
+
     pub fn consumption_quality_multiplier(&self) -> f64 {
         self.consumption_quality_multiplier
             .unwrap_or(if self.effect.consumption < 0.0 {

@@ -499,7 +499,7 @@ mod tests {
             "module":{"gain":{"category":"boost","effect":{"speed":1.0}}},
             "recipe":{"plain":{"results":[{"type":"item","name":"part","amount":1}],"energy_required":1}},
             "assembling-machine":{"free":{"crafting_categories":["crafting"],"crafting_speed":1,
-                "module_slots":1,"energy_source":{"type":"void"}}}
+                "module_slots":1,"allowed_effects":["speed"],"energy_source":{"type":"void"}}}
         });
         let store = PrototypeStore::load(&raw).unwrap();
         assert!(store.quality_order().is_empty());

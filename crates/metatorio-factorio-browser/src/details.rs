@@ -91,6 +91,7 @@ pub fn details(
         detail.category = Some(detail.categories.join(", "));
         detail.energy_required = Some(recipe.energy_required);
         detail.maximum_productivity = Some(recipe.maximum_productivity);
+        detail.allowed_module_categories = recipe.allowed_module_categories.clone();
         detail.surface_conditions = recipe
             .surface_conditions
             .iter()
@@ -118,21 +119,16 @@ pub fn details(
     }
     if let Some(machine) = record.component::<CraftingMachineComponent>() {
         detail.crafting_speed = Some(machine.crafting_speed);
-        detail.allowed_module_categories = machine
-            .allowed_module_categories
-            .clone()
-            .unwrap_or_default();
+        detail.allowed_module_categories = machine.allowed_module_categories.clone();
         detail.energy_usage_j = Some(machine.energy_usage.amount);
         detail.categories = machine.crafting_categories.clone();
     }
     if let Some(drill) = record.component::<MiningDrillComponent>() {
         detail.categories = drill.resource_categories.clone();
-        detail.allowed_module_categories =
-            drill.allowed_module_categories.clone().unwrap_or_default();
+        detail.allowed_module_categories = drill.allowed_module_categories.clone();
     }
     if let Some(beacon) = record.component::<BeaconComponent>() {
-        detail.allowed_module_categories =
-            beacon.allowed_module_categories.clone().unwrap_or_default();
+        detail.allowed_module_categories = beacon.allowed_module_categories.clone();
     }
     if let Some(r#gen) = record.component::<GeneratorComponent>() {
         detail.effectivity = Some(r#gen.effectivity);

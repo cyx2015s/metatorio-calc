@@ -405,8 +405,8 @@ mod tests {
     fn tower_modules_use_the_current_group_not_the_machine_or_first_matching_name() {
         let store = PrototypeStore::load(&json!({
             "module":{"gain":{"category":"boost","effect":{"speed":1.0}}},
-            "assembling-machine":{"press":{"allowed_module_categories":["different"]}},
-            "beacon":{"wide":{"module_slots":2,"distribution_effectivity":1}}
+            "assembling-machine":{"press":{"allowed_effects":["speed"],"allowed_module_categories":["different"]}},
+            "beacon":{"wide":{"module_slots":2,"allowed_effects":["speed"],"distribution_effectivity":1}}
         }))
         .unwrap();
         let mut recipe = RecipeMechanic {

@@ -196,7 +196,16 @@
       <div class="facts">
         {#if detail.categories?.length}<span>类别</span><strong><RichText text={detail.categories.map(id=>runtime.richName(kind === "resource" || kind === "mining-machine" ? "resource-category" : "recipe-category", id)).join(" / ")} /></strong>{/if}
         {#if detail.surface_conditions?.length}<span>表面条件</span><strong>{detail.surface_conditions.join("；")}</strong>{/if}
-        {#if detail.allowed_module_categories?.length}<span>允许插件类别</span><strong><RichText text={detail.allowed_module_categories.map(id=>runtime.richName("module-category",id)).join(" / ")} /></strong>{/if}
+        {#if detail.allowed_module_categories != null}
+          <span>允许插件类别</span>
+          <strong>
+            {#if detail.allowed_module_categories.length}
+              <RichText text={detail.allowed_module_categories.map(id=>runtime.richName("module-category",id)).join(" / ")} />
+            {:else}
+              无
+            {/if}
+          </strong>
+        {/if}
         {#if detail.uses_module_effects != null}<span>机器插件 / 插件塔</span><strong>{detail.uses_module_effects ? "接受" : "不接受"} / {detail.uses_beacon_effects !== false ? "接受" : "不接受"}</strong>{/if}
         {#if detail.fuel_categories?.length}<span>燃料类别</span><strong><RichText text={detail.fuel_categories.map(id=>runtime.richName("fuel-category",id)).join(" / ")} /></strong>{/if}
         {#if detail.burner_fuel_categories?.length}<span>可用燃料</span><strong><RichText text={detail.burner_fuel_categories.map(id=>runtime.richName("fuel-category",id)).join(" / ")} /></strong>{/if}

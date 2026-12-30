@@ -80,11 +80,11 @@ fn towers() -> Runtime {
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2,"beacon_module_slots_bonus":1}},
         "planet":{"nauvis":{}},
         "recipe":{"plate":{"categories":["pressing"]}},
-        "assembling-machine":{"stamper":{"crafting_categories":["pressing"],"crafting_speed":1}},
+        "assembling-machine":{"stamper":{"crafting_categories":["pressing"],"crafting_speed":1,"allowed_effects":["speed"]}},
         "module":{"gain":{"category":"boost","effect":{"speed":1.0}}},
         "beacon":{
-            "wide":{"module_slots":2,"distribution_effectivity":1},
-            "slim":{"module_slots":1,"quality_affects_module_slots":true,"distribution_effectivity":1}
+            "wide":{"module_slots":2,"allowed_effects":["speed"],"distribution_effectivity":1},
+            "slim":{"module_slots":1,"allowed_effects":["speed"],"quality_affects_module_slots":true,"distribution_effectivity":1}
         }
     })).unwrap();
     rt.install_context("demo".into(), store).unwrap();
@@ -426,7 +426,7 @@ fn replacing_a_module_name_preserves_a_retired_grade_until_explicit_repair() {
     let store = PrototypeStore::load(&json!({
         "quality":{"normal":{"next":"rare"},"rare":{"level":2}},
         "recipe":{"plate":{"categories":["pressing"]}},
-        "assembling-machine":{"press":{"crafting_categories":["pressing"],"crafting_speed":1,"module_slots":1}},
+        "assembling-machine":{"press":{"crafting_categories":["pressing"],"crafting_speed":1,"module_slots":1,"allowed_effects":["speed"]}},
         "module":{"gain":{"category":"boost","effect":{"speed":1}}}
     })).unwrap();
     rt.install_context("demo".into(), store).unwrap();

@@ -305,7 +305,7 @@ fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missin
         "module":{"gain":{"category":"boost","effect":{"speed":0.2}}},
         "recipe":{"first":{"results":output},"second":{"results":output}},
         "assembling-machine":{
-            "legacy":{"crafting_speed":2,"module_slots":1,"energy_source":{"type":"void"}},
+            "legacy":{"crafting_speed":2,"module_slots":1,"allowed_effects":["speed"],"energy_source":{"type":"void"}},
             "fixed":{"crafting_speed":1,"fixed_recipe":"first","energy_source":{"type":"void"}},
             "mill":{"crafting_speed":1,"crafting_categories":["crafting"],"energy_source":{"type":"void"}}
         },

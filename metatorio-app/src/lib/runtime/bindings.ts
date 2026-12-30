@@ -4175,8 +4175,8 @@ export type PrototypeDetail_Deserialize = {
 	ingredients: FlowAmount_Deserialize[],
 	results: FlowAmount_Deserialize[],
 	crafting_speed?: number | null,
-	/**  机器允许的插件类别（空 = 不限制）。 */
-	allowed_module_categories: string[],
+	/**  设备或配方允许的插件类别。未指定时不限制，显式空集不接受任何类别。 */
+	allowed_module_categories?: string[] | null,
 	/**  焦耳/刻（功率）；前端换算为 W。 */
 	energy_usage_j?: number | null,
 	/**  发电效率。 */
@@ -4245,8 +4245,8 @@ export type PrototypeDetail_Serialize = {
 	ingredients: FlowAmount_Serialize[],
 	results: FlowAmount_Serialize[],
 	crafting_speed: number | null,
-	/**  机器允许的插件类别（空 = 不限制）。 */
-	allowed_module_categories: string[],
+	/**  设备或配方允许的插件类别。未指定时不限制，显式空集不接受任何类别。 */
+	allowed_module_categories: string[] | null,
 	/**  焦耳/刻（功率）；前端换算为 W。 */
 	energy_usage_j: number | null,
 	/**  发电效率。 */

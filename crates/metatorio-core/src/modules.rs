@@ -2,81 +2,12 @@
 //! Tower interference is checked separately at the receiving machine.
 use crate::{BeaconConfig, IdWithQuality, ModuleConfig};
 use metatorio_data::{
-    BeaconComponent, CraftingMachineComponent, EffectReceiver, MiningDrillComponent,
-    ModuleComponent, QualityComponent, RecipeComponent,
+    BeaconComponent, CraftingMachineComponent, MiningDrillComponent, ModuleComponent,
+    QualityComponent, RecipeComponent,
     store::{PrototypeGroup, PrototypeStore},
-    types::{EffectType, EffectTypeLimitation},
+    types::EffectTypeLimitation,
 };
 use std::borrow::Cow;
-
-/// 配方/机器的插件类别与效果限制（复刻 egui collect_module_limitations）。
-///
-/// 规则：
-/// - 机器或配方的 `allowed_module_categories` 非空时必须包含
-///   插件类别（空/None = 全部支持）；
-/// - `machine_allowed_effects`（allowed_effects）：插件**正面**效果属性
-///   必须被机器允许。正面方向按效果类型区分：速度/产能/品质越高越好
-///   （> 0 触发鉴权），污染/能耗越低越好（< 0 即降低污染/能耗才是正面，
-///   触发鉴权）。反向效果（如品质惩罚、增加能耗）不限制；配方机制还
-///   叠加配方的 allow_speed/allow_productivity/... 开关。
-///
-/// 自动规划枚举与机制卡手动插件选择共用此鉴权。
-pub fn module_allowed(
-    module: &ModuleComponent,
-    machine_categories: &Option<Vec<String>>,
-    machine_allowed_effects: &Option<EffectTypeLimitation>,
-    recipe: Option<&RecipeComponent>,
-) -> bool {
-    let excludes =
-        |categories: &Vec<String>| !categories.is_empty() && !categories.contains(&module.category);
-    if machine_categories.as_ref().is_some_and(excludes)
-        || recipe
-            .and_then(|r| r.allowed_module_categories.as_ref())
-            .is_some_and(excludes)
-    {
-        return false;
-    }
-    let recipe_allowed = |kind: EffectType, recipe_allow: bool| {
-        recipe_allow && machine_allowed_effects.is_none_or(|limits| limits[kind])
-    };
-    let effect = &module.effect;
-    if effect.speed > 0.0
-        && !recipe_allowed(EffectType::Speed, recipe.is_none_or(|r| r.allow_speed))
-    {
-        return false;
-    }
-    if effect.productivity > 0.0
-        && !recipe_allowed(
-            EffectType::Productivity,
-            recipe.is_none_or(|r| r.allow_productivity),
-        )
-    {
-        return false;
-    }
-    if effect.quality > 0.0
-        && !recipe_allowed(EffectType::Quality, recipe.is_none_or(|r| r.allow_quality))
-    {
-        return false;
-    }
-    // 能耗/污染：正面 = 降低（< 0），即减能耗/减污染需要许可。
-    if effect.consumption < 0.0
-        && !recipe_allowed(
-            EffectType::Consumption,
-            recipe.is_none_or(|r| r.allow_consumption),
-        )
-    {
-        return false;
-    }
-    if effect.pollution < 0.0
-        && !recipe_allowed(
-            EffectType::Pollution,
-            recipe.is_none_or(|r| r.allow_pollution),
-        )
-    {
-        return false;
-    }
-    true
-}
 
 /// Whether saved equipment participates in production on this receiver.
 /// A disabled channel can still have an editable, reusable loadout. This
@@ -90,15 +21,13 @@ pub struct ModuleReception {
 
 impl ModuleReception {
     pub fn on(store: &PrototypeStore, machine: &str) -> Self {
-        Self::of(machine_host(store, machine).and_then(ModuleHost::receiver))
+        machine_host(store, machine).map_or(Self::UNBOUND, ModuleHost::reception)
     }
 
-    pub fn of(receiver: Option<&EffectReceiver>) -> Self {
-        Self {
-            modules: receiver.is_none_or(|r| r.uses_module_effects),
-            beacons: receiver.is_none_or(|r| r.uses_beacon_effects),
-        }
-    }
+    const UNBOUND: Self = Self {
+        modules: true,
+        beacons: true,
+    };
 }
 
 impl crate::mechanic::MechanicComponents<'_> {
@@ -124,39 +53,38 @@ pub enum ModuleHost<'a> {
 }
 
 impl<'a> ModuleHost<'a> {
-    pub fn accepts(self, module: &ModuleComponent) -> bool {
+    fn allowed_effects(self) -> EffectTypeLimitation {
         match self {
-            Self::Crafting(m, recipe) => module_allowed(
-                module,
-                &m.allowed_module_categories,
-                &m.allowed_effects,
-                recipe,
-            ),
-            Self::Drill(m) => module_allowed(
-                module,
-                &m.allowed_module_categories,
-                &m.allowed_effects,
-                None,
-            ),
-            Self::Beacon(m) => module_allowed(
-                module,
-                &m.allowed_module_categories,
-                &m.allowed_effects,
-                None,
-            ),
+            Self::Crafting(m, _) => m.allowed_effects(),
+            Self::Drill(m) => m.allowed_effects(),
+            Self::Beacon(m) => m.allowed_effects(),
         }
     }
 
-    pub fn receiver(self) -> Option<&'a EffectReceiver> {
-        match self {
+    /// Installation checks the slots' owner. For a broadcast check the
+    /// receiving machine (and recipe) separately, once per module kind.
+    pub fn accepts(self, module: &ModuleComponent) -> bool {
+        let (categories, recipe) = match self {
+            Self::Crafting(m, recipe) => (m.allowed_module_categories(), recipe),
+            Self::Drill(m) => (m.allowed_module_categories(), None),
+            Self::Beacon(m) => (m.allowed_module_categories(), None),
+        };
+        module.fits(categories, self.allowed_effects(), recipe)
+    }
+
+    /// Empty effect masks disconnect the receiver. Zero physical slots
+    /// alone do not. A connected receiver can still filter every module.
+    pub fn reception(self) -> ModuleReception {
+        let receiver = match self {
             Self::Crafting(m, _) => m.effect_receiver.as_ref(),
             Self::Drill(m) => m.effect_receiver.as_ref(),
             Self::Beacon(_) => None,
+        };
+        let active = self.allowed_effects().contains(&true);
+        ModuleReception {
+            modules: active && receiver.is_none_or(|r| r.uses_module_effects),
+            beacons: active && receiver.is_none_or(|r| r.uses_beacon_effects),
         }
-    }
-
-    pub fn reception(self) -> ModuleReception {
-        ModuleReception::of(self.receiver())
     }
 
     pub fn slots(self, store: &PrototypeStore, quality: &str) -> usize {
@@ -362,7 +290,7 @@ impl ModuleConfig {
         machine: &str,
     ) -> impl Iterator<Item = &BeaconConfig> {
         let enabled = if self.beacons.is_empty() {
-            ModuleReception::of(None)
+            ModuleReception::UNBOUND
         } else {
             ModuleReception::on(store, machine)
         };

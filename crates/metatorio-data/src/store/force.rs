@@ -14,8 +14,8 @@ pub enum Retired {
     ReferenceOnly,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ScriptedBeacon(pub crate::types::Effect);
+#[derive(Debug, Clone)]
+pub struct ScriptedBeacon(pub crate::ModuleComponent);
 #[derive(Clone, Default)]
 struct Channels(Vec<(usize, Vec<String>)>);
 #[derive(Clone, Default)]
@@ -46,12 +46,12 @@ impl PrototypeCatalog {
                 self.retire(id, Retired::ScriptOnly);
             }
         }
-        for (name, effect) in profile.scripted {
+        for (name, module) in profile.scripted {
             let id = self
                 .entity(&name)
                 .ok_or_else(|| format!("缺少效果接收器 {name}"))?
                 .id();
-            self.world.insert(id, ScriptedBeacon(effect));
+            self.world.insert(id, ScriptedBeacon(module));
         }
         for (i, policy) in limits.channels.into_iter().enumerate() {
             for (name, channels) in policy.channels {
@@ -114,9 +114,9 @@ impl PrototypeCatalog {
         self.retired(Group::Recipe, name).is_some()
     }
 
-    pub fn scripted_beacon_effect(&self, machine: &str) -> Option<crate::types::Effect> {
+    pub fn scripted_beacon_module(&self, machine: &str) -> Option<&crate::ModuleComponent> {
         self.profile?;
-        Some(self.entity(machine)?.component::<ScriptedBeacon>()?.0)
+        Some(&self.entity(machine)?.component::<ScriptedBeacon>()?.0)
     }
 }
 

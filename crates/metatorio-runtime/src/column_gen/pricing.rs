@@ -522,18 +522,15 @@ pub(super) fn enumerate_cached<'s>(
                 .iter()
                 .map(|m| module_effect(ctx, m).unwrap_or_default())
                 .collect();
-            let (receiver, bonus) = match family.operation {
-                Operation::Recipe { machine, .. } => (
-                    machine.effect_receiver.as_ref(),
-                    ctx.game
-                        .recipe_productivity
-                        .get(family.name)
-                        .copied()
-                        .unwrap_or_default(),
-                ),
-                Operation::Mining(drill) => {
-                    (drill.effect_receiver.as_ref(), ctx.game.mining_productivity)
-                }
+            let host = family.operation.host();
+            let bonus = match family.operation {
+                Operation::Recipe { .. } => ctx
+                    .game
+                    .recipe_productivity
+                    .get(family.name)
+                    .copied()
+                    .unwrap_or_default(),
+                Operation::Mining(_) => ctx.game.mining_productivity,
             };
             // Recompute only affected families. Exclude *before* deduplication:
             // another physical module with identical effects can still be used.
@@ -555,8 +552,8 @@ pub(super) fn enumerate_cached<'s>(
                 let mut beacon_effects = Vec::new();
                 ModuleConfig::visit_beacon_effects(
                     ctx,
-                    Some(&family.machine.id),
-                    receiver,
+                    &family.machine.id,
+                    host,
                     beacons,
                     |effect| beacon_effects.push(effect),
                 );

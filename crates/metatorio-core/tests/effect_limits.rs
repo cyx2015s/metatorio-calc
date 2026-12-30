@@ -253,3 +253,95 @@ fn metered_working_power_changes_but_drain_does_not() {
         }
     }
 }
+
+#[test]
+fn beacon_modules_are_received_before_their_effects_are_added() {
+    use metatorio_core::BeaconConfig;
+
+    // Measured by tests/factorio/power.py --extended. In the lab the
+    // disconnected towers remained physically present. Here a dormant
+    // receiver keeps the template but assigns no tower to production.
+    let mut data = json!({
+        "quality":{"normal":{"level":0}},
+        "recipe":{"gear":{"energy_required":0.5,"results":[{"type":"item","name":"part","amount":1}]}},
+        "module":{
+            "fast":{"category":"speed","effect":{"speed":0.2,"consumption":0.5}},
+            "eco":{"category":"efficiency","effect":{"consumption":-0.3}},
+            "combined":{"category":"speed","effect":{"speed":0.3,"consumption":-0.2}}
+        },
+        "beacon":{"sender":{"module_slots":2,"allowed_effects":["speed","consumption"],
+            "profile":[1.,0.75],"distribution_effectivity":1.,"energy_usage":"480kW",
+            "energy_source":{"type":"electric"}}}
+    });
+    let base = json!({"crafting_speed":0.75,"crafting_categories":["crafting"],
+        "energy_usage":"150kW","energy_source":{"type":"electric"}});
+    for (name, effects) in [
+        ("speed", json!(["speed"])),
+        ("energy", json!(["consumption"])),
+        ("empty", json!({})),
+        ("both", json!(["speed", "consumption"])),
+    ] {
+        let machine = &mut data["assembling-machine"][name];
+        *machine = base.clone();
+        machine["allowed_effects"] = effects;
+    }
+    data["assembling-machine"]["omit"] = base;
+    let mut restricted = data["assembling-machine"]["both"].clone();
+    restricted["allowed_module_categories"] = json!({});
+    data["assembling-machine"]["closed"] = restricted;
+    for (name, field, restriction) in [
+        ("no-speed", "allow_speed", json!(false)),
+        (
+            "eco-only",
+            "allowed_module_categories",
+            json!(["efficiency"]),
+        ),
+    ] {
+        data["recipe"][name] = data["recipe"]["gear"].clone();
+        data["recipe"][name][field] = restriction;
+    }
+
+    let store = PrototypeStore::load(&data).unwrap();
+    let game = GameState::default();
+    let ctx = Context::new(&store, &game);
+    let templates = |ids: &[&str]| BeaconConfig {
+        beacon: "sender".into(),
+        count: 1,
+        share: 1.,
+        modules: ids.iter().map(|&id| (id.into(), 1)).collect(),
+    };
+    let check = |machine: &str, recipe: &str, beacons: Vec<BeaconConfig>, work: f64, kw: f64| {
+        let activity = LocalActivity::recipe(RecipeMechanic {
+            recipe: recipe.into(),
+            machine: machine.into(),
+            module_config: ModuleConfig {
+                modules: vec![],
+                beacons,
+            },
+            fuel: None,
+        });
+        let expanded = expand([((), &activity)], &ctx);
+        let flows = &expanded.variables[0].flow;
+        close(flows[&item("part", "normal")] * 20., work);
+        close(-flows[&DualVar::Electricity], kw * 1000.);
+    };
+    let pair = || vec![templates(&["fast", "eco"])];
+    for machine in ["omit", "empty"] {
+        check(machine, "gear", pair(), 30., 155.);
+    }
+    check("speed", "gear", pair(), 36., 710.);
+    check("energy", "gear", pair(), 30., 590.);
+    check("both", "gear", pair(), 36., 665.);
+    check("closed", "gear", pair(), 30., 635.);
+    check("both", "no-speed", pair(), 30., 590.);
+    check("both", "eco-only", pair(), 30., 590.);
+    check(
+        "speed",
+        "gear",
+        vec![templates(&["fast"]), templates(&["eco"])],
+        34.5,
+        1171.25,
+    );
+    check("speed", "gear", vec![templates(&["combined"])], 30., 635.);
+    check("both", "gear", vec![templates(&["combined"])], 39., 605.);
+}

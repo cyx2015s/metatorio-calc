@@ -175,9 +175,9 @@ pub struct Projection<'a> {
     pub replacements: BTreeMap<String, String>,
     pub retired: &'a Map<String, Value>,
     pub restrictions: Restrictions,
-    /// Normal-quality effect emitted by the one script-owned beacon at
-    /// each machine, before applying machine and recipe restrictions.
-    pub scripted: BTreeMap<String, crate::types::Effect>,
+    /// Keep the normal-quality module until the machine and the recipe
+    /// can both check eligibility. Two identical bonuses may have different categories.
+    pub scripted: BTreeMap<String, crate::ModuleComponent>,
 }
 
 /// Restrictions retained for diagnostics, candidate selection and validation

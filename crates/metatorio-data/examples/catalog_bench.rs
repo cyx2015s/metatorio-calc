@@ -76,7 +76,7 @@ fn audit(store: &PrototypeStore) -> (Value, usize) {
             match group {
                 G::Entity => {
                     assert_eq!(text(&store.entity(name).unwrap().name), name);
-                    let effect = store.scripted_beacon_effect(name);
+                    let effect = store.scripted_beacon_module(name).map(|m| m.effect);
                     scripts += usize::from(effect.is_some());
                     digest.add((
                         effect,
@@ -264,9 +264,11 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
         keys[0].iter().fold(0, |h, name| {
             mix(
                 h,
-                s.scripted_beacon_effect(name).map_or(0, |c| {
-                    c.speed.to_bits() ^ c.productivity.to_bits() ^ c.consumption.to_bits()
-                }),
+                s.scripted_beacon_module(name)
+                    .map(|m| m.effect)
+                    .map_or(0, |c| {
+                        c.speed.to_bits() ^ c.productivity.to_bits() ^ c.consumption.to_bits()
+                    }),
             )
         })
     });

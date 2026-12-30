@@ -32,7 +32,7 @@ fn reserved() -> Value {
 
 fn load(mut selection: Value, doc: AppDocument) -> Runtime {
     let machine = json!({"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
-        "energy_source":{"type":"void"}});
+        "allowed_effects":["speed"],"energy_source":{"type":"void"}});
     let make = json!({"enabled":true,"energy_required":1,
         "results":[{"type":"item","name":"part","amount":1}]});
     let raw = serde_json::to_vec(&json!({
@@ -40,7 +40,7 @@ fn load(mut selection: Value, doc: AppDocument) -> Runtime {
         "item":{"part":{},"press":{"place_result":"press"}},
         "assembling-machine":{"press":machine,"upgraded":machine,
             "fixed":{"fixed_recipe":"locked","crafting_categories":["crafting"],"crafting_speed":1}},
-        "beacon":{"script-tower":{"hidden":true},"normal-tower":{"module_slots":1}},
+        "beacon":{"script-tower":{"hidden":true},"normal-tower":{"module_slots":1,"allowed_effects":["speed"]}},
         "module":{"script-module":{"hidden":true,"category":"speed","effect":{"speed":0.5}}},
         "planet":{"nauvis":{}}
     })).unwrap();

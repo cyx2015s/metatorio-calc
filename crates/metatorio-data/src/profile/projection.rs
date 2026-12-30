@@ -6,7 +6,7 @@ mod materials;
 use super::*;
 use crate::PROTOTYPES;
 use crate::store::PrototypeGroup;
-use crate::types::Effect;
+use crate::{BeaconComponent, ModuleComponent, types::Effect};
 
 const MACHINES: &[&str] = &[
     "assembling-machine",
@@ -192,7 +192,10 @@ impl<'a> Index<'a> {
         Ok(archive)
     }
 
-    pub(super) fn read_archive(&self, dump: &Value) -> Result<BTreeMap<String, Effect>, String> {
+    pub(super) fn read_archive(
+        &self,
+        dump: &Value,
+    ) -> Result<BTreeMap<String, ModuleComponent>, String> {
         let archive = &dump[KEY]["archive"];
         let limits = &self.restrictions;
         for policy in &limits.channels {
@@ -304,8 +307,8 @@ impl<'a> Index<'a> {
             .map(|source| {
                 let kind = machine_type(dump, &source.machine)?;
                 source.check_coverage(archive, &dump[kind][&source.machine])?;
-                let effect = source.resolve(archive)?;
-                Ok((source.machine.clone(), effect))
+                let module = source.resolve(archive)?;
+                Ok((source.machine.clone(), module))
             })
             .collect()
     }
@@ -388,7 +391,7 @@ impl ScriptedBeacon {
         Ok(())
     }
 
-    fn resolve(&self, archive: &Value) -> Result<Effect, String> {
+    fn resolve(&self, archive: &Value) -> Result<ModuleComponent, String> {
         let tower = &archive["beacon"][&self.beacon];
         let module = &archive["module"][&self.module];
         // We account for a free, always-on, normal-quality transmitter.
@@ -405,13 +408,6 @@ impl ScriptedBeacon {
                 "脚本塔 {} 必须为单槽、无消耗、恒定 100% 分发",
                 self.beacon
             ));
-        }
-        if let Some(categories) = tower.get("allowed_module_categories")
-            && !categories
-                .as_array()
-                .is_some_and(|a| a.contains(&module["category"]))
-        {
-            return Err(format!("脚本塔 {} 不接受插件 {}", self.beacon, self.module));
         }
         let raw: ModuleBonuses = serde_json::from_value(module["effect"].clone())
             .map_err(|e| format!("插件 {} 效果无效，{e}", self.module))?;
@@ -433,22 +429,27 @@ impl ScriptedBeacon {
                     self.module
                 ));
             }
-            if observed != 0.0
-                && let Some(allowed) = tower.get("allowed_effects")
-                && allowed != key
-                && !allowed
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|k| k == key))
-            {
-                return Err(format!("脚本塔 {} 不允许插件效果 {key}", self.beacon));
-            }
         }
-        Ok(Effect {
+        // Use the same typed tower policy as a player installation. The
+        // broadcast may still be rejected by a receiving recipe later.
+        let tower: BeaconComponent = serde_json::from_value(tower.clone())
+            .map_err(|e| format!("脚本塔 {} 原型无效，{e}", self.beacon))?;
+        let mut module: ModuleComponent = serde_json::from_value(module.clone())
+            .map_err(|e| format!("脚本插件 {} 原型无效，{e}", self.module))?;
+        if !module.fits(
+            tower.allowed_module_categories(),
+            tower.allowed_effects(),
+            None,
+        ) {
+            return Err(format!("脚本塔 {} 不接受插件 {}", self.beacon, self.module));
+        }
+        module.effect = Effect {
             consumption: actual.consumption,
             pollution: actual.pollution,
             productivity: actual.productivity,
             speed: actual.speed,
             quality: actual.quality,
-        })
+        };
+        Ok(module)
     }
 }

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Temperature;
 use crate::id::IdWithQuality;
-use crate::modules::ModuleReception;
+use crate::modules::ModuleHost;
 
 // ── 插件配置（ModuleConfig 体系，纯数据）─────────────────────────
 
@@ -20,7 +20,7 @@ pub struct ModuleConfig {
     pub beacons: Vec<BeaconConfig>,
 }
 
-// 插件/插件塔效果与耗电（迁移自 metatorio-egui ModuleConfig::get_effect/get_consumption）
+// 插件效果与信标功耗。
 
 use crate::context::Context;
 use metatorio_data::types::{BeaconCounter, Effect, EnergySource};
@@ -94,12 +94,14 @@ pub fn module_effect_at_quality(module: &ModuleComponent, quality: &QualityCompo
 /// planner when it prepares a table of module effects for a machine.
 pub fn module_effect(ctx: &Context, module: &IdWithQuality) -> Option<Effect> {
     let proto = module_prototype(ctx, &module.id)?.component::<ModuleComponent>()?;
+    Some(at_quality(ctx, module, proto))
+}
+
+fn at_quality(ctx: &Context, module: &IdWithQuality, proto: &ModuleComponent) -> Effect {
     let quality = ctx.game.quality_level(&module.quality);
-    Some(
-        quality_by_level(ctx, quality)
-            .map(|q| module_effect_at_quality(proto, q))
-            .unwrap_or(proto.effect),
-    )
+    quality_by_level(ctx, quality)
+        .map(|q| module_effect_at_quality(proto, q))
+        .unwrap_or(proto.effect)
 }
 
 impl ModuleConfig {
@@ -114,70 +116,27 @@ impl ModuleConfig {
             }))
     }
 
-    /// 插件与插件塔的效果汇总（迁移自 egui ModuleConfig::get_effect）。
-    ///
-    /// **不区分目标机器**：等价于 [`Self::get_effect_for`] 的 `receiver = None`。
-    /// 制造机的生产路径请用 [`Self::get_effect_on`]，同时考虑接收器和脚本塔。
-    pub fn get_effect(&self, ctx: &Context) -> Effect {
-        self.get_effect_for(ctx, None)
-    }
-
-    /// 仅汇总显式配置的插件和塔，考虑接收器的开关。
-    /// - `receiver.uses_module_effects == false` → 机器自身插件无效（忽略 `modules`）；
-    /// - `receiver.uses_beacon_effects == false` → 插件塔对该机器无效（忽略 `beacons`）。
-    ///
-    /// `None` = 不做限制（等价于两者都为 true）。
-    pub fn get_effect_for(
-        &self,
-        ctx: &Context,
-        receiver: Option<&metatorio_data::EffectReceiver>,
-    ) -> Effect {
-        self.combined_effect(ctx, None, receiver).total()
-    }
-
-    /// Include the force's scripted tower for this specific machine. The
-    /// receiver alone cannot identify a machine with a script-owned bonus.
-    pub fn get_effect_on(
-        &self,
-        ctx: &Context,
-        machine: &str,
-        receiver: Option<&metatorio_data::EffectReceiver>,
-    ) -> Effect {
-        self.combined_effect(ctx, Some(machine), receiver).total()
-    }
-
-    /// Retain the unrounded quality remainder until the receiver's base
-    /// effect is applied. Pass this directly to [`crate::expand::recipe_effects`]
-    /// or [`crate::expand::mining_effects`]. Supply the machine prototype name
-    /// for scripted towers. Use [`Self::get_effect_on`] for the displayed sum.
+    /// Installed modules have already passed the host's slot and
+    /// eligibility checks. Towers are filtered individually below.
+    /// Keep quality remainders until the receiver's base effect is added.
     pub fn combined_effect(
         &self,
         ctx: &Context,
-        machine: Option<&str>,
-        receiver: Option<&metatorio_data::EffectReceiver>,
+        machine: &str,
+        host: ModuleHost<'_>,
     ) -> ModuleEffects {
-        let mut total_effect = ModuleEffects::default();
-        if ModuleReception::of(receiver).modules {
+        let mut total = ModuleEffects::default();
+        if host.reception().modules {
             for module in &self.modules {
                 if let Some(effect) = module_effect(ctx, module) {
-                    total_effect = total_effect + effect;
+                    total = total + effect;
                 }
             }
         }
-        Self::visit_beacon_effects(ctx, machine, receiver, &self.beacons, |effect| {
-            total_effect = total_effect + effect;
+        Self::visit_beacon_effects(ctx, machine, host, &self.beacons, |effect| {
+            total = total + effect
         });
-        total_effect
-    }
-
-    /// Explicit towers only, as in [`Self::get_effect_for`].
-    pub fn for_each_beacon_effect(
-        &self,
-        ctx: &Context,
-        receiver: Option<&metatorio_data::EffectReceiver>,
-        add: impl FnMut(Effect),
-    ) {
-        Self::visit_beacon_effects(ctx, None, receiver, &self.beacons, add);
+        total
     }
 
     /// Report tower contributions in application order, after machine
@@ -187,17 +146,19 @@ impl ModuleConfig {
     /// total-count profiles, never another tower's sockets or type count.
     pub fn visit_beacon_effects(
         ctx: &Context,
-        machine: Option<&str>,
-        receiver: Option<&metatorio_data::EffectReceiver>,
+        machine: &str,
+        host: ModuleHost<'_>,
         beacons: &[BeaconConfig],
         mut add: impl FnMut(Effect),
     ) {
-        if !ModuleReception::of(receiver).beacons {
+        if !host.reception().beacons {
             return;
         }
-        let scripted = machine.and_then(|id| ctx.prototype.scripted_beacon_effect(id));
-        if let Some(effect) = scripted {
-            add(effect);
+        // Even when the recipe rejects its module, a connected tower
+        // still counts for the attenuation of the others.
+        let scripted = ctx.prototype.scripted_beacon_module(machine);
+        if let Some(module) = scripted.filter(|module| host.accepts(module)) {
+            add(module.effect);
         }
         if beacons.is_empty() {
             return;
@@ -244,9 +205,12 @@ impl ModuleConfig {
                             .map(|q| q.level as f64)
                             .unwrap_or(0.0);
                 for (module, count) in &bc.modules {
-                    if let Some(module_effect) = module_effect(ctx, module) {
-                        let count =
-                            (*count).min(effective_module_slots.saturating_mul(beacon_count));
+                    if let Some(proto) = module_prototype(ctx, &module.id)
+                        .and_then(|p| p.component::<ModuleComponent>())
+                        .filter(|module| host.accepts(module))
+                    {
+                        let module_effect = at_quality(ctx, module, proto);
+                        let count = (*count).min(effective_module_slots.saturating_mul(bc.count));
                         let total_module_effect = effects::repeated(module_effect, count)
                             * base_efficiency
                             * profile_multiplier;
@@ -257,21 +221,10 @@ impl ModuleConfig {
         }
     }
 
-    /// 插件塔耗电量（考虑共享比例均摊），单位 W（每秒）。
-    ///
-    /// **不区分目标机器**：等价于 [`Self::get_consumption_for`] 的 `receiver = None`。
-    pub fn get_consumption(&self, ctx: &Context) -> f64 {
-        self.get_consumption_for(ctx, None)
-    }
-
-    /// 目标机器感知的插件塔耗电量：机器 `uses_beacon_effects == false` 时
-    /// 插件塔对它完全无效（既无效果也不计能耗），返回 0。
-    pub fn get_consumption_for(
-        &self,
-        ctx: &Context,
-        receiver: Option<&metatorio_data::EffectReceiver>,
-    ) -> f64 {
-        if !ModuleReception::of(receiver).beacons {
+    /// Power of the assigned towers in W, including towers whose
+    /// modules have no effect on this recipe.
+    pub fn beacon_watts(&self, ctx: &Context, host: ModuleHost<'_>) -> f64 {
+        if !host.reception().beacons {
             return 0.0;
         }
         let mut total_consumption = 0.0;
@@ -574,135 +527,90 @@ pub struct ReactorMechanic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::{Context, GameState};
-    use metatorio_data::store::PrototypeStore;
+    use crate::{GameState, factorio::VANILLA, modules::machine_host};
 
     #[test]
-    fn beacon_modules_contribute_to_effect() {
-        let dump = serde_json::json!({
-            "module": {
-                "speed-module-3": {
-                    "name": "speed-module-3",
-                    "category": "speed",
-                    "tier": 3,
-                    "effect": { "speed": 0.5, "consumption": 0.5, "productivity": 0.0, "pollution": 0.0, "quality": 0.0 }
-                }
-            },
-            "beacon": {
-                "beacon": {
-                    "name": "beacon",
-                    "distribution_effectivity": 1.0,
-                    "module_slots": 2,
-                    "energy_usage": "480kW",
-                    "energy_source": { "type": "electric" }
-                }
-            },
-            "quality": {
-                "normal": { "name": "normal", "level": 0 }
-            }
+    fn module_and_beacon_channels_are_independent() {
+        let game = GameState::default();
+        let ctx = Context::new(&VANILLA, &game);
+        let id = "assembling-machine-2";
+        let mut machine = VANILLA
+            .entity(id)
+            .unwrap()
+            .component::<metatorio_data::CraftingMachineComponent>()
+            .unwrap()
+            .clone();
+        let mut config = ModuleConfig::default();
+        let mut check = |config: &ModuleConfig, modules, beacons, speed, watts: f64| {
+            machine.effect_receiver = Some(metatorio_data::EffectReceiver {
+                uses_module_effects: modules,
+                uses_beacon_effects: beacons,
+                ..Default::default()
+            });
+            let host = ModuleHost::Crafting(&machine, None);
+            host.check_installed(&VANILLA, &id.into(), config).unwrap();
+            let effects = config.combined_effect(&ctx, id, host).total();
+            assert_eq!(effects.speed, speed);
+            // The prototype stores J/tick. Its conversion back to W can
+            // land on an adjacent representable value.
+            assert!(
+                config
+                    .beacon_watts(&ctx, host)
+                    .to_bits()
+                    .abs_diff(watts.to_bits())
+                    <= 1
+            );
+        };
+        check(&config, true, true, 0., 0.);
+        config.beacons.push(BeaconConfig {
+            beacon: "beacon".into(),
+            count: 1,
+            share: 1.,
+            modules: vec![("speed-module-3".into(), 2)],
         });
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
-        let game = GameState {
-            qualities: vec!["normal".to_string()],
-            max_quality: 0,
-            ..Default::default()
-        };
-        let ctx = Context::new(&store, &game);
-
-        // 无插件塔：速度为 0。
-        let without = ModuleConfig {
-            modules: vec![],
-            beacons: vec![],
-        };
-        assert_eq!(without.get_effect(&ctx).speed, 0.0);
-        // 一个插件塔 + 2 个速度插件 → 速度 > 0。
-        let with_beacon = ModuleConfig {
-            modules: vec![],
-            beacons: vec![BeaconConfig {
-                beacon: IdWithQuality::new("beacon", "normal"),
-                count: 1,
-                share: 1.0,
-                modules: vec![(IdWithQuality::new("speed-module-3", "normal"), 2)],
-            }],
-        };
-        let effect = with_beacon.get_effect(&ctx);
-        assert!(
-            effect.speed > 0.0,
-            "插件塔中的插件应计入产出加成：{effect:?}"
-        );
-        // 插件塔耗电（均摊）> 0。
-        assert!(with_beacon.get_consumption(&ctx) > 0.0);
+        check(&config, true, true, 1.5, 480_000.);
+        config.modules.push("speed-module-3".into());
+        check(&config, true, true, 2., 480_000.);
+        check(&config, false, true, 1.5, 480_000.);
+        check(&config, true, false, 0.5, 0.);
+        check(&config, false, false, 0., 0.);
     }
 
-    /// 目标机器的 EffectReceiver 决定插件/插件塔是否生效：
-    /// 不吃插件塔效果的机器（如熔炉）不应因插件塔获得加成，也不应为插件塔耗电。
     #[test]
-    fn effect_receiver_flags_gate_modules_and_beacons() {
-        let dump = serde_json::json!({
-            "module": {
-                "speed-module-3": {
-                    "name": "speed-module-3",
-                    "category": "speed",
-                    "tier": 3,
-                    "effect": { "speed": 0.5, "consumption": 0.5, "productivity": 0.0, "pollution": 0.0, "quality": 0.0 }
-                }
-            },
-            "beacon": {
-                "beacon": {
-                    "name": "beacon",
-                    "distribution_effectivity": 1.0,
-                    "module_slots": 2,
-                    "energy_usage": "480kW",
-                    "energy_source": { "type": "electric" }
-                }
-            },
-            "quality": { "normal": { "name": "normal", "level": 0 } }
-        });
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
+    fn a_burner_drill_retains_only_a_dormant_tower_but_an_electric_drill_receives_it() {
+        use crate::{DualVar, LocalActivity, MiningMechanic, expand::expand};
         let game = GameState::default();
-        let ctx = Context::new(&store, &game);
-        let config = ModuleConfig {
-            modules: vec![IdWithQuality::new("speed-module-3", "normal")],
-            beacons: vec![BeaconConfig {
-                beacon: IdWithQuality::new("beacon", "normal"),
-                count: 1,
-                share: 1.0,
-                modules: vec![(IdWithQuality::new("speed-module-3", "normal"), 2)],
-            }],
+        let ctx = Context::new(&VANILLA, &game);
+        let mut config = ModuleConfig::default();
+        config.beacons.push(BeaconConfig {
+            beacon: "beacon".into(),
+            count: 1,
+            share: 1.,
+            modules: vec![("speed-module".into(), 1)],
+        });
+        let drill = |id: &str, module_config| {
+            let row = LocalActivity::mining(MiningMechanic {
+                machine: id.into(),
+                resource: "iron-ore".into(),
+                module_config,
+                ..Default::default()
+            });
+            expand([((), &row)], &ctx).variables.pop().unwrap()
         };
-        // 注意：EffectReceiver 的 bool 字段 serde 默认 true，但 `Default` 派生
-        // 给的是 false，所以必须显式写全关心的两个字段。
-        let receiver = |modules: bool, beacons: bool| metatorio_data::EffectReceiver {
-            uses_module_effects: modules,
-            uses_beacon_effects: beacons,
-            ..Default::default()
-        };
-
-        let full = config.get_effect(&ctx);
-        assert!(full.speed > 0.0);
-        assert!(config.get_consumption(&ctx) > 0.0);
-
-        // 不吃插件塔：塔效果被忽略，只剩机器自身插件。
-        let no_beacon = config.get_effect_for(&ctx, Some(&receiver(true, false)));
-        assert!(no_beacon.speed > 0.0, "机器自身插件仍应生效");
-        assert!(
-            no_beacon.speed < full.speed,
-            "忽略插件塔后速度应低于完整值：{no_beacon:?} vs {full:?}"
-        );
-        assert_eq!(
-            config.get_consumption_for(&ctx, Some(&receiver(true, false))),
-            0.0,
-            "不吃插件塔效果的机器不应为插件塔计耗电"
-        );
-
-        // 不吃自身插件：只剩插件塔效果。
-        let no_module = config.get_effect_for(&ctx, Some(&receiver(false, true)));
-        assert!(no_module.speed > 0.0, "插件塔效果仍应生效");
-        assert!(no_module.speed < full.speed);
-
-        // 两者都不吃：完全没有效果。
-        let neither = config.get_effect_for(&ctx, Some(&receiver(false, false)));
-        assert_eq!(neither.speed, 0.0);
+        let burner = "burner-mining-drill";
+        let electric = "electric-mining-drill";
+        let base = drill(burner, ModuleConfig::default());
+        let loaded = drill(burner, config.clone());
+        assert_eq!(loaded.cost, base.cost);
+        assert_eq!(loaded.flow, base.flow);
+        assert!(config.installed(&VANILLA, burner).beacons.is_empty());
+        assert_eq!(config.beacons.len(), 1);
+        let ore = DualVar::Item("iron-ore".into());
+        let baseline = drill(electric, ModuleConfig::default());
+        let faster = drill(electric, config.clone());
+        assert_eq!(faster.flow[&ore], baseline.flow[&ore] * 1.3);
+        let watts = config.beacon_watts(&ctx, machine_host(&VANILLA, electric).unwrap());
+        assert!(watts.to_bits().abs_diff(480_000_f64.to_bits()) <= 1);
     }
 }
 

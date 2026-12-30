@@ -30,6 +30,16 @@ pub(crate) enum Operation<'a> {
     Mining(&'a MiningDrillComponent),
 }
 
+impl<'a> Operation<'a> {
+    pub(crate) fn host(self) -> metatorio_core::modules::ModuleHost<'a> {
+        use metatorio_core::modules::ModuleHost;
+        match self {
+            Self::Recipe { recipe, machine } => ModuleHost::Crafting(machine, Some(recipe)),
+            Self::Mining(drill) => ModuleHost::Drill(drill),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Family<'a> {
     pub name: &'a str,
@@ -200,12 +210,10 @@ pub(crate) fn visit_families<'a>(
         .filter_map(|id| Some((id, store.item(&id.id)?.component::<ModuleComponent>()?)))
         .collect();
     let family = |name: &'a str, machine: IdWithQuality, operation: Operation<'a>, qualities| {
-        use metatorio_core::modules::ModuleHost;
-        let (host, recipe) = match operation {
-            Operation::Recipe { recipe, machine } => {
-                (ModuleHost::Crafting(machine, Some(recipe)), Some(recipe))
-            }
-            Operation::Mining(drill) => (ModuleHost::Drill(drill), None),
+        let host = operation.host();
+        let recipe = match operation {
+            Operation::Recipe { recipe, .. } => Some(recipe),
+            Operation::Mining(_) => None,
         };
         let active = host.reception();
         let mut allowed_modules = Vec::new();
@@ -312,7 +320,7 @@ pub(crate) fn visit_families<'a>(
                                 Some(e),
                                 slots,
                                 recipe,
-                                store.scripted_beacon_effect(&r.name),
+                                store.scripted_beacon_module(&r.name),
                             )
                         })
                         .unwrap_or(0.),

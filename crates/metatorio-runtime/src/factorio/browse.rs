@@ -173,8 +173,8 @@ pub struct PrototypeDetail {
     pub crafting_speed: Option<f64>,
     #[serde(flatten)]
     pub editor: EditorFacts,
-    /// 机器允许的插件类别（空 = 不限制）。
-    pub allowed_module_categories: Vec<String>,
+    /// 设备或配方允许的插件类别。未指定时不限制，显式空集不接受任何类别。
+    pub allowed_module_categories: Option<Vec<String>>,
     /// 焦耳/刻（功率）；前端换算为 W。
     pub energy_usage_j: Option<f64>,
     // generator / boiler / reactor

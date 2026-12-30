@@ -343,7 +343,9 @@ fn selected_py_moss_farms_keep_their_full_rate() {
             let bytes = std::fs::read(dir.join(format!("{case}.json"))).unwrap();
             let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
             assert_eq!(
-                store.scripted_beacon_effect(BEST).map(|e| e.pollution),
+                store
+                    .scripted_beacon_module(BEST)
+                    .map(|m| m.effect.pollution),
                 if case == "path2" { Some(2.5) } else { None }
             );
             check(store, recipe, second_module);

@@ -47,6 +47,9 @@ fn store() -> PrototypeStore {
             "run":{"enabled":true,"energy_required":1,"allow_productivity":true,
                 "ingredients":[{"type":"item","name":"in","amount":1}],
                 "results":[{"type":"item","name":"out","amount":1}]},
+            "category":{"enabled":true,"energy_required":1,"allow_productivity":true,
+                "allowed_module_categories":["speed"],
+                "results":[{"type":"item","name":"out","amount":1}]},
             "limited":{"enabled":true,"energy_required":1,"allow_productivity":false,"allow_speed":false,
                 "results":[{"type":"item","name":"out","amount":1}]}
         }
@@ -132,10 +135,21 @@ fn receiver_and_recipe_restrictions_apply_before_the_intrinsic_effect() {
     check(&ctx, row, 1.25, 1.5, 154., 1.);
 
     // A scripted bonus can be blocked by a recipe, unlike a base effect.
-    // A consumption penalty and the 4 kW idle drain remain.
+    // Rejection removes its consumption penalty. The 4 kW drain remains.
     let mut row = recipe("plant");
     row.recipe = "limited".into();
-    check(&ctx, row, 1.125, 1., 154., 1.);
+    check(&ctx, row.clone(), 1.125, 1., 124., 1.);
+    // Category alone now excludes the special module. The script tower
+    // still attenuates a connected tower that transmits speed modules.
+    row.recipe = "category".into();
+    check(&ctx, row.clone(), 1.125, 1., 124., 1.);
+    row.module_config.beacons.push(BeaconConfig {
+        beacon: "total".into(),
+        count: 1,
+        share: 1.,
+        modules: vec![("boost".into(), 1)],
+    });
+    check(&ctx, row, 1.375, 1., 134., 5.);
 }
 
 #[test]

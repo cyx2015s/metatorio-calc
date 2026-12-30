@@ -33,7 +33,9 @@ fn open(doc: AppDocument) -> Runtime {
   "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}},
   "planet":{"nauvis":{}},"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
   "recipe":{"smelt":{"category":"crafting","energy_required":1,"ingredients":[{"type":"item","name":"ore","amount":1}],"results":[{"type":"item","name":"plate","amount":1}]}},
-  "assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":2,"energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]}}
+  "assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1,
+    "module_slots":2,"allowed_effects":["speed"],"energy_usage":"100W",
+    "energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]}}
  })).unwrap()).unwrap();
     r.set_active_context(Some("audit".into()));
     r

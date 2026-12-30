@@ -40,7 +40,7 @@ fn with_preference(quality: &str) -> Runtime {
     project.settings.quality_limit = Some("normal".into());
     let mut r = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
     let machine = |category, speed, slots| {
-        json!({"crafting_categories":[category],"crafting_speed":speed,"module_slots":slots,
+        json!({"crafting_categories":[category],"crafting_speed":speed,"module_slots":slots,"allowed_effects":["speed"],
         "energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]})
     };
     r.install_context(

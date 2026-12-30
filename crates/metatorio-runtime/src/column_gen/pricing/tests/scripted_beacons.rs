@@ -3,6 +3,17 @@ use metatorio_data::profile;
 
 #[test]
 fn scripted_beacon_precedes_deduplication_and_prices_both_phases() {
+    check_scripted_beacon(None);
+}
+
+#[test]
+fn rejected_scripted_module_still_attenuates_the_player_beacon_in_both_phases() {
+    for receiver in ["recipe", "assembling-machine"] {
+        check_scripted_beacon(Some(receiver));
+    }
+}
+
+fn check_scripted_beacon(restrict: Option<&str>) {
     let (store, mut game, mut options, access) = fixture_with(|data| {
         data["module"]["boost"] = json!({"category":"speed","tier":1,"effect":{"speed":0.25}});
         data["module"]["bonus"] = json!({
@@ -32,6 +43,9 @@ fn scripted_beacon_precedes_deduplication_and_prices_both_phases() {
             "allow_productivity":true,"allow_quality":true,
             "results":[{"type":"item","name":"plate","amount":1}]
         });
+        if let Some(kind) = restrict {
+            data[kind]["grid"]["allowed_module_categories"] = json!(["speed"]);
+        }
         let raw = serde_json::to_vec(data).unwrap();
         let rules = json!({
             "version":2,"base_context":profile::context_id(&raw),
@@ -64,7 +78,15 @@ fn scripted_beacon_precedes_deduplication_and_prices_both_phases() {
     let ctx = Context::new(&store, &game);
     let set = enumerate_seed_and_groups(&store, &ctx, &options, &access, Default::default());
     let rare = DualVar::Item(IdWithQuality::new("plate", "rare"));
-    let duals = [(rare.clone(), 8.), (DualVar::Electricity, 1. / 32768.)]
+    // Half of 1.25 plates per craft are rare when the module is admitted.
+    // Rejection also removes the +25% consumption penalty. Both machines
+    // draw 120 kW before effects plus the default 1/30 drain.
+    let (product, yield_per_craft, machine_watts) = if restrict.is_some() {
+        (item_var("plate"), 1., 124_000.)
+    } else {
+        (rare.clone(), 0.625, 154_000.)
+    };
+    let duals = [(product.clone(), 8.), (DualVar::Electricity, 1. / 32768.)]
         .into_iter()
         .collect();
     let costs = OrbitalTransportCosts {
@@ -77,12 +99,32 @@ fn scripted_beacon_precedes_deduplication_and_prices_both_phases() {
             .is_some_and(|r| r.id == "grid" && r.quality == "normal")
     }) {
         assert!(group.scalable_recipe().is_some());
-        assert!(pricing_group_io(&group, &ctx).1.contains(&rare));
+        assert!(pricing_group_io(&group, &ctx).1.contains(&product));
         let towers = group.template.references().modules.unwrap().beacons.len();
         visited[towers] = true;
-        // +0.5 from the force and a cap of +0.75. The second physical
-        // module has no effect even with an extra explicit tower.
-        assert_eq!(group.added.len(), 2);
+        // Both towers count even if the scripted module was rejected.
+        // Only an admitted +0.5 bonus makes the second internal module
+        // redundant at the machine's +0.75 cap.
+        let broadcast = 0.25 * 0.5 * towers as f64;
+        let speeds = if restrict.is_some() {
+            vec![1. + broadcast, 1.25 + broadcast, 1.5 + broadcast]
+        } else {
+            vec![1.5 + broadcast, 1.75]
+        };
+        let watts = machine_watts + 10_000. * towers as f64;
+        assert_eq!(group.added.len(), speeds.len());
+        // Price the seed too, including the powered tower with no
+        // modules installed inside the machine.
+        if restrict.is_some() && towers == 1 {
+            let seed = group.materialize(0);
+            assert!(seed.references().modules.unwrap().modules.is_empty());
+            let column = metatorio_core::expand::expand_one((), seed.components(), &ctx).unwrap();
+            assert_eq!(column.flow[&product], 1.125);
+            assert_eq!(column.flow.get(&rare).copied().unwrap_or(0.), 0.);
+            assert!(
+                (column.flow[&DualVar::Electricity] + 134_000.).abs() <= 4. * f64::EPSILON * watts
+            );
+        }
         group.added.fill(false);
         for phase_one in [true, false] {
             let prices = Prices::new(
@@ -96,21 +138,18 @@ fn scripted_beacon_precedes_deduplication_and_prices_both_phases() {
             scan_prices(&group, &prices, 0., |i, rc, _, _| fast.push((i, rc)));
             scan_expanded_prices(&group, &prices, 0., |i, rc, _, _| expanded.push((i, rc)));
             let physical_cost = if phase_one { 0. } else { 1. + towers as f64 };
-            let watts = 154000. + 10000. * towers as f64;
-            // Half the 1.25 output per craft is rare. The player tower
-            // contributes 0.25 * 0.5 thanks to the scripted second hit.
-            let quote = |speed: f64| physical_cost + watts / 32768. - speed * 5.;
-            let expected = [(0, quote(1.5 + 0.125 * towers as f64)), (1, quote(1.75))];
             for quotes in [&expanded, &fast] {
-                assert_eq!(quotes.len(), expected.len());
-                for (&(i, price), (j, reference)) in quotes.iter().zip(expected) {
+                assert_eq!(quotes.len(), speeds.len());
+                for (&(i, price), (j, &speed)) in quotes.iter().zip(speeds.iter().enumerate()) {
                     assert_eq!(i, j);
+                    let credit = speed * yield_per_craft * 8.;
+                    let reference = physical_cost + watts / 32768. - credit;
                     // Account for the default drain's 1/30 fraction before
                     // subtracting the product credit from the electricity cost.
-                    let scale = physical_cost + watts / 32768. + 1.75 * 5.;
+                    let scale = physical_cost + watts / 32768. + credit;
                     assert!(
                         (price - reference).abs() <= 4. * f64::EPSILON * scale,
-                        "combo {i}: {price} vs {reference}"
+                        "{restrict:?} {towers} tower(s), phase_one={phase_one}, combo {i}: {price} vs {reference}"
                     );
                 }
             }

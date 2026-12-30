@@ -61,9 +61,8 @@ impl<'a> RecipeTerms<'a> {
         let inlets = record.recipe_inlets().ok()?;
         let crafter = ctx.prototype.entity(&device.id)?;
         let machine = crafter.recipe_machine(&selection.id, recipe).ok()?;
-        crate::modules::ModuleHost::Crafting(machine, Some(recipe))
-            .check_installed(ctx.prototype, device, modules)
-            .ok()?;
+        let host = crate::modules::ModuleHost::Crafting(machine, Some(recipe));
+        host.check_installed(ctx.prototype, device, modules).ok()?;
         let recipe_time = if recipe.energy_required > 0.0 {
             recipe.energy_required
         } else {
@@ -73,9 +72,7 @@ impl<'a> RecipeTerms<'a> {
         let speed = machine.speed_at_quality(&device.quality, quality);
         let usage = machine.energy_at_quality(&device.quality, quality);
         let drain = electric_drain_watts(&machine.energy_source, machine.energy_usage, true);
-        let beacons = modules
-            .get_consumption_for(ctx, machine.effect_receiver.as_ref())
-            .max(0.0);
+        let beacons = modules.beacon_watts(ctx, host).max(0.0);
         Some(Self {
             ctx,
             recipe,
@@ -211,8 +208,8 @@ pub(super) fn expand_recipe_into(
             .unwrap_or_default(),
         fields.modules.combined_effect(
             ctx,
-            Some(&fields.machine.id),
-            terms.machine.effect_receiver.as_ref(),
+            &fields.machine.id,
+            crate::modules::ModuleHost::Crafting(terms.machine, Some(terms.recipe)),
         ),
     );
     let mut fulfillment = 1.0;

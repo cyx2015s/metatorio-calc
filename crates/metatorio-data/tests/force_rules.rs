@@ -251,7 +251,10 @@ fn unlock_is_independent_of_substitution_and_placement_survives_reopen() {
             s.replacement(PrototypeGroup::Entity, "maker").unwrap(),
             "changed"
         );
-        assert_eq!(s.scripted_beacon_effect("changed").unwrap().speed, 3.6);
+        assert_eq!(
+            s.scripted_beacon_module("changed").unwrap().effect.speed,
+            3.6
+        );
         assert!(s.get(PrototypeGroup::Recipe, "other").is_none());
         assert_eq!(s.profile_id(), p.store.profile_id());
     }

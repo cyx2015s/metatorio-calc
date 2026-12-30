@@ -857,8 +857,6 @@ fn fluid_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a FluidComponent> 
         .and_then(|record| record.component())
 }
 
-pub use metatorio_core::modules::module_allowed;
-
 /// Keep explicit compatible preferences, then let the selected generator
 /// choose the remaining families. Preferences of distinct qualities occupy
 /// one machine-name slot, but each remains a separate physical family.
@@ -982,16 +980,17 @@ pub(crate) fn crafter_score(
     entity: Option<&EntityComponent>,
     slots: usize,
     recipe: &RecipeComponent,
-    scripted: Option<metatorio_data::types::Effect>,
+    scripted: Option<&ModuleComponent>,
 ) -> f64 {
     let area = metatorio_core::expand::equipment_area_cost(entity);
     let mut score = machine.crafting_speed / area;
     // Apply receiver limits even without a script tower. A raw speed of -1
     // otherwise gives all Py moss farms a zero score before the shortlist.
-    let receiver = machine.effect_receiver.as_ref();
-    let scripted =
-        scripted.filter(|_| metatorio_core::modules::ModuleReception::of(receiver).beacons);
-    if receiver.is_some() || scripted.is_some() {
+    let host = metatorio_core::modules::ModuleHost::Crafting(machine, Some(recipe));
+    let scripted = scripted
+        .filter(|m| host.reception().beacons && host.accepts(m))
+        .map(|m| m.effect);
+    if machine.effect_receiver.is_some() || scripted.is_some() {
         let base = metatorio_core::expand::recipe_effects(
             machine,
             recipe,
@@ -1606,19 +1605,19 @@ mod tests {
                     "type": "assembling-machine", "name": "furnace-like",
                     "crafting_categories": ["crafting"], "crafting_speed": 1.0,
                     "energy_usage": "90kW", "energy_source": { "type": "electric" },
-                    "module_slots": 0,
+                    "allowed_effects":["speed"], "module_slots": 0,
                     "effect_receiver": { "uses_beacon_effects": false, "uses_module_effects": true }
                 },
                 "assembler": {
                     "type": "assembling-machine", "name": "assembler",
                     "crafting_categories": ["crafting"], "crafting_speed": 1.0,
                     "energy_usage": "90kW", "energy_source": { "type": "electric" },
-                    "module_slots": 0
+                    "allowed_effects":["speed"], "module_slots": 0
                 }
             },
             "beacon": {
                 "beacon": {
-                    "name": "beacon", "distribution_effectivity": 1.0, "module_slots": 2,
+                    "name": "beacon", "distribution_effectivity": 1.0, "module_slots": 2, "allowed_effects":["speed"],
                     "energy_usage": "480kW", "energy_source": { "type": "electric" }
                 }
             }

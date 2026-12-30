@@ -71,7 +71,7 @@ fn install_data(rt: &mut Runtime) {
             "drill":{"module_slots":1,"quality_affects_module_slots":true,
                 "allowed_module_categories":["boost"],"allowed_effects":["speed"]}
         },
-        "beacon":{"other-tower":{"module_slots":2,"allowed_module_categories":["other"]},
+        "beacon":{"other-tower":{"module_slots":2,"allowed_effects":["speed"],"allowed_module_categories":["other"]},
             "tower":{"module_slots":2,"quality_affects_module_slots":true,
             "allowed_module_categories":["boost"],"allowed_effects":["speed"]}}
     })).unwrap();
@@ -766,9 +766,20 @@ fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
     let committed = installed(&rt);
-    let effects = committed.get_effect(&ctx);
+    let machine = "assembling-machine-2";
+    let host = metatorio_core::modules::ModuleHost::Crafting(
+        store.entity(machine).unwrap().component().unwrap(),
+        store
+            .get(
+                metatorio_data::store::PrototypeGroup::Recipe,
+                "iron-gear-wheel",
+            )
+            .unwrap()
+            .component(),
+    );
+    let effects = committed.combined_effect(&ctx, machine, host).total();
     assert!((effects.productivity - 0.08).abs() < 1e-10);
     // Two -5% penalties plus 2 × 20% × 1.5 from one beacon.
     assert!((effects.speed - 0.50).abs() < 1e-10);
-    assert!((committed.get_consumption(&ctx) - 320_000.).abs() < 1e-6);
+    assert!((committed.beacon_watts(&ctx, host) - 320_000.).abs() < 1e-6);
 }

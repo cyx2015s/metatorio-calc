@@ -47,11 +47,15 @@ fn fixture() -> Value {
         "offshore-pump": {"pump": {"pumping_speed": 1, "energy_source": {"type": "void"}}},
         "resource": {"ore-node": {"minable": {"mining_time": 1, "result": "ore"}}},
         "recipe": {"gear": {"enabled": true, "energy_required": 1, "ingredients": [{"type": "item", "name": "ore", "amount": 1}], "results": [{"type": "item", "name": "gear", "amount": 1}]}},
-        "beacon": {"beacon": {"distribution_effectivity": 1, "module_slots": 2}},
+        "beacon": {"beacon": {"distribution_effectivity": 1, "module_slots": 2, "allowed_effects": ["speed"]}},
         "rocket-silo": {"silo": {"to_be_inserted_to_rocket_inventory_size": 1, "surface_conditions": [{"property": "pressure", "min": 1}]}}
     });
     for (name, speed) in [("fast", 100), ("slow", 1)] {
-        dump["assembling-machine"][name] = json!({"crafting_speed": speed, "crafting_categories": ["crafting"], "energy_usage": "0J", "energy_source": {"type": "void"}});
+        dump["assembling-machine"][name] = json!({
+            "crafting_speed": speed, "crafting_categories": ["crafting"],
+            "allowed_effects": ["speed"],
+            "energy_usage": "0J", "energy_source": {"type": "void"}
+        });
         dump["mining-drill"][format!("{name}-drill")] = json!({"mining_speed": speed, "resource_categories": ["basic-solid"], "energy_usage": "0J", "energy_source": {"type": "void"}});
     }
     for (name, condition) in [

@@ -73,8 +73,11 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
 
 fn beacon_line() -> (Value, ProjectDocument, LocalActivity) {
     let (mut data, p, mut line) = electric_lines();
+    for name in ["plant", "backup"] {
+        data["assembling-machine"][name]["allowed_effects"] = json!(["speed"]);
+    }
     data["beacon"] = json!({"relay":{"collision_box":[[0,0],[1,1]],"distribution_effectivity":1,
-         "module_slots":1,"energy_source":{"type":"electric"},"energy_usage":"10kW"}});
+         "module_slots":1,"allowed_effects":["speed"],"energy_source":{"type":"electric"},"energy_usage":"10kW"}});
     data["module"] = json!({"fast":{"stack_size":50,"category":"speed","effect":{"speed":2}},
                              "draft":{"stack_size":50,"category":"speed","effect":{"speed":1}}});
     line.modules_mut().unwrap().beacons.push(BeaconConfig {

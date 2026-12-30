@@ -17,8 +17,8 @@ fn dump() -> serde_json::Value {
         },
         "item":{"plate":{}},
         "beacon":{
-            "direct":{"module_slots":4,"distribution_effectivity":1.,"energy_source":{"type":"void"}},
-            "partial":{"module_slots":1,"distribution_effectivity":0.1234567,"energy_source":{"type":"void"}}
+            "direct":{"module_slots":4,"allowed_effects":["quality"],"distribution_effectivity":1.,"energy_source":{"type":"void"}},
+            "partial":{"module_slots":1,"allowed_effects":["quality"],"distribution_effectivity":0.1234567,"energy_source":{"type":"void"}}
         },
         "assembling-machine":{
             "plant":{"crafting_speed":1.,"crafting_categories":["a"],"module_slots":12,
@@ -92,7 +92,12 @@ fn space_age_module_cancellation_creates_no_extra_grade() {
             modules: modules.iter().map(|&m| m.into()).collect(),
             ..Default::default()
         };
-        assert_eq!(raw.get_effect(&ctx).quality, 0., "{modules:?}");
+        let host = metatorio_core::modules::machine_host(&store, "plant").unwrap();
+        assert_eq!(
+            raw.combined_effect(&ctx, "plant", host).total().quality,
+            0.,
+            "{modules:?}"
+        );
         assert_eq!(output(&ctx, "plant", modules, &[]), 0., "{modules:?}");
     }
     assert_eq!(

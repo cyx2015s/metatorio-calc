@@ -406,7 +406,7 @@ impl Physical for Process {
             || device.is_exact::<SimpleEntityWithOwnerComponent>()
             || device.is_exact::<SimpleEntityWithForceComponent>()
             || device.is_exact::<StorageTankComponent>();
-        if !passive || store.scripted_beacon_effect(&machine.id).is_some() {
+        if !passive || store.scripted_beacon_module(&machine.id).is_some() {
             return Err(format!(
                 "设备 {} 不支持脚本独占工作方式，不能省略原生负载",
                 machine.id

@@ -677,10 +677,15 @@ fn beacon_groups_use_total_modules_and_share_building_count() {
     };
     let full = config(8, 8.0, 16);
     let sparse = config(8, 8.0, 2);
-    let full_speed = full.get_effect(&ctx).speed;
+    let id = "assembling-machine-2";
+    let host = metatorio_core::modules::machine_host(prototype, id).unwrap();
+    let speed = |cfg: &ModuleConfig| cfg.combined_effect(&ctx, id, host).total().speed;
+    let full_speed = speed(&full);
     assert!(full_speed > 0.0);
-    assert!((full_speed - sparse.get_effect(&ctx).speed * 8.0).abs() < 1e-9);
-    assert!((full.get_consumption(&ctx) - config(1, 1.0, 2).get_consumption(&ctx)).abs() < 1e-9);
+    assert!((full_speed - speed(&sparse) * 8.0).abs() < 1e-9);
+    assert!(
+        (full.beacon_watts(&ctx, host) - config(1, 1.0, 2).beacon_watts(&ctx, host)).abs() < 1e-9
+    );
     for (count, share) in [(6, 6.0), (8, 8.0), (12, 8.0)] {
         let args = beacon_layout(count, share, "normal", "normal");
         assert_eq!(args[0]["modules"][0]["count"], count * 2);

@@ -570,7 +570,7 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
             "rare":{"level":2, "next":"legendary"},
             "legendary":{"level":5}
         },
-        "beacon":{"beacon":{"module_slots":2, "distribution_effectivity":0.5}}
+        "beacon":{"beacon":{"module_slots":2, "allowed_effects":["speed"], "distribution_effectivity":0.5}}
     });
     let mut runtime = load_runtime(dump.clone());
     let added = dispatch(
