@@ -900,7 +900,7 @@ pub const DEFAULT_CONCERNED_TYPENAMES: &[&str] = &[
     // "radar",
     // "rail-chain-signal",
     // rail-planner 本身被忽略（不生成 RailPlannerComponent），但其继承链中的
-    // ItemComponent（place_result 等）由 COMPONENT_LIST 的继承链提取逻辑加载。
+    // ItemComponent（place_result 等）由 PROTOTYPES 的继承链提取逻辑加载。
     // "rail-planner",
     // "rail-ramp",
     // "rail-remnants",

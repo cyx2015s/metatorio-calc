@@ -282,7 +282,7 @@ fn enqueue_complex(
 /// 类型名 → Rust 组件/结构体名。
 ///
 /// **原型继承链层**（prototypes 列表中的类型，含抽象层）→ 去 Prototype 后缀 + Component
-/// （如 CraftingMachinePrototype → CraftingMachineComponent，是真正的组件，进 COMPONENT_LIST）；
+/// （如 CraftingMachinePrototype → CraftingMachineComponent，是真正的组件，进 PROTOTYPES）；
 /// **types 里的普通 struct**（如 Effect、Resistance——只是字段的组成部分）→ 原名，不带后缀。
 pub fn component_name(schema: &Schema, schema_name: &str) -> String {
     if schema.is_prototype_type(schema_name) {

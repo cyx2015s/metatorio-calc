@@ -4,7 +4,7 @@
 mod materials;
 
 use super::*;
-use crate::generated_components::{COMPONENT_LIST, prototype_groups::prototype_group_from_type};
+use crate::PROTOTYPES;
 use crate::store::PrototypeGroup;
 use crate::types::Effect;
 
@@ -177,7 +177,7 @@ impl<'a> Index<'a> {
         // Only its resulting entity changes. Use the generated inheritance
         // table so this also works with items of a derived prototype type.
         if !limits.machine_replacements.is_empty() {
-            for kind in item_types() {
+            for kind in PrototypeGroup::Item.classes() {
                 if let Some(items) = dump.get_mut(kind).and_then(Value::as_object_mut) {
                     for (item, prototype) in items {
                         if let Some(old) = prototype["place_result"].as_str()
@@ -247,11 +247,12 @@ impl<'a> Index<'a> {
         // PrototypeStore groups all subtypes with one shared namespace.
         // An item may legitimately have the same name as a replaced entity.
         // A second item with the name of a reserved module may not survive.
-        for (kind, _) in COMPONENT_LIST {
-            let Some(entries) = dump[*kind].as_object() else {
+        for spec in PROTOTYPES {
+            let kind = spec.name;
+            let Some(entries) = dump[kind].as_object() else {
                 continue;
             };
-            let conflict = match prototype_group_from_type(kind) {
+            let conflict = match spec.group {
                 PrototypeGroup::Item => limits
                     .reserved_modules
                     .iter()
@@ -273,7 +274,7 @@ impl<'a> Index<'a> {
             }
         }
         if !limits.machine_replacements.is_empty() || !limits.reserved_beacons.is_empty() {
-            for kind in item_types() {
+            for kind in PrototypeGroup::Item.classes() {
                 for (item, proto) in dump[kind].as_object().into_iter().flatten() {
                     if let Some(name) = proto["place_result"].as_str()
                         && (limits.machine_replacements.contains_key(name)
@@ -286,7 +287,7 @@ impl<'a> Index<'a> {
         }
         if let Some(placements) = archive.get("placements") {
             for (kind, items) in placements.as_object().ok_or("放置记录需要对象")? {
-                if !item_types().any(|ty| ty == kind) {
+                if !PrototypeGroup::Item.classes().any(|ty| ty == kind) {
                     return Err(format!("不支持的放置物品类型 {kind}"));
                 }
                 for (item, old) in items.as_object().ok_or("放置物品需要对象")? {
@@ -343,12 +344,6 @@ fn machine(dump: &Value, name: &str) -> Result<&'static str, String> {
         return Err(format!("设备 {name} 存在同名冲突"));
     }
     Ok(kind)
-}
-
-fn item_types() -> impl Iterator<Item = &'static str> {
-    COMPONENT_LIST
-        .iter()
-        .filter_map(|(kind, components)| components.contains(&"ItemComponent").then_some(*kind))
 }
 
 impl ScriptedBeacon {

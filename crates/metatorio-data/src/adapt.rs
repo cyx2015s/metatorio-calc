@@ -26,7 +26,7 @@
 
 use serde_json::Value;
 
-use crate::COMPONENT_LIST;
+use crate::store::PrototypeGroup;
 
 /// 携带 `ItemComponent` 的顶层原型类型（item / capsule / module / tool / ammo ...）。
 ///
@@ -35,13 +35,7 @@ use crate::COMPONENT_LIST;
 /// 2.0 形态写着 `fuel_category: "food"`；只改 `item` 会漏掉它，于是求解器里
 /// 没有任何 food 类燃料供给，而虫巢（burner 类别 food）是需求方 →
 /// 自动规划判为不可解（实测复现，见 issue #6）。
-fn item_like_types() -> impl Iterator<Item = &'static str> {
-    COMPONENT_LIST
-        .iter()
-        .filter(|(_, components)| components.contains(&"ItemComponent"))
-        .map(|(typename, _)| *typename)
-}
-
+///
 /// 只读检测 dump 是否需要适配（存在历史版本字段或不限温哨兵值）。
 ///
 /// 当前特征：recipe 使用 `category`/`additional_categories`，或任一
@@ -74,7 +68,7 @@ pub fn needs_adaptation(dump: &Value) -> bool {
 
     // 燃料类别：2.0 的 fuel_category 可能出现在任何类物品原型上
     // （不止 item —— 例如 bioflux 是 capsule）。
-    item_like_types().any(|typename| {
+    PrototypeGroup::Item.classes().any(|typename| {
         dump.get(typename)
             .and_then(Value::as_object)
             .is_some_and(|entries| {
@@ -193,7 +187,7 @@ pub fn normalize_2_0_dump(dump: &mut Value) {
     }
     // 燃料类别适配覆盖所有类物品组（不止 item），否则 capsule 类燃料
     // （如 bioflux/food）会被漏掉。
-    for typename in item_like_types() {
+    for typename in PrototypeGroup::Item.classes() {
         if let Some(entries) = root.get_mut(typename).and_then(Value::as_object_mut) {
             for item in entries.values_mut() {
                 adapt_item_fuel_categories(item);

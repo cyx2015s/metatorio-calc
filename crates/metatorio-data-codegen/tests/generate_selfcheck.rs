@@ -166,11 +166,14 @@ fn component_list_registry_is_complete() {
     let schema = load_schema();
     let (code, stats) = generate(&schema, &Config::default());
 
-    assert!(code.contains("COMPONENT_LIST"));
+    assert!(code.contains("pub const PROTOTYPES:"));
+    assert!(code.contains("Column::of::<CraftingMachineComponent>"));
     // 组装机在注册表中
-    assert!(code.contains(r#"("assembling-machine", &["#));
+    assert!(code.contains(
+        r#"name: "assembling-machine", group: prototype_groups::PrototypeGroup::Entity"#
+    ));
     // 注册表条目数与关注类型数一致（所有关注 typename 都有对应原型）
-    let entries = code.matches("&[").count();
+    let entries = code.matches("crate::store::PrototypeSpec { name:").count();
     assert!(
         entries >= stats.concerned_typenames,
         "注册表条目: {entries}"

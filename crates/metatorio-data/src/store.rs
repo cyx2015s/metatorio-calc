@@ -3,11 +3,10 @@
 //! columns. A retired prototype keeps its identity for diagnostics and
 //! item weight derivation, but never leaks into gameplay queries.
 use crate::Temperature;
-use crate::generated_components::prototype_groups::prototype_group_from_type;
 use crate::generated_components::{
-    BoilerComponent, COMPONENT_LIST, CraftingMachineComponent, FluidComponent, GeneratorComponent,
-    ItemComponent, ItemSubGroupComponent, PrototypeBaseComponent, QualityComponent,
-    RecipeComponent, SpentFluidSpecification, TechnologyComponent, component_by_name, decode_into,
+    BoilerComponent, CraftingMachineComponent, FluidComponent, GeneratorComponent, ItemComponent,
+    ItemSubGroupComponent, PROTOTYPES, PrototypeBaseComponent, QualityComponent, RecipeComponent,
+    SpentFluidSpecification, TechnologyComponent, component_by_name,
 };
 use crate::types::Product;
 pub use metatorio_ecs::Entity as PrototypeId;
@@ -19,6 +18,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+mod registry;
+pub use registry::{Column, PrototypeSpec};
 mod force;
 #[cfg(feature = "placement")]
 pub mod placement;
@@ -193,10 +194,21 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-fn product_identity(product: &Product) -> (PrototypeGroup, &str) {
-    match product {
-        Product::Item(item) => (PrototypeGroup::Item, &item.name),
-        Product::Fluid(fluid) => (PrototypeGroup::Fluid, &fluid.name),
+impl Product {
+    pub fn identity(&self) -> (PrototypeGroup, &str) {
+        match self {
+            Self::Item(item) => (PrototypeGroup::Item, &item.name),
+            Self::Fluid(fluid) => (PrototypeGroup::Fluid, &fluid.name),
+        }
+    }
+}
+
+impl crate::types::Ingredient {
+    pub fn identity(&self) -> (PrototypeGroup, &str) {
+        match self {
+            Self::Item(item) => (PrototypeGroup::Item, &item.name),
+            Self::Fluid(fluid) => (PrototypeGroup::Fluid, &fluid.name),
+        }
     }
 }
 
@@ -479,7 +491,7 @@ impl PrototypeCatalog {
 
     /// 从游戏 dump（data-raw-dump.json 的顶层对象）加载。
     ///
-    /// 遍历 `COMPONENT_LIST` 的关注键，每个原型按组件清单反序列化，
+    /// 遍历 `PROTOTYPES` 的关注键，每个原型按组件清单反序列化，
     /// 推导聚合标签，按 `(group, name)` 合并（同键重复时组件并集，罕见）。
     /// 任一原型反序列化失败 → 返回 [`LoadError`]（含全部失败明细）。
     ///
@@ -522,15 +534,15 @@ impl PrototypeCatalog {
         let mut failures: Vec<(String, String, String)> = Vec::new();
         let mut total = 0usize;
 
-        for (typename, component_list) in COMPONENT_LIST {
-            let group = derive_group(typename, component_list);
-            let has_item = component_list.contains(&"ItemComponent");
+        for spec in PROTOTYPES {
+            let typename = &spec.name;
+            let group = spec.group;
             let entries = dump.get(*typename).and_then(Value::as_object);
             // Projection saves already-normalized recipes. Decode them with
             // exactly the same components and diagnostics as active recipes.
             let retired = projection
                 .as_ref()
-                .filter(|_| *typename == "recipe")
+                .filter(|_| group == PrototypeGroup::Recipe)
                 .map(|profile| profile.retired);
             let visible = entries.into_iter().flatten().map(|entry| (entry, false));
             let archived = retired.into_iter().flatten().map(|entry| (entry, true));
@@ -539,8 +551,9 @@ impl PrototypeCatalog {
                 // A duplicate group/name reuses the original identity. Only
                 // components supplied by the later definition are overwritten.
                 let id = result.intern(group, name, typename);
-                for &component in *component_list {
-                    if let Err(e) = decode_into(&mut result.world, id, component, value) {
+                for column in spec.columns {
+                    let component = column.name;
+                    if let Err(e) = (column.decode)(&mut result.world, id, value) {
                         failures.push((
                             (*typename).into(),
                             name.clone(),
@@ -548,16 +561,18 @@ impl PrototypeCatalog {
                         ));
                         break;
                     }
-                    let receiver = match component {
-                        "CraftingMachineComponent" => result
+                    let receiver = if column.is::<CraftingMachineComponent>() {
+                        result
                             .world
                             .get::<CraftingMachineComponent>(id)
-                            .and_then(|c| c.effect_receiver.as_ref()),
-                        "MiningDrillComponent" => result
+                            .and_then(|c| c.effect_receiver.as_ref())
+                    } else if column.is::<crate::MiningDrillComponent>() {
+                        result
                             .world
                             .get::<crate::MiningDrillComponent>(id)
-                            .and_then(|c| c.effect_receiver.as_ref()),
-                        _ => None,
+                            .and_then(|c| c.effect_receiver.as_ref())
+                    } else {
+                        None
                     };
                     if let Some(receiver) = receiver
                         && let Err(e) = receiver.validate_effect_limits()
@@ -579,13 +594,15 @@ impl PrototypeCatalog {
                     #[cfg(feature = "placement")]
                     placement::install(&mut result.world, id, typename, value);
                 }
-                if has_item
+                if group == PrototypeGroup::Item
                     && let Some(item) = result.world.get_mut::<ItemComponent>(id)
                     && item.spoil_ticks.unwrap_or_default() == 0
                 {
                     item.spoil_result = None;
                 }
-                if *typename == "beacon" && value.get("module_slots").is_none() {
+                if *typename == crate::BeaconComponent::TYPE_NAME
+                    && value.get("module_slots").is_none()
+                {
                     result.world.insert(id, MissingBeaconSlots);
                 }
                 if retired {
@@ -689,7 +706,7 @@ impl PrototypeCatalog {
                 let mut matches = recipe
                     .results
                     .iter()
-                    .map(product_identity)
+                    .map(Product::identity)
                     .filter(|(_, name)| *name == main);
                 let first = matches.next()?;
                 if matches.any(|other| other != first) {
@@ -701,7 +718,7 @@ impl PrototypeCatalog {
                 let [only] = recipe.results.as_slice() else {
                     return None;
                 };
-                product_identity(only)
+                only.identity()
             }
         };
         self.get(group, name)
@@ -1170,41 +1187,40 @@ impl PrototypeCatalog {
     }
 }
 
-/// 聚合标签推导：组件集合 → 组。
-///
-/// 含 EntityComponent → Entity；含 ItemComponent → Item；
-/// 否则 → Other(原始 type_)。与游戏 `LuaPrototypes` 的聚合一致。
-pub fn derive_group(type_: &str, components: &[&str]) -> PrototypeGroup {
-    if components.contains(&"EntityComponent") {
-        PrototypeGroup::Entity
-    } else if components.contains(&"ItemComponent") {
-        PrototypeGroup::Item
-    } else {
-        prototype_group_from_type(type_)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn derive_group_by_components() {
-        for (type_, components, expected) in [
-            (
-                "assembling-machine",
-                &["EntityComponent"][..],
-                PrototypeGroup::Entity,
-            ),
-            ("item", &["ItemComponent"][..], PrototypeGroup::Item),
-            ("recipe", &["RecipeComponent"][..], PrototypeGroup::Recipe),
-            (
-                "item",
-                &["ItemComponent", "EntityComponent"][..],
-                PrototypeGroup::Entity,
-            ),
+    fn every_generated_class_has_one_namespace_and_typed_membership() {
+        let mut names = std::collections::HashSet::new();
+        for spec in PROTOTYPES {
+            assert!(names.insert(spec.name), "{}", spec.name);
+            assert_eq!(PrototypeGroup::named(spec.group.key()), Some(spec.group));
+            assert_eq!(
+                spec.columns.iter().any(|c| c.is::<ItemComponent>()),
+                spec.group == PrototypeGroup::Item,
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                spec.columns
+                    .iter()
+                    .any(|c| c.is::<crate::EntityComponent>()),
+                spec.group == PrototypeGroup::Entity,
+                "{}",
+                spec.name
+            );
+        }
+        for (name, group) in [
+            ("assembling-machine", PrototypeGroup::Entity),
+            ("item", PrototypeGroup::Item),
+            ("module", PrototypeGroup::Item),
+            ("recipe", PrototypeGroup::Recipe),
+            ("planet", PrototypeGroup::Planet),
+            ("space-location", PrototypeGroup::SpaceLocation),
         ] {
-            assert_eq!(derive_group(type_, components), expected);
+            assert!(group.classes().any(|ty| ty == name), "{name}");
         }
     }
 

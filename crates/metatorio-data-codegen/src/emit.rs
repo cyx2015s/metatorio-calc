@@ -267,7 +267,7 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
     }
     stats.component_structs = emitted.len();
 
-    // 5. 生成"原型 → 组件清单"注册表（COMPONENT_LIST）：
+    // 5. 生成"原型 → 组件清单"注册表（PROTOTYPES）：
     //    继承链组件（根在前）+ 命中的组合组件（如 IconComponent，追加在末尾）。
     //    语义层可按清单统一遍历（如提取图标时只需找 IconComponent）。
     //
@@ -291,13 +291,6 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
             all_components.push(n);
         }
     }
-    out.push_str(
-        "/// 原型（dump 顶层键）→ 其关注组件清单（继承链 ∩ 关注组件 + 组合组件，根在前）。\n",
-    );
-    out.push_str(
-        "/// 覆盖所有含关注组件的原型（含被忽略子类型：子类型的继承链关注组件照常提取）。\n",
-    );
-    out.push_str("pub const COMPONENT_LIST: &[(&str, &[&str])] = &[\n");
     let mut component_list: Vec<(String, Vec<String>)> = Vec::new();
     for p in &schema.prototypes {
         let Some(tn) = &p.typename else { continue };
@@ -327,7 +320,7 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
             continue;
         }
         // 只保留"能归组"的类型：含组决定性组件（Entity/Item/Fluid/Recipe/
-        // Technology/Quality/SpaceLocation/Tile）或关注类型（prototype_group_from_type
+        // Technology/Quality/SpaceLocation/Tile）或关注类型（原型组
         // 可映射）。其余（如纯 PrototypeBaseComponent 类型）无法归组，不加载。
         let group_components = [
             "EntityComponent",
@@ -346,29 +339,9 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
         if !has_group_component && !is_concerned {
             continue;
         }
-        out.push_str(&format!(
-            "    ({tn:?}, &[{}]),\n",
-            names
-                .iter()
-                .map(|n| format!("{n:?}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
         component_list.push((tn.clone(), names));
     }
-    out.push_str("];\n");
 
-    // The generated boundary is the only string dispatch. Once loaded, a
-    // prototype has regular typed columns, including extension components.
-    out.push_str("pub(crate) fn decode_into(world: &mut metatorio_ecs::World, id: metatorio_ecs::Entity, name: &str, value: &serde_json::Value) -> Result<(), serde_json::Error> {\n    match name {\n");
-    for n in &all_components {
-        out.push_str(&format!(
-            // Serde remote derives also expose an inherent deserialize().
-            // Only the trait implementation handles single/plural alternatives.
-            "        {n:?} => {{ world.insert(id, <{n} as Deserialize>::deserialize(value)?); }},\n"
-        ));
-    }
-    out.push_str("        _ => return Err(serde::de::Error::custom(format!(\"未知组件名: {name}\"))),\n    }\n    Ok(())\n}\n\n");
     // Dynamic inspection is still useful to tools. No component is cloned.
     out.push_str("pub(crate) fn component_by_name<'a>(world: &'a metatorio_ecs::World, id: metatorio_ecs::Entity, name: &str) -> Option<&'a dyn crate::store::Inspectable> {\n    match name {\n");
     for n in &all_components {
@@ -380,7 +353,6 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
     // 包进 pub mod 隔离：types 里可能有同名 struct（如 "Item"），顶层会撞名
     out.push_str("pub mod prototype_groups {\n");
     out.push_str("/// 聚合组（LuaPrototypes 的 entity/item 聚合语义）。\n");
-    out.push_str("/// 关注类型各有独立变体；未知类型 → Unknown(原始 typename)。\n");
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum PrototypeGroup {\n");
     out.push_str("    /// 含 EntityComponent 的原型。\n    Entity,\n");
     out.push_str("    /// 含 ItemComponent 的原型。\n    Item,\n");
@@ -413,11 +385,23 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
         out.push_str(&format!("    {variant},\n"));
     }
     out.push_str("}\n\n");
-    out.push_str("/// typename（dump 键名）→ PrototypeGroup。\n");
-    out.push_str("/// 覆盖所有 COMPONENT_LIST 类型（含被忽略子类型）：\n");
-    out.push_str("/// 优先按组决定性组件映射（与 derive_group 一致），fallback 关注类型变体。\n");
-    out.push_str("pub fn prototype_group_from_type(typename: &str) -> PrototypeGroup {\n    match typename {\n");
-    // 组件 → 聚合组变体（与 derive_group 的组件判断一致）。
+    out.push_str(
+        "impl PrototypeGroup {\n    pub const ALL: &'static [Self] = &[Self::Entity,Self::Item,",
+    );
+    for (_, variant) in &group_variants {
+        out.push_str(&format!("Self::{variant},"));
+    }
+    out.push_str("];\n    pub const fn key(self) -> &'static str {\n        match self {\n");
+    out.push_str("            Self::Entity => \"entity\", Self::Item => \"item\",\n");
+    for (tn, variant) in &group_variants {
+        out.push_str(&format!("            Self::{variant} => {tn:?},\n"));
+    }
+    out.push_str("        }\n    }\n}\n} // mod prototype_groups\n\n");
+
+    // The namespace and decoder are determined together, once per
+    // prototype class. Only tools still need display names of columns.
+    out.push_str("pub const PROTOTYPES: &[crate::store::PrototypeSpec] = &[\n");
+    // 组件 → 聚合组变体。
     // PlanetComponent 优先于 SpaceLocationComponent（planet 继承 space-location，
     // 但应归 Planet 组）。
     let component_to_variant: [(&str, &str); 9] = [
@@ -437,10 +421,17 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
             .find(|(comp, _)| names.iter().any(|n| n == comp))
             .map(|(_, v)| v.to_string())
             .unwrap_or_else(|| typename_to_variant(tn));
-        out.push_str(&format!("        {tn:?} => PrototypeGroup::{variant},\n"));
+        out.push_str(&format!(
+            "    crate::store::PrototypeSpec {{ name: {tn:?}, group: prototype_groups::PrototypeGroup::{variant}, columns: &[\n"
+        ));
+        for n in names {
+            out.push_str(&format!(
+                "        crate::store::Column::of::<{n}>({n:?}),\n"
+            ));
+        }
+        out.push_str("    ] },\n");
     }
-    out.push_str("        // 不可达：COMPONENT_LIST 已按归组能力过滤\n        _ => panic!(\"prototype_group_from_type: 未知 typename {typename:?}\"),\n    }\n}\n");
-    out.push_str("} // mod prototype_groups\n\n");
+    out.push_str("];\n\n");
 
     // 6. 自定义类型使用清单
     let mut custom_used: BTreeMap<String, ()> = BTreeMap::new();

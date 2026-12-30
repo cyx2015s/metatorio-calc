@@ -1,6 +1,6 @@
 //! Check the visible production declarations once, before a World or
 //! a direct blueprint reader can accept a dangling script-only material.
-use super::item_types;
+use crate::store::PrototypeGroup;
 use crate::types::{ItemProduct, Product};
 use crate::{ItemComponent, MinableProperties, PlantComponent};
 use serde::Deserialize;
@@ -45,7 +45,7 @@ pub(super) fn check(dump: &Value, reserved: &BTreeSet<String>) -> Result<(), Str
     }
 
     let mut planted = BTreeSet::new();
-    for kind in item_types() {
+    for kind in PrototypeGroup::Item.classes() {
         for (name, raw) in dump[kind].as_object().into_iter().flatten() {
             if let Some(plant) = raw["plant_result"].as_str() {
                 planted.insert(plant);

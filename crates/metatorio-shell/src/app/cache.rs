@@ -41,9 +41,9 @@ fn copy_icons(src: &Path, dst: &Path, fill_missing: bool) -> io::Result<usize> {
         if !(matches!(
             kind,
             "item" | "entity" | "space-location" | "planet" | "utility" | "tile" | "quality"
-        ) || metatorio_data::COMPONENT_LIST
+        ) || metatorio_data::PROTOTYPES
             .iter()
-            .any(|&(key, _)| key == kind))
+            .any(|spec| spec.name == kind))
             || !regular(&dir.path(), true)
         {
             continue;

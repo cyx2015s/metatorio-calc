@@ -10,7 +10,7 @@ pub struct RecipeUnlocks(Box<[Entity]>);
 impl<'a> PrototypeRecord<'a> {
     /// Live technologies followed by fixed-recipe machines, in catalog order.
     /// These are possible grants, not the player's current research progress.
-    pub fn recipe_unlocks(self) -> impl ExactSizeIterator<Item = PrototypeRecord<'a>> {
+    pub fn recipe_unlocks(self) -> impl ExactSizeIterator<Item = PrototypeRecord<'a>> + Clone {
         let sources = self
             .world
             .get::<RecipeUnlocks>(self.id)

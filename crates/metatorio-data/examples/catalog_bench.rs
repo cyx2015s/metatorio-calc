@@ -37,10 +37,10 @@ fn text(s: &str) -> &str {
 }
 
 fn audit(store: &PrototypeStore) -> (Value, usize) {
-    let types: BTreeMap<_, _> = COMPONENT_LIST.iter().copied().collect();
+    let types: BTreeMap<_, _> = PROTOTYPES.iter().map(|s| (s.name, s.columns)).collect();
     let mut groups = Vec::new();
-    for &(kind, _) in COMPONENT_LIST {
-        let group = prototype_groups::prototype_group_from_type(kind);
+    for spec in PROTOTYPES {
+        let group = spec.group;
         if !groups.contains(&group) {
             groups.push(group);
         }
@@ -62,7 +62,8 @@ fn audit(store: &PrototypeStore) -> (Value, usize) {
             assert_eq!(text(&direct.type_), kind);
             digest.add((name, kind));
             n += 1;
-            for &key in types[kind] {
+            for column in types[kind] {
+                let key = column.name;
                 assert!(row.has(key) && direct.has(key), "{kind}/{name}: {key}");
                 bytes += std::mem::size_of_val(row.get(key).unwrap());
                 *totals.entry(key).or_default() += 1;

@@ -3497,7 +3497,7 @@ mod tests {
                 "type": "module", "name": name, "category": category, "tier": tier
             })
         };
-        // 插件在 dump 里位于顶层 `module` 段（COMPONENT_LIST 的键），加载后
+        // 插件在 dump 里位于顶层 `module` 段（PROTOTYPES 的键），加载后
         // 因带 ItemComponent 而归入 Item 组。
         let dump = json!({
             "module": {

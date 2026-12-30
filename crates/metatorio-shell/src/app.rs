@@ -1928,15 +1928,15 @@ pub(crate) fn catalog_index_from_store(
     let mut out: Vec<IndexEntry> = Vec::new();
     // 有 order_info 的组：大组 → 小组 → 条目（recipe/entity fallback 已在
     // order_info 中生效）
-    let ordered = [
-        ("item", PrototypeGroup::Item, "item"),
-        ("fluid", PrototypeGroup::Fluid, "fluid"),
-        ("recipe", PrototypeGroup::Recipe, "recipe"),
-        ("technology", PrototypeGroup::Technology, "technology"),
-        ("planet", PrototypeGroup::Planet, "planet"),
-        ("surface", PrototypeGroup::Surface, "surface"),
-    ];
-    for (kind, group, icon_type) in ordered {
+    for group in [
+        PrototypeGroup::Item,
+        PrototypeGroup::Fluid,
+        PrototypeGroup::Recipe,
+        PrototypeGroup::Technology,
+        PrototypeGroup::Planet,
+        PrototypeGroup::Surface,
+    ] {
+        let kind = group.key();
         let Some(order) = store.order_info().get(&group) else {
             continue;
         };
@@ -1949,7 +1949,7 @@ pub(crate) fn catalog_index_from_store(
                         localized_name: localized_name(locale, kind, name),
                         group: big.clone(),
                         subgroup: sub.clone(),
-                        icon_type: icon_type.to_string(),
+                        icon_type: kind.to_string(),
                         ..Default::default()
                     };
                     match group {
