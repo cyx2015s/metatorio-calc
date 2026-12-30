@@ -89,23 +89,37 @@ pub(crate) struct Columns<I> {
     open_inputs: Vec<I>,
 }
 
+/// Choose the readout only after solving. Pruning an idle candidate at
+/// assembly would change declarations, prices and even feasibility.
+#[derive(Clone, Copy)]
+pub(crate) enum Readout {
+    Full,
+    Support,
+}
+
 impl<I: IndexKey> Columns<I> {
     pub(crate) fn decode<R: IndexKey>(
         &self,
         sol: metatorio_solver::LpSolution,
         data: &BalanceModel<I, R>,
+        readout: Readout,
     ) -> Result<ProductionSolution<I, R>, Error> {
         self.project(
             sol,
+            readout,
             data.flows.keys(),
             |i| data.sources.get_index(i),
             |i| data.sinks.get_index(i),
             |_, quantities| {
-                totals(data.flows.values().zip(quantities).flat_map(|(flow, &x)| {
-                    flow.coefficients
-                        .iter()
-                        .map(move |(item, &c)| (item, c * x))
-                }))
+                let rows = data.flows.values().zip(quantities);
+                totals(
+                    rows.filter(|(_, x)| matches!(readout, Readout::Full) || **x != 0.)
+                        .flat_map(|(flow, &x)| {
+                            flow.coefficients
+                                .iter()
+                                .map(move |(item, &c)| (item, c * x))
+                        }),
+                )
             },
         )
     }
@@ -113,6 +127,7 @@ impl<I: IndexKey> Columns<I> {
     fn project<'a, R: IndexKey>(
         &self,
         sol: metatorio_solver::LpSolution,
+        readout: Readout,
         keys: impl ExactSizeIterator<Item = &'a R>,
         source: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
         sink: impl Fn(usize) -> Option<(&'a I, &'a f64)>,
@@ -129,7 +144,25 @@ impl<I: IndexKey> Columns<I> {
         }
         let purchases = trades(values(self.supplies)?, source)?;
         let disposals = trades(values(self.disposals)?, sink)?;
-        let prim = keys.cloned().zip(quantities.iter().copied()).collect();
+        let prim = match readout {
+            // The report also counts purchases and auxiliary columns.
+            // Use it only as a capacity hint, never to decide membership.
+            Readout::Support
+                if sol.report.columns.nonzero < quantities.len() || quantities.contains(&0.) =>
+            {
+                let mut active = Flow::with_capacity_and_hasher(
+                    sol.report.columns.nonzero.min(quantities.len()),
+                    Default::default(),
+                );
+                active.extend(
+                    keys.zip(quantities)
+                        .filter(|(_, x)| **x != 0.)
+                        .map(|(key, &x)| (key.clone(), x)),
+                );
+                active
+            }
+            _ => keys.cloned().zip(quantities.iter().copied()).collect(),
+        };
         let sum = read(&sol, quantities)?;
         Ok(ProductionSolution::Solved {
             prim,
@@ -249,9 +282,12 @@ impl FailureReason {
 #[allow(clippy::large_enum_variant)]
 pub enum ProductionSolution<I, R> {
     Solved {
-        /// Quantities in the declaration order of the production activities.
+        /// Quantities in declaration order. Explicit support reads omit
+        /// exactly zero activities, including their keys.
         prim: Flow<R>,
-        /// Net production by those activities, before outside transactions.
+        /// Net production before outside transactions. A support read
+        /// visits resources in first active use order and omits resources
+        /// touched only by idle activities. Exact cancellations remain.
         sum: Flow<I>,
         /// Positive purchases in declaration order, including zero-price inputs.
         purchases: Vec<Trade<I>>,
@@ -705,8 +741,27 @@ where
     pub fn solve_and_prepare(
         self,
         session: Option<&metatorio_solver::EditSession>,
+        progress: impl FnMut(ProblemSize),
+        prepared: Option<&mut Option<PreparedTargets<I, R>>>,
+    ) -> ProductionSolution<I, R> {
+        self.solve_with_readout(session, progress, prepared, Readout::Full)
+    }
+
+    /// Solve the complete catalogue and read only its active support. See
+    /// [ProductionSolution::Solved] for the membership of the two maps.
+    pub fn solve_support_with_progress(
+        self,
+        progress: impl FnMut(ProblemSize),
+    ) -> ProductionSolution<I, R> {
+        self.solve_with_readout(None, progress, None, Readout::Support)
+    }
+
+    fn solve_with_readout(
+        self,
+        session: Option<&metatorio_solver::EditSession>,
         mut progress: impl FnMut(ProblemSize),
         mut prepared: Option<&mut Option<PreparedTargets<I, R>>>,
+        readout: Readout,
     ) -> ProductionSolution<I, R> {
         if let Some(slot) = prepared.as_deref_mut() {
             *slot = None;
@@ -758,7 +813,7 @@ where
         } else {
             matrix
                 .solve_for_edit(self.solver, session)
-                .and_then(|sol| columns.decode(sol, &self))
+                .and_then(|sol| columns.decode(sol, &self, readout))
         };
         match result {
             Ok(result) => result,

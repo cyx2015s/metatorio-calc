@@ -457,3 +457,58 @@ fn warm_totals_keep_physical_order_zero_entries_and_unsubmitted_ports() {
         }
     }
 }
+
+#[test]
+fn support_omits_idle_activities_without_losing_trace_loads_or_declared_sources() {
+    // The first activity is the only producer of "gate". Although it
+    // costs too much to run, its declaration prevents a free import.
+    let mut data = BalanceModel::new_simple(
+        [("part", 1.)].into_iter().collect(),
+        [
+            (
+                9_u64,
+                ([("gate", 1.), ("idle", -1.)].into_iter().collect(), 100.),
+            ),
+            (0, ([("gate", -1.), ("part", 1.)].into_iter().collect(), 1.)),
+            (
+                u64::MAX,
+                ([("bar", 1.), ("feed", -1.)].into_iter().collect(), 2.),
+            ),
+            (7, ([("part", 1.), ("bar", -1.)].into_iter().collect(), 3.)),
+            (1, ([("trace", 1.)].into_iter().collect(), 0.)),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .with_solver(SOLVER);
+    data.flows[&1].fixed = Some(1e-18);
+    data.unconstrained.insert("trace");
+    let full = data.clone().solve();
+    let support = data.clone().solve_support_with_progress(|_| {});
+    let model = Model::new(data).unwrap();
+    let point = model.solve(None).unwrap();
+    assert_eq!(full.get_prim_of(&9), Some(0.));
+    assert_eq!(full.get_prim_of(&1), Some(1e-18));
+    for solution in [support, model.decode_support(point)] {
+        let ProductionSolution::Solved {
+            prim,
+            sum,
+            cost,
+            open_inputs,
+            ..
+        } = solution
+        else {
+            panic!("missing candidate solution: {solution:?}")
+        };
+        assert_eq!(cost, 5.);
+        assert_eq!(
+            prim.into_iter().collect::<Vec<_>>(),
+            [(u64::MAX, 1.), (7, 1.), (1, 1e-18)]
+        );
+        assert_eq!(
+            sum.into_iter().collect::<Vec<_>>(),
+            [("bar", 0.), ("feed", -1.), ("part", 1.), ("trace", 1e-18)]
+        );
+        assert_eq!(open_inputs, ["idle", "feed"]);
+    }
+}

@@ -87,6 +87,7 @@ impl<I: IndexKey, R: IndexKey> PreparedTargets<I, R> {
         let point = self.parameters.solve(targets, session)?;
         self.columns.project(
             point,
+            super::Readout::Full,
             self.activities.iter(),
             |i| self.sources.get(i).map(|(key, price)| (key, price)),
             |i| self.sinks.get(i).map(|(key, price)| (key, price)),

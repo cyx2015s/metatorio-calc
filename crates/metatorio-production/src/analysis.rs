@@ -1,7 +1,8 @@
 //! Post-optimal analysis of a production catalogue. Only this adapter knows
 //! that a signed row price can be a material value, a demand, or a budget.
 use crate::balance::{
-    BalanceModel, Columns, FailureReason, FlowSpec, ProductionSolution, missing_directions, totals,
+    BalanceModel, Columns, FailureReason, FlowSpec, ProductionSolution, Readout,
+    missing_directions, totals,
 };
 use metatorio_solver::lp::{EditSession, LpSolution};
 use metatorio_solver::matrix::Row;
@@ -167,8 +168,19 @@ impl<I: IndexKey, R: IndexKey> Model<I, R> {
     }
 
     pub fn decode(&self, sol: LpSolution) -> ProductionSolution<I, R> {
+        self.read(sol, Readout::Full)
+    }
+
+    /// Project exactly the nonzero activities, in catalogue order, and
+    /// their physical totals. Trades, open inputs, cost, and the LP report
+    /// refer to the full model just as in [Self::decode].
+    pub fn decode_support(&self, sol: LpSolution) -> ProductionSolution<I, R> {
+        self.read(sol, Readout::Support)
+    }
+
+    fn read(&self, sol: LpSolution, readout: Readout) -> ProductionSolution<I, R> {
         self.columns
-            .decode(sol, &self.data)
+            .decode(sol, &self.data, readout)
             .unwrap_or_else(|error| ProductionSolution::NotSolved {
                 reason: FailureReason::from(&error),
                 no_provider: Vec::new(),

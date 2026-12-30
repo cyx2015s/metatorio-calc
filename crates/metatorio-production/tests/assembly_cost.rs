@@ -1,11 +1,14 @@
 //! cargo test -p metatorio-production --no-default-features --features highs --test assembly_cost -- --ignored --nocapture --test-threads=1
 //!
+//! Filter by candidate_readout to isolate the decode comparison. Set
+//! METATORIO_DECODE_COLUMNS=1000000 for the largest sparse case.
+//!
 //! Count all Rust workers including the edit worker. Report separate
 //! request totals, changes in live bytes and stage peaks above the initial
 //! heap. These measurements do not cover native HiGHS allocations.
 #![cfg(feature = "highs")]
 
-use metatorio_production::{BalanceModel, FlowSpec, analysis::Model};
+use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution, analysis::Model};
 use metatorio_solver::{
     EditSession, LpSolver, Sparse,
     lp_model::{Expression, ProblemVariables},
@@ -28,6 +31,104 @@ fn measure<T>(label: &str, task: impl FnOnce() -> T) -> T {
 const N: usize = 48_000;
 const PRODUCTS: usize = N / 16;
 const H: LpSolver = LpSolver::Highs;
+
+#[test]
+#[ignore = "measure full and support readout of the same candidate catalogue"]
+fn candidate_readout() {
+    let limit = std::env::var("METATORIO_DECODE_COLUMNS")
+        .map(|s| s.parse::<usize>().unwrap())
+        .unwrap_or(N);
+    assert!((1..=1_000_000).contains(&limit));
+    // Bound the number of distinct orders even in the all-active control.
+    // Drop each model before constructing the next one.
+    for width in [1024, 16, 1] {
+        let n = limit.min(N * width);
+        let products = n.div_ceil(width);
+        let (ore, waste) = (products, products + 1);
+        let demand = |i: usize| (1 + i % 3) as f64;
+        let id = |j: usize| u64::MAX - 2 * j as u64;
+        let winner = |i: usize| ((i + 1) * width).min(n) - 1;
+        let mut data = BalanceModel::from_targets((0..products).map(|i| (i, demand(i))).collect())
+            .with_solver(H)
+            .with_strict_source(true)
+            .with_strict_sink(true);
+        data.sources.insert(ore, 2.);
+        data.sinks.insert(waste, 1.);
+        data.flows.extend((0..n).map(|j| {
+            let product = j / width;
+            let flows = [(product, 1.), (ore, -2.), (waste, 1.)]
+                .into_iter()
+                .collect();
+            let cost = if j == winner(product) { 1. } else { 2. };
+            (id(j), FlowSpec::variable(flows, cost))
+        }));
+        let model = Model::new(data).unwrap();
+        println!("candidate columns={n} active={products} alternatives={width}");
+        // Each decoder consumes its point, including its dense LP values.
+        // Solve outside the measurement. The last alternative in every
+        // group is uniquely optimal, including a short final group.
+        let point = model.solve(None).unwrap();
+        heap::enable(true);
+        let full = measure("full decode", || model.decode(point));
+        heap::enable(false);
+        let ProductionSolution::Solved {
+            prim,
+            sum,
+            cost,
+            report,
+            ..
+        } = full
+        else {
+            panic!("full decode failed")
+        };
+        let units: f64 = (0..products).map(demand).sum();
+        assert_eq!(cost, 6. * units); // 1 process + 2 ore at 2 + 1 disposal
+        assert_eq!(prim.len(), n);
+        assert_eq!(report.columns.total, n + 2);
+        assert_eq!(report.columns.nonzero, products + 2);
+        assert!((0..products).all(|i| sum[&i] == demand(i)));
+        assert_eq!((sum[&ore], sum[&waste]), (-2. * units, units));
+        drop(sum);
+        let mut active = Vec::with_capacity(products);
+        active.extend(prim.into_iter().filter(|(_, x)| *x != 0.));
+        assert!(
+            active
+                .iter()
+                .copied()
+                .eq((0..products).map(|i| (id(winner(i)), demand(i))))
+        );
+
+        let point = model.solve(None).unwrap();
+        heap::enable(true);
+        let support = measure("support decode", || model.decode_support(point));
+        heap::enable(false);
+        let ProductionSolution::Solved {
+            prim,
+            cost: selected,
+            report: stats,
+            purchases,
+            disposals,
+            sum,
+            ..
+        } = support
+        else {
+            panic!("support decode failed")
+        };
+        assert_eq!(selected, cost);
+        assert_eq!(stats.columns, report.columns);
+        assert!(prim.into_iter().eq(active));
+        assert_eq!(sum.len(), products + 2);
+        assert!((0..products).all(|i| sum[&i] == demand(i)));
+        assert_eq!((sum[&ore], sum[&waste]), (-2. * units, units));
+        assert_eq!(purchases.len(), 1);
+        assert_eq!(
+            (purchases[0].resource, purchases[0].amount),
+            (ore, 2. * units)
+        );
+        assert_eq!(disposals.len(), 1);
+        assert_eq!((disposals[0].resource, disposals[0].amount), (waste, units));
+    }
+}
 
 #[test]
 #[ignore = "allocation and timing probe for a closed sparse catalogue"]
