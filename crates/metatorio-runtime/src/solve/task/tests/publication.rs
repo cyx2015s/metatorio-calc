@@ -331,22 +331,24 @@ fn sync_and_worker_captures_agree_for_reorders_and_inheritance() {
 #[test]
 fn detached_comparison_keeps_exact_rows_terms_and_orbital_roles() {
     let planet = json!({"kind":"planet","name":"nauvis"});
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":P, "context_id":"game",
-        "factories":[{"id":F, "overrides":[{"field":"quality_limit","value":"normal"}],
-            "mechanics":[
-                {"id":7,"mechanic":{"type":"boiler","output_temperature":100}},
-                {"id":7,"mechanic":{"type":"boiler","output_temperature":500}}],
-            "target_expressions":[{"id":8,"constant":1.,"terms":[
-                {"id":9,"flow":"Electricity","coefficient":2.},
-                {"id":9,"flow":"Heat","coefficient":-1.}]}]}],
-        "universes":[{"id":U,"mechanics":[
-            {"id":7,"mechanic":{"type":"rocket-export","location":planet}},
-            {"id":7,"mechanic":{"type":"orbital-drop","location":planet}},
-            {"id":8,"mechanic":{"type":"local","location":planet,"mechanic":{"type":"boiler"}}}
-        ]}]
-    }]}))
-    .unwrap();
+    let doc = crate::AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":P, "context_id":"game",
+            "factories":[{"id":F, "overrides":[{"field":"quality_limit","value":"normal"}],
+                "mechanics":[
+                    {"id":7,"mechanic":{"type":"boiler","output_temperature":100}},
+                    {"id":7,"mechanic":{"type":"boiler","output_temperature":500}}],
+                "target_expressions":[{"id":8,"constant":1.,"terms":[
+                    {"id":9,"flow":"Electricity","coefficient":2.},
+                    {"id":9,"flow":"Heat","coefficient":-1.}]}]}],
+            "universes":[{"id":U,"mechanics":[
+                {"id":7,"mechanic":{"type":"rocket-export","location":planet}},
+                {"id":7,"mechanic":{"type":"orbital-drop","location":planet}},
+                {"id":8,"mechanic":{"type":"local","location":planet,"mechanic":{"type":"boiler"}}}
+            ]}]
+        }]))
+        .unwrap(),
+    );
     let mut rt = with_probe(doc, catalog());
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
     touch_header(&mut rt, F.into());

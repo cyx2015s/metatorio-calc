@@ -953,9 +953,6 @@ pub(crate) mod tests {
         use crate::{analysis::AnalysisScope, state::read::ReadContent};
         use metatorio_data::{RecipeComponent, types::Product};
 
-        let dump: serde_json::Value =
-            serde_json::from_str(include_str!("../../../assets/data-raw-dump.json")).unwrap();
-        let store = PrototypeStore::load(&dump).expect("vanilla store");
         let factory = FactoryDocument {
             id: FactoryId(2),
             name: "iron".to_string(),
@@ -981,13 +978,10 @@ pub(crate) mod tests {
             factories: vec![factory],
             ..ProjectDocument::default()
         };
-        let document = AppDocument {
-            origin: Default::default(),
-            projects: vec![project],
-        };
-        let mut runtime = Runtime::from_document(document).unwrap();
+        let mut runtime =
+            Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
         runtime
-            .install_context("vanilla".to_string(), store)
+            .install_context("vanilla".to_string(), crate::test_dumps::VANILLA.clone())
             .unwrap();
         runtime.set_active_context(Some("vanilla".to_string()));
         let result = runtime
@@ -1025,64 +1019,47 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "highs")]
-    #[test]
-    #[ignore = "full global strict LP; Rust backend takes minutes, run with --release --ignored"]
-    fn vanilla_universe_auto_plan_iron_plate() {
-        use crate::document::{
-            AppDocument, LocatedTarget, ProjectDocument, ProjectSettings, UniverseDocument,
-        };
-        use crate::id::ProjectId;
-        use crate::solve::Runtime;
-
-        let dump: serde_json::Value =
-            serde_json::from_str(include_str!("../../../assets/data-raw-dump.json")).unwrap();
-        let store = PrototypeStore::load(&dump).expect("vanilla store");
-        let universe = UniverseDocument {
-            id: UniverseId(2),
-            name: "iron".to_string(),
-            targets: vec![LocatedTarget {
-                id: crate::id::TargetId(3),
-                flow: LocatedDualVar::new(
-                    Location::planet("nauvis"),
-                    DualVar::Item(item("iron-plate")),
-                ),
-                amount: 1000.0,
-            }],
-            ..UniverseDocument::default()
-        };
+    fn plan_vanilla_universe(universe: UniverseDocument) -> UniverseSolveResult {
         let project = ProjectDocument {
             id: ProjectId(1),
-            name: "vanilla".to_string(),
-            context_id: Some("vanilla".to_string()),
             settings: ProjectSettings {
                 all_accessible: true,
                 solver: metatorio_solver::LpSolver::Highs,
                 ..ProjectSettings::default()
             },
-            universes: vec![universe],
             ..ProjectDocument::default()
         };
-        let document = AppDocument {
-            origin: Default::default(),
-            projects: vec![project],
-        };
-        let mut runtime = Runtime::from_document(document).unwrap();
-        runtime
-            .install_context("vanilla".to_string(), store)
-            .unwrap();
-        runtime.set_active_context(Some("vanilla".to_string()));
-        let result = runtime
-            .auto_plan_universe(ProjectId(1), UniverseId(2))
-            .expect("universe auto plan");
+        mount(&crate::test_dumps::VANILLA, &project, &universe)
+            .auto_plan_universe(project.id, universe.id)
+            .expect("universe auto plan")
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    #[ignore = "full global strict LP; run with --release --ignored"]
+    fn vanilla_universe_auto_plan_iron_plate() {
+        let iron = LocatedDualVar::new(
+            Location::planet("nauvis"),
+            DualVar::Item(item("iron-plate")),
+        );
+        let amount = 1000.0;
+        let result = plan_vanilla_universe(UniverseDocument {
+            id: UniverseId(2),
+            name: "iron".to_string(),
+            targets: vec![LocatedTarget {
+                id: crate::id::TargetId(3),
+                flow: iron.clone(),
+                amount,
+            }],
+            ..UniverseDocument::default()
+        });
         let UniverseSolveStatus::Solved { flows, .. } = result.status else {
             panic!("iron plate should be planned: {result:?}");
         };
         assert!(
-            flows.iter().any(|flow| {
-                flow.flow.location == Location::planet("nauvis")
-                    && flow.flow.flow == DualVar::Item(item("iron-plate"))
-                    && flow.amount > 0.9
-            }),
+            flows.iter().any(|flow| flow.flow == iron
+                && flow.amount.is_finite()
+                && flow.amount >= amount * (1.0 - 1e-7)),
             "{flows:?}"
         );
     }
@@ -1091,18 +1068,10 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "full vanilla universe auto-plan (33k candidates); run with --release --ignored"]
     fn vanilla_auto_plan_finds_quantum_processor_without_target_location() {
-        use crate::document::{
-            AppDocument, LocatedTargetExpression, LocatedTargetTerm, ProjectDocument,
-            ProjectSettings, UniverseDocument,
-        };
-        use crate::id::ProjectId;
-        use crate::solve::Runtime;
+        use crate::document::{LocatedTargetExpression, LocatedTargetTerm};
 
-        let dump: serde_json::Value =
-            serde_json::from_str(include_str!("../../../assets/data-raw-dump.json")).unwrap();
-        let store = PrototypeStore::load(&dump).expect("vanilla store");
         let quantum = item("quantum-processor");
-        let universe = UniverseDocument {
+        let result = plan_vanilla_universe(UniverseDocument {
             id: UniverseId(2),
             name: "vanilla quantum".to_string(),
             target_expressions: vec![LocatedTargetExpression {
@@ -1128,31 +1097,7 @@ pub(crate) mod tests {
                 ],
             }],
             ..UniverseDocument::default()
-        };
-        let project = ProjectDocument {
-            id: ProjectId(1),
-            name: "vanilla".to_string(),
-            context_id: Some("vanilla".to_string()),
-            settings: ProjectSettings {
-                all_accessible: true,
-                solver: metatorio_solver::LpSolver::Highs,
-                ..ProjectSettings::default()
-            },
-            universes: vec![universe],
-            ..ProjectDocument::default()
-        };
-        let document = AppDocument {
-            origin: Default::default(),
-            projects: vec![project],
-        };
-        let mut runtime = Runtime::from_document(document).unwrap();
-        runtime
-            .install_context("vanilla".to_string(), store)
-            .unwrap();
-        runtime.set_active_context(Some("vanilla".to_string()));
-        let result = runtime
-            .auto_plan_universe(ProjectId(1), UniverseId(2))
-            .expect("universe auto plan");
+        });
         let UniverseSolveStatus::Solved { flows, .. } = result.status else {
             panic!("quantum processor should be planned: {result:?}");
         };

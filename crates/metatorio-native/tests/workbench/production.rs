@@ -37,12 +37,14 @@ fn game() -> PrototypeStore {
 }
 
 fn paired(mechanic: Value) -> Runtime {
-    let doc = serde_json::from_value(json!({"projects":[{"id":P,"context_id":"demo",
-        "factories":[{"id":2,"mechanics":[{"id":M,"mechanic":mechanic,"enabled":true}]}],
-        "universes":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
-            "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":mechanic}}]}]
-    }]}))
-    .unwrap();
+    let doc = metatorio_runtime::AppDocument::from_projects(
+        serde_json::from_value(json!([{"id":P,"context_id":"demo",
+            "factories":[{"id":2,"mechanics":[{"id":M,"mechanic":mechanic,"enabled":true}]}],
+            "universes":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
+                "type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":mechanic}}]}]
+        }]))
+        .unwrap(),
+    );
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("demo".into(), game()).unwrap();
     rt
@@ -631,10 +633,10 @@ fn orbital_cargo_edits_the_planet_endpoint_and_the_graded_item_without_a_local_t
         ("rocket-export", "选择火箭发运物品"),
         ("orbital-drop", "选择轨道投送物品"),
     ] {
-        let doc = serde_json::from_value(json!({"projects":[{"id":P,"context_id":"demo",
+        let doc = metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{"id":P,"context_id":"demo",
             "universes":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
                 "type":kind,"location":{"kind":"planet","name":"nauvis"},"item":IdWithQuality::new("first-seed","rare")}}]}]
-        }]})).unwrap();
+        }])).unwrap());
         let mut rt = Runtime::from_document(doc).unwrap();
         rt.install_context("demo".into(), game()).unwrap();
         let mut f = Frame::new(&rt);
@@ -803,11 +805,13 @@ fn scripted_parameters_only_stage_complete_published_modes() {
     use metatorio_core::ProcessKey;
     let key = |id: &str| ProcessKey::new("stir", 7, &id.to_owned()).unwrap();
     let next = "batch-18446744073709551615";
-    let doc = serde_json::from_value(json!({"projects":[{"id":P,"context_id":"demo",
-        "factories":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
-            "type":"process","machine":IdWithQuality::from("box"),"process":key("first")}}]}]
-    }]}))
-    .unwrap();
+    let doc = metatorio_runtime::AppDocument::from_projects(
+        serde_json::from_value(json!([{"id":P,"context_id":"demo",
+            "factories":[{"id":2,"mechanics":[{"id":M,"enabled":true,"mechanic":{
+                "type":"process","machine":IdWithQuality::from("box"),"process":key("first")}}]}]
+        }]))
+        .unwrap(),
+    );
     let mut rt = Runtime::from_document(doc).unwrap();
     install_stir(&mut rt, next);
 

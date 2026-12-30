@@ -32,6 +32,9 @@ pub mod solve;
 pub mod state;
 pub mod suggestion;
 pub mod supply;
+#[cfg(test)]
+#[path = "../../../tests/support/factorio.rs"]
+mod test_dumps;
 pub mod universe;
 pub mod validate;
 

@@ -14,20 +14,22 @@ const M: MechanicId = MechanicId(4);
 const HERE: AnalysisScope = AnalysisScope::Factory(F);
 const THERE: AnalysisScope = AnalysisScope::Universe(U);
 
-fn session() -> RuntimeState {
+fn project_input() -> serde_json::Value {
     let generator = json!({"type":"generator","temperature":165});
-    RuntimeState::new(serde_json::from_value(json!({
-        "projects":[{"id":1,"settings":{"quality_limit":"rare"},
-         "factories":[{"id":2,
+    json!({
+        "id":1,"settings":{"quality_limit":"rare"},
+        "factories":[{"id":2,
             "mechanics":[{"id":4,"mechanic":generator},{"id":5,"mechanic":{"type":"solar"}}],
             "targets":[{"id":4,"amount":1.0}],
             "target_expressions":[{"id":7,"constant":4,"terms":[{"id":8,"coefficient":2}]}]}],
-         "universes":[{"id":3,"mechanics":[
-             {"id":4,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":generator}},
-             {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}]}]
-        }]
-    })).unwrap())
-    .unwrap()
+        "universes":[{"id":3,"mechanics":[
+            {"id":4,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":generator}},
+            {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}]}]
+    })
+}
+fn session() -> RuntimeState {
+    let project = serde_json::from_value(project_input()).unwrap();
+    RuntimeState::new(AppDocument::from_projects(vec![project])).unwrap()
 }
 fn list(action: MechanicListAction) -> AppMessage {
     AppMessage::edit(P, F, ScopeAction::MechanicList(action))
@@ -342,15 +344,45 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
 
 #[test]
 fn ordered_world_windows_match_slicing_the_boundary_value() {
-    let mut s = session();
+    let mut input = project_input();
+    let factory = &mut input["factories"][0];
+    factory["name"] = json!("Smelter");
+    factory["settings"] = json!({"planet":"vulcanus","surface":"foundry","debug":true});
+    factory["strict_source"] = json!(true);
+    factory["budgets"] = json!([{"metric":"machines","max":9}]);
+    factory["external_inputs"] = json!([{"id":9,"flow":"Heat","penalty":1.5}]);
+    let orbit = json!({"location":{"kind":"space"},"flow":"Electricity"});
+    let ground = json!({"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"});
+    let universe = &mut input["universes"][0];
+    universe["name"] = json!("Orbital supply");
+    universe["strict_sink"] = json!(true);
+    universe["budgets"] = json!([{"metric":"power","max":25,"penalty":3}]);
+    universe["overrides"] = json!([{"field":"all_accessible","value":true}]);
+    universe["targets"] = json!([{"id":4,"flow":orbit,"amount":8}]);
+    universe["external_inputs"] = json!([{"id":9,"flow":ground,"penalty":2}]);
+    universe["target_expressions"] = json!([{"id":7,"constant":6,"terms":[
+        {"id":8,"flow":ground,"coefficient":2},
+        {"id":10,"flow":orbit,"coefficient":-1}
+    ]}]);
+
+    // Keep the input independent of both world projections. A field omitted
+    // by both the full editor publication and its pages must still fail.
+    let mut expected = AppDocument::from_projects(vec![serde_json::from_value(input).unwrap()]);
+    let mut s = RuntimeState::new(expected.clone()).unwrap();
+    assert_eq!(s.read_snapshot().export_document(), expected);
     s.dispatch(toggle(false)).unwrap();
     s.dispatch(local(SettingAction::replace::<
         settings::fields::IgnoreProductivity,
     >(true)))
         .unwrap();
+    let edited = &mut expected.projects[0].factories[0];
+    edited.mechanics[0].enabled = false;
+    edited.overrides =
+        serde_json::from_value(json!([{"field":"ignore_productivity","value":true}])).unwrap();
     let view = s.read_snapshot();
+    assert_eq!(view.export_document(), expected);
     let editor = view.editor_document();
-    let expected = &editor.projects[0];
+    let expected = &expected.projects[0];
     let project = view.project_rows().next().unwrap();
     assert_eq!(project.id(), P);
     assert_eq!(project.entity(), s.project_entity(P).unwrap());
@@ -379,13 +411,21 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
         project.setting::<QualityLimit>().unwrap()
     );
     s.dispatch(toggle(true)).unwrap();
-    for (scope, document) in [
-        (f, json!(expected.factories[0])),
+    for (scope, mut document, published) in [
+        (
+            f,
+            json!(expected.factories[0]),
+            json!(editor.projects[0].factories[0]),
+        ),
         (
             project.universes().next().unwrap().1,
             json!(expected.universes[0]),
+            json!(editor.projects[0].universes[0]),
         ),
     ] {
+        // Only the mechanism rows change shape at the editor boundary.
+        document["mechanics"] = json!(scope.rows().map(|row| row.editor_row()).collect::<Vec<_>>());
+        assert_eq!(published, document);
         for range in [
             0..0,
             0..1,

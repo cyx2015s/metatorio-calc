@@ -209,12 +209,12 @@ fn both_scopes_can_copy_every_field_and_rejoin_without_touching_their_sibling() 
 }
 
 fn process_settings(saved: serde_json::Value) -> Runtime {
-    let doc = serde_json::from_value(json!({"projects":[{
+    let project = serde_json::from_value(json!({
         "id":1,"context_id":"demo","planning":{"process_filters":saved},
         "factories":[{"id":2}],"universes":[{"id":21}]
-    }]}))
+    }))
     .unwrap();
-    Runtime::from_document(doc).unwrap()
+    Runtime::from_document(metatorio_runtime::AppDocument::from_projects(vec![project])).unwrap()
 }
 
 #[test]

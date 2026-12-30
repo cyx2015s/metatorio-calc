@@ -2680,25 +2680,11 @@ mod tests {
     #[ignore = "release timing with the real Space Age dump"]
     fn target_edit_timings() {
         use std::time::Instant;
-        let mut doc: AppDocument =
-            serde_json::from_str(include_str!("../tests/data/legendary-biter-egg.json")).unwrap();
-        let project = doc.projects[0].id;
-        let factory = doc.projects[0].factories[0].id;
-        doc.projects[0].context_id = Some("edit-bench".into());
-        doc.projects[0].settings.solver = metatorio_solver::LpSolver::Highs;
-        let mut runtime = Runtime::from_document(doc).unwrap();
-        let bytes = std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/data-raw-dump.json"
-        ))
-        .unwrap();
-        runtime
-            .install_context(
-                "edit-bench".into(),
-                PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap(),
-            )
-            .unwrap();
-        runtime.auto_plan(project, factory).unwrap();
+        let (mut runtime, project, factory) = legendary_biter_egg_runtime();
+        assert!(matches!(
+            runtime.auto_plan(project, factory).unwrap().status,
+            SolveStatus::Solved { .. }
+        ));
         let target = factory_rows(&runtime, project, factory)
             .target_id(0)
             .unwrap();
@@ -4379,24 +4365,25 @@ mod tests {
         assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
     }
 
-    /// 落盘必须是「临时文件 + 改名」，且能覆盖已存在的文件（Windows 上
-    /// rename 不能覆盖，需先删目标）。
+    /// 暂存和放弃保存都应保留旧工程。提交后重新打开只能看到新版本。
     #[test]
     fn write_document_file_roundtrips_and_overwrites() {
-        let dir = std::env::temp_dir().join(format!(
-            "metatorio-save-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("project.json");
-
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.json");
+        let reopen = || {
+            let mut reader = Runtime::new();
+            reader.load_document_file(&path).unwrap();
+            let document = reader.state().read_snapshot().export_document();
+            assert_eq!(document.projects.len(), 1);
+            document.projects[0].name.clone()
+        };
         let mut runtime = load_runtime();
         let project = new_project(&mut runtime);
         let document = runtime.document_for_save(project).unwrap();
         write_document_file(&document, &path).unwrap();
+        assert_eq!(reopen(), document.projects[0].name);
+        let original = std::fs::read(&path).unwrap();
 
-        // 覆盖写：改个名再写，文件内容应更新，且不留下临时文件。
         runtime
             .dispatch(AppMessage::Project {
                 project,
@@ -4405,15 +4392,16 @@ mod tests {
                 },
             })
             .unwrap();
-        let document = runtime.document_for_save(project).unwrap();
-        write_document_file(&document, &path).unwrap();
+        let renamed = runtime.document_for_save(project).unwrap();
+        let staged = stage_document_file(&renamed, &path).unwrap();
+        assert_eq!(reopen(), document.projects[0].name);
+        drop(staged);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 
-        let raw = std::fs::read_to_string(&path).unwrap();
-        let read: AppDocument = serde_json::from_str(&raw).unwrap();
-        assert_eq!(read.projects[0].name, "renamed");
-        assert!(!dir.join("project.json.tmp").exists(), "临时文件应被改名走");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        write_document_file(&renamed, &path).unwrap();
+        assert_eq!(reopen(), "renamed");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     /// 回写前的冲突检查必须**只盯目标工厂**：并行规划时别的工厂/项目的无关
@@ -5042,86 +5030,77 @@ mod tests {
         )));
     }
 
-    /// 临时基准：py(Pyanodon) 上下文下各命令的 Rust 侧耗时（诊断用）。
-    /// 机器上没有该 dump 时跳过；本地运行看各 eprintln 的毫秒。
+    fn external_dump(variable: &str) -> PrototypeStore {
+        let path = std::env::var_os(variable)
+            .unwrap_or_else(|| panic!("set {variable} to the Factorio data-raw dump"));
+        let raw = std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {variable}: {e}"));
+        metatorio_data::dump::parse(&raw)
+            .unwrap_or_else(|e| panic!("invalid {variable}: {e}"))
+            .store
+    }
+
+    /// Compare the real Py project with an independent propagation after
+    /// clearing forced lab inputs. For an unexpected gap, trace the first
+    /// blocked ingredient, its unlock technology and non-recipe producers
+    /// such as boilers before assuming that a science pack is unavailable.
     #[test]
-    #[ignore = "需要本机 py dump（C:\\Users\\mirac\\...）"]
+    #[ignore = "manual Py timings, set METATORIO_TURD_BASE to the unmodified Py dump"]
     fn py_context_command_timings() {
-        let path = "C:\\Users\\mirac\\AppData\\Roaming\\com.mirac.metatorio-app\\contexts\\c3544821b3232cf9\\data-raw-dump.json";
-        if !std::path::Path::new(path).exists() {
-            eprintln!("[skip] 无 py dump（{path}），跳过");
-            return;
-        }
-        let raw = std::fs::read(path).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
+        let store = external_dump("METATORIO_TURD_BASE");
+        assert!(
+            store
+                .get(PrototypeGroup::Item, "py-science-pack-1")
+                .is_some(),
+            "METATORIO_TURD_BASE must contain the Py science packs"
+        );
         let mut runtime = Runtime::new();
-        runtime.install_context("py".to_string(), store).unwrap();
-        runtime.set_active_context(Some("py".to_string()));
+        runtime.install_context("py".into(), store).unwrap();
+        runtime.set_active_context(Some("py".into()));
         let project = new_project(&mut runtime);
-        runtime
-            .dispatch(AppMessage::Project {
-                project,
-                action: ProjectAction::AddFactory {
-                    name: "f".to_string(),
-                },
-            })
-            .unwrap();
+        dispatch_project(
+            &mut runtime,
+            project,
+            ProjectAction::AddFactory { name: "f".into() },
+        );
         let factory = first_factory(&runtime, project);
-        runtime
-            .dispatch(AppMessage::Factory {
-                project,
-                factory,
-                action: crate::message::FactoryAction::Context(
-                    crate::message::FactoryContextAction::SetPlanet {
-                        planet: Some("nauvis".to_string()),
-                    },
-                ),
-            })
-            .unwrap();
 
         let now = std::time::Instant::now;
         let t = now();
-        runtime
-            .dispatch(AppMessage::Settings {
-                project,
-                target: None,
-                action: crate::SettingAction::SetDefaultMilestones,
-            })
-            .unwrap();
-        eprintln!(
-            "[py] set_default_milestones: {} ms",
-            t.elapsed().as_millis()
+        dispatch_setting(
+            &mut runtime,
+            project,
+            crate::SettingAction::SetDefaultMilestones,
         );
+        eprintln!("[py] set_default_milestones: {:?}", t.elapsed());
         let t = now();
-        runtime.project_accessibility(project).unwrap();
-        eprintln!("[py] project_accessibility: {} ms", t.elapsed().as_millis());
+        let access = runtime.project_accessibility(project).unwrap();
+        eprintln!("[py] project_accessibility: {:?}", t.elapsed());
         let t = now();
-        runtime.ordered_project_milestones(project).unwrap();
-        eprintln!(
-            "[py] ordered_project_milestones: {} ms",
-            t.elapsed().as_millis()
-        );
+        let ordered = runtime.ordered_project_milestones(project).unwrap();
+        eprintln!("[py] ordered_project_milestones: {:?}", t.elapsed());
+        assert!(!ordered.is_empty());
+        for milestone in &ordered {
+            assert!(
+                milestone.unlocked && access.is_accessible(&milestone.node),
+                "{milestone:?}"
+            );
+        }
         let t = now();
         runtime.project_productivity(project).unwrap();
-        eprintln!("[py] project_productivity: {} ms", t.elapsed().as_millis());
+        eprintln!("[py] project_productivity: {:?}", t.elapsed());
         let t = now();
         runtime.solve_factory(project, factory).unwrap();
-        eprintln!("[py] solve_factory(空工厂): {} ms", t.elapsed().as_millis());
+        eprintln!("[py] solve_factory (empty): {:?}", t.elapsed());
+        let store = runtime.context_store(project).unwrap();
         let t = now();
-        let _ = crate::planet::planet_autoplaced_flows(
-            runtime.context_store(project).unwrap(),
-            "nauvis",
-        );
-        eprintln!(
-            "[py] planet_autoplaced_flows(nauvis): {} ms",
-            t.elapsed().as_millis()
-        );
+        let sources = crate::planet::planet_autoplaced_flows(store, "nauvis");
+        eprintln!("[py] planet_autoplaced_flows(nauvis): {:?}", t.elapsed());
+        assert!(!sources.is_empty());
         let t = now();
-        let graph = metatorio_core::build_graph(runtime.context_store(project).unwrap());
+        let graph = metatorio_core::build_graph(store);
         let options = AccessibilityOptions::default();
         let first = graph.compute(&options);
-        eprintln!("[py] compile + first propagation: {:?}", t.elapsed());
+        eprintln!("[py] propagation without milestones: {:?}", t.elapsed());
         let t = now();
         let repeated = graph.compute(&options);
         eprintln!("[py] propagation: {:?}", t.elapsed());
@@ -5134,610 +5113,120 @@ mod tests {
             .map(|m| m.node.clone())
             .collect();
         let t = now();
-        let _ = graph.milestone_order(&nodes);
-        eprintln!(
-            "[py] milestone_order ({} 个里程碑): {} ms",
-            nodes.len(),
-            t.elapsed().as_millis()
+        let order = graph.milestone_order(&nodes);
+        eprintln!("[py] milestone_order ({}): {:?}", nodes.len(), t.elapsed());
+        assert!(order.iter().eq(ordered.iter().map(|m| &m.node)));
+
+        dispatch_setting(
+            &mut runtime,
+            project,
+            crate::SettingAction::replace::<fields::Milestones>(vec![]),
         );
+        let natural = runtime.project_accessibility(project).unwrap();
+        assert_eq!(natural.accessible(), first.accessible());
     }
 
-    /// 诊断:py 上下文下"默认设置"(新项目、未点"设置默认里程碑"、空里程碑,
-    /// 即什么都不强制可达)时,研究中心输入物品(广义科技包)的可达性。
-    ///
-    /// 目的:找出哪些科技包不可达、以及默认设置下不可达的原因——为
-    /// "py 下大量物品/配方不可达"定位根因(是不是科技包链路本身断了)。
-    #[test]
-    #[ignore = "需要本机 py dump（C:\\Users\\mirac\\...）"]
-    fn py_science_pack_reachability() {
-        let path = "C:\\Users\\mirac\\AppData\\Roaming\\com.mirac.metatorio-app\\contexts\\c3544821b3232cf9\\data-raw-dump.json";
-        if !std::path::Path::new(path).exists() {
-            eprintln!("[skip] 无 py dump（{path}），跳过");
-            return;
-        }
-        let raw = std::fs::read(path).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
-        use metatorio_data::store::PrototypeGroup;
-        use metatorio_data::{RecipeComponent, TechnologyComponent};
-
-        let mut runtime = Runtime::new();
-        runtime
-            .install_context("py".to_string(), store.clone())
-            .unwrap();
-        runtime.set_active_context(Some("py".to_string()));
-        let project = new_project(&mut runtime);
-        // 默认设置:空里程碑(未设置默认里程碑) → forced 空集。
-        let access = runtime.project_accessibility(project).unwrap();
-
-        // 研究中心输入物品 = 实验室 LabComponent.inputs(广义科技包)。
-        let mut packs: Vec<String> = store
-            .group(PrototypeGroup::Entity)
-            .filter_map(|record| {
-                record
-                    .component::<LabComponent>()
-                    .map(|lab| lab.inputs.clone())
-            })
-            .flatten()
-            .collect();
-        packs.sort();
-        packs.dedup();
-
-        // 物品全集(Item 组 ∪ 配方原料/产物),统计可达比例。
-        let mut all_items: Vec<String> = store
-            .group(PrototypeGroup::Item)
-            .map(|record| record.name.clone())
-            .collect();
-        for record in store.group(PrototypeGroup::Recipe) {
-            let Some(recipe) = record.component::<RecipeComponent>() else {
-                continue;
-            };
-            for ingredient in &recipe.ingredients {
-                if let metatorio_data::types::Ingredient::Item(item) = ingredient {
-                    all_items.push(item.name.clone());
-                }
-            }
-            for result in &recipe.results {
-                if let metatorio_data::types::Product::Item(product) = result {
-                    all_items.push(product.name.clone());
-                }
-            }
-        }
-        all_items.sort();
-        all_items.dedup();
-        let reachable_items = all_items
-            .iter()
-            .filter(|name| access.is_item_accessible(name))
-            .count();
-        eprintln!(
-            "\n[py] 物品: 总 {} , 默认可达 {} ({:.1}%)",
-            all_items.len(),
-            reachable_items,
-            100.0 * reachable_items as f64 / all_items.len().max(1) as f64
-        );
-
-        // 科技/配方总量回顾。
-        let tech_count = store.group(PrototypeGroup::Technology).count();
-        let recipe_count = store.group(PrototypeGroup::Recipe).count();
-        let tech_reachable = store
-            .group(PrototypeGroup::Technology)
-            .filter(|r| {
-                r.name.len() > 0
-                    && access.is_accessible(&metatorio_core::Accessible::Tech(r.name.clone()))
-            })
-            .count();
-        let recipe_reachable = store
-            .group(PrototypeGroup::Recipe)
-            .filter(|r| access.is_accessible(&metatorio_core::Accessible::Recipe(r.name.clone())))
-            .count();
-        eprintln!(
-            "[py] 科技: 总 {tech_count} , 默认可达 {tech_reachable};配方: 总 {recipe_count} , 默认可达 {recipe_reachable}"
-        );
-
-        // 建 物品→产出配方 反查表(等价 GraphData.recipes_by_product)。
-        use std::collections::HashMap;
-        let mut recipes_by_product: HashMap<String, Vec<String>> = HashMap::new();
-        for record in store.group(PrototypeGroup::Recipe) {
-            let Some(recipe) = record.component::<RecipeComponent>() else {
-                continue;
-            };
-            for result in &recipe.results {
-                match result {
-                    metatorio_data::types::Product::Item(product) => {
-                        recipes_by_product
-                            .entry(product.name.clone())
-                            .or_default()
-                            .push(record.name.clone());
-                    }
-                    metatorio_data::types::Product::Fluid(product) => {
-                        recipes_by_product
-                            .entry(product.name.clone())
-                            .or_default()
-                            .push(record.name.clone());
-                    }
-                }
-            }
-        }
-        // 建 配方→解锁科技 表(等价 GraphData.techs_by_unlock)。
-        let mut unlock_by_recipe: HashMap<String, Vec<String>> = HashMap::new();
-        for record in store.group(PrototypeGroup::Technology) {
-            let Some(tech) = record.component::<TechnologyComponent>() else {
-                continue;
-            };
-            for effect in &tech.effects {
-                if let metatorio_data::types::Modifier::UnlockRecipe(unlock) = effect {
-                    unlock_by_recipe
-                        .entry(unlock.recipe.clone())
-                        .or_default()
-                        .push(record.name.clone());
-                }
-            }
-        }
-
-        eprintln!("\n[py] 科技包(实验室输入物品)共 {} 个:", packs.len());
-        let mut unreachable_packs: Vec<&String> = Vec::new();
-        for pack in &packs {
-            if access.is_item_accessible(pack) {
-                eprintln!("  [可达] {pack}");
-                continue;
-            }
-            unreachable_packs.push(pack);
-            let producers = recipes_by_product.get(pack).cloned().unwrap_or_default();
-            eprintln!("  [不可达] {pack}");
-            if producers.is_empty() {
-                eprintln!("      · 无产出配方(仅能经矿藏/变质/发射/星球获得或纯运行时机制)");
-                continue;
-            }
-            for recipe_name in &producers {
-                let Some(recipe) = store
-                    .get(PrototypeGroup::Recipe, recipe_name)
-                    .and_then(|r| r.component::<RecipeComponent>())
-                else {
-                    continue;
-                };
-                let enabled = recipe.enabled;
-                let r_reachable =
-                    access.is_accessible(&metatorio_core::Accessible::Recipe(recipe_name.clone()));
-                let unlock_techs = unlock_by_recipe
-                    .get(recipe_name)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut blocked: Vec<String> = Vec::new();
-                for ingredient in &recipe.ingredients {
-                    match ingredient {
-                        metatorio_data::types::Ingredient::Item(item)
-                            if !access.is_item_accessible(&item.name) =>
-                        {
-                            blocked.push(format!("物品:{}", item.name));
-                        }
-                        metatorio_data::types::Ingredient::Fluid(fluid)
-                            if !access.is_accessible(&metatorio_core::Accessible::Fluid(
-                                fluid.name.clone(),
-                            )) =>
-                        {
-                            blocked.push(format!("流体:{}", fluid.name));
-                        }
-                        _ => {}
-                    }
-                }
-                eprintln!(
-                    "      · 配方 {recipe_name}: enabled={enabled} reachable={r_reachable} unlock_techs={unlock_techs:?} 缺原料={blocked:?}"
-                );
-            }
-        }
-        eprintln!(
-            "\n[py] 不可达科技包共 {} 个:\n  {}",
-            unreachable_packs.len(),
-            unreachable_packs
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join("\n  ")
-        );
-    }
-
-    /// 诊断:沿"可达配方 → 第一个不可达原料"递归下钻,定位科技包不可达的
-    /// 根因链(哪一环先断、以及为什么——无配方/配方不可达/原料不可达)。
-    #[test]
-    #[ignore = "需要本机 py dump（C:\\Users\\mirac\\...）"]
-    fn py_trace_science_pack_ingredients() {
-        let path = "C:\\Users\\mirac\\AppData\\Roaming\\com.mirac.metatorio-app\\contexts\\c3544821b3232cf9\\data-raw-dump.json";
-        if !std::path::Path::new(path).exists() {
-            eprintln!("[skip] 无 py dump（{path}），跳过");
-            return;
-        }
-        let raw = std::fs::read(path).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
-        use metatorio_data::store::PrototypeGroup;
-        use metatorio_data::{BoilerComponent, RecipeComponent, TechnologyComponent};
-
-        let mut runtime = Runtime::new();
-        runtime
-            .install_context("py".to_string(), store.clone())
-            .unwrap();
-        runtime.set_active_context(Some("py".to_string()));
-        let project = new_project(&mut runtime);
-        let access = runtime.project_accessibility(project).unwrap();
-
-        use std::collections::HashMap;
-        let mut recipes_by_product: HashMap<String, Vec<String>> = HashMap::new();
-        for record in store.group(PrototypeGroup::Recipe) {
-            let Some(recipe) = record.component::<RecipeComponent>() else {
-                continue;
-            };
-            for result in &recipe.results {
-                match result {
-                    metatorio_data::types::Product::Item(product) => recipes_by_product
-                        .entry(product.name.clone())
-                        .or_default()
-                        .push(record.name.clone()),
-                    metatorio_data::types::Product::Fluid(product) => recipes_by_product
-                        .entry(product.name.clone())
-                        .or_default()
-                        .push(record.name.clone()),
-                }
-            }
-        }
-        let mut unlock_by_recipe: HashMap<String, Vec<String>> = HashMap::new();
-        for record in store.group(PrototypeGroup::Technology) {
-            let Some(tech) = record.component::<TechnologyComponent>() else {
-                continue;
-            };
-            for effect in &tech.effects {
-                if let metatorio_data::types::Modifier::UnlockRecipe(unlock) = effect {
-                    unlock_by_recipe
-                        .entry(unlock.recipe.clone())
-                        .or_default()
-                        .push(record.name.clone());
-                }
-            }
-        }
-
-        // 递归链条:选一个"可用配方"(enable 或解锁科技可达),沿其第一个
-        // 不可达原料下钻,直到无配方 / 配方不可达 / 深度耗尽。
-        fn chain(
-            access: &metatorio_core::Accessibility,
-            store: &PrototypeStore,
-            recipes_by_product: &HashMap<String, Vec<String>>,
-            unlock_by_recipe: &HashMap<String, Vec<String>>,
-            name: &str,
-            depth: usize,
-            seen: &mut Vec<String>,
-        ) -> String {
-            if access.is_item_accessible(name) {
-                return "可达".to_string();
-            }
-            if depth > 5 {
-                return format!("…(深度 {depth}, {name})");
-            }
-            if seen.contains(&name.to_string()) {
-                return format!("→ 循环({name})");
-            }
-            seen.push(name.to_string());
-            let producers = recipes_by_product.get(name).cloned().unwrap_or_default();
-            if producers.is_empty() {
-                return format!("({name}: 无产出配方/无矿藏变质发射起源)");
-            }
-            // 选可用配方:优先 enabled,其次解锁科技可达。
-            let mut chosen: Option<String> = None;
-            for recipe_name in &producers {
-                let Some(recipe) = store
-                    .get(PrototypeGroup::Recipe, recipe_name)
-                    .and_then(|r| r.component::<RecipeComponent>())
-                else {
-                    continue;
-                };
-                if recipe.enabled {
-                    chosen = Some(recipe_name.clone());
-                    break;
-                }
-                if access.is_accessible(&metatorio_core::Accessible::Recipe(recipe_name.clone())) {
-                    chosen = Some(recipe_name.clone());
-                }
-            }
-            let Some(recipe_name) = chosen else {
-                let reasons: Vec<String> = producers
-                    .iter()
-                    .map(|recipe_name| {
-                        let unlock = unlock_by_recipe
-                            .get(recipe_name)
-                            .cloned()
-                            .unwrap_or_default();
-                        format!("{recipe_name}(enabled=false, 解锁科技={unlock:?})")
-                    })
-                    .collect();
-                return format!("({name}: 所有产出配方均不可达 → {})", reasons.join("; "));
-            };
-            let recipe = store
-                .get(PrototypeGroup::Recipe, &recipe_name)
-                .and_then(|r| r.component::<RecipeComponent>())
-                .expect("选中的配方应存在");
-            let mut blocked: Vec<String> = Vec::new();
-            for ingredient in &recipe.ingredients {
-                match ingredient {
-                    metatorio_data::types::Ingredient::Item(item) => {
-                        if !access.is_item_accessible(&item.name) {
-                            blocked.push(item.name.clone());
-                        }
-                    }
-                    metatorio_data::types::Ingredient::Fluid(fluid) => {
-                        if !access
-                            .is_accessible(&metatorio_core::Accessible::Fluid(fluid.name.clone()))
-                        {
-                            blocked.push(format!("流体:{}", fluid.name));
-                        }
-                    }
-                }
-            }
-            if blocked.is_empty() {
-                return format!("({name} ← {recipe_name}: 配方可用但不可达?)");
-            }
-            // 从第一个不可达原料下钻。
-            let next = blocked.remove(0);
-            let reason = chain(
-                access,
-                store,
-                recipes_by_product,
-                unlock_by_recipe,
-                &next,
-                depth + 1,
-                seen,
-            );
-            format!("{name} ← {recipe_name} 缺原料 → {reason}")
-        }
-
-        for target in [
-            "py-science-pack-1",
-            "logistic-science-pack",
-            "chemical-science-pack",
-        ] {
-            let mut seen = Vec::new();
-            let c = chain(
-                &access,
-                &store,
-                &recipes_by_product,
-                &unlock_by_recipe,
-                target,
-                0,
-                &mut seen,
-            );
-            eprintln!("\n[chain] {target}:\n  {c}");
-        }
-
-        // 单独看 fawogae-substrate / flask:是否连"可用配方"都没有。
-        for probe in [
-            "fawogae-substrate",
-            "flask",
-            "alien-sample01",
-            "solidified-sarcorus",
-            "advanced-circuit",
-            "optical-fiber",
-            "workers-food-03",
-            "nv-center",
-            "pi-josephson-junction",
-        ] {
-            let mut seen = Vec::new();
-            let c = chain(
-                &access,
-                &store,
-                &recipes_by_product,
-                &unlock_by_recipe,
-                probe,
-                0,
-                &mut seen,
-            );
-            eprintln!("[probe] {probe}:\n  {c}");
-        }
-
-        // 流体侧:steam / water 到底怎么来的?有没有产出配方、是否星球自动资源。
-        let nauvis_flows = crate::planet::planet_autoplaced_flows(&store, "nauvis");
-        let flu = |name: &str| {
-            let producers = recipes_by_product.get(name).cloned().unwrap_or_default();
-            let mut info = Vec::new();
-            for recipe_name in &producers {
-                let Some(recipe) = store
-                    .get(PrototypeGroup::Recipe, recipe_name)
-                    .and_then(|r| r.component::<RecipeComponent>())
-                else {
-                    continue;
-                };
-                let unlock = unlock_by_recipe
-                    .get(recipe_name)
-                    .cloned()
-                    .unwrap_or_default();
-                info.push(format!(
-                    "{recipe_name}(enabled={}, reachable={}, 解锁={unlock:?})",
-                    recipe.enabled,
-                    access.is_accessible(&metatorio_core::Accessible::Recipe(recipe_name.clone()))
-                ));
-            }
-            let in_nauvis_any = nauvis_flows.iter().any(|(flow, _)| matches!(flow, metatorio_core::DualVar::Fluid { name: n, .. } if n == name));
-            let node_reachable =
-                access.is_accessible(&metatorio_core::Accessible::Fluid(name.to_string()));
-            eprintln!(
-                "[fluid] {name}: 可达(node)={node_reachable}, 产出配方={info:?}, nauvis自动流={in_nauvis_any}"
-            );
-        };
-        flu("steam");
-        flu("water");
-        flu("pure-water");
-        flu("hot-water");
-
-        // 锅炉机制:steam 由锅炉加热水而来,不是普通配方。看锅炉实体本身
-        // 及其 place_result 物品在默认设置下是否可达(可达则锅炉应能产 steam)。
-        eprintln!("\n[py] 锅炉实体:");
-        let mut boiler_count = 0usize;
-        let mut boiler_reachable = 0usize;
-        for record in store.group(PrototypeGroup::Entity) {
-            let Some(boiler) = record.component::<BoilerComponent>() else {
-                continue;
-            };
-            boiler_count += 1;
-            let out_filter = boiler
-                .output_fluid_box
-                .filter
-                .as_deref()
-                .or(boiler.fluid_box.filter.as_deref())
-                .unwrap_or("");
-            // 该实体能否产出 steam。
-            let makes_steam = out_filter.contains("steam");
-            // 实体可达性:实体节点(通过 place_result/placeable_by)。
-            let entity_reachable =
-                access.is_accessible(&metatorio_core::Accessible::Entity(record.name.clone()));
-            if makes_steam {
-                eprintln!(
-                    "  · {} (→ {out_filter}) 实体可达={entity_reachable}",
-                    record.name
-                );
-            }
-            if entity_reachable {
-                boiler_reachable += 1;
-            }
-        }
-        eprintln!("[py] 锅炉实体: 总 {boiler_count}, 默认可达(实体节点) {boiler_reachable}");
-    }
-
-    // ── 「传说虫卵」自动规划复现 ─────────────────────────────────────
-
-    /// 装载「传说虫卵」工程（`tests/data/legendary-biter-egg.json`）+ 该工程 pin
-    /// 的上下文的真实 dump。
-    ///
-    /// 优先用本机 app-data 缓存里**该 context id 的那份 dump**（内容哈希与工程
-    /// 一致，最忠实复现）；没有时回退到仓库内 `assets/data-raw-dump.json`——但
-    /// 两者原型集合若有差异，可能**复现不出**同一问题。
     #[cfg(feature = "highs")]
-    fn legendary_biter_egg_runtime() -> Option<(Runtime, ProjectId, FactoryId)> {
-        let doc: crate::document::AppDocument =
-            serde_json::from_str(include_str!("../tests/data/legendary-biter-egg.json"))
-                .expect("工程文档解析失败");
-        let project = doc.projects[0].id;
-        let factory = doc.projects[0].factories[0].id;
-        let context_id = doc.projects[0]
+    fn planning_fixture(
+        file: ProjectImport,
+        store: PrototypeStore,
+    ) -> (Runtime, ProjectId, FactoryId) {
+        let doc = file.into_document().expect("expected a typed project file");
+        let owner = doc.projects.first().expect("fixture needs a project");
+        let project = owner.id;
+        let factory = owner.factories.first().expect("fixture needs a factory").id;
+        let context_id = owner
             .context_id
             .clone()
-            .expect("工程应绑定上下文");
-
-        let user_dump = format!(
-            "C:\\Users\\mirac\\AppData\\Roaming\\com.mirac.metatorio-app\\contexts\\{context_id}\\data-raw-dump.json"
-        );
-        let dump_path = if std::path::Path::new(&user_dump).exists() {
-            user_dump
-        } else {
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../assets/data-raw-dump.json"
-            )
-            .to_string()
-        };
-        if !std::path::Path::new(&dump_path).exists() {
-            eprintln!("[skip] 无 dump（{dump_path}），跳过");
-            return None;
-        }
-        eprintln!("[dump] {dump_path}");
-        let raw = std::fs::read(&dump_path).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
-
+            .expect("fixture must pin a context");
         let mut runtime = Runtime::from_document(doc).unwrap();
         runtime.install_context(context_id, store).unwrap();
-        Some((runtime, project, factory))
-    }
-
-    /// 复现「传说虫卵」：同一份文档，**固定机制能解**，但**自动规划得不到可解
-    /// 结果**。
-    ///
-    /// 真实 dump 上自动规划要全量枚举候选（数十秒），故 `#[ignore]`；诊断时用：
-    /// `cargo test -p metatorio-runtime --lib legendary_biter_egg -- --ignored --nocapture`
-    #[cfg(feature = "highs")]
-    #[test]
-    #[ignore = "真实 dump 全量枚举候选，耗时较长；复现/诊断时手动运行"]
-    fn legendary_biter_egg_document_solves_but_auto_plan_fails() {
-        // 1) 固定机制：正常重解应可解（用户确认「正常是能计算的」）。
-        let Some((runtime, project, factory)) = legendary_biter_egg_runtime() else {
-            return;
-        };
-        let direct = runtime
-            .solve_factory(project, factory)
-            .expect("固定机制重解不应报错");
-        eprintln!("[direct] {:?}", direct.status);
-        assert!(
-            matches!(direct.status, SolveStatus::Solved { .. }),
-            "固定机制文档应可解，实际：{:?}",
-            direct.status
-        );
-
-        // 2) 自动规划：同一文档应能规划出可解方案；当前失败/不可解 → 复现。
-        let Some((mut planned, project, factory)) = legendary_biter_egg_runtime() else {
-            return;
-        };
-        match planned.auto_plan(project, factory) {
-            Ok(result) => {
-                eprintln!("[auto_plan] {:?}", result.status);
-                eprintln!("[auto_plan] report = {:?}", result.report);
-                assert!(
-                    matches!(result.status, SolveStatus::Solved { .. }),
-                    "自动规划应解出可解方案，实际：{:?}",
-                    result.status
-                );
-            }
-            Err(error) => panic!("自动规划报错：{error}"),
-        }
-    }
-
-    /// 诊断：用**任意真实工程**复现「自动规划成功，但回写的机制集合自己解不出目标」。
-    ///
-    /// 通过环境变量提供输入，未设置时跳过（不依赖本机固定路径，可长期保留）：
-    /// - `AUTOPLAN_FIXTURE`：AppDocument JSON（工程文档）
-    /// - `AUTOPLAN_DUMP`：该工程绑定上下文的 `data-raw-dump.json`
-    ///
-    /// ```text
-    /// AUTOPLAN_FIXTURE=... AUTOPLAN_DUMP=... \
-    ///   cargo test -p metatorio-runtime --lib autoplan_writeback -- --ignored --nocapture
-    /// ```
-    #[cfg(feature = "highs")]
-    #[test]
-    #[ignore = "需要真实工程 fixture + dump（AUTOPLAN_FIXTURE / AUTOPLAN_DUMP）"]
-    fn autoplan_writeback_fixture_solves() {
-        let (Ok(fixture), Ok(dump_path)) = (
-            std::env::var("AUTOPLAN_FIXTURE"),
-            std::env::var("AUTOPLAN_DUMP"),
-        ) else {
-            eprintln!("[skip] 未设置 AUTOPLAN_FIXTURE / AUTOPLAN_DUMP");
-            return;
-        };
-        let doc: crate::document::AppDocument =
-            serde_json::from_str(&std::fs::read_to_string(&fixture).expect("读 fixture"))
-                .expect("解析工程文档");
-        let project = doc.projects[0].id;
-        let factory = doc.projects[0].factories[0].id;
-        let context_id = doc.projects[0]
-            .context_id
-            .clone()
-            .expect("工程应绑定上下文");
-        let raw = std::fs::read(&dump_path).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
-        let mut runtime = Runtime::from_document(doc).unwrap();
-        runtime.install_context(context_id, store).unwrap();
-        let source = runtime
-            .state
-            .read_scope(project, crate::analysis::AnalysisScope::Factory(factory))
-            .unwrap();
         assert_eq!(
-            *source.setting::<crate::settings::fields::Solver>().unwrap(),
+            *factory_rows(&runtime, project, factory)
+                .setting::<fields::Solver>()
+                .unwrap(),
             metatorio_solver::LpSolver::Highs,
-            "AUTOPLAN_FIXTURE needs HiGHS. Check both the project and local settings in a copy of the file."
+            "check the solver in both project settings and factory overrides"
         );
-        let result = runtime.auto_plan(project, factory).expect("自动规划");
-        assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
-        eprintln!("[fixture] report = {:?}", result.report);
-        match &result.status {
-            SolveStatus::Solved { mechanics, .. } => {
-                eprintln!("[fixture] Solved：写回 {} 条机制", mechanics.len());
-            }
-            other => panic!("自动规划回写后应可解，实际：{other:?}"),
+        (runtime, project, factory)
+    }
+
+    #[cfg(feature = "highs")]
+    fn legendary_biter_egg_runtime() -> (Runtime, ProjectId, FactoryId) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/legendary-biter-egg.json");
+        planning_fixture(
+            ProjectImport::read(&path).unwrap(),
+            crate::test_dumps::VANILLA.clone(),
+        )
+    }
+
+    /// Reopen the saved factory without any of the planning session's caches.
+    #[cfg(feature = "highs")]
+    fn plan_and_reopen(
+        mut runtime: Runtime,
+        project: ProjectId,
+        factory: FactoryId,
+    ) -> SolveResult {
+        let planned = runtime.auto_plan(project, factory).expect("auto plan");
+        assert_eq!(planned.report.solver, metatorio_solver::LpSolver::Highs);
+        let SolveStatus::Solved { cost, .. } = planned.status else {
+            panic!("plan did not solve: {:?}", planned.status);
+        };
+        let saved = runtime.document_for_save(project).unwrap();
+        let json = serde_json::to_string(&saved).unwrap();
+        let (reopened, p, f) = planning_fixture(
+            ProjectImport::parse(&json).unwrap(),
+            runtime.context_store(project).unwrap().clone(),
+        );
+        assert_eq!((p, f), (project, factory));
+        assert!(factory_rows(&reopened, p, f).strict_source());
+        let verified = reopened.solve_factory(p, f).expect("solve saved plan");
+        let SolveStatus::Solved { cost: actual, .. } = verified.status else {
+            panic!("saved plan failed to solve: {:?}", verified.status);
+        };
+        assert!(cost.is_finite() && actual.is_finite());
+        assert!(
+            (actual - cost).abs() <= 1e-5 * cost.abs().max(1.0),
+            "planned {cost}, saved {actual}"
+        );
+        verified
+    }
+
+    /// 固定机制与重新规划后保存的工程都必须按目标品质交付传说虫卵。
+    #[cfg(feature = "highs")]
+    #[test]
+    #[ignore = "release planning and replay of the legendary biter egg project"]
+    fn legendary_biter_egg_document_and_saved_plan_meet_the_target() {
+        let (runtime, project, factory) = legendary_biter_egg_runtime();
+        let direct = runtime.solve_factory(project, factory).unwrap();
+        let planned = plan_and_reopen(runtime, project, factory);
+        let egg = DualVar::Item(IdWithQuality::new("biter-egg", "legendary"));
+        for result in [direct, planned] {
+            let SolveStatus::Solved { flows, .. } = result.status else {
+                panic!("legendary biter eggs must be solvable: {:?}", result.status);
+            };
+            let supplied = flows
+                .iter()
+                .filter(|row| row.flow == egg)
+                .map(|row| row.amount)
+                .sum::<f64>();
+            assert!(
+                supplied.is_finite() && supplied >= 1.0 - 1e-7,
+                "legendary eggs/s: {supplied}"
+            );
         }
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    #[ignore = "set AUTOPLAN_FIXTURE and AUTOPLAN_DUMP to a saved HiGHS project and its context"]
+    fn autoplan_writeback_fixture_solves() {
+        let path =
+            std::env::var_os("AUTOPLAN_FIXTURE").expect("set AUTOPLAN_FIXTURE to the project path");
+        let file = ProjectImport::read(std::path::Path::new(&path)).expect("read AUTOPLAN_FIXTURE");
+        let (runtime, project, factory) = planning_fixture(file, external_dump("AUTOPLAN_DUMP"));
+        plan_and_reopen(runtime, project, factory);
     }
 
     #[test]

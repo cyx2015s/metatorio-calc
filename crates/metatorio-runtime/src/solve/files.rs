@@ -452,10 +452,7 @@ mod tests {
                     // The historical egui fixture uses the stock quality chain.
                     // Like the native --project loader, install the matching
                     // dump before importing its numeric grades.
-                    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../assets/data-raw-dump.json");
-                    let dump = serde_json::from_str(&read_json(&path).unwrap()).unwrap();
-                    let store = metatorio_data::store::PrototypeStore::load(&dump).unwrap();
+                    let store = crate::test_dumps::VANILLA.clone();
                     assert_eq!(
                         store.quality_order(),
                         ["normal", "uncommon", "rare", "epic", "legendary"]

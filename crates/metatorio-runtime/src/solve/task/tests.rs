@@ -16,17 +16,19 @@ fn catalog() -> PrototypeStore {
 
 fn runtime() -> Runtime {
     let ore = json!({"Item":IdWithQuality::new("ore","rare")});
-    let doc = serde_json::from_value(json!({
-        "projects":[{"id":1,"context_id":"game","settings":{"all_accessible":false},
-            "factories":[
-                {"id":2,"strict_source":true},
-                {"id":4,"targets":[{"id":5,"flow":ore,"amount":1.0}]}
-            ],
-            "universes":[{"id":3,"strict_sink":true,
-                "overrides":[{"field":"quality_limit","value":"normal"}]}]
-        }]
-    }))
-    .unwrap();
+    let doc = crate::AppDocument::from_projects(
+        serde_json::from_value(
+            json!([{"id":1,"context_id":"game","settings":{"all_accessible":false},
+                "factories":[
+                    {"id":2,"strict_source":true},
+                    {"id":4,"targets":[{"id":5,"flow":ore,"amount":1.0}]}
+                ],
+                "universes":[{"id":3,"strict_sink":true,
+                    "overrides":[{"field":"quality_limit","value":"normal"}]}]
+            }]),
+        )
+        .unwrap(),
+    );
     let mut r = Runtime::from_document(doc).unwrap();
     r.install_context("game".into(), catalog()).unwrap();
     r

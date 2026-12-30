@@ -330,12 +330,14 @@ fn implicit_document(universe: bool, local: bool) -> AppDocument {
         json!([])
     };
     let row = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
-    let mut doc: AppDocument = serde_json::from_value(json!({"projects":[{
-        "id":1,"context_id":"game","settings":{"all_accessible":false},
-        "factories":[{"id":2},{"id":4,"overrides":local_limit}],
-        "universes":[{"id":3}]
-    }]}))
-    .unwrap();
+    let mut doc: AppDocument = AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1,"context_id":"game","settings":{"all_accessible":false},
+            "factories":[{"id":2},{"id":4,"overrides":local_limit}],
+            "universes":[{"id":3}]
+        }]))
+        .unwrap(),
+    );
     let p = &mut doc.projects[0];
     if universe {
         p.universes.push(

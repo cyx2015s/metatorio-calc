@@ -1639,7 +1639,7 @@ mod tests {
         );
     }
 
-    /// 真实 dump 回归（仓库内 `assets/data-raw-dump.json`，缺失时跳过）：
+    /// 使用仓库的原版原型验证表面条件和插件塔过滤。
     /// - 表面条件过滤必须拦住「当前星球建不出来」的机器（crusher 只能建在
     ///   gravity = 0 的太空平台），同时不能误杀能在该星球建造的机器
     ///   （石炉/钢炉要求 pressure ≥ 10，Nauvis 走 surface-property 默认值 1000）；
@@ -1647,19 +1647,9 @@ mod tests {
     ///   = false）不枚举插件塔变体，而吃插件塔的机器（电炉）要枚举。
     #[test]
     fn real_dump_surface_and_beacon_filters() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/data-raw-dump.json"
-        );
-        if !std::path::Path::new(path).exists() {
-            eprintln!("[skip] 无真实 dump（{path}），跳过");
-            return;
-        }
-        let raw = std::fs::read(path).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
+        let store = &*crate::test_dumps::VANILLA;
         let game = metatorio_core::GameState::default();
-        let ctx = metatorio_core::Context::new(&store, &game);
+        let ctx = metatorio_core::Context::new(store, &game);
 
         let options =
             |planet: Option<&str>, surface: Option<&str>, beacons: Vec<AutoBeaconPlan>| {
@@ -1688,7 +1678,7 @@ mod tests {
         };
 
         // Nauvis：crusher（gravity 0..0）不可建；石炉/钢炉可建。
-        let nauvis = enumerate_all(&store, &ctx, &options(Some("nauvis"), None, Vec::new()));
+        let nauvis = enumerate_all(store, &ctx, &options(Some("nauvis"), None, Vec::new()));
         assert!(
             !has_machine(&nauvis, "crusher"),
             "Nauvis 不应枚举只能建在太空平台的 crusher"
@@ -1700,7 +1690,7 @@ mod tests {
 
         // 太空平台（gravity/pressure = 0）：crusher 可建；石炉（pressure ≥ 10）不可建。
         let space = enumerate_all(
-            &store,
+            store,
             &ctx,
             &options(None, Some("space-platform"), Vec::new()),
         );
@@ -1723,7 +1713,7 @@ mod tests {
                 }],
             },
         };
-        let with_beacons = enumerate_all(&store, &ctx, &options(Some("nauvis"), None, vec![plan]));
+        let with_beacons = enumerate_all(store, &ctx, &options(Some("nauvis"), None, vec![plan]));
         let beacon_variants = |machine: &str| {
             with_beacons
                 .iter()

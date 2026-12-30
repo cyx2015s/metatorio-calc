@@ -294,19 +294,13 @@ fn measure(label: &str, store: &PrototypeStore, doc: AppDocument) -> Vec<f64> {
 #[test]
 #[ignore = "release timings for repeated Space Age universe target edits"]
 fn universe_rhs_timings() {
-    let raw = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/data-raw-dump.json"
-    ))
-    .unwrap();
-    let store = PrototypeStore::load(&serde_json::from_slice(&raw).unwrap()).unwrap();
-    drop(raw);
-    let _ = measure("Nauvis quantum", &store, planned(&store));
+    let store = &*crate::test_dumps::VANILLA;
+    let _ = measure("Nauvis quantum", store, planned(store));
 
     // The disabled rows are the only reason Vulcanus contributes sources.
     // Check the entire source table, column count and all sampled costs.
     let control = |n| {
-        let rt = mount(&store, smelter(n));
+        let rt = mount(store, smelter(n));
         let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
         let problem = model(&snapshot);
         assert_eq!(
@@ -320,8 +314,8 @@ fn universe_rhs_timings() {
     };
     let _ = control(0);
     assert_eq!(control(1), control(10_000));
-    let one = measure("smelter + 1 disabled", &store, smelter(1));
-    let many = measure("smelter + 10000 disabled", &store, smelter(10_000));
+    let one = measure("smelter + 1 disabled", store, smelter(1));
+    let many = measure("smelter + 10000 disabled", store, smelter(10_000));
     for (a, b) in one.into_iter().zip(many) {
         assert!((a - b).abs() <= 1e-8 * a.abs().max(1.0));
     }
