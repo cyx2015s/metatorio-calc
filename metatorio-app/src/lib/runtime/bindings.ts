@@ -3772,7 +3772,7 @@ export type MechanicSolution_Deserialize = {
 	fuel_draws?: FuelDraw_Deserialize[] | null,
 	mechanic: MechanicId,
 	amount: number | null,
-	/**  单台实例成本（机器碰撞箱面积；无数据时 16.0）。 */
+	/**  单台实例成本（按设备占地格数计算，尺寸缺失时估算每台 16 格）。 */
 	cost: number | null,
 };
 
@@ -3784,7 +3784,7 @@ export type MechanicSolution_Serialize = {
 	fuel_draws?: FuelDraw_Serialize[],
 	mechanic: MechanicId,
 	amount: number | null,
-	/**  单台实例成本（机器碰撞箱面积；无数据时 16.0）。 */
+	/**  单台实例成本（按设备占地格数计算，尺寸缺失时估算每台 16 格）。 */
 	cost: number | null,
 };
 
