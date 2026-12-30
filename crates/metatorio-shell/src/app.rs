@@ -108,7 +108,6 @@ impl Default for AppState {
 impl AppState {
     /// The caller chooses the distribution. Only this path reads host plugin settings.
     pub fn configured(distribution: metatorio_extensions::Distribution) -> Self {
-        use crate::extensions::Extensions;
         let games = (distribution.configured_games)();
         let loaders = games
             .as_ref()
@@ -117,7 +116,7 @@ impl AppState {
         let inspections = distribution
             .configured_inspections(games.as_ref().unwrap_or(&metatorio_games::Games::default()));
         Self {
-            compilers: Extensions::configured_profiles(),
+            compilers: distribution.configured_profiles(),
             ..Self::from_plugins(games, loaders, inspections)
         }
     }

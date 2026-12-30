@@ -1,11 +1,15 @@
 //! Optional Factorio workspace services. Detached games do not use them.
 use super::bundled_games;
-use metatorio_extensions::Distribution;
+use metatorio_extensions::{Distribution, WorkspaceScripts};
 
 pub const BUNDLED: Distribution = Distribution {
     games: bundled_games,
     configured_games: super::configured_games,
     catalog: super::CATALOG,
+    #[cfg(feature = "lua")]
+    scripts: WorkspaceScripts::LUA,
+    #[cfg(not(feature = "lua"))]
+    scripts: WorkspaceScripts::DISABLED,
     #[cfg(feature = "insights")]
     inspectors: metatorio_factorio::inspectors,
     #[cfg(not(feature = "insights"))]

@@ -281,10 +281,12 @@ def installations(root):
     extra += ["metatorio-dsp/tools", "metatorio-foundry/marginals",
               "metatorio-activity-io/marginals"]
     for features in (games + extra, ["product", "highs"],
-                     ["workspace", "highs", "dsp", "marginals", "browser", "network"]):
+                     ["workspace", "highs", "dsp", "marginals", "browser", "network",
+                      "metatorio-extensions/lua"]):
         subprocess.run(["cargo", "test", "--locked", "-p", "metatorio-bundle",
                         "--no-default-features", "--features", ",".join(features),
-                        "--test", "selection", "--test", "configured_processes"], cwd=root, check=True)
+                        "--test", "selection", "--test", "configured_processes",
+                        "--test", "workspace_scripts"], cwd=root, check=True)
     print("Host opt-in passed under unified, product and selective builds")
 
 

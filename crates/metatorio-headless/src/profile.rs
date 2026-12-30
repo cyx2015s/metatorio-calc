@@ -1,4 +1,5 @@
-use metatorio_shell::{activities::editor::Change, extensions::Extensions, profiles};
+use metatorio_bundle::BUNDLED;
+use metatorio_shell::{activities::editor::Change, profiles};
 use serde_json::{Value, json};
 use std::{fs, io, path::PathBuf};
 
@@ -41,7 +42,7 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
     let result = if let Some(path) = args.capture {
         let text = crate::files::read(&path)?;
         let compilers = if args.compiler.is_empty() {
-            Extensions::configured_profiles()
+            BUNDLED.configured_profiles()
         } else {
             let paths = args
                 .compiler
@@ -49,7 +50,7 @@ pub(super) fn run(args: Args) -> Result<(), Value> {
                 .map(fs::canonicalize)
                 .collect::<io::Result<Vec<_>>>()
                 .map_err(read_error)?;
-            Extensions::profiles(paths)
+            BUNDLED.scripts.profiles(paths)
         }
         .map_err(invalid)?;
         let source = profiles::ProfileSource::new(raw);

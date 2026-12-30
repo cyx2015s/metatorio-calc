@@ -52,16 +52,13 @@ impl Extensions {
     pub fn into_parts(self) -> (Games, Loaders, Inspectors, Compilers) {
         (self.games, self.loaders, self.inspections, self.compilers)
     }
-    pub fn configured_profiles() -> Result<Compilers, String> {
-        Self::profiles(configured_paths(LUA_PROFILES))
-    }
 
+    /// Explicit SDK installation. Product commands use their distribution's
+    /// selected readers even when a user supplies a path on the command line.
     pub fn profiles(
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Compilers, String> {
-        let mut app = App::new();
-        install_paths(&mut app, paths, LUA_PROFILES, "规则扩展", scripts::PROFILE)?;
-        finish(app, Compilers::assemble)
+        WorkspaceScripts::LUA.profiles(paths)
     }
     /// All extension groups may also come from a single caller-owned app.
     pub fn assemble(app: App) -> Result<Extensions, String> {
@@ -79,6 +76,38 @@ impl Extensions {
     }
 }
 
+/// Local manifest readers selected by the executable. A dependency may
+/// compile Lua support without granting either reader to this workspace.
+#[derive(Clone, Copy)]
+pub struct WorkspaceScripts {
+    pub profile: Option<Installer>,
+    pub inspector: Option<Installer>,
+}
+
+impl WorkspaceScripts {
+    pub const DISABLED: Self = Self {
+        profile: None,
+        inspector: None,
+    };
+
+    #[cfg(feature = "lua")]
+    pub const LUA: Self = Self {
+        profile: Some(Compilers::install),
+        inspector: Some(inspection::install),
+    };
+    #[cfg(not(feature = "lua"))]
+    const LUA: Self = Self::DISABLED;
+
+    pub fn profiles(
+        &self,
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<Compilers, String> {
+        let mut app = App::new();
+        install_paths(&mut app, paths, LUA_PROFILES, "规则扩展", self.profile)?;
+        finish(app, Compilers::assemble)
+    }
+}
+
 /// A product chooses how to bootstrap each group. In particular an
 /// inspection failure must not prevent reopening and saving existing files.
 /// Embedders may instead supply a complete App to Extensions::assemble.
@@ -90,6 +119,7 @@ pub struct Distribution {
     pub configured_games: fn() -> Result<Games, String>,
     pub catalog: metatorio_activity_io::installation::CatalogHost,
     pub inspectors: fn() -> Result<App, String>,
+    pub scripts: WorkspaceScripts,
 }
 
 impl Distribution {
@@ -106,6 +136,10 @@ impl Distribution {
 
     pub fn loaders_for_installation(&self, games: &Games) -> Result<Loaders, String> {
         self.catalog.bundled(games)
+    }
+
+    pub fn configured_profiles(&self) -> Result<Compilers, String> {
+        self.scripts.profiles(configured_paths(LUA_PROFILES))
     }
 
     /// A broken optional group cannot replace or disable the built-ins.
@@ -155,7 +189,7 @@ impl Distribution {
             paths,
             LUA_INSPECTORS,
             "Lua 分析插件",
-            scripts::INSPECTOR,
+            self.scripts.inspector,
         )?;
         self.finish_inspections(app, games)
     }
@@ -235,22 +269,8 @@ fn install_paths(
         if !path.is_absolute() {
             return Err(format!("{key} 需要绝对路径，收到 {path:?}"));
         }
-        let load = install.ok_or_else(|| format!("当前构建未启用 Lua，无法加载 {key}"))?;
+        let load = install.ok_or_else(|| format!("当前宿主未启用 Lua，无法加载 {key}"))?;
         load(app, path).map_err(|e| format!("{kind} {} — {e}", path.display()))?;
     }
     Ok(())
-}
-
-#[cfg(feature = "lua")]
-mod scripts {
-    use super::*;
-    pub const PROFILE: Option<Installer> = Some(Compilers::install);
-    pub const INSPECTOR: Option<Installer> = Some(inspection::install);
-}
-
-#[cfg(not(feature = "lua"))]
-mod scripts {
-    use super::Installer;
-    pub const PROFILE: Option<Installer> = None;
-    pub const INSPECTOR: Option<Installer> = None;
 }

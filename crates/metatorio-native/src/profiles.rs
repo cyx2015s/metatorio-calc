@@ -1,9 +1,10 @@
 //! Standalone rule editor. The source bytes and installed compilers stay
 //! fixed across edits. Only the shell can produce a projected dump.
 
+#[cfg(test)]
+use metatorio_shell::extensions::Extensions;
 use metatorio_shell::{
     activities::editor::{Change, FieldKind},
-    extensions::Extensions,
     profiles::{self, Compilers, ProfilePreview},
 };
 use std::{
@@ -80,7 +81,9 @@ pub struct ProfilePanel {
 
 impl ProfilePanel {
     pub fn open(dump: PathBuf, capture: PathBuf) -> Self {
-        Self::load(dump, capture, Extensions::configured_profiles)
+        Self::load(dump, capture, || {
+            metatorio_bundle::BUNDLED.configured_profiles()
+        })
     }
 
     fn load(
