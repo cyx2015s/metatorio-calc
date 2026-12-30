@@ -16,15 +16,17 @@ use metatorio_games::{Empty, Operation, Proposal, ReportView, Response, Selected
 pub(super) struct Plan {
     report: AutoPlanReport,
     mechanics: Vec<PlanColumn>,
-    #[serde(skip)]
     preserve: bool,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     changes: Option<Changes>,
 }
 
+#[derive(serde::Serialize)]
 struct Changes {
     created: usize,
+    removed: usize,
     total: usize,
+    enables_strict_source: bool,
 }
 
 pub(super) fn calculate(
@@ -32,23 +34,29 @@ pub(super) fn calculate(
     planner: &dyn Planner,
     draft: Option<&mut Runtime>,
 ) -> Result<Plan, RuntimeError> {
-    let preserve = source
-        .inputs()
-        .0
-        .selected
-        .planning
-        .preserve_existing_mechanics;
+    let (input, scope) = source.inputs();
+    let project = input.project;
+    let preserve = input.selected.planning.preserve_existing_mechanics;
     let prepared = source.prepare_with(Some(planner), |_| {})?;
     let (rows, report, changes) = if let Some(runtime) = draft {
+        let before = runtime
+            .state()
+            .read_scope(project, scope)
+            .expect("selected scope");
+        let previous = before.len();
+        let enables_strict_source = !before.strict_source();
         let (applied, rows) = prepared.publish_with_rows(runtime)?;
-        let (input, scope) = applied.inputs();
+        let created = applied.written.created.mechanics.len();
+        let total = runtime
+            .state()
+            .read_scope(project, scope)
+            .expect("published scope")
+            .len();
         let changes = Changes {
-            created: applied.written.created.mechanics.len(),
-            total: runtime
-                .state()
-                .read_scope(input.project, scope)
-                .expect("published scope")
-                .len(),
+            created,
+            removed: previous + created - total,
+            total,
+            enables_strict_source,
         };
         (rows, applied.report, Some(changes))
     } else {
@@ -120,7 +128,6 @@ impl Plan {
             PlanMethod::Selected => "限定候选",
             PlanMethod::ColumnGeneration { .. } => "列生成",
         };
-        view.fact("工厂", scope.name());
         view.fact("规划方法", method);
         view.fact("求解器", plan.model.solver.label());
         view.fact("目标成本", plan.objective);
@@ -154,10 +161,12 @@ impl Plan {
         if let Some(changes) = &self.changes {
             view.fact("采用后总行数", changes.total);
             view.fact("新增行", changes.created);
-            view.fact("移除行", scope.len() + changes.created - changes.total);
+            view.fact("移除行", changes.removed);
         }
         view.notes
             .extend(self.report.planning_notices.iter().cloned());
+        // A long user-entered title must not crowd out the change counts.
+        view.fact("工厂", scope.name());
         let environment = scope.factory_environment();
         if let Some(surface) = environment.and_then(|e| e.surface.as_deref()) {
             view.fact("地表", surface);

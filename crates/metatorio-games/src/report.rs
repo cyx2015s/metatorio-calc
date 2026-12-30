@@ -69,37 +69,42 @@ impl ReportView {
     // A broken optional preview must never corrupt or suppress the original
     // response. This also covers authors constructing the public DTO by hand.
     pub(crate) fn bounded(mut self) -> Self {
-        self.tables
-            .retain(|t| !t.columns.is_empty() && !t.rows.is_empty());
-        for t in &mut self.tables {
+        self.bound_edits();
+        // Keep complete warnings and facts ahead of the tables. Losing a
+        // warning about replacing existing rows because one name or cell
+        // was large would turn confirmation into a blind edit.
+        let mut budget = 128 * 1024usize;
+        let mut take = |size: usize| {
+            if let Some(left) = budget.checked_sub(size) {
+                budget = left;
+                true
+            } else {
+                false
+            }
+        };
+        let before = self.notes.len() + self.facts.len() + self.tables.len();
+        self.notes.retain(|text| take(text.len() + 16));
+        self.facts
+            .retain(|fact| take(fact.label.len() + fact.value.len() + 32));
+        self.tables.retain_mut(|t| {
             t.total = t.total.max(t.rows.len());
             t.rows.truncate(20);
-        }
-        let invalid = self
-            .tables
-            .iter()
-            .any(|t| t.rows.iter().any(|row| row.len() != t.columns.len()));
-        self.bound_edits();
-        let budget = {
-            let mut text = self
-                .notes
-                .iter()
-                .chain(self.facts.iter().flat_map(|f| [&f.label, &f.value]))
-                .chain(self.tables.iter().flat_map(|t| {
-                    std::iter::once(&t.title)
-                        .chain(&t.columns)
-                        .chain(t.rows.iter().flatten())
-                }));
-            // Include overhead per cell, so a grid of empty strings cannot
-            // bypass the text budget. The raw result has no such limit.
-            text.try_fold(128 * 1024usize, |n, v| n.checked_sub(v.len() + 16))
-        };
-        if invalid || budget.is_none() {
-            return Self {
-                notes: vec!["摘要过大或表格结构无效，请查看完整结果。".into()],
-                edits: self.edits,
-                ..Self::default()
-            };
+            if t.rows.is_empty()
+                || t.columns.is_empty()
+                || t.rows.iter().any(|row| row.len() != t.columns.len())
+            {
+                return false;
+            }
+            // Charge empty cells too. Never cut off an individual ID or
+            // attach a row to the wrong column to fit the text budget.
+            let cells = std::iter::once(&t.title)
+                .chain(&t.columns)
+                .chain(t.rows.iter().flatten());
+            take(cells.map(|v| v.len() + 16).sum())
+        });
+        if before != self.notes.len() + self.facts.len() + self.tables.len() {
+            self.notes
+                .push("部分摘要过长或格式无效，已省略。可下载完整运行结果。".into());
         }
         self
     }
@@ -309,6 +314,13 @@ mod tests {
         assert!(view.bounded().tables.is_empty());
         let mut heavy = ReportView::default();
         heavy.fact("label", "x".repeat(200_000));
-        assert!(heavy.bounded().facts.is_empty());
+        heavy.fact("removed", 3);
+        heavy.notes.push("remove all".into());
+        let visible = heavy.bounded();
+        assert_eq!(visible.notes[0], "remove all");
+        let [fact] = visible.facts.as_slice() else {
+            panic!("missing change count")
+        };
+        assert_eq!(fact.value, "3");
     }
 }
