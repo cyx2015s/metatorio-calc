@@ -2,7 +2,7 @@
 //! shipment, or target expression should be necessary to reconstruct it.
 use super::*;
 use metatorio_runtime::{
-    solve::{ProductionStatus, SolveDiagnostics},
+    solve::{BoundaryRole, ProductionStatus, SolveDiagnostics},
     universe::UniverseSolveStatus,
 };
 
@@ -45,13 +45,12 @@ fn located(action: TableAction<LocatedDualVar>) -> AppMessage {
     }
 }
 
-fn add_order<F: Clone>(
+fn add_order<F>(
     rt: &mut Runtime,
     edit: fn(TableAction<F>) -> AppMessage,
-    a: F,
-    b: F,
+    key: impl Fn(&str) -> F,
 ) -> TargetExpressionId {
-    for (k, price) in [(a.clone(), 1.), (b.clone(), 3.)] {
+    for (k, price) in [(key("ore"), 1.), (key("copper"), 3.)] {
         rt.dispatch(edit(TableAction::ExternalInput(ExternalInputAction::add(
             k, price,
         ))))
@@ -61,7 +60,7 @@ fn add_order<F: Clone>(
         TargetExpressionAction::Add {
             id: None,
             constant: 6.,
-            terms: [(a, 2.), (b, 1.)]
+            terms: [(key("ore"), 2.), (key("copper"), 1.), (key("exotic"), 0.)]
                 .into_iter()
                 .map(|(flow, coefficient)| ExpressionTerm {
                     id: None,
@@ -104,15 +103,17 @@ fn check<M: std::fmt::Debug, F: std::fmt::Debug>(
     let json = serde_json::to_string(&report).unwrap();
     let saved: SolveDiagnostics = serde_json::from_str(&json).unwrap();
     assert_eq!(saved.supplies, report.supplies);
+    assert_eq!(saved.boundary, report.boundary);
     assert!(saved.disposals.is_empty());
 }
 
 #[test]
 fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
     let mut rt = empty();
-    let f = add_order(&mut rt, ordinary, item("ore"), item("copper"));
-    let at = |name| LocatedDualVar::new(Location::Space, item(name));
-    let u = add_order(&mut rt, located, at("ore"), at("copper"));
+    let f = add_order(&mut rt, ordinary, item);
+    let u = add_order(&mut rt, located, |name| {
+        LocatedDualVar::new(Location::Space, item(name))
+    });
     for amount in [3., 1., 4.5] {
         if amount != 3. {
             rt.dispatch(ordinary(TableAction::TargetExpression(
@@ -135,6 +136,23 @@ fn purchases_follow_the_optimal_point_on_both_sides_of_an_rhs_edit() {
         // The physical net of an empty factory is still zero.
         assert!(matches!(&local.status,SolveStatus::Solved{flows,..} if flows.is_empty()));
         assert!(matches!(&orbit.status,UniverseSolveStatus::Solved{flows,..} if flows.is_empty()));
+        // Copper is a real order at zero delivery. Exotic has zero coefficient.
+        for (report, site) in [
+            (&local.report, None),
+            (&orbit.report, Some(Location::Space)),
+        ] {
+            assert_eq!(report.boundary.len(), 2);
+            for (flow, expected) in [(item("ore"), amount), (item("copper"), 0.)] {
+                let order = report
+                    .boundary
+                    .iter()
+                    .find(|b| b.resource.flow == flow)
+                    .unwrap();
+                assert_eq!(order.resource.location, site);
+                assert_eq!(order.role, BoundaryRole::Order);
+                close(order.amount, expected);
+            }
+        }
         check(
             local.status,
             local.report,

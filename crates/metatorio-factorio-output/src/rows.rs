@@ -57,10 +57,11 @@ pub struct FuelDraw {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MechanicSolution {
-    /// Within this solution the metered fuel port is interchangeable
-    /// only with rows in the same group. Applies to suppliers and burners.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fuel_group: Option<usize>,
+    /// Only non-shared physical ports, in this solution's coordinate system.
+    /// The exposed flow keeps its public unit. A channel qualifies that
+    /// same rate, never adds a second source or consumption.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<(DualVar, FlowChannel)>,
     /// None for a plain compatibility group. In a metered group only these
     /// draws may have a non-unit multiplier. The remainder burns at 1x.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,9 +121,6 @@ pub struct ResourceTransfer {
 /// FuelDraw values are already totals per second.
 #[derive(Debug)]
 pub struct ActivityPorts<K> {
-    /// Qualification of the rocket capacity port, if any. This is never
-    /// a second supply of grams or slots.
-    pub lift: FlowChannel,
     pub working: Vec<(K, f64)>,
     pub fuel: Vec<(K, f64)>,
 }

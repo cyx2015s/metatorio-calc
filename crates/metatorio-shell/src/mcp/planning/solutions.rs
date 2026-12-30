@@ -110,7 +110,7 @@ impl PageReport {
         let (transfers, edges) = page.slice(&report.transfers);
         let (supplies, sources) = page.slice(&report.supplies);
         let (disposals, sinks) = page.slice(&report.disposals);
-        let (open_inputs, open) = page.slice(&report.open_inputs);
+        let (boundary, ports) = page.slice(&report.boundary);
         let (budgets, limits) = page.slice(&report.budgets);
         let report = SolveDiagnostics {
             context_generation: report.context_generation,
@@ -123,7 +123,7 @@ impl PageReport {
             transfers,
             supplies,
             disposals,
-            open_inputs,
+            boundary,
             budgets,
         };
         let mut value = serde_json::to_value(build(status, report))?;
@@ -135,7 +135,7 @@ impl PageReport {
                 ("transfers", edges),
                 ("supplies", sources),
                 ("disposals", sinks),
-                ("open_inputs", open),
+                ("boundary", ports),
                 ("budgets", limits),
             ],
         );

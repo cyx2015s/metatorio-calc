@@ -158,19 +158,28 @@ fn valid_at_site(
     }
 }
 
+/// Sparse physical qualifications recorded only when publishing a fixed
+/// solve. A quote or pricing iteration needs the equations alone.
+#[derive(Debug, Default)]
+pub(crate) struct Connections {
+    pub(super) boundary: crate::boundary::Boundary,
+    pub(super) transfers: Vec<(ExpandedVarId, ResourceTransfer)>,
+    pub(super) channels: HashMap<MechanicId, Vec<(DualVar, FlowChannel)>>,
+}
+
 /// Metadata for decoding a fixed solve or a later change of target amounts.
 /// Analysis, quoting and delayed pricing build no such display tables.
 #[derive(Debug)]
 pub(crate) struct Origins<Site> {
     pub machines: HashMap<MechanicId, (Site, f64)>,
-    pub transfers: Vec<(ExpandedVarId, ResourceTransfer)>,
+    pub connections: Connections,
 }
 
 impl<Site> Default for Origins<Site> {
     fn default() -> Self {
         Self {
             machines: HashMap::new(),
-            transfers: Vec::new(),
+            connections: Connections::default(),
         }
     }
 }
@@ -195,13 +204,31 @@ impl<Site> Origins<Site> {
                 disposals,
                 open_inputs,
             } => {
-                let report = self.diagnostics(report, &prim, purchases, disposals, open_inputs);
+                let boundary =
+                    self.connections
+                        .boundary
+                        .read(&sum, &purchases, &disposals, open_inputs);
+                let report = self.diagnostics(report, &prim, purchases, disposals, boundary);
                 let mechanics = prim
                     .into_iter()
                     .filter_map(|(id, amount)| {
                         let mechanic = id.mechanic()?;
                         let (site, cost) = &self.machines[&mechanic];
-                        Some(wrap(site, receipts.load(mechanic, amount, *cost)))
+                        Some(wrap(
+                            site,
+                            MechanicSolution {
+                                mechanic,
+                                amount,
+                                cost: *cost,
+                                channels: self
+                                    .connections
+                                    .channels
+                                    .get(&mechanic)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                fuel_draws: receipts.remove(&mechanic),
+                            },
+                        ))
                     })
                     .collect();
                 let flows = sum
@@ -243,7 +270,7 @@ impl<Site> Origins<Site> {
         point: &Sparse<ExpandedVarId>,
         purchases: Vec<metatorio_production::Trade<K>>,
         disposals: Vec<metatorio_production::Trade<K>>,
-        open_inputs: Vec<K>,
+        boundary: Vec<crate::boundary::BoundaryFlow>,
     ) -> SolveDiagnostics {
         let mut diagnostics = SolveDiagnostics::from_solver(report);
         let trades = |rows: Vec<metatorio_production::Trade<K>>,
@@ -258,12 +285,9 @@ impl<Site> Origins<Site> {
         };
         diagnostics.supplies = trades(purchases, K::supply_resource);
         diagnostics.disposals = trades(disposals, K::resource);
-        diagnostics.open_inputs = open_inputs
-            .iter()
-            .filter(|key| !key.flow().internal())
-            .map(K::resource)
-            .collect();
+        diagnostics.boundary = boundary;
         diagnostics.transfers = self
+            .connections
             .transfers
             .iter()
             .filter_map(|(id, unit)| {

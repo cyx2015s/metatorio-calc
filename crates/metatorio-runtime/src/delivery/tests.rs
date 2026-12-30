@@ -9,7 +9,7 @@ fn row(id: u64) -> MechanicSolution {
         mechanic: MechanicId(id),
         amount: 1.,
         cost: 0.,
-        fuel_group: None,
+        channels: Vec::new(),
         fuel_draws: None,
     }
 }
@@ -17,12 +17,21 @@ fn row(id: u64) -> MechanicSolution {
 #[test]
 fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_same_watt_twice() {
     // Two burners can use 75 kW each. Only 100 kW is available at the source.
+    let category = vec!["chemical".to_owned()];
+    let source = DualVar::ItemFuelSupply {
+        category: category.clone(),
+        has_burnt_result: false,
+    };
+    let demand = DualVar::ItemFuel {
+        category,
+        has_burnt_result: true,
+    };
     let converter = MechanicSolution {
-        fuel_group: Some(1),
+        channels: vec![(source.clone(), FlowChannel::Fuel(1))],
         ..row(1)
     };
     let mut burner = row(2);
-    burner.fuel_group = Some(2);
+    burner.channels.push((demand.clone(), FlowChannel::Fuel(2)));
     burner.fuel_draws = Some(vec![FuelDraw {
         source: converter.mechanic,
         watts: 75_000.,
@@ -40,26 +49,12 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
             rows.into_iter().map(|r| (None, r)),
             |_| None,
             |&producer, load| {
-                let category = vec!["chemical".to_owned()];
                 let port = if producer {
-                    (
-                        DualVar::ItemFuelSupply {
-                            category,
-                            has_burnt_result: false,
-                        },
-                        load * 100_000.,
-                    )
+                    (source.clone(), load * 100_000.)
                 } else {
-                    (
-                        DualVar::ItemFuel {
-                            category,
-                            has_burnt_result: true,
-                        },
-                        -load * 75_000.,
-                    )
+                    (demand.clone(), -load * 75_000.)
                 };
                 Ok(ActivityPorts {
-                    lift: FlowChannel::Shared,
                     working: vec![],
                     fuel: vec![port],
                 })
@@ -79,10 +74,13 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
         reject(&|d| d.watts = watts);
     }
     reject(&|d| d.emission_delta[0].1 = f64::INFINITY);
+    let mut misrouted = converter.clone();
+    misrouted.channels[0].0 = demand.clone();
+    assert!(check([&misrouted, &burner, &other]).is_err());
     let mut idle = converter.clone();
     idle.amount = 0.;
     assert!(check([&idle, &burner, &other]).is_err());
-    other.fuel_group = Some(2);
+    other.channels.clone_from(&burner.channels);
     other.fuel_draws = burner.fuel_draws.clone();
     assert!(check([&converter, &burner, &other]).is_err());
     other.fuel_draws.as_mut().unwrap()[0].watts = 25_000.;

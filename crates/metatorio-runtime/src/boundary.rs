@@ -5,7 +5,7 @@
 use crate::{
     FactoryFrame, MechanicEntry, SolveResult, SolveStatus, UniverseFrame, UniverseSolveResult,
     UniverseSolveStatus,
-    flow::FlowKey,
+    flow::{FlowKey, Resource},
     solve::{
         ProductionFrame, ResourceBalance, SolveDiagnostics, conversion, factory_source_prices,
         inputs::append_expressions, unconstrained_flow,
@@ -17,6 +17,119 @@ use metatorio_production::Delivery;
 use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum};
 
 use metatorio_factorio_output::{BoundaryExchange, BoundaryPort, Settlement};
+
+/// The model assigns exactly one of these roles to a material balance.
+/// Unlike a purchase, an open input depends on the complete support.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryRole {
+    Order,
+    OpenInput,
+    Surplus,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BoundaryFlow {
+    pub resource: Resource,
+    pub role: BoundaryRole,
+    /// Per second, positive out of the factory. Orders and eligible open
+    /// inputs exist even at zero. Outlet transfers are part of this total.
+    pub amount: f64,
+}
+
+/// Keep the address of an order, never its initial RHS. A cached numeric
+/// edit can change the quantity or direction, including an expression's
+/// share. Capture before routing adds its own private equations.
+#[derive(Debug, Default)]
+pub(crate) struct Boundary {
+    orders: AIndexSet<Resource>,
+    strict_sink: bool,
+}
+
+fn net(physical: f64, purchase: f64, disposal: f64) -> f64 {
+    [physical, purchase, -disposal]
+        .into_iter()
+        .sum::<CompensatedSum>()
+        .value()
+}
+
+fn surplus_allowed<F: FlowKey>(key: &F, strict_sink: bool) -> bool {
+    !strict_sink && !key.flow().requires_energy_use() && !unconstrained_flow(key.flow())
+}
+
+impl Boundary {
+    pub fn capture<K: FlowKey>(
+        model: &metatorio_production::BalanceModel<K, crate::ExpandedVarId>,
+    ) -> Self {
+        Self {
+            orders: model
+                .target
+                .iter()
+                .flat_map(|t| t.coefficients.keys().map(K::resource))
+                .collect(),
+            strict_sink: model.strict_sink,
+        }
+    }
+
+    /// Read out the same physical totals as settlement, including orders
+    /// filled entirely by trade that have no activity in `sum`.
+    pub fn read<K: FlowKey>(
+        &self,
+        sum: &metatorio_solver::Sparse<K>,
+        purchases: &[metatorio_production::Trade<K>],
+        disposals: &[metatorio_production::Trade<K>],
+        open_inputs: Vec<K>,
+    ) -> Vec<BoundaryFlow> {
+        let mut ports = AIndexMap::<K, (f64, f64)>::default();
+        for r in &self.orders {
+            let key = K::from_site(r.location.as_ref(), &r.flow).expect("same factory scope");
+            ports.entry(key).or_default();
+        }
+        let orders = ports.len();
+        for key in open_inputs {
+            if !key.flow().internal() {
+                ports.entry(key).or_default();
+            }
+        }
+        let declared = ports.len();
+        for t in purchases {
+            ports.entry(t.resource.clone()).or_default().0 = t.amount;
+        }
+        for t in disposals {
+            ports.entry(t.resource.clone()).or_default().1 = t.amount;
+        }
+        if !self.strict_sink {
+            for (k, &amount) in sum {
+                if amount > 0. && surplus_allowed(k, false) {
+                    ports.entry(k.clone()).or_default();
+                }
+            }
+        }
+        ports
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (key, (buy, sell)))| {
+                let actual = net(sum.get(&key).copied().unwrap_or(0.), buy, sell);
+                let (role, amount) = if index < orders {
+                    (BoundaryRole::Order, actual)
+                } else if index < declared {
+                    (BoundaryRole::OpenInput, actual.min(0.))
+                } else if actual > 0. && surplus_allowed(&key, self.strict_sink) {
+                    (BoundaryRole::Surplus, actual)
+                } else {
+                    return None;
+                };
+                Some(BoundaryFlow {
+                    resource: key.resource(),
+                    role,
+                    amount,
+                })
+            })
+            .collect()
+    }
+}
 
 impl FactoryFrame {
     /// Settle the complete answer returned by the host for this factory.
@@ -101,19 +214,27 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
                 return Err(format!("求解流量重复或无效 {:?}", b.flow));
             }
         }
-        let mut open_inputs = AIndexSet::default();
-        for input in &report.open_inputs {
-            let key = port_key(input)?;
-            if self.strict_source
-                    || prices.contains_key(&key)
-                    || key.flow().internal()
-                    || unconstrained_flow(key.flow())
-                    // Factorio has no standalone disposal columns. A loose
-                    // material must appear in the full physical readout.
-                    || ports.get_index_of(&key).is_none_or(|i| i < goal_count)
-                    || !open_inputs.insert(key)
-            {
-                return Err(format!("工厂解含无效或重复的开放输入 {input:?}"));
+        let mut boundary = AIndexMap::default();
+        for receipt in &report.boundary {
+            let key = port_key(&receipt.resource)?;
+            let order = ports.get_index_of(&key).is_some_and(|i| i < goal_count);
+            let valid = match receipt.role {
+                BoundaryRole::Order => order,
+                BoundaryRole::OpenInput => {
+                    !order
+                        && !self.strict_source
+                        && !prices.contains_key(&key)
+                        && !key.flow().internal()
+                        && !unconstrained_flow(key.flow())
+                        && ports.contains_key(&key)
+                        && receipt.amount <= 0.
+                }
+                BoundaryRole::Surplus => {
+                    !order && surplus_allowed(&key, self.strict_sink) && receipt.amount > 0.
+                }
+            };
+            if !valid || !receipt.amount.is_finite() || boundary.insert(key, receipt).is_some() {
+                return Err(format!("工厂解含无效或重复的边界流量 {receipt:?}"));
             }
         }
         for (rows, purchase) in [(&report.supplies, true), (&report.disposals, false)] {
@@ -155,16 +276,19 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
             let direct = orders.get(key).copied();
             let e = &mut port.exchange;
             let physical = port.solved.unwrap_or_default();
-            let actual = [physical, e.purchase, -e.disposal]
-                .into_iter()
-                .sum::<CompensatedSum>()
-                .value();
+            let actual = net(physical, e.purchase, e.disposal);
+            let receipt = boundary.swap_remove(key);
+            let role = receipt.map(|p| p.role);
+            let delivered = receipt.map(|p| p.amount);
             if !actual.is_finite() || direct.is_some_and(|x| !x.is_finite()) {
                 return Err(format!("{key:?} 净物流量或目标无效"));
             }
             // Every member of an equation is an order port. Repeated
             // membership does not create additional outlets.
             if index < goal_count {
+                if delivered != Some(actual) {
+                    return Err(format!("工厂 {key:?} 的目标交付量与实际净流量不符。"));
+                }
                 port.goal = Some(direct.unwrap_or(actual));
             }
             if direct.is_none() && (port.goal.is_some() || unconstrained_flow(key.flow())) {
@@ -172,19 +296,25 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
             }
             // No purchase price does not imply an open input. Even a producer
             // at zero load can close this row at assembly time.
-            if actual < 0. && open_inputs.contains(key) {
-                e.open_input = -actual;
+            if role == Some(BoundaryRole::OpenInput) {
+                e.open_input = (-actual).max(0.);
+                if delivered != Some(-e.open_input) {
+                    return Err(format!("工厂 {key:?} 的开放输入与实际净流量不符。"));
+                }
             }
             let delivery = Delivery {
                 target: direct.unwrap_or(0.),
-                allow_surplus: direct.is_none()
-                    && !self.strict_sink
-                    && !key.flow().requires_energy_use(),
+                allow_surplus: direct.is_none() && surplus_allowed(key, self.strict_sink),
             };
             let receipt = delivery
                 .settle(actual + e.open_input)
                 .map_err(|e| e.to_string())?;
             e.surplus = receipt.surplus;
+            if delivered.filter(|_| role == Some(BoundaryRole::Surplus))
+                != (e.surplus > 0.).then_some(e.surplus)
+            {
+                return Err(format!("工厂 {key:?} 的剩余量与实际净流量不符。"));
+            }
             if !settled(receipt.residual, delivery.target, e) {
                 if let Some(order) = direct {
                     return Err(format!(
@@ -196,6 +326,9 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
                     "工厂 {key:?} 尚有 {actual} 未配平，请核对外购与处置记录。"
                 ));
             }
+        }
+        if !boundary.is_empty() {
+            return Err("工厂解的边界流量没有对应的生产或交易记录。".into());
         }
         for (row, spec) in self.target_expressions.iter().zip(expressions) {
             let mut sum = CompensatedSum::default();
@@ -276,6 +409,17 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     assert!(snapshot.delivery(&point).is_err());
     let mut point = point.into_result();
     let settle = |result: &SolveResult| snapshot.frame().settlement(result, &snapshot.store);
+    let external = |key: DualVar| {
+        point
+            .report
+            .boundary
+            .iter()
+            .find(|row| row.resource.flow == key)
+            .map(|row| (row.role, row.amount))
+    };
+    assert_eq!(external(item("ore")), Some((BoundaryRole::OpenInput, -1.)));
+    assert_eq!(external(item("plate")), None);
+    assert_eq!(external(item("wire")), Some((BoundaryRole::Order, 1.)));
     let boundary = settle(&point).unwrap();
     assert_eq!(boundary.get(&item("ore")).unwrap().exchange.open_input, 1.);
     assert_eq!(
@@ -285,12 +429,16 @@ fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     // Neither a missing declaration nor an extraneous one can be
     // repaired by interpreting all unpriced deficits as open.
     let mut missing = point.clone();
-    missing.report.open_inputs.clear();
+    missing
+        .report
+        .boundary
+        .retain(|row| row.role != BoundaryRole::OpenInput);
     assert!(settle(&missing).is_err());
     let mut extra = point.clone();
-    extra.report.open_inputs.push(crate::analysis::Resource {
-        location: None,
-        flow: item("unrelated"),
+    extra.report.boundary.push(BoundaryFlow {
+        resource: item("unrelated").into(),
+        role: BoundaryRole::OpenInput,
+        amount: -1.,
     });
     assert!(settle(&extra).is_err());
     // Both lack a price. A corrupted plate deficit must not silently

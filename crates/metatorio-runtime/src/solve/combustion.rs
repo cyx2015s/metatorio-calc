@@ -110,7 +110,7 @@ impl Inputs {
         problem: &mut BalanceModel<K, ExpandedVarId>,
         mut next: impl FnMut() -> ExpandedVarId,
         routing: &mut super::routing::Routing<K>,
-        mut record: Option<&mut Vec<(ExpandedVarId, super::conversion::ResourceTransfer)>>,
+        record: Option<&mut super::conversion::Connections>,
     ) -> Result<Routing<K>, RuntimeError> {
         let mut result = Routing::default();
         if self.suppliers.is_empty() {
@@ -119,6 +119,15 @@ impl Inputs {
         // These private columns also move public power between compatible
         // ports. A burn, a direct export and a vent use the same physical
         // conversion. Only the burn creates a per-machine FuelDraw.
+        let (mut record, mut channels) =
+            record.map(|r| (&mut r.transfers, &mut r.channels)).unzip();
+        let mut qualify = |id: ExpandedVarId, key: &K, channel: FlowChannel| {
+            if let Some(rows) = &mut channels {
+                rows.entry(id.mechanic().expect("physical fuel row"))
+                    .or_default()
+                    .push((key.flow().clone(), channel));
+            }
+        };
         let mut transfer = |id, supply: &K, demand: &K, from_channel, to_channel| {
             if let Some(rows) = &mut record {
                 rows.push((
@@ -225,6 +234,7 @@ impl Inputs {
             }
             let private = internal(&s);
             for &(id, mw) in &lots {
+                qualify(id, &s, FlowChannel::Fuel(grades.len() + 1));
                 problem
                     .flows
                     .get_mut(&id)
@@ -241,7 +251,9 @@ impl Inputs {
                 continue;
             }
             let slot = internal(&load.demand);
+            let burner = FlowChannel::Fuel(grades.len() + result.loads.len() + 1);
             for &(id, mw) in &rows {
+                qualify(id, &load.demand, burner);
                 let spec = &mut problem.flows.get_mut(&id).unwrap().coefficients;
                 spec.retain(|k, _| !matches!(k.flow(), DualVar::Pollution { .. }));
                 spec.insert(slot.clone(), -mw);
@@ -274,7 +286,6 @@ impl Inputs {
                 assert!(replaced.is_none());
                 Ok(id)
             };
-            let burner = FlowChannel::Fuel(grades.len() + result.loads.len() + 1);
             let neutral = make(None)?;
             transfer(
                 neutral,
@@ -492,27 +503,7 @@ impl<K: Key> Routing<K> {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Receipts {
-    groups: HashMap<MechanicId, usize>,
-    draws: HashMap<MechanicId, Vec<FuelDraw>>,
-}
-impl Receipts {
-    pub(crate) fn load(
-        &mut self,
-        mechanic: MechanicId,
-        amount: f64,
-        cost: f64,
-    ) -> super::MechanicSolution {
-        super::MechanicSolution {
-            mechanic,
-            amount,
-            cost,
-            fuel_draws: self.draws.remove(&mechanic),
-            fuel_group: self.groups.get(&mechanic).copied(),
-        }
-    }
-}
+pub(crate) type Receipts = HashMap<MechanicId, Vec<FuelDraw>>;
 
 impl<K: Key> Routing<K> {
     pub fn active(&self) -> bool {
@@ -548,15 +539,8 @@ impl<K: Key> Routing<K> {
         };
         let mut sources = remaining(&self.supplies);
         let mut loads = remaining(&self.loads);
-        // Group identity belongs to the physical LP, whereas allocating
-        // watts among its equivalent members is only an accounting choice.
-        for (group, members) in sources.iter().chain(&loads).enumerate() {
-            receipts
-                .groups
-                .extend(members.iter().map(|&(id, _)| (id, group + 1)));
-        }
         for &(id, _) in loads.iter().flatten() {
-            receipts.draws.entry(id).or_default();
+            receipts.entry(id).or_default();
         }
         for &(edge, s, d) in &self.draws {
             let mut left = prim.get(&edge).copied().unwrap_or_default();
@@ -574,7 +558,7 @@ impl<K: Key> Routing<K> {
                     )));
                 };
                 let amount = left.min(*a).min(*b);
-                receipts.draws.get_mut(dest).unwrap().push(FuelDraw {
+                receipts.get_mut(dest).unwrap().push(FuelDraw {
                     source: *source,
                     watts: amount * MW,
                     emission_delta: self.rates[d]

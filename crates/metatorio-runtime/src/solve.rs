@@ -146,10 +146,10 @@ pub struct SolveDiagnostics {
     /// Explicit disposal or sale columns only. Free slack is not a trade.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disposals: Vec<crate::analysis::SupplyUsage>,
-    /// Inputs with no declared producer, explicitly left open by the
-    /// assembled model. This includes idle inlets, not purchase amounts.
+    /// Signed deliveries after trade, including negative orders and the
+    /// actual draw of each open input. These are not extra transactions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub open_inputs: Vec<crate::analysis::Resource>,
+    pub boundary: Vec<BoundaryFlow>,
     /// 重算时仍需使用的资源转换所依赖的零负荷配置数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversion_witnesses: Option<usize>,
@@ -193,6 +193,7 @@ pub enum ProductionStatus<M, F> {
 
 pub type SolveStatus = ProductionStatus<MechanicSolution, DualVar>;
 
+pub use crate::boundary::{BoundaryFlow, BoundaryRole};
 pub use metatorio_factorio_output::{FlowBalance, FuelDraw, MechanicSolution, ResourceBalance};
 
 /// 纯运行时命令的执行结果。
@@ -1951,25 +1952,45 @@ pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
 /// building the pricing cone, and preserve the location of every balance.
 fn classify_balances<I: crate::flow::FlowKey>(
     problem: &mut BalanceModel<I, ExpandedVarId>,
+    mut record: Option<&mut conversion::Connections>,
 ) -> metatorio_solver::AIndexSet<I> {
     let mut rocket_ports = metatorio_solver::AIndexSet::default();
-    for item in problem
+    use metatorio_factorio_output::FlowChannel;
+    let physical = problem
         .flows
-        .values()
-        .flat_map(|s| s.coefficients.keys())
-        .chain(problem.sources.keys())
+        .iter()
+        .flat_map(|(id, s)| s.coefficients.keys().map(move |key| (Some(*id), key)));
+    let external = problem
+        .sources
+        .keys()
         .chain(problem.target.iter().flat_map(|t| t.coefficients.keys()))
-    {
+        .map(|key| (None, key));
+    for (id, item) in physical.chain(external) {
         let flow = item.flow();
         if flow.internal() {
-            if let Some((weight, _)) = metatorio_core::expand::launch::batch_capacity(flow) {
-                rocket_ports.insert(item.at_site(if weight {
-                    DualVar::RocketWeightCapacity
-                } else {
-                    DualVar::RocketSlotCapacity
-                }));
-            } else if rockets::freight_capacity(flow).is_some() {
-                rocket_ports.insert(item.at_site(DualVar::RocketWeightCapacity));
+            let lift = if let Some((weight, size)) =
+                metatorio_core::expand::launch::batch_capacity(flow)
+            {
+                Some((
+                    if weight {
+                        DualVar::RocketWeightCapacity
+                    } else {
+                        DualVar::RocketSlotCapacity
+                    },
+                    FlowChannel::Batch(size),
+                ))
+            } else {
+                rockets::freight_capacity(flow)
+                    .map(|size| (DualVar::RocketWeightCapacity, FlowChannel::Freight(size)))
+            };
+            if let Some((capacity, channel)) = lift {
+                if let (Some(book), Some(ExpandedVarId::Mechanic(row))) = (&mut record, id) {
+                    book.channels
+                        .entry(row)
+                        .or_default()
+                        .push((capacity.clone(), channel));
+                }
+                rocket_ports.insert(item.at_site(capacity));
             }
             problem.exact_balance.insert(item.clone());
         } else if unconstrained_flow(flow) {
@@ -2228,7 +2249,7 @@ pub(crate) fn build_enumerated_factory_problem(
         &mut problem,
         fuel,
         std::iter::empty(),
-        origins.map(|o| &mut o.transfers),
+        origins.map(|o| &mut o.connections),
     )?;
 
     Ok((problem, routing))

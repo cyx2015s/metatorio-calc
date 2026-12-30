@@ -718,6 +718,34 @@ export type BeaconLayoutStrategy =
  */
 "sparse-beacons-dense-machines";
 
+export type BoundaryFlow = BoundaryFlow_Serialize | BoundaryFlow_Deserialize;
+
+export type BoundaryFlow_Deserialize = {
+	resource: Resource_Deserialize,
+	role: BoundaryRole,
+	/**
+	 *  Per second, positive out of the factory. Orders and eligible open
+	 *  inputs exist even at zero. Outlet transfers are part of this total.
+	 */
+	amount: number | null,
+};
+
+export type BoundaryFlow_Serialize = {
+	resource: Resource_Serialize,
+	role: BoundaryRole,
+	/**
+	 *  Per second, positive out of the factory. Orders and eligible open
+	 *  inputs exist even at zero. Outlet transfers are part of this total.
+	 */
+	amount: number | null,
+};
+
+/**
+ *  The model assigns exactly one of these roles to a material balance.
+ *  Unlike a purchase, an open input depends on the complete support.
+ */
+export type BoundaryRole = "order" | "open_input" | "surplus";
+
 export type Budget = Budget_Serialize | Budget_Deserialize;
 
 /**  同时提交预算与可选的草稿基线。前沿方案由运行时保管，只接受折点编号。 */
@@ -2937,10 +2965,11 @@ export type MechanicSolution = MechanicSolution_Serialize | MechanicSolution_Des
 
 export type MechanicSolution_Deserialize = {
 	/**
-	 *  Within this solution the metered fuel port is interchangeable
-	 *  only with rows in the same group. Applies to suppliers and burners.
+	 *  Only non-shared physical ports, in this solution's coordinate system.
+	 *  The exposed flow keeps its public unit. A channel qualifies that
+	 *  same rate, never adds a second source or consumption.
 	 */
-	fuel_group?: number | null,
+	channels?: ([DualVar_Deserialize, FlowChannel])[],
 	/**
 	 *  None for a plain compatibility group. In a metered group only these
 	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
@@ -2954,10 +2983,11 @@ export type MechanicSolution_Deserialize = {
 
 export type MechanicSolution_Serialize = {
 	/**
-	 *  Within this solution the metered fuel port is interchangeable
-	 *  only with rows in the same group. Applies to suppliers and burners.
+	 *  Only non-shared physical ports, in this solution's coordinate system.
+	 *  The exposed flow keeps its public unit. A channel qualifies that
+	 *  same rate, never adds a second source or consumption.
 	 */
-	fuel_group?: number,
+	channels?: ([DualVar_Serialize, FlowChannel])[],
 	/**
 	 *  None for a plain compatibility group. In a metered group only these
 	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
@@ -4991,10 +5021,10 @@ export type SolveDiagnostics_Deserialize = {
 	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
 	disposals?: SupplyUsage_Deserialize[],
 	/**
-	 *  Inputs with no declared producer, explicitly left open by the
-	 *  assembled model. This includes idle inlets, not purchase amounts.
+	 *  Signed deliveries after trade, including negative orders and the
+	 *  actual draw of each open input. These are not extra transactions.
 	 */
-	open_inputs?: Resource_Deserialize[],
+	boundary?: BoundaryFlow_Deserialize[],
 	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
 	conversion_witnesses?: number | null,
 };
@@ -5026,10 +5056,10 @@ export type SolveDiagnostics_Serialize = {
 	/**  Explicit disposal or sale columns only. Free slack is not a trade. */
 	disposals?: SupplyUsage_Serialize[],
 	/**
-	 *  Inputs with no declared producer, explicitly left open by the
-	 *  assembled model. This includes idle inlets, not purchase amounts.
+	 *  Signed deliveries after trade, including negative orders and the
+	 *  actual draw of each open input. These are not extra transactions.
 	 */
-	open_inputs?: Resource_Serialize[],
+	boundary?: BoundaryFlow_Serialize[],
 	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
 	conversion_witnesses?: number,
 };

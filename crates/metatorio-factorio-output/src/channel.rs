@@ -1,6 +1,6 @@
 //! Physical connections within an aggregate resource balance. Two equal
 //! public totals can represent very different production networks.
-use crate::{BalanceTransfer, SolvedActivity, flow::FlowKey};
+use crate::{BalanceTransfer, MechanicSolution, SolvedActivity, flow::FlowKey};
 use metatorio_core::DualVar;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -67,20 +67,27 @@ impl<'a, K> Port<'a, K> {
     }
 }
 
+impl MechanicSolution {
+    pub fn channel(&self, flow: &DualVar) -> FlowChannel {
+        self.channels
+            .iter()
+            .find(|(f, _)| f == flow)
+            .map_or(FlowChannel::Shared, |(_, channel)| *channel)
+    }
+}
+
 impl<D, K: FlowKey> SolvedActivity<'_, D, K> {
     /// Use these identities to follow dependencies. The unqualified
     /// rates in `ports.iter()` remain useful for material accounting.
     pub fn routed_ports(&self) -> impl Iterator<Item = (Port<'_, K>, f64)> {
         self.ports.iter().map(|(key, rate)| {
-            let channel = match key.flow() {
-                DualVar::RocketWeightCapacity | DualVar::RocketSlotCapacity => self.ports.lift,
-                DualVar::ItemFuelSupply { .. } | DualVar::ItemFuel { .. } => self
-                    .row
-                    .fuel_group
-                    .map_or(FlowChannel::Shared, FlowChannel::Fuel),
-                _ => FlowChannel::Shared,
-            };
-            (Port { key, channel }, rate)
+            (
+                Port {
+                    key,
+                    channel: self.row.channel(key.flow()),
+                },
+                rate,
+            )
         })
     }
 }

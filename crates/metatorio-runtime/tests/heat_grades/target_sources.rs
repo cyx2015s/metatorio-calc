@@ -1,5 +1,6 @@
 //! Signed target rows are balances, including the ones on heat grades.
 use super::*;
+use metatorio_runtime::solve::BoundaryRole;
 
 fn local(rt: &mut Runtime, action: FactoryAction) {
     rt.dispatch(AppMessage::Factory {
@@ -105,12 +106,13 @@ fn a_missing_consumer_grade_is_not_a_supply_and_rhs_edits_reuse_the_same_edges()
         .unwrap();
         rt
     };
+    let inlet = heat(5000. + 1. / 60.);
     let add_grade = |rt: &mut Runtime, amount| {
         local(
             rt,
             FactoryAction::Table(TableAction::Target(TargetAction::Add {
                 id: Some(TargetId(62)),
-                flow: heat(5000. + 1. / 60.),
+                flow: inlet.clone(),
                 amount,
             })),
         );
@@ -132,8 +134,18 @@ fn a_missing_consumer_grade_is_not_a_supply_and_rhs_edits_reuse_the_same_edges()
             );
             let mut cold = prepare(strict);
             add_grade(&mut cold, amount);
-            close(cost(solve(&mut rt)), expected);
-            close(cost(solve(&mut cold)), expected);
+            for table in [&rt, &cold] {
+                let point = table.solve_factory(P, F).unwrap();
+                close(cost(point.status), expected);
+                let ports = &point.report.boundary;
+                for (grade, rate) in [(inlet.clone(), amount), (heat(100.), MW)] {
+                    let mut matches = ports.iter().filter(|b| b.resource.flow == grade);
+                    let order = matches.next().unwrap();
+                    assert!(matches.next().is_none());
+                    assert_eq!(order.role, BoundaryRole::Order);
+                    close(order.amount, rate);
+                }
+            }
         }
     }
 }

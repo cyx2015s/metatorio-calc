@@ -19,8 +19,10 @@ mod paired;
 mod rocket;
 
 use metatorio_core::DualVar;
+use metatorio_factorio_output::FlowChannel;
 use metatorio_runtime::{
-    solve::{FailureReason, ProductionStatus},
+    flow::Resource,
+    solve::{BoundaryRole, FailureReason, ProductionStatus},
     *,
 };
 use rocket::*;
@@ -60,6 +62,19 @@ fn delivered(rt: &Runtime) -> Published<UniverseSolveResult> {
         snapshot.delivery(&result).unwrap();
     }
     result
+}
+
+fn weight_boundary(result: &UniverseSolveResult, role: BoundaryRole, amount: f64) {
+    let mut ports = result
+        .report
+        .boundary
+        .iter()
+        .filter(|b| b.resource.flow == W);
+    let port = ports.next().unwrap();
+    assert!(ports.next().is_none());
+    assert_eq!(port.resource, Resource::from(at(HOME, W)));
+    assert_eq!(port.role, role);
+    near(port.amount, amount);
 }
 
 fn both(rt: &Runtime, expected: Option<f64>) {
@@ -106,7 +121,9 @@ fn permissive_sources_check_declared_supply_on_the_public_row_before_classifying
     // large lift must not open a second, implicit supply on a private row.
     check(&run(p.clone()).status, None);
     p.universes[0].mechanics[1].enabled = false;
-    check(&run(p).status, Some(3.));
+    let open = run(p);
+    check(&open.status, Some(3.));
+    weight_boundary(&open, BoundaryRole::OpenInput, -1500.);
 
     let mut p = local([launch("large")]);
     p.factories[0].strict_source = false;
@@ -167,10 +184,18 @@ fn signed_public_targets_charge_only_the_net_unassigned_lift() {
         });
         // Positive: 1500 g of heavy lift plus 500 g of public small lift.
         // Negative: 500 g of abstract inbound weight leaves 1000 g to make.
-        check(
-            &delivered(&runtime(&catalog(true), p)).status,
-            Some(rocket_cost + 3.),
-        );
+        let result = delivered(&runtime(&catalog(true), p));
+        check(&result.status, Some(rocket_cost + 3.));
+        weight_boundary(&result, BoundaryRole::Order, amount);
+        // A batch sent straight to the outlet is included in the order.
+        let direct = result
+            .report
+            .transfers
+            .iter()
+            .filter(|t| t.to == W && t.to_channel == FlowChannel::Outlet)
+            .map(|t| t.amount)
+            .sum();
+        near(direct, amount.max(0.));
     }
 }
 

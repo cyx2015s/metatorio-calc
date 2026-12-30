@@ -6,7 +6,7 @@ use metatorio_runtime::{
     FactoryId, FlowBalance, LocatedFlow, LocatedMechanicSolution, MechanicId, MechanicSolution,
     ProjectId, Published, SolveStatus, UniverseId, UniverseSolveStatus,
     analysis::{BudgetUsage, Resource, SupplyUsage},
-    solve::SolveDiagnostics,
+    solve::{BoundaryFlow, BoundaryRole, SolveDiagnostics},
     solve::{FailureReason, ResourceTransfer},
 };
 
@@ -42,13 +42,7 @@ fn reference(
             value,
             "/report",
             &format!("{prefix}.report"),
-            &[
-                "transfers",
-                "supplies",
-                "disposals",
-                "open_inputs",
-                "budgets",
-            ],
+            &["transfers", "supplies", "disposals", "boundary", "budgets"],
             page,
         );
     }
@@ -77,7 +71,7 @@ fn factory(n: u64) -> SolveResult {
             cost: 5.25,
             mechanics: (0..n)
                 .map(|i| MechanicSolution {
-                    fuel_group: None,
+                    channels: vec![],
                     fuel_draws: None,
                     mechanic: MechanicId(i + 1),
                     amount: 2.,
@@ -113,10 +107,14 @@ fn factory(n: u64) -> SolveResult {
                     cost: -2.,
                 })
                 .collect(),
-            open_inputs: (0..n + 2)
-                .map(|i| Resource {
-                    location: None,
-                    flow: flow(100 + i),
+            boundary: (0..n + 2)
+                .map(|i| BoundaryFlow {
+                    resource: Resource {
+                        location: None,
+                        flow: flow(100 + i),
+                    },
+                    amount: -(i as f64),
+                    role: BoundaryRole::OpenInput,
                 })
                 .collect(),
             transfers: (0..n)
@@ -225,7 +223,7 @@ fn universe_pages_include_location_and_infeasibility_windows() {
                 .map(|i| LocatedMechanicSolution {
                     location: Location::Space,
                     load: MechanicSolution {
-                        fuel_group: None,
+                        channels: vec![],
                         fuel_draws: None,
                         mechanic: MechanicId(i + 1),
                         amount: 2.,

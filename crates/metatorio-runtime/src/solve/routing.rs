@@ -137,18 +137,33 @@ pub(crate) fn with_conversions<K: Key>(
     problem: &mut BalanceModel<K, ExpandedVarId>,
     fuel: combustion::Inputs,
     pending: impl IntoIterator<Item = K>,
-    mut record: Option<&mut Vec<(ExpandedVarId, super::conversion::ResourceTransfer)>>,
+    mut record: Option<&mut super::conversion::Connections>,
 ) -> Result<Routing<K>, RuntimeError> {
+    if let Some(record) = &mut record {
+        record.boundary = crate::boundary::Boundary::capture(problem);
+    }
     let mut conversions = (0..).map(ExpandedVarId::Conversion);
     let mut next = || conversions.next().unwrap();
-    super::conversion::append(problem, store, record.as_deref_mut(), &mut next);
+    super::conversion::append(
+        problem,
+        store,
+        record.as_deref_mut().map(|r| &mut r.transfers),
+        &mut next,
+    );
 
     let mut routing = Routing::default();
     routing.fuel = fuel.lower(problem, &mut next, &mut routing, record.as_deref_mut())?;
-    let mut sites = super::classify_balances(problem);
+    let mut sites = super::classify_balances(problem, record.as_deref_mut());
     sites.extend(pending);
     routing.private_rockets = if !sites.is_empty() {
-        rockets::lower(store, problem, sites, &mut routing, record, next)?
+        rockets::lower(
+            store,
+            problem,
+            sites,
+            &mut routing,
+            record.map(|r| &mut r.transfers),
+            next,
+        )?
     } else {
         problem
             .exact_balance

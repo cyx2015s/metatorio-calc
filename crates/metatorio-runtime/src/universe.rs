@@ -319,7 +319,7 @@ pub(crate) fn build_universe_problem<'a>(
         &mut problem,
         fuel,
         freight,
-        origins.map(|o| &mut o.transfers),
+        origins.map(|o| &mut o.connections),
     )?;
     Ok((problem, routing))
 }
