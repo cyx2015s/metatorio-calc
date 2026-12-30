@@ -22,7 +22,8 @@ fn reader_preference_never_executes_a_script_or_grants_consent() {
         model.activities[0].cost = crate::parse_number(text).map_err(Failure::invalid)?;
         Ok(model)
     })
-    .with_revision(&["mill/v1"]);
+    .with_revision(&["mill/v1"])
+    .with_example("Quote", "2");
     let editor = TextEditor::new(|input, fields| {
         let mut price = crate::parse_number(input).map_err(Failure::invalid)?;
         fields.number("price", "Price", "c", &mut price)?;
@@ -39,20 +40,23 @@ fn reader_preference_never_executes_a_script_or_grants_consent() {
     ));
     let games = finish(app, Games::assemble).unwrap();
     let games = select_providers(games, "catalog/readers=mill").unwrap();
+    let explicit = r#"{"loader":"mill"}"#;
+    let text = games.example("catalog", explicit).unwrap();
     let source = Source {
-        document: "2",
+        document: &text,
         data: None,
     };
-    let explicit = r#"{"loader":"mill"}"#;
     let choices = |g: &Games| {
         let info = g.descriptors().remove(0).document.unwrap();
-        info.selection_schema["properties"]["loader"]["oneOf"]
+        let count = info.selection_schema["properties"]["loader"]["oneOf"]
             .as_array()
             .unwrap()
-            .len()
+            .len();
+        (count, info.has_example)
     };
     let panel = |g: &Games| bind(crate::loaders::install, g).unwrap();
-    assert_eq!(choices(&games), 2);
+    assert_eq!(choices(&games), (2, true));
+    assert!(games.example("catalog", "{}").is_err());
     assert!(panel(&games).descriptors()[1].editable);
     assert!(panel(&games).adapter_revision("mill").unwrap().is_some());
     let custom = select_providers(games.clone(), "catalog/parameters=custom").unwrap();
@@ -68,14 +72,16 @@ fn reader_preference_never_executes_a_script_or_grants_consent() {
     );
     assert!(games.open("catalog", source, "{}").unwrap().save().is_err());
     let off = select_providers(games.clone(), "catalog/readers=-").unwrap();
-    assert_eq!(choices(&off), 1);
+    assert_eq!(choices(&off), (1, false));
+    assert!(off.example("catalog", explicit).is_err());
     assert_eq!(panel(&off).descriptors().len(), 1);
     assert!(off.open("catalog", source, explicit).is_err());
     let mut broken = games.clone();
     broken
         .reject_group::<Readers>("bad manifest".into())
         .unwrap();
-    assert_eq!(choices(&broken), 1);
+    assert_eq!(choices(&broken), (1, false));
+    assert!(broken.example("catalog", explicit).is_err());
     assert!(
         bind(crate::loaders::install, &broken)
             .err()
@@ -89,15 +95,9 @@ fn reader_preference_never_executes_a_script_or_grants_consent() {
             .unwrap()
             .contains("bad manifest")
     );
-    assert!(
-        games
-            .open(
-                "catalog",
-                source,
-                r#"{"loader":"mill","adapter_revision":"old"}"#
-            )
-            .is_err()
-    );
+    let stale = r#"{"loader":"mill","adapter_revision":"old"}"#;
+    assert!(games.example("catalog", stale).is_err());
+    assert!(games.open("catalog", source, stale).is_err());
     let doc = games.open("catalog", source, explicit).unwrap();
     let schema = doc.run(Some("parameters"), None, "{}").unwrap().result;
     assert_eq!(schema["properties"]["price"]["default"], "2");
@@ -142,6 +142,7 @@ fn reader_preference_never_executes_a_script_or_grants_consent() {
         .unwrap()
         .unwrap();
     let saved = edited.save().unwrap();
+    assert_eq!(games.example("catalog", &saved.selection).unwrap(), text);
     assert_eq!(calls.load(SeqCst), 3);
     assert_eq!(crate::parse_number(&saved.document).unwrap(), 3.);
     assert!(
@@ -178,4 +179,44 @@ fn reader_preference_never_executes_a_script_or_grants_consent() {
         assert_eq!(view.tables[0].rows[0].cells, ["need", "1", "= 1", "item/s"]);
         assert_eq!(calls.load(SeqCst), 6);
     }
+}
+
+#[test]
+fn only_the_portable_selection_can_use_the_bundled_example() {
+    let washing = include_str!("../../../../example/extensions/ore-washing/washing.json");
+    let mut app = App::new();
+    install_core(&mut app, Some(washing));
+    let loader = Loader::new("Order", "Own format", |_| panic!("no decoder on discovery"));
+    app.provide::<Provider>(reader(Adapter::new("empty", loader.clone())).unwrap());
+    let order = "  order 7\r\n";
+    app.provide::<Provider>(
+        reader(Adapter::new(
+            "order",
+            loader.with_example("Small order", order),
+        ))
+        .unwrap(),
+    );
+    let games = finish(app, Games::assemble).unwrap();
+    let descriptor = games.descriptors().remove(0).document.unwrap();
+    assert!(descriptor.has_example);
+    assert_eq!(
+        games.example("catalog", r#"{"loader":"order"}"#).unwrap(),
+        order
+    );
+    for invalid in [
+        r#"{"loader":"empty"}"#,
+        r#"{"loader":"absent"}"#,
+        r#"{"adapter_revision":"old"}"#,
+        r#"{"loader":"order","loader":"catalog"}"#,
+    ] {
+        assert!(games.example("catalog", invalid).is_err());
+    }
+    let text = games.example("catalog", "{}").unwrap();
+    let source = Source {
+        document: &text,
+        data: None,
+    };
+    let saved = games.open("catalog", source, "{}").unwrap().save().unwrap();
+    assert_eq!(saved.document, washing);
+    assert_eq!(games.example("catalog", &saved.selection).unwrap(), washing);
 }

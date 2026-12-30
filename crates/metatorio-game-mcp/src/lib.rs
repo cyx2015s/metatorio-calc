@@ -3,7 +3,7 @@
 //! No transport, application directory or particular game is installed here.
 #![forbid(unsafe_code)]
 
-use metatorio_games::{CopyRequest, EditRequest, Games, Source, host::DocumentHost};
+use metatorio_games::{EditRequest, GameSelection, Games, Source, host::DocumentHost};
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     handler::server::{
@@ -98,6 +98,11 @@ pub trait GameTools: Send + Sync + Sized + 'static {
                 Self::game_capabilities,
             ))
             .with_route(command(
+                "game_example",
+                "获取原生示例 document。用 game_capabilities 查看 document.has_example，传 game 和可选的 selection JSON 字符串。示例随加载器变化，有些选择没有示例。继续 evaluate_game 时沿用选择并提供所需配套数据。",
+                Self::game_example,
+            ))
+            .with_route(command(
                 "evaluate_game",
                 "只读运行一个游戏原生文档。用 game_capabilities 发现参数。document 传原文，data 传原文或含 base64 字段的对象，selection 和 input 传 JSON 字符串。不填 capability 时执行基础求解。任务可以用 cancel_analysis 取消。",
                 Self::evaluate_game,
@@ -131,13 +136,28 @@ pub trait GameTools: Send + Sync + Sized + 'static {
         })
     }
 
+    fn game_example(&self, Parameters(target): Parameters<GameSelection>) -> ToolCall<'_> {
+        Box::pin(async move {
+            let games = self
+                .game_host()
+                .games()
+                .map_err(|e| McpError::internal_error(e, None))?;
+            let document = games
+                .example(&target.game, target.selection.as_deref().unwrap_or("{}"))
+                .map_err(|e| McpError::invalid_params(e, None))?;
+            Ok(CallToolResult::structured(
+                serde_json::json!({"document": document}),
+            ))
+        })
+    }
+
     fn evaluate_game(&self, Parameters(run): Parameters<GameRun>) -> ToolCall<'_> {
         self.native_game(run, Games::execute)
     }
 
     fn copy_game_document(
         &self,
-        Parameters(run): Parameters<GameRun<CopyRequest>>,
+        Parameters(run): Parameters<GameRun<GameSelection>>,
     ) -> ToolCall<'_> {
         self.native_game(run, Games::save_copy)
     }

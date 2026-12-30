@@ -50,6 +50,61 @@ fn discovery_and_explicit_call_obey_the_same_local_policy() {
 }
 
 #[test]
+fn selected_starters_survive_both_document_and_activity_entry_points() {
+    let install = |command: &mut std::process::Command| {
+        command.env(
+            "METATORIO_LUA_ADAPTERS",
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../example/extensions/twin-mill/adapter.json"),
+        );
+    };
+    let configured = |args: &[&str], source: &str| {
+        offline::run_configured(DIR, args, Some(source), install).unwrap()
+    };
+    let starter =
+        |args: &[&str]| String::from_utf8(offline::raw(DIR, args, None, install).unwrap()).unwrap();
+    let selection = r#"{"loader":"twin-mill"}"#;
+    let order = starter(&["game-example", "catalog", "--selection", selection]);
+    assert_eq!(
+        order,
+        include_str!("../../../example/extensions/twin-mill/order.json")
+    );
+    let native = configured(
+        &[
+            "game",
+            "catalog",
+            "-",
+            "--selection",
+            selection,
+            "--capability",
+            "preview",
+        ],
+        &order,
+    );
+    let other = configured(
+        &["activities", "-", "--loader", "twin-mill", "--preview"],
+        &order,
+    );
+    assert!(other["revision"].is_string());
+    assert_eq!(native["result"]["revision"], other["revision"]);
+    let brass = starter(&["game-example", "foundry"]);
+    let solved = configured(&["game", "foundry", "-", "--input", ACCEPT], &brass);
+    let other = configured(
+        &[
+            "activities",
+            "-",
+            "--loader",
+            "foundry",
+            "--allow-approximate",
+        ],
+        &brass,
+    );
+    let cost = other["cost"].as_f64().unwrap();
+    assert!((cost - 625.).abs() < 1e-6);
+    assert!((solved["result"]["answer"]["cost"].as_f64().unwrap() - cost).abs() < 1e-6);
+}
+
+#[test]
 fn configuration_is_checked_before_reading_files() {
     let bad = "foundry/export=equipment,foundry/export=-";
     let list = configured(&["games"], bad).unwrap_err();

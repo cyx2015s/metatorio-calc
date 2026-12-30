@@ -1,6 +1,6 @@
 use ecs_app::App;
 use metatorio_games::{
-    Capability, CopyRequest, Document, Empty, Game, Games, Operation, Preference, Provider,
+    Capability, Document, Empty, Game, GameSelection, Games, Operation, Preference, Provider,
     Request, Service, Source, Writable,
 };
 use serde::Deserialize;
@@ -96,7 +96,7 @@ fn source() -> Source<'static> {
 
 #[test]
 fn copy_requires_an_installed_writer_but_no_services() {
-    let request = CopyRequest {
+    let request = GameSelection {
         game: "loom".into(),
         selection: None,
     };
@@ -137,12 +137,12 @@ fn copy_requires_an_installed_writer_but_no_services() {
             .unwrap_err()
             .contains("yarn")
     );
-    let bad_selection = CopyRequest {
+    let bad_selection = GameSelection {
         selection: Some("[]".into()),
         ..request
     };
     assert!(games.save_copy(padded, &bad_selection).is_err());
-    assert!(serde_json::from_str::<CopyRequest>(r#"{"game":"loom","input":"{}"}"#).is_err());
+    assert!(serde_json::from_str::<GameSelection>(r#"{"game":"loom","input":"{}"}"#).is_err());
 }
 
 #[cfg(feature = "cli")]
@@ -261,23 +261,26 @@ fn companion_lookup_and_native_id_round_trip_do_not_require_a_provider() {
     }
 
     let mut app = App::new();
-    app.provide::<Game>(Game::document::<Order>("Order", "Resolve IDs"));
+    let starter = "  order\r\n9007199254740993\n";
+    app.provide::<Game>(Game::document::<Order>("Order", "Resolve IDs").with_example(starter));
     app.provide::<Game>(Game::new("static", "Static", "No document"));
     let g = app.try_finish(Games::assemble).unwrap();
     assert_eq!(games().companion("loom").unwrap(), Some("yarn"));
     assert_eq!(g.companion("order").unwrap(), None);
     assert!(g.companion("static").is_err());
     assert!(g.companion("missing").is_err());
-    let d = g
-        .open(
-            "order",
-            Source {
-                document: "",
-                data: None,
-            },
-            "18446744073709551615",
-        )
-        .unwrap();
+    let selection = "18446744073709551615";
+    let text = g.example("order", selection).unwrap();
+    assert_eq!(text, starter);
+    let source = Source {
+        document: &text,
+        data: None,
+    };
+    for invalid in ["{}", "[1]", "18446744073709551616"] {
+        assert!(g.example("order", invalid).is_err());
+        assert!(g.open("order", source, invalid).is_err());
+    }
+    let d = g.open("order", source, selection).unwrap();
     let reply = d
         .run(None, None, "[9223372036854775808,9223372036854775809]")
         .unwrap();
@@ -305,7 +308,7 @@ fn native_readers_cannot_silently_skip_enabled_imports() {
         err.contains("loom/sample/dyed") && err.contains("unknown dye batch"),
         "{err}"
     );
-    let request = CopyRequest {
+    let request = GameSelection {
         game: "loom".into(),
         selection: None,
     };

@@ -36,7 +36,8 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   const loaders = dialog.getByLabel('游戏加载器');
   await loaders.waitFor();
   const reader = game?.document;
-  assert.ok(reader?.example && reader.data_directory, 'The session must include the DSP plugin');
+  assert.ok(reader?.has_example && reader.data_directory, 'The session must include the DSP plugin');
+  assert.ok(!('example' in reader));
   await loaders.selectOption('dsp');
   await dialog.getByRole('radio',{name:'目录 · ' + reader.data_directory}).check();
   await button('打开示例').click();
@@ -44,7 +45,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   assert.deepEqual(Object.keys(opened).sort(), ['directory','document','game','runId','selection']);
   assert.equal(opened.directory,true);
   assert.equal(opened.game,'dsp');
-  assert.equal(opened.document, reader.example);
+  assert.equal(opened.document, null);
   const method = dialog.locator('[data-field="method"] select');
   const reply = dialog.getByLabel('原始运行结果');
   const report = dialog.getByRole('region',{name:'结果概览'});

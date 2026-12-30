@@ -113,6 +113,7 @@ impl Document {
 
 impl metatorio_games::Document for Document {
     const GAME: &'static str = LOADER_ID;
+    const EXAMPLE: Option<&'static str> = Some(super::EXAMPLE);
     type Selection = metatorio_games::Empty;
     type Solve = Solve;
 

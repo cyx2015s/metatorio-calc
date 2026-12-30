@@ -32,6 +32,7 @@ pub use geometry::{Direction, Layout, Orientation, Port, PortRole};
 mod tests;
 
 pub const LOADER_ID: &str = "foundry";
+const EXAMPLE: &str = include_str!("../fixtures/brass.json");
 
 /// Register this game's contracts, providers and native document adapters.
 pub use game::install;
@@ -86,7 +87,7 @@ fn bind(
             )
         },
     )
-    .with_example("黄铜混料示例", include_str!("../fixtures/brass.json"));
+    .with_example("黄铜混料示例", EXAMPLE);
     // The activity adapter has no provider selector. Bind this installation's
     // default editor only; disabled or explicit-only editors stay unavailable.
     let parameters = games.optional::<game::Parameters>()?.map(|s| s.shared());

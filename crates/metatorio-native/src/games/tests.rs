@@ -181,6 +181,8 @@ fn native_sample_and_user_document_share_an_explicit_directory_import() {
     assert_eq!(panel.file, "用户文档.txt");
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], "User text");
+    click(&mut panel, &ctx, "准备副本");
+    assert_eq!(panel.copy.as_ref().unwrap().selection, "7");
 }
 
 #[test]

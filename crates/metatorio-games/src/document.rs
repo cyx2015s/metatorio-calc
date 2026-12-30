@@ -17,8 +17,7 @@ pub use directory::{DataRoot, DirectoryImport};
 use metatorio_json::parse_record as arguments;
 mod editing;
 pub use editing::{
-    CopyRequest, EditReply, EditRequest, Editable, Editor, Proposal, ProposedVersion,
-    SavedDocument, Writable,
+    EditReply, EditRequest, Editable, Editor, Proposal, ProposedVersion, SavedDocument, Writable,
 };
 
 /// Host-provided content. Requests never grant a plugin a host file path.
@@ -27,6 +26,16 @@ pub use editing::{
 pub struct Source<'a> {
     pub document: &'a str,
     pub data: Option<&'a [u8]>,
+}
+
+/// The selected native reader and scope. Used to retrieve a starter or
+/// re-encode an existing file without invoking an editor or a solver.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GameSelection {
+    pub game: String,
+    /// JSON matching the game's selection_schema. Default {}.
+    pub selection: Option<String>,
 }
 
 /// An empty object. In particular, flags unknown to the plugin are errors.
@@ -52,6 +61,21 @@ pub trait Document: Sized + Send + Sync + 'static {
     /// uses [Game::choices] without opening a file or running a reader.
     fn selection_schema(_: &Game) -> Value {
         schemars::schema_for!(Self::Selection).to_value()
+    }
+
+    /// Return native text for this selection, without opening a document.
+    /// A provider supplying its own starter should declare it with
+    /// [crate::Provider::offers_example]. Discovery never invokes this hook.
+    /// A game with multiple readers must honor the choice even when that
+    /// reader has no example. The host still supplies any companion data.
+    fn example(
+        _: &Games,
+        _: Self::Selection,
+        registered: Option<&'static str>,
+    ) -> Result<String, String> {
+        registered
+            .map(str::to_owned)
+            .ok_or_else(|| format!("游戏 {} 没有注册示例文档", Self::GAME))
     }
 
     /// The SDK has populated a private set of slots from this game's
@@ -119,7 +143,8 @@ pub trait Operation: Capability + Sized {
 pub struct DocumentDescriptor {
     pub data: Option<String>,
     pub data_directory: Option<String>,
-    pub example: Option<String>,
+    /// At least one selection has a starter. Ask [Games::example] for its text.
+    pub has_example: bool,
     /// A writer can save a migrated copy even with no editors installed.
     pub writable: bool,
     pub selection_schema: Value,
@@ -184,6 +209,7 @@ pub(super) struct Reader {
     data: Option<&'static str>,
     directory: Option<DirectoryImport>,
     selection: fn(&Game) -> Value,
+    example: fn(&Games, &str, Option<&'static str>) -> Result<String, String>,
     arguments: fn() -> Value,
     open: fn(&Games, &mut Slots<'_>, Origin<'_>, &str) -> Result<Native, String>,
     solve: fn(&Native, &str, bool) -> Encoded,
@@ -205,7 +231,11 @@ impl Reader {
         schema::expose_string_choices(&mut selection_schema);
         DocumentDescriptor {
             data_directory: self.directory.map(|d| d.label().to_owned()),
-            example: game.example.map(str::to_owned),
+            has_example: game.example.is_some()
+                || game
+                    .services
+                    .iter()
+                    .any(|s| s.check_enabled().is_ok() && s.active().any(|p| p.offers_example)),
             writable: self.save.is_some(),
             data: self.data.map(str::to_owned),
             selection_schema,
@@ -257,6 +287,9 @@ impl Game {
             data: D::DATA,
             directory: D::DIRECTORY,
             selection: D::selection_schema,
+            example: |games, selection, registered| {
+                D::example(games, arguments(selection)?, registered)
+            },
             arguments: schema::<D::Solve>,
             open: |games, imports, source, selection| {
                 let selection = arguments(selection)?;
@@ -419,6 +452,13 @@ impl Games {
 
     pub fn open(&self, game: &str, source: Source<'_>, selection: &str) -> Result<Session, String> {
         self.load(self.game_index(game)?, source, selection)
+    }
+
+    /// Resolve a starter against the same installation and native selection
+    /// as [Self::open]. This does not grant consent to run the document.
+    pub fn example(&self, game: &str, selection: &str) -> Result<String, String> {
+        let game = &self.entries[self.game_index(game)?];
+        (game.document_reader()?.example)(self, selection, game.example)
     }
 
     /// Label for a required companion file, if any. A host can prompt for

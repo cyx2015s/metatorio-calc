@@ -27,6 +27,7 @@ struct Note {
 impl Document for Note {
     const GAME: &'static str = "test-note";
     const DATA: Option<&'static str> = Some("attachment");
+    const EXAMPLE: Option<&'static str> = Some("a new note");
     type Selection = Empty;
     type Solve = Empty;
 
@@ -99,7 +100,7 @@ async fn an_unadvertised_directory_cannot_trigger_a_picker_or_use_a_file_instead
         state.panel(),
         "open".into(),
         Note::GAME.into(),
-        "note".into(),
+        Some("note".into()),
         "{}".into(),
         true,
         |_| panic!("the game has no directory reader"),
@@ -135,6 +136,24 @@ async fn read(state: &DocumentHost, ticket: &str) -> Result<serde_json::Value, S
         query_game_document(state, "read".into(), ticket.into(), None, None, "{}".into()).await?;
     let json: serde_json::Value = serde_json::from_str(&reply.raw).unwrap();
     Ok(json["result"].clone())
+}
+
+#[tokio::test]
+async fn an_empty_file_cannot_silently_open_the_starter_in_its_place() {
+    let state = host();
+    let load = |text| {
+        open_selected(
+            state.panel(),
+            "open".into(),
+            Note::GAME.into(),
+            text,
+            "{}".into(),
+            |_| Ok(attachment().map(Chosen::File)),
+        )
+    };
+    let starter = load(None).await.unwrap().unwrap();
+    assert!(load(Some(String::new())).await.is_err());
+    assert_eq!(read(&state, &starter.session).await.unwrap(), "a new note");
 }
 
 #[tokio::test]

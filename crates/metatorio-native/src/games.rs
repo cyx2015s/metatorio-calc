@@ -319,7 +319,7 @@ impl GamesPanel {
                 self.error = None;
                 self.message.clear();
             }
-            let mut open = |example: Option<String>| match selection.text() {
+            let mut open = |example: bool| match selection.text() {
                 Ok(selection) => {
                     *command = Some(Command::Open {
                         game: game.id.clone(),
@@ -332,12 +332,10 @@ impl GamesPanel {
             };
             ui.horizontal_wrapped(|ui| {
                 if ui.button("打开文档副本…").clicked() {
-                    open(None);
+                    open(false);
                 }
-                if let Some(example) = &document.example
-                    && ui.button("打开示例").clicked()
-                {
-                    open(Some(example.clone()));
+                if document.has_example && ui.button("打开示例").clicked() {
+                    open(true);
                 }
             });
             if let Some(error) = &self.error {

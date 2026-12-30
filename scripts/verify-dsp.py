@@ -143,7 +143,7 @@ def check_tables(client):
 
 
 def check_plans(client):
-    iron = json.loads((ROOT / "crates/metatorio-dsp/examples/iron.json").read_text("utf8"))
+    iron = client.call("game-example", "dsp")
     reference = client.run(iron, data=client.root)
     assert reference == client.run(iron)
     close(reference["active_machines"], 4)
@@ -655,10 +655,14 @@ def check_stdio(client, iron):
         assert "result" in rpc("initialize", params, 1)
         rpc("notifications/initialized", {})
         tools = rpc("tools/list", {}, 2)["result"]["tools"]
-        assert {t["name"] for t in tools} == {"game_capabilities", "evaluate_game", "copy_game_document",
+        assert {t["name"] for t in tools} == {"game_capabilities", "game_example", "evaluate_game", "copy_game_document",
                                               "edit_game_copy", "cancel_analysis"}
+        sample = rpc("tools/call", {"name": "game_example", "arguments": {"game": "dsp"}}, 5)
+        native = sample["result"]["structuredContent"]["document"]
+        assert native.encode() == client.call("game-example", "dsp", raw=True)
+        assert json.loads(native) == iron
         args = {"run_id": "iron", "request": {"game": "dsp", "input": '{"automatic":true}'},
-                "document": text(iron), "data": client.data.read_text("utf8")}
+                "document": native, "data": client.data.read_text("utf8")}
         call = {"name": "evaluate_game", "arguments": args}
         report = rpc("tools/call", call, 3)["result"]["structuredContent"]
         assert report["result"] == client.run(iron, {"automatic": True})

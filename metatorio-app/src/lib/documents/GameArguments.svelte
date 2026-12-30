@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { Value } from "$lib/runtime/game-bindings";
 
-  let { schema, label, changed, disabled = false, edit = false }: {
+  let { schema, label, changed, disabled = false, edit = false, hidden = false }: {
     schema: Value;
     label: string;
     changed: (dirty: boolean) => void;
     disabled?: boolean;
     edit?: boolean;
+    hidden?: boolean;
   } = $props();
 
   // A convenience editor for named scalar fields. Keep unknown documents,
@@ -114,7 +115,7 @@
   }
 </script>
 
-{#if fields?.length !== 0}
+{#if !hidden && fields?.length !== 0}
   <fieldset {disabled}>
     <legend>{label}</legend>
     {#if fields}

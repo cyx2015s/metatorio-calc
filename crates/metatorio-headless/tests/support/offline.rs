@@ -25,6 +25,16 @@ pub fn run_configured(
     input: Option<&str>,
     configure: impl FnOnce(&mut Command),
 ) -> Result<Value, Value> {
+    raw(dir, args, input, configure).map(|bytes| serde_json::from_slice(&bytes).unwrap())
+}
+
+/// Native files can contain non-JSON text and significant whitespace.
+pub fn raw(
+    dir: &str,
+    args: &[&str],
+    input: Option<&str>,
+    configure: impl FnOnce(&mut Command),
+) -> Result<Vec<u8>, Value> {
     let data = std::env::temp_dir().join(format!(
         "metatorio-offline-test-{}-{:?}",
         std::process::id(),
@@ -68,7 +78,7 @@ pub fn run_configured(
     let output = child.wait_with_output().unwrap();
     assert!(!data.exists(), "offline command created an app directory");
     if output.status.success() {
-        return Ok(serde_json::from_slice(&output.stdout).unwrap());
+        return Ok(output.stdout);
     }
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");

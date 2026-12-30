@@ -18,7 +18,7 @@ pub(super) enum Command {
     Open {
         game: String,
         selection: String,
-        example: Option<String>,
+        example: bool,
         directory: bool,
     },
     Query {
@@ -73,8 +73,8 @@ impl Command {
                 example,
                 directory,
             } => {
-                let (file, text) = if let Some(text) = example {
-                    ("示例文档".into(), text)
+                let (file, text) = if example {
+                    ("示例文档".into(), None)
                 } else {
                     let picker = pick.clone();
                     let source = blocking(move || {
@@ -86,10 +86,10 @@ impl Command {
                         Ok(Some((name(&path), text)))
                     })
                     .await?;
-                    let Some(source) = source else {
+                    let Some((file, text)) = source else {
                         return Ok(Reply::Cancelled);
                     };
-                    source
+                    (file, Some(text))
                 };
                 let opened = host::open_local_game_document(
                     host.panel(),

@@ -200,15 +200,13 @@
     });
   }
 
-  function open(example = false) {
-    const input = example ? game?.document?.example : source;
-    if (input == null) return;
+  function open(input: string | null) {
     void run("opening", async id => {
       if (!selection) throw new Error("读取范围尚未就绪");
       const current = await openGameDocument(id, gameId, input, selection.argumentText(), directory);
       if (job === id) {
         ticket = current;
-        openedExample = !!current && example;
+        openedExample = !!current && input === null;
         if (ticket && service?.write === "editor" && !unavailable) await loadForm(id);
       } else if (current) await closeGameDocument(current.session);
     });
@@ -327,10 +325,12 @@
                   oninput={e => { source = e.currentTarget.value; clearResult(); }}></textarea>
               </label>
             {/if}
-            {#key gameId}
-              <GameArguments bind:this={selection} schema={game.document.selection_schema}
-                label="读取范围" changed={clearResult} disabled={!!phase} />
-            {/key}
+          {/if}
+          {#key gameId}
+            <GameArguments bind:this={selection} schema={game.document.selection_schema}
+              label="读取范围" changed={clearResult} disabled={!!phase} hidden={!!ticket} />
+          {/key}
+          {#if !ticket}
             {#if game.document.data && game.document.data_directory}
               <fieldset disabled={!!phase}>
                 <legend>配套数据 · 仅在本机读取</legend>
@@ -341,11 +341,11 @@
               <p>打开时还需选择{game.document.data}。文件只在本机读取。</p>
             {/if}
             <div class="bar open">
-              <button class="btn primary" disabled={!!phase} onclick={() => open()}>
+              <button class="btn primary" disabled={!!phase} onclick={() => open(source)}>
                 {directory ? "选择目录并打开…" : game.document.data ? "选择配套数据并打开…" : "打开文档"}
               </button>
-              {#if game.document.example != null}
-                <button class="btn" disabled={!!phase} onclick={() => open(true)}>打开示例</button>
+              {#if game.document.has_example}
+                <button class="btn" disabled={!!phase} onclick={() => open(null)}>打开示例</button>
               {/if}
             </div>
           {:else}

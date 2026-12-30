@@ -40,12 +40,18 @@ pub fn reader(adapter: Adapter) -> Result<Provider, String> {
     if id == DEFAULT_ID {
         return Err(format!("加载器 {id:?} 保留给内置活动目录"));
     }
-    Ok(Provider::new::<Readers>(
+    let has_example = loader.example.is_some();
+    let provider = Provider::new::<Readers>(
         id,
         loader.label.clone(),
         loader.description.clone(),
         Arc::new(Readers { loader }),
-    ))
+    );
+    Ok(if has_example {
+        provider.offers_example()
+    } else {
+        provider
+    })
 }
 
 /// Product defaults. A host replacing a tool can start with [install_core]
@@ -142,6 +148,25 @@ fn portable() -> String {
     DEFAULT_ID.to_owned()
 }
 
+impl Selection {
+    fn reader(&self, games: &Games) -> Result<Arc<Readers>, String> {
+        let reader = if self.loader == DEFAULT_ID {
+            Arc::new(Readers {
+                loader: Loader::catalog(),
+            })
+        } else {
+            games.select::<Readers>(Some(&self.loader))?.shared()
+        };
+        if self.adapter_revision.is_some() && self.adapter_revision != reader.loader.revision {
+            return Err(format!(
+                "加载器 {:?} 版本不一致，无法沿用原来的选择",
+                self.loader
+            ));
+        }
+        Ok(reader)
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Solve {
@@ -219,27 +244,28 @@ impl metatorio_games::Document for Document {
         schema
     }
 
+    fn example(
+        games: &Games,
+        selection: Selection,
+        registered: Option<&'static str>,
+    ) -> Result<String, String> {
+        let reader = selection.reader(games)?;
+        let text = if selection.loader == DEFAULT_ID {
+            registered
+        } else {
+            reader.loader.example.as_ref().map(|e| e.document.as_str())
+        };
+        text.map(str::to_owned)
+            .ok_or_else(|| format!("加载器 {:?} 没有注册示例文档", selection.loader))
+    }
+
     fn open(
         games: &Games,
         _: &mut Slots<'_>,
         source: Source<'_>,
         mut selection: Selection,
     ) -> Result<Self, String> {
-        let reader = if selection.loader == DEFAULT_ID {
-            Arc::new(Readers {
-                loader: Loader::catalog(),
-            })
-        } else {
-            games.select::<Readers>(Some(&selection.loader))?.shared()
-        };
-        if selection.adapter_revision.is_some()
-            && selection.adapter_revision != reader.loader.revision
-        {
-            return Err(format!(
-                "加载器 {:?} 版本不一致，无法沿用原来的选择",
-                selection.loader
-            ));
-        }
+        let reader = selection.reader(games)?;
         selection.adapter_revision = reader.loader.revision.clone();
         Ok(Self {
             reader,

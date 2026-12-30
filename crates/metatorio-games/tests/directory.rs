@@ -54,12 +54,14 @@ fn imports_only_via_a_local_choice_and_exports_no_paths() {
     let games = game::<true>().unwrap();
     let desc = games.descriptors().remove(0).document.unwrap();
     assert_eq!(desc.data_directory.as_deref(), Some("project directory"));
-    assert_eq!(desc.example.as_deref(), Some("{}"));
+    assert!(desc.has_example);
+    assert!(games.example("source", "[]").is_err());
     let import = games.directory_import("source").unwrap().unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(import.import(&root.join("Cargo.toml")).is_err());
     let bytes = import.import(root).unwrap();
-    let text = desc.example.unwrap();
+    let text = games.example("source", "{}").unwrap();
+    assert_eq!(text, SourceFile::<true>::EXAMPLE.unwrap());
     let run = |data| {
         games.open(
             "source",

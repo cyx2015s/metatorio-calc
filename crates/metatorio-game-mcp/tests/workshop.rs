@@ -60,7 +60,7 @@ async fn discover_read_edit_and_copy_a_native_document_without_a_workspace() {
     let context = RequestContext::new(NumberOrString::Number(1), session.peer().clone());
     let run = |name, args| call(&service, &context, name, args);
     let listed = service.list_tools(None, context.clone()).await.unwrap();
-    assert_eq!(listed.tools.len(), 5);
+    assert!(listed.tools.iter().any(|t| t.name == "game_example"));
     assert!(service.get_tool("dispatch").is_none());
     let menu = run("game_capabilities", json!({})).await.unwrap();
     assert_eq!(menu["games"].as_array().unwrap().len(), 1);
@@ -71,7 +71,11 @@ async fn discover_read_edit_and_copy_a_native_document_without_a_workspace() {
     let editor = services.iter().find(|s| s["id"] == Resize::ID).unwrap();
     assert_eq!(editor["write"], "editor");
 
-    let original = order(json!({"game":"kiln"}));
+    assert_eq!(game["document"]["has_example"], true);
+    let target = json!({"game":game["id"]});
+    let sample = run("game_example", target.clone()).await.unwrap();
+    let mut original = order(target);
+    original["document"] = sample["document"].clone();
     let solved = run("evaluate_game", original.clone()).await.unwrap();
     assert_eq!(solved["result"]["loads"], 3);
     let form = run(

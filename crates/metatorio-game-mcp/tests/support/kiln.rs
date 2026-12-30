@@ -15,6 +15,7 @@ pub struct Order {
 
 impl Document for Order {
     const GAME: &'static str = "kiln";
+    const EXAMPLE: Option<&'static str> = Some("0009");
     const DATA: Option<&'static str> = Some("Tray size");
     type Selection = Empty;
     type Solve = Empty;

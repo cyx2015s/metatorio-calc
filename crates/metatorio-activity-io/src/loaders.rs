@@ -58,7 +58,7 @@ pub struct Loader {
     decoder: Decoder,
     pub(crate) revision: Option<String>,
     pub(crate) editor: Option<Editor>,
-    example: Option<LoaderExample>,
+    pub(crate) example: Option<LoaderExample>,
 }
 
 impl Loader {

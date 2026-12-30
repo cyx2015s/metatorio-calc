@@ -29,13 +29,13 @@ async function verifyGameTools(browser, url) {
   const cap = {id:'read',label:'称重',description:'实际称量',input_schema:empty,
     providers:[{id:'scale',label:'天平',description:'逐份'}],default_provider:null,unavailable:null};
   games.push({id:'weigh',label:'秤',description:'第三方原生文档',document:{
-    writable:false,data:'砝码',selection_schema:{type:'object',properties:{piece:{type:'integer'}}},solve_schema:empty},
+    writable:false,has_example:false,data:'砝码',selection_schema:{type:'object',properties:{piece:{type:'integer'}}},solve_schema:empty},
     capabilities:[cap,{...cap,id:'off',label:'失效功能',unavailable:'缺少天平'},
       {...cap,id:'protocol',label:'内部能力',input_schema:null}]});
   // A closed object can still have infinitely many legal keys.
   const readings = {...empty,patternProperties:{'^meter-':{type:'integer'}}};
   games.push({id:'meters',label:'计量表',description:'按编号校准',document:{
-    writable:true,data:null,selection_schema:readings,solve_schema:{type:'object',
+    writable:true,has_example:false,data:null,selection_schema:readings,solve_schema:{type:'object',
       properties:{unit:{type:'string'}},oneOf:[{required:['ratio']},{required:['offset']}]}},
     capabilities:[{...cap,id:'adjust',label:'校准',write:'editor',default_provider:'scale',
       providers:[...cap.providers,{id:'batch',label:'批量',description:'按编号'}]}]});
@@ -282,17 +282,42 @@ async function verifyGameTools(browser, url) {
   const metersSession = session;
   await button('更换文档或范围').click();
 
-  // The Lua author retired two keys, including the empty string. Opening
-  // a form must not choose replacements before the user repairs them.
+  // A loader's example and a user file can have the same selection but
+  // different contents. Keep the user's file ready while inspecting the example.
   await loader.selectOption('catalog');
-  const order = JSON.parse(await fs.readFile(path.join(mill,'order.json'),'utf8'));
+  const catalog = games.find(game => game.id === 'catalog').document;
+  assert.equal(catalog.has_example,true);
+  assert.ok(!('example' in catalog));
+  const example = await fs.readFile(path.join(mill,'order.json'),'utf8');
+  const order = JSON.parse(example);
   order.mills.wet.grid = '';
   order.treatment = 'legacy';
-  await file.setInputFiles({name:'legacy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(order))});
+  const legacy = JSON.stringify(order);
+  await file.setInputFiles({name:'legacy.json',mimeType:'application/json',buffer:Buffer.from(legacy)});
   await dialog.getByText('legacy.json',{exact:true}).waitFor();
-  await dialog.locator('[data-field="loader"] select').selectOption('twin-mill');
+  const reader = dialog.locator('[data-field="loader"] select');
+  await reader.selectOption('twin-mill');
+  await button('打开示例').click();
+  await operation.selectOption('preview');
+  await button('运行预览').click();
+  const preview = (await receiptJSON()).result;
+  const dust = preview.rows.find(row => row.id === 'item/' + order.target.item);
+  assert.deepEqual(dust.bound,{equal:order.target.per_second});
+  assert.equal(opened.at(-1).document,null);
+  assert.equal(JSON.parse(opened.at(-1).selection).loader,'twin-mill');
+  const [sample] = await Promise.all([page.waitForEvent('download'), download.click()]);
+  assert.equal(sample.suggestedFilename(),'catalog-copy.txt');
+  assert.equal(await fs.readFile(await sample.path(),'utf8'),example);
+  const exampleSession = session;
+  await button('更换文档或范围').click();
+
+  // The Lua author retired two keys, including the empty string. Opening
+  // a form must not choose replacements before the user repairs them.
+  await dialog.getByText('legacy.json',{exact:true}).waitFor();
+  assert.equal(await reader.inputValue(),'twin-mill');
   await button('打开文档').click();
   await operation.selectOption('parameters');
+  assert.equal(opened.at(-1).document,legacy);
   const grid = fields.locator('[data-field="/mills/wet/grid"] select');
   const treatment = fields.locator('[data-field="/treatment"] select');
   const retired = 'option:checked:disabled';
@@ -415,9 +440,10 @@ async function verifyGameTools(browser, url) {
   await page.keyboard.press('Escape');
   await button('放弃修改').click();
   await dialog.waitFor({state:'detached'});
-  await waitFor(()=>released.length===5);
+  const sessions = [editedSession,weighSession,metersSession,exampleSession,catalogSession,session];
+  await waitFor(()=>released.length===sessions.length);
   assert.deepEqual(downloads,['review-copy.metatorio']);
-  assert.deepEqual(released,[editedSession,weighSession,metersSession,catalogSession,session]);
+  assert.deepEqual(released,sessions);
   assert.deepEqual(await page.evaluate(() => window.gameWindow.events), Array(4).fill(['listen','unlisten']).flat());
   assert.deepEqual(errors,[]);
   await page.close();

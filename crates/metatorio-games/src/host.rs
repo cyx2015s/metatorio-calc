@@ -214,11 +214,12 @@ pub struct GameDocumentTicket {
 /// A local UI may offer a folder instead of a prebuilt companion. The
 /// application owns the picker. Its path never crosses the IPC boundary.
 /// Both forms run on the same cancellable open task as in-memory documents.
+/// None requests the selected reader's starter. Even an empty file is Some.
 pub async fn open_local_game_document(
     destination: OpenIn<'_>,
     run_id: String,
     game: String,
-    document: String,
+    document: Option<String>,
     selection: String,
     directory: bool,
     pick: impl FnOnce(&str) -> Result<Option<std::path::PathBuf>, String> + Send + 'static,
@@ -275,7 +276,7 @@ pub async fn open_game_document(
         destination,
         run_id,
         game,
-        document,
+        Some(document),
         selection,
         move |label| pick(label).map(|file| file.map(Chosen::File)),
     )
@@ -294,7 +295,7 @@ async fn open_selected(
     destination: OpenIn<'_>,
     run_id: String,
     game: String,
-    document: String,
+    document: Option<String>,
     selection: String,
     pick: impl FnOnce(&str) -> Result<Option<Chosen>, String> + Send + 'static,
 ) -> Result<Option<GameDocumentTicket>, String> {
@@ -320,6 +321,10 @@ async fn open_selected(
     let token = running.token().clone();
     let opened = running
         .compute(move || {
+            let document = match document {
+                Some(text) => text,
+                None => games.example(&game, &selection)?,
+            };
             let file = match data {
                 Some(label) => match pick(label)? {
                     Some(file) => Some(file),

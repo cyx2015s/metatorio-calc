@@ -30,7 +30,7 @@ pub async fn open_game_document(
     documents: Documents<'_>,
     run_id: String,
     game: String,
-    document: String,
+    document: Option<String>,
     selection: String,
     directory: bool,
 ) -> Result<Option<metatorio_games::host::GameDocumentTicket>, String> {

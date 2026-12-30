@@ -12,7 +12,7 @@
 
 pub mod files;
 
-use crate::{CopyRequest, EditRequest, Games, Request, Source};
+use crate::{EditRequest, GameSelection, Games, Request, Source};
 use clap::{Args, Parser};
 use ecs_app::App;
 use serde::Serialize;
@@ -37,6 +37,13 @@ pub struct DocumentArgs {
 pub enum Command {
     /// 输出本次启动已注册的游戏、可选功能、提供者及有效选择。
     Games,
+    /// 输出当前游戏及加载器的原生示例，配套数据仍需自行提供。
+    GameExample {
+        game: String,
+        /// 符合游戏 selection_schema 的 JSON 文本。
+        #[arg(long)]
+        selection: Option<String>,
+    },
     /// 从用户指定的本地目录提取配套数据，原样写入标准输出。仅供个人本地使用。
     GameData { game: String, directory: PathBuf },
     /// 只读打开游戏原生工程。省略 --capability 运行基础求解。
@@ -123,13 +130,14 @@ impl Command {
         })?;
         match self {
             Self::Games => files::write_json(&json!({"games": games.descriptors()})),
+            Self::GameExample { game, selection } => {
+                let text = games
+                    .example(&game, selection.as_deref().unwrap_or("{}"))
+                    .map_err(game_error)?;
+                files::write_bytes(text.as_bytes())
+            }
             Self::GameData { game, directory } => {
-                use std::io::{self, Write};
-                let bytes = import(&games, &game, &directory)?;
-                let mut out = io::stdout().lock();
-                out.write_all(&bytes)
-                    .and_then(|()| out.flush())
-                    .map_err(|e| json!({"code":"output-error","message":e.to_string()}))
+                files::write_bytes(&import(&games, &game, &directory)?)
             }
             Self::Game {
                 source:
@@ -186,7 +194,7 @@ impl Command {
                 &game,
                 document,
                 data,
-                games.prepare_copy(&CopyRequest {
+                games.prepare_copy(&GameSelection {
                     game: game.clone(),
                     selection,
                 }),

@@ -165,16 +165,6 @@ impl Service {
     }
 }
 
-/// Re-encode a detached document through the game's writer. Neither an
-/// editor nor a solver is involved. The reader can migrate the input.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CopyRequest {
-    pub game: String,
-    /// JSON matching the game's selection_schema. Default {}.
-    pub selection: Option<String>,
-}
-
 /// A detached native change. Input must be explicit even for an empty edit.
 /// Editors use the schema returned by [Games::execute]. Proposals use the
 /// command input schema and return both the answer and its matching copy.
@@ -219,14 +209,14 @@ impl Games {
     pub fn save_copy(
         &self,
         source: Source<'_>,
-        request: &CopyRequest,
+        request: &GameSelection,
     ) -> Result<SavedDocument, String> {
         self.prepare_copy(request)?(source)
     }
 
     pub(crate) fn prepare_copy<'a>(
         &'a self,
-        r: &'a CopyRequest,
+        r: &'a GameSelection,
     ) -> Result<impl FnOnce(Source<'_>) -> Result<SavedDocument, String> + 'a, String> {
         let index = self.game_index(&r.game)?;
         let save = self.entries[index].writer()?;

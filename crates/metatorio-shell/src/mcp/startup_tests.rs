@@ -21,12 +21,14 @@ fn only_self_contained_tools_skip_headless_workspace_startup() {
     for names in [
         &[
             "game_capabilities",
+            "game_example",
             "evaluate_game",
             "copy_game_document",
             "edit_game_copy",
             "cancel_analysis",
         ][..],
         &["edit_game_copy"],
+        &["game_example"],
         &["copy_game_document"],
         &["activity_loaders", "configure_activity"],
         &["evaluate_activity_catalog", "cancel_analysis"],
@@ -170,6 +172,7 @@ fn game_only_host_advertises_only_its_document_tools() {
         "copy_game_document",
         "edit_game_copy",
         "game_capabilities",
+        "game_example",
         "cancel_analysis",
     ] {
         assert!(service.get_tool(tool).is_some());

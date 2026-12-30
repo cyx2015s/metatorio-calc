@@ -38,10 +38,10 @@ async function verifyIndependentGame(browser, url, standalone) {
         }
         if (cmd === 'game_capabilities') return [{
           id:'other', label:'另一个文档', description:'',
-          document:{writable:false, data:null, selection_schema:empty, solve_schema:empty}, capabilities:[],
+          document:{writable:false, has_example:false, data:null, selection_schema:empty, solve_schema:empty}, capabilities:[],
         }, {
           id:'cards', label:'卡片', description:'独立文档',
-          document:{writable:true, data:null, selection_schema:empty, solve_schema:empty},
+          document:{writable:true, has_example:false, data:null, selection_schema:empty, solve_schema:empty},
           capabilities:[{id:'rename', label:'卡片名称', description:'更名', write:'editor',
             input_schema:empty, unavailable:null, default_provider:'basic',contributors:['basic'],
             providers:[{id:'other',label:'别名',description:''},{id:'basic', label:'名称', description:''}]}],
@@ -157,7 +157,7 @@ async function verifyDocumentWriters(browser, url) {
   page.on('pageerror', error => errors.push(String(error)));
   await page.addInitScript(() => {
     const empty = {type:'object',additionalProperties:false};
-    const document = {data:null,writable:true,selection_schema:empty,solve_schema:empty};
+    const document = {data:null,writable:true,has_example:false,selection_schema:empty,solve_schema:empty};
     const editor = {id:'edit',label:'改名',description:'修改记录',write:'editor',input_schema:empty,
       unavailable:'服务未启用',default_provider:null,contributors:[],providers:[{id:'local',label:'本地',description:''}]};
     const calls = window.gameCalls = [];
@@ -253,7 +253,7 @@ async function verifyGameReport(browser, url) {
         if (cmd === 'take_initial_game') return null;
         if (cmd === 'game_capabilities') return [{
           id:'metrics', label:'读数', description:'原文与预览', capabilities:[],
-          document:{example:'input',writable:false,selection_schema:schema,solve_schema:schema},
+          document:{has_example:true,writable:false,selection_schema:schema,solve_schema:schema},
         }];
         if (cmd === 'open_game_document')
           return {session:'readings', warnings:[], data_name:null, modified:false, can_undo:false, can_redo:false};
@@ -341,7 +341,7 @@ async function verifyDocumentSources(browser, url) {
   const userText = 'source text\r\n';
   await page.addInitScript(example => {
     const schema = {type:'object',additionalProperties:false};
-    const reader = {writable:true,data:'二进制表',selection_schema:schema,solve_schema:schema};
+    const reader = {writable:true,has_example:false,data:'二进制表',selection_schema:schema,solve_schema:schema};
     const opened = window.opened = [];
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd,args) {
@@ -349,7 +349,7 @@ async function verifyDocumentSources(browser, url) {
         if (cmd === 'take_initial_game') return null;
         if (cmd === 'game_capabilities') return [
           {id:'notes', label:'文档', description:'独立加载器', capabilities:[],
-            document:{...reader,data_directory:'本机数据目录',example}},
+            document:{...reader,data_directory:'本机数据目录',has_example:true}},
           {id:'legacy', label:'文件', description:'只支持文件', capabilities:[],document:reader},
         ];
         if (cmd === 'open_game_document') {
@@ -358,7 +358,7 @@ async function verifyDocumentSources(browser, url) {
           return {session:String(opened.length),modified:false,can_undo:false,can_redo:false,
             warnings:[],data_name:args.directory ? '本机数据' : 'table.bin'};
         }
-        if (cmd === 'save_game_document') return {document:opened.at(-1).document,selection:'{}',warnings:[]};
+        if (cmd === 'save_game_document') return {document:opened.at(-1).document ?? example,selection:'{}',warnings:[]};
         if (cmd === 'close_game_document') return null;
         throw new Error('Unexpected command ' + cmd);
       },
@@ -392,12 +392,21 @@ async function verifyDocumentSources(browser, url) {
   assert.equal(await button('打开示例').count(),0);
   await button('选择配套数据并打开…').click();
   await dialog.getByText('personal.txt + table.bin',{exact:true}).waitFor();
+  await button('更换文档或范围').click();
+  await dialog.getByLabel('游戏加载器').selectOption('notes');
+  await dialog.getByLabel('选择原生文档').setInputFiles({
+    name:'empty.txt',mimeType:'text/plain',buffer:Buffer.alloc(0),
+  });
+  await dialog.getByText('empty.txt',{exact:true}).waitFor();
+  await button('选择配套数据并打开…').click();
+  await dialog.getByText('empty.txt + table.bin',{exact:true}).waitFor();
   const calls = await page.evaluate(() => window.opened.map(({runId,...args}) => args));
   assert.deepEqual(calls, [
-    {game:'notes',document:example,selection:'{}',directory:true},
-    {game:'notes',document:example,selection:'{}',directory:true},
+    {game:'notes',document:null,selection:'{}',directory:true},
+    {game:'notes',document:null,selection:'{}',directory:true},
     {game:'notes',document:userText,selection:'{}',directory:true},
     {game:'legacy',document:userText,selection:'{}',directory:false},
+    {game:'notes',document:'',selection:'{}',directory:false},
   ]);
   assert.deepEqual(errors, []);
   await page.close();
@@ -499,7 +508,7 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
     window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {
       if (cmd === 'game_capabilities') return [{
         id:'factorio',label:'Factorio',description:'test',
-        document:{writable:false,data:null,selection_schema:empty,solve_schema:empty},
+        document:{writable:false,has_example:false,data:null,selection_schema:empty,solve_schema:empty},
         capabilities:[{
           id:'pigments',label:'色料',description:'test',input_schema:empty,
           default_provider:null,unavailable:null,contributors:['red','blue'],

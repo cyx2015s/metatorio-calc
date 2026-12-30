@@ -31,3 +31,11 @@ pub fn write_json(report: &impl serde::Serialize) -> Result<(), Value> {
         .and_then(|()| stdout.flush())
         .map_err(|e| json!({"code":"output-error", "message":e.to_string()}))
 }
+
+/// Write exact bytes. A trailing newline can change native file contents.
+pub fn write_bytes(bytes: &[u8]) -> Result<(), Value> {
+    let mut out = io::stdout().lock();
+    out.write_all(bytes)
+        .and_then(|()| out.flush())
+        .map_err(|e| json!({"code":"output-error","message":e.to_string()}))
+}

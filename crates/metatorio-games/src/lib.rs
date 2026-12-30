@@ -40,8 +40,8 @@ pub mod host;
 mod preferences;
 mod report;
 pub use document::{
-    CopyRequest, DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest,
-    Editable, Editor, Empty, FileContract, FileFeatures, Operation, Proposal, ProposedVersion,
+    DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest, Editable,
+    Editor, Empty, FileContract, FileFeatures, GameSelection, Operation, Proposal, ProposedVersion,
     Reply, Request, SavedDocument, Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
@@ -492,6 +492,7 @@ pub struct Provider {
     contract: Contract,
     info: ProviderDescriptor,
     preferred: bool,
+    offers_example: bool,
     prepare: Vec<Arc<Prepare>>,
     implementation: Arc<dyn Any + Send + Sync>,
 }
@@ -515,10 +516,20 @@ impl Provider {
                 description: description.into(),
             },
             preferred: false,
+            offers_example: false,
             prepare: Vec::new(),
             // Any requires a sized payload even when the provider is a trait object.
             implementation: Arc::new(implementation),
         }
+    }
+
+    /// This implementation contributes a starter to [Document::example].
+    /// Only active contributions are advertised. Discovery sees this flag
+    /// without access to a callable provider or the starter contents.
+    #[must_use]
+    pub fn offers_example(mut self) -> Self {
+        self.offers_example = true;
+        self
     }
 
     /// The host can use this implementation by default. Two preferred
