@@ -4,6 +4,7 @@
   import { onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { diagnosticFrom } from "../../diagnostic";
+  import { sourceKey } from "../../external-input-shortcuts";
   import { richTextPlain } from "../../rich-text";
   import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
@@ -15,7 +16,7 @@
   } from "../../runtime/bindings";
   import { createBackdropClose } from "../modal-backdrop";
   import { underflowed } from "../input";
-  import { budgetText, metricLabel, validateBudget } from "./analysis";
+  import { budgetText, metricChoice, metricLabel, validateBudget } from "./analysis";
   import Frontier from "./Frontier.svelte";
   import LinearIndicators from "./LinearIndicators.svelte";
   import PlanningNotices from "../PlanningNotices.svelte";
@@ -121,6 +122,8 @@
   // walking thousands of reactive terms for every keystroke in a limit.
   const definitionKeys = new WeakMap<Definition, string>();
   function metricKey(metric: Indicator) {
+    if (typeof metric === "object" && metric.supply)
+      return sourceKey(metric.supply.flow, metric.supply.location ?? undefined);
     if (typeof metric !== "object" || !metric.linear) return JSON.stringify(metric);
     let key = definitionKeys.get(metric.linear);
     if (key === undefined) {
@@ -387,7 +390,7 @@
     onchange={e => {
       for (const group of options.values()) {
         const option = group.get(e.currentTarget.value);
-        if (option) { set(option.metric); break; }
+        if (option) { set(metricChoice(option.metric)); break; }
       }
     }}>
     {#each options as [group, entries]}

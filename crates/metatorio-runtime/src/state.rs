@@ -788,7 +788,6 @@ impl Edit<'_> {
             &self.constraints(project, scope)?.budgets,
             edit.expected.as_deref(),
             &edit.budgets,
-            matches!(scope, AnalysisScope::Universe(_)),
         )?;
         self.change_constraints(project, scope, |c| replace(&mut c.budgets, edit.budgets))
     }

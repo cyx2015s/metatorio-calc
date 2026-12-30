@@ -360,7 +360,7 @@ impl AnalysisSnapshot {
                         "前沿求解预算应在 4–512，容差应在 1e-10–0.05".into(),
                     ));
                 }
-                if x == y {
+                if x.meter() == y.meter() {
                     return Err(RuntimeError::InvalidValue("请选择两个不同的指标".into()));
                 }
                 if budgets.iter().any(|b| b.penalty.is_some())

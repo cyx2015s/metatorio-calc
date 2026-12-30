@@ -136,7 +136,22 @@ impl<'a> MeasuredGrades<'a> {
     }
 }
 
+/// Identity for constraints and axes only. Preserve the original
+/// document for optimistic edit guards, history and serialization.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) enum Meter<'a> {
+    Purchase((Option<&'a Location>, &'a DualVar)),
+    Other(&'a Indicator),
+}
+
 impl Indicator {
+    pub(super) fn meter(&self) -> Meter<'_> {
+        match self {
+            Self::Supply(resource) => Meter::Purchase(resource.supply_key()),
+            other => Meter::Other(other),
+        }
+    }
+
     /// Only an explicit supply term needs that location's natural sources.
     /// A power, recipe or product measurement does not create external inputs.
     pub(crate) fn supply_locations(&self) -> impl Iterator<Item = &Location> {
@@ -197,7 +212,13 @@ impl Budget {
             .iter()
             .any(|b| matches!(b.metric, Indicator::Linear(_)))
         {
-            return Self::validate_edit(&[], None, budgets, located);
+            Self::validate_all(budgets)?;
+            for budget in budgets {
+                if let Indicator::Linear(metric) = &budget.metric {
+                    metric.validate_scope(located)?;
+                }
+            }
+            return Ok(());
         }
         for (i, budget) in budgets.iter().enumerate() {
             budget
@@ -249,7 +270,6 @@ impl Budget {
         current: &[Self],
         expected: Option<&[Self]>,
         budgets: &[Self],
-        located: bool,
     ) -> Result<(), RuntimeError> {
         if expected.is_some_and(|old| old != current) {
             return Err(RuntimeError::Diagnostic(Box::new(crate::Diagnostic::new(
@@ -257,14 +277,7 @@ impl Budget {
                 "预算已被其他操作修改，请核对最新预算后再保存",
             ))));
         }
-        // Structural constraints also apply while the prototype store is offline.
-        Self::validate_all(budgets)?;
-        for budget in budgets {
-            if let Indicator::Linear(metric) = &budget.metric {
-                metric.validate_scope(located)?;
-            }
-        }
-        Ok(())
+        Self::validate_all(budgets)
     }
 
     pub(crate) fn validate_all(budgets: &[Budget]) -> Result<(), RuntimeError> {
@@ -281,15 +294,14 @@ impl Budget {
             ));
         }
         // Reject contradictory hard intervals without invoking a backend.
-        let mut intervals =
-            HashMap::<&Indicator, (Option<(usize, f64)>, Option<(usize, f64)>)>::new();
+        let mut intervals = HashMap::<_, (Option<(usize, f64)>, Option<(usize, f64)>)>::new();
         for (i, b) in budgets.iter().enumerate() {
             b.validate()
                 .map_err(|e| RuntimeError::InvalidValue(format!("预算 {}：{e}", i + 1)))?;
             if b.penalty.is_some() {
                 continue;
             }
-            let (lower, upper) = intervals.entry(&b.metric).or_default();
+            let (lower, upper) = intervals.entry(b.metric.meter()).or_default();
             if let Some(lo) = b.min
                 && lower.is_none_or(|(_, old)| lo > old)
             {

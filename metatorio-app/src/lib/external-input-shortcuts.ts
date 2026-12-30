@@ -15,9 +15,13 @@ interface Host {
   send(message: AppMessage, expected?: EditGuard): Promise<unknown>;
 }
 
-// 仅用于界面中的重复点击、隐式来源与按钮状态。写入身份由 Runtime 判断。
+// The two spellings refer to one purchase, but remain distinct heat balances.
+export function sourceFlow(flow: DualVar): DualVar {
+  return flow === 'HeatSupply' ? 'Heat' : flow;
+}
+
 export function sourceKey(flow: DualVar, location?: Location) {
-  return JSON.stringify([locationKey(location), flow === 'HeatSupply' ? 'Heat' : flow]);
+  return JSON.stringify([locationKey(location), sourceFlow(flow)]);
 }
 
 export function displayedCost(flow: DualVar, penalty: number, scale: TimeScale) {

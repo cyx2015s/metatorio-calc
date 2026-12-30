@@ -174,8 +174,10 @@ withBrowser({
     await dialog.getByText(/已开启“忽略表面条件”/).waitFor();
     if (process.env.ANALYSIS_REPORTS) {
       const axis = dialog.getByLabel('横轴指标');
-      await axis.selectOption({value:JSON.stringify({supply:{location:null,flow:{Entity:{id:"iron-ore",quality:"normal"}}}})});
+      await axis.selectOption({label:await axis.locator('optgroup[label="手动外供"] option').textContent()});
       await button('开始分析').click();
+      assert.deepEqual(await page.evaluate(() => window.analysisCalls.filter(c=>c.cmd==='analyze_factory').at(-1).args.request.query.frontier.x),
+        {supply:{location:null,flow:{Entity:{id:'iron-ore',quality:'normal'}}}});
     } else {
       // Inspection metadata belongs to the selected point. It is inert
       // text, independent of the comparison point and any plugin IDs.
@@ -467,6 +469,36 @@ withBrowser({
     await button('开始分析').click();
     await dialog.getByText(/已验证/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.analysisCalls.filter(c=>c.cmd==='analyze_factory').at(-1).args.request.query.frontier.budgets),changed);
+
+    // A legacy budget must select the existing inlet. Editing the bound
+    // must not rewrite the saved key or the original comparison value.
+    const legacy = {metric:{supply:{location:null,flow:'HeatSupply'}},min:null,max:4,penalty:null};
+    const grade = {HeatAt:{temperature:500}};
+    await page.evaluate(({legacy,grade}) => {
+      window.__layoutDocument.projects[0].factories[0].external_inputs = [
+        {id:111,flow:'Heat',penalty:0},{id:112,flow:grade,penalty:0},
+      ];
+      window.externalBudgetEdit([legacy]);
+    }, {legacy,grade});
+    await limit.waitFor({state:'detached'});
+    const selected = dialog.getByLabel('预算 1 指标').locator('optgroup[label="手动外供"] option:checked');
+    const heat = await selected.textContent();
+    const x = dialog.getByLabel('横轴指标'), y = dialog.getByLabel('纵轴指标');
+    assert.equal(await x.locator('optgroup[label="已有约束"]').count(),0);
+    await x.selectOption({label:heat});
+    await y.selectOption({label:heat});
+    assert.ok(await button('开始分析').isDisabled());
+    await y.selectOption({label:await y.locator('optgroup[label="手动外供"] option').filter({hasText:'500'}).textContent()});
+    await button('开始分析').click();
+    await dialog.getByText(/已验证/).waitFor();
+    const query = await page.evaluate(() => window.analysisCalls.filter(c=>c.cmd==='analyze_factory').at(-1).args.request.query.frontier);
+    assert.deepEqual(query.x,{supply:{location:null,flow:'Heat'}});
+    assert.deepEqual(query.y,{supply:{location:null,flow:grade}});
+    await max.fill('3');
+    await save.click();
+    await dialog.waitFor({state:'detached'});
+    assert.deepEqual(await page.evaluate(() => window.budgetWrites.at(-1)),
+      {expected:[legacy],budgets:[{...legacy,max:3}]});
     assert.deepEqual(errors,[]);
     console.log('Analysis views, surface preference, preview invalidation, cancellation and confirmation passed.');
   } catch (e) {

@@ -123,14 +123,15 @@ impl AnalysisRun {
         // the chosen efficient values and retain all user-specified intervals.
         for (metric, value) in [(x, point.x), (y, point.y)] {
             if metric != &Indicator::Cost {
+                let meter = metric.meter();
                 let cap = budgets
                     .iter()
-                    .filter(|b| b.metric == *metric && b.penalty.is_none())
+                    .filter(|b| b.metric.meter() == meter && b.penalty.is_none())
                     .filter_map(|b| b.min)
                     .fold(value, f64::max);
                 if let Some(b) = budgets
                     .iter_mut()
-                    .find(|b| b.metric == *metric && b.penalty.is_none())
+                    .find(|b| b.metric.meter() == meter && b.penalty.is_none())
                 {
                     // A solution may differ from a lower bound by a few ulps.
                     b.max = Some(b.max.map_or(cap, |max| cap.min(max)));

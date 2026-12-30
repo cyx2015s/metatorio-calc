@@ -6,7 +6,7 @@
 //!
 //! [`crate::solve::Runtime::dispatch`] 用项目当前
 //! 上下文校验消息里引用的原型名（配方 / 机器 / 资源 / 物品 / 流体 / 科技 /
-//! 星球 / 品质）。未绑定游戏时只检查流表新写入的键，允许先填写 Mod 名称。
+//! 星球 / 品质）。未绑定游戏时仍检查本次编辑的键与作用域，允许先填写 Mod 名称。
 //!
 //! 按名删除设置时，World 中当前生效的完整键优先。更换 Mod 后仍可清理旧条目。
 //! 未命中时再查目录，已知键允许重复删除，拼错名称或品质则报错。
@@ -115,16 +115,38 @@ pub(crate) fn indicators<'a>(
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     located: bool,
 ) -> Result<(), RuntimeError> {
+    check_indicators(Some(store), metrics, located)
+}
+
+fn check_indicators<'a>(
+    store: Option<&PrototypeStore>,
+    metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
+    located: bool,
+) -> Result<(), RuntimeError> {
     use crate::analysis::{Indicator, Measure};
+
+    let check_id = |group, kind, id: &IdWithQuality| {
+        if id.id.is_empty() || id.quality.is_empty() {
+            return Err(RuntimeError::InvalidValue(format!(
+                "{kind}的名称和品质不能为空"
+            )));
+        }
+        if let Some(store) = store {
+            require_id(store, group, kind, id)?;
+        }
+        Ok(())
+    };
     for metric in metrics {
         let definition = match metric {
             Indicator::Linear(definition) => definition,
             Indicator::Machine(machine) => {
-                require_id(store, PrototypeGroup::Entity, "机器", machine)?;
+                check_id(PrototypeGroup::Entity, "机器", machine)?;
                 continue;
             }
             Indicator::Pollution(name) => {
-                require_pollutant(store, name)?;
+                if let Some(store) = store {
+                    require_pollutant(store, name)?;
+                }
                 continue;
             }
             Indicator::Supply(resource) => {
@@ -134,9 +156,9 @@ pub(crate) fn indicators<'a>(
                     ));
                 }
                 if let Some(location) = &resource.location {
-                    validate_location(Some(store), location)?;
+                    validate_location(store, location)?;
                 }
-                require_flow(store, &resource.flow)?;
+                check_flow(store, &resource.flow)?;
                 continue;
             }
             Indicator::Cost | Indicator::ExternalCost | Indicator::Power | Indicator::Machines => {
@@ -146,7 +168,7 @@ pub(crate) fn indicators<'a>(
         definition.validate()?;
         definition.validate_scope(located)?;
         let check = |group, kind, id| {
-            require_id(store, group, kind, id).map_err(|error| {
+            check_id(group, kind, id).map_err(|error| {
                 RuntimeError::InvalidValue(format!(
                     "线性指标“{}”（{}）：{error}",
                     definition.label, definition.id
@@ -155,12 +177,13 @@ pub(crate) fn indicators<'a>(
         };
         for term in &definition.terms {
             if let Some(location) = &term.location {
-                validate_location(Some(store), location)?;
+                validate_location(store, location)?;
             }
             match &term.measure {
                 Measure::Machine(id) => check(PrototypeGroup::Entity, "机器", id)?,
                 Measure::Recipe(id) => check(PrototypeGroup::Recipe, "配方", id)?,
                 Measure::Mode(key) => {
+                    let Some(store) = store else { continue };
                     key.get(store).map_err(|reason| {
                         RuntimeError::InvalidValue(format!(
                             "线性指标“{}”（{}）：{reason}",
@@ -173,7 +196,8 @@ pub(crate) fn indicators<'a>(
                     check(PrototypeGroup::Recipe, "配方", recipe)?;
                 }
                 Measure::NetInput(flow) | Measure::NetOutput(flow) | Measure::Supply(flow) => {
-                    require_flow(store, flow)?;
+                    check_flow(store, flow)?;
+                    let Some(store) = store else { continue };
                     // Legacy virtual flows use open names. New indicator
                     // definitions also check their prototype-backed filters.
                     // A typo here otherwise turns a binding limit into 0 <= cap.
@@ -813,6 +837,15 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
 /// distinguish those placeholders from a not-yet-installed mod name.
 pub(crate) fn offline(message: &AppMessage) -> Result<(), RuntimeError> {
     match message {
+        AppMessage::Edit {
+            target,
+            action: ScopeAction::SetBudgets(edit),
+            ..
+        } => check_indicators(
+            None,
+            edit.budgets.iter().map(|b| &b.metric),
+            matches!(target, AnalysisScope::Universe(_)),
+        ),
         AppMessage::Edit {
             target,
             action: ScopeAction::AddMechanic { location, mechanic },

@@ -12,6 +12,21 @@ pub struct Resource {
     pub flow: DualVar,
 }
 
+/// At a purchase boundary both spellings denote the same unrestricted
+/// inlet. Do not normalize heat in balances, outputs or temperature grades.
+fn supply_flow(flow: &DualVar) -> &DualVar {
+    match flow {
+        DualVar::HeatSupply => &DualVar::Heat,
+        other => other,
+    }
+}
+
+impl Resource {
+    pub(crate) fn supply_key(&self) -> (Option<&Location>, &DualVar) {
+        (self.location.as_ref(), supply_flow(&self.flow))
+    }
+}
+
 impl From<DualVar> for Resource {
     fn from(flow: DualVar) -> Self {
         Self {
@@ -57,11 +72,7 @@ pub trait FlowKey: IndexKey {
     }
     /// The reverse mapping for purchases, budgets and price reports.
     fn supply_key(&self) -> (Option<&Location>, &DualVar) {
-        let flow = match self.flow() {
-            DualVar::HeatSupply => &DualVar::Heat,
-            flow => flow,
-        };
-        (self.location(), flow)
+        (self.location(), supply_flow(self.flow()))
     }
     fn supply_resource(&self) -> Resource {
         let (location, flow) = self.supply_key();
@@ -71,9 +82,7 @@ pub trait FlowKey: IndexKey {
         }
     }
     fn matches(&self, r: &Resource) -> bool {
-        self.location() == r.location.as_ref()
-            && (self.flow() == &r.flow
-                || (*self.flow() == DualVar::HeatSupply && r.flow == DualVar::Heat))
+        self.supply_key() == r.supply_key()
     }
 }
 impl FlowKey for DualVar {

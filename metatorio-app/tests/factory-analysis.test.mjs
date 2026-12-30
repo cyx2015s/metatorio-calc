@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bestRows, chartAxis, differences, fmt, markerOffsets, metricLabel, percent,
+  bestRows, chartAxis, differences, fmt, markerOffsets, metricChoice, metricLabel, percent,
   recipeGroup, resourceLabel, termLabel, usageLabel, validateBudget,
 } from '../src/lib/ui/analysis/analysis.ts';
 import { indexProcesses } from '../src/lib/mechanics/processes.ts';
@@ -93,6 +93,12 @@ test('explicit units distinguish energy supply from raw flow and unpriced from z
   assert.match(metricLabel({supply}, name), /MW/);
   assert.match(metricLabel({supply: {location: null, flow: {Item: {id: 'ore', quality: 'normal'}}}}, name), /ore.*\/s/);
   assert.ok(resourceLabel(supply, name));
+  const inlet = {location:{kind:'planet',name:'nauvis'},flow:'HeatSupply'};
+  const choice = metricChoice({supply:inlet});
+  assert.deepEqual(choice, {supply:{location:inlet.location,flow:'Heat'}});
+  assert.equal(metricLabel({supply:inlet},name),metricLabel(choice,name));
+  assert.notEqual(metricLabel({supply:{...inlet,location:{kind:'space'}}},name),metricLabel(choice,name));
+  assert.notEqual(resourceLabel(inlet,name),resourceLabel(choice.supply,name), 'balance labels keep the two heat ports distinct');
   assert.equal(percent(null), '—');
   assert.equal(percent(0), '0.00%');
   assert.equal(percent(1e-6), '<0.01%');

@@ -1,4 +1,5 @@
 import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
+import { sourceFlow } from "../../external-input-shortcuts.ts";
 import { groupModules, installedModules } from "../../mechanics/inventory.ts";
 import { locationLabel } from "../../mechanics/located.ts";
 import { isCargoKind, mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
@@ -92,7 +93,17 @@ export function usageLabel(entry: Usage, name: Localize, processes?: ProcessInde
   return prefix + pieces.filter(Boolean).join(" · ");
 }
 
-export function metricLabel(m: Indicator, name: Localize): string {
+/** Choices and labels follow the purchase ledger. The original budget still
+ * owns its spelling for both draft edits and the optimistic write guard. */
+export function metricChoice(metric: Indicator): Indicator {
+  if (typeof metric === "string" || !metric.supply) return metric;
+  const { location, flow } = metric.supply;
+  const purchase = sourceFlow(flow);
+  return purchase === flow ? metric : { supply: { location, flow: purchase } };
+}
+
+export function metricLabel(metric: Indicator, name: Localize): string {
+  const m = metricChoice(metric);
   if (typeof m === "string") return {
     cost: "总成本", "external-cost": "外部输入成本", power: "总用电 · MW", machines: "设备总数 · 台",
   }[m];

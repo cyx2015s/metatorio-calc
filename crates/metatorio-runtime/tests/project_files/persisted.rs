@@ -195,3 +195,76 @@ fn private_balance_rows_cannot_enter_through_offline_supply_budgets() {
         assert!(!runtime.state().history_status().can_undo);
     }
 }
+
+#[test]
+fn new_budget_keys_have_one_site_even_when_the_catalog_is_offline() {
+    use metatorio_runtime::{
+        HistoryAction,
+        analysis::{LinearIndicator, LinearTerm, Measure},
+    };
+    let local = AnalysisScope::Factory(FactoryId(2));
+    let orbital = AnalysisScope::Universe(UniverseId(3));
+    let quote = |location, flow| Indicator::Supply(Resource { location, flow });
+    let line = |site| {
+        Indicator::Linear(Box::new(LinearIndicator {
+            id: "mod:draw".into(),
+            version: 1,
+            label: "Power".into(),
+            unit: "MW".into(),
+            assumptions: vec![],
+            terms: vec![LinearTerm {
+                location: site,
+                measure: Measure::Supply(DualVar::Electricity),
+                factor: 1.,
+            }],
+        }))
+    };
+    let change = |scope, metric| {
+        AppMessage::edit(
+            ProjectId(1),
+            scope,
+            ScopeAction::SetBudgets(BudgetEdit {
+                expected: None,
+                budgets: vec![Budget {
+                    metric,
+                    min: None,
+                    max: Some(2.),
+                    penalty: None,
+                }],
+            }),
+        )
+    };
+    let mut saved = draft();
+    // A legacy draft can still be opened and repaired even if it does
+    // not have a location. New edits must be independently meaningful.
+    saved.projects[0].universes[0].budgets[0].metric = quote(None, DualVar::Electricity);
+    let mut rt = Runtime::from_document(saved.clone()).unwrap();
+    let before = rt.state().read_snapshot();
+    for (target, metric) in [
+        (local, quote(Some(Location::Space), DualVar::Electricity)),
+        (orbital, quote(None, DualVar::Electricity)),
+        (
+            orbital,
+            quote(Some(Location::planet("")), DualVar::Electricity),
+        ),
+        (orbital, line(Some(Location::planet("")))),
+        (local, quote(None, DualVar::Unknown)),
+    ] {
+        assert!(rt.dispatch(change(target, metric)).is_err());
+        assert!(before.is_current(rt.state()));
+        assert!(!rt.state().history_status().can_undo);
+    }
+    let custom = Some(Location::planet("not-yet-installed"));
+    let metered = quote(custom.clone(), DualVar::Item("mod-stock".into()));
+    for metric in [metered, line(custom)] {
+        rt.dispatch(change(orbital, metric.clone())).unwrap();
+        let after = rt.state().read_snapshot().export_document();
+        assert_eq!(after.projects[0].universes[0].budgets[0].metric, metric);
+        assert!(Runtime::from_document(after).is_ok());
+    }
+    for _ in 0..2 {
+        rt.dispatch(AppMessage::History(HistoryAction::Undo))
+            .unwrap();
+    }
+    assert_eq!(rt.state().read_snapshot().export_document(), saved);
+}

@@ -245,3 +245,64 @@ fn an_implicit_asteroid_source_needs_no_user_price_row() {
         0.,
     );
 }
+
+#[test]
+fn a_legacy_heat_quote_and_a_current_meter_share_one_purchase() {
+    let mut rt = empty();
+    for action in [
+        TableAction::ExternalInput(ExternalInputAction::add(DualVar::HeatSupply, 0.)),
+        TableAction::Target(TargetAction::add(DualVar::heat_at(550.), 2.5e6)),
+    ] {
+        rt.dispatch(ordinary(action)).unwrap();
+    }
+    let heat = |flow| {
+        Indicator::Supply(Resource {
+            location: None,
+            flow,
+        })
+    };
+    let old = heat(DualVar::HeatSupply);
+    let meter = heat(DualVar::Heat);
+    let limit = Budget {
+        metric: old.clone(),
+        ..cap(3.)
+    };
+    let point = rt.state().read_snapshot();
+    let conflict = vec![
+        limit.clone(),
+        Budget {
+            metric: meter.clone(),
+            min: Some(4.),
+            max: None,
+            penalty: None,
+        },
+    ];
+    let edit = ScopeAction::SetBudgets(BudgetEdit {
+        expected: None,
+        budgets: conflict,
+    });
+    assert!(
+        rt.dispatch(AppMessage::edit(PROJECT, FACTORY, edit))
+            .is_err()
+    );
+    let mut same_axes = frontier(meter.clone(), vec![]);
+    if let AnalysisQuery::Frontier { y, .. } = &mut same_axes {
+        *y = old.clone();
+    }
+    assert!(snapshot(&rt).analyze(false, &same_axes, |_, _| {}).is_err());
+    assert_untouched(&rt, &point);
+
+    let query = frontier(meter, vec![limit]);
+    let run = start(&rt, AnalysisScope::Factory(FACTORY), false, query);
+    assert!(run.apply(&mut rt, 0).unwrap().changed);
+    let frame = rt.state().read_snapshot();
+    let [saved] = super::ordinary(&frame).budgets() else {
+        panic!("one meter should yield one cap")
+    };
+    assert_eq!(saved.metric, old);
+    close(saved.max.unwrap(), 2.5);
+    close(cost(&mut rt), 0.);
+    rt.dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    assert_saved_state(&rt, &point);
+}
