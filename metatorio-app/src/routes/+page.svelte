@@ -54,6 +54,7 @@
   import { locationKey, locationLabel, universeView } from "$lib/mechanics/located";
   import { mechanicLoads } from "$lib/mechanics/rates";
   import { createMechanicActions } from "$lib/mechanics/actions";
+  import type { FlowSelection } from "$lib/mechanics/flow-selection";
   import {
     DEFAULT_MECHANIC_VIEW,
     type FlowTraceRequest,
@@ -175,18 +176,7 @@
   let selector = $state<SelectorRequest | null>(null);
 
   // 流选择器（目标/外部输入支持任意 DualVar 流；编辑时预选当前流）
-  let flowSelector = $state<{
-    title: string;
-    initialTab?: string;
-    initialName?: string;
-    initialQuality?: string;
-    /** 精确名称过滤（如燃料选择：只允许匹配机器燃料类别且有热值的物品）。 */
-    allowedNames?: string[];
-    /** 是否按项目可达性过滤。外部输入要允许"运行时才产生的特殊物品/流体"
-     *  （可达性图里没有这些节点），所以那些入口显式置 false。 */
-    respectAccessibility?: boolean;
-    onSelectFlow: (flow: DualVar) => void;
-  } | null>(null);
+  let flowSelector = $state<FlowSelection | null>(null);
 
   const openSettingsSelector: OpenSelectorFn = request => {
     const owner = runtime.settingsOwner;
@@ -1695,14 +1685,8 @@
   {#key flowSelector}
     <Selector
       kind="item"
-      title={flowSelector.title}
       flowMode
-      initialTab={flowSelector.initialTab}
-      initialName={flowSelector.initialName}
-      initialQuality={flowSelector.initialQuality}
-      allowedNames={flowSelector.allowedNames}
-      respectAccessibility={flowSelector.respectAccessibility}
-      onSelectFlow={flowSelector.onSelectFlow}
+      {...flowSelector}
       onClose={() => (flowSelector = null)}
     />
   {/key}

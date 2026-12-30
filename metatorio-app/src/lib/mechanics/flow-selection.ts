@@ -1,18 +1,39 @@
 import type { DualVar } from '../runtime/types';
 
-/** Seed a new selector session from the flow being edited. */
-export function flowSelectionInitial(flow?:DualVar): {initialTab:string;initialName?:string;initialQuality?:string} {
-  const kind=typeof flow==='string'?flow:flow?Object.keys(flow)[0]:'Item';
-  const tabs:Record<string,string>={Item:'item',Entity:'entity',Fluid:'fluid',VirtualScience:'virtual-science',Electricity:'electricity',Heat:'heat',HeatAt:'heat',HeatSupply:'heat',RocketSlotCapacity:'rocket-slot',RocketWeightCapacity:'rocket-weight',ItemFuel:'item-fuel',ItemFuelSupply:'item-fuel',FluidHeat:'fluid-heat',FluidFuel:'fluid-fuel'};
-  const result:{initialTab:string;initialName?:string;initialQuality?:string}={initialTab:tabs[kind]??'item'};
-  if(flow && typeof flow==='object') {
-    if('Item' in flow || 'Entity' in flow){
-      const item=('Item' in flow?flow.Item:flow.Entity) as {id:string;quality:string};
-      result.initialName=item.id;result.initialQuality=item.quality;
-    }
-    else if('Fluid' in flow)result.initialName=(flow.Fluid as {name:string}).name;
-    else if(flow.HeatAt?.temperature != null)result.initialName=String(flow.HeatAt.temperature);
-    else if('VirtualScience' in flow)result.initialName=String(flow.VirtualScience);
+/** Flow identity travels intact from the current row to the picker. */
+export interface FlowSelection {
+  title: string;
+  initialFlow?: DualVar;
+  respectAccessibility?: boolean;
+  onSelectFlow: (flow: DualVar) => void;
+}
+
+export const flowTabs = [
+  { id: "item", label: "物品" },
+  { id: "virtual-science", label: "虚拟科研" },
+  { id: "fluid", label: "流体" },
+  { id: "entity", label: "实体" },
+  { id: "electricity", label: "电" },
+  { id: "heat", label: "热" },
+  { id: "rocket-slot", label: "火箭·堆叠" },
+  { id: "rocket-weight", label: "火箭·重量" },
+] as const;
+export type FlowTab = (typeof flowTabs)[number]["id"];
+
+/** Only the controls which exist in this picker can be preselected.
+ * A saved but unrepresentable reference must not select the first item. */
+export function flowPreset(flow?: DualVar): {
+  tab: FlowTab; name?: string; quality?: string; heat?: number;
+} | undefined {
+  if (typeof flow === 'object') {
+    const material = flow.Item ?? flow.Entity;
+    if (material) return { tab: flow.Item ? 'item' : 'entity', name: material.id, quality: material.quality };
+    if (flow.Fluid) return { tab: 'fluid', name: flow.Fluid.name };
+    if (flow.VirtualScience != null) return { tab: 'virtual-science', name: flow.VirtualScience };
+    if (flow.HeatAt) return { tab: 'heat', heat: flow.HeatAt.temperature ?? undefined };
   }
-  return result;
+  if (flow === 'Heat') return { tab: 'heat' };
+  if (flow === 'Electricity') return { tab: 'electricity' };
+  if (flow === 'RocketSlotCapacity') return { tab: 'rocket-slot' };
+  if (flow === 'RocketWeightCapacity') return { tab: 'rocket-weight' };
 }

@@ -9,6 +9,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const f = { id:2, name:'铸造', settings:{planet:'nauvis'} }, u = { id:9, name:'星港' };
+  const hot = { Fluid: { name: 'steam', temperature: [500, 500] } };
+  const warm = { Fluid: { name: 'steam', temperature: [165.25, 330.75] } };
   for (const owner of [f, u]) {
     const local = flow => owner === f ? flow : { flow, location: { kind: 'planet', name: 'nauvis' } };
     owner.overrides = [{ field: 'time_scale', value: 'minutes' }];
@@ -16,6 +18,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       id: index + 1, amount: 1, flow: local({ Item: { id, quality: 'normal' } }),
     }));
     owner.external_inputs = owner.targets.map(({ id, flow }) => ({ id: 10 + id, flow, penalty: 60 }));
+    owner.targets.push({ id: 5, flow: local(hot), amount: 1 });
+    owner.external_inputs.push({ id: 15, flow: local(warm), penalty: 60 });
     owner.target_expressions = [{ id: 3, constant: 7, terms: [
       { id: 4, flow: local({ Fluid: { name: 'water', temperature: [15, 100] } }), coefficient: 1 },
     ] }];
@@ -139,7 +143,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         flow: { Item: { id: 'iron-plate', quality: 'normal' } } } } } });
 
     const prices = page.locator('[data-external-input-id] [aria-label^="外部输入成本"]');
-    if (!await prices.first().isVisible()) await page.getByRole('button', { name: /外部输入\s+2/ }).click();
+    if (!await prices.first().isVisible()) await page.getByRole('button', { name: /外部输入\s+3/ }).click();
     // A late reply from blur cannot clobber the next focused draft. The
     // second write to that very row still needs an explicit stale error.
     for (const [input, a, b] of [[amount, '120', '180'], [constant, '8', '9'], [prices.first(), '4', '5']]) {
@@ -211,15 +215,17 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 1);
     }
 
-    const commitExpression = async (click, edit) => {
+    const commitTable = async (click, table) => {
       const expected = await page.evaluate(() => window.probe.guard);
       await click();
       await page.waitForFunction(() => window.probe.writes.length && !window.probe.runtime.busy);
       assert.deepEqual(await page.evaluate(() => window.probe.writes.splice(0)), [{
-        message:{scope:kind, action:{project:1, [kind]:normal ? 2 : 9, action:{table:{'target-expression':edit}}}},
+        message:{scope:kind, action:{project:1, [kind]:normal ? 2 : 9, action:{table}}},
         expected,
       }]);
+      return expected;
     };
+    const commitExpression = (click, edit) => commitTable(click, {'target-expression':edit});
     // A sub-degree edit must not round into another flow or silently turn
     // an underflow into zero, even without client-side catalog defaults.
     for (const invalid of ['', '1e', '1e-400', '-1e-400', '1e400', '0x10']) {
@@ -246,6 +252,61 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         assert.deepEqual([await low.inputValue(), await high.inputValue()], ['-0.25','100']);
       } else assert.deepEqual([await low.inputValue(), await high.inputValue()], temperature.map(String));
     }
+
+    // Enter with an empty search confirms the saved flow. The same steam
+    // has different bounds on two rows, and water has no catalog defaults.
+    const picker = page.getByRole('dialog', {name:/更改(目标流|目标表达式的流|外部输入流)/});
+    const filter = picker.getByLabel('搜索原型');
+    const pick = (icon, change) => async () => {
+      await icon.click();
+      if (change) await change();
+      await filter.press('Enter');
+    };
+    const reselect = async (icon, edit) => {
+      const before = await commitTable(pick(icon), edit);
+      assert.deepEqual(await page.evaluate(() => window.probe.guard), before);
+    };
+    const targetIcon = page.locator('.targets-panel .flow-ref .hover-icon').nth(2);
+    const targetFlow = flow => ({target:{'set-flow':{target:5, flow:at(flow)}}});
+    await reselect(targetIcon, targetFlow(hot));
+    await reselect(page.locator('[data-external-input-id="15"] .flow-ref .hover-icon'), {
+      'external-input':{'set-flow':{input:15, flow:at(warm)}},
+    });
+    await reselect(page.locator('.expr-term .flow-ref .hover-icon'), {
+      'target-expression':{'set-term-flow':{expression:3, term:4,
+        flow:at({Fluid:{name:'water', temperature:[15, 15.0001]}})}},
+    });
+
+    // An explicit type or quality change still reaches the Rust document.
+    const steel = quality => ({Item:{id:'steel-plate', quality}});
+    await commitTable(pick(targetIcon, async () => {
+      await picker.getByTitle('选择物品类流').click();
+      await picker.locator('.q-chip[aria-label="稀有"]').click();
+      await filter.fill('钢材');
+    }), targetFlow(steel('rare')));
+    await reselect(targetIcon, targetFlow(steel('rare')));
+    await commitTable(pick(targetIcon, () => picker.locator('.q-chip[aria-label="普通"]').click()),
+      targetFlow(steel('normal')));
+    assert.deepEqual(await page.evaluate(kind => window.probe.owner(kind).targets[2].flow, kind), at(steel('normal')));
+
+    // Display rounding of the exchanger grade must never reach the row.
+    const rated = { HeatAt: { temperature: 5000 + 560 / 60 } };
+    const heat = picker.getByRole('spinbutton', {name:'温度（℃）'});
+    const confirmHeat = picker.getByRole('button', {name:'确定', exact:true});
+    await commitTable(async () => {
+      await targetIcon.click();
+      await picker.getByTitle('选择热类流').click();
+      await heat.fill(String(rated.HeatAt.temperature));
+      await confirmHeat.click();
+    }, targetFlow(rated));
+    const beforeHeat = await commitTable(async () => {
+      await targetIcon.click();
+      assert.equal(Number(await heat.inputValue()), rated.HeatAt.temperature);
+      await confirmHeat.click();
+    }, targetFlow(rated));
+    assert.deepEqual(await page.evaluate(() => window.probe.guard), beforeHeat);
+    assert.deepEqual(await page.evaluate(kind => window.probe.owner(kind).targets[2].flow, kind), at(rated));
+
     // A blank, a partial number or an underflow must not remove a constraint.
     // Zero is still a valid value when typed explicitly.
     for (const [input, edit] of [

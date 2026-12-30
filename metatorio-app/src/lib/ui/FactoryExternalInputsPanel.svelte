@@ -15,8 +15,7 @@
     sourceKey,
     DISABLED_RESOURCE_PENALTY,
   } from "$lib/external-input-shortcuts";
-  import { flowSelectionInitial } from "$lib/mechanics/flow-selection";
-  import type { MechanicFlowSelection } from "$lib/mechanics/actions";
+  import type { FlowSelection } from "$lib/mechanics/flow-selection";
   import { presentFlow } from "$lib/dual-var";
   import FlowRangeEditor from "./FlowRangeEditor.svelte";
   import ExternalCost from "./ExternalCost.svelte";
@@ -32,7 +31,7 @@
     inputs: PlanningInputs;
     project: ProjectDocument;
     factory: FactoryDocument;
-    selectFlow: (request: MechanicFlowSelection & { respectAccessibility?: boolean }) => void;
+    selectFlow: (request: FlowSelection) => void;
   } = $props();
 
   let externalInputs = $derived(factory.external_inputs ?? []);
@@ -80,7 +79,7 @@
     selectFlow({
       title: "更改外部输入流",
       respectAccessibility: false,
-      ...flowSelectionInitial(input.flow),
+      initialFlow: input.flow,
       onSelectFlow: flow => { void commands.setInputFlow(input.id, flow, expected); },
     });
   }

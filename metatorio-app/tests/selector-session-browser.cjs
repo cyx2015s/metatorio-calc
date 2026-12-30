@@ -186,7 +186,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       await runtime.selectFactory(99);
     });
     await modal.locator('.kind-tabs').getByRole('button', {name: '热', exact: true}).click();
-    await modal.getByRole('button', {name: '添加', exact: true}).click();
+    await modal.getByRole('button', {name: '确定', exact: true}).click();
     await waitFor(async () => page.evaluate(() => window.__layoutCalls.some(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.['set-flow']?.input === 700)));
     const inputWrite = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'dispatch' && c.args.message.action?.action?.table?.['external-input']?.['set-flow']?.input === 700).args.message);
     assert.deepEqual(inputWrite, {scope: 'factory', action: {project: 1, factory: 2, action: {table: {'external-input': {'set-flow': {input: 700, flow: 'Heat'}}}}}});

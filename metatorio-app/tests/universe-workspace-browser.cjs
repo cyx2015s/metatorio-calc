@@ -101,7 +101,7 @@ async function checkPrices(browser,url) {
   assert.equal((await snapshot()).universeSolve,priced.universeSolve,'reordering prices keeps the solution');
   const editHeat = inputRows.first().locator('.flow-ref .hover-icon');
   const temperature = page.locator('.direct-panel').getByRole('spinbutton');
-  const applyHeat = page.locator('.direct-panel').getByRole('button',{name:'添加',exact:true});
+  const applyHeat = page.locator('.direct-panel').getByRole('button',{name:'确定',exact:true});
   await editHeat.click();
   assert.equal(await temperature.inputValue(), '');
   await temperature.fill('15');
@@ -122,7 +122,7 @@ async function checkPrices(browser,url) {
   const localInputs=await readInputs();
   await inputsPanel.getByRole('button',{name:'+ 添加外部输入',exact:true}).click();
   await page.getByRole('dialog',{name:'添加外部输入流'}).getByRole('button',{name:'热',exact:true}).click();
-  await applyHeat.click();
+  await page.getByRole('dialog',{name:'添加外部输入流'}).getByRole('button',{name:'添加',exact:true}).click();
   await page.getByText(/已保留原价 2\.5（每 MW）/).waitFor();
   await waitFor(()=>heatCost.evaluate(el=>el===document.activeElement));
   assert.deepEqual(await readInputs(),localInputs);

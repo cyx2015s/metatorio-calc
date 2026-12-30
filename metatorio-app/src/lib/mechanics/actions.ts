@@ -3,7 +3,7 @@ import { selectors, isCargoKind, mechanicKindLabels, placementIssue, type Protot
 import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
-import type { CatalogKind, Mechanic, DualVar, Location, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
+import type { CatalogKind, Mechanic, Location, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
 import { prototypeSelection, type FieldChange, type MechanicScope } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
@@ -16,14 +16,6 @@ export type MechanicPickKind = Exclude<PrototypeField, "process"> | 'module' | '
 type PickerOptions = Partial<Pick<SelectorRequest, 'kinds' | 'allowedNames' | 'allowedChoices' | 'inherit' | 'initialName' | 'initialQuality'>>;
 const preset = (value?: IdWithQuality) => ({ initialName: value?.id, initialQuality: value?.quality });
 
-export interface MechanicFlowSelection {
-  title: string;
-  initialTab?: string;
-  initialName?: string;
-  initialQuality?: string;
-  allowedNames?: string[];
-  onSelectFlow: (flow: DualVar) => void;
-}
 export interface MechanicEditorHost {
   select(request: SelectorRequest): void;
   confirm(request: ConfirmState): void;

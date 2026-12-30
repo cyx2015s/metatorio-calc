@@ -10,11 +10,10 @@
   import type { PlanningInputs } from '$lib/planning-inputs.svelte';
   import { beginEdit, continueEdit, editGuard, sameEdit } from './edit-guard';
   import { publishedValue, underflowed } from './input';
-  import type { MechanicFlowSelection } from '$lib/mechanics/actions';
   import FlowRef from './FlowRef.svelte';
   import FlowRangeEditor from './FlowRangeEditor.svelte';
   import LocationPicker from './LocationPicker.svelte';
-  import { flowSelectionInitial } from '$lib/mechanics/flow-selection';
+  import type { FlowSelection } from '$lib/mechanics/flow-selection';
   let {
     inputs, targets, expressions, selectFlow, onSuggest, onAddTarget,
     targetsOpen = $bindable(true),
@@ -24,7 +23,7 @@
     expressions: TargetExpression[];
     targetsOpen?: boolean;
     onAddTarget: () => void;
-    selectFlow: (request: MechanicFlowSelection & {initialName?:string;initialQuality?:string}) => void;
+    selectFlow: (request: FlowSelection) => void;
     onSuggest?: (flow: DualVar, location?: Location) => void;
   } = $props();
   const scope = $derived(inputs.scope);
@@ -43,7 +42,7 @@
     return () => runtime.mechanicFactory(destination);
   }
   function choose(title: string, current: DualVar | undefined, apply: (flow:DualVar) => void) {
-    selectFlow({title,...flowSelectionInitial(current),onSelectFlow:apply});
+    selectFlow({title,initialFlow: current,onSelectFlow:apply});
   }
   function setTarget(target: FlowTarget, flow: DualVar, expected?: EditGuard, location = target.location) {
     const place = location ?? runtime.universeAddLocation;

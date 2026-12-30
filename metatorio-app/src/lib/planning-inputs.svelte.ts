@@ -1,12 +1,11 @@
 import { createExternalInputShortcuts, displayedCost } from "./external-input-shortcuts";
-import type { MechanicFlowSelection } from "./mechanics/actions";
-import { flowSelectionInitial } from "./mechanics/flow-selection";
+import type { FlowSelection } from "./mechanics/flow-selection";
 import type { MechanicScope } from "./runtime/mechanic-commands";
 import { tableMessage, type TableEdit } from "./runtime/table-message.ts";
 import { runtime, type EditGuard } from "./runtime/store.svelte";
 import type { DualVar, ExternalInputId, FlowTarget, Location } from "./runtime/types";
 
-type FlowPicker = (request: MechanicFlowSelection & { respectAccessibility?: boolean }) => void;
+type FlowPicker = (request: FlowSelection) => void;
 
 /** 起步区与侧栏共用操作。每次打开选择器时固定工厂和地点，避免写到切换后的工厂。 */
 export function createPlanningInputs(
@@ -64,7 +63,7 @@ export function createPlanningInputs(
     const id = target.id;
     selectFlow({
       title: "更改目标流",
-      ...flowSelectionInitial(target.flow),
+      initialFlow: target.flow,
       onSelectFlow: (flow) => {
         void writeTarget(at => ({ target: { "set-flow": { target: id, flow: at(flow, location) } } }), expected);
       },

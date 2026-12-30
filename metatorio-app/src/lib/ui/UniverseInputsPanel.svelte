@@ -4,8 +4,7 @@
   import { dragOrigin } from './drag';
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
   import type { DualVar, LocatedDualVar, UniverseDocument } from '$lib/runtime/types';
-  import { flowSelectionInitial } from '$lib/mechanics/flow-selection';
-  import type { MechanicFlowSelection } from '$lib/mechanics/actions';
+  import type { FlowSelection } from '$lib/mechanics/flow-selection';
   import { DISABLED_RESOURCE_PENALTY, sourceKey } from '$lib/external-input-shortcuts';
   import { presentFlow } from '$lib/dual-var';
   import ExternalCost from './ExternalCost.svelte';
@@ -15,7 +14,7 @@
   import FlowRangeEditor from './FlowRangeEditor.svelte';
   import LocationIcon from './LocationIcon.svelte';
   import LocationPicker from './LocationPicker.svelte';
-  let {project, universe, selectFlow, planningInputs, open = $bindable(true)}: {planningInputs:PlanningInputs;project:number;universe:UniverseDocument;selectFlow:(request:MechanicFlowSelection)=>void;open?:boolean}=$props();
+  let {project, universe, selectFlow, planningInputs, open = $bindable(true)}: {planningInputs:PlanningInputs;project:number;universe:UniverseDocument;selectFlow:(request:FlowSelection)=>void;open?:boolean}=$props();
   let sources=$state<LocatedDualVar[]>([]), loading=$state(false), error=$state('');
   let pending=$state<Record<string,boolean>>({});
   const key=(flow:LocatedDualVar)=>sourceKey(flow.flow,flow.location);
@@ -39,7 +38,7 @@
   function choose(input: typeof inputs[number]) {
     const commands = planningInputs, expected = runtime.captureEdit(project), location = input.flow.location;
     selectFlow({
-      ...flowSelectionInitial(input.flow.flow),
+      initialFlow: input.flow.flow,
       title: "更改外部输入流",
       onSelectFlow: flow => { void commands.setInputFlow(input.id, flow, expected, location); },
     });

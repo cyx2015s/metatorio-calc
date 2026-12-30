@@ -51,6 +51,7 @@
   import RichText from "./RichText.svelte";
   import FlowRef from "./FlowRef.svelte";
   import { normalizeSearch, richTextPlain } from "$lib/rich-text";
+  import { flowPreset, flowTabs, type FlowTab } from "$lib/mechanics/flow-selection";
   import type { DualVar, IndexEntry } from "$lib/runtime/types";
   import {
     accessibleKind,
@@ -69,9 +70,9 @@
     respectAccessibility = true,
     projectDefaults = false,
     multiLevelTechOnly = false,
-    initialTab,
-    initialName,
-    initialQuality,
+    initialFlow,
+    initialName: catalogName,
+    initialQuality: catalogQuality,
     onSelect,
     onSelectFlow,
     onPickKind,
@@ -92,12 +93,6 @@
     /** 仅显示"可多次研究"的科技（无限科技选择器用）：max_level 为
      *  null（无限）或 >= 2；普通/单次研究科技隐藏。 */
     multiLevelTechOnly?: boolean;
-    /** 流模式初始页签（编辑目标/外部输入时预选当前流类型）。 */
-    initialTab?: string;
-    /** 目录模式初始选中（编辑时预选当前条目）。 */
-    initialName?: string;
-    /** 初始品质。 */
-    initialQuality?: string;
     onSelect?: (name: string, quality: string) => void;
     onSelectFlow?: (flow: DualVar) => void;
     /** 目录模式（含多分类页签）选中时回调，额外返回当前分类 kind——
@@ -105,19 +100,10 @@
      *  存在时优先于 onSelect。 */
     onPickKind?: (kind: CatalogKind, name: string, quality: string) => void;
     onClose: () => void;
+    initialFlow?: DualVar;
+    initialName?: string;
+    initialQuality?: string;
   } = $props();
-
-  const flowTabs = [
-    { id: "item", label: "物品" },
-    { id: "virtual-science", label: "虚拟科研" },
-    { id: "fluid", label: "流体" },
-    { id: "entity", label: "实体" },
-    { id: "electricity", label: "电" },
-    { id: "heat", label: "热" },
-    { id: "rocket-slot", label: "火箭·堆叠" },
-    { id: "rocket-weight", label: "火箭·重量" },
-  ] as const;
-  type FlowTab = (typeof flowTabs)[number]["id"];
 
   const directFlows: Partial<Record<FlowTab, string>> = {
     electricity: "Electricity",
@@ -128,9 +114,10 @@
 
   // 每次挂载的选择器对应一次独立编辑会话：props 仅初始化一次本地草稿，切换编辑对象需通过 {#key} 重建。
   let activeKind = $state<CatalogKind>(untrack(() => kind));
-  let flowTab = $state<FlowTab>(
-    untrack(() => (flowTabs.some((tab) => tab.id === initialTab) ? initialTab : "item") as FlowTab),
-  );
+  const preset = untrack(() => flowPreset(initialFlow));
+  const initialName = $derived(preset?.name ?? catalogName);
+  const initialQuality = $derived(preset?.quality ?? catalogQuality);
+  let flowTab = $state<FlowTab>(preset?.tab ?? "item");
   const namesByQuality = $derived.by(() => {
     if (!allowedChoices) return null;
     const groups = new Map<string, Set<string>>();
@@ -258,9 +245,7 @@
       : null,
   );
   let isDirect = $derived(flowMode && flowTab in directFlows);
-  let heatGrade = $state<number | undefined>(untrack(() =>
-    initialTab === "heat" && initialName ? Number(initialName) : undefined,
-  ));
+  let heatGrade = $state<number | undefined>(preset?.heat);
   let invalidGrade = $derived(flowTab === "heat" && heatGrade != null &&
     (!Number.isFinite(heatGrade) || heatGrade <= 15));
   let directFlow = $derived<DualVar>(
@@ -286,8 +271,8 @@
   );
   /** 编辑模式（更改目标/外部输入时预置了初始条目/品质）：
    *  预置不算"点过"，自动确认按"两个都没点过"判定。 */
-  const presetMode = $derived(!!initialName || presetQuality != null);
-  const quickAdd = $derived(flowMode && !presetMode && initialTab == null);
+  const presetMode = $derived(initialFlow != null || !!initialName || presetQuality != null);
+  const quickAdd = $derived(flowMode && !presetMode);
   const recentKey = $derived(runtime.effectiveContextId + "/" + flowTab);
   const recent = $derived.by(() => {
     if (!quickAdd || searching || activeGroup) return [];
@@ -447,6 +432,8 @@
       case "item":
         return { flow: { Item: { id: name, quality } } };
       case "fluid": {
+        // 同一流体的温区由行上的温度编辑器维护。仅新选流体需要目录默认值。
+        if (typeof initialFlow === "object" && initialFlow.Fluid?.name === name) return { flow: initialFlow };
         const detail = await runtime.getEditorFacts("fluid", name);
         if (!detail) return { error: `无法读取流体「${name}」的原型，请检查游戏数据后重试。` };
         const temperature = detail.fluid_temperature_range;
@@ -629,7 +616,7 @@
     }
     if (event.key === "Enter") {
       // Never replace an invalid saved pair with an unrelated first result.
-      const fallback = namesByQuality && presetMode ? null : flatVisible[0];
+      const fallback = initialFlow != null || (namesByQuality && presetMode) ? null : flatVisible[0];
       const target = highlightedEntry ?? (searching ? flatVisible[0] : selectedEntry ?? fallback);
       if (target) {
         event.preventDefault();
@@ -812,10 +799,10 @@
               </label>
               <small>{invalidGrade ? "请填入高于 15 ℃ 的温度，或留空。" : "外供取最高温度，需求取最低温度。留空表示不限。"}</small>
             {:else}
-              <small>点击添加该流</small>
+              <small>{initialFlow != null ? "确认所选的流" : "点击添加该流"}</small>
             {/if}
           </div>
-          <button class="btn primary" disabled={invalidGrade} onclick={commitDirect}>添加</button>
+          <button class="btn primary" disabled={invalidGrade} onclick={commitDirect}>{initialFlow != null ? "确定" : "添加"}</button>
         </div>
       {:else if visible.length === 0}
         <div class="empty">
