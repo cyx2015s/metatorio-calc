@@ -41,6 +41,10 @@ enum Request {
         project: ProjectId,
         target: AnalysisScope,
     },
+    SolveScope {
+        project: ProjectId,
+        target: AnalysisScope,
+    },
     NaturalSources {
         request: app::PreviewRequest,
     },
@@ -148,6 +152,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Request::MachineReview { project, target } => {
                 reply(app::machine_review(state, project, target).await)?
+            }
+            Request::SolveScope { project, target } => {
+                reply(app::solve_offlock(&host, state, project, target).await)?
             }
             Request::NaturalSources { request } => {
                 reply(app::natural_sources(&host, request).await)?

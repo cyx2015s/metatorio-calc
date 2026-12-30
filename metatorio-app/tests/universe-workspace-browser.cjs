@@ -18,18 +18,23 @@ async function addPlanetLabels(page,planets) {
   },planets);
 }
 
+async function moveFirstDown(page,rows) {
+  await rows.first().focus();
+  for(const key of ['Space','ArrowDown','Space']) await page.keyboard.press(key);
+}
+
 // The editor host supplies the real resource list, guard, document updates and history.
 async function checkEditing(browser,url) {
   const page=await browser.newPage({viewport:{width:1600,height:1000}});
   const errors=[];
   page.on('pageerror',error=>errors.push(String(error)));
   const planets=['nauvis','vulcanus'];
-  const targets=planets.map((name,i)=>({
-    id:i+1, flow:{location:{kind:'planet',name},flow:'Electricity'}, amount:1,
-  }));
-  const ordinary=[{id:10,flow:'Heat',penalty:5}];
   const normal=id=>({id,quality:'normal'});
   const planet=name=>({kind:'planet',name});
+  const deposit={Entity:normal('coal')};
+  const [nauvis,vulcanus]=planets.map(name=>({location:planet(name),flow:deposit}));
+  // V = 2 and N + 3V = 8. Only the expression puts Nauvis on the map.
+  const terms=[{id:401,flow:nauvis,coefficient:1},{id:402,flow:vulcanus,coefficient:3}];
   const assembly=(id,name,enabled)=>({id,enabled,mechanic:{
     type:'local',location:planet(name),mechanic:{
       type:'recipe',recipe:normal('iron-gear-wheel'),machine:normal('assembling-machine-2'),
@@ -37,15 +42,18 @@ async function checkEditing(browser,url) {
   }});
   await editSession(page,[{
     id:1,name:'宇宙外供',settings:{time_scale:'minutes',all_accessible:true},
-    factories:[{id:2,name:'本地',settings:{planet:'nauvis'},external_inputs:ordinary}],
-    universes:[{id:7,name:'星港',targets},{id:8,name:'生产线',mechanics:[
+    factories:[{id:2,name:'本地',settings:{planet:'nauvis'},strict_source:true,
+      targets:[{id:1,flow:deposit,amount:2}],external_inputs:[{id:10,flow:'Heat',penalty:5}]}],
+    universes:[{id:7,name:'星港',strict_source:true,targets:[{id:1,flow:vulcanus,amount:2}],
+      target_expressions:[{id:301,constant:8,terms}]},{id:8,name:'生产线',mechanics:[
       assembly(101,'nauvis',false),assembly(102,'fulgora',true),
       {id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:normal('iron-plate')}},
     ]}],
-  }]);
+  }],{solve:true});
   await addPlanetLabels(page,[...planets,'fulgora']);
   await page.goto(url,{timeout:60000});
-  await page.getByTitle('切换到宇宙工厂：星港').click({timeout:60000});
+  const harbor=page.getByTitle('切换到宇宙工厂：星港');
+  await harbor.waitFor({timeout:60000});
   await page.evaluate(async()=>{
     window.editor=(await import('/src/lib/runtime/store.svelte.ts')).runtime;
   });
@@ -59,13 +67,41 @@ async function checkEditing(browser,url) {
       history:editor.history,
     };
   });
-  const idle=()=>page.waitForFunction(()=>!window.editor.busy);
+  const idle=()=>page.waitForFunction(()=>!window.editor.busy && !window.editor.isSolvingCurrent);
   const readInputs=async()=>(await snapshot()).inputs;
   const writes=()=>page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='dispatch').map(c=>c.args.message));
+  // The line host has no event bus. Use the same pinned read as reopening a tab.
+  async function checkPurchases(cost,expected) {
+    await idle();
+    const result=await page.evaluate(async()=>{
+      const editor=window.editor;
+      if(editor.solve?.revision!==editor.captureEdit(1).revision) await editor.recompute();
+      return editor.solve;
+    });
+    assert.equal(result.status.status,'solved');
+    assert.equal(result.status.cost,cost);
+    assert.equal(result.report.supplies.length,expected.length);
+    const rows=page.locator('.solve-panel .transaction');
+    for(const trade of expected) {
+      const site=trade.resource.location?.name;
+      assert.deepEqual(result.report.supplies.find(t=>t.resource.location?.name===site),trade);
+      const row=site?rows.filter({hasText:site}):rows;
+      await row.getByText(`${trade.amount*60}/min`,{exact:true}).waitFor();
+      await row.getByText(`费用 ${trade.cost}`,{exact:true}).waitFor();
+    }
+  }
+  const purchases=(amount,cost)=>checkPurchases(cost,[
+    {resource:nauvis,amount,cost},{resource:vulcanus,amount:2,cost:0},
+  ]);
+  const factories=()=>page.evaluate(()=>window.editor.document.projects[0].factories);
+  const ordinary=await factories();
+  await checkPurchases(0,[{resource:{location:null,flow:deposit},amount:2,cost:0}]);
+  await harbor.click();
   const inputsPanel=page.getByRole('region',{name:'外部输入',exact:true});
   const implicit=inputsPanel.locator('.implicit');
   const coal=name=>implicit.filter({has:page.getByTitle(name,{exact:true}),hasText:'煤炭'});
   await waitFor(async()=>await coal('nauvis').count()===1 && await coal('vulcanus').count()===1,600);
+  await purchases(2,0);
   const initial=await snapshot();
   const count=await implicit.count();
   assert.equal(await inputsPanel.locator('select').count(),0);
@@ -82,11 +118,43 @@ async function checkEditing(browser,url) {
   assert.deepEqual(promoted.inputs[0].location,{kind:'planet',name:'nauvis'});
   assert.equal(promoted.localSolve,initial.localSolve);
   assert.ok(promoted.universeSolve>initial.universeSolve,'the old universe result no longer describes these prices');
+  await purchases(2,240);
+
+  // Doubling just the N coefficient halves the charged amount. Moving the
+  // term must keep its coefficient, location and row identity together.
+  const readTerms=()=>page.evaluate(()=>window.editor.selectedScope.target_expressions[0].terms);
+  const original=await readTerms();
+  assert.deepEqual(original,[{id:401,...nauvis,coefficient:1},{id:402,...vulcanus,coefficient:3}]);
+  const changed=[{...original[0],coefficient:2},original[1]];
+  await page.getByRole('button',{name:/目标表达式/}).click();
+  const coefficient=page.getByLabel('表达式系数').first();
+  await coefficient.fill('2');
+  await coefficient.press('Tab');
+  await waitFor(async()=>(await readTerms())[0].coefficient===2);
+  assert.deepEqual(await readTerms(),changed);
+  await purchases(1,120);
+  const edited=await snapshot();
+  await moveFirstDown(page,page.locator('.expr-term'));
+  await waitFor(async()=>(await readTerms())[0].id===402);
+  await idle();
+  assert.deepEqual(await readTerms(),[changed[1],changed[0]]);
+  assert.equal((await snapshot()).universeSolve,edited.universeSolve);
+  await page.evaluate(()=>window.editor.undo());
+  assert.deepEqual(await readTerms(),changed);
+  await page.evaluate(()=>window.editor.undo());
+  assert.deepEqual(await readTerms(),original);
+  await purchases(2,240);
+  await page.evaluate(()=>window.editor.undo());
+  assert.deepEqual(await readInputs(),[]);
+  await purchases(2,0);
+  await page.evaluate(()=>window.editor.redo());
+  assert.deepEqual(await readInputs(),promoted.inputs);
   await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
   await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
   await waitFor(async()=>(await readInputs())[0]?.location.kind==='space');
   await waitFor(async()=>await implicit.count()===count);
   assert.equal(await coal('nauvis').count(),1);
+  await purchases(2,0);
   await inputsPanel.getByRole('button',{name:'移除外部输入',exact:true}).click();
   await waitFor(async()=>(await readInputs()).length===0 && await implicit.count()===count);
   await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
@@ -103,10 +171,7 @@ async function checkEditing(browser,url) {
   const beforeInputReorder=(await writes()).length;
   const inputRows=inputsPanel.locator('.input-row:not(.implicit)');
   await waitFor(async()=>(await inputRows.count())===2);
-  await inputRows.first().focus();
-  await page.keyboard.press('Space');
-  await page.keyboard.press('ArrowDown');
-  await page.keyboard.press('Space');
+  await moveFirstDown(page,inputRows);
   await waitFor(async()=>(await readInputs())[0]?.flow==='Heat');
   const reorder=(await writes()).slice(beforeInputReorder);
   assert.equal(reorder.length,1);
@@ -176,10 +241,10 @@ async function checkEditing(browser,url) {
       action:{table:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}}})));
   await checkMechanicMenus(page);
   assert.deepEqual(await readInputs(),allInputs);
-  assert.deepEqual(await page.evaluate(()=>window.editor.document.projects[0].factories[0].external_inputs),ordinary);
+  assert.deepEqual(await factories(),ordinary);
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('Universe desktop edits passed: prices, ordering, locations and stale row menus after undo.');
+  console.log('Universe desktop edits passed: purchases, expressions, prices, ordering, locations and stale row menus after undo.');
 }
 
 async function checkMechanicMenus(page) {
@@ -277,8 +342,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      {id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:q('iron-plate')}}],
     targets:[{id:201,location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}},amount:1},
      {id:202,location:{kind:'space'},flow,amount:2}],
-    target_expressions:[{id:301,constant:1,terms:[{id:401,location:planet('fulgora'),flow,coefficient:1},
-     {id:402,location:{kind:'space'},flow,coefficient:2}]}]}];
+    target_expressions:[]}];
    const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
@@ -345,9 +409,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      if(owner!==u.id || args.message.action.project!==1)throw Error('wrong universe');
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;
      window.__universeWrites.push(message);
-     const list=a['mechanic-list'], table=a.table;
-     const target=table?.target??{}, expr=table?.['target-expression']??{};
-     const orderOnly=target.reorder||expr['reorder-term']||list?.reorder||list?.['set-order'];
+     const list=a['mechanic-list'];
+     const orderOnly=a.table?.target?.reorder||list?.reorder||list?.['set-order'];
      if(orderOnly && args.expected?.revision!==revision)throw Error('stale drag');
      if(list?.['set-enabled']){
       window.__listEdit={list,expected:args.expected};
@@ -368,14 +431,6 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       if(args.expected?.revision!==revision)throw {code:'stale-edit',message:'机制地点已变更'};
       const v=a['set-mechanic-location'];
       find(v.mechanic).location=v.location;
-     } else if(expr['set-term-coefficient']||expr['set-term-flow']||expr['reorder-term']){
-      const edit=expr['set-term-coefficient']??expr['set-term-flow']??expr['reorder-term'];
-      const terms=u.target_expressions.find(e=>e.id===edit.expression).terms;
-      const index=terms.findIndex(t=>t.id===edit.term);
-      if(index<0)throw Error('missing expression term');
-      if(expr['set-term-coefficient'])terms[index].coefficient=edit.coefficient;
-      else if(expr['set-term-flow'])Object.assign(terms[index],edit.flow);
-      else terms.splice(edit.position,0,...terms.splice(index,1));
      } else {
       // Reuse the layout fixture while controlling delivery of solve events.
       receipt=await raw(command,args);
@@ -477,18 +532,12 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     id:201,location:{kind:'planet',name:'nauvis'},flow:{Fluid:{name:'water',temperature:[15,120.125]}},amount:1,
   });
   const beforeTargetReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.target?.reorder).length);
-  await page.locator('.targets-panel .rows > .row-item').first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
+  await moveFirstDown(page,page.locator('.targets-panel .rows > .row-item'));
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].targets[0].id===202));
   assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.target?.reorder).length),beforeTargetReorder+1);
   await page.locator('.targets-panel .flow-ref').first().locator('.hover-icon').click();
   await page.getByRole('textbox',{name:'搜索原型'}).waitFor();await page.keyboard.press('Escape');
   await page.mouse.move(1200,80);await page.getByRole('tooltip').waitFor({state:'detached'});
-  await page.getByRole('button',{name:/目标表达式/}).click();
-  await page.getByLabel('表达式系数').first().fill('3');await page.getByLabel('表达式系数').first().press('Tab');
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].target_expressions[0].terms[0].coefficient===3));
-  await waitFor(async()=>page.evaluate(()=>window.__publishedUniverse()?.target_expressions[0].terms[0].coefficient===3));
-  await page.locator('.expr-term').first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].target_expressions[0].terms[0].id===402));
   await page.getByRole('tab',{name:/项目/}).click();await page.getByLabel('时间刻度').waitFor();await page.getByRole('tab',{name:/工厂/}).click();
   const planRevision=await page.evaluate(()=>window.__universeRevision());
   await page.getByRole('button',{name:'自动规划',exact:true}).click();
@@ -739,5 +788,5 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.equal(await choices.getByRole('button',{name:'nauvis',exact:true}).count(),0);
   await page.keyboard.press('Escape');
   assert.deepEqual(errors,[]);
-  console.log('Universe shared workspace passed: tabs, targets/temperature/selector, expressions, scoped edits/clone/location, solved panel, network editor and ordinary factory isolation.');
+  console.log('Universe shared workspace passed: tabs, targets/temperature/selector, scoped edits/clone/location, solved panel, network editor and ordinary factory isolation.');
 }).catch(e=>{console.error(e);process.exitCode=1});

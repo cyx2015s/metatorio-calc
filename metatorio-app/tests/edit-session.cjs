@@ -3,7 +3,7 @@
 const {lineSession} = require('./line-session.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
-async function editSession(page, projects, {platingRacks, projectFiles = []} = {}) {
+async function editSession(page, projects, {platingRacks, projectFiles = [], solve = false} = {}) {
   const plating = platingRacks !== undefined;
   if (plating && (!Number.isInteger(platingRacks) || platingRacks < 1 || platingRacks > 65535)) {
     throw new RangeError('platingRacks must be a positive u16');
@@ -17,9 +17,10 @@ async function editSession(page, projects, {platingRacks, projectFiles = []} = {
   if ('Err' in first) throw Error(JSON.stringify(first.Err));
   await seed(page, 1);
   await page.exposeFunction('editSessionInvoke', invoke);
-  await page.addInitScript(({initial, plating}) => {
+  await page.addInitScript(({initial, plating, solve}) => {
     const api = window.__TAURI_INTERNALS__, fallback = api.invoke;
     const commands = new Set(['dispatch','sync_document','open_project_file','natural_sources','effective_quality_limit','machine_review']);
+    if (solve) commands.add('solve_scope');
     if (plating) for (const command of [
       'game_capabilities','list_contexts','catalog_index','process_page','process_coverage',
       'process_lookup','process_values','process_preview','suggest','mechanic_preview_batch',
@@ -37,7 +38,7 @@ async function editSession(page, projects, {platingRacks, projectFiles = []} = {
       if ('Err' in response) throw response.Err;
       return response.Ok;
     };
-  }, {initial:first.Ok, plating});
+  }, {initial:first.Ok, plating, solve});
 }
 
 // Make a competing edit without counting it as a click in the current window.
