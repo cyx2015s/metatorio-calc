@@ -1,14 +1,14 @@
 //! Factorio policy for the game-independent solved-flow network.
 //! Captions and prototype IDs do not determine partition costs.
 use metatorio_core::DualVar;
-use metatorio_network::{Graph, SplitCostConfig, fafp_ns_partition};
-use metatorio_runtime::{
-    MechanicId,
-    factorio::network::{
-        self, FactoryClusterAnchor, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone,
-        Network, Solution,
+use metatorio_factorio_output::{
+    MechanicId, Solution,
+    network::{
+        FactoryClusterAnchor, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone,
+        Partition,
     },
 };
+use metatorio_network::{Graph, SplitCostConfig, fafp_ns_partition};
 use std::sync::Arc;
 
 mod materials;
@@ -34,16 +34,15 @@ impl FactoryNode {
     }
 }
 
-pub fn install(app: &mut ecs_app::App) {
-    network::install_service(app);
-    install_providers(app);
-}
-
-pub fn install_providers(app: &mut ecs_app::App) {
+/// The game installs its operation and supplies the marker. Its document
+/// and LP dependencies stay out of this algorithm crate.
+pub fn install_providers<C: metatorio_games::Capability<Provider = Partition>>(
+    app: &mut ecs_app::App,
+) {
     use metatorio_games::Provider;
     let scope = "按设备等效台数分区，无设备的活动只保留物流。物品区分品质，流体区分接收温区，带当量按 45/s 折算。";
     app.provide::<Provider>(
-        Provider::new::<Network>(
+        Provider::new::<C>(
             "fafp-ns",
             "允许拆分",
             format!("从交付目标向上游归因，比较分区复制与跨区运输成本。{scope}"),
@@ -51,7 +50,7 @@ pub fn install_providers(app: &mut ecs_app::App) {
         )
         .preferred(),
     );
-    app.provide::<Provider>(Provider::new::<Network>(
+    app.provide::<Provider>(Provider::new::<C>(
         "attribution",
         "整行归区",
         format!("从交付目标向上游归因，同一行只放在一个区或公共设施中。{scope}"),

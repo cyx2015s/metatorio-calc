@@ -7,10 +7,9 @@ edition = "2024"
 specta = ["dep:specta", "metatorio-data/specta"]
 
 [dependencies]
+metatorio-sparse.workspace = true
 metatorio-reachability.workspace = true
 specta = { workspace = true, optional = true }
-ahash = "0.8"
-indexmap = "2"
 metatorio-data = { path = "../metatorio-data" }
 metatorio-json.workspace = true
 serde = { version = "1", features = ["derive"] }

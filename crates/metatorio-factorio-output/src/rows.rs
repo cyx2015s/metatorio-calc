@@ -1,10 +1,7 @@
 use metatorio_core::{DualVar, LocalActivity, Location};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::collections::{HashMap, HashSet};
 
 macro_rules! id_type {
     ($name:ident) => {
@@ -94,9 +91,8 @@ pub struct ResourceTransfer {
 /// A sparse solution must be bound to one unambiguous set of configured
 /// rows. Keep both sides private so the mapping cannot go stale on its
 /// way to a consumer. No copy of a mechanism or solution is required.
-#[derive(Clone)]
 pub struct Activities<'a> {
-    enabled: Arc<HashMap<MechanicId, &'a LocalActivity>>,
+    enabled: HashMap<MechanicId, &'a LocalActivity>,
     mechanics: &'a [MechanicSolution],
 }
 
@@ -124,10 +120,7 @@ impl<'a> Activities<'a> {
                 return Err(format!("机制 #{} 没有实际用量，不能分配燃料", id.0));
             }
         }
-        Ok(Self {
-            enabled: Arc::new(enabled),
-            mechanics,
-        })
+        Ok(Self { enabled, mechanics })
     }
 
     /// Resolve recorded links, e.g. the source of an assigned burner fuel.
@@ -144,11 +137,27 @@ impl<'a> Activities<'a> {
         self.mechanics
     }
 
-    pub fn iter(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (&'a MechanicSolution, &'a LocalActivity)> + '_ {
-        self.mechanics
-            .iter()
-            .map(|row| (row, self.enabled[&row.mechanic]))
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = SolvedActivity<'a>> + '_ {
+        self.mechanics.iter().map(|row| SolvedActivity {
+            row,
+            definition: self.enabled[&row.mechanic],
+        })
+    }
+}
+
+/// One bound result row. Its scalar can denote machine equivalents, an
+/// inventory, a conversion rate or a delivery rate, depending on the activity.
+#[derive(Clone, Copy)]
+pub struct SolvedActivity<'a> {
+    pub row: &'a MechanicSolution,
+    pub definition: &'a LocalActivity,
+}
+
+impl SolvedActivity<'_> {
+    pub fn machines(self) -> Option<f64> {
+        self.definition
+            .components()
+            .machine
+            .map(|_| self.row.amount)
     }
 }

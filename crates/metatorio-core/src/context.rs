@@ -1,8 +1,7 @@
 //! 展开上下文：原型数据（不可变）+ 游戏进程状态（可变）。
 
-use ahash::RandomState;
-use indexmap::IndexMap;
 use metatorio_data::store::PrototypeStore;
+use metatorio_sparse::AIndexMap;
 
 /// 展开上下文：求解/展开所需的全部外部数据的统一入口。
 ///
@@ -48,7 +47,7 @@ pub struct GameState {
     /// 解锁的品质上限索引（0 = normal）。
     pub max_quality: usize,
     /// 配方名 → 额外产能加成（科技等解锁，第一版未启用）。
-    pub recipe_productivity: IndexMap<String, f64, RandomState>,
+    pub recipe_productivity: AIndexMap<String, f64>,
     /// 采矿产能加成（第一版未启用）。
     pub mining_productivity: f64,
     /// 当前规划环境中的太阳能倍率（星球/地表属性已由 runtime 注入）。
@@ -81,7 +80,7 @@ impl Default for GameState {
             reactor_neighbours: Default::default(),
             qualities: vec!["normal".to_string()],
             max_quality: 0,
-            recipe_productivity: IndexMap::with_hasher(RandomState::default()),
+            recipe_productivity: AIndexMap::default(),
             mining_productivity: 0.0,
             solar_power_multiplier: 1.0,
             day_night_cycle: 25_200.0,

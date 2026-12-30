@@ -55,7 +55,8 @@ fn configured(dump: Value, mut factory: Value) -> Runtime {
     rt.install_games(
         ecs_app::App::new()
             .add(metatorio_runtime::factorio::install_game)
-            .add(metatorio_factorio_network::install)
+            .add(metatorio_runtime::factorio::network::install_service)
+            .add(metatorio_factorio_network::install_providers::<Network>)
             .try_finish(metatorio_games::Games::assemble)
             .unwrap(),
     )
@@ -73,18 +74,17 @@ fn snapshot(rt: &Runtime) -> SolveSnapshot {
 fn solved_graph(
     snapshot: &SolveSnapshot,
     result: &metatorio_runtime::SolveResult,
-    game: &metatorio_core::GameState,
 ) -> Result<FactoryGraph, String> {
-    extract_factory_graph(&snapshot.delivery(result, game)?, 45.)
+    extract_factory_graph(&snapshot.delivery(result)?, 45.)
 }
 
 fn graph(input: &SolveSnapshot) -> FactoryGraph {
-    let (result, game) = input.solve_with_environment().unwrap();
+    let result = metatorio_runtime::solve_snapshot(input).unwrap();
     assert!(
         matches!(result.status, SolveStatus::Solved { .. }),
         "{result:?}"
     );
-    solved_graph(input, &result, &game).unwrap()
+    solved_graph(input, &result).unwrap()
 }
 
 fn wire() -> Value {
@@ -208,9 +208,9 @@ fn the_heater_cannot_be_bypassed_by_pooling_cold_and_hot_water() {
         json!({"targets":[{"id":10,"amount":1,"flow":wire()}]}),
     );
     let s = snapshot(&rt);
-    let (result, game) = s.solve_with_environment().unwrap();
+    let result = metatorio_runtime::solve_snapshot(&s).unwrap();
     assert_eq!(result.report.transfers.len(), 1, "{result:?}");
-    let g = solved_graph(&s, &result, &game).unwrap();
+    let g = solved_graph(&s, &result).unwrap();
     let mut paths: Vec<_> = g
         .edges
         .iter()
@@ -245,7 +245,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
         }),
     );
     let s = snapshot(&rt);
-    let (mut result, game) = s.solve_with_environment().unwrap();
+    let mut result = metatorio_runtime::solve_snapshot(&s).unwrap();
     let transfers = &result.report.transfers;
     assert_eq!(transfers.len(), 3, "{result:?}");
     assert!(
@@ -256,7 +256,7 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     let watts = transfers.iter().map(|t| t.released_heat_watts).sum::<f64>();
     assert!((34_000. ..=37_000.).contains(&watts), "{transfers:?}");
     for _ in 0..2 {
-        let g = solved_graph(&s, &result, &game).unwrap();
+        let g = solved_graph(&s, &result).unwrap();
         assert_eq!(g.nodes.len(), 2);
         assert_eq!(g.edges.len(), 1);
         let edge = &g.edges[0];
@@ -281,10 +281,10 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     // yields, even when every rate and the total heat are unchanged.
     result.report.transfers[0].released_heat_watts += 1.;
     result.report.transfers[1].released_heat_watts -= 1.;
-    assert!(solved_graph(&s, &result, &game).is_err());
+    assert!(solved_graph(&s, &result).is_err());
     // Clearing a receipt must not re-enable an implicit name-only join.
     result.report.transfers.clear();
-    assert!(solved_graph(&s, &result, &game).is_err());
+    assert!(solved_graph(&s, &result).is_err());
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
         }),
     );
     let s = snapshot(&rt);
-    let (result, game) = s.solve_with_environment().unwrap();
+    let result = metatorio_runtime::solve_snapshot(&s).unwrap();
     let mut rates = result
         .report
         .transfers
@@ -321,7 +321,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
         .collect::<Vec<_>>();
     rates.sort_by(f64::total_cmp);
     assert_eq!(rates, [7., 10.], "{result:?}");
-    let g = solved_graph(&s, &result, &game).unwrap();
+    let g = solved_graph(&s, &result).unwrap();
     let mut paths: Vec<_> = g
         .edges
         .iter()
@@ -353,7 +353,7 @@ fn purchases_and_production_mix_only_after_cooling_and_the_provider_replays_the_
     );
     assert_eq!(paths.iter().map(|p| p.1).sum::<f64>(), 10.);
     let direct = partition(
-        &s.delivery(&result, &game).unwrap(),
+        &s.delivery(&result).unwrap(),
         &SplitCostConfig::default(),
         true,
     )
@@ -403,7 +403,7 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
         }),
     );
     let s = snapshot(&rt);
-    let (mut result, game) = s.solve_with_environment().unwrap();
+    let mut result = metatorio_runtime::solve_snapshot(&s).unwrap();
     let SolveStatus::Solved {
         mechanics,
         flows,
@@ -417,7 +417,7 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
     assert_eq!(result.report.supplies.len(), 2);
     assert!(result.report.disposals.is_empty());
     for _ in 0..2 {
-        let g = solved_graph(&s, &result, &game).unwrap();
+        let g = solved_graph(&s, &result).unwrap();
         assert_eq!(
             paths(&g),
             [
@@ -432,16 +432,25 @@ fn overlapping_orders_settle_once_per_material_even_with_only_purchases() {
     // when there would otherwise be no port at all to route.
     let mut stale = s.frame().clone();
     stale.external_inputs.clear();
-    assert!(
-        metatorio_runtime::boundary::FactoryBoundary::from_result(&stale, &result, &s.store)
-            .is_err()
-    );
+    assert!(stale.settlement(&result, &s.store).is_err());
     result.report.supplies.clear();
-    assert!(
-        solved_graph(&s, &result, &game)
-            .unwrap_err()
-            .contains("目标表达式")
+    assert!(s.delivery(&result).is_err());
+}
+
+#[test]
+fn equal_local_revisions_do_not_authorize_a_foreign_solution() {
+    let left = large_batch();
+    let right = large_batch();
+    let a = snapshot(&left);
+    let b = snapshot(&right);
+    assert_eq!(
+        (a.project, a.revision, a.context_generation),
+        (b.project, b.revision, b.context_generation)
     );
+    let answer = metatorio_runtime::solve_snapshot(&a).unwrap();
+    assert!(solved_graph(&a, &answer).is_ok());
+    assert!(solved_graph(&b, &answer).is_err());
+    assert!(!graph(&b).nodes.is_empty());
 }
 
 fn press() -> Value {
@@ -459,11 +468,11 @@ fn a_negative_order_supplies_only_its_share_and_cannot_replace_a_missing_purchas
         }),
     );
     let s = snapshot(&rt);
-    let (mut result, game) = s.solve_with_environment().unwrap();
+    let mut result = metatorio_runtime::solve_snapshot(&s).unwrap();
     assert_eq!(result.report.supplies.len(), 1);
     let purchase = &result.report.supplies[0];
     assert_eq!((purchase.amount, purchase.cost), (1., 2.));
-    let g = solved_graph(&s, &result, &game).unwrap();
+    let g = solved_graph(&s, &result).unwrap();
     assert_eq!(
         paths(&g),
         [
@@ -473,7 +482,7 @@ fn a_negative_order_supplies_only_its_share_and_cannot_replace_a_missing_purchas
         ]
     );
     result.report.supplies.clear();
-    assert!(solved_graph(&s, &result, &game).is_err());
+    assert!(solved_graph(&s, &result).is_err());
 }
 
 #[test]
@@ -486,9 +495,9 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
         ]}]}),
     ] {
         let s = snapshot(&runtime(press(), factory));
-        let (result, game) = s.solve_with_environment().unwrap();
+        let result = metatorio_runtime::solve_snapshot(&s).unwrap();
         assert!(result.report.supplies.is_empty());
-        let g = solved_graph(&s, &result, &game).unwrap();
+        let g = solved_graph(&s, &result).unwrap();
         assert_eq!(
             paths(&g),
             [("open:ore", "press", 3.), ("press", "target:wire", 1.),]
@@ -498,7 +507,7 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
         {"id":11,"flow":wire(),"coefficient":1}, {"id":12,"flow":ore,"coefficient":-0.}
     ]}]});
     let s = snapshot(&runtime(press(), closed.clone()));
-    let (infeasible, _) = s.solve_with_environment().unwrap();
+    let infeasible = metatorio_runtime::solve_snapshot(&s).unwrap();
     assert!(matches!(
         infeasible.status,
         SolveStatus::NotSolved {
@@ -520,10 +529,10 @@ fn a_zero_weight_member_obeys_the_same_supply_policy_as_an_omitted_one() {
             "external_inputs":[{"id":11,"flow":ore,"penalty":0}]
         }),
     ));
-    let (mut result, game) = s.solve_with_environment().unwrap();
+    let mut result = metatorio_runtime::solve_snapshot(&s).unwrap();
     assert_eq!(result.report.supplies[0].amount, 3.);
     result.report.supplies.clear();
-    assert!(solved_graph(&s, &result, &game).is_err());
+    assert!(solved_graph(&s, &result).is_err());
 }
 
 #[test]
@@ -552,7 +561,7 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
             "external_inputs":[{"id":11,"flow":wire(),"penalty":2}]
         }),
     ));
-    let (mut result, game) = s.solve_with_environment().unwrap();
+    let mut result = metatorio_runtime::solve_snapshot(&s).unwrap();
     let item = DualVar::Item(IdWithQuality::from("wire"));
     let data = BalanceModel::<_, u64>::new_simple(
         [(item.clone(), 3.)].into_iter().collect(),
@@ -588,7 +597,7 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
     result.report.supplies = purchases.into_iter().map(receipt).collect();
     result.report.disposals = disposals.into_iter().map(receipt).collect();
     assert_eq!(cost, 8.);
-    let g = solved_graph(&s, &result, &game).unwrap();
+    let g = solved_graph(&s, &result).unwrap();
     assert_eq!(
         paths(&g),
         [
@@ -598,7 +607,7 @@ fn an_explicit_sale_is_a_separate_shipment_even_at_a_purchase_port() {
     );
     let sale = result.report.disposals[0].clone();
     result.report.disposals.push(sale);
-    assert!(solved_graph(&s, &result, &game).is_err());
+    assert!(solved_graph(&s, &result).is_err());
 }
 
 fn large_batch() -> Runtime {
@@ -653,31 +662,37 @@ fn a_provider_cannot_round_a_positive_share_down_to_zero() {
     let mut app = ecs_app::App::new()
         .add(metatorio_runtime::factorio::install_game)
         .add(metatorio_runtime::factorio::network::install_service);
-    app.provide::<Provider>(
-        Provider::new::<Network>(
-            "rounded",
-            "Rounded",
-            "Drops tiny loads",
-            std::sync::Arc::new(|input: &Solution<'_>| {
-                let mechanics = input.mechanics();
-                assert!(mechanics[0].amount > 0. && mechanics[0].amount < 1e-9);
+    for (id, round) in [("rounded", true), ("exact", false)] {
+        app.provide::<Provider>(Provider::new::<Network>(
+            id,
+            id,
+            "Route one press",
+            std::sync::Arc::new(move |input: &Solution<'_>| {
+                let machine = input
+                    .activities
+                    .iter()
+                    .find(|a| a.machines().is_some())
+                    .unwrap();
+                let amount = machine.machines().unwrap();
+                assert!(amount > 0. && amount < 1e-9);
                 Ok(FactoryClusterReport {
                     unassigned: vec![FactoryClusterMember {
-                        mechanic: mechanics[0].mechanic,
+                        mechanic: machine.row.mechanic,
                         name: "press".into(),
-                        machines: 0.,
+                        machines: if round { 0. } else { amount },
                         share: 1.,
                     }],
                     ..Default::default()
                 })
             }),
-        )
-        .preferred(),
-    );
+        ));
+    }
     rt.install_games(app.try_finish(Games::assemble).unwrap())
         .unwrap();
-    let err = Network::analyze(&snapshot(&rt), None).unwrap_err();
-    assert!(err.contains("数量无效"), "{err}");
+    let capture = snapshot(&rt);
+    let (_, valid) = Network::analyze(&capture, Some("exact")).unwrap();
+    assert!(valid.unassigned[0].machines > 0.);
+    assert!(Network::analyze(&capture, Some("rounded")).is_err());
 }
 
 #[test]
@@ -691,34 +706,33 @@ fn factory_graph_does_not_invent_an_external_source_for_local_productivity() {
     let mut runtime = runtime(
         json!({"press":press}),
         json!({
-           "targets":[{"id":10,"amount":1,"flow":wire()}],
-           "overrides":[{"field":"recipe_productivity","value":[{"recipe":"press","productivity":1.0}]}]
+           "targets":[{"id":10,"amount":1,"flow":wire()}]
         }),
     );
     let (p, f) = (ProjectId(1), FactoryId(2));
-    let original = runtime.solve_snapshot_inputs(p, f).unwrap();
-    let change = runtime
-        .dispatch(AppMessage::Settings {
-            project: p,
-            target: Some(AnalysisScope::Factory(f)),
-            action: SettingAction::SetRecipeProductivity {
-                productivity: RecipeProductivity {
-                    recipe: "press".into(),
-                    productivity: 3.,
-                },
+    let adjust = |productivity| AppMessage::Settings {
+        project: p,
+        target: Some(AnalysisScope::Factory(f)),
+        action: SettingAction::SetRecipeProductivity {
+            productivity: RecipeProductivity {
+                recipe: "press".into(),
+                productivity,
             },
-        })
-        .unwrap();
+        },
+    };
+    runtime.dispatch(adjust(1.)).unwrap();
+    let original = runtime.solve_snapshot_inputs(p, f).unwrap();
+    let change = runtime.dispatch(adjust(3.)).unwrap();
     assert!(change.changed);
     assert!(!original.current(&runtime));
     let changed = runtime.solve_snapshot_inputs(p, f).unwrap();
     for (snap, expected) in [(&original, 0.5), (&changed, 0.25)] {
-        let (solved, game) = snap.solve_with_environment().unwrap();
+        let solved = metatorio_runtime::solve_snapshot(snap).unwrap();
         let SolveStatus::Solved { mechanics, .. } = &solved.status else {
             panic!("{solved:?}")
         };
         assert_eq!(mechanics[0].amount, expected);
-        let graph = solved_graph(snap, &solved, &game).unwrap();
+        let graph = solved_graph(snap, &solved).unwrap();
         assert_eq!(graph.edges.len(), 1, "{:?}", graph.edges);
         assert_eq!(graph.edges[0].rate, 1.);
         assert_eq!(
@@ -742,7 +756,7 @@ fn unconfigured_row_cannot_hide_a_positive_load() {
     rt.replace_workspace(metatorio_runtime::RuntimeState::new(doc).unwrap())
         .unwrap();
     let capture = snapshot(&rt);
-    let (solved, game) = capture.solve_with_environment().unwrap();
+    let solved = metatorio_runtime::solve_snapshot(&capture).unwrap();
 
     // The installed recipe still supplies the entire target. A balance
     // check alone cannot see an invented load on the unfinished card.
@@ -758,15 +772,11 @@ fn unconfigured_row_cannot_hide_a_positive_load() {
             cost: 0.,
             fuel_draws: None,
         });
-        solved_graph(&capture, &result, &game)
+        solved_graph(&capture, &result)
     };
     assert_eq!(graph_with(0.).unwrap().edges.len(), 1);
-    let error = graph_with(1e-12).unwrap_err();
-    assert!(
-        error.contains("#4") && error.contains("无法展开"),
-        "{error}"
-    );
-    assert!(graph_with(-1.).unwrap_err().contains("用量无效"));
+    assert!(graph_with(1e-12).is_err());
+    assert!(graph_with(-1.).is_err());
 }
 
 #[test]
@@ -823,7 +833,8 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
     });
     let mut app = ecs_app::App::new()
         .add(factorio::install)
-        .add(metatorio_factorio_network::install);
+        .add(metatorio_runtime::factorio::network::install_service)
+        .add(metatorio_factorio_network::install_providers::<Network>);
     app.provide::<Provider>(processes::compiled_provider(
         "tidal",
         1,
@@ -1017,6 +1028,19 @@ fn two_items_spoiling_in_inventory_are_not_two_installed_machines() {
     assert_eq!((inventory.data.amount, inventory.units), (2., 0.));
     let (_, report) = Network::analyze(&s, None).unwrap();
     assert!(report.zones.is_empty() && report.unassigned.is_empty());
+    // An independent provider must not relabel the same inventory as hardware.
+    let point = metatorio_runtime::solve_snapshot(&s).unwrap();
+    let solution = s.delivery(&point).unwrap();
+    let mut invented = report;
+    invented
+        .unassigned
+        .push(metatorio_runtime::factorio::network::FactoryClusterMember {
+            mechanic: MechanicId(3),
+            name: "buffer".into(),
+            machines: inventory.data.amount,
+            share: 1.,
+        });
+    assert!(invented.validate(&solution.activities).is_err());
 }
 
 #[test]

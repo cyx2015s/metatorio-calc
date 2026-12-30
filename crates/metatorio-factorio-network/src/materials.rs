@@ -8,8 +8,8 @@ use metatorio_core::{
     Context, DualVar, IdWithQuality, NORMAL_QUALITY, expand::expand_one,
     mechanic::MechanicComponents, process::FrozenProcess,
 };
+use metatorio_factorio_output::{Solution, network::FactoryClusterAnchor};
 use metatorio_network::{Role, Routing};
-use metatorio_runtime::factorio::network::{FactoryClusterAnchor, Solution};
 
 fn material(flow: &DualVar) -> bool {
     matches!(flow, DualVar::Item(_) | DualVar::Fluid { .. })
@@ -33,12 +33,13 @@ pub fn extract_factory_graph(
         return Err("传送带速率必须为正的有限值".into());
     }
     let mut routes = Routing::default();
-    let ctx = Context::new(solved.store, solved.game);
-    for (row, activity) in solved.activities() {
+    let ctx = Context::new(solved.store, &solved.game);
+    for activity in solved.activities.iter() {
+        let row = activity.row;
         if row.amount == 0. {
             continue;
         }
-        let fields = activity.components();
+        let fields = activity.definition.components();
         let variable = expand_one((), fields, &ctx)
             .ok_or_else(|| format!("工厂解中机制 #{} 无法展开为有效生产列", row.mechanic.0))?;
         let mut terms = variable
@@ -51,11 +52,7 @@ pub fn extract_factory_graph(
         }
         // Batches, inventories and conversion rates do not count as
         // buildings. Keep both material sides even without equipment.
-        let units = if fields.machine.is_some() {
-            row.amount
-        } else {
-            0.
-        };
+        let units = activity.machines().unwrap_or_default();
         let mode = fields.process.map(|p| p.get(ctx.prototype)).transpose()?;
         // A terrain requirement alone doesn't imply a natural intake.
         let fixed = fields.resource.is_some() || mode.is_some_and(|m| m.intake_rate().is_some());
@@ -83,9 +80,7 @@ pub fn extract_factory_graph(
         }
     }
     for (key, balance) in solved.settlement.ports().filter(|(key, _)| material(key)) {
-        let e = balance
-            .exchange
-            .ok_or_else(|| format!("缺少物料 {key:?} 的边界结算"))?;
+        let e = balance.exchange;
         let order = balance.goal.unwrap_or_default();
         // An open inlet can never replace a missing physical conversion.
         if e.open_input > 0. && (routes.has_source(key) || e.purchase > 0. || order < 0.) {

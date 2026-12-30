@@ -5,7 +5,6 @@
 use super::{Phase, Point, Prices, Restricted, Trial, check_cancelled, price_until_complete};
 use crate::Error;
 use crate::matrix::{Bounds, ColumnId, RowId, Space};
-use indexmap::IndexMap;
 
 /// Limits apply to pricing calls, not to solver pivots. A pass visits each
 /// non-exhausted family once. The batch limit is per family, including any
@@ -59,7 +58,7 @@ impl<P: Pricing + ?Sized> Pricing for &mut P {
     }
 }
 
-type Members = IndexMap<usize, usize, ahash::RandomState>;
+type Members = crate::AIndexMap<usize, usize>;
 
 /// A family can submit only its own optional columns. Invalid submissions
 /// fail the pass even if a provider forgets to propagate an error.

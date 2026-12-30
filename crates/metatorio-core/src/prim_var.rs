@@ -2,11 +2,10 @@
 
 use crate::dual_var::DualVar;
 
-/// 带 ahash 的索引 Map（与 solver/data 同构）。
-pub type AIndexMap<K, V> = indexmap::IndexMap<K, V, ahash::RandomState>;
+pub use metatorio_sparse::AIndexMap;
 
 /// 流：流标识 → 数量（负 = 消耗，正 = 产出）。
-pub type Flow = AIndexMap<DualVar, f64>;
+pub type Flow = metatorio_sparse::Sparse<DualVar>;
 
 /// 展开出的单个变量：变量 + 其流系数（1 单位运行量的消耗/产出）。
 #[derive(Debug, Clone, PartialEq)]

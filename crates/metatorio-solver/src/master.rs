@@ -16,7 +16,6 @@ use crate::lp::{
 use crate::matrix::{Bounds, ColumnId, RowId, Space};
 use crate::numerics::{LimitValue, Sum};
 use highs::{ColProblem, Model};
-use indexmap::IndexMap;
 
 mod backend;
 mod driver;
@@ -30,7 +29,7 @@ fn check_cancelled() -> Result<(), Error> {
     crate::control::check_cancelled().map_err(Error::Str)
 }
 
-type Sums = IndexMap<usize, Sum, ahash::RandomState>;
+type Sums = crate::AIndexMap<usize, Sum>;
 
 fn accumulate(
     sums: &mut Sums,
@@ -295,7 +294,7 @@ impl Restricted {
             audits: Vec::new(),
             column_bounds: Vec::new(),
             nnz: 0,
-            sums: IndexMap::default(),
+            sums: Sums::default(),
             factors: Vec::new(),
             smallest: f64::INFINITY,
             largest: 0.,

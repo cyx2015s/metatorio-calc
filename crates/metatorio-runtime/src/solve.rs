@@ -119,10 +119,11 @@ pub struct SolveResult {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SolveDiagnostics {
-    /// Only meaningful inside the originating Runtime. Never stamp a
-    /// completed result with the context at delivery time.
+    /// Live World identity, document revision and accessibility epoch.
+    /// A deserialized report is suitable for display, never for rebinding
+    /// activities or looking up prototypes in another workspace.
     #[serde(skip)]
-    pub accessibility_epoch: u64,
+    pub source: Option<InputVersion>,
     /// Effective game data at capture, for clients that can receive
     /// solve events after the active or installed store has changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1593,7 +1594,7 @@ pub fn solve_snapshot(snapshot: &SolveSnapshot) -> Result<SolveResult, RuntimeEr
 impl ProjectSnapshot {
     // The version travels with every projection, including synchronous
     // snapshots, reports, paged quotes and prepared writes.
-    fn version(&self) -> InputVersion {
+    pub(crate) fn version(&self) -> InputVersion {
         InputVersion {
             session: self.session,
             revision: self.revision,
@@ -1628,8 +1629,8 @@ impl SolveSnapshot {
         self.factory_game_state(&self.frame().environment)
     }
 
-    /// Keep the exact inputs used by the LP for a subsequent layout or
-    /// material flow analysis. Only a newly cached template needs its own copy.
+    /// Keep the exact inputs used by the LP for subsequent material flow
+    /// analysis. Only a newly cached template needs its own copy.
     ///
     /// ```compile_fail,E0061
     /// fn mix(a: &metatorio_runtime::SolveSnapshot, b: &metatorio_runtime::ProjectSnapshot) {

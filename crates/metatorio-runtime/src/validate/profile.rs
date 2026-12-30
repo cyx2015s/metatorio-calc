@@ -219,8 +219,7 @@ pub(crate) fn scope_profile(
     Ok(())
 }
 
-/// A blueprint can be given an already solved, sparse status. Validate
-/// the original document before trusting the surviving production rows.
+/// Validate the source profile before binding its sparse solved activities.
 pub fn check_profile_factory(
     store: &PrototypeStore,
     factory: &crate::FactoryFrame,

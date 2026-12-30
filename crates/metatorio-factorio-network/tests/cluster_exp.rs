@@ -236,8 +236,7 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         .unwrap()
         .resolve()
         .unwrap();
-    let game = snapshot.game_state();
-    let solved = snapshot.delivery(&res, &game).expect("求解回执校验失败");
+    let solved = snapshot.delivery(&res).expect("求解回执校验失败");
     let g = extract_factory_graph(&solved, 45.0).expect("流图抽取失败");
     let internal_count = g.nodes.iter().filter(|n| n.role == Role::Activity).count();
 

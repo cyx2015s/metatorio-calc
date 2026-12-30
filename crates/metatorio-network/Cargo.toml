@@ -7,4 +7,4 @@ license = "MIT"
 
 [dependencies]
 metatorio-tasks.workspace = true
-metatorio-solver = { path = "../metatorio-solver", default-features = false }
+metatorio-sparse.workspace = true

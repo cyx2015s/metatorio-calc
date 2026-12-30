@@ -90,8 +90,7 @@ fn stable_key_order_from_caller() {
     let ctx = Context::new(&store, &game);
 
     // 调用方持久结构：AIndexMap<config ID, LocalActivity> 键序 = 稳定标识（UI 拖动不改变键序）
-    let mut configs: AIndexMap<String, LocalActivity> =
-        AIndexMap::with_hasher(ahash::RandomState::default());
+    let mut configs: AIndexMap<String, LocalActivity> = AIndexMap::default();
     configs.insert("iron-plate".to_string(), recipe_mechanic("iron-plate"));
     configs.insert("heat-water".to_string(), recipe_mechanic("heat-water"));
 

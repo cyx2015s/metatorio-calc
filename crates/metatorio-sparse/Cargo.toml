@@ -1,0 +1,14 @@
+[package]
+name = "metatorio-sparse"
+version = "0.1.0"
+edition = "2024"
+description = "Ordered sparse vectors and compensated accumulation shared by numerical consumers"
+license = "MIT"
+
+[features]
+serde = ["indexmap/serde"]
+rayon = ["indexmap/rayon"]
+
+[dependencies]
+ahash = "0.8"
+indexmap = "2"

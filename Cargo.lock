@@ -3509,11 +3509,10 @@ dependencies = [
 name = "metatorio-core"
 version = "0.1.0"
 dependencies = [
- "ahash",
- "indexmap 2.14.2",
  "metatorio-data",
  "metatorio-json",
  "metatorio-reachability",
+ "metatorio-sparse",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3524,11 +3523,10 @@ dependencies = [
 name = "metatorio-data"
 version = "0.1.0"
 dependencies = [
- "ahash",
- "indexmap 2.14.2",
  "metatorio-data-codegen",
  "metatorio-ecs",
  "metatorio-json",
+ "metatorio-sparse",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3684,6 +3682,7 @@ dependencies = [
  "ecs-app",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-factorio-output",
  "metatorio-games",
  "metatorio-network",
  "metatorio-production",
@@ -3879,7 +3878,7 @@ dependencies = [
 name = "metatorio-network"
 version = "0.1.0"
 dependencies = [
- "metatorio-solver",
+ "metatorio-sparse",
  "metatorio-tasks",
 ]
 
@@ -3987,14 +3986,22 @@ dependencies = [
  "good_lp",
  "highs",
  "highs-sys",
- "indexmap 2.14.2",
  "log",
+ "metatorio-sparse",
  "metatorio-tasks",
  "rayon",
  "schemars 1.2.3",
  "serde",
  "soplex-rs",
  "specta",
+]
+
+[[package]]
+name = "metatorio-sparse"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "indexmap 2.14.2",
 ]
 
 [[package]]

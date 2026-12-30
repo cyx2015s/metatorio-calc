@@ -18,7 +18,8 @@ fn setup() -> MetatorioMcp {
             App::new()
                 .add(crate::activities::loaders::install)
                 .add(metatorio_runtime::factorio::install)
-                .add(metatorio_factorio_network::install),
+                .add(metatorio_runtime::factorio::network::install_service)
+                .add(metatorio_factorio_network::install_providers::<Network>),
         )
         .unwrap(),
     );
@@ -141,6 +142,7 @@ async fn split_and_whole_networks_are_real_alternatives_on_one_scoped_solution()
 // Third-party code needs no FAFP matrices, host handles or serialization.
 fn by_machine(input: &Solution<'_>) -> Result<FactoryClusterReport, String> {
     let members = input
+        .activities
         .mechanics()
         .iter()
         .filter(|m| m.amount > 0.)

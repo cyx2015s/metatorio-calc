@@ -9,7 +9,6 @@
 //! diagnostic is inferred by the mathematical kernel.
 
 pub mod activities;
-mod concept;
 mod control;
 pub mod lp;
 pub mod lp_model;
@@ -22,8 +21,14 @@ mod numerics;
 mod soplex_backend;
 pub mod study;
 
-pub use concept::*;
 pub use lp::*;
 pub use lp_model::ResolutionError as Error;
 pub use lp_solver::LpSolver;
-pub use numerics::Sum as CompensatedSum;
+pub use metatorio_sparse::{AIndexMap, AIndexSet, CompensatedSum, Sparse};
+
+/// User-defined row or column identity on the solver's public boundary.
+pub trait IndexKey: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static {}
+impl<T> IndexKey for T where
+    T: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static
+{
+}

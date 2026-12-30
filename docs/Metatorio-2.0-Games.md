@@ -48,7 +48,7 @@ cargo run --locked -p metatorio-headless --no-default-features --features dsp,fo
 | Factorio 加浏览和边际 | `browse`、`catalog` 与 `marginals`，并保留该游戏的基础规划 | 其它游戏、网络与布局 |
 | DSP、Foundry 与模型目录 | 三个加载器均有 `marginals`，其中 DSP 有 `catalog` 检索 | Factorio 和网络 |
 
-[产品装配](../crates/metatorio-bundle/Cargo.toml)中的 `browser`、`network` 和 `marginals` 仅转发给已启用且提供此功能的游戏。`recommend` 与 `insights` 目前只在选了 Factorio 时生效。只打开工具开关不安装游戏。`dsp-tools` 是为 DSP 选择编辑器、浏览、网络和价格的组合。`dsp-logistics` 独立安装物流扩展及其自身的操作。`blueprint` 仍是附带 Factorio 的布局组合，另一种游戏有 `foundry-layout`。`catalog` 作为构建选项是一个独立活动目录加载器，和两个游戏同名的目录查询能力分属不同命名空间。
+[产品装配](../crates/metatorio-bundle/Cargo.toml)中的 `browser`、`network` 和 `marginals` 仅转发给已启用且提供此功能的游戏。`recommend` 与 `insights` 目前只在选了 Factorio 时生效。只打开工具开关不安装游戏。`dsp-tools` 是为 DSP 选择编辑器、浏览、网络和价格的组合。`dsp-logistics` 独立安装物流扩展及其自身的操作。`foundry-layout` 为 Foundry 提供独立的布局服务。`catalog` 作为构建选项是一个独立活动目录加载器，和两个游戏同名的目录查询能力分属不同命名空间。
 
 [Factorio 游戏包](../crates/metatorio-factorio/src/lib.rs)与 [DSP 游戏包](../crates/metatorio-dsp/src/lib.rs)都提供 `install(&mut App)`。前者把运行时、可选工具、本地生产清单与项目检查器的装配留在游戏侧。自建程序可以仅依赖该游戏包和 `metatorio-games`，不需要桌面、工作区、脚本或其它游戏。宿主如果希望自己决定每个提供者，也可以直接使用单独的契约与实现。Rust 编译时选择、安装时选择、运行时偏好缺一不可。禁用已安装的实现不会减少二进制依赖。
 
@@ -165,7 +165,7 @@ cargo run --locked -p metatorio-runtime --no-default-features --features microlp
 
 ### 组装不同的 Factorio 产品
 
-例如基础 LP 加一个推荐器，无须注册规划、网络和蓝图。选定 LP 后端的 Cargo 特性由宿主开启。
+例如基础 LP 加一个推荐器，无须安装网络分区或布局算法。Factorio 的候选生成属于游戏自身的规划能力。选定 LP 后端的 Cargo 特性由宿主开启。
 
 ```rust
 use ecs_app::App;
@@ -182,7 +182,7 @@ fn install() -> Result<Games, String> {
 }
 ```
 
-要用自己的实现，把最后一个 `add` 换成 `.add(metatorio_runtime::suggestion::install_service).add(my_recommender)`。参照[第三方推荐回归](../crates/metatorio-runtime/tests/recommendations.rs)注册 `Provider::new::<Recommendations>`，该用例只使用契约和真实工程。按同样方式，`factorio::network::install_service` 与 `metatorio_network::install_providers` 可以分别选择，`metatorio_network::install` 一次安装两者。浏览契约由 `metatorio_browser::install_service` 安装，内置实现另外开启 `details`。蓝图注册见[物理契约](Metatorio-2.0-Blueprint.md)。
+要用自己的实现，把最后一个 `add` 换成 `.add(metatorio_runtime::suggestion::install_service).add(my_recommender)`。参照[第三方推荐回归](../crates/metatorio-runtime/tests/recommendations.rs)注册 `Provider::new::<Recommendations>`，该用例只使用契约和真实工程。网络分析由 `metatorio_runtime::factorio::network::install_service` 安装操作，`metatorio_factorio_network::install_providers::<Network>` 提供两种可选实现。第三方只需读取 [Factorio 求解结果](../crates/metatorio-factorio-output/src/lib.rs)，无需链接整个 Runtime 来实现算法。浏览契约由 `metatorio_browser::install_service` 安装，内置实现另外开启 `details`。旧版 Factorio 蓝图服务已经[退役](Metatorio-2.0-Blueprint.md)。
 
 需要完整桌面组合时使用 [metatorio_bundle::BUNDLED](../crates/metatorio-bundle/src/lib.rs)。`BUNDLED.install()?` 用编译时的清单，`AppState::configured(BUNDLED)` 读取用户的宿主配置。宿主完全自建时用 `metatorio_extensions::Extensions::assemble(app)?`，`AppState::with_extensions(extensions)` 直接接收结果。读取含规则副本的 dump 要使用该安装的目录步骤，不能把另一个安装缓存的私有列当成本次插件的产物。
 

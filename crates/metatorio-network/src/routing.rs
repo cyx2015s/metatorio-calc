@@ -2,7 +2,7 @@
 //! Estimate one such pairing by proportional mixing. Do not mix distinct
 //! grades before the actual transfer that makes them interchangeable.
 use crate::{FlowEdge, Graph, Node, Role};
-use metatorio_solver::{AIndexMap, CompensatedSum};
+use metatorio_sparse::{AIndexMap, CompensatedSum};
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt::Debug,

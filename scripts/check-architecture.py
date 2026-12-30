@@ -53,6 +53,7 @@ DEFAULTS = DSP | FOUNDRY | packages("bundle factorio") | PROVIDERS
 # forbidden transitive packages or package/feature pairs. The optional last
 # set asserts positive wiring: a disconnected switch must not pass as lean.
 CHECKS = [
+    ("sparse", "*", LIBRARY | MATH | ADAPTERS | FACTORIO | SCRIPTS | packages("forms games json tasks")),
     ("json", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games tasks")),
     ("tasks", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games json")),
     ("forms", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("games")),
@@ -77,13 +78,15 @@ CHECKS = [
     # one game. The physical Factorio handoff does not solve or load files.
     ("insights", "*", LIBRARY | ADAPTERS | FACTORIO | BACKENDS | packages("network forms production")),
     ("foundry", "", BACKENDS | packages("insights")),
-    ("network", "*", LIBRARY | ADAPTERS | FACTORIO | BACKENDS | packages("forms games production")),
+    ("network", "*", LIBRARY | ADAPTERS | FACTORIO | MATH | packages("forms games"), packages("sparse")),
     ("factorio-output", "*", LIBRARY | MATH | ADAPTERS | PROVIDERS | packages("runtime network games")),
+    ("factorio-network", "*", LIBRARY | MATH | ADAPTERS | (PROVIDERS - packages("factorio-network"))
+     | packages("runtime extensions"), packages("network factorio-output")),
     ("runtime", "*", LIBRARY | ADAPTERS | PROVIDERS | packages("extensions network")),
     # The product assembles siblings. No algorithm needs another provider
     # to define its inputs, or to supply a convenient configuration default.
     *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)))
-      for name in ("factorio-insights", "factorio-network", "recommend", "factorio-browser")),
+      for name in ("factorio-insights", "recommend", "factorio-browser")),
     ("factorio-browser", None, LIBRARY | BACKENDS),
     ("browser", "*", LIBRARY | MATH | ADAPTERS | FACTORIO | packages("network insights forms")),
     ("factorio", "", LIBRARY | ADAPTERS | BACKENDS | PROVIDERS | SCRIPTS, packages("runtime")),

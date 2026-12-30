@@ -1,6 +1,5 @@
-//! A load witness checks the minimum physical imports, which can differ from
-//! what a non-strict LP bought. Metered activity must match the LP before that
-//! substitution, including the split into positive and negative columns.
+//! Follow assigned fuel from the solved machines to the factory boundary.
+//! A supply budget meters what was bought, even when less is burnt.
 use super::*;
 use metatorio_core::FusionReactorMechanic;
 
@@ -29,12 +28,11 @@ fn audit(
     factory: FactoryDocument,
     usages: &[f64],
     draws: Option<&[(u64, f64)]>,
-    carbon: f64,
-    wood: f64,
+    consumption: &[(&str, f64)],
 ) -> Result<(), String> {
     let rt = runtime(store, vec![factory]);
     let snap = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
-    let (result, game) = snap.solve_with_environment().unwrap();
+    let result = metatorio_runtime::solve_snapshot(&snap).unwrap();
     check(&result, usages);
     let SolveStatus::Solved { mechanics, .. } = &result.status else {
         unreachable!()
@@ -54,16 +52,27 @@ fn audit(
         }
     }
 
-    let answer = snap.delivery(&result, &game)?;
-    answer.factory.loads.check(&[], &mut |flow| {
-        if flow == &item(CARBON) {
-            Some(carbon)
-        } else if flow == &item("wood") {
-            Some(wood)
-        } else {
-            None
-        }
-    })
+    let answer = snap.delivery(&result)?;
+    for &(name, burned) in consumption {
+        let key = item(name);
+        let purchased = snap
+            .frame()
+            .budgets
+            .iter()
+            .zip(usages)
+            .find_map(|(budget, &amount)| match &budget.metric {
+                Indicator::Supply(resource) if resource.flow == key => Some(amount),
+                _ => None,
+            })
+            .expect("fuel purchase budget");
+        let port = answer.settlement.get(&key).expect("metered fuel");
+        near(-port.solved.unwrap_or_default(), burned);
+        near(port.exchange.purchase, purchased);
+        near(port.exchange.surplus, purchased - burned);
+        near(port.exchange.open_input, 0.);
+        near(port.exchange.disposal, 0.);
+    }
+    Ok(())
 }
 
 #[test]
@@ -85,8 +94,7 @@ fn multiple_draws_do_not_repeat_the_machine_or_its_energy_input() {
         f,
         &[0.3, 0.01, 0.025, 1.385],
         Some(&[(26, 25_000.), (27, 50_000.)]),
-        0.01,
-        0.025,
+        &[(CARBON, 0.01), ("wood", 0.025)],
     )
     .unwrap();
 }
@@ -96,19 +104,17 @@ fn extra_imports_cannot_be_credited_as_nominal_emissions() {
     let mut data = raw();
     data["item"][CARBON]["fuel_emissions_multiplier"] = json!(0.);
     let mut f = anonymous(2, 0., false);
-    // The LP discards 0.01 of the 0.04 it bought. The boundary supplies
-    // only the 0.03 actually burned. A nominal 0.2/s would hide the gap.
+    // The LP discards 0.01 of the 0.04 it bought. Only 0.03 is burnt.
+    // Charging nominal emissions of 0.2/s would hide the extra purchase.
     f.budgets.push(joint(0.04, [Measure::NetOutput(air())]));
-    let reason = audit(
+    audit(
         PrototypeStore::load(&data).unwrap(),
         f,
         &[0., 0.04, 0.04],
         Some(&[(26, 75_000.)]),
-        0.03,
-        0.,
+        &[(CARBON, 0.03)],
     )
-    .unwrap_err();
-    assert!(reason.contains("按蓝图外供重算"), "{reason}");
+    .unwrap();
 }
 
 #[test]
@@ -117,7 +123,14 @@ fn explicit_and_fully_neutral_loads_preserve_their_own_rates() {
     explicit
         .budgets
         .push(joint(0.73, [Measure::NetOutput(air())]));
-    audit(fixture(), explicit, &[0.7, 0.03, 0.73], None, 0.03, 0.).unwrap();
+    audit(
+        fixture(),
+        explicit,
+        &[0.7, 0.03, 0.73],
+        None,
+        &[(CARBON, 0.03)],
+    )
+    .unwrap();
 
     let mut neutral = anonymous(2, 0.2, true);
     neutral.budgets[1].max = Some(0.);
@@ -129,8 +142,7 @@ fn explicit_and_fully_neutral_loads_preserve_their_own_rates() {
         neutral,
         &[0.2, 0., 0.0375, 0.2],
         Some(&[]),
-        0.,
-        0.0375,
+        &[(CARBON, 0.), ("wood", 0.0375)],
     )
     .unwrap();
 }
@@ -189,8 +201,7 @@ fn fusion_gross_emissions_split_by_draw_and_recover_a_cancelled_pollutant() {
         f,
         &[0.5, 0.4, 0.5, 5.4],
         Some(&[(26, 1_000_000.)]),
-        0.4,
-        0.5,
+        &[(CARBON, 0.4), ("wood", 0.5)],
     )
     .unwrap();
 }

@@ -279,10 +279,14 @@ pub(super) fn solve_frame(
 }
 
 impl ProjectSnapshot {
+    fn stamp_report(&self, report: &mut crate::solve::SolveDiagnostics) {
+        report.source = Some(self.version());
+        report.context_generation = Some(self.context_generation);
+    }
+
     pub(super) fn stamp(&self, mut result: SolveResult) -> SolveResult {
         result.revision = self.revision;
-        result.report.accessibility_epoch = self.accessibility_epoch;
-        result.report.context_generation = Some(self.context_generation);
+        self.stamp_report(&mut result.report);
         result
     }
 }
@@ -401,8 +405,7 @@ impl UniverseInput<'_> {
         let session = &inputs.edit_sessions.universe;
         let stamp = |mut result: UniverseSolveResult| {
             result.revision = inputs.revision;
-            result.report.accessibility_epoch = inputs.accessibility_epoch;
-            result.report.context_generation = Some(inputs.context_generation);
+            inputs.stamp_report(&mut result.report);
             result
         };
         let restored;

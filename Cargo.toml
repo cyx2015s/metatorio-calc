@@ -5,6 +5,7 @@ members = [
     "vendor/ecs-app",
     "crates/metatorio-tasks",
     "crates/metatorio-reachability",
+    "crates/metatorio-sparse",
     "crates/metatorio-solver",
     "crates/metatorio-production",
     "crates/metatorio-games",
@@ -50,6 +51,9 @@ soplex-sys = { path = "vendor/soplex-sys" }
 [profile.dev.package.metatorio-production]
 opt-level = 3
 
+[profile.dev.package.metatorio-sparse]
+opt-level = 3
+
 [profile.dev.package.metatorio-solver]
 opt-level = 3
 
@@ -60,6 +64,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-sparse = { path = "crates/metatorio-sparse" }
 metatorio-reachability = { path = "crates/metatorio-reachability" }
 metatorio-browser = { path = "crates/metatorio-browser" }
 metatorio-factorio-browser = { path = "crates/metatorio-factorio-browser" }

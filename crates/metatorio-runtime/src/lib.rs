@@ -13,7 +13,7 @@
 pub mod analysis;
 pub mod auto_plan;
 pub mod beacon_strategy;
-pub mod boundary;
+mod boundary;
 #[cfg(feature = "highs")]
 pub mod column_gen;
 mod delivery;

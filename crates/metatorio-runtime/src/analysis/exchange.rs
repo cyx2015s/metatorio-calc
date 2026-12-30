@@ -344,7 +344,7 @@ fn attach(
 /// costs belong to the objective, but only real purchases enter external
 /// cost. Private rows use a sparse transpose instead of a factory scan per
 /// row. The model is solved in full with no candidate generation or writeback.
-/// Do not publish this report as the factory's own solve or blueprint.
+/// Do not publish this report as the factory's own solution.
 pub fn solve(
     snapshot: &SolveSnapshot,
     program: &Program<String, String>,

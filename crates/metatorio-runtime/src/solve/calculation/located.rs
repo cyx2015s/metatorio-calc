@@ -115,10 +115,7 @@ fn compare(rt: &Runtime, result: &UniverseSolveResult, expected: f64) {
         result.report.context_generation,
         Some(current.context_generation)
     );
-    assert_eq!(
-        result.report.accessibility_epoch,
-        current.accessibility_epoch
-    );
+    assert_eq!(result.report.source, Some(current.version()));
     assert_eq!(result.project, P);
     assert_eq!(result.universe, U);
     assert_eq!(result.status, cold(&current));

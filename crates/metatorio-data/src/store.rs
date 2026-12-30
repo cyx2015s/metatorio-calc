@@ -29,8 +29,8 @@ pub use unlocks::RecipeUnlocks;
 mod pollutants;
 pub use force::{ForceRules, Retired, ScriptedBeacon};
 
-pub type AIndexMap<K, V> = indexmap::IndexMap<K, V, ahash::RandomState>;
 pub use crate::generated_components::prototype_groups::PrototypeGroup;
+pub use metatorio_sparse::AIndexMap;
 
 #[derive(Clone, Debug)]
 pub struct PrototypeIdentity {

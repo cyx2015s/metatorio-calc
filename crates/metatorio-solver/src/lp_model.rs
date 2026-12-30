@@ -1,6 +1,6 @@
 //! Optional algebraic notation. Compiles into the same checked sparse matrix
 //! as the direct row builder. No backend or game has its own expression AST.
-use crate::concept::AIndexMap;
+use crate::AIndexMap;
 use crate::matrix::{Bounds, Matrix};
 use crate::numerics::Sum;
 use std::ops::{Add, AddAssign, Mul, Sub, SubAssign};

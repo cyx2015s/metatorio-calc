@@ -4,7 +4,6 @@
 pub mod exchange;
 pub mod inspection;
 mod linear;
-mod loads;
 pub(crate) mod metrics;
 mod pricing;
 mod publication;
@@ -13,7 +12,6 @@ mod quotes;
 use crate::flow::FlowKey as Key;
 pub use crate::flow::Resource;
 pub use linear::{LinearIndicator, LinearTerm, Measure};
-pub(crate) use loads::SolvedLoads;
 pub use metrics::{Budget, Indicator};
 pub(crate) use metrics::{solve_candidate_budgets, solve_factory_budgets, solve_universe_budgets};
 pub use pricing::{

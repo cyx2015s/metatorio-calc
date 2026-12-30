@@ -49,13 +49,13 @@ Py 的 `vonix-upgrade` 选 `dermal` 后，`vonix-den-mk01-free` 是替换后的�
 
 价格是冻结最优方向后的局部价格。方向不确定时，前沿返回加权查询找到的支撑点，可能遗漏非凸区间里的其他有效点。报告提示这一限制，不给出相邻点的边际交换量，界面不连线。此时预算中的一次优化可能包含多个 LP 子问题。单元测试覆盖一条两端可达、中间直线不可达的前沿。
 
-## 自动规划、写回与蓝图
+## 自动规划与写回
 
 1. 没有任何目标或指标对排放定价时，受限主问题可消去分配列。类别守恒和地点仍须遵守原有兼容规则。固定配置重解时恢复物理分配。若以污染为直接目标，则[候选定价](../crates/metatorio-runtime/src/column_gen/pricing.rs)把该地点会参与计量的设备组完整放进初始矩阵，其他候选仍按需加列。初始代表、回边、空槽、品质、塔和禁用项都在测试范围。
 2. 当前受限主问题只接收能准确计算边际价格的预算。含其他物理指标的预算继续使用完整候选模型。显式污染目标同时遇到未定流向时，Runtime 回退到完整定向模型。直接调用仅提供列生成的底层接口会收到明确提示。受影响的高槽位设备组仍可能昂贵，没有用限制槽数改变可行域。
 3. 解码按地点、倍率、需求及真实来源分配，结果行的 `fuel_draws` 记录实际物品转换器 ID、功率与逐污染物的每秒修正。缺省表示普通组；空数组也有含义，该设备只可补入中性燃料。界面先将基础流量乘以求解用量，再叠加修正。分页报价也要包含排放约束的影子价格。辅助行不得出现在文件、公开报价、前沿紧约束、诊断或生成的绑定里。
 4. [转换依赖](../crates/metatorio-runtime/src/solve/support.rs)保留实际用到的温度等级或燃料出口所依赖的配置。写回先试紧凑方案，只在必要时恢复零负荷行并尝试逐个删除。达到的是逐项无法再删，并不承诺全局最少。前沿保留可重放证据，避免每个点都重新求解。
-5. [蓝图提取](../crates/metatorio-blueprint/src/extract/fuel/replay.rs)先预留指定分派，再对剩余负荷做兼容匹配。来源丢失、分配过量、类别不合或缺少燃尽物槽位会明确失败。未定义实际物品的抽象外供不能凭空指定有特殊倍率的燃料。提取校验说明的是蓝图物料和分配约束；实际游戏内的物流、启停和时间平均仍需单独验证。
+5. [负荷与供给对照](../crates/metatorio-runtime/tests/burner_pollution/loads.rs)检查分配来源、实际消耗、外购和剩余。显式燃料与分派燃料要分别核对。
 
 ## 为什么新增配方要检查燃料来源
 
@@ -81,7 +81,6 @@ Py 的 `vonix-upgrade` 选 `dermal` 后，`vonix-den-mk01-free` 是替换后的�
 ```powershell
 cargo test --locked -p metatorio-solver --no-default-features --features highs --lib analysis::exclusive
 cargo test --locked -p metatorio-runtime --no-default-features --features highs --test burner_generator --test burner_pollution
-cargo test --locked -p metatorio-blueprint --no-default-features --features highs --lib fuel_draws
 ```
 
 真实 Py 切片需要把 `METATORIO_TURD_DUMPS` 指向包含 `path1.json` 的输出目录并提供 `METATORIO_TURD_BASE`。用同一组可达性限制运行 `--test burner_pollution -- --ignored --nocapture`。这项验证只覆盖指定的路线和版本，其他 Py 规则和实机验证见 [TURD 报告](Metatorio-2.0-Py-TURD.md)。

@@ -8,7 +8,11 @@ use metatorio_games::Games;
 pub fn install(app: &mut App) {
     metatorio_runtime::factorio::install(app);
     #[cfg(feature = "network")]
-    metatorio_factorio_network::install(app);
+    {
+        use metatorio_runtime::factorio::network::{Network, install_service};
+        install_service(app);
+        metatorio_factorio_network::install_providers::<Network>(app);
+    }
     #[cfg(feature = "browser")]
     metatorio_factorio_browser::install(app);
     #[cfg(feature = "recommend")]
