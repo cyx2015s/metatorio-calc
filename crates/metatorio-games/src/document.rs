@@ -63,6 +63,28 @@ pub trait Document: Sized + Send + Sync + 'static {
         source: Source<'_>,
         selection: Self::Selection,
     ) -> Result<Self, String>;
+    /// Interactive hosts can retain installation-local resources, such as
+    /// native texture archives, for this session. The default reader simply
+    /// imports companion bytes. No document or remote request chooses a path.
+    fn open_directory(
+        games: &Games,
+        imports: &mut Slots<'_>,
+        document: &str,
+        root: &DataRoot,
+        selection: Self::Selection,
+    ) -> Result<Self, String> {
+        let bytes = Self::DIRECTORY.ok_or("该游戏没有目录导入器")?.read(root)?;
+        Self::open(
+            games,
+            imports,
+            Source {
+                document,
+                data: Some(&bytes),
+            },
+            selection,
+        )
+    }
+
     fn solve(&self, request: Self::Solve) -> Result<impl crate::Response, String>;
     /// Import repairs and approximation notices must be available without
     /// a solver, installed editor, or a call to the native writer.
@@ -148,6 +170,14 @@ impl Native {
     }
 }
 
+enum Origin<'a> {
+    Bytes(Source<'a>),
+    Directory {
+        document: &'a str,
+        root: &'a DataRoot,
+    },
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Reader {
     document: TypeId,
@@ -155,7 +185,7 @@ pub(super) struct Reader {
     directory: Option<DirectoryImport>,
     selection: fn(&Game) -> Value,
     arguments: fn() -> Value,
-    open: fn(&Games, &mut Slots<'_>, Source<'_>, &str) -> Result<Native, String>,
+    open: fn(&Games, &mut Slots<'_>, Origin<'_>, &str) -> Result<Native, String>,
     solve: fn(&Native, &str, bool) -> Encoded,
     save: Option<editing::Save>,
 }
@@ -229,12 +259,13 @@ impl Game {
             selection: D::selection_schema,
             arguments: schema::<D::Solve>,
             open: |games, imports, source, selection| {
-                Ok(Native::new(D::open(
-                    games,
-                    imports,
-                    source,
-                    arguments(selection)?,
-                )?))
+                let selection = arguments(selection)?;
+                Ok(Native::new(match source {
+                    Origin::Bytes(source) => D::open(games, imports, source, selection)?,
+                    Origin::Directory { document, root } => {
+                        D::open_directory(games, imports, document, root, selection)?
+                    }
+                }))
             },
             solve: |document, input, view| {
                 typed::<D>(document)?.solve(arguments(input)?)?.encode(view)
@@ -410,6 +441,42 @@ impl Games {
             (None, Some(_)) => return Err(format!("游戏 {game} 不接受附加数据")),
             _ => {}
         }
+        self.mount(index, reader, Origin::Bytes(source), selection)
+    }
+
+    /// The directory comes from a local picker or an explicit native argument.
+    /// It is never a field of a serialized [Source] or game request.
+    pub fn open_directory(
+        &self,
+        game: &str,
+        document: &str,
+        path: &std::path::Path,
+        selection: &str,
+    ) -> Result<Session, String> {
+        let index = self.game_index(game)?;
+        let reader = self.entries[index].document_reader()?;
+        let dir = reader
+            .directory
+            .ok_or_else(|| format!("游戏 {game} 不支持从本地目录导入"))?;
+        let root = DataRoot::new(path).map_err(|e| format!("{}无法打开，{e}", dir.label()))?;
+        self.mount(
+            index,
+            reader,
+            Origin::Directory {
+                document,
+                root: &root,
+            },
+            selection,
+        )
+    }
+
+    fn mount(
+        &self,
+        index: usize,
+        reader: Reader,
+        source: Origin<'_>,
+        selection: &str,
+    ) -> Result<Session, String> {
         let document = self.entries[index]
             .with_imports(|imports| (reader.open)(self, imports, source, selection))?;
         Ok(Session {

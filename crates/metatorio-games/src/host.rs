@@ -233,7 +233,7 @@ pub async fn open_local_game_document(
     } else {
         None
     };
-    open_game_document(
+    open_selected(
         destination,
         run_id,
         game,
@@ -251,11 +251,11 @@ pub async fn open_local_game_document(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| label.to_owned());
-            let bytes = match import {
-                Some(import) => import.import(&path)?,
-                None => std::fs::read(path).map_err(|e| format!("读取 {name} 失败：{e}"))?,
-            };
-            Ok(Some(Companion { name, bytes }))
+            if directory {
+                return Ok(Some(Chosen::Directory { name, path }));
+            }
+            let bytes = std::fs::read(path).map_err(|e| format!("读取 {name} 失败：{e}"))?;
+            Ok(Some(Chosen::File(Companion { name, bytes })))
         },
     )
     .await
@@ -270,6 +270,33 @@ pub async fn open_game_document(
     document: String,
     selection: String,
     pick: impl FnOnce(&str) -> Result<Option<Companion>, String> + Send + 'static,
+) -> Result<Option<GameDocumentTicket>, String> {
+    open_selected(
+        destination,
+        run_id,
+        game,
+        document,
+        selection,
+        move |label| pick(label).map(|file| file.map(Chosen::File)),
+    )
+    .await
+}
+
+enum Chosen {
+    File(Companion),
+    Directory {
+        name: String,
+        path: std::path::PathBuf,
+    },
+}
+
+async fn open_selected(
+    destination: OpenIn<'_>,
+    run_id: String,
+    game: String,
+    document: String,
+    selection: String,
+    pick: impl FnOnce(&str) -> Result<Option<Chosen>, String> + Send + 'static,
 ) -> Result<Option<GameDocumentTicket>, String> {
     let OpenIn {
         state,
@@ -303,12 +330,25 @@ pub async fn open_game_document(
             if token.is_cancelled() {
                 return Err(STALE.into());
             }
-            let source = Source {
-                document: &document,
-                data: file.as_ref().map(|f| f.bytes.as_slice()),
+            let open = |data| {
+                games.open(
+                    &game,
+                    Source {
+                        document: &document,
+                        data,
+                    },
+                    &selection,
+                )
             };
-            let native = games.open(&game, source, &selection)?;
-            Ok(Some((Arc::new(native), file.map(|f| f.name))))
+            let (native, name) = match file {
+                Some(Chosen::File(f)) => (open(Some(&f.bytes))?, Some(f.name)),
+                Some(Chosen::Directory { name, path }) => (
+                    games.open_directory(&game, &document, &path, &selection)?,
+                    Some(name),
+                ),
+                None => (open(None)?, None),
+            };
+            Ok(Some((Arc::new(native), name)))
         })
         .await?;
     let Some((session, data_name)) = opened else {

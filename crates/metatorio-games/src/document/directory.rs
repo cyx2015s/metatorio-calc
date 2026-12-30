@@ -1,5 +1,5 @@
-//! Import trusted, explicitly selected local game data. Only the resulting
-//! companion bytes enter a session. There is no filename field in Source,
+//! Import trusted, explicitly selected local game data. A reader may also
+//! retain local resources. There is no filename field in Source,
 //! the document, an MCP request, or the provider configuration.
 use std::{
     fs::File,
@@ -27,7 +27,11 @@ impl DirectoryImport {
     /// Hosts call this only for a path explicitly supplied by a local user.
     pub fn import(self, path: &Path) -> Result<Vec<u8>, String> {
         let root = DataRoot::new(path).map_err(|e| format!("{}无法打开，{e}", self.label))?;
-        (self.read)(&root)
+        self.read(&root)
+    }
+
+    pub(super) fn read(self, root: &DataRoot) -> Result<Vec<u8>, String> {
+        (self.read)(root)
     }
 }
 

@@ -72,5 +72,12 @@ fn imports_only_via_a_local_choice_and_exports_no_paths() {
     };
     assert!(run(root.to_str().unwrap().as_bytes()).is_err());
     run(&bytes).unwrap();
+    let session = games.open_directory("source", &text, root, "{}").unwrap();
+    assert_eq!(session.run(None, None, "{}").unwrap().result, true);
+    assert!(
+        games
+            .open_directory("source", &text, &root.join("Cargo.toml"), "{}")
+            .is_err()
+    );
     assert!(game::<false>().is_err());
 }
