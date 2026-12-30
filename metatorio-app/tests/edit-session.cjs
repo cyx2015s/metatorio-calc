@@ -38,7 +38,7 @@ async function editSession(page, projects) {
     });
     api.invoke = async (command, args) => {
       if (command === 'plugin:event|listen' && args.event === 'solve-result') return args.handler;
-      if (!['dispatch','sync_document','implicit_sources','universe_sources'].includes(command)) return fallback(command, args);
+      if (!['dispatch','sync_document','implicit_sources','universe_sources','effective_quality_limit'].includes(command)) return fallback(command, args);
       window.__layoutCalls.push({command, args});
       const response = await window.editSessionInvoke(JSON.stringify({command, args}));
       if ('Err' in response) throw response.Err;
@@ -47,4 +47,21 @@ async function editSession(page, projects) {
   }, first.Ok);
 }
 
-module.exports = {editSession};
+// Make a competing edit without counting it as a click in the current window.
+// Publish the host's actual deltas, including coalesced changes, to that window.
+async function peerEdit(page, ...messages) {
+  return page.evaluate(async messages => {
+    const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+    const before = runtime.captureEdit(messages[0].action.project);
+    let expected = before;
+    for (const message of messages) {
+      const reply = await window.editSessionInvoke(JSON.stringify({command:'dispatch', args:{expected, message}}));
+      if (!reply.Ok?.changed) throw Error(JSON.stringify(reply));
+      expected = {...expected, revision:reply.Ok.revision};
+    }
+    await runtime.refresh();
+    return before;
+  }, messages);
+}
+
+module.exports = {editSession, peerEdit};

@@ -5,7 +5,8 @@
 pub mod support;
 
 use metatorio_runtime::{
-    AppDocument, AppMessage, FactoryId, ProjectId, Runtime, document::ProjectDocument,
+    AppDocument, AppMessage, EditGuard, FactoryId, ProjectId, Runtime, ScopeAction,
+    analysis::AnalysisScope, document::ProjectDocument,
 };
 use metatorio_shell::{
     Host,
@@ -22,6 +23,10 @@ use std::{
 enum Request {
     SyncDocument {
         base: Option<u64>,
+    },
+    EffectiveQualityLimit {
+        expected: EditGuard,
+        target: Option<AnalysisScope>,
     },
     UniverseSources {
         request: app::PreviewRequest,
@@ -55,6 +60,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Request::SyncDocument { base } => {
                 serde_json::to_writer(&mut out, &app::sync_document(&host, base).await)?
             }
+            Request::EffectiveQualityLimit { expected, target } => serde_json::to_writer(
+                &mut out,
+                &app::effective_quality_limit(&host, expected, target).await,
+            )?,
             Request::UniverseSources { request } => {
                 serde_json::to_writer(&mut out, &app::universe_sources(&host, request).await)?
             }
@@ -68,6 +77,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     AppMessage::Factory { .. }
                         | AppMessage::Universe { .. }
                         | AppMessage::Settings { .. }
+                        | AppMessage::Edit {
+                            action: ScopeAction::LocalizeSettings { .. }
+                                | ScopeAction::InheritSettings { .. },
+                            ..
+                        }
                         | AppMessage::History(_)
                 ) {
                     return Err(

@@ -1,77 +1,91 @@
-// Exercise the actual Svelte controls and generated IPC calls. The fixture
-// supplies the next published snapshot separately from the expected command,
-// so it doesn't need a second implementation of Rust's settings reducer.
+// The same Rust workspace owns guard checks, scope inheritance, quality
+// references and history. Delayed reads test the WebView's publication order.
 const { withBrowser } = require('./browser-harness.cjs');
+const { editSession, peerEdit } = require('./edit-session.cjs');
 const { seed } = require('./mechanic-layout.cjs');
 const assert = require('node:assert/strict');
 
+async function openProjectPanel(page, url) {
+  await page.goto(url, { timeout: 60000 });
+  await page.getByRole('tab', { name: /^项目/ }).click({ timeout: 60000 });
+  page.setDefaultTimeout(9000);
+  await page.evaluate(async () => {
+    window.probe.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
+  });
+  return (name, root = page) => root.getByRole('button', { name, exact: true });
+}
+
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, url) => {
   const page = await browser.newPage({ viewport: { width: 1420, height: 880 } });
-  page.setDefaultTimeout(9000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await seed(page, 1);
   const local = [
     { field: 'time_scale', value: 'hours' },
     { field: 'all_accessible', value: false },
     { field: 'mining_productivity', value: 0.4 },
     { field: 'quality_limit', value: null },
   ];
-  await page.addInitScript(overrides => {
-    const document = window.__layoutDocument;
-    const project = document.projects[0];
-    Object.assign(project.settings, { solver: 'highs', major_quality: 'normal', reactor_neighbours: {} });
-    project.planning.alternative_count = null;
-    const f = project.factories[0];
-    f.name = '铸造';
-    project.factories.push({ ...structuredClone(f), id: 3, name: '精炼', mechanics: [] });
-    f.overrides = overrides;
-    project.universes = [{
-      id: 9, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [],
-      overrides: [{ field: 'time_scale', value: 'minutes' }],
-    }];
-    const probe = window.probe = { reads: [], writes: [], revision: 10, delayed: [],
-      limits: [], quality: 'legendary', game: 5 };
-    const history = { can_undo: false, can_redo: false };
+  const legendary = { Item: { id: 'iron-plate', quality: 'legendary' } };
+  await editSession(page, [
+    { id: 1, name: '继承', settings: {
+        time_scale: 'minutes', solver: 'highs', all_accessible: true, quality_limit: 'legendary',
+      },
+      planning: { alternative_count: null, preserve_existing_mechanics: false, machine_preferences: [], enumerate_modules: [] },
+      factories: [
+        { id: 2, name: '铸造', overrides: local, mechanics: [{ id: 1, enabled: true, mechanic: {
+          type: 'recipe', recipe: { id: 'iron-gear-wheel', quality: 'normal' },
+          machine: { id: 'assembling-machine-2', quality: 'normal' },
+        } }] },
+        { id: 3, name: '精炼' },
+      ],
+      universes: [{ id: 9, name: '星港', overrides: [{ field: 'time_scale', value: 'minutes' }] }],
+    },
+    // Old saves can reference grades above their stored limit. Seed them
+    // directly, since an actual edit can also persist the higher limit.
+    { id: 41, name: '旧品质', settings: { time_scale: 'seconds', major_quality: 'rare', quality_limit: 'normal', all_accessible: false },
+      factories: [{ id: 2, overrides: [{ field: 'quality_limit', value: null }],
+        targets: [{ id: 1, amount: 1, flow: legendary }] }],
+      universes: [{ id: 9, overrides: [{ field: 'quality_limit', value: 'rare' }],
+        targets: [{ id: 101, amount: 1, flow: { location: { kind: 'space' }, flow: legendary } }] }],
+    },
+    { id: 42, name: '普通品质', settings: { quality_limit: 'normal' }, factories: [{ id: 2 }] },
+    { id: 43, name: '移除品质', settings: { quality_limit: 'removed-quality' }, factories: [{ id: 2 }] },
+  ]);
+  await page.addInitScript(() => {
+    const probe = window.probe = { reads: [], writes: [], delayed: [], limits: [] };
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
-    window.__catalogSource = () => ({session:probe.session ?? 'scope', installation:probe.game});
+    // The stock dump has no finite repeated research. Give only its catalog
+    // row a finite display range to exercise the warning for old counts.
     const technologies = [
-      ['mining-productivity-3', '采矿产能 III', null],
-      ['lab-productivity-3', '实验室产能 III', 5],
-      ['single-3', '单次科技', 3],
+      ['mining-productivity-3', '采矿产能 III', 3, null],
+      ['physical-projectile-damage-3', '物理伤害 III', 3, 5],
+      ['mining-productivity-2', '单次科技', 2, 2],
     ];
-    const versions = () => {
-      const all = window.__scopeVersions(document);
-      // The productivity and accessibility edits reach the refinery and spaceport.
-      // The foundry overrides that field. Keep the same stamp as the first reply.
-      for (const row of all) {
-        if (row[0] === 1 && row[1].factory !== 2) row[2] = probe.inheritedSince ?? 0;
-      }
-      return all;
-    };
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'catalog_index') {
         const index = await base(cmd, args);
-        const entries = technologies.map(([name, localized_name, technology_max_level]) => ({
+        const entries = technologies.map(([name, localized_name, technology_base_level, technology_max_level]) => ({
           ...index.entries[0], kind: 'technology', icon_type: 'technology', name, localized_name,
-          technology_base_level: 3, technology_max_level,
+          technology_base_level, technology_max_level,
         }));
         return { ...index, entries: [...index.entries, ...entries] };
       }
-      if (cmd === 'sync_document') return {
-        ...window.__catalogFrame(), revision: probe.revision, history: { ...history },
-        inspection_catalog: probe.controls, context_generations: document.projects.map(p => [p.id, probe.game]),
-        dirty_projects: [], project_paths: [], offline_generations: [],
-        solve_generations: versions(),
-        update: { kind: 'full', document: structuredClone(document) },
-      };
+      if (cmd === 'sync_document' && probe.oldGame) {
+        const reply = await base(cmd, args);
+        for (const row of reply.context_generations) if (row[0] === 41) row[1]++;
+        return reply;
+      }
       if (cmd === 'effective_quality_limit') {
-        probe.limits.push(structuredClone(args));
-        const result = probe.quality;
-        if (probe.holdLimit) {
-          probe.holdLimit = false;
+        probe.limits.push(args);
+        // Only the superseded game uses a synthetic reply. Every current
+        // limit, including the result that wins the race, comes from Rust.
+        const hold = probe.holdLimit;
+        probe.holdLimit = false;
+        const result = probe.oldGame ? 'legendary' : await base(cmd, args);
+        if (hold) {
           await new Promise(resolve => { probe.releaseLimit = resolve; });
         }
+        probe.resolved = args;
         return result;
       }
       if (['accessibility', 'milestones_ordered', 'productivity'].includes(cmd)) {
@@ -84,42 +98,32 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         if (probe.hold === id) await new Promise(resolve => probe.delayed.push(resolve));
         return result;
       }
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{
-        project: 1, universe: 9, revision: probe.revision, report: { context_generation: 5 },
-        status: {status: 'solved', cost: 0, mechanics: [], flows: [] },
-      }};
-      const message = args?.message;
-      if (cmd !== 'dispatch') return base(cmd, args);
-      const action = message.action?.action;
-      const ownership = message.scope === 'edit' && (action['localize-settings'] || action['inherit-settings']);
-      if (!ownership && !['settings', 'inspection', 'history'].includes(message.scope)) return base(cmd, args);
-      probe.writes.push(structuredClone(args));
-      const next = probe.next;
-      probe.next = null;
-      if (!next) throw Error('unexpected settings write');
-      if (next.hold) await new Promise(resolve => { probe.release = resolve; });
-      if (next.reject) throw typeof next.reject === 'string' ? Error(next.reject) : next.reject;
-      if (next.settings) Object.assign(project.settings, next.settings);
-      if (next.planning) Object.assign(project.planning, next.planning);
-      if (next.local) f.overrides = next.local;
-      if (next.universe) project.universes[0].overrides = next.universe;
-      for (const [scope, settings] of Object.entries(next.inspections ?? {})) {
-        ({ project, factory: f, universe: project.universes[0] })[scope].inspection_settings = settings;
+      if (cmd === 'solve_scope' && 'universe' in args.target) {
+        const guard = probe.runtime.captureEdit(args.project);
+        return {session:guard.session,scope:'universe',result:{
+          project:args.project, universe:args.target.universe, revision:guard.revision,
+          report: {context_generation:guard.context_generation},
+          status: {status:'solved', cost:0, mechanics:[], flows:[]},
+        }};
       }
-      Object.assign(history, next.history);
-      return { history: { ...history }, changed: true, revision: ++probe.revision, created: {}, commands: [] };
+      if (cmd !== 'dispatch') return base(cmd, args);
+      const call = JSON.parse(JSON.stringify(args));
+      probe.writes.push(call);
+      try {
+        if (probe.fail) {
+          probe.fail = false;
+          throw { code: 'save-failed', message: '拒绝保存该工厂的偏好' };
+        }
+        const reply = await base(cmd, args);
+        call.receipt = { changed: reply.changed, revision: reply.revision };
+        return reply;
+      } catch (error) {
+        call.error = error.code ?? error.message;
+        throw error;
+      }
     };
-  }, local);
-  await page.goto(url, { timeout: 60000 });
-  const projectTab = page.getByRole('tab', { name: /^项目/ });
-  // Vite compiles the Svelte page after the HTML response on a cold start.
-  await projectTab.waitFor({ timeout: 60000 });
-  await projectTab.click();
-  await page.evaluate(async () => {
-    const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
-    window.probe.runtime = runtime;
   });
-  const button = (name, root = page) => root.getByRole('button', { name, exact: true });
+  const button = await openProjectPanel(page, url);
   const scale = page.locator('#time-scale');
   const active = () => page.locator('.scale-btn[aria-pressed=true]').innerText();
   const settings = (target, action) => ({ scope: 'settings', action: { project: 1, target, action } });
@@ -132,17 +136,33 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     })), { key, ...modifiers });
     assert.ok(unhandled, 'IME must keep its ' + key + ' key');
   };
-  const write = async (snapshot, run, message, guard = {}) => {
-    const revision = await page.evaluate(next => {
-      window.probe.next = next;
-      return window.probe.revision;
-    }, snapshot);
+  const guard = () => page.evaluate(() => {
+    const { runtime } = window.probe;
+    return runtime.captureEdit(runtime.selectedProjectId);
+  });
+  const project = () => page.evaluate(() => window.probe.runtime.document.projects.find(p => p.id === 1));
+  const overrides = async (universe = false) => {
+    const p = await project();
+    const owner = universe ? p.universes[0] : p.factories[0];
+    return Object.fromEntries(owner.overrides.map(({ field, value }) => [field, value]));
+  };
+  const write = async (run, message, { draft, failure } = {}) => {
+    const before = await guard();
+    const saved = failure && await project();
     await run();
-    await page.waitForFunction(() => !window.probe.runtime.busy && !window.probe.next);
+    await page.waitForFunction(() => window.probe.writes.length && !window.probe.runtime.busy);
     const calls = await page.evaluate(() => window.probe.writes.splice(0));
-    const expected = message.scope === 'history' ? { session: 'scope', revision }
-      : { session: 'scope', revision, project: 1, context_generation: 5, ...guard };
-    assert.deepEqual(calls, [{ message, expected }]);
+    const expected = message.scope === 'history'
+      ? { session: before.session, revision: before.revision } : draft ?? before;
+    if (failure) {
+      assert.deepEqual(calls, [{ message, expected, error: failure }]);
+      assert.deepEqual(await guard(), before);
+      assert.deepEqual(await project(), saved);
+    } else {
+      const receipt = { changed: true, revision: before.revision + 1 };
+      assert.deepEqual(calls, [{ message, expected, receipt }]);
+      assert.equal((await guard()).revision, receipt.revision);
+    }
   };
 
   // Project mode is independent of what is currently being solved.
@@ -164,11 +184,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const before = await signatures();
   assert.ok(before.previews > 0);
   assert.deepEqual(before.values, [0.4, 0, 0]);
-  await page.evaluate(async () => {
-    window.__layoutDocument.projects[0].settings.mining_productivity = 0.6;
-    window.probe.inheritedSince = ++window.probe.revision;
-    await window.probe.runtime.refresh();
-  });
+  await peerEdit(page, settings(null, { 'set-value': { field: 'mining_productivity', value: 0.6 } }));
   const after = await signatures();
   assert.deepEqual(after.values, [0.4, 0.6, 0.6]);
   assert.equal(after.previews, before.previews);
@@ -177,7 +193,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     assert.notEqual(after.keys[scope][0], before.keys[scope][0]);
     assert.notEqual(after.keys[scope][1], before.keys[scope][1]);
   }
-  await write({ settings: { time_scale: 'seconds' } }, () => scale.selectOption('seconds'),
+  await write(() => scale.selectOption('seconds'),
     settings(null, { 'set-value': { field: 'time_scale', value: 'seconds' } }));
   assert.equal(await active(), '/h');
   assert.equal(await scale.inputValue(), 'seconds');
@@ -195,20 +211,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await badge('可达');
   // With filtering enabled the same icon must use the project lookup.
   // Two hover cards can share it without poisoning the factory's cache.
-  await page.evaluate(async () => {
-    window.__layoutDocument.projects[0].settings.all_accessible = false;
-    window.probe.inheritedSince = ++window.probe.revision;
-    await window.probe.runtime.refresh();
-  });
+  await peerEdit(page, settings(null, { 'set-value': { field: 'all_accessible', value: false } }));
   await badge('可达');
   await badge('可达');
   assert.equal(await page.evaluate(() =>
     window.probe.reads.filter(read => read.cmd === 'accessibility' && read.target === null).length), 1);
   await button('当前工厂').click();
   assert.equal(await scale.inputValue(), 'hours');
-  await qualityHint.filter({ hasText: /已有引用.*传说/ }).waitFor();
+  await page.waitForFunction(() => window.probe.limits.at(-1)?.target?.factory === 2);
   assert.deepEqual(await page.evaluate(() => window.probe.limits.at(-1)), {
-    expected: { session: 'scope', project: 1, revision: 13, context_generation: 5 }, target: { factory: 2 },
+    expected: await guard(), target: { factory: 2 },
   });
   assert.equal(await page.locator('#quality-limit').inputValue(), '');
   assert.equal(await page.getByLabel('采矿产能加成百分比').inputValue(), '40');
@@ -232,27 +244,31 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await choose('线性规划后端');
   await choose('机器偏好');
   const fields = ['solver', 'machine_preferences'];
-  const copied = [...local, { field: 'solver', value: 'highs' }, { field: 'machine_preferences', value: [] }];
-  await write({ local: copied }, () => button('复制当前值 (2)').click(),
+  const initial = Object.fromEntries(local.map(({field, value}) => [field, value]));
+  await write(() => button('复制当前值 (2)').click(),
     ownership({ factory: 2 }, { 'localize-settings': { fields } }));
+  assert.deepEqual(await overrides(), { ...initial, solver: 'highs', machine_preferences: [] });
   await choose('线性规划后端');
   await choose('机器偏好');
-  await write({ local }, () => button('恢复继承 (2)').click(),
+  await write(() => button('恢复继承 (2)').click(),
     ownership({ factory: 2 }, { 'inherit-settings': { fields } }));
+  assert.deepEqual(await overrides(), initial);
   await page.setViewportSize({ width: 1420, height: 880 });
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
 
-  const edited = local.map(o => o.field === 'time_scale' ? { ...o, value: 'minutes' } : o);
-  await write({ local: edited }, () => scale.selectOption('minutes'),
+  await write(() => scale.selectOption('minutes'),
     factory({ 'set-value': { field: 'time_scale', value: 'minutes' } }));
   assert.equal(await active(), '/m');
-  const marks = [...edited, { field: 'milestones', value: [] }];
-  await write({ local: marks }, () => button('设置默认里程碑').click(), factory('set-default-milestones'));
+  await write(() => button('设置默认里程碑').click(), factory('set-default-milestones'));
+  const marks = (await overrides()).milestones;
+  assert.ok(marks.length > 0, 'the installed game supplies the default science packs');
+  assert.deepEqual((await project()).settings.milestones, []);
   await button('编辑规划偏好…').click();
   const prefs = page.locator('.prefs-modal');
   const preserve = prefs.getByLabel('保留已有机制', { exact: true });
-  await write({ reject: '拒绝保存该工厂的偏好' }, () => preserve.click(),
-    factory({ 'set-value': { field: 'preserve_existing_mechanics', value: true } }));
+  await page.evaluate(() => window.probe.fail = true);
+  await write(() => preserve.click(), factory({ 'set-value': { field: 'preserve_existing_mechanics', value: true } }),
+    { failure: 'save-failed' });
   assert.equal(await preserve.isChecked(), false);
   const count = prefs.locator('#alt-count');
   const countLabel = prefs.locator('label[for=alt-count]');
@@ -261,16 +277,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.match(await countLabel.innerText(), /跟随项目/);
   assert.equal(await count.inputValue(), '');
   assert.equal(await count.getAttribute('placeholder'), '不限机型');
-  const override = value => [...marks, { field: 'alternative_count', value }];
   const countEdit = value => ({ 'set-value': { field: 'alternative_count', value } });
   const fillCount = async value => {
     await count.fill(String(value ?? ''));
     await count.blur();
   };
   const setCount = async value => {
-    const local = override(value);
-    await write({ local }, () => fillCount(value), factory(countEdit(value)));
-    return local;
+    await write(() => fillCount(value), factory(countEdit(value)));
+    assert.equal((await overrides()).alternative_count, value);
   };
   await setCount(2);
   assert.match(await countLabel.innerText(), /本地覆盖/);
@@ -286,28 +300,24 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   // Another editor publishes 5 while this user is clearing 2. Keep the
   // original focus guard, then restore the new authoritative value.
   await count.fill('');
-  const prior = await page.evaluate(async overrides => {
-    const probe = window.probe;
-    const before = probe.revision++;
-    window.__layoutDocument.projects[0].factories[0].overrides = overrides;
-    await probe.runtime.refresh();
-    return before;
-  }, override(5));
+  const prior = await peerEdit(page, factory(countEdit(5)));
   assert.equal(await count.inputValue(), '');
-  await write({ reject: { code: 'stale-edit', message: '偏好已更改' } },
-    () => count.blur(), factory(countEdit(null)), { revision: prior });
+  await write(() => count.blur(), factory(countEdit(null)), { draft: prior, failure: 'stale-edit' });
   assert.equal(await count.inputValue(), '5');
-  await write({ local: override(null) }, async () => {
+  assert.equal((await overrides()).alternative_count, 5);
+  await write(async () => {
     await count.fill('');
     await compose(count, 'Enter');
     assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
     await count.press('Enter');
   }, factory(countEdit(null)));
+  assert.equal((await overrides()).alternative_count, null);
   assert.match(await summary.innerText(), /每项操作不限机型/);
   assert.match(await countLabel.innerText(), /本地覆盖/);
 
   await button('项目默认', prefs).click();
-  await write({ planning: { alternative_count: 7 } }, () => fillCount(7), settings(null, countEdit(7)));
+  await write(() => fillCount(7), settings(null, countEdit(7)));
+  assert.equal((await project()).planning.alternative_count, 7);
   assert.match(await summary.innerText(), /自动补选至 7 种机型/);
   await button('当前工厂', prefs).click();
   assert.equal(await count.inputValue(), '');
@@ -316,20 +326,23 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
   await choose(await page.evaluate(async () =>
     (await import('/src/lib/runtime/project-settings.ts')).settingLabels.alternative_count));
-  await write({ local: marks }, () => button('恢复继承 (1)').click(),
+  await write(() => button('恢复继承 (1)').click(),
     ownership({ factory: 2 }, { 'inherit-settings': { fields: ['alternative_count'] } }));
+  assert.equal(Object.hasOwn(await overrides(), 'alternative_count'), false);
   assert.match(await summary.innerText(), /自动补选至 7 种机型/);
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
   await button('编辑规划偏好…').click();
   assert.equal(await count.inputValue(), '7');
   assert.match(await countLabel.innerText(), /跟随项目/);
-  const prefsLocal = await setCount(4);
+  await setCount(4);
   await button('完成', prefs).click();
   await button('项目默认').click();
   assert.equal(await scale.inputValue(), 'seconds');
   // A production shortcut showing an override must never rewrite the default.
-  await write({ local: [...local, ...prefsLocal.slice(local.length)] }, () => button('/h').click(),
+  await write(() => button('/h').click(),
     factory({ 'set-value': { field: 'time_scale', value: 'hours' } }));
+  assert.deepEqual(await overrides(), { ...initial, milestones: marks, alternative_count: 4 });
+  assert.equal((await project()).settings.time_scale, 'seconds');
   assert.equal(await scale.inputValue(), 'seconds');
 
   await button('当前工厂').click();
@@ -377,7 +390,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     return [r.accessibility[0].Item, r.orderedMilestones[0].node.Item, r.productivityInfo.mining];
   }), ['scope-9', 'mark-9', 9]);
   assert.equal(await scale.inputValue(), 'minutes');
-  await write({ universe: [{ field: 'time_scale', value: 'hours' }] }, () => scale.selectOption('hours'),
+  await write(() => scale.selectOption('hours'),
     settings({ universe: 9 }, { 'set-value': { field: 'time_scale', value: 'hours' } }));
   assert.equal(await active(), '/h');
 
@@ -393,24 +406,24 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.ok(await palette.isVisible());
   assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
   assert.equal(await active(), '/h');
-  await write({ universe: [{ field: 'time_scale', value: 'minutes' }] }, () => query.press('Enter'),
+  await write(() => query.press('Enter'),
     settings({ universe: 9 }, { 'set-value': { field: 'time_scale', value: 'minutes' } }));
   await palette.waitFor({ state: 'detached' });
   assert.equal(await active(), '/m');
   // An edit creates a local list. Dropping that list is an operation on the
   // universe itself, and must leave the separate time-scale override alone.
   const module = { id: 'speed-module-3', quality: 'rare' };
-  const minutes = [{ field: 'time_scale', value: 'minutes' }];
-  await write({ universe: [...minutes, { field: 'enumerate_modules', value: [module] }] },
-    () => page.evaluate(m => window.probe.runtime.addEnumeratedModule(m.id, m.quality), module),
+  await write(() => page.evaluate(m => window.probe.runtime.addEnumeratedModule(m.id, m.quality), module),
     settings({ universe: 9 }, { planning: { 'add-enumerated-module': { module } } }));
   const modules = () => page.evaluate(() => window.probe.runtime.selectedProject.planning.enumerate_modules);
   assert.deepEqual(await modules(), [module]);
+  assert.deepEqual(await overrides(true), { time_scale: 'minutes', enumerate_modules: [module] });
   await page.locator('summary').filter({ hasText: '管理继承' }).click();
   await choose('枚举插件');
-  await write({ universe: minutes }, () => button('恢复继承 (1)').click(),
+  await write(() => button('恢复继承 (1)').click(),
     ownership({ universe: 9 }, { 'inherit-settings': { fields: ['enumerate_modules'] } }));
   assert.deepEqual(await modules(), []);
+  assert.deepEqual(await overrides(true), { time_scale: 'minutes' });
   assert.equal(await active(), '/m');
   await button('项目默认').click();
   assert.equal(await scale.inputValue(), 'seconds');
@@ -420,17 +433,18 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     assert.ok(reads.some(r => r.cmd === cmd && r.target?.factory === 2));
     assert.ok(reads.some(r => r.cmd === cmd && r.target?.universe === 9));
   }
-  await checkResearchCounts(page, button, write, settings, minutes);
-  await checkQualityHint(page, button, qualityHint);
-  await checkInspectionSettings(page, button, write);
+  await checkResearchCounts(page, button, write, settings, project, overrides);
+  await checkQualityHint(page, button, qualityHint, guard);
+  await page.close();
+  await checkInspectionSettings(browser, url, errors);
   assert.deepEqual(errors, []);
   console.log('Scoped settings passed: overrides, project edits, inheritance, access, research counts, planning, implicit quality, plugin settings, history and stale replies.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
 
-async function checkResearchCounts(page, button, write, settings, minutes) {
+async function checkResearchCounts(page, button, write, settings, project, overrides) {
   // One research of mining-productivity-3 contributes 10%, not four applications.
   const mining = { tech: 'mining-productivity-3', level: 1 };
-  const finite = { tech: 'lab-productivity-3', level: 1 };
+  const finite = { tech: 'physical-projectile-damage-3', level: 1 };
   const set = (target, level) => settings(target, { 'set-infinite-tech-level': { level } });
   const pick = name => async () => {
     await page.getByTitle('选择可多次研究的科技并设置研究次数').click();
@@ -440,26 +454,22 @@ async function checkResearchCounts(page, button, write, settings, minutes) {
     await button(name, dialog).click();
     await dialog.waitFor({ state: 'detached' });
   };
-  await write({ settings: { infinite_levels: [mining] } }, pick('采矿产能 III'), set(null, mining));
-  await write({ settings: { infinite_levels: [mining, finite] } }, pick('实验室产能 III'), set(null, finite));
+  await write(pick('采矿产能 III'), set(null, mining));
+  await write(pick('物理伤害 III'), set(null, finite));
+  assert.deepEqual((await project()).settings.infinite_levels, [mining, finite]);
   const field = name => page.getByRole('spinbutton', { name: '研究次数：' + name, exact: true });
   const number = field('采矿产能 III');
   assert.equal(await number.inputValue(), '1');
-  assert.equal(await field('实验室产能 III').inputValue(), '1');
+  assert.equal(await field('物理伤害 III').inputValue(), '1');
   const range = page.getByText(/原型等级 3–5，共 3 次/);
   assert.doesNotMatch(await range.innerText(), /假设值/);
 
   // Old saved counts can exceed the prototype's range. Render them verbatim,
   // including after selecting the same tech again through the add control.
-  await page.evaluate(async () => {
-    const probe = window.probe;
-    window.__layoutDocument.projects[0].settings.infinite_levels[1].level = 8;
-    probe.inheritedSince = ++probe.revision;
-    await probe.runtime.refresh();
-  });
+  await peerEdit(page, set(null, { ...finite, level: 8 }));
   assert.match(await range.innerText(), /超出原型范围的假设值/);
-  await pick('实验室产能 III')();
-  assert.equal(await field('实验室产能 III').inputValue(), '8');
+  await pick('物理伤害 III')();
+  assert.equal(await field('物理伤害 III').inputValue(), '8');
   const enter = async text => { await number.fill(text); await number.blur(); };
   for (const text of ['-1', '0.5', '']) {
     await enter(text);
@@ -469,116 +479,161 @@ async function checkResearchCounts(page, button, write, settings, minutes) {
 
   await button('当前工厂').click();
   const zero = { ...mining, level: 0 };
-  const universe = [...minutes, { field: 'infinite_levels', value: [zero, { ...finite, level: 8 }] }];
-  const history = { can_undo: true, can_redo: false, focus: { project: 1, universe: 9 } };
-  await write({ universe, history }, () => enter('0'), set({ universe: 9 }, zero));
+  await write(() => enter('0'), set({ universe: 9 }, zero));
+  assert.deepEqual(await overrides(true), { time_scale: 'minutes', infinite_levels: [zero, { ...finite, level: 8 }] });
   assert.equal(await number.inputValue(), '0');
   await button('项目默认').click();
   assert.equal(await number.inputValue(), '1');
   await button('当前工厂').click();
-  await write({ universe: minutes, history: { ...history, can_redo: true } },
-    () => page.evaluate(() => window.probe.runtime.undo()), { scope: 'history', action: 'undo' });
+  await write(() => page.evaluate(() => window.probe.runtime.undo()), { scope: 'history', action: 'undo' });
+  assert.deepEqual(await overrides(true), { time_scale: 'minutes' });
+  assert.deepEqual((await project()).settings.infinite_levels, [mining, { ...finite, level: 8 }]);
   assert.equal(await number.inputValue(), '1');
   await button('项目默认').click();
 }
 
-async function checkQualityHint(page, button, hint) {
+async function checkQualityHint(page, button, hint, guard) {
   const limit = page.locator('#quality-limit');
   const latest = () => page.evaluate(() => window.probe.limits.at(-1));
-  const hold = () => page.evaluate(async () => {
-    const probe = window.probe;
-    delete probe.releaseLimit;
-    probe.holdLimit = true;
-    ++probe.revision; // Same visible document, but a new guard after a coalesced edit/undo.
-    await probe.runtime.refresh();
-  });
+  const select = id => page.evaluate(async id => {
+    const r = window.probe.runtime;
+    await r.selectProject(id);
+    await r.selectFactory(2);
+    r.editSettingsLocally(false);
+  }, id);
+  const setting = (target, field, value) => ({ scope: 'settings', action: {
+    project: 41, target, action: { 'set-value': { field, value } },
+  } });
+  const visibleReply = async () => {
+    await page.waitForFunction(() => window.probe.resolved === window.probe.limits.at(-1));
+    assert.deepEqual((await latest()).expected, await guard());
+  };
+  const hold = async (oldGame = false) => {
+    await page.evaluate(async oldGame => {
+      const probe = window.probe;
+      delete probe.releaseLimit;
+      probe.holdLimit = true;
+      if (oldGame) {
+        probe.oldGame = true;
+        await probe.runtime.refresh();
+      }
+    }, oldGame);
+    if (!oldGame) {
+      // Two coalesced metadata edits leave the same settings on screen.
+      await peerEdit(page, setting(null, 'time_scale', 'hours'), setting(null, 'time_scale', 'seconds'));
+    }
+    await page.waitForFunction(() => !!window.probe.releaseLimit);
+  };
   const release = () => page.evaluate(async () => {
     window.probe.releaseLimit();
     await new Promise(requestAnimationFrame);
   });
   await button('折叠左栏').click();
-  const revision = await page.evaluate(async () => {
-    const probe = window.probe, project = window.__layoutDocument.projects[0];
-    probe.limits = [];
-    project.settings.quality_limit = 'normal';
-    project.settings.major_quality = 'rare';
-    project.universes[0].overrides.push({ field: 'quality_limit', value: 'rare' });
-    project.universes[0].targets.push({ id: 101, amount: 1, flow: { location: { kind: 'space' },
-      flow: { Item: { id: 'iron-plate', quality: 'legendary' } } } });
-    probe.quality = 'rare';
-    ++probe.revision;
-    await probe.runtime.refresh();
-    return probe.revision;
-  });
+  await page.evaluate(() => { window.probe.limits = []; });
+  await select(41);
   assert.deepEqual(await page.evaluate(() => window.probe.limits), [], 'hidden rail does not query');
   await button('展开左栏').click();
-  const expected = { session: 'scope', project: 1, revision, context_generation: 5 };
+  const expected = await guard();
   await hint.filter({ hasText: /已有引用.*稀有/ }).waitFor();
   assert.deepEqual(await latest(), { expected, target: null });
   assert.equal(await limit.inputValue(), 'normal');
-  await page.evaluate(() => { window.probe.quality = 'legendary'; });
   await button('当前工厂').click();
+  await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
+  assert.deepEqual(await latest(), { expected, target: { factory: 2 } });
+  assert.equal(await limit.inputValue(), '');
+  await page.evaluate(() => window.probe.runtime.selectUniverse(9));
   await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
   assert.deepEqual(await latest(), { expected, target: { universe: 9 } });
   assert.equal(await limit.inputValue(), 'rare');
   assert.equal(await limit.getAttribute('aria-describedby'), 'quality-limit-hint');
 
   await hold();
-  await page.waitForFunction(() => !!window.probe.releaseLimit);
   assert.equal(await hint.count(), 0, 'no previous response while refreshing');
-  await page.evaluate(async () => {
-    const probe = window.probe;
-    window.__layoutDocument.projects[0].universes[0].targets = [];
-    probe.quality = 'rare';
-    ++probe.revision;
-    await probe.runtime.refresh();
-  });
+  // Removing the last reference may persist the old implicit limit. The
+  // user must be able to lower it explicitly after removing the target.
+  await peerEdit(page,
+    { scope: 'universe', action: { project: 41, universe: 9, action: { table: { target: { remove: { target: 101 } } } } } },
+    setting({ universe: 9 }, 'quality_limit', 'rare'));
+  await visibleReply();
   await release();
-  assert.equal((await latest()).expected.revision, revision + 2);
+  assert.equal(await limit.inputValue(), 'rare');
   assert.equal(await hint.count(), 0, 'a late reply must not override matching stored and effective limits');
-  await hold();
-  await page.waitForFunction(() => !!window.probe.releaseLimit);
+
+  await hold(true);
+  const previousGame = await guard();
   await page.evaluate(async () => {
-    const probe = window.probe;
-    ++probe.game; // Reload the game under the same context ID and revision.
-    probe.quality = 'legendary';
-    await probe.runtime.refresh();
+    window.probe.oldGame = false;
+    await window.probe.runtime.refresh();
   });
-  await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
+  await visibleReply();
   await release();
-  assert.equal((await latest()).expected.context_generation, 6);
-  assert.match(await hint.innerText(), /传说/);
+  const current = await guard();
+  assert.equal(current.revision, previousGame.revision);
+  assert.notEqual(current.context_generation, previousGame.context_generation);
+  assert.equal(await hint.count(), 0, 'an older game cannot restore a higher limit');
+
   await hold();
-  await page.waitForFunction(() => !!window.probe.releaseLimit);
-  await page.evaluate(async () => {
-    const probe = window.probe, doc = window.__layoutDocument;
-    const other = structuredClone(doc.projects[0]);
-    other.id = 42;
-    other.settings.major_quality = 'normal';
-    other.universes = [];
-    other.factories = [other.factories[1]];
-    doc.projects.push(other);
-    ++probe.revision;
-    probe.quality = 'normal';
-    await probe.runtime.refresh();
-    await probe.runtime.selectProject(other.id);
-  });
+  await select(42);
+  await visibleReply();
   await release();
   assert.equal((await latest()).expected.project, 42);
   assert.equal(await hint.count(), 0);
   assert.equal(await limit.inputValue(), 'normal');
-  await page.evaluate(async () => {
-    const probe = window.probe;
-    window.__layoutDocument.projects[1].settings.quality_limit = 'removed-quality';
-    ++probe.revision;
-    await probe.runtime.refresh();
-  });
+  await select(43);
   await hint.filter({ hasText: /当前数据中没有.*普通/ }).waitFor();
   assert.equal(await limit.inputValue(), 'removed-quality');
   assert.deepEqual(await page.evaluate(() => window.probe.writes), [], 'a quality read never edits old documents');
 }
 
-async function checkInspectionSettings(page, button, write) {
+// Only this standalone UI test needs a synthetic inspection plugin
+// with versioned settings, lossless JSON presets and optional booleans.
+async function checkInspectionSettings(browser, url, errors) {
+  const page = await browser.newPage({ viewport: { width: 1420, height: 880 } });
+  page.on('pageerror', e => errors.push(e.message));
+  await seed(page, 1);
+  await page.addInitScript(() => {
+    const document = window.__layoutDocument, project = document.projects[0];
+    project.universes = [{ id: 9, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [] }];
+    const probe = window.probe = { writes: [], revision: 0 };
+    const history = { can_undo: false, can_redo: false };
+    const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
+    window.__catalogSource = () => ({ session: probe.session ?? 'inspections', installation: 1 });
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'sync_document') return {
+        ...await base(cmd, args), revision: probe.revision, history: { ...history },
+        inspection_catalog: probe.controls, context_generations: [[1, 1]],
+      };
+      if (cmd === 'solve_scope' && 'universe' in args.target) return { session:'inspections', scope:'universe', result:{
+        project: 1, universe: 9, revision: probe.revision, report: { context_generation: 1 },
+        status: { status:'solved', cost:0, mechanics:[], flows:[] },
+      }};
+      if (cmd !== 'dispatch') return base(cmd, args);
+      if (!['inspection', 'history'].includes(args.message.scope)) throw Error('unexpected plugin command');
+      const next = probe.next;
+      probe.next = null;
+      probe.writes.push(structuredClone(args));
+      if (!next) throw Error('unexpected plugin write');
+      if (next.hold) await new Promise(resolve => { probe.release = resolve; });
+      if (next.reject) throw typeof next.reject === 'string' ? Error(next.reject) : next.reject;
+      for (const [scope, settings] of Object.entries(next.inspections)) {
+        ({ project, factory: project.factories[0], universe: project.universes[0] })[scope].inspection_settings = settings;
+      }
+      Object.assign(history, next.history);
+      return { history: { ...history }, changed: true, revision: ++probe.revision, created: {}, commands: [] };
+    };
+  });
+  const button = await openProjectPanel(page, url);
+  const write = async (snapshot, run, message, guard = {}) => {
+    const expected = await page.evaluate(({ next, history }) => {
+      window.probe.next = next;
+      const draft = window.probe.runtime.captureEdit(1);
+      return history ? { session: draft.session, revision: draft.revision } : draft;
+    }, { next: snapshot, history: message.scope === 'history' });
+    await run();
+    await page.waitForFunction(() => !window.probe.runtime.busy && !window.probe.next);
+    const calls = await page.evaluate(() => window.probe.writes.splice(0));
+    assert.deepEqual(calls, [{ message, expected: { ...expected, ...guard } }]);
+  };
   const panel = page.locator('details').filter({ has: page.locator('summary', { hasText: '分析插件' }) });
   const open = () => panel.locator('summary').click();
   assert.equal(await panel.count(), 0, 'empty catalog and no saved values');
@@ -611,7 +666,7 @@ async function checkInspectionSettings(page, button, write) {
   const toggle = () => checkbox.click();
   const set = json => ({ set: { json } });
   const send = (target, field, action, snapshot, run, guard = {}) => write(snapshot, run,
-    { scope: 'inspection', action: { project: 1, target, field, action } }, { context_generation: 6, ...guard });
+    { scope: 'inspection', action: { project: 1, target, field, action } }, guard);
   const off = { ...unavailable, [flag]: 'false' };
   await open();
   await panel.getByText('demo.groups@2').waitFor();
