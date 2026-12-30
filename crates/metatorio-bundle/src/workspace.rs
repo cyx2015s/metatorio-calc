@@ -1,24 +1,13 @@
 //! Optional Factorio workspace services. Detached games do not use them.
 use super::bundled_games;
-use ecs_app::App;
 use metatorio_extensions::Distribution;
 
 pub const BUNDLED: Distribution = Distribution {
     games: bundled_games,
     configured_games: super::configured_games,
     catalog: super::CATALOG,
-    inspectors: bundled_inspectors,
+    inspectors: metatorio_factorio::inspectors,
 };
-
-fn bundled_inspectors() -> Result<App, String> {
-    #[cfg(not(feature = "insights"))]
-    return Ok(App::new());
-    #[cfg(feature = "insights")]
-    Ok(App::new()
-        .add(metatorio_factorio_insights::equipment)
-        .add(metatorio_factorio_insights::profile_trace)
-        .add(metatorio_factorio_insights::space_exploration()?))
-}
 
 #[cfg(test)]
 mod tests {

@@ -11,51 +11,45 @@ publish = false
 # selection separate from the capability graph of each game's SDK.
 product = [
     "workspace", "lua", "network", "browser", "recommend", "insights",
-    "foundry-layout", "dsp-logistics", "marginals", "factorio-marginals",
+    "foundry-layout", "dsp-logistics", "dsp-tools", "marginals",
 ]
 workspace = ["factorio", "dep:metatorio-extensions", "catalog"]
 catalog = ["dep:metatorio-activity-io", "metatorio-activity-io/game"]
 lua-adapters = ["catalog", "dep:metatorio-lua"]
 lua = ["workspace", "lua-adapters", "factorio-lua", "metatorio-extensions/lua"]
-factorio-lua = ["factorio", "dep:metatorio-factorio-lua"]
-factorio = ["dep:metatorio-runtime"]
-blueprint = ["factorio", "dep:metatorio-blueprint-plugin"]
-network = ["factorio", "dep:metatorio-factorio-network"]
-browser = ["factorio", "dep:metatorio-factorio-browser"]
-recommend = ["factorio", "dep:metatorio-recommend"]
-insights = ["factorio", "dep:metatorio-factorio-insights"]
-# The optional Factorio price provider can run without the equipment
-# review editor. The remaining games ship the service alongside their SDK.
-factorio-marginals = ["factorio", "metatorio-factorio-insights/marginals"]
+factorio = ["dep:metatorio-factorio"]
+factorio-lua = ["factorio", "metatorio-factorio/lua"]
+blueprint = ["factorio", "metatorio-factorio/blueprint"]
+
+# A shared tool must never opt the host into a game. Only forward it to
+# the games that the owner actually installed. Cargo unifies the features
+# on each selected game, whose installer owns provider registration.
+browser = ["metatorio-factorio?/browser", "metatorio-dsp?/browser"]
+network = ["metatorio-factorio?/network", "metatorio-dsp?/network"]
 marginals = [
-    "metatorio-foundry?/marginals", "metatorio-dsp?/marginals",
-    "metatorio-activity-io?/marginals",
+    "metatorio-factorio?/marginals", "metatorio-foundry?/marginals",
+    "metatorio-dsp?/marginals", "metatorio-activity-io?/marginals",
 ]
+recommend = ["metatorio-factorio?/recommend"]
+insights = ["metatorio-factorio?/insights"]
 foundry = ["dep:metatorio-foundry"]
 foundry-layout = ["foundry", "dep:metatorio-foundry-layout"]
 dsp = ["dep:metatorio-dsp", "metatorio-dsp/installation"]
 dsp-tools = ["dsp", "metatorio-dsp/tools"]
-# Desktop and CLI preset. The logistics crate itself needs no stock editor.
-dsp-logistics = ["dsp-tools", "dep:metatorio-dsp-logistics"]
+dsp-logistics = ["dsp", "dep:metatorio-dsp-logistics"]
 
-highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-runtime?/highs", "metatorio-blueprint-plugin?/highs", "metatorio-activity-io?/highs"]
-microlp = ["metatorio-dsp?/microlp", "metatorio-foundry?/microlp", "metatorio-runtime?/microlp", "metatorio-activity-io?/microlp"]
-clarabel = ["metatorio-dsp?/clarabel", "metatorio-foundry?/clarabel", "metatorio-runtime?/clarabel", "metatorio-activity-io?/clarabel"]
-soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-runtime?/soplex", "metatorio-activity-io?/soplex"]
+highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-factorio?/highs", "metatorio-activity-io?/highs"]
+microlp = ["metatorio-dsp?/microlp", "metatorio-foundry?/microlp", "metatorio-factorio?/microlp", "metatorio-activity-io?/microlp"]
+clarabel = ["metatorio-dsp?/clarabel", "metatorio-foundry?/clarabel", "metatorio-factorio?/clarabel", "metatorio-activity-io?/clarabel"]
+soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-factorio?/soplex", "metatorio-activity-io?/soplex"]
 
 [dependencies]
+metatorio-factorio = { path = "../metatorio-factorio", optional = true }
 ecs-app.workspace = true
 metatorio-lua = { path = "../metatorio-lua", default-features = false, features = ["activities"], optional = true }
 metatorio-games.workspace = true
-metatorio-factorio-lua = { path = "../metatorio-factorio-lua", optional = true }
 metatorio-extensions = { workspace = true, optional = true }
-metatorio-factorio-browser = { workspace = true, optional = true }
-metatorio-recommend = { workspace = true, optional = true }
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
-metatorio-runtime = { path = "../metatorio-runtime", default-features = false, optional = true }
-metatorio-blueprint-plugin = { path = "../metatorio-blueprint-plugin", default-features = false, optional = true }
-metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false, optional = true }
-metatorio-factorio-insights = { path = "../metatorio-factorio-insights", default-features = false, optional = true }
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false, optional = true }
 metatorio-foundry-layout = { path = "../metatorio-foundry-layout", default-features = false, optional = true }
 metatorio-dsp = { path = "../metatorio-dsp", default-features = false, optional = true }

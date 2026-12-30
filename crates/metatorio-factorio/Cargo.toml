@@ -1,0 +1,29 @@
+[package]
+name = "metatorio-factorio"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Factorio game and opt-in providers for standalone and workspace hosts"
+
+[features]
+browser = ["dep:metatorio-factorio-browser"]
+network = ["dep:metatorio-factorio-network"]
+recommend = ["dep:metatorio-recommend"]
+insights = ["dep:metatorio-factorio-insights"]
+marginals = ["metatorio-factorio-insights/marginals"]
+lua = ["dep:metatorio-factorio-lua"]
+blueprint = ["dep:metatorio-blueprint-plugin"]
+highs = ["metatorio-runtime/highs", "metatorio-blueprint-plugin?/highs"]
+microlp = ["metatorio-runtime/microlp"]
+clarabel = ["metatorio-runtime/clarabel"]
+soplex = ["metatorio-runtime/soplex"]
+
+[dependencies]
+ecs-app.workspace = true
+metatorio-factorio-lua = { path = "../metatorio-factorio-lua", optional = true }
+metatorio-factorio-browser = { workspace = true, optional = true }
+metatorio-recommend = { workspace = true, optional = true }
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+metatorio-blueprint-plugin = { path = "../metatorio-blueprint-plugin", default-features = false, optional = true }
+metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false, optional = true }
+metatorio-factorio-insights = { path = "../metatorio-factorio-insights", default-features = false, optional = true }

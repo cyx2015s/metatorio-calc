@@ -3532,20 +3532,14 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-activity-io",
- "metatorio-blueprint-plugin",
  "metatorio-dsp",
  "metatorio-dsp-logistics",
  "metatorio-extensions",
- "metatorio-factorio-browser",
- "metatorio-factorio-insights",
- "metatorio-factorio-lua",
- "metatorio-factorio-network",
+ "metatorio-factorio",
  "metatorio-foundry",
  "metatorio-foundry-layout",
  "metatorio-games",
  "metatorio-lua",
- "metatorio-recommend",
- "metatorio-runtime",
 ]
 
 [[package]]
@@ -3658,6 +3652,20 @@ dependencies = [
  "serde_json",
  "specta",
  "tempfile",
+]
+
+[[package]]
+name = "metatorio-factorio"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-blueprint-plugin",
+ "metatorio-factorio-browser",
+ "metatorio-factorio-insights",
+ "metatorio-factorio-lua",
+ "metatorio-factorio-network",
+ "metatorio-recommend",
+ "metatorio-runtime",
 ]
 
 [[package]]

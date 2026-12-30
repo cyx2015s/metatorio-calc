@@ -24,7 +24,7 @@ HOST = GUI | SHELL | MCP
 HTTP = {"axum", "reqwest", "hyper", "ureq"}
 LIBRARY = HOST | HTTP | packages("bundle")
 LAYOUT = packages("blueprint blueprint-plugin")
-FACTORIO = LAYOUT | packages("data data-codegen core runtime icons factorio-output factorio-lua extensions factorio-insights factorio-browser factorio-network recommend")
+FACTORIO = LAYOUT | packages("factorio data data-codegen core runtime icons factorio-output factorio-lua extensions factorio-insights factorio-browser factorio-network recommend")
 # A facade with no selected solver must not pull in a default backend.
 # In particular the portable profile works without either native toolchain.
 BACKENDS = {"good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs", "soplex-sys"}
@@ -48,11 +48,11 @@ DESKTOP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | FOUNDRY | packages("app
 DOCUMENT_APP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | {
     "metatorio-app/workspace", "metatorio-bundle/workspace",
 }
-DEFAULTS = DSP | FOUNDRY | packages("bundle") | (PROVIDERS - LAYOUT)
+DEFAULTS = DSP | FOUNDRY | packages("bundle factorio") | (PROVIDERS - LAYOUT)
 
 # Root, Cargo features (None = default, "*" = all, otherwise explicit only),
-# forbidden transitive packages or package/feature pairs. New edges are allowed
-# unless they break one of these boundaries.
+# forbidden transitive packages or package/feature pairs. The optional last
+# set asserts positive wiring: a disconnected switch must not pass as lean.
 CHECKS = [
     ("json", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games tasks")),
     ("tasks", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games json")),
@@ -90,13 +90,19 @@ CHECKS = [
       for name in ("factorio-insights", "factorio-network", "recommend", "factorio-browser")),
     ("factorio-browser", None, LIBRARY | BACKENDS),
     ("browser", "*", LIBRARY | MATH | ADAPTERS | FACTORIO | packages("network insights forms")),
-    ("bundle", "browser", HOST | HTTP | ADAPTERS | BACKENDS | (PROVIDERS - packages("factorio-browser"))),
+    ("factorio", "", LIBRARY | ADAPTERS | BACKENDS | PROVIDERS | SCRIPTS, packages("runtime")),
+    # The Lua process compiler uses the bare VM. Catalog adapters, the
+    # workspace inspector and the examples of other games must stay out.
+    ("factorio", "*", LIBRARY | DSP | FOUNDRY | packages("icons extensions activity-io lua/activities"),
+     PROVIDERS | packages("factorio-lua lua")),
+    ("bundle", "factorio,browser", HOST | HTTP | ADAPTERS | BACKENDS | (PROVIDERS - packages("factorio-browser")), packages("factorio-browser browser")),
+    ("bundle", "browser,network,marginals,recommend,insights", HOST | HTTP | ADAPTERS | MATH | FACTORIO | SCRIPTS | packages("browser network insights")),
     ("factorio-lua", "*", LIBRARY | DEFAULTS | BACKENDS | LAYOUT | packages("forms activity-io extensions icons")),
     ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS | LAYOUT),
     ("extensions", "*", LIBRARY | DEFAULTS | LAYOUT),
     ("bundle", "*", HOST | HTTP),
     ("bundle", "", HOST | HTTP | FACTORIO | MATH | ADAPTERS | SCRIPTS),
-    ("bundle", "factorio-marginals,highs", HOST | HTTP | ADAPTERS | SCRIPTS | (PROVIDERS - packages("factorio-insights"))),
+    ("bundle", "factorio,marginals,highs", HOST | HTTP | ADAPTERS | SCRIPTS | (PROVIDERS - packages("factorio-insights")), packages("factorio-insights insights")),
     ("bundle", "foundry,catalog,dsp,marginals,microlp", HOST | HTTP | FACTORIO | SCRIPTS | OTHER_BACKENDS | packages("network dsp-logistics foundry-layout")),
     ("bundle", "catalog,microlp", HOST | HTTP | FACTORIO | DSP | FOUNDRY | SCRIPTS | OTHER_BACKENDS),
     ("bundle", "lua-adapters,highs", HOST | HTTP | FACTORIO | DSP | FOUNDRY),
@@ -110,6 +116,7 @@ CHECKS = [
     ("app", "catalog,highs", DOCUMENT_APP_EXTRAS | DSP | FOUNDRY),
     ("app", "lua-adapters,highs", PRODUCT_SERVICES | FACTORIO | DSP | FOUNDRY),
     ("app", "dsp,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
+    ("app", "dsp,browser,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("network insights activity-io dsp-logistics"), packages("dsp browser")),
     ("app", "dsp-tools,highs", DOCUMENT_APP_EXTRAS | FOUNDRY | packages("activity-io dsp-logistics")),
     ("app", "foundry-layout,microlp", DOCUMENT_APP_EXTRAS | DSP | OTHER_BACKENDS),
     ("app", "factorio,highs", PRODUCT_SERVICES | SCRIPTS | PROVIDERS | ADAPTERS | packages("icons extensions")),
@@ -132,11 +139,15 @@ CHECKS = [
     ("headless", "lua-adapters,highs,stdio", GUI | HTTP | packages("shell") | FACTORIO | DSP | FOUNDRY),
     ("native", "desktop,lua-adapters,highs", SHELL | MCP | FACTORIO | DSP | FOUNDRY),
     ("headless", "dsp,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | OTHER_BACKENDS | packages("shell dsp-logistics")),
-    ("headless", "dsp-logistics,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io")),
+    ("headless", "dsp,network,highs", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | packages("shell browser insights activity-io dsp-logistics"), packages("dsp network")),
+    ("headless", "dsp-logistics,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io browser network insights"), packages("dsp-logistics")),
+    ("headless", "dsp-logistics,dsp-tools,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io"), packages("dsp-logistics browser network insights")),
+    ("headless", "factorio,dsp,browser,network,marginals,highs", GUI | HTTP | SCRIPTS | FOUNDRY | LAYOUT | packages("shell activity-io recommend"), packages("factorio-browser factorio-network factorio-insights dsp/browser dsp/network dsp/marginals")),
     ("headless", "foundry-layout,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | DSP | OTHER_BACKENDS | packages("shell")),
     ("headless", "factorio-lua,highs", GUI | HTTP | MCP | DSP | FOUNDRY | PROVIDERS | packages("forms icons extensions shell activity-io")),
     ("headless", "factorio,highs", GUI | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions shell")),
-    ("native", "desktop,dsp-logistics,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io")),
+    ("native", "desktop,dsp-logistics,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io browser network insights")),
+    ("native", "desktop,dsp,browser,highs", SHELL | MCP | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io network insights"), packages("browser dsp")),
 ]
 
 
@@ -152,8 +163,8 @@ def command(package, features):
     return args
 
 
-def violations(tree, root, forbidden, requested=()):
-    # Cargo elides repeated subtrees with (*). Keep just one witness per ban.
+def dependency_paths(tree, root, tracked, requested=()):
+    # Cargo elides repeated subtrees with (*). Keep just one witness per tracked dependency.
     stack, paths = [], {}
     for line in tree.splitlines():
         if not line.strip() or re.fullmatch(r"\d*\s*\[build-dependencies\]", line):
@@ -169,11 +180,11 @@ def violations(tree, root, forbidden, requested=()):
         if depth == 0 and not enabled.issuperset(requested):
             raise ValueError(f"expected {requested} in root features: {line!r}")
         stack[depth:] = [name]
-        if name in forbidden:
+        if name in tracked:
             paths.setdefault(name, " -> ".join(stack))
         for feature in sorted(enabled):
             key = name + "/" + feature
-            if key in forbidden:
+            if key in tracked:
                 paths.setdefault(key, " -> ".join(stack) + "/" + feature)
     if not stack:
         raise ValueError(f"empty cargo tree for {root}")
@@ -188,14 +199,14 @@ def self_test():
 2||plugin v2.0 (*)
 [build-dependencies]
 2||build v1.0"""
-    actual = violations(tree, "root", {"other", "plugin/details", "build"}, ["workshop"])
+    actual = dependency_paths(tree, "root", {"other", "plugin/details", "build"}, ["workshop"])
     expected = {"plugin/details": "root -> first -> plugin/details",
                 "build": "root -> second -> build"}
     if actual != expected:
         raise AssertionError(actual)
     for invalid in ("", "0||wrong", "0||root\n2||child", "0||root\nunknown"):
         try:
-            violations(invalid, "root", set())
+            dependency_paths(invalid, "root", set())
         except ValueError:
             continue
         raise AssertionError(invalid)
@@ -262,21 +273,26 @@ def main():
         standalone(root)
         return 0
     failed = 0
-    for short, features, forbidden in CHECKS:
+    for short, features, forbidden, *positive in CHECKS:
+        required = positive[0] if positive else set()
         name = "metatorio-" + short
         args = command(name, features)
         try:
             tree = subprocess.check_output(args, cwd=root, encoding="utf-8", errors="replace")
             requested = features.split(",") if features and features != "*" else ()
-            paths = violations(tree, name, forbidden, requested)
+            paths = dependency_paths(tree, name, forbidden | required, requested)
+            missing = required - paths.keys()
+            unexpected = forbidden & paths.keys()
         except (OSError, subprocess.CalledProcessError, ValueError) as error:
             print(f"{shlex.join(args)}\n{error}", file=sys.stderr)
             return 2
-        if paths:
+        if missing or unexpected:
             failed += 1
             print(shlex.join(args), file=sys.stderr)
-            for path in paths.values():
-                print(f"  forbidden: {path}", file=sys.stderr)
+            for key in sorted(unexpected):
+                print(f"  forbidden: {paths[key]}", file=sys.stderr)
+            for key in sorted(missing):
+                print(f"  missing: {key}", file=sys.stderr)
     print(f"Architecture: {len(CHECKS)} profiles, {failed} failed")
     return int(bool(failed))
 

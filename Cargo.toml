@@ -14,6 +14,7 @@ members = [
     "crates/metatorio-json",
     "crates/metatorio-forms",
     "crates/metatorio-lua",
+    "crates/metatorio-factorio",
     "crates/metatorio-factorio-lua",
     "crates/metatorio-foundry",
     "crates/metatorio-foundry-layout",

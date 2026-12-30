@@ -1,6 +1,6 @@
 """Exercise a vanilla DSP installation without shipping or changing its data.
 
-Use a headless build with dsp-logistics,highs,stdio. Supply --root and
+Use a headless build with dsp-logistics,dsp-tools,highs,stdio. Supply --root and
 --headless, or METATORIO_DSP_ROOT and METATORIO_HEADLESS. The reference
 calculations use exact rational arithmetic over the frozen local tables.
 """
