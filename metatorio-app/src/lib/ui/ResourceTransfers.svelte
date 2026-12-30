@@ -25,8 +25,10 @@
           <FlowRef flow={transfer.to} size={18} />
           {channelLabel(transfer.to, transfer.to_channel)}
           <strong>{networkRate(transfer.from, transfer.amount ?? NaN, timeScale)}</strong>
-          {#if transfer.released_heat_watts}
-            <span>释放热量 {networkRate("Heat", transfer.released_heat_watts, timeScale)}</span>
+          {#if transfer.heat}
+            {@const [port, watts] = transfer.heat}
+            <span>释放热量 {networkRate(port, watts ?? NaN, timeScale)}</span>
+            <FlowRef flow={port} size={18} />
           {/if}
         </div>
       {/each}

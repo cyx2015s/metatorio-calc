@@ -103,7 +103,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
         }, {transfers: [{
           from: {Fluid: {name:'steam', temperature:[500,500]}},
           to: {Fluid: {name:'steam', temperature:[165,165]}},
-          amount: 30, released_heat_watts: 2010000,
+          amount: 30, heat: [{FluidHeat:{filter:'steam'}}, 2010000],
         }]}, f.id, result.revision), 20);
       } else if (action.table?.target?.add) {
         setTimeout(() => solve({status:'not-solved', reason:'infeasible',

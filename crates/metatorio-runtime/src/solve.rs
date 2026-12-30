@@ -194,7 +194,9 @@ pub enum ProductionStatus<M, F> {
 pub type SolveStatus = ProductionStatus<MechanicSolution, DualVar>;
 
 pub use crate::boundary::{BoundaryFlow, BoundaryRole};
-pub use metatorio_factorio_output::{FlowBalance, FuelDraw, MechanicSolution, ResourceBalance};
+pub use metatorio_factorio_output::{
+    BalanceTransfer, FlowBalance, FuelDraw, MechanicSolution, ResourceBalance,
+};
 
 /// 纯运行时命令的执行结果。
 #[derive(Debug, Clone, PartialEq)]

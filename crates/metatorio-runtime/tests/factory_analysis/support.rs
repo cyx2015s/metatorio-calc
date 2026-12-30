@@ -701,7 +701,7 @@ fn only_the_source_at_the_receiving_site_can_cool_to_its_order() {
                             .transfers
                             .iter()
                             .any(|t| t.location == Some(Location::planet("remote"))
-                                && t.released_heat_watts > 0.)
+                                && t.heat.as_ref().is_some_and(|(_, w)| *w > 0.))
                     );
                 } else {
                     assert!(result.is_err());

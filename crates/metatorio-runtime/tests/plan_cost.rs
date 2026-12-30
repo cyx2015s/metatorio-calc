@@ -172,16 +172,8 @@ fn ledger(rt: &Runtime, result: &UniverseSolveResult, doc: &UniverseDocument) ->
         let at = |flow| LocatedDualVar::new(edge.location.clone().unwrap(), flow);
         record(&at(edge.from.clone()), -edge.amount);
         record(&at(edge.to.clone()), edge.amount);
-        if edge.released_heat_watts != 0. {
-            let DualVar::Fluid { name, .. } = &edge.from else {
-                panic!("cooling transfer without fluid");
-            };
-            record(
-                &at(DualVar::FluidHeat {
-                    filter: name.clone(),
-                }),
-                edge.released_heat_watts,
-            );
+        if let Some((heat, watts)) = &edge.heat {
+            record(&at(heat.clone()), *watts);
         }
     }
     let mut observed = Vec::with_capacity(rows.len());

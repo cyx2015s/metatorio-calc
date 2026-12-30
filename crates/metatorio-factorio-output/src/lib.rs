@@ -37,13 +37,19 @@ pub struct BoundaryPort {
 
 /// A site-specific physical movement. Heat released by cooling is an
 /// additional output at the same site, with its own resource identity.
-#[derive(Debug)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BalanceTransfer<K> {
+    #[serde(default, skip_serializing_if = "FlowChannel::is_shared")]
     pub from_channel: FlowChannel,
+    #[serde(default, skip_serializing_if = "FlowChannel::is_shared")]
     pub to_channel: FlowChannel,
     pub from: K,
     pub to: K,
     pub amount: f64,
+    /// Heat goes to this precise flow. It is a co-product of the same
+    /// transfer and never a second withdrawal of the hot fluid.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub heat: Option<(K, f64)>,
 }
 

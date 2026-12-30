@@ -77,7 +77,7 @@ fn a_signed_heat_target_needs_no_idle_reactor_or_external_input() {
             assert_eq!(step.from, heat(500.));
             assert_eq!(step.to, heat(100.));
             close(step.amount, MW);
-            close(step.released_heat_watts, 0.);
+            assert!(step.heat.is_none());
         }
     }
 }

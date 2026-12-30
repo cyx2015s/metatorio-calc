@@ -150,7 +150,11 @@ fn replay(rt: &Runtime, supply: Option<f64>) {
         } else {
             assert!(report.supplies.is_empty(), "{report:?}");
             close(
-                report.transfers.iter().map(|t| t.released_heat_watts).sum(),
+                report
+                    .transfers
+                    .iter()
+                    .filter_map(|t| t.heat.as_ref().map(|(_, w)| *w))
+                    .sum(),
                 (100. - LOCK) * 1000.,
             );
         }
@@ -216,7 +220,7 @@ fn manual_locks_are_physical_witnesses_at_both_sites() {
                 .find(|t| t.from == fluid("oil", 100.) && t.to == fluid("oil", LOCK))
                 .unwrap();
             close(release.amount, 1.);
-            close(release.released_heat_watts, (100. - LOCK) * 1000.);
+            close(release.heat.as_ref().unwrap().1, (100. - LOCK) * 1000.);
         }
         let rt = manual(&d, metered(generator), generator);
         replay(&rt, Some(LOCK));

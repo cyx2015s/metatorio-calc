@@ -25,7 +25,7 @@ use metatorio_core::{
     expand::{launch::batch_port, launch_capacity},
 };
 use metatorio_data::{RocketSiloComponent, store::PrototypeStore};
-use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
+use metatorio_factorio_output::{BalanceTransfer, FlowChannel, ResourceTransfer};
 use metatorio_production::{BalanceModel, FlowSpec};
 use metatorio_solver::{AIndexSet, Sparse};
 
@@ -174,12 +174,15 @@ pub(super) fn lower<K: Key>(
                     id,
                     ResourceTransfer {
                         location: port.location().cloned(),
-                        from: port.flow().clone(),
-                        to: port.flow().clone(),
-                        from_channel: from,
-                        to_channel: to,
-                        amount: 1.,
-                        released_heat_watts: 0.,
+                        transfer: BalanceTransfer {
+                            from: port.flow().clone(),
+                            to: port.flow().clone(),
+                            from_channel: from,
+                            to_channel: to,
+                            amount: 1.,
+
+                            heat: None,
+                        },
                     },
                 ));
             }

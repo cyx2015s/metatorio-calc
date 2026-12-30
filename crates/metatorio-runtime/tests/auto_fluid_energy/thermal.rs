@@ -345,7 +345,7 @@ fn disabled_hot_output_is_not_a_local_temperature_witness() {
             .report
             .transfers
             .iter()
-            .map(|row| row.released_heat_watts)
+            .filter_map(|row| row.heat.as_ref().map(|(_, w)| *w))
             .sum::<f64>(),
         335.,
     );

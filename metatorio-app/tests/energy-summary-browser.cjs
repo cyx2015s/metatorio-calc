@@ -33,7 +33,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
         report:{
           supplies:[{resource:{location:b,flow:'Electricity'},amount:1e6,cost:6},
             {resource:{location:a,flow:'Heat'},amount:3e6,cost:7}],
-          transfers:[{location:a, from:'HeatSupply',to:heat(500),amount:3e6,released_heat_watts:0}],
+          transfers:[{location:a, from:'HeatSupply',to:heat(500),amount:3e6}],
         },
       }};
       if (cmd === 'mechanic_preview_batch' && 'universe' in args.request.scope) {

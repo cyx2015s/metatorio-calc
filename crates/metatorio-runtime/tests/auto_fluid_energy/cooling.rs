@@ -57,13 +57,15 @@ fn cooling_alone_can_supply_named_or_unfiltered_heat() {
         assert_eq!(release.from, fluid("steam", 500));
         assert_eq!(release.to, fluid("steam", 165));
         close(release.amount, 1.);
-        close(release.released_heat_watts, RELEASED);
+        let (port, watts) = release.heat.as_ref().unwrap();
+        assert_eq!(*port, heat("steam"));
+        close(*watts, RELEASED);
         if filter.is_empty() {
             let merge = &normalized[1];
             assert_eq!(merge.from, heat("steam"));
             assert_eq!(merge.to, heat(""));
             close(merge.amount, RELEASED);
-            close(merge.released_heat_watts, 0.);
+            assert!(merge.heat.is_none());
         }
         assert_eq!(normalized.len(), 1 + usize::from(filter.is_empty()));
         let SolveStatus::Solved {

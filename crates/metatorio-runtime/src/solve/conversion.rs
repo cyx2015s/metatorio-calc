@@ -58,18 +58,13 @@ pub(crate) fn bind_transfers<K: Key>(
             if !observed(&from) || !observed(&to) || !valid_at_site(edge, prototype, &grades) {
                 return Err(invalid());
             }
-            let heat = match &edge.from {
-                DualVar::Fluid { name, .. } if edge.released_heat_watts > 0. => {
-                    let port = from.at_site(DualVar::FluidHeat {
-                        filter: name.clone(),
-                    });
-                    if !observed(&port) {
-                        return Err(invalid());
-                    }
-                    Some((port, edge.released_heat_watts))
-                }
-                _ => None,
-            };
+            let heat = edge
+                .heat
+                .as_ref()
+                .map(|(flow, watts)| (from.at_site(flow.clone()), *watts));
+            if heat.as_ref().is_some_and(|(port, _)| !observed(port)) {
+                return Err(invalid());
+            }
             Ok(BalanceTransfer {
                 from_channel: edge.from_channel,
                 to_channel: edge.to_channel,
@@ -92,7 +87,15 @@ fn valid_at_site(
     grades: &SiteGrades<'_>,
 ) -> bool {
     use DualVar::*;
-    let watts = edge.released_heat_watts;
+    let watts = match (&edge.from, &edge.heat) {
+        (_, None) => 0.,
+        (Fluid { name, .. }, Some((FluidHeat { filter }, watts)))
+            if name == filter && *watts > 0. =>
+        {
+            *watts
+        }
+        _ => return false,
+    };
     if !edge.amount.is_finite() || edge.amount <= 0. || !watts.is_finite() || watts < 0. {
         return false;
     }
@@ -295,11 +298,7 @@ impl<Site> Origins<Site> {
                 if amount == 0. {
                     return None;
                 }
-                Some(ResourceTransfer {
-                    amount: unit.amount * amount,
-                    released_heat_watts: unit.released_heat_watts * amount,
-                    ..unit.clone()
-                })
+                Some(unit.scaled(amount))
             })
             .collect();
         diagnostics
@@ -382,17 +381,27 @@ fn infer<'a, K: Key + 'a>(
     for (site, ports) in sites.into_values() {
         ports.emit(prototype, |from, to, amount, heat| {
             let id = allocate();
+            let heat = heat.map(|(name, value)| {
+                (
+                    DualVar::FluidHeat {
+                        filter: name.to_owned(),
+                    },
+                    value,
+                )
+            });
             if let Some(entries) = record.as_deref_mut() {
                 entries.push((
                     id,
                     ResourceTransfer {
-                        from_channel: FlowChannel::Shared,
-                        to_channel: FlowChannel::Shared,
                         location: site.location().cloned(),
-                        from: from.clone(),
-                        to: to.clone(),
-                        amount,
-                        released_heat_watts: heat.map_or(0., |(_, q)| q),
+                        transfer: BalanceTransfer {
+                            from_channel: FlowChannel::Shared,
+                            to_channel: FlowChannel::Shared,
+                            from: from.clone(),
+                            to: to.clone(),
+                            amount,
+                            heat: heat.clone().filter(|(_, watts)| *watts != 0.),
+                        },
                     },
                 ));
             }
@@ -402,13 +411,8 @@ fn infer<'a, K: Key + 'a>(
             );
             flow.insert(site.at_site(from), -amount);
             flow.insert(site.at_site(to), amount);
-            if let Some((filter, value)) = heat {
-                flow.insert(
-                    site.at_site(DualVar::FluidHeat {
-                        filter: filter.to_owned(),
-                    }),
-                    value,
-                );
+            if let Some((port, value)) = heat {
+                flow.insert(site.at_site(port), value);
             }
             columns.push((id, flow));
         });

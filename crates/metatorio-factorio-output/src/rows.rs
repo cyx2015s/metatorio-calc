@@ -1,4 +1,4 @@
-use crate::FlowChannel;
+use crate::{BalanceTransfer, FlowChannel};
 use metatorio_core::{DualVar, LocalActivity, LocatedMechanic, Location};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -103,15 +103,28 @@ pub type FlowBalance = ResourceBalance<DualVar>;
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResourceTransfer {
-    #[serde(default, skip_serializing_if = "FlowChannel::is_shared")]
-    pub from_channel: FlowChannel,
-    #[serde(default, skip_serializing_if = "FlowChannel::is_shared")]
-    pub to_channel: FlowChannel,
     pub location: Option<Location>,
-    pub from: DualVar,
-    pub to: DualVar,
-    pub amount: f64,
-    pub released_heat_watts: f64,
+    #[serde(flatten)]
+    pub transfer: BalanceTransfer<DualVar>,
+}
+
+impl std::ops::Deref for ResourceTransfer {
+    type Target = BalanceTransfer<DualVar>;
+    fn deref(&self) -> &Self::Target {
+        &self.transfer
+    }
+}
+
+impl ResourceTransfer {
+    /// Scale a physical assignment and all its outputs together.
+    pub fn scaled(&self, load: f64) -> Self {
+        let mut out = self.clone();
+        out.transfer.amount *= load;
+        if let Some((_, w)) = &mut out.transfer.heat {
+            *w *= load;
+        }
+        out
+    }
 }
 
 /// Realized signed ports per second. Working inputs and outputs stay

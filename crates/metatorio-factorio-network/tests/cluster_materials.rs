@@ -253,9 +253,12 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     assert!(
         transfers
             .iter()
-            .all(|t| t.amount == 1. && t.released_heat_watts > 0.)
+            .all(|t| t.amount == 1. && t.heat.as_ref().is_some_and(|(_, w)| *w > 0.))
     );
-    let watts = transfers.iter().map(|t| t.released_heat_watts).sum::<f64>();
+    let watts = transfers
+        .iter()
+        .filter_map(|t| t.heat.as_ref().map(|(_, w)| *w))
+        .sum::<f64>();
     assert!((34_000. ..=37_000.).contains(&watts), "{transfers:?}");
     for reversed in [false, true] {
         if reversed {
@@ -284,8 +287,18 @@ fn cooling_and_interval_transfers_form_one_material_route_in_either_order() {
     }
     // A valid material route cannot authenticate two fictitious heat
     // yields, even when every rate and the total heat are unchanged.
-    result.report.transfers[0].released_heat_watts += 1.;
-    result.report.transfers[1].released_heat_watts -= 1.;
+    let mut crossed = result.clone();
+    crossed.report.transfers[0]
+        .transfer
+        .heat
+        .as_mut()
+        .unwrap()
+        .0 = DualVar::FluidHeat {
+        filter: "steam".into(),
+    };
+    assert!(s.frame().settlement(&crossed, &s.store).is_err());
+    result.report.transfers[0].transfer.heat.as_mut().unwrap().1 += 1.;
+    result.report.transfers[1].transfer.heat.as_mut().unwrap().1 -= 1.;
     assert!(s.frame().settlement(&result, &s.store).is_err());
     // Clearing a receipt must not re-enable an implicit name-only join.
     result.report.transfers.clear();

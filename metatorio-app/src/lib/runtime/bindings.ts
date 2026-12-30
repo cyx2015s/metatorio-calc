@@ -658,6 +658,46 @@ export type AutoPlanProgress_Serialize = {
 /**  自动规划所处阶段；矩阵维度在 LP 构建完成后可知。 */
 export type AutoPlanStage = "preparing" | "enumerating" | "building" | "solving";
 
+/**
+ *  A site-specific physical movement. Heat released by cooling is an
+ *  additional output at the same site, with its own resource identity.
+ */
+export type BalanceTransfer<K> = BalanceTransfer_Serialize<K> | BalanceTransfer_Deserialize<K>;
+
+/**
+ *  A site-specific physical movement. Heat released by cooling is an
+ *  additional output at the same site, with its own resource identity.
+ */
+export type BalanceTransfer_Deserialize<K> = {
+	from_channel?: FlowChannel,
+	to_channel?: FlowChannel,
+	from: K,
+	to: K,
+	amount: number | null,
+	/**
+	 *  Heat goes to this precise flow. It is a co-product of the same
+	 *  transfer and never a second withdrawal of the hot fluid.
+	 */
+	heat?: [K, number | null] | null,
+};
+
+/**
+ *  A site-specific physical movement. Heat released by cooling is an
+ *  additional output at the same site, with its own resource identity.
+ */
+export type BalanceTransfer_Serialize<K> = {
+	from_channel?: FlowChannel,
+	to_channel?: FlowChannel,
+	from: K,
+	to: K,
+	amount: number | null,
+	/**
+	 *  Heat goes to this precise flow. It is a co-product of the same
+	 *  transfer and never a second withdrawal of the hot fluid.
+	 */
+	heat?: [K, number | null],
+};
+
 /**  一组同型插件塔。自动布局模板描述单塔，布局完成后用实际塔数组成一组。 */
 export type BeaconConfig = BeaconConfig_Serialize | BeaconConfig_Deserialize;
 
@@ -4570,14 +4610,8 @@ export type ResourceTransfer = ResourceTransfer_Serialize | ResourceTransfer_Des
  *  scaling chosen for LP columns. Cooling can additionally release heat.
  */
 export type ResourceTransfer_Deserialize = {
-	from_channel?: FlowChannel,
-	to_channel?: FlowChannel,
 	location?: Location | null,
-	from: DualVar_Deserialize,
-	to: DualVar_Deserialize,
-	amount: number | null,
-	released_heat_watts: number | null,
-};
+} & BalanceTransfer_Deserialize<DualVar_Deserialize>;
 
 /**
  *  A nonzero transfer at one site. A movement between channels of the
@@ -4586,14 +4620,8 @@ export type ResourceTransfer_Deserialize = {
  *  scaling chosen for LP columns. Cooling can additionally release heat.
  */
 export type ResourceTransfer_Serialize = {
-	from_channel?: FlowChannel,
-	to_channel?: FlowChannel,
 	location: Location | null,
-	from: DualVar_Serialize,
-	to: DualVar_Serialize,
-	amount: number | null,
-	released_heat_watts: number | null,
-};
+} & BalanceTransfer_Serialize<DualVar_Serialize>;
 
 export type Resource_Deserialize = {
 	location?: Location | null,

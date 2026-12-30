@@ -6,8 +6,8 @@ use metatorio_runtime::{
     FactoryId, FlowBalance, LocatedFlow, LocatedMechanicSolution, MechanicId, MechanicSolution,
     ProjectId, Published, SolveStatus, UniverseId, UniverseSolveStatus,
     analysis::{BudgetUsage, Resource, SupplyUsage},
+    solve::{BalanceTransfer, FailureReason, ResourceTransfer},
     solve::{BoundaryFlow, BoundaryRole, SolveDiagnostics},
-    solve::{FailureReason, ResourceTransfer},
 };
 
 fn reference(
@@ -119,13 +119,21 @@ fn factory(n: u64) -> SolveResult {
                 .collect(),
             transfers: (0..n)
                 .map(|i| ResourceTransfer {
-                    from_channel: Default::default(),
-                    to_channel: Default::default(),
                     location: None,
-                    from: flow(i),
-                    to: flow(i + 1),
-                    amount: 1.,
-                    released_heat_watts: 10.,
+                    transfer: BalanceTransfer {
+                        from_channel: Default::default(),
+                        to_channel: Default::default(),
+                        from: flow(i),
+                        to: flow(i + 1),
+                        amount: 1.,
+
+                        heat: Some((
+                            DualVar::FluidHeat {
+                                filter: "steam".into(),
+                            },
+                            10.,
+                        )),
+                    },
                 })
                 .collect(),
             planning_notices: vec!["check".into()],

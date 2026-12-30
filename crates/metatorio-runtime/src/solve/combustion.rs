@@ -13,7 +13,7 @@ use super::{ExpandedVarId, FuelDraw, MechanicId, RuntimeError};
 use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
-use metatorio_factorio_output::FlowChannel;
+use metatorio_factorio_output::{BalanceTransfer, FlowChannel};
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
 use metatorio_solver::{AIndexMap, Sparse as Flow};
 use std::collections::HashMap;
@@ -133,13 +133,16 @@ impl Inputs {
                 rows.push((
                     id,
                     super::conversion::ResourceTransfer {
-                        from_channel,
-                        to_channel,
                         location: supply.location().cloned(),
-                        from: supply.flow().clone(),
-                        to: demand.flow().clone(),
-                        amount: MW,
-                        released_heat_watts: 0.,
+                        transfer: BalanceTransfer {
+                            from_channel,
+                            to_channel,
+                            from: supply.flow().clone(),
+                            to: demand.flow().clone(),
+                            amount: MW,
+
+                            heat: None,
+                        },
                     },
                 ));
             }
