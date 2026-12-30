@@ -44,9 +44,10 @@ impl Runtime {
             active_generation: self.active_generation,
             removed_generations: self.removed_generations.clone(),
             accessibility_epoch: self.input_version().accessibility_epoch.into(),
-            // Do not let a rejected edit populate a cache keyed by the
-            // predecessor's local counters, or inherit its authorization.
-            accessibilities: Default::default(),
+            // The bounded cache keys by frozen store and complete choices.
+            // Keep it across history branches. Local generation counters
+            // are not authority to reuse an edit session or publish a result.
+            accessibilities: self.accessibilities.clone(),
             edit_sessions: Default::default(),
             session: Default::default(),
         }

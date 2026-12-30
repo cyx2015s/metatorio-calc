@@ -3077,6 +3077,16 @@ mod tests {
         assert!(result.is_item_accessible("steel-plate"));
         assert!(!result.is_item_accessible("magic-item"));
 
+        // A proposal starts from the same frozen catalog and choices.
+        let original = runtime;
+        let mut runtime = original.document_branch();
+        assert!(
+            runtime
+                .project_settings_snapshot(project)
+                .unwrap()
+                .has_cached_accessibility()
+        );
+
         // 强制可达：magic-item 无任何来源，里程碑 unlocked=true → 强制可达，
         // 自动解析（无来源应不可达）被覆盖。
         dispatch_setting(
@@ -3093,6 +3103,13 @@ mod tests {
                 .unwrap()
                 .is_item_accessible("magic-item"),
             "里程碑 unlocked=true 应强制可达（覆盖自动解析）"
+        );
+
+        assert!(
+            !original
+                .project_accessibility(project)
+                .unwrap()
+                .is_item_accessible("magic-item")
         );
 
         // 强制不可达：iron-plate 自动解析可达，但里程碑 unlocked=false 强制不可达，
