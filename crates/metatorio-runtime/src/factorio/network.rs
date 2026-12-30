@@ -29,6 +29,12 @@ pub fn install_service(app: &mut ecs_app::App) {
 }
 
 impl Network {
+    fn factory(document: &crate::factorio::Project) -> Result<crate::FactoryId, String> {
+        match document.scope() {
+            crate::analysis::AnalysisScope::Factory(id) => Ok(id),
+            crate::analysis::AnalysisScope::Universe(_) => Err("当前分区算法仅支持普通工厂".into()),
+        }
+    }
     /// Resolve the provider before starting the LP. No fallback on errors.
     pub fn analyze(
         snapshot: &SolveSnapshot,
@@ -61,14 +67,18 @@ impl Network {
 impl metatorio_games::Operation for Network {
     type Document = crate::factorio::Project;
     type Input = metatorio_games::Empty;
+    fn supports(
+        document: &Self::Document,
+        _: metatorio_games::Selected<'_, Self>,
+    ) -> Result<(), String> {
+        Self::factory(document).map(drop)
+    }
     fn invoke<'a>(
         document: &'a Self::Document,
         selected: metatorio_games::Selected<'a, Self>,
         _: Self::Input,
     ) -> Result<impl metatorio_games::Response + 'a, String> {
-        let crate::analysis::AnalysisScope::Factory(id) = document.scope() else {
-            return Err("当前分区算法仅支持普通工厂".into());
-        };
+        let id = Self::factory(document)?;
         let snapshot = document
             .runtime()
             .solve_snapshot_inputs(document.id(), id)

@@ -336,6 +336,10 @@ impl Editor for Parameters {
     type Document = Document;
     type Change = BTreeMap<String, String>;
 
+    fn supports(document: &Document, selected: Selected<'_, Self>) -> Result<(), String> {
+        Self::editor(document, selected).map(drop)
+    }
+
     fn schema(document: &Document, selected: Selected<'_, Self>) -> Result<Value, String> {
         let editor = Self::editor(document, selected)?;
         let form = document

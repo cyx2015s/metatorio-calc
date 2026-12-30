@@ -91,7 +91,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
     ];
 
     register_events(
-        Builder::new()
+        metatorio_game_tauri::ipc_builder()
             .constant("PRODUCTION_FORMS", metatorio_runtime::editor::forms())
             .constant(
                 "SETTINGS_CATALOG",

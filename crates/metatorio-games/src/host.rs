@@ -172,6 +172,7 @@ impl OpenGame {
         GameDocumentTicket {
             session: self.ticket.clone(),
             warnings: self.document().warnings().to_vec(),
+            unavailable: self.document().unavailable().to_vec(),
             data_name: self.data_name.clone(),
             can_undo: self.cursor > 0,
             can_redo: self.cursor + 1 < self.versions.len(),
@@ -204,6 +205,8 @@ pub struct Companion {
 pub struct GameDocumentTicket {
     pub session: String,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<crate::UnavailableCommand>,
     pub data_name: Option<String>,
     pub can_undo: bool,
     pub can_redo: bool,

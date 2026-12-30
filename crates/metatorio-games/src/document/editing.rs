@@ -30,6 +30,12 @@ pub trait Editable: Writable {
 pub trait Editor: Capability + Sized {
     type Document: Editable;
     type Change: DeserializeOwned + JsonSchema;
+    /// Same contract as [Operation::supports]. This must not construct
+    /// the editor form or ask a script to parse its document again.
+    fn supports(_: &Self::Document, _: Selected<'_, Self>) -> Result<(), String> {
+        Ok(())
+    }
+
     fn schema(_: &Self::Document, _: Selected<'_, Self>) -> Result<Value, String> {
         Ok(schema::<Self::Change>())
     }
@@ -111,6 +117,7 @@ pub(super) enum Write {
 impl Handler {
     pub(crate) fn write_mode(&self) -> Option<crate::WriteMode> {
         self.write.map(|write| match write {
+            Write::Edit(_) if self.worksheet.is_some() => crate::WriteMode::Worksheet,
             Write::Edit(_) => crate::WriteMode::Editor,
             Write::Propose { .. } => crate::WriteMode::Proposal,
         })
@@ -125,15 +132,20 @@ impl Service {
         service.operation = Some(Handler {
             document: TypeId::of::<C::Document>(),
             schema: schema::<Empty>,
+            worksheet: None,
+            supports: |document, selected| C::supports(typed(document)?, selected.typed::<C>()),
             invoke: |document, provider, input, _| {
                 arguments::<Empty>(input)?;
                 Ok((
-                    C::schema(typed::<C::Document>(document)?, provider.typed::<C>())?,
+                    C::schema(
+                        document.for_command::<C::Document>(provider)?,
+                        provider.typed::<C>(),
+                    )?,
                     None,
                 ))
             },
             write: Some(Write::Edit(|document, provider, input| {
-                let document = typed::<C::Document>(document)?;
+                let document = document.for_command::<C::Document>(provider)?;
                 let change = arguments(input)?;
                 let edited = document
                     .propose(|draft| C::edit(document, draft, provider.typed::<C>(), change))?;
@@ -143,13 +155,37 @@ impl Service {
         service
     }
 
+    /// A worksheet uses the same native validation, proposal and undo path
+    /// as an ordinary form. Providers remain selectable by their registered ID.
+    pub fn worksheet<C: crate::worksheet::WorksheetEditor>(
+        label: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        let mut service = Self::editor::<C>(label, description);
+        let handler = service.operation.as_mut().expect("registered editor");
+        handler.worksheet = Some(|document, selected| {
+            C::worksheet(
+                document.for_command::<C::Document>(selected)?,
+                selected.typed::<C>(),
+            )
+        });
+        handler.write = Some(Write::Edit(|document, selected, input| {
+            let doc = document.for_command::<C::Document>(selected)?;
+            let edit = arguments(input)?;
+            C::worksheet(doc, selected.typed::<C>())?.check_edit(&edit)?;
+            let edited = doc.propose(|draft| C::edit(doc, draft, selected.typed::<C>(), edit))?;
+            Ok(edited.map(Native::new))
+        }));
+        service
+    }
+
     /// Keep raw evaluation available to ordinary stateless commands.
     pub fn proposal<C: Proposal>(label: impl Into<String>, description: impl Into<String>) -> Self {
         let mut service = Self::command::<C>(label, description);
         service.operation.as_mut().expect("installed command").write = Some(Write::Propose {
             label: C::LABEL.trim(),
             prepare: |document, provider, input, view| {
-                let document = typed::<C::Document>(document)?;
+                let document = document.for_command::<C::Document>(provider)?;
                 let input = arguments(input)?;
                 let mut answer = None;
                 let next = document.propose(|draft| {
@@ -295,7 +331,7 @@ impl Session {
         Self {
             games: self.games.clone(),
             game: self.game,
-            document,
+            document: document.publish(&self.games.entries[self.game]),
         }
     }
 

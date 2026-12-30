@@ -38,29 +38,50 @@ pub(super) fn expose_string_choices(schema: &mut Value) {
     ) else {
         return;
     };
-    let additions = fields
-        .iter()
-        .filter_map(|(name, field)| {
-            if !only(
-                field,
-                &["$ref", "description", "title", "default", "examples"],
-            ) {
-                return None;
+    let mut updates = Vec::new();
+    for (name, field) in fields {
+        if field["type"] == "object"
+            && field["additionalProperties"] == false
+            && field.get("$id").is_none()
+            && field.get("$defs").is_none()
+        {
+            if let Some(properties) = field.get("properties").and_then(Value::as_object) {
+                for (key, options) in string_choices(defs, properties) {
+                    updates.push((Some(name.clone()), key, options));
+                }
             }
-            let id = field["$ref"].as_str()?.strip_prefix("#/$defs/")?;
-            // Do not reinterpret escaped JSON pointers, URLs or nested references.
-            if id.contains(['/', '~', '%', '#']) {
-                return None;
-            }
-            let options = choices(defs.get(id)?)?;
-            Some((name.clone(), options))
-        })
-        .collect::<Vec<_>>();
-    for (name, options) in additions {
-        let field = &mut schema["properties"][name];
-        field["type"] = json!("string");
-        field["oneOf"] = Value::Array(options);
+        }
     }
+    updates.extend(string_choices(defs, fields).map(|(key, options)| (None, key, options)));
+    for (parent, name, options) in updates {
+        let props = &mut schema["properties"];
+        let target = match parent {
+            Some(key) => &mut props[key]["properties"],
+            None => props,
+        };
+        target[&name]["type"] = json!("string");
+        target[&name]["oneOf"] = Value::Array(options);
+    }
+}
+fn string_choices<'a>(
+    defs: &'a serde_json::Map<String, Value>,
+    fields: &'a serde_json::Map<String, Value>,
+) -> impl Iterator<Item = (String, Vec<Value>)> + 'a {
+    fields.iter().filter_map(move |(name, field)| {
+        if !only(
+            field,
+            &["$ref", "description", "title", "default", "examples"],
+        ) {
+            return None;
+        }
+        let id = field["$ref"].as_str()?.strip_prefix("#/$defs/")?;
+        // Do not reinterpret escaped JSON pointers, URLs or nested references.
+        if id.contains(['/', '~', '%', '#']) {
+            return None;
+        }
+        let options = choices(defs.get(id)?)?;
+        Some((name.clone(), options))
+    })
 }
 
 // Schemars may group plain variants in one enum and emit annotated

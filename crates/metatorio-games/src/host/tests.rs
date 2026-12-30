@@ -52,7 +52,7 @@ impl Document for Note {
         }
         Ok(crate::present(self.text.clone(), |value| {
             let mut view = crate::ReportView::default();
-            if value == "choices" {
+            if value == "choices" || value == "locked" {
                 for (game, provider) in [
                     (Note::GAME, "rename"),
                     ("other", "rename"),
@@ -116,7 +116,7 @@ fn attachment() -> Option<Companion> {
     })
 }
 
-async fn open(state: &DocumentHost, text: &str) -> Result<String, String> {
+async fn open_ticket(state: &DocumentHost, text: &str) -> Result<GameDocumentTicket, String> {
     // Exercise re-use of the same task key across successes and failures.
     open_game_document(
         state.panel(),
@@ -127,8 +127,11 @@ async fn open(state: &DocumentHost, text: &str) -> Result<String, String> {
         |_| Ok(attachment()),
     )
     .await?
-    .map(|ticket| ticket.session)
     .ok_or_else(|| "unexpected picker cancellation".into())
+}
+
+async fn open(state: &DocumentHost, text: &str) -> Result<String, String> {
+    Ok(open_ticket(state, text).await?.session)
 }
 
 async fn read(state: &DocumentHost, ticket: &str) -> Result<serde_json::Value, String> {
@@ -346,6 +349,14 @@ impl crate::Editable for Note {
 impl Editor for Rename {
     type Document = Note;
     type Change = String;
+
+    fn supports(note: &Note, selected: crate::Selected<'_, Self>) -> Result<(), String> {
+        if note.text == "locked" && selected.id() == "rename" {
+            return Err("Copy this note before renaming it".into());
+        }
+        Ok(())
+    }
+
     fn edit(
         d: &Note,
         text: &mut String,
@@ -374,6 +385,74 @@ async fn change(
     edit: GameDocumentEdit,
 ) -> Result<GameDocumentTicket, String> {
     edit_game_document(state, "write".into(), id.to_string(), edit).await
+}
+
+#[tokio::test]
+async fn editor_support_follows_the_ticket_through_copy_and_undo() {
+    let state = host();
+    let locked = open_ticket(&state, "locked").await.unwrap();
+    let form = |ticket: &GameDocumentTicket, provider: Option<&str>| {
+        query_game_document(
+            &state,
+            "form".into(),
+            ticket.session.clone(),
+            Some(Rename::ID.into()),
+            provider.map(str::to_owned),
+            "{}".into(),
+        )
+    };
+    let [blocked] = locked.unavailable.as_slice() else {
+        panic!("only the default editor is unavailable");
+    };
+    assert_eq!(blocked.capability, Rename::ID);
+    assert_eq!(blocked.provider, "rename");
+    assert_eq!(form(&locked, None).await.unwrap_err(), blocked.reason);
+    assert!(form(&locked, Some("copy")).await.is_ok());
+    assert_eq!(
+        change(&state, &locked.session, rename("bypass"))
+            .await
+            .unwrap_err(),
+        blocked.reason
+    );
+
+    // Even if the reader proposes both editors, only the copy is actionable.
+    let review = query_game_document(
+        &state,
+        "read".into(),
+        locked.session.clone(),
+        None,
+        None,
+        "{}".into(),
+    )
+    .await
+    .unwrap();
+    let [copy]: [_; 1] = review.actions.try_into().unwrap();
+    assert_eq!(copy.provider, "copy");
+    let edit = GameDocumentEdit::Apply {
+        capability: copy.capability,
+        provider: Some(copy.provider),
+        input: r#""draft""#.into(),
+    };
+    let draft = change(&state, &locked.session, edit).await.unwrap();
+    assert!(draft.unavailable.is_empty());
+    assert!(form(&draft, None).await.is_ok());
+    assert_eq!(read(&state, &draft.session).await.unwrap(), "draft");
+
+    let undo = change(&state, &draft.session, GameDocumentEdit::Undo {})
+        .await
+        .unwrap();
+    assert_ne!(undo.session, locked.session);
+    assert_eq!(undo.unavailable[0].provider, blocked.provider);
+    assert_eq!(
+        form(&undo, Some("rename")).await.unwrap_err(),
+        blocked.reason
+    );
+    assert!(
+        change(&state, &undo.session, rename("still locked"))
+            .await
+            .is_err()
+    );
+    assert_eq!(read(&state, &undo.session).await.unwrap(), "locked");
 }
 
 #[tokio::test]

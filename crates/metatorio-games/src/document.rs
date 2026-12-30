@@ -124,6 +124,13 @@ pub trait Operation: Capability + Sized {
     type Document: Document;
     type Input: DeserializeOwned + JsonSchema;
 
+    /// Structural support for a specific native document and provider.
+    /// Called once on publication of each version, before any user input.
+    /// Only inspect frozen facts. Do not solve, decode or prepare a report.
+    fn supports(_: &Self::Document, _: Selected<'_, Self>) -> Result<(), String> {
+        Ok(())
+    }
+
     /// An operation may restrict a string field to its own native names.
     /// Expose the same constraints checked on invocation. This runs during
     /// discovery, without opening a game or invoking a provider.
@@ -160,9 +167,13 @@ pub struct Reply {
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<UnavailableCommand>,
     pub result: Value,
     #[serde(skip)]
     view: Option<ReportView>,
+    #[serde(skip)]
+    worksheet: Option<crate::worksheet::Worksheet>,
 }
 
 impl Reply {
@@ -170,6 +181,7 @@ impl Reply {
         let raw = serde_json::to_string_pretty(&self).map_err(|e| e.to_string())?;
         Ok(GameQuery {
             raw,
+            worksheet: self.worksheet,
             view: self.view.map(ReportView::bounded),
             actions: Vec::new(),
         })
@@ -178,12 +190,24 @@ impl Reply {
 type Presentation = (Value, Option<ReportView>);
 type Encoded = Result<Presentation, String>;
 
+/// Only exceptions to host discovery travel with a document. A provider
+/// which cannot serve this version stays installed for other documents.
+/// An unavailable default never silently falls back to a different provider.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct UnavailableCommand {
+    pub capability: String,
+    pub provider: String,
+    pub reason: String,
+}
+
 /// A session publishes immutable native content. Evaluate the document's
 /// diagnostics once, on the same worker that constructs it. Ticket creation
 /// under a host lock must never run a third-party callback.
 struct Native {
     data: Box<dyn Any + Send + Sync>,
     warnings: Vec<String>,
+    unavailable: Vec<UnavailableCommand>,
 }
 
 impl Native {
@@ -191,7 +215,50 @@ impl Native {
         Self {
             warnings: document.warnings(),
             data: Box::new(document),
+            unavailable: Vec::new(),
         }
+    }
+
+    fn publish(mut self, game: &Game) -> Self {
+        for service in &game.services {
+            let Some(command) = service.operation else {
+                continue;
+            };
+            if service.check_enabled().is_err() {
+                continue;
+            }
+            for provider in service.active() {
+                let selected = Binding {
+                    game,
+                    service,
+                    provider,
+                };
+                if let Err(reason) = (command.supports)(&self, selected) {
+                    self.unavailable.push(UnavailableCommand {
+                        capability: service.contract.id.to_owned(),
+                        provider: provider.info.id.clone(),
+                        reason,
+                    });
+                }
+            }
+        }
+        self
+    }
+
+    fn restriction(&self, selected: Binding<'_>) -> Option<&UnavailableCommand> {
+        self.unavailable.iter().find(|entry| {
+            entry.capability == selected.service.contract.id
+                && entry.provider == selected.provider.info.id
+        })
+    }
+
+    // Every entry point that hands a selected provider the document uses
+    // this lookup, including direct edits and detached proposal requests.
+    fn for_command<D: Document>(&self, selected: Binding<'_>) -> Result<&D, String> {
+        if let Some(blocked) = self.restriction(selected) {
+            return Err(blocked.reason.clone());
+        }
+        typed(self)
     }
 }
 
@@ -248,8 +315,10 @@ impl Reader {
 pub(super) struct Handler {
     document: TypeId,
     pub schema: fn() -> Value,
+    supports: fn(&Native, Binding<'_>) -> Result<(), String>,
     invoke: fn(&Native, Binding<'_>, &str, bool) -> Encoded,
     write: Option<editing::Write>,
+    worksheet: Option<fn(&Native, Binding<'_>) -> Result<crate::worksheet::Worksheet, String>>,
 }
 
 fn schema<T: JsonSchema>() -> Value {
@@ -322,8 +391,10 @@ impl Service {
                 schema
             },
             write: None,
+            worksheet: None,
+            supports: |document, selected| C::supports(typed(document)?, selected.typed::<C>()),
             invoke: |document, provider, input, view| {
-                let d = typed::<C::Document>(document)?;
+                let d = document.for_command::<C::Document>(provider)?;
                 C::invoke(d, provider.typed::<C>(), arguments(input)?)?.encode(view)
             },
         });
@@ -522,7 +593,7 @@ impl Games {
         Ok(Session {
             games: self.clone(),
             game: index,
-            document,
+            document: document.publish(&self.entries[index]),
         })
     }
 }
@@ -569,6 +640,11 @@ impl Session {
         &self.document.warnings
     }
 
+    /// Commands narrowed by this document, in installation order.
+    pub fn unavailable(&self) -> &[UnavailableCommand] {
+        &self.document.unavailable
+    }
+
     /// No capability selects the game's basic LP. A specified but missing
     /// service, a disabled provider, and a non-command service are errors.
     pub fn run(
@@ -605,6 +681,17 @@ impl Session {
         view: bool,
     ) -> Result<Reply, String> {
         let (selected, response) = if let Some(Command { handler, selected }) = command {
+            if let Some(build) = handler.worksheet {
+                arguments::<Empty>(input)?;
+                let controls = build(&self.document, selected)?;
+                if view {
+                    let mut reply = self.reply(Some(selected), (Value::Null, None));
+                    reply.worksheet = Some(controls);
+                    return Ok(reply);
+                }
+                let value = serde_json::to_value(controls).map_err(|e| e.to_string())?;
+                return Ok(self.reply(Some(selected), (value, None)));
+            }
             (
                 Some(selected),
                 (handler.invoke)(&self.document, selected, input, view)?,
@@ -630,7 +717,10 @@ impl Session {
                 edit.game == game.id
                     && game
                         .named(&edit.capability, Some(&edit.provider))
-                        .is_ok_and(|cmd| cmd.handler.write_mode() == Some(crate::WriteMode::Editor))
+                        .is_ok_and(|cmd| {
+                            cmd.handler.write_mode() == Some(crate::WriteMode::Editor)
+                                && self.document.restriction(cmd.selected).is_none()
+                        })
             });
         }
         Reply {
@@ -638,7 +728,9 @@ impl Session {
             capability: selected.map(|s| s.service.contract.id.to_owned()),
             provider: selected.map(|s| s.provider.info.id.clone()),
             warnings: self.warnings().to_vec(),
+            unavailable: self.unavailable().to_vec(),
             result,
+            worksheet: None,
             view,
         }
     }

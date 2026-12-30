@@ -46,8 +46,13 @@ macro_rules! game_commands {
     }};
 }
 
+/// Register the standard edit payload carried by the native editor command.
+pub fn ipc_builder() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new().typ::<metatorio_games::worksheet::RowEdit>()
+}
+
 pub fn ipc() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new()
+    ipc_builder()
         .commands(game_commands![])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         .dangerously_cast_bigints_to_number()

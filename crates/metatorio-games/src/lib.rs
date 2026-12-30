@@ -39,10 +39,11 @@ mod document;
 pub mod host;
 mod preferences;
 mod report;
+pub mod worksheet;
 pub use document::{
     DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest, Editable,
     Editor, Empty, FileContract, FileFeatures, GameSelection, Operation, Proposal, ProposedVersion,
-    Reply, Request, SavedDocument, Session, Source, Writable,
+    Reply, Request, SavedDocument, Session, Source, UnavailableCommand, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
 pub use report::{
@@ -112,6 +113,8 @@ pub struct CapabilityDescriptor {
 pub enum WriteMode {
     /// Read a document-specific form, then submit its answers.
     Editor,
+    /// Edit named records next to a live native solve.
+    Worksheet,
     /// Run once with the operation input and review the exact native draft.
     Proposal,
 }

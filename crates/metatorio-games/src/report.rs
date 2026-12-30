@@ -333,6 +333,8 @@ impl ReportView {
 #[derive(Debug, Serialize)]
 pub struct GameQuery {
     pub raw: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worksheet: Option<crate::worksheet::Worksheet>,
     pub view: Option<ReportView>,
     /// Interactive alternatives. The actual versions and editor inputs stay
     /// on the host that authorized them, outside the presentation budget.
