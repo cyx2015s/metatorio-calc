@@ -724,8 +724,8 @@ fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
             .answer
             .as_ref()
             .unwrap()
-            .prepared
-            .as_ref()
+            .actions
+            .first()
             .unwrap()
             .label
             .clone();
@@ -733,7 +733,7 @@ fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
         assert!(panel.unsaved());
         click(&mut panel, &ctx, "运行");
         assert_eq!(answer(&panel)["provider"], planner.id);
-        assert!(panel.answer.as_ref().unwrap().prepared.is_none());
+        assert!(panel.answer.as_ref().unwrap().actions.is_empty());
         click(&mut panel, &ctx, "撤销");
         assert!(!panel.unsaved());
         click(&mut panel, &ctx, "重做");

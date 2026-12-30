@@ -246,12 +246,8 @@ impl GamesPanel {
                             "运行结果"
                         });
                         if !self.draft()
-                            && let Some(edit) = report::proposals(
-                                output,
-                                answer,
-                                &self.games[self.game].id,
-                                self.answer_generation,
-                            )
+                            && let Some(edit) =
+                                report::proposals(output, answer, self.answer_generation)
                             && command.is_none()
                         {
                             command = Some(Command::Edit(edit));

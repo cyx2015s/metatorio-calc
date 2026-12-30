@@ -20,9 +20,8 @@ pub struct ReportTable {
     pub total: usize,
 }
 
-/// An ordinary editor request, prepared from a concrete result. The user
-/// still initiates the edit against the original host ticket. No callback,
-/// command name or path is passed to the UI. Input stays exact JSON text.
+/// Portable editor input for callers without a document host. An interactive
+/// host keeps this data with the reviewed snapshot and issues an action ID.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ProposedEdit {
@@ -120,8 +119,7 @@ impl ReportView {
         } in self.edits.drain(..)
         {
             let label = label.trim();
-            if label.is_empty() || label.len() > 512 || input.is_empty() || input.len() > 128 * 1024
-            {
+            if label.is_empty() || label.len() > 512 || input.is_empty() {
                 omitted = true;
                 continue;
             }
@@ -134,7 +132,8 @@ impl ReportView {
                 })
                 .or_insert(Some(input));
         }
-        let mut input_budget = 128 * 1024usize;
+        // The caller explicitly requested portable edits (CLI --view) or
+        // keeps them locally. Only captions are rendered on the screen.
         let mut caption_budget = 128 * 1024usize;
         for ((game, capability, provider, label), input) in offers {
             let Some(input) = input else {
@@ -142,11 +141,10 @@ impl ReportView {
                 continue;
             };
             let caption = game.len() + capability.len() + provider.len() + label.len() + 16;
-            if caption > caption_budget || input.len() > input_budget {
+            if caption > caption_budget {
                 omitted = true;
                 continue;
             }
-            input_budget -= input.len();
             caption_budget -= caption;
             self.edits.push(ProposedEdit {
                 game,
@@ -158,7 +156,7 @@ impl ReportView {
         }
         if omitted {
             self.notes
-                .push("已隐藏过大、无效或同一来源标签有歧义的建议，完整结果可查看。".into());
+                .push("部分建议未显示，原因是标题过长、输入为空或同一来源的标题有歧义。".into());
         }
     }
 
@@ -215,15 +213,18 @@ impl ReportView {
 pub struct GameQuery {
     pub raw: String,
     pub view: Option<ReportView>,
-    /// Only a document host can issue a handle for a native version.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prepared: Option<PreparedEdit>,
+    /// Interactive alternatives. The actual versions and editor inputs stay
+    /// on the host that authorized them, outside the presentation budget.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PreparedEdit>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PreparedEdit {
     pub id: String,
+    pub capability: String,
+    pub provider: String,
     pub label: String,
 }
 
@@ -280,7 +281,8 @@ mod tests {
             offer("b", "4"),
             offer("a", "2"),
             offer("c", "1"),
-            offer("bad", &"1".repeat(128 * 1024 + 1)),
+            offer("bad", "1"),
+            offer("bad", &"2".repeat(128 * 1024 + 1)),
         ];
         let preview = ReportView {
             edits,
@@ -291,17 +293,6 @@ mod tests {
         let [first, second]: [_; 2] = preview.edits.try_into().unwrap();
         assert_eq!((&*first.provider, &*first.input), ("a", "2"));
         assert_eq!((&*second.provider, &*second.input), ("c", "1"));
-
-        let full = " ".repeat(128 * 1024 - 2) + "{}";
-        let edits = vec![offer("z", "1"), offer("a", &full)];
-        let preview = ReportView {
-            edits,
-            ..Default::default()
-        }
-        .bounded();
-        assert!(!preview.notes.is_empty());
-        let [only]: [_; 1] = preview.edits.try_into().unwrap();
-        assert_eq!(only.input, full);
     }
 
     #[test]

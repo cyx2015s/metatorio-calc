@@ -363,14 +363,12 @@ async fn competing_edits_are_filtered_individually_and_expire_together() {
     let original = open(&state, "choices").await.unwrap();
     let proposals =
         |id: String| query_game_document(&state, "read".into(), id, None, None, "{}".into());
-    let view = proposals(original.clone()).await.unwrap().view.unwrap();
-    let [copy, rename]: [_; 2] = view.edits.try_into().unwrap();
+    let result = proposals(original.clone()).await.unwrap();
+    let [copy, rename]: [_; 2] = result.actions.try_into().unwrap();
     assert_eq!(copy.provider, "copy");
     assert_eq!(rename.provider, "rename");
-    let apply = |edit: &crate::ProposedEdit| GameDocumentEdit::Apply {
-        capability: edit.capability.clone(),
-        provider: Some(edit.provider.clone()),
-        input: edit.input.clone(),
+    let apply = |edit: &crate::PreparedEdit| GameDocumentEdit::Adopt {
+        id: edit.id.clone(),
     };
     let next = change(&state, &original, apply(&rename)).await.unwrap();
     assert_eq!(read(&state, &next.session).await.unwrap(), "rename");
@@ -379,11 +377,39 @@ async fn competing_edits_are_filtered_individually_and_expire_together() {
         .await
         .unwrap();
     assert!(change(&state, &original, apply(&copy)).await.is_err());
-    let fresh = proposals(undo.session.clone()).await.unwrap().view.unwrap();
-    let copied = change(&state, &undo.session, apply(&fresh.edits[0]))
+    let fresh = proposals(undo.session.clone()).await.unwrap();
+    let copied = change(&state, &undo.session, apply(&fresh.actions[0]))
         .await
         .unwrap();
     assert_eq!(read(&state, &copied.session).await.unwrap(), "copy");
+}
+
+#[tokio::test]
+async fn replacing_a_review_while_its_editor_runs_preserves_the_new_selection() {
+    let state = host();
+    let session = open(&state, "choices").await.unwrap();
+    let choose = |job: &str| {
+        query_game_document(&state, job.into(), session.clone(), None, None, "{}".into())
+    };
+    let old = choose("old").await.unwrap().actions.pop().unwrap();
+    let (pause, started, release) = gate();
+    let reader = current(&state, &session).unwrap();
+    *reader.read::<Note>().unwrap().before_reply.lock().unwrap() = Some(pause);
+    let later = async {
+        started.await.unwrap();
+        let latest = choose("new").await.unwrap().actions.remove(0);
+        release.send(()).unwrap();
+        latest
+    };
+    let (slow, latest) = tokio::join!(
+        change(&state, &session, GameDocumentEdit::Adopt { id: old.id }),
+        later
+    );
+    assert!(slow.is_err());
+    let live = change(&state, &session, GameDocumentEdit::Adopt { id: latest.id })
+        .await
+        .unwrap();
+    assert_eq!(read(&state, &live.session).await.unwrap(), "copy");
 }
 
 #[tokio::test]
@@ -616,7 +642,7 @@ async fn adoption_is_the_exact_authorized_version_without_a_second_call_or_edito
     let calls = games.select::<Repeat>(None).unwrap().provider;
     let copies = 100_000;
     let result = repeat(&state, "one", &ticket, copies).await.unwrap();
-    let id = result.prepared.unwrap().id;
+    let id = result.actions.into_iter().next().unwrap().id;
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&result.raw).unwrap()["result"],
         2 * copies
@@ -645,8 +671,8 @@ async fn adoption_is_the_exact_authorized_version_without_a_second_call_or_edito
         repeat(&state, "one", &undone.session, 1)
             .await
             .unwrap()
-            .prepared
-            .is_none()
+            .actions
+            .is_empty()
     );
     let redone = change(&state, &undone.session, Redo {}).await.unwrap();
     assert_eq!(
@@ -663,7 +689,8 @@ async fn only_the_latest_preview_on_a_ticket_can_be_accepted_even_if_an_older_on
     let old = repeat(&state, "show", &ticket, 2)
         .await
         .unwrap()
-        .prepared
+        .actions
+        .pop()
         .unwrap();
     let (pause, started, release) = gate();
     let reader = current(&state, &ticket).unwrap();
@@ -673,7 +700,8 @@ async fn only_the_latest_preview_on_a_ticket_can_be_accepted_even_if_an_older_on
         let latest = repeat(&state, "show", &ticket, 4)
             .await
             .unwrap()
-            .prepared
+            .actions
+            .pop()
             .unwrap();
         release.send(()).unwrap();
         latest

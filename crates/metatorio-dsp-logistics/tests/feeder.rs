@@ -357,34 +357,22 @@ async fn undo_redo_and_rejection_keep_provenance_and_the_published_solver_limit(
     .await
     .unwrap()
     .unwrap();
+    let parameters =
+        json!({"id":"in","item":1,"values":{"route/lanes":"3","allowance/reserve":"25"}});
     let [preview]: [_; 1] = query_game_document(
         &host,
         "p".into(),
         ticket.session.clone(),
         Some("author-feed".into()),
         Some("lua".into()),
-        json!({"id":"in","item":1,"values":{"route/lanes":"3","allowance/reserve":"25"}})
-            .to_string(),
+        parameters.to_string(),
     )
     .await
     .unwrap()
-    .view
-    .unwrap()
-    .edits
+    .actions
     .try_into()
     .unwrap();
-    let edit = |session: String, input: String| {
-        edit_game_document(
-            &host,
-            "e".into(),
-            session,
-            Edit::Apply {
-                capability: preview.capability.clone(),
-                provider: Some(preview.provider.clone()),
-                input,
-            },
-        )
-    };
+    let edit = |session: String, change| edit_game_document(&host, "e".into(), session, change);
     let save = |session: String| save_game_document(&host, "s".into(), session);
     let objective = async |session: String| {
         let view = query_game_document(
@@ -402,7 +390,7 @@ async fn undo_redo_and_rejection_keep_provenance_and_the_published_solver_limit(
             .unwrap()
     };
     let old = save(ticket.session.clone()).await.unwrap();
-    let new = edit(ticket.session.clone(), preview.input.clone())
+    let new = edit(ticket.session.clone(), Edit::Adopt { id: preview.id })
         .await
         .unwrap();
     assert!(save(ticket.session).await.is_err());
@@ -418,9 +406,25 @@ async fn undo_redo_and_rejection_keep_provenance_and_the_published_solver_limit(
         old.document
     );
     assert!((objective(undo.session.clone()).await - 33.).abs() < 1e-7);
-    let mut bad: Value = serde_json::from_str(&preview.input).unwrap();
+    let mut bad = read(&studio(), &catalog(), &old.document)
+        .unwrap()
+        .run(Some("author-feed"), Some("lua"), &parameters.to_string())
+        .unwrap()
+        .result["change"]
+        .take();
     bad["constraints"]["in"]["version"] = json!(9);
-    assert!(edit(undo.session.clone(), bad.to_string()).await.is_err());
+    assert!(
+        edit(
+            undo.session.clone(),
+            Edit::Apply {
+                capability: preview.capability,
+                provider: Some(preview.provider),
+                input: bad.to_string()
+            }
+        )
+        .await
+        .is_err()
+    );
     let redo = edit_game_document(&host, "r".into(), undo.session, Edit::Redo {})
         .await
         .unwrap();

@@ -124,7 +124,7 @@ impl Reply {
         Ok(GameQuery {
             raw,
             view: self.view.map(ReportView::bounded),
-            prepared: None,
+            actions: Vec::new(),
         })
     }
 }

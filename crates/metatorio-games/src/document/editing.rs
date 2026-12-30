@@ -60,6 +60,8 @@ pub trait Proposal: Operation<Document: Editable> {
 /// Native content, held by the caller. It is never encoded into an editor
 /// request, and carries no authority to publish on top of a newer version.
 pub struct ProposedVersion {
+    pub capability: &'static str,
+    pub provider: String,
     pub label: &'static str,
     pub next: Session,
 }
@@ -322,6 +324,8 @@ impl Session {
             let (answer, next) = prepare(&self.document, cmd.selected, input, true)?;
             let query = self.reply(Some(cmd.selected), answer).into_query()?;
             let proposed = next.map(|doc| ProposedVersion {
+                capability: cmd.selected.service.contract.id,
+                provider: cmd.selected.provider.info.id.clone(),
                 label,
                 next: self.version(doc),
             });

@@ -104,11 +104,11 @@ export type GameDescriptor_Serialize = {
 export type GameDocumentEdit = GameDocumentEdit_Serialize | GameDocumentEdit_Deserialize;
 
 export type GameDocumentEdit_Deserialize = { kind: "apply"; capability: string; provider?: string | null; input: string } |
-/**  Adopt exactly the native version the host kept with this result. */
+/**  Choose one of the actions retained for the latest review. */
 { kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
 
 export type GameDocumentEdit_Serialize = { kind: "apply"; capability: string; provider: string | null; input: string } |
-/**  Adopt exactly the native version the host kept with this result. */
+/**  Choose one of the actions retained for the latest review. */
 { kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
 
 export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTicket_Deserialize;
@@ -146,8 +146,11 @@ export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
 export type GameQuery_Deserialize = {
 	raw: string,
 	view?: ReportView_Deserialize | null,
-	/**  Only a document host can issue a handle for a native version. */
-	prepared?: PreparedEdit | null,
+	/**
+	 *  Interactive alternatives. The actual versions and editor inputs stay
+	 *  on the host that authorized them, outside the presentation budget.
+	 */
+	actions?: PreparedEdit[],
 };
 
 /**
@@ -157,8 +160,11 @@ export type GameQuery_Deserialize = {
 export type GameQuery_Serialize = {
 	raw: string,
 	view: ReportView_Serialize | null,
-	/**  Only a document host can issue a handle for a native version. */
-	prepared?: PreparedEdit,
+	/**
+	 *  Interactive alternatives. The actual versions and editor inputs stay
+	 *  on the host that authorized them, outside the presentation budget.
+	 */
+	actions?: PreparedEdit[],
 };
 
 export type InitialGame = InitialGame_Serialize | InitialGame_Deserialize;
@@ -180,13 +186,14 @@ export type InitialSource = {
 
 export type PreparedEdit = {
 	id: string,
+	capability: string,
+	provider: string,
 	label: string,
 };
 
 /**
- *  An ordinary editor request, prepared from a concrete result. The user
- *  still initiates the edit against the original host ticket. No callback,
- *  command name or path is passed to the UI. Input stays exact JSON text.
+ *  Portable editor input for callers without a document host. An interactive
+ *  host keeps this data with the reviewed snapshot and issues an action ID.
  */
 export type ProposedEdit = {
 	game: string,

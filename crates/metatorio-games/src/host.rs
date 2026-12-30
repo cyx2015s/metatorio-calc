@@ -4,7 +4,7 @@
 use crate::{Games, SavedDocument, Session, Source};
 use metatorio_tasks::{CancellationToken, Tasks};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
@@ -109,7 +109,47 @@ struct OpenGame {
 /// request time, before any work begins. Reusable task names are not IDs.
 struct Review {
     id: String,
-    next: Option<Arc<Session>>,
+    actions: HashMap<String, Action>,
+}
+
+#[derive(Clone)]
+enum Action {
+    Version(Arc<Session>),
+    Editor(Arc<crate::ProposedEdit>),
+}
+
+impl Review {
+    /// Keep the exact write authority in the host. Applying a proposal
+    /// never requires the UI to understand or echo the editor protocol.
+    fn prepare(
+        reply: &mut GameQuery,
+        proposed: Option<crate::ProposedVersion>,
+    ) -> Result<HashMap<String, Action>, String> {
+        let mut actions = HashMap::new();
+        if let Some(version) = proposed {
+            let id = next_ticket()?;
+            actions.insert(id.clone(), Action::Version(Arc::new(version.next)));
+            reply.actions.push(crate::PreparedEdit {
+                id,
+                label: version.label.into(),
+                capability: version.capability.into(),
+                provider: version.provider,
+            });
+        }
+        if let Some(view) = &mut reply.view {
+            for edit in view.edits.drain(..) {
+                let id = next_ticket()?;
+                reply.actions.push(crate::PreparedEdit {
+                    id: id.clone(),
+                    label: edit.label.clone(),
+                    capability: edit.capability.clone(),
+                    provider: edit.provider.clone(),
+                });
+                actions.insert(id, Action::Editor(Arc::new(edit)));
+            }
+        }
+        Ok(actions)
+    }
 }
 
 // Count native snapshots, not changes to a solver model. The original
@@ -117,6 +157,13 @@ struct Review {
 const MAX_VERSIONS: usize = 128;
 
 impl OpenGame {
+    fn action(&self, id: &str) -> Result<&Action, String> {
+        self.review
+            .as_ref()
+            .and_then(|r| r.actions.get(id))
+            .ok_or_else(|| "预览已失效，请重新运行".to_string())
+    }
+
     fn document(&self) -> &Arc<Session> {
         &self.versions[self.cursor]
     }
@@ -325,7 +372,7 @@ pub async fn query_game_document(
         let live = documents.current(&session)?;
         let previous = live.review.replace(Review {
             id: id.clone(),
-            next: None,
+            actions: HashMap::new(),
         });
         (live.document().clone(), previous)
     };
@@ -334,20 +381,14 @@ pub async fn query_game_document(
     let (mut reply, proposed) = running
         .compute(move || reader.preview(capability.as_deref(), provider.as_deref(), &input))
         .await?;
+    let actions = Review::prepare(&mut reply, proposed)?;
     let mut documents = state.documents()?;
     let live = documents.current(&session)?;
     running.check()?;
-    if let Some(version) = proposed {
-        let Some(review) = live.review.as_mut().filter(|r| r.id == id) else {
-            drop(documents);
-            return Err("已有更新的请求，请使用最新预览".into());
-        };
-        review.next = Some(Arc::new(version.next));
-        reply.prepared = Some(crate::PreparedEdit {
-            id,
-            label: version.label.to_owned(),
-        });
-    }
+    let Some(pending) = live.review.as_mut().filter(|r| r.id == id) else {
+        return Err("已有更新的请求，请使用最新预览".into());
+    };
+    pending.actions = actions;
     Ok(reply)
 }
 
@@ -379,7 +420,7 @@ pub enum GameDocumentEdit {
         provider: Option<String>,
         input: String,
     },
-    /// Adopt exactly the native version the host kept with this result.
+    /// Choose one of the actions retained for the latest review.
     Adopt {
         id: String,
     },
@@ -389,7 +430,6 @@ pub enum GameDocumentEdit {
 
 enum Change {
     Edit(Option<Arc<Session>>),
-    Adopt(String),
     Undo,
     Redo,
 }
@@ -404,8 +444,22 @@ pub async fn edit_game_document(
 ) -> Result<GameDocumentTicket, String> {
     let reader = current(state, &session)?;
     let running = state.tasks.begin(&run_id)?;
+    let mut adopted = None;
     let change = match edit {
-        GameDocumentEdit::Adopt { id } => Change::Adopt(id),
+        GameDocumentEdit::Adopt { id } => {
+            let action = state.documents()?.current(&session)?.action(&id)?.clone();
+            adopted = Some(id);
+            let next = match action {
+                Action::Version(version) => Some(version),
+                Action::Editor(edit) => running
+                    .compute(move || {
+                        reader.edited(&edit.capability, Some(&edit.provider), &edit.input)
+                    })
+                    .await?
+                    .map(Arc::new),
+            };
+            Change::Edit(next)
+        }
         GameDocumentEdit::Undo {} => Change::Undo,
         GameDocumentEdit::Redo {} => Change::Redo,
         GameDocumentEdit::Apply {
@@ -424,6 +478,11 @@ pub async fn edit_game_document(
         return Err("文档修改已取消".into());
     }
     let live = jobs.current(&session)?;
+    // An editor may have run concurrently with a new preview on the same
+    // unchanged document. Check the action again at publication, even on no-op.
+    if let Some(id) = adopted {
+        live.action(&id)?;
+    }
     let mut retired = VecDeque::new();
     if !matches!(change, Change::Edit(None)) {
         let ticket = next_ticket()?;
@@ -440,13 +499,6 @@ pub async fn edit_game_document(
                 None
             }
             Change::Edit(next) => next,
-            Change::Adopt(id) => Some(
-                live.review
-                    .as_ref()
-                    .filter(|r| r.id == id)
-                    .and_then(|r| r.next.clone())
-                    .ok_or("预览已失效，请重新运行")?,
-            ),
         };
         if let Some(document) = append {
             retired = live.versions.split_off(live.cursor + 1);

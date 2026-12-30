@@ -87,6 +87,102 @@ pub(super) fn install(app: &mut App) {
     app.provide::<Provider>(policy("measured", 1.).preferred());
 }
 
+#[tokio::test]
+async fn host_adopts_a_large_replay_without_resending_or_replanning_it() -> Result<(), String> {
+    use metatorio_games::host::{
+        Companion, DocumentHost, GameDocumentEdit, edit_game_document, open_game_document,
+        query_game_document, save_game_document,
+    };
+
+    let jet = Jet::default();
+    let generations = jet.generations.clone();
+    let app = application(jet).add(install);
+    #[cfg(feature = "editors")]
+    let app = app.add(metatorio_dsp::tools::adopt::install);
+    let registry = app.try_finish(Games::assemble).unwrap();
+
+    // Idle configurations must survive adoption, including their physical
+    // replay. The optimal plan still needs just one new device type.
+    let mut order = project();
+    let lines = order["lines"].as_array_mut().unwrap();
+    for seconds in 1..=512 {
+        lines.push(
+            json!({"kind":"jet","choice":{"device":3,"setup_seconds":seconds},"max_machines":0}),
+        );
+    }
+    let source = open(&registry, order.clone())?;
+    let offers = source.query(None, None, AUTO)?.view.unwrap().edits;
+    assert_eq!(offers.len(), 1 + usize::from(cfg!(feature = "editors")));
+    assert!(offers.iter().all(|o| o.input.len() > 128 * 1024));
+    let reserve = offers.iter().find(|o| o.capability == Reserve::ID).unwrap();
+    let replay = saved_order(&apply_offer(&source, reserve));
+
+    let host = DocumentHost::new(registry);
+    let ticket = open_game_document(
+        host.panel(),
+        "open".into(),
+        GAME.into(),
+        order.to_string(),
+        "{}".into(),
+        |_| {
+            Ok(Some(Companion {
+                name: "jet.json".into(),
+                bytes: catalog(),
+            }))
+        },
+    )
+    .await?
+    .unwrap();
+    let query = query_game_document(
+        &host,
+        "solve".into(),
+        ticket.session.clone(),
+        None,
+        None,
+        AUTO.into(),
+    )
+    .await?;
+    assert!(serde_json::to_vec(&query).unwrap().len() < reserve.input.len());
+    assert!(query.view.unwrap().edits.is_empty());
+    assert_eq!(query.actions.len(), offers.len());
+    let action = query
+        .actions
+        .into_iter()
+        .find(|a| a.capability == Reserve::ID)
+        .unwrap();
+    assert_eq!(action.provider, reserve.provider);
+    let next = edit_game_document(
+        &host,
+        "use".into(),
+        ticket.session,
+        GameDocumentEdit::Adopt { id: action.id },
+    )
+    .await?;
+    assert!(next.modified && next.can_undo);
+    let saved = save_game_document(&host, "save".into(), next.session).await?;
+    let reopened = games().open(
+        GAME,
+        Source {
+            document: &saved.document,
+            data: Some(&catalog()),
+        },
+        &saved.selection,
+    )?;
+    let actual = saved_order(&reopened);
+    assert_eq!(actual, replay);
+    let prior = saved_order(&source);
+    let configured = prior["lines"].as_array().unwrap();
+    let lines = actual["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), configured.len() + 1);
+    assert_eq!(&lines[..configured.len()], configured);
+    let added = lines.last().unwrap();
+    assert_eq!(added["choice"]["device"], 4);
+    assert_eq!(added["max_machines"], 2.);
+    assert_eq!(reopened.run(None, None, "{}")?.result["objective"], 10.5);
+    assert_eq!(generations.load(Relaxed), 2, "one per automatic solve");
+    Ok(())
+}
+
 #[test]
 fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
     let bare = games();
