@@ -214,6 +214,7 @@ mod backend {
         let mut invalid = None;
         let mut skip_presolve = manual_scaling;
         let mut confirming_rejection = false;
+        let mut simplex_scaling = !manual_scaling;
         let mut blocks: Option<Vec<f64>> = None;
         loop {
             crate::control::check_cancelled().map_err(ResolutionError::Str)?;
@@ -246,8 +247,7 @@ mod backend {
             if activity || adapted {
                 set_activity_tolerances(&mut model)?;
             }
-            if manual_scaling {
-                // Final analysis retry after row and column conditioning.
+            if !simplex_scaling {
                 model.set_option("simplex_scale_strategy", 0_i32);
             }
             if skip_presolve {
@@ -262,6 +262,17 @@ mod backend {
                 confirming_rejection = true;
                 scale.refine();
                 blocks = scale.independent_units(defs, rows)?;
+                continue;
+            }
+            if confirming_rejection
+                && simplex_scaling
+                && solved.status() == highs::HighsModelStatus::Unknown
+            {
+                // In a fixed-cost frontier a dual-feasible basis can still
+                // violate the original primal bounds after simplex scaling.
+                // Keep the bound units and ask once without equilibration.
+                // Unknown itself never proves infeasibility.
+                simplex_scaling = false;
                 continue;
             }
             // An initial optimum with an invalid witness followed by a
