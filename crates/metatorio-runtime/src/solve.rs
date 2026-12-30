@@ -1361,7 +1361,7 @@ fn plan_universe(
         routing,
         budgeted: !temp.budgets.is_empty(),
         method: PlanMethod::enumerated(selected_support, enumeration.compact()),
-        candidates: temp.mechanics.len(),
+        physical_columns: mapping.len(),
         planning_notices,
     }
     .solve(
@@ -2018,6 +2018,7 @@ fn plan_factory(
         ..AutoPlanProgress::preparing()
     });
     let expansion = enumeration.expand(FactoryPlan::indexed(&candidates), &context, false)?;
+    let physical_columns = expansion.variables.len();
     let mut problem = plan.build(expansion);
     let routing = routing::candidates(store, &candidates, true, &mut problem)?;
     phase("expanded", problem.flows.len());
@@ -2026,7 +2027,7 @@ fn plan_factory(
         routing,
         budgeted: !factory_doc.budgets.is_empty(),
         method: PlanMethod::enumerated(selected_support, enumeration.compact()),
-        candidates: candidates.len(),
+        physical_columns,
         planning_notices,
     }
     .solve(

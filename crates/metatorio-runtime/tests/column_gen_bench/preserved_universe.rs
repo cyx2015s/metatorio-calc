@@ -183,6 +183,8 @@ fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
 
 #[test]
 fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
+    use metatorio_runtime::solve::PlanMethod;
+
     column_generation_session(|| {
         let store = PrototypeStore::load(&json!({
             "planet":{"a":{},"b":{}},
@@ -190,10 +192,16 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
             "item":{"ore":{"stack_size":50,"weight":2000}}
         }))
         .unwrap();
+        let draft = UniverseMechanicEntry {
+            id: MechanicId(12),
+            enabled: true,
+            mechanic: LocatedMechanic::Local(Default::default()),
+        };
         for mode in [PlanMode::Physical, PlanMode::Optimized] {
             for replace in [false, true] {
                 let mut doc = project("a", "b", &[]);
                 let u = &mut doc.projects[0].universes[0];
+                u.mechanics.push(draft.clone());
                 if replace {
                     u.overrides = Default::default();
                 } else {
@@ -216,11 +224,29 @@ fn replacement_ignores_drafts_and_other_qualities_are_still_possible() {
                 };
                 assert!((cost - 31.).abs() < 1e-8);
                 assert_eq!(mechanics.len(), 2);
+                let summary = plan.report.plan.unwrap();
+                assert_eq!(summary.candidates_used, 2);
+                match (mode, summary.method) {
+                    // Two sites × two qualities × two directions. Preservation
+                    // blocks the two disabled routes. The blank row adds none.
+                    (PlanMode::Physical, PlanMethod::Enumerated) => {
+                        assert_eq!(summary.candidates, if replace { 8 } else { 6 });
+                    }
+                    // No production or enabled transport seeds. Every physical
+                    // column in the final master came from route pricing.
+                    (PlanMode::Optimized, PlanMethod::ColumnGeneration { added_columns, .. }) => {
+                        assert_eq!(summary.candidates, added_columns);
+                    }
+                    other => panic!("unexpected planner {other:?}"),
+                }
                 let saved = rt
                     .state()
                     .read_scope(ProjectId(1), AnalysisScope::Universe(UniverseId(2)))
                     .unwrap();
-                assert_eq!(saved.len(), if replace { 2 } else { 4 });
+                assert_eq!(saved.len(), if replace { 2 } else { 5 });
+                if !replace {
+                    assert_eq!(saved.universe_entry(2).as_ref(), Some(&draft));
+                }
                 assert_eq!(
                     saved.rows().filter(|e| !e.enabled).count(),
                     if replace { 0 } else { 2 }

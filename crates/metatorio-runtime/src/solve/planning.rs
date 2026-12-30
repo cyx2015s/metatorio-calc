@@ -91,7 +91,9 @@ pub(super) struct CandidateModel<K: IndexKey, R: IndexKey> {
     pub routing: routing::Routing<K, R>,
     pub budgeted: bool,
     pub method: PlanMethod,
-    pub candidates: usize,
+    /// Count expanded production and cargo columns before adding auxiliary
+    /// variables. Retained editor drafts can have an ID and no column.
+    pub physical_columns: usize,
     pub planning_notices: Vec<String>,
 }
 
@@ -161,7 +163,7 @@ impl<K: crate::flow::FlowKey, R: IndexKey + Copy> CandidateModel<K, R> {
                 method: self.method,
                 objective: cost,
                 model,
-                candidates: self.candidates,
+                candidates: self.physical_columns,
                 candidates_used,
             },
         };

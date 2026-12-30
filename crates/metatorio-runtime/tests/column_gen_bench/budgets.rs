@@ -139,6 +139,7 @@ fn side_requirement_finds_a_delayed_column_in_each_phase_with_either_sign() {
 #[test]
 fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     use metatorio_runtime::solve::AutoPlanStage;
+    use metatorio_runtime::{MechanicEntry, MechanicId, MechanicKind};
 
     let (store, mut doc) = side_project(1., Some(1.5));
     doc.projects[0].settings.solver = ProjectSettings::default().solver;
@@ -199,6 +200,10 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
     let ore = &mut doc.projects[0].factories[0].budgets[1];
     ore.max = Some(0.5);
     ore.penalty = Some(2.);
+    // An enabled editor draft survives publication but has no process column.
+    let draft = MechanicEntry::new(MechanicId(75), MechanicKind::Recipe).unwrap();
+    doc.projects[0].planning.preserve_existing_mechanics = true;
+    doc.projects[0].factories[0].mechanics.push(draft.clone());
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let mut rt = runtime(&doc);
         mode.install(&mut rt);
@@ -207,6 +212,7 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
         let plan = result.report.plan.as_ref().unwrap();
         assert_eq!((plan.candidates, plan.candidates_used), (3, 2));
         assert_eq!(plan.model.columns.total, 5);
+        assert_eq!(bench_factory(&rt).factory_entry(0).as_ref(), Some(&draft));
         assert_eq!(
             matches!(
                 plan.method,
@@ -223,7 +229,8 @@ fn default_planner_prices_a_delayed_fill_with_hard_and_soft_caps() {
         ] {
             assert!((checked.report.budgets[1].charge - 1.).abs() < 1e-8);
             assert!(
-                matches!(checked.status, SolveStatus::Solved { cost, .. } if (cost - 4.).abs() < 1e-8)
+                matches!(checked.status, SolveStatus::Solved { cost, mechanics, .. }
+                    if (cost - 4.).abs() < 1e-8 && mechanics.len() == 2)
             );
         }
     }

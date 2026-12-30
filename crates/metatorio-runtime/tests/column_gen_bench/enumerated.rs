@@ -213,6 +213,8 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
             saved(62, true, "stamp", 100),
             saved(63, false, "stamp", 511),
             saved(64, false, "stamp", 513),
+            // A press awaiting a recipe keeps its ID without taking an LP column.
+            saved(65, true, "", 0),
         ]
         .into();
         with_cap_and_universe(&mut d, 1.01);
@@ -231,6 +233,10 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
                 .unwrap(),
         );
         let scope = bench_factory(&rt);
+        assert_eq!(
+            scope.factory_entry(scope.index(MechanicId(65)).unwrap()),
+            Some(saved(65, true, "", 0))
+        );
         let manual = saved(62, true, "stamp", 100);
         assert_eq!(
             scope.factory_entry(scope.index(manual.id).unwrap()),
