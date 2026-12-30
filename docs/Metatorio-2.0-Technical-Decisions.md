@@ -14,7 +14,10 @@
 | 哪些分析能跨游戏 | 原型关系、解后网络和经济对偶分别采用适合的信息。保留原生名称、键、版本和单位，不能靠格式化名称反解 | [目录](../crates/metatorio-browser)、[网络](../crates/metatorio-network)、[边际](../crates/metatorio-insights)、[准入传播](../crates/metatorio-reachability) |
 | 应校验哪些条件 | 游戏负责原型是否合法。计算器负责原型转换的保真、可组合性、选择及工程契约。只在启动图合并相同前提，物理选择仍逐项保留 | [实机边界与启动图对照](Metatorio-2.0-Audit.md)、[太阳能配平](solar-and-lightning.md) |
 | 能交付哪些事实 | 解必须绑定到同一个 World。保留活动、毛流、分派和交易结算，移除旧 Factorio 蓝图生成器。Foundry 的独立布局不受影响 | [退役范围与复查入口](Metatorio-2.0-Blueprint.md)、[解的来源](../crates/metatorio-runtime/src/delivery.rs)、[Foundry 独立布局](../crates/metatorio-foundry-layout) |
-| 是否立即更换 GUI | 保留 Svelte 工作区和原生对照。统一作用域调度、版本化文档与字段来源。真实输入体验尚需对照 | [实际 WebView2 操作](typed-ipc.md)、[原生编辑器](native-editor.md)、[MCP](mcp-design.md) |
+| 第三方能否不写界面就获得编辑与反馈 | DSP 和 Foundry 通过独立工作表提供行、选项和求解预设。宿主先发布编辑再求解，近似须先同意。复杂面板、跨行草稿和完整存档体验仍未齐平 | [第三方接入](Metatorio-2.0-Games.md)、[桌面实测及宏观复审](Metatorio-2.0-Audit.md)、[DSP 快速上手](Metatorio-2.0-DSP.md) |
+| 是否立即更换 GUI | 保留 Svelte 工作区和原生对照。共用文档、工作表和求解回执，下一步先统一重复的会话控制与草稿状态。真实输入体验尚需对照 | [实际 WebView2 操作](typed-ipc.md)、[原生编辑器](native-editor.md)、[MCP](mcp-design.md) |
+
+**本次试用改变了后续优先级。** 铁块校准订单只有一个铁矿位置，直接改成铜块没有原料。原版新建订单在六矿、水、油和两项明确的余量许可下，175 种物品中 146 种可从默认来源规划。未把另外 29 种物品设为默认外购。新增功能的首要准入条件是普通用户能完成选择、看见缺口、明确修改假设和复核结果。构建隔离与求解测试不能替代这一步。
 
 **明确的兼容性决策。** 读取已经发布的数字格式 1、2、缺版本的现代旧工程及更早的 egui 工程。数字 3 至 9 是未发布的实验形状，拒绝导入。新工程按实际使用的语义声明能力。存档能读不代表能无警告覆盖。正吞吐费、重复项与零系数的处理见[迁移规则](project-files.md)。
 

@@ -2,6 +2,17 @@
 
 这是一条能从本机安装目录一直走到保存、重开和重新求解的独立路径。它用来检验两个问题。一个游戏能否完全不链接 Factorio，另一个作者能否在不改这个游戏求解器的情况下增加生产方式、约束和编辑器。当前覆盖 Windows 原版的连续稳态。暂未提供游戏存档读取、物流布局或可粘贴的游戏蓝图。
 
+## 从新建规划开始
+
+在游戏文档窗口选择戴森球计划和「选择目录并新建规划」，指出含 `DSPGAME_Data` 的目录。也可以用 `metatorio-app --no-mcp --game dsp` 直达。展开「生产目标」，点铁块，按名称或物品编号搜索并回车。改这一行会替换目标，只有「添加目标」才会保留原订单并增加一项需求。数值暂停输入约 350 ms 或回车后提交。结果按最新文档刷新。旧订单可以切换到「已有产线」核算，旧的「交付与外供」工具仍按指定物品增改。
+
+[起始订单](../crates/metatorio-dsp/examples/plan.json)是一份普通订单。每秒 3 个铁块，无预配产线。可采铁、铜、硅、钛、石、煤、原油和水，固体矿两种机型都按每台 6 个矿点，油井按 1/s。全科技和全机型，包括需要稀有材料建造的设备。计算的是运行条件，不包括制造这些设备的成本。只有氢和精炼油默认允许余量，结果列出要另行消纳的流量。没有默认外购。
+
+- 位置填正整数时所有机型共用上限。显式留空写成 `positions: null`，文件声明 `unbounded-site-positions`，连续规划允许增加设备，功耗和负荷照计。漏填字段和 0 都不能代替此声明。严格交付要求实际使用的采集地点都有已核实且足够的位置。[原单矿区订单](../crates/metatorio-dsp/examples/iron.json)仍只有 1 个位置。禁用工作表的精简应用默认提供该订单。
+- 试试每秒 5 个宇宙矩阵。默认缺临界光子，在「外部供应」中选临界光子，填单价 1、不限量。该订单购买 5/s。未模拟射线接收，不能把外供解释为星球上的可用光子。把反物质也设为允许余量会改变优化结果，详见[实测反例](Metatorio-2.0-Audit.md)。
+- 试试每秒 0.005 台轨道采集器。制造一台需要 20 只满电蓄电器。展开「能量枢纽」，选充电，外网余电填 54,000 kW（输入 `54000`）。每秒充 0.1 只，每只 540 MJ。仅该充电源时少 1 kW 就不够。这里核算制造订单，部署在巨行星后的采集器可用产物自供能，没有持续扣除满电池或电网功率。
+- 稀有矿要在矿脉中另加地点，黑雾掉落等需显式外供。修改矿点覆盖或关闭能量枢纽后，如果已配置产线不能按原物理定义回放，编辑会失败。先核对已采用产线，避免以新假设静默覆盖原计划。高级批量输入仍可能需要原生参数。
+
 ## 自己运行
 
 在仓库根目录的 PowerShell 中设置 `METATORIO_DSP_ROOT` 为含 `DSPGAME_Data` 的游戏目录。以下命令只读游戏文件。示例使用 Cargo 默认输出目录。
@@ -16,8 +27,10 @@ $iron = 'crates/metatorio-dsp/examples/iron.json'
 & $exe game dsp $iron --data $env:METATORIO_DSP_ROOT --capability catalog --input '{"kind":"recipe","exact_id":true,"query":"1"}' --view
 & $exe game dsp $iron --data $env:METATORIO_DSP_ROOT --capability network --provider attribution --view
 & $exe game dsp $iron --data $env:METATORIO_DSP_ROOT --capability marginals --input '{"automatic":true}' --view
-python scripts/verify-dsp.py --headless $exe --stdio --all-devices
+python -B scripts/verify-dsp.py --headless $exe --stdio --all-targets --all-devices
 ```
+
+`--all-targets` 对新建订单逐项换目标，按安装中的原料和工艺表独立推导可达物品并核对求解结果。省略时只测 17 个代表目标。`--all-devices` 逐一核对机型与工艺的组合，两项可以单独运行。`--stdio` 额外测试通过 MCP 改单和重开。
 
 推荐 PowerShell 7.3 及以上，避免旧版 PowerShell 转发原生命令时剥掉 JSON 引号。也可使用独立桌面宿主。
 
@@ -28,7 +41,7 @@ cargo run -p metatorio-dsp-desktop --features custom-protocol
 cargo run -p metatorio-native --bin metatorio-workbench --no-default-features --features desktop,dsp-logistics,dsp-tools,highs
 ```
 
-选择 `dsp`、安装目录和[铁锭订单](../crates/metatorio-dsp/examples/iron.json)。在原订单上直接求解，普通矿机六个矿脉，三台电弧熔炉，产铁锭 3/s，合计 4 台、工作功率 1500 kW。开启自动规划后默认允许高级设备，等效负荷为 1.5 台。预览中的“采纳”提交那次结果里的实际选择，走普通文档编辑、撤销和重做。它不发起第二次优化。保存的订单包含选择、需求、规则和已配置产线的物理回放，重开时仍需配套数据。同样可试[分馏](../crates/metatorio-dsp-logistics/examples/deuterium.json)和[轨道采集器](../crates/metatorio-dsp-logistics/examples/collector.json)。
+要核对原有手工产线，选择 `dsp`、安装目录和[铁块订单](../crates/metatorio-dsp/examples/iron.json)。在原订单上直接求解，普通矿机六个矿脉，三台电弧熔炉，产铁锭 3/s，合计 4 台、工作功率 1500 kW。开启自动规划后默认允许高级设备，等效负荷为 1.5 台。预览中的“采纳”提交那次结果里的实际选择，走普通文档编辑、撤销和重做。采纳本身不重新择优。实时工作表在提交后另算一份当前结果。保存的订单包含选择、需求、规则和已配置产线的物理回放，重开时仍需配套数据。同样可试[分馏](../crates/metatorio-dsp-logistics/examples/deuterium.json)和[轨道采集器](../crates/metatorio-dsp-logistics/examples/collector.json)。
 
 `game-data dsp <安装目录>` 的标准输出为精简目录。可在本机保存 UTF-8 结果，后续将 `--data` 指向该文件。远程请求与工程正文只能携带数据，不能指定宿主上的任意读取路径。请勿把本地导出的游戏数据提交到仓库。
 

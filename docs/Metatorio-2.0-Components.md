@@ -175,7 +175,7 @@ cargo run -p metatorio-app --no-default-features --features dsp-tools,highs,taur
 
 从一次修改追到屏幕的路径是 `World → (project, AnalysisScope) → calculation → ScopedSolution → SolutionEvent`。同一组作用域键用于[排队](../crates/metatorio-shell/src/solve_jobs.rs)、[快照](../crates/metatorio-runtime/src/solve/task.rs)、更新、清理和发布。桌面端按会话和作用域收结果，读取工程的同一帧时才更新求解代次。切换工作区、关闭后恢复、编辑后撤销均不能让旧任务借用同号 ID 写回。原生宿主、命令行和 MCP 不需要各自再配一对作业队列。
 
-- [流键](../crates/metatorio-runtime/src/flow.rs)统一访问物料、位置、采购口和资源选择。相同的表编辑、批量价格、表达式和预算操作复用带类型参数的消息。单地点仍能在类型上排除运输行。没有在每个本地非零项旁分配一个伪造地点名。
+- [流键](../crates/metatorio-factorio-output/src/flow.rs)统一访问物料、位置、采购口和资源选择。相同的表编辑、批量价格、表达式和预算操作复用带类型参数的消息。单地点仍能在类型上排除运输行。没有在每个本地非零项旁分配一个伪造地点名。
 - [规划](../crates/metatorio-runtime/src/solve/planning.rs)、[转换支撑](../crates/metatorio-runtime/src/solve/support.rs)、[逆向追踪](../crates/metatorio-runtime/src/column_gen/cone.rs)和[起始列选择](../crates/metatorio-runtime/src/column_gen/seeds.rs)各只有一套共同判断。起始列按有向超图分层。全部投入到齐才可以生产，有多个发货地时任一地点可以先把货送上轨道。由浅到深排队，每条规则最多触发一次。品质和流体温度只在这一步估计距离时合并。完整候选、报价、守恒与交付依然区分它们。
 - 这只是把可能回收的初始列延迟到定价，不能据此永久删掉某个配方。独立预算会改变哪些活动必须出现，所以有预算时跳过这项启发式。宇宙工厂还要把一个活动产生的所有变量一起判断，保留位置报价、运输候选和航线批次。`solve_factory_columns` 与 `plan_universe_selected` 仍各有领域装配代码。`FactoryId`、`UniverseId` 和不同的有效活动类型继续存在。
 

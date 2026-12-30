@@ -47,7 +47,7 @@
 
 ### 从同一份 World 发布编辑和计算
 
-普通与宇宙工厂原来各有一种机制条目、外供、消息、查价规则和错误分支。两者现在使用 `MechanicEntry<M>`、`ExternalInput<F>`、`TableAction<F>` 和同一个 [World 表编辑器](../crates/metatorio-runtime/src/state/world/flows.rs)。`FactoryId` 和 `UniverseId` 分别约束资源类型。地点属于资源身份，温度、品质、能源入口仍要按游戏规则区分。无温度热量的采购别名只在[`FlowKey`](../crates/metatorio-runtime/src/flow.rs)的报价边界归一化。没有把不同热品位、不同地点的需求合并。`FactoryDocument` 和 `UniverseDocument` 保留为存档、导入及界面边界类型，普通编辑、历史与后台任务不将它们作为当前状态。
+普通与宇宙工厂原来各有一种机制条目、外供、消息、查价规则和错误分支。两者现在使用 `MechanicEntry<M>`、`ExternalInput<F>`、`TableAction<F>` 和同一个 [World 表编辑器](../crates/metatorio-runtime/src/state/world/flows.rs)。`FactoryId` 和 `UniverseId` 分别约束资源类型。地点属于资源身份，温度、品质、能源入口仍要按游戏规则区分。无温度热量的采购别名只在[`FlowKey`](../crates/metatorio-factorio-output/src/flow.rs)的报价边界归一化。没有把不同热品位、不同地点的需求合并。`FactoryDocument` 和 `UniverseDocument` 保留为存档、导入及界面边界类型，普通编辑、历史与后台任务不将它们作为当前状态。
 
 旧实现允许同一父节点下有两条同型记录使用同一文件号。重排以后，原来指向第一条的命令会转指同号的另一条。后端曾在移动时变更整表代次，前端则把部分重复记录变成只读。现在所有文档入口都在创建实体前建立同级唯一性。跨父、跨类型同号仍可明确寻址。正式文件导入另需为整个工作区分配安全编号。同级重号会提示另存。只有旧格式明确支持的序次信息可以用于恢复标记，父节点指向多义时拒绝猜测。移动后草稿仍对准同一项。删除再撤销能恢复组件，但不能让历史写入凭据重新生效。
 

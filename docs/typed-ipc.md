@@ -1,5 +1,13 @@
 # Rust / TypeScript IPC 合约
 
+## 游戏文档的编辑与结果期限
+
+两份绑定都由 [Tauri 命令注册](../metatorio-app/src-tauri/src/bindings.rs)生成。独立游戏入口和完整桌面共用 `ipc_builder`，为行编辑导出 `RowEdit`。`GameDocumentTicket.unavailable` 记录当前文档的能力限制。`GameQuery.worksheet` 携带编辑投影，不把全量文档装入表单，原生求解参数仍按原文传回。宿主通过编辑票据识别文档，通过动作 ID 识别预览。过时结果既不能替换新结果，也不能采纳。在脚本或复杂原生参数超出表格能力时保留原文通道。
+
+[桌面工作表](../metatorio-app/src/lib/documents/GameSheet.svelte)选择已有选项后提交，改数字后延迟提交，增加记录需确认整行。未完成草稿阻止下载和无提示退出。求解错误与编辑错误分别处理。另见[游戏 SDK](Metatorio-2.0-Games.md)。工作区中的前沿预览另有 `frontier_ticket`，调用名被复用时仍须匹配发布的那次结果，详见[分析说明](factory-analysis.md)。
+
+## 工作区绑定
+
 这条协议连接 Tauri 与 Svelte。Rust 定义命令、事件和数据结构，[tauri-specta](https://github.com/specta-rs/tauri-specta) 生成 TypeScript。生成器检查接口形状，文档版本、任务取消和迟到回执仍需调用方处理。[原生编辑器](native-editor.md) 直接调用 Rust，[MCP](mcp-design.md) 有自己的工具参数和返回格式。三个入口的共享边界见[外壳架构](shell-architecture.md)。
 
 ## 修改接口
