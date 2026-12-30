@@ -184,9 +184,18 @@ impl Edit<'_> {
         // The speculative edit already knows whether this exact key was
         // present, including inherited rows. A successful removal is valid
         // even after changing mods. On a miss the catalog can diagnose typos.
+        let previous = match (&action, store) {
+            (SettingAction::SetValue(value), Some(_)) => Some(value.current(self.ecs(), owner)?),
+            _ => None,
+        };
         let applied = Site::Live(self.ecs_mut(), owner).apply(&action, store);
         if let Some(store) = store {
-            crate::validate::validate_setting(store, &action, matches!(applied, Ok((_, true))))?;
+            crate::validate::validate_setting(
+                store,
+                &action,
+                matches!(applied, Ok((_, true))),
+                previous.as_ref(),
+            )?;
         }
         let (key, mut changed) = applied?;
         if target.is_none()
@@ -281,10 +290,16 @@ impl Site<'_> {
         use SettingAction as E;
         match edit {
             E::SetValue(value) => {
-                value.direct()?;
                 let changed = match self {
-                    Self::Inspect => false,
-                    Self::Live(w, id) => builtin_settings().write_value(w, id, value)?,
+                    Self::Inspect => {
+                        value.direct()?;
+                        false
+                    }
+                    Self::Live(w, id) => {
+                        // The registry validates the complete typed value before writing.
+                        value.require_direct()?;
+                        builtin_settings().write_value(w, id, value)?
+                    }
                 };
                 Ok((value.key(), changed))
             }

@@ -225,6 +225,41 @@ fn a_rule_applies_to_its_author_only_and_is_checked_again_on_catalog_changes() {
 }
 
 #[test]
+fn edits_can_repair_a_filter_at_a_time_but_planning_never_ignores_the_rest() {
+    let mut doc = document();
+    let stale = |provider: &str| ProcessFilter {
+        provider: provider.into(),
+        ..rule("quiet", "coarse")
+    };
+    let first = stale("retired");
+    let second = stale("removed");
+    doc["projects"][0]["planning"]["process_filters"] = json!([first, second]);
+    let mut rt = setup(doc, batch(Default::default(), ""), raw());
+    let local = Some(F.into());
+    let before = rt.state().read_snapshot();
+    let changed = ProcessFilter {
+        revision: 99,
+        ..first.clone()
+    };
+    for invalid in [changed, stale("invented")] {
+        assert!(rt.dispatch(edit(local, vec![invalid])).is_err());
+        assert!(before.is_current(rt.state()));
+    }
+    let quiet = rule("quiet", "coarse");
+    rt.dispatch(edit(local, vec![first, quiet.clone()]))
+        .unwrap();
+    let partially_repaired = rt.state().read_snapshot();
+    assert!(rt.auto_plan(P, F).is_err());
+    assert!(partially_repaired.is_current(rt.state()));
+    rt.dispatch(edit(local, vec![quiet])).unwrap();
+    assert_eq!(modes(&rt), [("sorter".into(), "quiet".into())]);
+    // Repair of a local copy must not clear the other scope's restrictions.
+    assert!(rt.auto_plan_universe(P, U).is_err());
+    rt.undo().unwrap();
+    assert!(rt.auto_plan(P, F).is_err());
+}
+
+#[test]
 fn a_second_revision_cannot_bypass_the_rule_by_installing_after_the_first_match() {
     use metatorio_core::process::Family;
     // Programmatic catalogs can publish more than one revision, unlike

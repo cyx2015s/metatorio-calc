@@ -282,8 +282,8 @@ impl SettingValue {
     }
     /// The registry opts fields in to whole-value replacement. A matching
     /// name from a different provider must not grant access to a built-in slot.
-    pub(crate) fn direct(&self) -> Result<&'static fields::Direct, RuntimeError> {
-        let direct = fields::CATALOG
+    pub(crate) fn require_direct(&self) -> Result<(), RuntimeError> {
+        fields::CATALOG
             .iter()
             .find(|e| e.field == self.key() && e.binding.0.marker() == self.field.0.marker())
             .and_then(|e| e.direct.as_ref())
@@ -293,8 +293,18 @@ impl SettingValue {
                     self.key().name()
                 ))
             })?;
-        self.field.0.validate(self)?;
-        Ok(direct)
+        Ok(())
+    }
+
+    pub(crate) fn direct(&self) -> Result<(), RuntimeError> {
+        self.require_direct()?;
+        self.field.0.validate(self)
+    }
+
+    /// Capture the one effective component being replaced. An inherited
+    /// value is the user's starting point just like an owned value.
+    pub(crate) fn current(&self, w: &World, owner: Entity) -> Result<Self, RuntimeError> {
+        self.field.0.snapshot(w, owner)
     }
 }
 

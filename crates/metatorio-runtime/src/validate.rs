@@ -45,7 +45,7 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
     match message {
         // 撤销/重做不改写任何带原型名的字段，无需校验。
         AppMessage::Application(_) | AppMessage::History(_) => Ok(()),
-        AppMessage::Settings { action, .. } => validate_setting(store, action, false),
+        AppMessage::Settings { action, .. } => validate_setting(store, action, false, None),
         AppMessage::Project { .. }
         | AppMessage::Inspection { .. }
         | AppMessage::DisableIncompatible { .. } => Ok(()),
@@ -649,16 +649,32 @@ pub(crate) fn validate_setting(
     store: &PrototypeStore,
     action: &SettingAction,
     changed: bool,
+    previous: Option<&crate::SettingValue>,
 ) -> Result<(), RuntimeError> {
     match action {
         SettingAction::SetValue(value) => {
             use crate::settings::fields;
-            value.direct()?;
+            // Standalone checks have neither a registry write nor old data.
+            if previous.is_none() {
+                value.direct()?;
+            }
+            // Full replacements must allow incremental repair after a mod
+            // switch. Search still requires *all* applicable restrictions.
             if let Some(filters) = value.get::<fields::ProcessFilters>() {
-                crate::auto_plan::process_filters::Selection::checked(store, filters)?;
+                let existing = previous.and_then(|v| v.get::<fields::ProcessFilters>());
+                crate::auto_plan::process_filters::Selection::checked(
+                    store,
+                    filters
+                        .iter()
+                        .filter(|f| existing.is_none_or(|prior| !prior.contains(f))),
+                )?;
             }
             if let Some(estimates) = value.get::<fields::ReactorNeighbours>() {
-                for name in estimates.keys() {
+                let existing = previous.and_then(|v| v.get::<fields::ReactorNeighbours>());
+                for (name, amount) in estimates {
+                    if existing.and_then(|prior| prior.get(name)) == Some(amount) {
+                        continue;
+                    }
                     require(store, PrototypeGroup::Entity, "反应堆", name)?;
                     let entity = store.entity(name).unwrap();
                     if !crate::prototype::supports_reactor_neighbours(entity) {

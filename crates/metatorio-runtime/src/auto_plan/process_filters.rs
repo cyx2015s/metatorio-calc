@@ -25,11 +25,8 @@ pub(crate) struct Selection<'a>(Option<Arc<BTreeMap<&'a str, &'a ProcessFilter>>
 impl<'a> Selection<'a> {
     pub(crate) fn checked(
         store: &PrototypeStore,
-        filters: &'a [ProcessFilter],
+        filters: impl IntoIterator<Item = &'a ProcessFilter>,
     ) -> Result<Self, RuntimeError> {
-        if filters.is_empty() {
-            return Ok(Self::default());
-        }
         let mut by_source = BTreeMap::new();
         for filter in filters {
             if filter.facets.is_empty()
@@ -40,6 +37,9 @@ impl<'a> Selection<'a> {
                     filter.provider
                 )));
             }
+        }
+        if by_source.is_empty() {
+            return Ok(Self::default());
         }
         // A source can disappear, change revision, or cease to publish a
         // particular combination when the prototype catalog changes. A
