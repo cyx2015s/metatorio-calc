@@ -1,91 +1,74 @@
-// Chromium drives the actual review dialog and generated IPC. Rust owns the
-// compatibility rules. This fixture supplies conflicts and published snapshots.
+// Review, batch disable, history and publication all use one Rust host.
+// The browser controls delivery order, the file destination and game changes.
 const assert = require('node:assert/strict');
 const { withBrowser } = require('./browser-harness.cjs');
-const { seed } = require('./mechanic-layout.cjs');
+const { editSession, peerEdit } = require('./edit-session.cjs');
 
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, url) => {
   const page = await browser.newPage({ viewport: { width: 1500, height: 840 } });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await seed(page, 5);
+  const normal = id => ({ id, quality: 'normal' });
+  const recipe = id => ({ type: 'recipe', recipe: normal(id), machine: normal('assembling-machine-2') });
+  const local = (id, name, product) => ({ id, enabled: true, mechanic: {
+    type: 'local', location: { kind: 'planet', name }, mechanic: recipe(product),
+  } });
+  // The same assembler can make gears, but cannot smelt plates or build a rocket.
+  await editSession(page, [{ id: 1, name: '设备', settings: { all_accessible: true },
+    factories: [
+      { id: 2, name: '铸造', mechanics: [
+        { id: 2210, enabled: true, mechanic: recipe('rocket-part') },
+        { id: 1357, enabled: true, mechanic: recipe('iron-gear-wheel') },
+        { id: 1842, enabled: true, mechanic: recipe('iron-plate') },
+        { id: 1850, enabled: true, mechanic: recipe('steel-plate') },
+        { id: 1882, enabled: false, mechanic: recipe('iron-plate') },
+      ] },
+      { id: 3, name: '精炼' },
+    ],
+    universes: [
+      { id: 9, name: '星港', mechanics: [
+        local(30, 'nauvis', 'iron-plate'), local(31, 'fulgora', 'steel-plate'),
+        local(32, 'nauvis', 'iron-gear-wheel'),
+      ] },
+      { id: 10, name: '分页', mechanics: Array.from({ length: 52 }, (_, i) => local(i + 100, 'nauvis', 'iron-plate')) },
+    ],
+  }]);
   await page.addInitScript(() => {
-    const doc = window.__layoutDocument, p = doc.projects[0], f = p.factories[0];
-    f.name = '铸造';
-    f.mechanics.forEach((m, i) => { m.id = [2210, 1357, 1842, 1850, 1882][i]; });
-    f.mechanics[4].enabled = false;
-    p.factories.push({ ...structuredClone(f), id: 3, name: '精炼', mechanics: [] });
-    const u = { id: 9, name: '星港', targets: [], target_expressions: [], external_inputs: [],
-      mechanics: ['nauvis', 'fulgora'].map((name, i) => ({ id: 30 + i, enabled: true,
-        location: { kind: 'planet', name }, mechanic: structuredClone(f.mechanics[0].mechanic),
-      })),
+    const probe = window.probe = {
+      path: 'C:/example/SE.metatorio', reads: [], writes: [], receipts: [], undos: 0, deferred: [],
     };
-    p.universes = [u];
-    const probe = window.probe = { revision: 10, game: 5, path: 'C:/example/SE.metatorio',
-      reads: [], writes: [], undos: 0, deferred: [] };
-    const guard = () => ({ session: 'review', project: p.id, revision: probe.revision, context_generation: probe.game });
-    const diagnostic = message => ({ code: 'incompatible-machine', message, no_provider: [], no_consumer: [], flows: [] });
     const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
-    window.__catalogSource = () => ({session:'review', installation:probe.game});
-    // Solver stamps advance per scope, independently of the global
-    // publication. In particular, renaming a sibling does not invalidate
-    // the checked rows or the draft's original guard.
-    const stamps = new Map();
-    function versions() {
-      const current = window.__scopeVersions(doc);
-      for (const entry of current) {
-        const [, target] = entry;
-        const kind = 'factory' in target ? 'factories' : 'universes';
-        const id = target.factory ?? target.universe, key = kind + '/' + id;
-        const rows = JSON.stringify(p[kind].find(scope => scope.id === id).mechanics);
-        if (stamps.get(key)?.rows !== rows) stamps.set(key, {rows, since: probe.revision});
-        entry[2] = stamps.get(key).since;
-      }
-      return current;
-    }
-    let previous;
-    const history = () => ({ can_undo: !!previous, can_redo: false, undo_label: previous && '禁用冲突设备' });
+    const pause = () => new Promise(resolve => probe.deferred.push(resolve));
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'project_save_path') return probe.path;
-      if (cmd === 'sync_document') return {
-        ...window.__catalogFrame(), revision: probe.revision, history: history(), context_generations: [[1, probe.game]],
-        dirty_projects: [], project_paths: probe.path ? [[p.id, probe.path]] : [], offline_generations: [],
-        solve_generations: versions(),
-        update: { kind: 'full', document: structuredClone(doc) },
-      };
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{
-        project: 1, universe: 9, revision: probe.revision, report: { context_generation: probe.game },
-        status: { status: 'solved', cost: 0, mechanics: [], flows: [] },
-      }};
+      if (cmd === 'sync_document' && probe.replaced) {
+        const frame = await base(cmd, args);
+        for (const row of frame.context_generations) row[1]++;
+        return frame;
+      }
       if (cmd === 'machine_review') {
         probe.reads.push(structuredClone(args));
-        const target = args.target;
-        const rows = target.universe ? u.mechanics : f.mechanics;
-        const issues = rows.filter(m => m.enabled && m.id !== 1357).map(m => ({
-          mechanic: m.id, location: m.location ?? null,
-          diagnostic: diagnostic(m.id === 2210 ? '设备固定使用配方 rocket-part' : '制造类别不匹配'),
-        }));
-        const result = { guard: guard(), target: probe.wrong ? { factory: 3 } : target, issues };
-        if (probe.hold) await new Promise(resolve => probe.deferred.push(resolve));
-        return result;
+        const review = await base(cmd, probe.wrong ? { ...args, target: { factory: 3 } } : args);
+        probe.review = review;
+        if (probe.hold) await pause();
+        return review;
       }
       if (cmd !== 'dispatch') return base(cmd, args);
-      const { message } = args;
-      if (message.scope === 'disable-incompatible') {
-        probe.writes.push(structuredClone(args));
-        if (probe.reject) throw { ...diagnostic('设备草稿冲突，请重新检查。'), code: 'stale-edit' };
-        if (probe.delayWrite) await new Promise(resolve => probe.deferred.push(resolve));
-        const owner = message.action.target.universe ? u : f;
-        previous = { owner, rows: structuredClone(owner.mechanics) };
-        owner.mechanics.forEach(m => { if (message.action.mechanics.includes(m.id)) m.enabled = false; });
-      } else if (message.scope === 'history' && message.action === 'undo') {
-        probe.undos++;
-        previous.owner.mechanics = previous.rows;
-        previous = null;
-      } else {
-        return { changed: false, revision: probe.revision, history: history(), commands: [], created: {} };
+      if (args.message.scope === 'history') {
+        if (args.message.action === 'undo') probe.undos++;
+        return base(cmd, args);
       }
-      return { changed: true, revision: ++probe.revision, history: history(), commands: [], created: {} };
+      if (args.message.scope !== 'disable-incompatible') throw Error('unexpected review command');
+      probe.writes.push(structuredClone(args));
+      await pause();
+      try {
+        const receipt = await base(cmd, args);
+        probe.receipts.push({ changed: receipt.changed, revision: receipt.revision });
+        return receipt;
+      } catch (error) {
+        probe.receipts.push({ error: error.code });
+        throw error;
+      }
     };
   });
   await page.goto(url, { timeout: 60000 });
@@ -101,18 +84,25 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   const row = id => dialog.getByLabel('选择机制 #' + id, { exact: true });
   const submit = n => button('确认禁用 ' + n + ' 条', dialog);
   const writes = () => page.evaluate(() => window.probe.writes);
-  const enabled = () => page.evaluate(() => window.probe.runtime.selectedScope.mechanics.map(m => m.enabled));
+  const rows = () => page.evaluate(() => window.probe.runtime.selectedScope.mechanics);
+  const guard = () => page.evaluate(() => window.probe.runtime.captureEdit(1));
+  const review = () => page.evaluate(() => window.probe.review);
+  const receipts = () => page.evaluate(() => window.probe.receipts);
+  const pending = () => page.waitForFunction(() => window.probe.deferred.length);
   const release = () => page.evaluate(() => window.probe.deferred.shift()());
-  const expected = (target, mechanics, revision, context_generation = 5) => ({
-    message: { scope: 'disable-incompatible', action: { project: 1, target, mechanics } },
-    expected: { session: 'review', project: 1, revision, context_generation },
-  });
+  const disable = (target, mechanics) => ({ scope: 'disable-incompatible', action: { project: 1, target, mechanics } });
+  const original = await rows();
 
   assert.deepEqual(await page.evaluate(() => window.probe.reads), []);
   await start.click();
   await row(2210).waitFor();
   assert.deepEqual(await page.evaluate(() => window.probe.reads), [{ project: 1, target: { factory: 2 } }]);
-  assert.equal(await dialog.getByRole('listitem').count(), 3);
+  const { issues } = await review();
+  assert.deepEqual(issues.map(issue => issue.mechanic), [2210, 1842, 1850]);
+  assert.deepEqual(await dialog.getByRole('listitem').evaluateAll(items => items.map(i => i.dataset.diagnosticCode)),
+    issues.map(issue => issue.diagnostic.code));
+  assert.equal(await row(1357).count(), 0, 'compatible assembler');
+  assert.equal(await row(1882).count(), 0, 'already disabled');
   assert.equal(await submit(0).isDisabled(), true);
   assert.match(await dialog.innerText(), /rocket-part/);
   assert.match(await dialog.innerText(), /SE\.metatorio/);
@@ -126,7 +116,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   // be silently redirected to the active factory.
   await page.evaluate(() => { Object.assign(window.probe, { hold: true, wrong: true }); });
   await start.click();
-  await page.waitForFunction(() => window.probe.deferred.length);
+  await pending();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
   await page.evaluate(() => { window.probe.hold = false; });
@@ -142,14 +132,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
 
   // A sibling write advances the global revision only. Do not rebase the
   // checked intent onto that newer receipt or issue one dispatch per row.
-  await page.evaluate(async () => {
-    window.__layoutDocument.projects[0].factories[1].name = '精炼 2';
-    window.probe.revision++;
-    window.probe.delayWrite = true;
-    await window.probe.runtime.refresh();
-  });
+  const checked = (await review()).guard;
+  await peerEdit(page, { scope: 'edit', action: {
+    project: 1, target: { factory: 3 }, action: { 'set-name': { name: '精炼 2' } },
+  } });
+  const renamed = await guard();
+  assert.equal(renamed.revision, checked.revision + 1);
   await submit(2).click();
-  await page.waitForFunction(() => window.probe.deferred.length);
+  await pending();
   await page.keyboard.press('Control+z');
   await page.keyboard.press('Escape');
   await dialog.getByText(/正在提交/).waitFor();
@@ -158,23 +148,29 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await page.keyboard.press('Control+z');
   assert.equal(await page.evaluate(() => window.probe.undos), 0);
   await close();
-  assert.deepEqual(await writes(), [expected({ factory: 2 }, [2210, 1842], 10)]);
-  assert.deepEqual(await enabled(), [false, true, false, true, false]);
+  assert.deepEqual(await writes(), [{ message: disable({ factory: 2 }, [2210, 1842]), expected: checked }]);
+  assert.deepEqual(await receipts(), [{ changed: true, revision: renamed.revision + 1 }]);
+  const repaired = await rows();
+  assert.deepEqual(repaired.map(m => m.enabled), [false, true, false, true, false]);
+  assert.deepEqual(repaired[1], original[1], 'the compatible gear assembler is untouched');
+  assert.deepEqual(repaired.map(m => m.mechanic), original.map(m => m.mechanic), 'disable preserves configurations');
   await button('撤销').click();
   await page.waitForFunction(() => window.probe.undos === 1 && !window.probe.runtime.busy);
-  assert.deepEqual(await enabled(), [true, true, true, true, false]);
+  assert.deepEqual(await rows(), original, 'one undo restores the entire batch');
+  assert.equal(await page.evaluate(() => window.probe.runtime.document.projects[0].factories[1].name), '精炼 2');
 
   // A game replacement can keep the same revision. A selection round trip
   // can even keep the entire document unchanged.
   await start.click();
   await row(2210).check();
-  await page.evaluate(async () => {
-    window.probe.game++;
-    window.probe.delayWrite = false;
+  const replaceGame = replaced => page.evaluate(async replaced => {
+    window.probe.replaced = replaced;
     await window.probe.runtime.refresh();
-  });
-  await dialog.getByText(/游戏数据已变化/).waitFor();
+  }, replaced);
+  await replaceGame(true);
+  await dialog.getByRole('alert').waitFor();
   await close();
+  await replaceGame(false);
   await start.click();
   await row(2210).check();
   await page.evaluate(async () => {
@@ -197,13 +193,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   // An external edit can remove a conflict before a read completes.
   await page.evaluate(() => { window.probe.hold = true; });
   await start.click();
-  await page.waitForFunction(() => window.probe.deferred.length);
-  await page.evaluate(async () => {
-    window.__layoutDocument.projects[0].factories[0].mechanics[0].enabled = false;
-    window.probe.hold = false;
-    window.probe.revision++;
-    await window.probe.runtime.refresh();
-  });
+  await pending();
+  await peerEdit(page, disable({ factory: 2 }, [2210]));
+  await page.evaluate(() => { window.probe.hold = false; });
   await release();
   await dialog.getByText(/游戏数据已变化/).waitFor();
   assert.equal(await dialog.getByRole('checkbox').count(), 0);
@@ -214,36 +206,46 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
   await row(31).check();
   assert.match(await dialog.innerText(), /星港/);
   assert.match(await dialog.innerText(), /fulgora|雷神星/i);
-  await page.evaluate(() => { window.probe.reject = true; });
+  const universe = await rows();
+  const first = await review();
+  assert.deepEqual(first.issues.map(i => [i.mechanic, i.location.name]), [[30, 'nauvis'], [31, 'fulgora']]);
   await submit(1).click();
-  await dialog.getByText(/设备草稿冲突/).waitFor();
-  assert.deepEqual(await enabled(), [true, true]);
+  await pending();
+  // Advance the same scope after the button sent its request but before
+  // Rust receives it. Its original guard must fail without disabling a row.
+  await peerEdit(page, { scope: 'settings', action: { project: 1, target: { universe: 9 },
+    action: { 'set-value': { field: 'mining_productivity', value: 0.2 } } } });
+  const newer = await guard();
+  await release();
+  await dialog.getByRole('alert').waitFor();
+  assert.deepEqual((await receipts()).at(-1), { error: 'stale-edit' });
+  assert.deepEqual(await guard(), newer);
+  assert.deepEqual(await rows(), universe);
   await close();
-  await page.evaluate(() => { window.probe.reject = false; window.probe.delayWrite = true; });
   await start.click();
   await dialog.getByLabel('全选 2 条冲突').check();
+  assert.deepEqual((await review()).guard, newer);
   await submit(2).click();
-  await page.waitForFunction(() => window.probe.deferred.length);
+  await pending();
   await button('关闭窗口，在后台继续', dialog).click();
   await dialog.waitFor({ state: 'detached' });
   await release();
   await page.waitForFunction(() => !window.probe.runtime.busy);
   assert.deepEqual((await writes()).slice(1), [
-    expected({ universe: 9 }, [31], 14, 6), expected({ universe: 9 }, [30, 31], 14, 6),
+    { message: disable({ universe: 9 }, [31]), expected: first.guard },
+    { message: disable({ universe: 9 }, [30, 31]), expected: newer },
   ]);
-  assert.deepEqual(await enabled(), [false, false]);
+  assert.deepEqual((await receipts()).at(-1), { changed: true, revision: newer.revision + 1 });
+  const completed = await rows();
+  assert.deepEqual(completed.map(m => m.enabled), [false, false, true]);
+  assert.deepEqual(completed[2], universe[2], 'selecting all conflicts leaves a compatible local machine intact');
   await start.click();
   await dialog.getByText(/未发现已知兼容性冲突/).waitFor();
+  assert.deepEqual((await review()).issues, []);
   await close();
 
   // Full selection and individual unchecked rows remain explicit across pages.
-  await page.evaluate(async () => {
-    const u = window.__layoutDocument.projects[0].universes[0];
-    const row = u.mechanics[0];
-    u.mechanics = Array.from({ length: 52 }, (_, i) => ({ ...structuredClone(row), id: i + 100, enabled: true }));
-    window.probe.revision++;
-    await window.probe.runtime.refresh();
-  });
+  await page.evaluate(() => window.probe.runtime.selectUniverse(10));
   await start.click();
   await dialog.getByLabel('全选 52 条冲突').check();
   await page.setViewportSize({ width: 534, height: 400 });

@@ -28,6 +28,10 @@ enum Request {
         expected: EditGuard,
         target: Option<AnalysisScope>,
     },
+    MachineReview {
+        project: ProjectId,
+        target: AnalysisScope,
+    },
     UniverseSources {
         request: app::PreviewRequest,
     },
@@ -64,6 +68,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &mut out,
                 &app::effective_quality_limit(&host, expected, target).await,
             )?,
+            Request::MachineReview { project, target } => serde_json::to_writer(
+                &mut out,
+                &app::machine_review(host.state(), project, target).await,
+            )?,
             Request::UniverseSources { request } => {
                 serde_json::to_writer(&mut out, &app::universe_sources(&host, request).await)?
             }
@@ -77,16 +85,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     AppMessage::Factory { .. }
                         | AppMessage::Universe { .. }
                         | AppMessage::Settings { .. }
+                        | AppMessage::DisableIncompatible { .. }
                         | AppMessage::Edit {
-                            action: ScopeAction::LocalizeSettings { .. }
+                            action: ScopeAction::SetName { .. }
+                                | ScopeAction::LocalizeSettings { .. }
                                 | ScopeAction::InheritSettings { .. },
                             ..
                         }
                         | AppMessage::History(_)
                 ) {
-                    return Err(
-                        "only table, context, settings and history edits are enabled for these fixtures".into(),
-                    );
+                    return Err("unsupported browser fixture edit".into());
                 }
                 serde_json::to_writer(
                     &mut out,
