@@ -2,7 +2,7 @@
 //! the solver, the host, or the DSP crate is needed.
 use ecs_app::App;
 use metatorio_dsp::{
-    catalog::{Belt, Fractionation, Fractionator},
+    catalog::{Belt, Fractionation, Fractionator, MAX_CARGO_STACK},
     mechanism::{Capacity, Context, Direction, Mechanism, Port, Process, machines, provider},
 };
 use metatorio_games::Provider;
@@ -29,7 +29,7 @@ pub struct Transport {
 
 impl Transport {
     pub fn capacity(&self, ctx: Context<'_>) -> Result<f64, String> {
-        if !(1..=4).contains(&self.stack) {
+        if !(1..=MAX_CARGO_STACK).contains(&self.stack) {
             return Err("原版货物堆叠层数应为 1 到 4".into());
         }
         let belt = ctx

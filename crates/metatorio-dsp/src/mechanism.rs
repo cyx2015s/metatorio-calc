@@ -3,7 +3,7 @@
 //! through the same physical expansion before any matrix is built.
 use crate::{
     GAME,
-    catalog::{BuiltBy, Catalog, Grants, Item, Power, TICKS_PER_SECOND},
+    catalog::{BuiltBy, Catalog, Grants, Item, MAX_CARGO_STACK, Power, TICKS_PER_SECOND},
     order::{Line, Project, positive},
 };
 use metatorio_games::{Capability, Games, Provider};
@@ -103,15 +103,24 @@ pub struct Port {
     pub material: Material,
     pub direction: Direction,
     pub units: f64,
+    /// Maximum items in a newly emitted cargo, before external stacking
+    /// or diversion. None means the process supplies no such evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_stack_limit: Option<u8>,
 }
 
 impl Port {
-    pub const fn plain(item: i32, direction: Direction, units: f64) -> Self {
+    pub const fn new(material: Material, direction: Direction, units: f64) -> Self {
         Self {
-            material: Material::raw(item),
+            material,
             direction,
             units,
+            direct_stack_limit: None,
         }
+    }
+
+    pub const fn plain(item: i32, direction: Direction, units: f64) -> Self {
+        Self::new(Material::raw(item), direction, units)
     }
 }
 
@@ -190,6 +199,14 @@ pub struct Process {
 }
 
 impl Process {
+    /// Gross items per second in the original port order. Returns remain
+    /// separate from feeds even when the net LP coefficient is zero.
+    pub fn port_rates(&self, activity_per_second: f64) -> impl Iterator<Item = (&Port, f64)> {
+        self.ports
+            .iter()
+            .map(move |port| (port, port.units * activity_per_second))
+    }
+
     /// LP aggregation is deliberately downstream of the physical record.
     /// A 100-in, 99-return, 1-out loop contributes -1 and +1. Reducing
     /// the ports first would lose the transport and startup obligations.
@@ -355,6 +372,14 @@ impl Candidate {
             ctx.catalog.item(port.material.item)?;
             if port.material.points > 4 {
                 return Err(format!("{} 端口增产点数超出原版范围", line.kind));
+            }
+            if let Some(limit) = port.direct_stack_limit
+                && (port.direction == Direction::Feed || !(1..=MAX_CARGO_STACK).contains(&limit))
+            {
+                return Err(format!(
+                    "{} 只有输出口可声明直出堆数，范围为 1 至 4",
+                    line.kind
+                ));
             }
             if !positive(port.units) {
                 return Err(format!(

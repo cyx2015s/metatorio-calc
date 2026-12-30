@@ -10,7 +10,7 @@ use metatorio_dsp::{
     model::{Answer, Solve},
 };
 use metatorio_games::{Capability, Operation, Provider, Selected, Service};
-pub use outlets::{Outlet, OutletBound, SiteBound};
+pub use outlets::{DirectOutlet, FirstSpan, Outlet, OutletBound, SiteBound};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -22,8 +22,9 @@ pub struct Request {
     pub solve: Solve,
     /// Reference trunk, independent of the devices' internal belt settings.
     pub transport: Transport,
-    /// Reject this continuous solution when even its minimum set of fixed
-    /// extraction devices cannot fit. Does not claim global infeasibility.
+    /// Reject if this plan lacks positions even with perfect stacking on
+    /// the fastest unlocked outlet belts. No particular first span, trunk
+    /// or global infeasibility is inferred.
     #[serde(default)]
     pub require_site_capacity: bool,
 }
@@ -249,10 +250,10 @@ pub fn requirements(
     }
     let mut cuts = Vec::new();
     for (line, running) in plan.lines.iter().enumerate() {
-        let ports = &running.candidate.process.ports;
-        for (port, p) in ports.iter().enumerate() {
-            let per_second = p.units * running.activity_per_second;
-            let independent = ports
+        let process = &running.candidate.process;
+        for (port, (p, per_second)) in process.port_rates(running.activity_per_second).enumerate() {
+            let independent = process
+                .ports
                 .iter()
                 .any(|q| q.material == p.material && q.direction == Direction::Return);
             cuts.push(Cut {
@@ -284,8 +285,22 @@ pub fn requirements(
         }
     }
     let trunks = verify(&cuts, capacity, route(&cuts, capacity)?)?;
-    Ok(Delivery{plan,reference:input.transport,capacity,cuts,boundary,trunks,sites,
-        scope:"设备端口、参考干线和厂界为不同截面的满带下界，不能相加。直连采集设备按最快已解锁带四叠估计乐观上限，未验集装能力。回路需单独接回和补料，未排布分拣器、合流和空间位置。".into()})
+    Ok(Delivery {
+        plan,
+        reference: input.transport,
+        capacity,
+        cuts,
+        boundary,
+        trunks,
+        sites,
+        scope: concat!(
+            "设备端口、参考干线和厂界为不同截面的满带下界，不能相加。",
+            "直连采集设备按最快已解锁带四叠核对位置，未验集装能力。",
+            "若设备直出堆数会提高首段带所需的设备数，另列条件和下界。",
+            "回路需单独接回和补料，未排布分拣器、合流和空间位置。"
+        )
+        .into(),
+    })
 }
 
 fn shared(cuts: &[Cut], _: f64) -> Result<Vec<Vec<usize>>, String> {

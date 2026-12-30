@@ -4,7 +4,7 @@ use super::{ID, Mode, Settings, Transport};
 use ecs_app::App;
 use metatorio_dsp::{
     Document, GAME,
-    catalog::{Belt, Coater, Item, Proliferator},
+    catalog::{Belt, Coater, Item, MAX_CARGO_STACK, Proliferator},
     mechanism::{Mechanisms, machines},
     order::{Draft, RuleChange, Update},
     vanilla::Make,
@@ -167,7 +167,7 @@ impl Editor for SpraySettings {
         );
         properties["stack"] = menu(
             "每个货位的件数（假设可堆叠）",
-            (1..=4).map(|k| (k.to_string(), k.to_string())),
+            (1..=MAX_CARGO_STACK).map(|k| (k.to_string(), k.to_string())),
             Some(active.map_or(1, |s| s.transport.stack).to_string()),
         );
         properties["self_spray"] = json!({"type":"boolean","title":"增产剂也要喷涂（需启动库存）","default":active.is_some_and(|s|s.self_spray)});

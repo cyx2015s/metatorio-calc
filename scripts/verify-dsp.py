@@ -364,8 +364,59 @@ def check_outlets(client, iron):
                 order["sites"] = [{**iron["sites"][0], "positions": 2}]
                 client.run(order, {**request, "require_site_capacity": True}, "transport")
             else:
-                assert site["notes"]
-    print("Outlets: one drill by load, two positions by direct port, independent station path")
+                assert "first_span" not in outlet and site["notes"]
+
+        # Each row fixes the same six nodes. The feeder's native discharge
+        # depends on rated mining speed, even when running part time. The
+        # optional uninterrupted first span is not a hard site constraint.
+        basic = [1001, 1601]
+        for rate, speed, grants, fastest, items_in_cargo, devices in [
+            (12, 4, basic, 6, 1, 2),
+            (12, 4, None, 30, 1, 1),
+            (20, 10, basic, 6, 1, 4),       # exactly 30/s rated
+            # These bracket the native dispatch threshold after the game
+            # reads the speed multiplier into a single-precision field.
+            (20, 10.00005565, basic, 6, 1, 4),
+            (20, 10.000056, basic, 6, 2, 2),
+            (20, 20, basic, 6, 2, 2),       # exactly 60/s, one-third load
+            (20, 20.01, basic, 6, 3, 2),
+            (18, 30, basic, 6, 3, 1),
+            (20, 30.01, basic, 6, 4, 1),
+        ]:
+            rules = {"mining_speed": speed, "machines": [2301]}
+            if grants:
+                rules["researched"] = grants
+            order = {"targets": goals({1001: rate}), "sites": iron["sites"], "rules": rules}
+            request = {"solve": {"method": method, "automatic": True},
+                       "transport": {"belt": 2001, "stack": 4}, "require_site_capacity": True}
+            result = client.run(order, request, "transport")
+            site, = result["sites"]
+            assert site["minimum"] == 1 and site["shortfall"] == 0
+            span = site["machines"][0]["outlet"]["first_span"]
+            assert span["fastest_cargo_per_second"] == fastest
+            assert span["minimum_devices"] == devices, (rate, speed, span)
+            close(span["minimum_cargo_per_second"], Fraction(rate, items_in_cargo))
+            close(result["plan"]["active_machines"], rate / (speed * 3))
+            if rate == 12:
+                saved = json.loads(client.apply(order, client.preview(order, request["solve"]))["saved"]["document"])
+                replayed = client.run(saved, {**request, "solve": {}}, "transport")
+                assert replayed["sites"] == result["sites"]
+                # Tamper only with packing. It changes no LP coefficient.
+                saved["lines"][0]["replay"]["ports"][0][-1] = 4
+                assert client.run(saved, request, "transport", ok=False)
+
+        for machine, item, deposit, speed, target, load in [
+            (2306, 1000, {"kind": "ocean", "item": 1000}, 40, 4, Fraction(3, 25)),
+            (2307, 1007, {"kind": "oil", "base_per_second": 2}, 20, 10, Fraction(1, 4)),
+        ]:
+            order = {"targets": goals({item: target}), "rules": {"mining_speed": speed},
+                     "sites": [{"id": "pump", "positions": 1, "deposit": deposit}],
+                     "lines": [{"kind": "extract", "choice": {"site": "pump", "machine": machine}}]}
+            result = client.run(order, {"solve": {"method": method}, "transport": {"belt": 2001}}, "transport")
+            close(result["plan"]["active_machines"], load)
+            span = result["sites"][0]["machines"][0]["outlet"]["first_span"]
+            close(span["minimum_cargo_per_second"], target / 2)
+    print("Outlets: load, first span at four rated packing levels, independent station path and replay")
 
 
 def check_spraying(client):

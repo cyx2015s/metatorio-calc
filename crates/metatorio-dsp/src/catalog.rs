@@ -9,6 +9,8 @@ use std::sync::{Arc, OnceLock};
 
 pub const FORMAT: &str = "metatorio.dsp.catalog/1";
 pub const TICKS_PER_SECOND: f64 = 60.0;
+/// Items on one belt cargo, independent of an item's inventory stack.
+pub const MAX_CARGO_STACK: u8 = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

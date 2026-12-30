@@ -1,6 +1,9 @@
 //! Time-based production and extraction are independent native families.
 use crate::{
-    catalog::{Assembler, Miner, Recipe, Stack, TICKS_PER_SECOND},
+    catalog::{
+        Assembler, Connections, Extraction as Source, MAX_CARGO_STACK, Miner, Recipe, Stack,
+        TICKS_PER_SECOND,
+    },
     mechanism::{Context, Direction, Mechanism, Port, Process, machines, provider},
     order::Site,
 };
@@ -129,6 +132,25 @@ pub struct Extract {
     pub machine: i32,
 }
 
+/// A miner offers one new cargo at a time, possibly with fewer items
+/// if its buffer isn't full. The dispatch threshold uses *rated* items
+/// per minute, not the LP's utilization or a downstream belt's stack.
+/// Mining speed and the current oil yield enter the game as floats.
+fn direct_stack(miner: &Miner, speed: f64, units: f64) -> Option<u8> {
+    let units = match miner.source {
+        Source::Oil => f64::from(units as f32),
+        _ => units,
+    };
+    let per_minute =
+        (60. * TICKS_PER_SECOND / f64::from(miner.period_ticks)) * f64::from(speed as f32) * units;
+    if !(per_minute > 0. && per_minute <= f64::from(i32::MAX)) {
+        return None;
+    }
+    // Native dispatch keeps a small margin above 30, 60 and 90 items/s.
+    let extra = (per_minute - f64::from(0.01_f32)) as i32 / 1800;
+    Some((extra + 1).min(i32::from(MAX_CARGO_STACK)) as u8)
+}
+
 impl Mechanism for Extraction {
     type Choice = Extract;
     type Settings = Empty;
@@ -160,8 +182,16 @@ impl Mechanism for Extraction {
         // Use one second of running the machine as the activity. The native
         // output rate then goes directly into its product port, without
         // rounding a reciprocal before testing integer site occupancy.
-        let per_second =
-            TICKS_PER_SECOND * units * ctx.project.rules().mining_speed / f64::from(m.period_ticks);
+        let speed = ctx.project.rules().mining_speed;
+        let per_second = TICKS_PER_SECOND * units * speed / f64::from(m.period_ticks);
+        let mut output = Port::plain(item, Direction::Product, per_second);
+        if let Some(c) = ctx.catalog.item_component::<Connections>(machine)
+            && c.direct > 0
+            && !c.station
+            && c.inserters == 0
+        {
+            output.direct_stack_limit = direct_stack(m, speed, units);
+        }
         Ok(Process {
             work_multiplier: 1.,
             method: None,
@@ -172,7 +202,7 @@ impl Mechanism for Extraction {
             site: Some(site.id.clone()),
             draws: Vec::new(),
             approximation: None,
-            ports: vec![Port::plain(item, Direction::Product, per_second)],
+            ports: vec![output],
         })
     }
 }

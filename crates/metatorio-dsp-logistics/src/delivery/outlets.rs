@@ -1,26 +1,100 @@
 //! The output of an extraction site must leave the machines. A reference
 //! trunk is not a machine connector. Give every direct port the *fastest*
-//! unlocked belt and perfect stacking: failure of this bound proves the
-//! requested installation impossible even with unlimited downstream belts.
+//! unlocked belt and perfect stacking for the standard outlet check.
+//! Also report a separate bound for a complete first belt span before
+//! any diversion or restacking. That layout is never imposed on the LP.
 use super::lanes;
 use metatorio_dsp::{
     Document,
-    catalog::{Belt, Connections, Item},
+    catalog::{Belt, Connections, Item, MAX_CARGO_STACK},
     mechanism::Direction,
-    model::Answer,
+    model::{Answer, SiteMachine},
 };
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
 
+/// Conditional on all newly emitted cargo crossing a complete belt span.
+/// The required slots use each port's own packing limit before summation.
+#[derive(Debug, Serialize)]
+pub struct FirstSpan {
+    pub minimum_cargo_per_second: f64,
+    pub fastest_cargo_per_second: f64,
+    /// Includes the workload bound for this machine group.
+    pub minimum_devices: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DirectOutlet {
+    pub per_machine: u32,
+    pub optimistic_belt_capacity: f64,
+    pub output_per_second: f64,
+    pub minimum_devices: u64,
+    pub first_span: Option<FirstSpan>,
+}
+
+impl DirectOutlet {
+    fn measure(
+        plan: &Answer,
+        group: &SiteMachine,
+        ports: u32,
+        fastest: f64,
+    ) -> Result<Self, String> {
+        let mut items = CompensatedSum::default();
+        let mut cargo = Some(CompensatedSum::default());
+        for &i in &group.lines {
+            let run = &plan.lines[i];
+            for (p, rate) in run.candidate.process.port_rates(run.activity_per_second) {
+                if p.direction == Direction::Feed {
+                    continue;
+                }
+                items.add(rate);
+                match (cargo.as_mut(), p.direct_stack_limit) {
+                    (Some(sum), Some(stack)) => sum.add(rate / f64::from(stack)),
+                    _ => cargo = None,
+                }
+            }
+        }
+
+        // Identical machines may share duty. Round only after aggregating
+        // the actual gross output, even for several differently packed runs.
+        let devices = |flow, capacity| -> Result<u64, String> {
+            if flow == 0. {
+                return Ok(0);
+            }
+            Ok(lanes(flow, capacity)?.div_ceil(u64::from(ports)))
+        };
+        let output_per_second = items.value();
+        let optimistic_belt_capacity = fastest * f64::from(MAX_CARGO_STACK);
+        let minimum_devices = devices(output_per_second, optimistic_belt_capacity)?;
+        let first_span = if let Some(sum) = cargo
+            && output_per_second > 0.
+        {
+            let slots = sum.value();
+            Some(FirstSpan {
+                minimum_cargo_per_second: slots,
+                fastest_cargo_per_second: fastest,
+                minimum_devices: group
+                    .minimum
+                    .max(minimum_devices)
+                    .max(devices(slots, fastest)?),
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            per_machine: ports,
+            optimistic_belt_capacity,
+            output_per_second,
+            minimum_devices,
+            first_span,
+        })
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum Outlet {
-    Direct {
-        per_machine: u32,
-        optimistic_belt_capacity: f64,
-        output_per_second: f64,
-        minimum_devices: u64,
-    },
+    Direct(DirectOutlet),
     Station,
     Inserters,
     Unknown,
@@ -48,13 +122,13 @@ pub struct SiteBound {
 pub(super) fn check(doc: &Document, plan: &Answer, strict: bool) -> Result<Vec<SiteBound>, String> {
     let ctx = doc.context();
     let w = ctx.catalog.world();
-    let best = w
+    let fastest = w
         .iter::<Belt>()
         .filter(|(e, _)| {
             w.get::<Item>(*e)
                 .is_some_and(|i| ctx.equipment_unlocked(i.id))
         })
-        .map(|(_, b)| b.cargo_per_second * 4.)
+        .map(|(_, b)| b.cargo_per_second)
         .fold(0., f64::max);
     let mut results = Vec::new();
     for site in &plan.sites {
@@ -81,31 +155,29 @@ pub(super) fn check(doc: &Document, plan: &Answer, strict: bool) -> Result<Vec<S
                     Outlet::Inserters
                 }
                 Some(c) if c.direct > 0 => {
-                    let mut output = CompensatedSum::default();
-                    for &i in &group.lines {
-                        let r = &plan.lines[i];
-                        for p in &r.candidate.process.ports {
-                            if p.direction != Direction::Feed {
-                                output.add(p.units * r.activity_per_second);
-                            }
+                    use metatorio_dsp::report::number;
+                    let direct = DirectOutlet::measure(plan, group, c.direct, fastest)?;
+                    amount = amount.max(direct.minimum_devices);
+                    if amount > group.minimum {
+                        notes.push(format!(
+                            "{} 的{name}每台只有 {} 个直连口，即使最快带满叠也至少需要 {amount} 台。",
+                            site.site, c.direct
+                        ));
+                    }
+                    if let Some(span) = &direct.first_span {
+                        if span.minimum_devices > amount {
+                            notes.push(format!(
+                                "{} 的{name}若先完整通过一段带再分流或堆叠，共需至少 {} 货位/秒。每口最快 {} 货位/秒，至少安装 {} 台。位置检查不强制采用这种布线。",
+                                site.site, number(span.minimum_cargo_per_second), number(fastest), span.minimum_devices
+                            ));
                         }
+                    } else if direct.output_per_second > 0. {
+                        notes.push(format!(
+                            "{} 的{name}没有完整的直出堆数说明，仅按满叠估计。",
+                            site.site
+                        ));
                     }
-                    let flow = output.value();
-                    let devices = if flow > 0. {
-                        lanes(flow, best)?.div_ceil(u64::from(c.direct))
-                    } else {
-                        0
-                    };
-                    amount = amount.max(devices);
-                    if devices > group.minimum {
-                        notes.push(format!("{} 的{name}每台只有 {} 个直连口，即使最快带满叠也至少需要 {devices} 台。",site.site,c.direct));
-                    }
-                    Outlet::Direct {
-                        per_machine: c.direct,
-                        optimistic_belt_capacity: best,
-                        output_per_second: flow,
-                        minimum_devices: devices,
-                    }
+                    Outlet::Direct(direct)
                 }
                 _ => {
                     let message =

@@ -52,6 +52,17 @@ impl<R> RecordedLine<R> {
     }
 }
 
+/// Preserve the four-field wire record for ports without a discharge
+/// contract. A changed packing limit affects delivery even if the LP matches.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+struct RecordedPort(
+    Direction,
+    i32,
+    u8,
+    f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")] Option<u8>,
+);
+
 /// Exact, inspectable expansion of one unit of work. Deliberately exclude
 /// presentation strings, generation settings and unrelated providers.
 /// Gross port order matters for delivery. Independent draws are keyed.
@@ -65,8 +76,8 @@ pub struct Replay {
     rated_kw: f64,
     idle_kw: f64,
     site: Option<String>,
-    /// Direction, item, proliferation points, gross quantity.
-    ports: Vec<(Direction, i32, u8, f64)>,
+    /// Direction, item, proliferation points, gross quantity, optional direct stack.
+    ports: Vec<RecordedPort>,
     /// Key, unit, consumption per native activity, available capacity.
     draws: Vec<(String, String, f64, f64)>,
     approximate: bool,
@@ -90,7 +101,7 @@ impl Replay {
         {
             "设备额定功率、工作倍率或待机功率已变化".into()
         } else if self.ports != actual.ports {
-            "物料端口、返还量或增产点数已变化".into()
+            "物料端口、返还量、增产点数或直出堆数已变化".into()
         } else if self.draws != actual.draws {
             "共享容量的种类、单位、用量或上限已变化".into()
         } else {
@@ -125,11 +136,12 @@ impl Replay {
                 .ports
                 .iter()
                 .map(|port| {
-                    (
+                    RecordedPort(
                         port.direction,
                         port.material.item,
                         port.material.points,
                         port.units,
+                        port.direct_stack_limit,
                     )
                 })
                 .collect(),

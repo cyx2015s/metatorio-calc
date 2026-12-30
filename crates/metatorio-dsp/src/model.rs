@@ -406,9 +406,8 @@ fn summarize(
         if let Some(message) = &candidate.process.approximation {
             approximation.insert(message.clone());
         }
-        for port in &candidate.process.ports {
+        for (port, amount) in candidate.process.port_rates(activity_per_second) {
             let flow = flows.entry(port.material).or_default();
-            let amount = port.units * activity_per_second;
             if !amount.is_finite() || amount <= 0. {
                 return Err(format!("产线 {} 无法表示端口通量", i + 1));
             }

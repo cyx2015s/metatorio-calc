@@ -213,19 +213,15 @@ impl Mechanism for Spray {
                     site: None,
                     ports: vec![
                         Port::plain(item, Direction::Feed, count),
-                        Port {
-                            material: Material {
+                        Port::new(
+                            Material {
                                 item: id,
                                 points: if self_spray { points } else { 0 },
                             },
-                            direction: Direction::Feed,
-                            units: 1.,
-                        },
-                        Port {
-                            material: Material { item, points },
-                            direction: Direction::Product,
-                            units: count,
-                        },
+                            Direction::Feed,
+                            1.,
+                        ),
+                        Port::new(Material { item, points }, Direction::Product, count),
                     ],
                     draws: Vec::new(),
                     approximation: None,
