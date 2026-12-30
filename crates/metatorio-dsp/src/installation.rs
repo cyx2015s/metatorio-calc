@@ -1,12 +1,13 @@
-//! Optional offline reader for the Windows vanilla installation. Reads
-//! only the prototype tables and equipment descriptors from serialized
-//! data, and optionally the game's Simplified Chinese display names.
+//! Offline reader for the Windows vanilla installation. Importing the
+//! production catalog never opens the optional icon service.
 mod equipment;
+mod icons;
 mod resources;
 mod serialized;
 
 use crate::catalog::*;
 use equipment::equipment_for;
+pub use icons::{IconKind, Icons};
 use metatorio_games::{DataRoot, DirectoryImport};
 use resources::Resources;
 use serialized::{Cursor, MAX_RECORD, Result, invalid};
@@ -18,7 +19,7 @@ use std::{
 pub const DIRECTORY: DirectoryImport = DirectoryImport::new("戴森球计划游戏根目录", import);
 
 fn import(root: &DataRoot) -> std::result::Result<Vec<u8>, String> {
-    let data = read(root).map_err(|e| format!("无法读取原版戴森球计划数据，{e}"))?;
+    let (data, _) = read(root, None).map_err(|e| format!("无法读取原版戴森球计划数据，{e}"))?;
     let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
     Catalog::from_data(data)?;
     Ok(bytes)
@@ -89,7 +90,10 @@ fn stacks(c: &mut Cursor<'_>) -> Result<Vec<Stack>> {
         .collect())
 }
 
-fn read(root: &DataRoot) -> Result<Data> {
+fn read(
+    root: &DataRoot,
+    mut icons: Option<&mut icons::Index>,
+) -> Result<(Data, serialized::Archive)> {
     let mut info = String::new();
     root.open("DSPGAME_Data/app.info")?
         .take(512)
@@ -97,8 +101,12 @@ fn read(root: &DataRoot) -> Result<Data> {
     if info.lines().nth(1) != Some("Dyson Sphere Program") {
         return Err(invalid("请选择包含 DSPGAME_Data 的游戏根目录"));
     }
-    let mut assets = Resources::load(root)?;
-    let labels = names(root)?;
+    let mut assets = Resources::load(root, icons.as_deref_mut())?;
+    let labels = if icons.is_some() {
+        HashMap::new()
+    } else {
+        names(root)?
+    };
     let label = |n: &str| labels.get(n).cloned().unwrap_or_else(|| n.into());
     let mut items = Vec::new();
     let mut prefabs = Vec::new();
@@ -113,7 +121,10 @@ fn read(root: &DataRoot) -> Result<Data> {
         let fluid = c.flag()?;
         let entity = c.flag()?;
         c.skip(8)?;
-        c.string()?;
+        let icon = c.string()?;
+        if let Some(index) = icons.as_deref_mut() {
+            index.bind(IconKind::Item, id, icon, None)?;
+        }
         c.string()?;
         let model = c.i32()?;
         // Ammunition and water have effects/projectile models too.
@@ -188,7 +199,10 @@ fn read(root: &DataRoot) -> Result<Data> {
         let inputs = stacks(c)?;
         let outputs = stacks(c)?;
         c.skip(4)?;
-        c.string()?;
+        let icon = c.string()?;
+        if let Some(index) = icons.as_deref_mut() {
+            index.bind(IconKind::Recipe, id, icon, outputs.first().map(|s| s.item))?;
+        }
         c.string()?;
         c.string()?;
         let non_productive = c.flag()?;
@@ -224,7 +238,10 @@ fn read(root: &DataRoot) -> Result<Data> {
     })?;
     let mut veins = Vec::new();
     assets.table("Vein", |c, name, id| {
-        c.string()?;
+        let icon = c.string()?;
+        if let Some(index) = icons.as_deref_mut() {
+            index.bind(IconKind::Vein, id, &format!("{icon}-80px"), None)?;
+        }
         c.string()?;
         c.string()?;
         c.skip(12)?;
@@ -252,7 +269,10 @@ fn read(root: &DataRoot) -> Result<Data> {
         let level = c.i32()?;
         let max_level = c.i32()?;
         c.skip(8)?; // level coefficients
-        c.string()?;
+        let icon = c.string()?;
+        if let Some(index) = icons.as_deref_mut() {
+            index.bind(IconKind::Technology, id, icon, None)?;
+        }
         c.string()?;
         c.flag()?; // lab research
         let prerequisites = c.integers()?;
@@ -286,7 +306,7 @@ fn read(root: &DataRoot) -> Result<Data> {
         });
         Ok(())
     })?;
-    Ok(Data {
+    let data = Data {
         format: FORMAT.into(),
         items,
         equipment,
@@ -295,7 +315,8 @@ fn read(root: &DataRoot) -> Result<Data> {
         fractionation,
         veins,
         technologies,
-    })
+    };
+    Ok((data, assets.assets))
 }
 
 #[cfg(test)]

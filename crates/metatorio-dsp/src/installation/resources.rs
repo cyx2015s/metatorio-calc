@@ -1,20 +1,28 @@
 //! Resolve exported resource names, prefab references and script identities
 //! through the archive indices. No game-specific path IDs or byte offsets.
-use super::serialized::{Archive, Cursor, Pointer, Result, invalid};
+use super::{
+    icons::Index,
+    serialized::{Archive, Cursor, Pointer, Result, invalid},
+};
 use metatorio_games::DataRoot;
 use std::collections::HashMap;
 
 pub struct Resources {
-    assets: Archive,
+    pub(super) assets: Archive,
     ids: HashMap<String, Option<i64>>,
     scripts: HashMap<i64, String>,
     script_file: i32,
 }
 
-fn paths(root: &DataRoot, assets: &Archive) -> Result<HashMap<String, Option<i64>>> {
+fn paths(
+    root: &DataRoot,
+    assets: &Archive,
+    mut icons: Option<&mut Index>,
+) -> Result<HashMap<String, Option<i64>>> {
     let manager = 147;
     let mut global = Archive::open(root, "DSPGAME_Data/globalgamemanagers")?;
     let file = global.external_id("resources.assets")?;
+    let shared = global.external_id("sharedassets0.assets").ok();
     let &[id] = global.ids(manager).as_slice() else {
         return Err(invalid("资源目录不唯一"));
     };
@@ -24,6 +32,16 @@ fn paths(root: &DataRoot, assets: &Archive) -> Result<HashMap<String, Option<i64
     for _ in 0..cursor.count(16)? {
         let path = cursor.string()?;
         let target = cursor.pointer()?;
+        if path.starts_with("icons/") {
+            if let Some(index) = icons.as_deref_mut() {
+                if target.file == file {
+                    index.texture(path, target.id, Some(assets))?;
+                } else if Some(target.file) == shared {
+                    index.texture(path, target.id, None)?;
+                }
+            }
+            continue;
+        }
         if target.file == file && matches!(assets.class(target.id)?, 1 | 114) {
             // Resource names are not unique across unrelated models. Only
             // require an unambiguous reference for the assets we follow.
@@ -50,10 +68,10 @@ fn scripts(root: &DataRoot) -> Result<HashMap<i64, String>> {
 }
 
 impl Resources {
-    pub fn load(root: &DataRoot) -> Result<Self> {
+    pub fn load(root: &DataRoot, icons: Option<&mut Index>) -> Result<Self> {
         let assets = Archive::open(root, "DSPGAME_Data/resources.assets")?;
         Ok(Self {
-            ids: paths(root, &assets)?,
+            ids: paths(root, &assets, icons)?,
             scripts: scripts(root)?,
             script_file: assets.external_id("globalgamemanagers.assets")?,
             assets,

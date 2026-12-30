@@ -127,6 +127,8 @@ fn local_vanilla_archive() {
     assert_eq!(c.process::<Recipe>(20).unwrap().name, "\u{a0}-\u{a0}推进器");
     assert_eq!(c.item(1405).unwrap().name, "推进器");
 
+    check_local_icons(std::path::Path::new(&path), &c);
+
     #[cfg(feature = "browser")]
     {
         use metatorio_games::{Games, Source};
@@ -156,4 +158,38 @@ fn local_vanilla_archive() {
         assert_eq!(hits["recipes"][0]["id"], 161);
         assert_eq!(hits["technologies"][0]["id"], 1105);
     }
+}
+
+fn check_local_icons(path: &std::path::Path, catalog: &Catalog) {
+    use metatorio_dsp::installation::{IconKind as Kind, Icons};
+    use metatorio_games::DataRoot;
+
+    let mut icons = Icons::open(&DataRoot::new(path).unwrap()).unwrap();
+    let w = catalog.world();
+    let records = w
+        .iter::<Item>()
+        .map(|(_, i)| (Kind::Item, i.id))
+        .chain(w.iter::<Recipe>().map(|(_, r)| (Kind::Recipe, r.id)))
+        .chain(w.iter::<Fractionation>().map(|(_, r)| (Kind::Recipe, r.id)))
+        .chain(
+            w.iter::<Technology>()
+                .map(|(_, t)| (Kind::Technology, t.id)),
+        )
+        .chain(w.iter::<Vein>().map(|(_, v)| (Kind::Vein, v.id)));
+    for (kind, id) in records {
+        let pixels = icons
+            .rgba80(kind, id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing {kind:?} {id}"));
+        assert_eq!(pixels.len(), 80 * 80 * 4);
+        assert!(pixels.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
+    }
+    assert!(icons.rgba80(Kind::Item, 1).unwrap().is_none());
+    let mut image = |kind, id| icons.rgba80(kind, id).unwrap().unwrap();
+    let iron = image(Kind::Item, 1101);
+    assert!(image(Kind::Recipe, 1) == iron);
+    assert!(image(Kind::Vein, 1) != iron);
+    assert!(image(Kind::Technology, 1) != image(Kind::Vein, 1));
+    assert!(image(Kind::Recipe, 58) != image(Kind::Item, 1120));
+    assert!(image(Kind::Recipe, 115) != image(Kind::Item, 1121));
 }

@@ -26,13 +26,8 @@ impl DirectoryImport {
 
     /// Hosts call this only for a path explicitly supplied by a local user.
     pub fn import(self, path: &Path) -> Result<Vec<u8>, String> {
-        let root = path
-            .canonicalize()
-            .map_err(|e| format!("{}无法打开，{e}", self.label))?;
-        if !root.is_dir() {
-            return Err(format!("请选择{}", self.label));
-        }
-        (self.read)(&DataRoot(root))
+        let root = DataRoot::new(path).map_err(|e| format!("{}无法打开，{e}", self.label))?;
+        (self.read)(&root)
     }
 }
 
@@ -42,6 +37,15 @@ impl DirectoryImport {
 pub struct DataRoot(PathBuf);
 
 impl DataRoot {
+    /// Local hosts construct this only from an explicitly chosen installation.
+    pub fn new(path: &Path) -> Result<Self, String> {
+        let root = path.canonicalize().map_err(|e| e.to_string())?;
+        if !root.is_dir() {
+            return Err("请选择目录".into());
+        }
+        Ok(Self(root))
+    }
+
     pub fn open(&self, name: &'static str) -> io::Result<File> {
         let path = Path::new(name);
         if !path.components().all(|p| matches!(p, Component::Normal(_))) || name.contains(':') {

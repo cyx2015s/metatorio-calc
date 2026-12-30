@@ -1,6 +1,6 @@
 //! The subset of the Unity 2022 Windows serialized-file format needed to
 //! locate the game's own tables and prefab components. No asset paths from
-//! a file are used as filesystem paths. No game code, images or audio.
+//! a file are used as filesystem paths. No game code is loaded.
 use metatorio_games::DataRoot;
 use std::{
     collections::HashMap,
@@ -32,7 +32,7 @@ impl<'a> Cursor<'a> {
         }
         Ok(())
     }
-    fn take(&mut self, size: usize) -> Result<&'a [u8]> {
+    pub(super) fn take(&mut self, size: usize) -> Result<&'a [u8]> {
         let (head, tail) = self
             .0
             .split_at_checked(size)
@@ -228,6 +228,13 @@ impl Archive {
     }
     pub fn class(&self, id: i64) -> Result<i32> {
         Ok(self.object(id)?.class)
+    }
+    /// After binding the requested objects, release the full archive index.
+    pub(super) fn keep(&mut self, ids: impl Iterator<Item = i64>) {
+        self.objects = ids
+            .filter_map(|id| self.objects.remove(&id).map(|obj| (id, obj)))
+            .collect();
+        self.external.clear();
     }
     pub fn bytes(&mut self, id: i64, expected: i32) -> Result<Vec<u8>> {
         let &Object { class, start, size } = self.object(id)?;
