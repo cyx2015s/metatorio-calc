@@ -27,7 +27,7 @@ async function verifyIndependentGame(browser, url, standalone) {
         calls.push(cmd);
         if (cmd === 'workspace_mounted' && !standalone) {
           if (!retry) { retry = true; return undefined; }
-          return {workspace:false,blueprint:false};
+          return false;
         }
         if (cmd === 'take_initial_game') return {
           game:'cards', source:{name:'原始 卡片.json',document:'{"id":9007199254740993}\r\n'},
@@ -160,7 +160,7 @@ async function verifyDocumentWriters(browser, url) {
     const warnings = id => ['已修复重复编号 · ' + id];
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, args) {
-        if (cmd === 'workspace_mounted') return {workspace:false,blueprint:false};
+        if (cmd === 'workspace_mounted') return false;
         if (cmd === 'take_initial_game') return null;
         if (cmd === 'game_capabilities') return [
           {id:'plain',label:'简表',description:'未装编辑器',document,capabilities:[]},
@@ -244,7 +244,7 @@ async function verifyGameReport(browser, url) {
     const columns = Array.from({length:12}, (_,i) => '列' + i);
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd,args) {
-        if (cmd === 'workspace_mounted') return {workspace:false,blueprint:false};
+        if (cmd === 'workspace_mounted') return false;
         if (cmd === 'take_initial_game') return null;
         if (cmd === 'game_capabilities') return [{
           id:'metrics', label:'读数', description:'原文与预览', capabilities:[],
@@ -340,7 +340,7 @@ async function verifyDocumentSources(browser, url) {
     const opened = window.opened = [];
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd,args) {
-        if (cmd === 'workspace_mounted') return {workspace:false,blueprint:false};
+        if (cmd === 'workspace_mounted') return false;
         if (cmd === 'take_initial_game') return null;
         if (cmd === 'game_capabilities') return [
           {id:'notes', label:'文档', description:'独立加载器', capabilities:[],
@@ -481,9 +481,8 @@ async function verifyReferenceProviders(browser, url, useDefault) {
   await page.close();
 }
 
-// A third-party desktop can install a document service without the dedicated
-// project adapter. The native operation still accepts explicit selection.
-async function verifyMissingEditorBridge(browser, url) {
+// A document-only service remains selectable alongside the project workspace.
+async function verifyDocumentServiceInWorkspace(browser, url) {
   const page = await browser.newPage({viewport:{width:1600,height:950}});
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -493,16 +492,15 @@ async function verifyMissingEditorBridge(browser, url) {
     const raw = window.__TAURI_INTERNALS__.invoke;
     const empty = {type:'object',additionalProperties:false};
     window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {
-      if (cmd === 'workspace_mounted') return {workspace:true,blueprint:false};
       if (cmd === 'game_capabilities') return [{
         id:'factorio',label:'Factorio',description:'test',
         document:{writable:false,data:null,selection_schema:empty,solve_schema:empty},
-        capabilities:[{id:'blueprint',label:'独立布局',description:'test',input_schema:empty,
+        capabilities:[{id:'summary',label:'文档摘要',description:'test',input_schema:empty,
           default_provider:null,unavailable:null,providers:[{id:'third',label:'Third',description:''}]}],
       }];
       if (cmd === 'open_game_document') return {session:'test',warnings:[],data_name:null,
         modified:false,can_undo:false,can_redo:false};
-      if (cmd === 'query_game_document' && args.session === 'test' && args.capability === 'blueprint'
+      if (cmd === 'query_game_document' && args.session === 'test' && args.capability === 'summary'
         && args.provider === 'third') return {raw:'{"result":"standalone"}',view:null};
       if (cmd === 'close_game_document') return null;
       return raw(cmd,args);
@@ -511,15 +509,15 @@ async function verifyMissingEditorBridge(browser, url) {
   await mockGameWindow(page);
   await page.goto(url);
   await page.locator('.solve-panel .cost-value').waitFor();
-  assert.equal(await page.getByRole('button',{name:/^生成蓝图/}).count(), 0);
   await page.locator('.project-trigger').click();
   await page.getByRole('button',{name:'游戏文档…'}).click();
   const tools = page.getByRole('region', {name:'游戏文档'});
   await tools.getByLabel('或粘贴游戏文档').fill('{}');
   await tools.getByRole('button',{name:'打开文档'}).click();
-  await tools.getByLabel('运行功能').selectOption('blueprint');
+  await tools.getByLabel('运行功能').selectOption('summary');
+  assert.equal(await tools.getByLabel('功能实现').inputValue(), '');
   await tools.getByLabel('功能实现').selectOption('third');
-  await tools.getByRole('button',{name:'运行独立布局'}).click();
+  await tools.getByRole('button',{name:'运行文档摘要'}).click();
   const answer = await tools.getByLabel('原始运行结果').inputValue();
   assert.equal(JSON.parse(answer).result,'standalone');
   const tabs = page.getByRole('navigation', {name:'已打开的文档'});
@@ -539,7 +537,7 @@ async function verifyDocumentTools(browser, url, {standalone = false} = {}) {
 }
 
 async function verifyGameCapabilities(browser, url) {
-  await verifyMissingEditorBridge(browser, url);
+  await verifyDocumentServiceInWorkspace(browser, url);
   await verifyDocumentTools(browser, url);
   await verifyReferenceProviders(browser, url, false);
   await verifyReferenceProviders(browser, url, true);
@@ -568,7 +566,6 @@ async function verifyGameCapabilities(browser, url) {
     await page.locator('.solve-panel .cost-value').waitFor();
     const button = name => page.getByRole('button', {name});
     assert.equal(await button(/^自动规划$/).count(), 0);
-    assert.equal(await button(/^生成蓝图/).count(), mode === 'explicit-only' ? 1 : 0);
     assert.equal(await page.getByRole('tab',{name:/^功能分区/}).count(), mode === 'explicit-only' ? 1 : 0);
     assert.ok(await button(/添加机制/).first().isEnabled());
     await button('应用菜单').click();

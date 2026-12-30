@@ -15,7 +15,6 @@ export const syncDocument = commands.syncDocument;
 export const universeSources = commands.universeSources;
 export const machineReview = commands.machineReview;
 export const effectiveQualityLimit = commands.effectiveQualityLimit;
-export const getBlueprintLogisticsCatalog = commands.getBlueprintLogisticsCatalog;
 export const analyzeFactory = commands.analyzeFactory;
 export const recipeQuoteWindow = commands.recipeQuoteWindow;
 export const editorFacts = commands.editorFacts;
@@ -32,11 +31,6 @@ export const applyFrontier = commands.applyFrontier;
 export const onAnalysisProgress = (handler: (progress: import("./bindings").AnalysisProgress) => void) =>
   events.analysisProgress.listen(event => handler(event.payload));
 export const analyzeFactoryClusters = commands.analyzeFactoryClusters;
-export const generateFactoryBlueprint = (
-  project: number,
-  factory: number,
-  options: import("./types").BlueprintGenerateOptions | null = null,
-) => commands.generateFactoryBlueprint(project, factory, options);
 
 export const solveScope = commands.solveScope;
 export const beginNetworkPng = commands.beginNetworkPng;

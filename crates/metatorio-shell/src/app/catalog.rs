@@ -8,8 +8,6 @@ pub(super) struct Slot {
     id: String,
     store: Weak<PrototypeStore>,
     path: Option<PathBuf>,
-    #[cfg(feature = "blueprint")]
-    source: Option<String>,
     instance: Option<Arc<u64>>,
     labels: OnceLock<Labels>,
     // The desktop keeps its own index. Only MCP populates this cell.
@@ -139,8 +137,6 @@ impl Slot {
                 id: id.to_owned(),
                 store: Arc::downgrade(store),
                 instance: path.as_ref().map(|_| registry.instance(id).locale.clone()),
-                #[cfg(feature = "blueprint")]
-                source: registry.store_content(id, store).map(str::to_owned),
                 path,
                 labels: OnceLock::new(),
                 index: OnceLock::new(),
@@ -245,37 +241,6 @@ impl Slot {
             processes: metatorio_core::Processes::options(store).collect(),
         }
     }
-}
-
-// Read from the directory captured for this solve, never the new global default.
-// A matching ID alone is insufficient for stores attached by an external host.
-#[cfg(feature = "blueprint")]
-pub(super) fn blueprint_ports(
-    state: &AppState,
-    id: &str,
-    store: &Arc<PrototypeStore>,
-) -> Result<metatorio_blueprint::FluidPortRegistry, String> {
-    use metatorio_blueprint_plugin::{Layout, PortSource, resolve_ports};
-    // Resolve the service before opening a file or building a physical index.
-    state.games()?.alternatives::<Layout>()?;
-    let slot = Slot::for_store(state, id, store)?;
-    let raw;
-    let source = if slot.path.is_some() || slot.source.is_some() {
-        raw = std::fs::read(context_dump_path(state, id)?)
-            .map_err(|e| format!("读取上下文数据失败: {e}"))?;
-        Some(PortSource {
-            context: id,
-            bytes: &raw,
-            installed: slot.source.as_deref(),
-        })
-    } else {
-        // A detached workspace can mount a catalog without a cache directory.
-        // Its physical projection is shared with the game document.
-        None
-    };
-    let ports = resolve_ports(store, source)?;
-    with_runtime(state, |runtime| check_store(runtime, id, store))?;
-    Ok(ports)
 }
 
 pub(super) async fn desktop(

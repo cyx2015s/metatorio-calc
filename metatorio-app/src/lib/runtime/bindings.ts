@@ -43,7 +43,7 @@ export const commands = {
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
-	workspaceMounted: () => __TAURI_INVOKE<DesktopMount>("workspace_mounted"),
+	workspaceMounted: () => __TAURI_INVOKE<boolean>("workspace_mounted"),
 	activityLoaders: () => __TAURI_INVOKE<LoaderDescriptor_Serialize[]>("activity_loaders"),
 	configureActivity: (runId: string, loader: string, json: string, changes: FormChange[]) => __TAURI_INVOKE<ActivityConfiguration_Serialize>("configure_activity", { runId, loader, json, changes }),
 	evaluateActivityCatalog: (runId: string, json: string, request: ActivityRequest_Deserialize, loader: string, expectedRevision: string | null) => __TAURI_INVOKE<ActivityReport_Serialize>("evaluate_activity_catalog", { runId, json, request, loader, expectedRevision }),
@@ -55,8 +55,6 @@ export const commands = {
 	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
 	applyFrontier: (runId: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, index, expected }),
 	solveScope: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<SolutionEvent<ScopedSolution_Serialize>>("solve_scope", { project, target }),
-	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
-	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis_Serialize>("analyze_factory_clusters", { project, factory, provider, expected }),
 	universeSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<LocatedDualVar_Serialize[]>("universe_sources", { request }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
@@ -231,32 +229,6 @@ export type ActivityOutcome = ActivityOutcome_Serialize | ActivityOutcome_Deseri
 export type ActivityOutcome_Deserialize = { status: "preview"; available_solvers: LpSolver[]; rows: ActivityConstraint_Deserialize[]; activities: ActivityColumn_Deserialize[] } | { status: "solved"; solver: LpSolver; method: string; cost: number | null; max_violation: number | null; submitted: number; pricing_passes: number; rows: ActivityBalance_Deserialize[]; activities: ActivityUsage[]; export?: ActivityExport | null };
 
 export type ActivityOutcome_Serialize = { status: "preview"; available_solvers: LpSolver[]; rows: ActivityConstraint_Serialize[]; activities: ActivityColumn_Serialize[] } | { status: "solved"; solver: LpSolver; method: string; cost: number | null; max_violation: number | null; submitted: number; pricing_passes: number; rows: ActivityBalance_Serialize[]; activities: ActivityUsage[]; export?: ActivityExport };
-
-/**
- *  Signed, unscaled, per-second flow. Same-resource inlets and outlets
- *  can both be present (e.g. catalysts). Never key this by display text.
- */
-export type ActivityPort = ActivityPort_Serialize | ActivityPort_Deserialize;
-
-/**
- *  Signed, unscaled, per-second flow. Same-resource inlets and outlets
- *  can both be present (e.g. catalysts). Never key this by display text.
- */
-export type ActivityPort_Deserialize = {
-	role?: PortRole,
-	flow: DualVar_Deserialize,
-	rate: number | null,
-};
-
-/**
- *  Signed, unscaled, per-second flow. Same-resource inlets and outlets
- *  can both be present (e.g. catalysts). Never key this by display text.
- */
-export type ActivityPort_Serialize = {
-	role: PortRole,
-	flow: DualVar_Serialize,
-	rate: number | null,
-};
 
 export type ActivityRecovery = ActivityRecovery_Serialize | ActivityRecovery_Deserialize;
 
@@ -743,661 +715,6 @@ export type BeaconLayoutStrategy =
  */
 "sparse-beacons-dense-machines";
 
-/**
- *  Requirements retained even for an activity outside the placed block.
- *  An off-site machine type is informative; no construction is implied.
- */
-export type BlueprintActivity = BlueprintActivity_Serialize | BlueprintActivity_Deserialize;
-
-/**
- *  Requirements retained even for an activity outside the placed block.
- *  An off-site machine type is informative; no construction is implied.
- */
-export type BlueprintActivity_Deserialize = {
-	mechanic: MechanicId,
-	kind: MechanicKind,
-	/**
-	 *  Independent of the equipment checker. Several scripted modes can
-	 *  use the same device, ports or normalized production rates.
-	 */
-	process?: ProcessKey | null,
-	/**  Stable identity of the installed manual-equipment checker. */
-	contract?: string | null,
-	amount: number | null,
-	ports: ActivityPort_Deserialize[],
-	devices: DeviceLoad_Deserialize[],
-};
-
-/**
- *  Requirements retained even for an activity outside the placed block.
- *  An off-site machine type is informative; no construction is implied.
- */
-export type BlueprintActivity_Serialize = {
-	mechanic: MechanicId,
-	kind: MechanicKind,
-	/**
-	 *  Independent of the equipment checker. Several scripted modes can
-	 *  use the same device, ports or normalized production rates.
-	 */
-	process?: ProcessKey,
-	/**  Stable identity of the installed manual-equipment checker. */
-	contract?: string,
-	amount: number | null,
-	ports: ActivityPort_Serialize[],
-	devices: DeviceLoad_Serialize[],
-};
-
-export type BlueprintBeaconAdjustment = BlueprintBeaconAdjustment_Serialize | BlueprintBeaconAdjustment_Deserialize;
-
-export type BlueprintBeaconAdjustment_Deserialize = {
-	recipe: string,
-	planned_coverage: number,
-	required: number | null,
-	installed: number | null,
-	receivers: BlueprintReceiverLoad_Deserialize[],
-};
-
-export type BlueprintBeaconAdjustment_Serialize = {
-	recipe: string,
-	planned_coverage: number,
-	required: number | null,
-	installed: number | null,
-	receivers: BlueprintReceiverLoad_Serialize[],
-};
-
-export type BlueprintBeltOption = {
-	belt_name: string,
-	underground_name: string,
-	splitter_name: string,
-	base_items_per_sec: number | null,
-	max_underground_gap: number,
-};
-
-export type BlueprintBounds = {
-	min_x: number,
-	min_y: number,
-	max_x: number,
-	max_y: number,
-	width: number,
-	height: number,
-	area: number,
-};
-
-export type BlueprintColdStartLoop = BlueprintColdStartLoop_Serialize | BlueprintColdStartLoop_Deserialize;
-
-export type BlueprintColdStartLoop_Deserialize = {
-	recipes: string[],
-	loop_items: BlueprintResourceRef_Deserialize[],
-	loop_fluids: BlueprintResourceRef_Deserialize[],
-	suggested_seed: BlueprintResourceRef_Deserialize,
-	seeds: BlueprintColdStartSeed_Deserialize[],
-};
-
-export type BlueprintColdStartLoop_Serialize = {
-	recipes: string[],
-	loop_items: BlueprintResourceRef_Serialize[],
-	loop_fluids: BlueprintResourceRef_Serialize[],
-	suggested_seed: BlueprintResourceRef_Serialize,
-	seeds: BlueprintColdStartSeed_Serialize[],
-};
-
-export type BlueprintColdStartSeed = BlueprintColdStartSeed_Serialize | BlueprintColdStartSeed_Deserialize;
-
-export type BlueprintColdStartSeed_Deserialize = {
-	recipe: string,
-	recipe_quality: string,
-	machine: string,
-	machine_quality: string,
-	resource: BlueprintResourceRef_Deserialize,
-	fuel: boolean,
-	per_machine: number,
-	machines: number,
-};
-
-export type BlueprintColdStartSeed_Serialize = {
-	recipe: string,
-	recipe_quality: string,
-	machine: string,
-	machine_quality: string,
-	resource: BlueprintResourceRef_Serialize,
-	fuel: boolean,
-	per_machine: number,
-	machines: number,
-};
-
-export type BlueprintConnection = BlueprintConnection_Serialize | BlueprintConnection_Deserialize;
-
-export type BlueprintConnection_Deserialize = {
-	x: number,
-	y: number,
-	side: BlueprintSide,
-	output: boolean,
-	flow: BlueprintPortFlow_Deserialize,
-};
-
-export type BlueprintConnection_Serialize = {
-	x: number,
-	y: number,
-	side: BlueprintSide,
-	output: boolean,
-	flow: BlueprintPortFlow_Serialize,
-};
-
-export type BlueprintEffectiveOptions = BlueprintEffectiveOptions_Serialize | BlueprintEffectiveOptions_Deserialize;
-
-export type BlueprintEffectiveOptions_Deserialize = {
-	output_side: InputSide,
-	boxed_outputs: IdWithQuality[],
-	input_side: InputSide,
-	roboport?: RoboportSpec | null,
-	belt_name?: string | null,
-	underground_name?: string | null,
-	splitter_name?: string | null,
-	belt_items_per_sec?: number | null,
-	stack_size?: number | null,
-	pole_name?: string | null,
-	pole_quality?: string | null,
-	inserter_quality?: string | null,
-	inserter_name?: string | null,
-	long_inserter_name?: string | null,
-	output_inserter_name?: string | null,
-	manual_logistics: boolean,
-	fixed_beacons: boolean,
-	placement_trials: number,
-	layout_seed: number,
-	max_width?: number | null,
-	max_height?: number | null,
-	max_extra_machines?: number | null,
-	pace_recovery: boolean,
-	include_port_labels: boolean,
-	include_sandbox_io: boolean,
-};
-
-export type BlueprintEffectiveOptions_Serialize = {
-	output_side: InputSide,
-	boxed_outputs: IdWithQuality[],
-	input_side: InputSide,
-	roboport: RoboportSpec | null,
-	belt_name: string | null,
-	underground_name: string | null,
-	splitter_name: string | null,
-	belt_items_per_sec: number | null,
-	stack_size: number | null,
-	pole_name: string | null,
-	pole_quality: string | null,
-	inserter_quality: string | null,
-	inserter_name: string | null,
-	long_inserter_name: string | null,
-	output_inserter_name: string | null,
-	manual_logistics: boolean,
-	fixed_beacons: boolean,
-	placement_trials: number,
-	layout_seed: number,
-	max_width: number | null,
-	max_height: number | null,
-	max_extra_machines: number | null,
-	pace_recovery: boolean,
-	include_port_labels: boolean,
-	include_sandbox_io: boolean,
-};
-
-export type BlueprintEntityKind = "machine" | "beacon" | "belt" | "tunnel" | "splitter" | "inserter" | "pipe" | "pump" | "pole" | "roboport" | "circuit" | "storage" | "other";
-
-export type BlueprintExportResult = BlueprintExportResult_Serialize | BlueprintExportResult_Deserialize;
-
-export type BlueprintExportResult_Deserialize = {
-	/**  Occupied tiles of installed production machines, excluding logistics. */
-	machine_area: number,
-	production_bounds: BlueprintBounds,
-	production_entities: number,
-	production_poles: number,
-	production_wires: number,
-	glyphs: BlueprintGlyph_Deserialize[],
-	output_chests: BlueprintOutputChest_Deserialize[],
-	connections: BlueprintConnection_Deserialize[],
-	minimum_belts: number,
-	actual_belts: number,
-	routed_candidates: number,
-	rejected_by_limits: number,
-	additional_machines: number,
-	blueprint_string: string,
-	label: string,
-	total_entities: number,
-	total_machines: number,
-	total_beacons: number,
-	total_roboports: number,
-	beacon_adjustments: BlueprintBeaconAdjustment_Deserialize[],
-	total_poles: number,
-	total_wires: number,
-	bounding_box: BlueprintBounds,
-	cold_start_loops: BlueprintColdStartLoop_Deserialize[],
-	planner: PlannerInfo,
-	boundary: ProductionBoundary_Deserialize,
-	effects: LayoutEffects_Deserialize,
-	offsite: BlueprintActivity_Deserialize[],
-	installations: BlueprintActivity_Deserialize[],
-	circuits: FluidCircuit_Deserialize[],
-	ports: BlueprintPortSummary_Deserialize,
-	verification: BlueprintVerificationDetail_Deserialize,
-	effective_options: BlueprintEffectiveOptions_Deserialize,
-	verification_passed: boolean,
-	covers_all_activities: boolean,
-	assumptions: string[],
-	verification_summary: string,
-	warnings: string[],
-};
-
-export type BlueprintExportResult_Serialize = {
-	/**  Occupied tiles of installed production machines, excluding logistics. */
-	machine_area: number,
-	production_bounds: BlueprintBounds,
-	production_entities: number,
-	production_poles: number,
-	production_wires: number,
-	glyphs: BlueprintGlyph_Serialize[],
-	output_chests: BlueprintOutputChest_Serialize[],
-	connections: BlueprintConnection_Serialize[],
-	minimum_belts: number,
-	actual_belts: number,
-	routed_candidates: number,
-	rejected_by_limits: number,
-	additional_machines: number,
-	blueprint_string: string,
-	label: string,
-	total_entities: number,
-	total_machines: number,
-	total_beacons: number,
-	total_roboports: number,
-	beacon_adjustments: BlueprintBeaconAdjustment_Serialize[],
-	total_poles: number,
-	total_wires: number,
-	bounding_box: BlueprintBounds,
-	cold_start_loops: BlueprintColdStartLoop_Serialize[],
-	planner: PlannerInfo,
-	boundary: ProductionBoundary_Serialize,
-	effects: LayoutEffects_Serialize,
-	offsite: BlueprintActivity_Serialize[],
-	installations: BlueprintActivity_Serialize[],
-	circuits: FluidCircuit_Serialize[],
-	ports: BlueprintPortSummary_Serialize,
-	verification: BlueprintVerificationDetail_Serialize,
-	effective_options: BlueprintEffectiveOptions_Serialize,
-	verification_passed: boolean,
-	covers_all_activities: boolean,
-	assumptions: string[],
-	verification_summary: string,
-	warnings: string[],
-};
-
-export type BlueprintGenerateOptions = BlueprintGenerateOptions_Serialize | BlueprintGenerateOptions_Deserialize;
-
-export type BlueprintGenerateOptions_Deserialize = {
-	/**  Omit for automatic selection. An explicit value is binding. */
-	planner?: string | null,
-	manual_logistics?: boolean | null,
-	output_side?: InputSide | null,
-	boxed_outputs?: IdWithQuality[] | null,
-	input_side?: InputSide | null,
-	roboport_name?: string | null,
-	belt_name?: string | null,
-	underground_name?: string | null,
-	splitter_name?: string | null,
-	stack_size?: number | null,
-	pole_name?: string | null,
-	pole_quality?: string | null,
-	inserter_quality?: string | null,
-	inserter_name?: string | null,
-	long_inserter_name?: string | null,
-	/**
-	 *  Omit for automatic selection. An empty value shares the input arm.
-	 *  Other values are exact prototype IDs, even when named "none" or "auto".
-	 */
-	output_inserter_name?: string | null,
-	fixed_beacons?: boolean | null,
-	placement_trials?: number | null,
-	layout_seed?: number | null,
-	max_width?: number | null,
-	max_height?: number | null,
-	max_extra_machines?: number | null,
-	/**  Smooth a compatible terminal belt when random recycling feeds the factory. */
-	pace_recovery?: boolean | null,
-	include_port_labels?: boolean | null,
-	include_sandbox_io?: boolean | null,
-};
-
-export type BlueprintGenerateOptions_Serialize = {
-	/**  Omit for automatic selection. An explicit value is binding. */
-	planner?: string,
-	manual_logistics: boolean | null,
-	output_side: InputSide | null,
-	boxed_outputs: IdWithQuality[] | null,
-	input_side: InputSide | null,
-	roboport_name: string | null,
-	belt_name: string | null,
-	underground_name: string | null,
-	splitter_name: string | null,
-	stack_size: number | null,
-	pole_name: string | null,
-	pole_quality: string | null,
-	inserter_quality: string | null,
-	inserter_name: string | null,
-	long_inserter_name: string | null,
-	/**
-	 *  Omit for automatic selection. An empty value shares the input arm.
-	 *  Other values are exact prototype IDs, even when named "none" or "auto".
-	 */
-	output_inserter_name: string | null,
-	fixed_beacons: boolean | null,
-	placement_trials: number | null,
-	layout_seed: number | null,
-	max_width: number | null,
-	max_height: number | null,
-	max_extra_machines: number | null,
-	/**  Smooth a compatible terminal belt when random recycling feeds the factory. */
-	pace_recovery: boolean | null,
-	include_port_labels: boolean | null,
-	include_sandbox_io: boolean | null,
-};
-
-/**
- *  Group identical entities. Large factories repeat the same belt tens of
- *  thousands of times, so the only per-instance cost is a tile coordinate.
- */
-export type BlueprintGlyph = BlueprintGlyph_Serialize | BlueprintGlyph_Deserialize;
-
-/**
- *  Group identical entities. Large factories repeat the same belt tens of
- *  thousands of times, so the only per-instance cost is a tile coordinate.
- */
-export type BlueprintGlyph_Deserialize = {
-	kind: BlueprintEntityKind,
-	name: string,
-	quality?: string | null,
-	recipe?: string | null,
-	width: number,
-	height: number,
-	direction: BlueprintSide,
-	/**  Effective reach in tiles, including any quality bonus. */
-	beacon_radius?: number | null,
-	/**  Top left corner, in the same coordinates as the physical port list. */
-	tiles: ([number, number])[],
-};
-
-/**
- *  Group identical entities. Large factories repeat the same belt tens of
- *  thousands of times, so the only per-instance cost is a tile coordinate.
- */
-export type BlueprintGlyph_Serialize = {
-	kind: BlueprintEntityKind,
-	name: string,
-	quality: string | null,
-	recipe: string | null,
-	width: number,
-	height: number,
-	direction: BlueprintSide,
-	/**  Effective reach in tiles, including any quality bonus. */
-	beacon_radius: number | null,
-	/**  Top left corner, in the same coordinates as the physical port list. */
-	tiles: ([number, number])[],
-};
-
-export type BlueprintInserterOption = {
-	name: string,
-	reach: number,
-	bulk: boolean,
-	max_belt_stack_size: number,
-	hand_capacity: number,
-	estimated_items_per_sec: number | null,
-};
-
-export type BlueprintLogisticsCatalog = BlueprintLogisticsCatalog_Serialize | BlueprintLogisticsCatalog_Deserialize;
-
-export type BlueprintLogisticsCatalog_Deserialize = {
-	qualities: BlueprintLogisticsQuality[],
-	belts: BlueprintBeltOption[],
-	undergrounds: BlueprintUndergroundOption[],
-	splitters: BlueprintSplitterOption[],
-	poles: BlueprintPoleOption[],
-	output_container?: string | null,
-	roboports: RoboportSpec[],
-	inserters: BlueprintInserterOption[],
-	max_achievable_belt_stack_size: number,
-	tech_max_belt_stack_size: number,
-	default_belt_name?: string | null,
-	default_pole_name?: string | null,
-	default_inserter_name?: string | null,
-	default_long_inserter_name?: string | null,
-	default_output_inserter_name?: string | null,
-	default_placement_trials: number,
-	default_layout_seed: number,
-};
-
-export type BlueprintLogisticsCatalog_Serialize = {
-	qualities: BlueprintLogisticsQuality[],
-	belts: BlueprintBeltOption[],
-	undergrounds: BlueprintUndergroundOption[],
-	splitters: BlueprintSplitterOption[],
-	poles: BlueprintPoleOption[],
-	output_container: string | null,
-	roboports: RoboportSpec[],
-	inserters: BlueprintInserterOption[],
-	max_achievable_belt_stack_size: number,
-	tech_max_belt_stack_size: number,
-	default_belt_name: string | null,
-	default_pole_name: string | null,
-	default_inserter_name: string | null,
-	default_long_inserter_name: string | null,
-	default_output_inserter_name: string | null,
-	default_placement_trials: number,
-	default_layout_seed: number,
-};
-
-export type BlueprintLogisticsQuality = {
-	name: string,
-	inserter_speed_multiplier: number | null,
-	supply_distance_bonus: number | null,
-	wire_reach_bonus: number | null,
-	inserter_rates: { [key in string]: number | null },
-};
-
-export type BlueprintOutputChest = BlueprintOutputChest_Serialize | BlueprintOutputChest_Deserialize;
-
-export type BlueprintOutputChest_Deserialize = {
-	x: number,
-	y: number,
-	name: string,
-	flow: BlueprintPortFlow_Deserialize,
-};
-
-export type BlueprintOutputChest_Serialize = {
-	x: number,
-	y: number,
-	name: string,
-	flow: BlueprintPortFlow_Serialize,
-};
-
-export type BlueprintPoleOption = {
-	name: string,
-	footprint_w: number,
-	footprint_h: number,
-	wire_reach: number | null,
-	supply_radius: number | null,
-};
-
-export type BlueprintPortFlow = BlueprintPortFlow_Serialize | BlueprintPortFlow_Deserialize;
-
-export type BlueprintPortFlow_Deserialize = {
-	resource: BlueprintResourceRef_Deserialize,
-	temperature?: [number, number] | null,
-	rate: number | null,
-};
-
-export type BlueprintPortFlow_Serialize = {
-	resource: BlueprintResourceRef_Serialize,
-	temperature: [number, number] | null,
-	rate: number | null,
-};
-
-export type BlueprintPortSummary = BlueprintPortSummary_Serialize | BlueprintPortSummary_Deserialize;
-
-export type BlueprintPortSummary_Deserialize = {
-	external_items: BlueprintPortFlow_Deserialize[],
-	external_fluids: BlueprintPortFlow_Deserialize[],
-	target_outputs: BlueprintPortFlow_Deserialize[],
-	overflow_items: BlueprintPortFlow_Deserialize[],
-	overflow_fluids: BlueprintPortFlow_Deserialize[],
-	terrain_demand_items: BlueprintPortFlow_Deserialize[],
-	terrain_demand_fluids: BlueprintPortFlow_Deserialize[],
-};
-
-export type BlueprintPortSummary_Serialize = {
-	external_items: BlueprintPortFlow_Serialize[],
-	external_fluids: BlueprintPortFlow_Serialize[],
-	target_outputs: BlueprintPortFlow_Serialize[],
-	overflow_items: BlueprintPortFlow_Serialize[],
-	overflow_fluids: BlueprintPortFlow_Serialize[],
-	terrain_demand_items: BlueprintPortFlow_Serialize[],
-	terrain_demand_fluids: BlueprintPortFlow_Serialize[],
-};
-
-export type BlueprintReceiverLoad = BlueprintReceiverLoad_Serialize | BlueprintReceiverLoad_Deserialize;
-
-export type BlueprintReceiverLoad_Deserialize = {
-	center?: [number | null, number | null] | null,
-	coverage: number,
-	relative_capacity: number | null,
-	utilization: number | null,
-};
-
-export type BlueprintReceiverLoad_Serialize = {
-	center: [number | null, number | null] | null,
-	coverage: number,
-	relative_capacity: number | null,
-	utilization: number | null,
-};
-
-export type BlueprintResourceRef = BlueprintResourceRef_Serialize | BlueprintResourceRef_Deserialize;
-
-export type BlueprintResourceRef_Deserialize = {
-	kind: string,
-	name: string,
-	quality?: string | null,
-};
-
-export type BlueprintResourceRef_Serialize = {
-	kind: string,
-	name: string,
-	quality: string | null,
-};
-
-export type BlueprintSide = "north" | "east" | "south" | "west";
-
-export type BlueprintSplitterOption = {
-	name: string,
-	base_items_per_sec: number | null,
-};
-
-export type BlueprintUndergroundOption = {
-	name: string,
-	base_items_per_sec: number | null,
-	max_underground_gap: number,
-};
-
-export type BlueprintVerificationDetail = BlueprintVerificationDetail_Serialize | BlueprintVerificationDetail_Deserialize;
-
-export type BlueprintVerificationDetail_Deserialize = {
-	passed: boolean,
-	power_grid_components: number,
-	max_pipe_extent: number,
-	pipeline_extent_exceeded?: string | null,
-	roundtrip_ok: boolean,
-	tile_collisions: string[],
-	site_errors: string[],
-	unpowered_entities: string[],
-	invalid_wires: string[],
-	invalid_inserters: string[],
-	unpaired_undergrounds: string[],
-	item_transport_errors: string[],
-	fluid_transport_errors: string[],
-	uncovered_beacons: string[],
-	beacon_count_mismatches: string[],
-};
-
-export type BlueprintVerificationDetail_Serialize = {
-	passed: boolean,
-	power_grid_components: number,
-	max_pipe_extent: number,
-	pipeline_extent_exceeded: string | null,
-	roundtrip_ok: boolean,
-	tile_collisions: string[],
-	site_errors: string[],
-	unpowered_entities: string[],
-	invalid_wires: string[],
-	invalid_inserters: string[],
-	unpaired_undergrounds: string[],
-	item_transport_errors: string[],
-	fluid_transport_errors: string[],
-	uncovered_beacons: string[],
-	beacon_count_mismatches: string[],
-};
-
-/**
- *  Four distinct nonnegative magnitudes at the boundary of the *whole*
- *  factory. Surplus carries no disposal contract. An open input is not a
- *  purchase, even a free one. A negative order is a separate source.
- */
-export type BoundaryExchange = {
-	purchase: number | null,
-	disposal: number | null,
-	open_input: number | null,
-	surplus: number | null,
-};
-
-/**
- *  Exact grade/temperature identities. Rates are positive magnitudes for
- *  in/out, signed net production for offsite, goal and solved. The last may
- *  include e.g. a widening of a temperature interval that is not a pipe.
- */
-export type BoundaryFlow = BoundaryFlow_Serialize | BoundaryFlow_Deserialize;
-
-/**
- *  Exact grade/temperature identities. Rates are positive magnitudes for
- *  in/out, signed net production for offsite, goal and solved. The last may
- *  include e.g. a widening of a temperature interval that is not a pipe.
- */
-export type BoundaryFlow_Deserialize = {
-	flow: DualVar_Deserialize,
-	input: number | null,
-	output: number | null,
-	offsite: number | null,
-	goal?: number | null,
-	solved?: number | null,
-	/**
-	 *  Whole-factory transactions and uncontracted input/surplus, independent
-	 *  of the on-site cut. None means the caller provided no trade witness.
-	 */
-	exchange?: BoundaryExchange | null,
-};
-
-/**
- *  Exact grade/temperature identities. Rates are positive magnitudes for
- *  in/out, signed net production for offsite, goal and solved. The last may
- *  include e.g. a widening of a temperature interval that is not a pipe.
- */
-export type BoundaryFlow_Serialize = {
-	flow: DualVar_Serialize,
-	input: number | null,
-	output: number | null,
-	offsite: number | null,
-	goal: number | null,
-	solved: number | null,
-	/**
-	 *  Whole-factory transactions and uncontracted input/surplus, independent
-	 *  of the on-site cut. None means the caller provided no trade witness.
-	 */
-	exchange?: BoundaryExchange,
-};
-
 export type Budget = Budget_Serialize | Budget_Deserialize;
 
 /**  同时提交预算与可选的草稿基线。前沿方案由运行时保管，只接受折点编号。 */
@@ -1744,15 +1061,6 @@ export type CreatedIds_Serialize = {
 export type DeleteDecision = "cancel" | "confirm";
 
 /**
- *  Native document commands remain usable even if this desktop lacks a
- *  dedicated adapter for the same service in the project editor.
- */
-export type DesktopMount = {
-	workspace: boolean,
-	blueprint: boolean,
-};
-
-/**
  *  Physical inlets for the selected device, before binding to row values.
  *  In particular, a fusion reactor has an electric load and an independent
  *  item inlet. A burner generator gets fuel through a conversion instead.
@@ -1809,52 +1117,6 @@ export type DeviceControls_Serialize = {
 	output: boolean,
 	heat: number | null,
 	fuel: Inlet | null,
-};
-
-/**
- *  The continuous requirement under this particular equipment choice.
- *  It can be covered by many different assignments to real entities.
- */
-export type DeviceLoad = DeviceLoad_Serialize | DeviceLoad_Deserialize;
-
-/**
- *  The continuous requirement under this particular equipment choice.
- *  It can be covered by many different assignments to real entities.
- */
-export type DeviceLoad_Deserialize = {
-	entity: IdWithQuality,
-	equivalents: number | null,
-	footprint?: [number, number] | null,
-	/**
-	 *  Bound by entity number, not array position or classification by
-	 *  display name. Empty for a requirement before placement or off site.
-	 */
-	placements?: DevicePlacement[],
-};
-
-/**
- *  The continuous requirement under this particular equipment choice.
- *  It can be covered by many different assignments to real entities.
- */
-export type DeviceLoad_Serialize = {
-	entity: IdWithQuality,
-	equivalents: number | null,
-	footprint: [number, number] | null,
-	/**
-	 *  Bound by entity number, not array position or classification by
-	 *  display name. Empty for a requirement before placement or off site.
-	 */
-	placements: DevicePlacement[],
-};
-
-/**
- *  Contribution of a physical entity to this job. Measured in units of
- *  prototype capacity (stock, sustained production, or storage), not a
- *  statement about run time over the next game tick.
- */
-export type DevicePlacement = {
-	entity: number,
-	load: number | null,
 };
 
 export type Diagnostic = Diagnostic_Serialize | Diagnostic_Deserialize;
@@ -2846,53 +2108,6 @@ export type FlowTarget_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = 
 	amount: number | null,
 };
 
-export type FluidCircuit = FluidCircuit_Serialize | FluidCircuit_Deserialize;
-
-export type FluidCircuit_Deserialize = {
-	flow: DualVar_Deserialize,
-	/**
-	 *  Signed external requirement of this connected component. Zero
-	 *  means its members can balance each other at the proposed loads.
-	 */
-	rate: number | null,
-	/**
-	 *  Longest side in tiles, including the attached equipment and the
-	 *  single reserved contact tile (if a hand-off is needed).
-	 */
-	extent: number,
-	entities: number[],
-	links: ([number, number])[],
-	access?: FluidContact | null,
-};
-
-export type FluidCircuit_Serialize = {
-	flow: DualVar_Serialize,
-	/**
-	 *  Signed external requirement of this connected component. Zero
-	 *  means its members can balance each other at the proposed loads.
-	 */
-	rate: number | null,
-	/**
-	 *  Longest side in tiles, including the attached equipment and the
-	 *  single reserved contact tile (if a hand-off is needed).
-	 */
-	extent: number,
-	entities: number[],
-	links: ([number, number])[],
-	access: FluidContact | null,
-};
-
-export type FluidContact = {
-	entity: number,
-	/**  Hand-off tile adjacent to this entity. No pipe has been placed. */
-	tile: [number, number],
-	/**
-	 *  Cardinal direction **outward** from the entity, irrespective of
-	 *  whether this box supplies or consumes fluid.
-	 */
-	direction: number,
-};
-
 export type FormChange = {
 	id: string,
 	value: string,
@@ -2942,41 +2157,6 @@ export type FrontierReport_Serialize = {
  *  里是流体还是物品）猜测；现在由枚举显式表达，无需猜。
  */
 export type Fuel = Fuel_Serialize | Fuel_Deserialize;
-
-/**
- *  Physical fuel proposed for a receiver. A source ID names an active
- *  conversion row; None means an abstract external fuel purchase for which
- *  the resolver selected a real, compatible, non-spent item.
- */
-export type FuelAssignment = FuelAssignment_Serialize | FuelAssignment_Deserialize;
-
-/**
- *  Physical fuel proposed for a receiver. A source ID names an active
- *  conversion row; None means an abstract external fuel purchase for which
- *  the resolver selected a real, compatible, non-spent item.
- */
-export type FuelAssignment_Deserialize = {
-	source?: MechanicId | null,
-	consumer: MechanicId,
-	/**  Item with quality or fluid with its exact temperature interval. */
-	fuel: DualVar_Deserialize,
-	watts: number | null,
-	rate: number | null,
-};
-
-/**
- *  Physical fuel proposed for a receiver. A source ID names an active
- *  conversion row; None means an abstract external fuel purchase for which
- *  the resolver selected a real, compatible, non-spent item.
- */
-export type FuelAssignment_Serialize = {
-	source: MechanicId | null,
-	consumer: MechanicId,
-	/**  Item with quality or fluid with its exact temperature interval. */
-	fuel: DualVar_Serialize,
-	watts: number | null,
-	rate: number | null,
-};
 
 export type FuelDraw = FuelDraw_Serialize | FuelDraw_Deserialize;
 
@@ -3303,12 +2483,6 @@ export type InitialSource = {
 
 export type Inlet = "item" | "fluid";
 
-/**
- *  A perimeter selection for an independent group of ports. `Same`
- *  searches all four edges and keeps this group on one of them.
- */
-export type InputSide = "any" | "same" | "north" | "east" | "south" | "west";
-
 /**  JSON text preserves integer precision over the WebView boundary. */
 export type InspectionAction = { set: {
 	json: string,
@@ -3370,32 +2544,6 @@ export type ItemWeight_Serialize = {
  *  and the capacity unit. The two automatic options preserve older plans.
  */
 export type LaunchChoice = "slots" | "weight" | { silo: string };
-
-/**
- *  Differences relative to the immutable production boundary. Signed
- *  layout minus solve, at the same output, before auxiliary logistics.
- */
-export type LayoutEffects = LayoutEffects_Serialize | LayoutEffects_Deserialize;
-
-/**
- *  Differences relative to the immutable production boundary. Signed
- *  layout minus solve, at the same output, before auxiliary logistics.
- */
-export type LayoutEffects_Deserialize = {
-	recipes: RecipeAllocation[],
-	changes: ActivityPort_Deserialize[],
-	unverified: string[],
-};
-
-/**
- *  Differences relative to the immutable production boundary. Signed
- *  layout minus solve, at the same output, before auxiliary logistics.
- */
-export type LayoutEffects_Serialize = {
-	recipes: RecipeAllocation[],
-	changes: ActivityPort_Serialize[],
-	unverified: string[],
-};
 
 /**
  *  Used as a budget, a frontier objective, and in reduced costs. A definition
@@ -4094,11 +3242,6 @@ export type PlanUsage_Serialize = {
 	amount: number | null,
 };
 
-export type PlannerInfo = {
-	id: string,
-	label: string,
-};
-
 /**  自动规划使用的机型、插件和插件塔候选集合。 */
 export type PlanningAction = PlanningAction_Serialize | PlanningAction_Deserialize;
 
@@ -4214,12 +3357,6 @@ export type PlanningPreferences_Serialize = {
 	enumerate_modules: IdWithQuality[],
 	enumerate_beacons: AutoBeaconPlan_Serialize[],
 };
-
-/**
- *  Identifies the equipment interface before a layout is chosen. The
- *  sign distinguishes an inlet from a return on either interface.
- */
-export type PortRole = "operation" | "fuel";
 
 export type PreviewRequest = PreviewRequest_Serialize | PreviewRequest_Deserialize;
 
@@ -4478,68 +3615,6 @@ export type ProcessSite_Serialize = {
 	missing_tile: string | null,
 	machine_allowed: boolean,
 	ignore_surface_conditions: boolean,
-};
-
-/**
- *  A cut through the solved process, before choosing any logistics. The
- *  gross rates are always at the requested operating point. In particular,
- *  this is neither a list of purchased goods nor the capacity of a belt.
- *  Separate IDs make a hand-off auditable even for identical activities.
- */
-export type ProductionBoundary = ProductionBoundary_Serialize | ProductionBoundary_Deserialize;
-
-/**
- *  A cut through the solved process, before choosing any logistics. The
- *  gross rates are always at the requested operating point. In particular,
- *  this is neither a list of purchased goods nor the capacity of a belt.
- *  Separate IDs make a hand-off auditable even for identical activities.
- */
-export type ProductionBoundary_Deserialize = {
-	factory: FactoryId,
-	planet?: string | null,
-	surface?: string | null,
-	onsite: MechanicId[],
-	offsite: MechanicId[],
-	/**
-	 *  Conversion witnesses whose physical contribution was attributed to
-	 *  their consumers. They must not need another machine or material port.
-	 */
-	allocated: MechanicId[],
-	fuel_assignments: FuelAssignment_Deserialize[],
-	/**
-	 *  Activated LP edges of the whole solved plant, separate from
-	 *  physical ports and per-machine fuel assignments. None means the
-	 *  caller supplied only a status, not an empty set of transfers.
-	 */
-	transfers?: ResourceTransfer_Deserialize[] | null,
-	flows: BoundaryFlow_Deserialize[],
-};
-
-/**
- *  A cut through the solved process, before choosing any logistics. The
- *  gross rates are always at the requested operating point. In particular,
- *  this is neither a list of purchased goods nor the capacity of a belt.
- *  Separate IDs make a hand-off auditable even for identical activities.
- */
-export type ProductionBoundary_Serialize = {
-	factory: FactoryId,
-	planet: string | null,
-	surface: string | null,
-	onsite: MechanicId[],
-	offsite: MechanicId[],
-	/**
-	 *  Conversion witnesses whose physical contribution was attributed to
-	 *  their consumers. They must not need another machine or material port.
-	 */
-	allocated: MechanicId[],
-	fuel_assignments: FuelAssignment_Serialize[],
-	/**
-	 *  Activated LP edges of the whole solved plant, separate from
-	 *  physical ports and per-machine fuel assignments. None means the
-	 *  caller supplied only a status, not an empty set of transfers.
-	 */
-	transfers?: ResourceTransfer_Serialize[],
-	flows: BoundaryFlow_Serialize[],
 };
 
 /**
@@ -5078,19 +4153,6 @@ export type QuoteWindow = {
 	total: number,
 };
 
-/**
- *  Source quantities and actual active duty. A group may be one of
- *  several cuts of one solve row, or a time-shared furnace.
- */
-export type RecipeAllocation = {
-	mechanic: MechanicId,
-	recipe: IdWithQuality,
-	machine: IdWithQuality,
-	solved: number | null,
-	duty: number | null,
-	groups: number,
-};
-
 export type RecipePrice = RecipePrice_Serialize | RecipePrice_Deserialize;
 
 export type RecipePrice_Deserialize = {
@@ -5272,17 +4334,6 @@ export type Resource_Deserialize = {
 export type Resource_Serialize = {
 	location: Location | null,
 	flow: DualVar_Serialize,
-};
-
-/**
- *  A placeable robot base. All distances are measured from the centre.
- *  Construction reach is distinct from the distance for joining networks.
- */
-export type RoboportSpec = {
-	name: string,
-	footprint: [number, number],
-	construction_radius: number | null,
-	connection_distance: number | null,
 };
 
 /**  No default. An unknown or numerical effect cannot be downgraded to a note. */

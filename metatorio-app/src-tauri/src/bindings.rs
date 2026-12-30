@@ -30,73 +30,61 @@ event_contracts! {
     ProjectOpenRequestedEvent(()) => "project-open-requested",
 }
 
-// tauri-specta takes one command list. Registering a second list would
-// replace the first handler. Omitted adapters have no wire types or commands.
-macro_rules! desktop_commands {
-    ($($blueprint:ident),* $(,)?) => {
-        metatorio_game_tauri::game_commands![
-            load_bundled_dump,
-            load_game_context,
-            load_dump,
-            install_profile,
-            preview_profile,
-            profile_rules,
-            list_contexts,
-            pick_game_executable,
-            pick_dump_file,
-            pick_mod_dir,
-            icon,
-            catalog_index,
-            editor_facts,
-            prototype_detail,
-            suggest,
-            implicit_sources,
-            mechanic_preview_batch,
-            process_preview,
-            preview_template,
-            mechanic_options,
-            preview_local_edit,
-            dispatch,
-            parse_linear_indicator,
-            workspace_mounted,
-            activity_loaders,
-            configure_activity,
-            evaluate_activity_catalog,
-            prepare_activity_file,
-            inspect_activity_project,
-            parse_exchange_ports,
-            analyze_exchange,
-            analyze_factory,
-            recipe_quote_window,
-            apply_frontier,
-            solve_scope,
-            $($blueprint,)*
-            analyze_factory_clusters,
-            universe_sources,
-            sync_document,
-            accessibility,
-            machine_review,
-            effective_quality_limit,
-            milestones_ordered,
-            productivity,
-            pick_project_file,
-            pick_project_save_path,
-            begin_network_png,
-            write_network_png_tile,
-            finish_network_png,
-            abort_network_png,
-            project_save_path,
-            open_project_file,
-            take_project_open_requests,
-        ]
-    };
-}
-
 pub(super) fn builder() -> Builder<tauri::Wry> {
-    #[cfg(feature = "blueprint")]
-    let commands = desktop_commands!(get_blueprint_logistics_catalog, generate_factory_blueprint);
-    #[cfg(not(feature = "blueprint"))]
-    let commands = desktop_commands!();
+    let commands = metatorio_game_tauri::game_commands![
+        load_bundled_dump,
+        load_game_context,
+        load_dump,
+        install_profile,
+        preview_profile,
+        profile_rules,
+        list_contexts,
+        pick_game_executable,
+        pick_dump_file,
+        pick_mod_dir,
+        icon,
+        catalog_index,
+        editor_facts,
+        prototype_detail,
+        suggest,
+        implicit_sources,
+        mechanic_preview_batch,
+        process_preview,
+        preview_template,
+        mechanic_options,
+        preview_local_edit,
+        dispatch,
+        parse_linear_indicator,
+        workspace_mounted,
+        activity_loaders,
+        configure_activity,
+        evaluate_activity_catalog,
+        prepare_activity_file,
+        inspect_activity_project,
+        parse_exchange_ports,
+        analyze_exchange,
+        analyze_factory,
+        recipe_quote_window,
+        apply_frontier,
+        solve_scope,
+        analyze_factory_clusters,
+        universe_sources,
+        sync_document,
+        accessibility,
+        machine_review,
+        effective_quality_limit,
+        milestones_ordered,
+        productivity,
+        pick_project_file,
+        pick_project_save_path,
+        begin_network_png,
+        write_network_png_tile,
+        finish_network_png,
+        abort_network_png,
+        project_save_path,
+        open_project_file,
+        take_project_open_requests,
+    ];
 
     register_events(
         Builder::new()
@@ -148,8 +136,6 @@ mod tests {
         output
     }
 
-    // Only the complete desktop schema can replace the shared frontend file.
-    #[cfg(feature = "blueprint")]
     #[test]
     #[ignore = "explicitly regenerate checked-in frontend bindings"]
     fn export_frontend_bindings() {
@@ -177,7 +163,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "blueprint")]
     #[test]
     fn bindings_are_current() {
         let checked_in =
@@ -187,29 +172,6 @@ mod tests {
             checked_in.replace("\r\n", "\n"),
             render_bindings(),
             "IPC bindings changed; run pnpm bindings in metatorio-app and commit the result"
-        );
-    }
-
-    // The frontend is compiled against the complete desktop schema. A lean
-    // host must still accept the exact payloads of every shared command.
-    #[cfg(not(feature = "blueprint"))]
-    #[test]
-    fn bindings_are_current() {
-        fn commands(s: &str) -> impl Iterator<Item = &str> {
-            s.lines().filter(|line| line.contains("=> __TAURI_INVOKE<"))
-        }
-        let full = std::fs::read_to_string(bindings_path()).expect("read checked-in bindings");
-        let lean = render_bindings();
-        check_game_bindings(&lean);
-        assert!(!lean.contains("export type Blueprint"));
-        let expected = commands(&full).filter(|line| {
-            !line.contains("\"get_blueprint_logistics_catalog\"")
-                && !line.contains("\"generate_factory_blueprint\"")
-        });
-        assert_eq!(commands(&full).count(), commands(&lean).count() + 2);
-        assert_eq!(
-            expected.collect::<Vec<_>>(),
-            commands(&lean).collect::<Vec<_>>()
         );
     }
 }

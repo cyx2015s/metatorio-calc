@@ -144,7 +144,7 @@
   <details bind:open={expanded} ontoggle={e => { if (!e.currentTarget.open && pending) cancel(); }}>
     <summary>工厂联合试算 · {factory.name}</summary>
     {#if expanded}
-      <p>按当前工厂的目标、已启用机制、外供价格、预算和求解器一起求最小成本。只读试算，不修改工厂或蓝图。</p>
+      <p>按当前工厂的目标、已启用机制、外供价格、预算和求解器一起求最小成本。只读试算，不修改工厂。</p>
       <p>选择 UTF-8 JSON 端口文件，关联零平衡行与指定品质的物品（item/s）或电力（W）。请先核对方向和单位。</p>
       <div class="controls">
         <input hidden type="file" accept=".json,application/json" aria-label="交换端口文件"

@@ -1,5 +1,5 @@
 // Exercise a third-party installation without a default, then a disabled
-// service. No graph renderer or blueprint editor required.
+// service. No graph renderer required.
 const assert = require('node:assert/strict');
 const { withBrowser } = require('./browser-harness.cjs');
 const { seed } = require('./mechanic-layout.cjs');

@@ -281,27 +281,10 @@ fn parse_linear_indicator(
     metatorio_runtime::analysis::LinearIndicator::parse(&json).map_err(|e| e.to_string())
 }
 
-/// Native document commands remain usable even if this desktop lacks a
-/// dedicated adapter for the same service in the project editor.
-#[derive(Clone, Copy, Debug, serde::Serialize, specta::Type)]
-struct DesktopMount {
-    workspace: bool,
-    blueprint: bool,
-}
-
-impl DesktopMount {
-    fn new(workspace: bool) -> Self {
-        Self {
-            workspace,
-            blueprint: workspace && cfg!(feature = "blueprint"),
-        }
-    }
-}
-
 #[tauri::command]
 #[specta::specta]
-fn workspace_mounted(host: HostState<'_>) -> DesktopMount {
-    DesktopMount::new(host.state().has_workspace())
+fn workspace_mounted(host: HostState<'_>) -> bool {
+    host.state().has_workspace()
 }
 
 #[tauri::command]
@@ -458,19 +441,6 @@ async fn universe_sources(
     metatorio_shell::app::universe_sources(&host_of(&host), request).await
 }
 
-#[cfg(feature = "blueprint")]
-#[tauri::command]
-#[specta::specta]
-async fn get_blueprint_logistics_catalog(
-    host: HostState<'_>,
-    project: ProjectId,
-    factory: FactoryId,
-    manual: Option<bool>,
-) -> Result<metatorio_shell::app::BlueprintLogisticsCatalog, String> {
-    metatorio_shell::app::get_blueprint_logistics_catalog(&host_of(&host), project, factory, manual)
-        .await
-}
-
 #[tauri::command]
 #[specta::specta]
 async fn analyze_factory_clusters(
@@ -486,24 +456,6 @@ async fn analyze_factory_clusters(
         factory,
         provider,
         expected,
-    )
-    .await
-}
-
-#[cfg(feature = "blueprint")]
-#[tauri::command]
-#[specta::specta]
-async fn generate_factory_blueprint(
-    host: HostState<'_>,
-    project: ProjectId,
-    factory: FactoryId,
-    options: Option<metatorio_shell::app::BlueprintGenerateOptions>,
-) -> Result<metatorio_shell::app::BlueprintExportResult, String> {
-    metatorio_shell::app::generate_factory_blueprint(
-        &host_of(&host),
-        project,
-        factory,
-        options.unwrap_or_default(),
     )
     .await
 }

@@ -23,8 +23,7 @@ MCP = packages("game-mcp") | {"rmcp"}
 HOST = GUI | SHELL | MCP
 HTTP = {"axum", "reqwest", "hyper", "ureq"}
 LIBRARY = HOST | HTTP | packages("bundle")
-LAYOUT = packages("blueprint blueprint-plugin")
-FACTORIO = LAYOUT | packages("factorio data data-codegen core runtime icons factorio-output factorio-lua extensions factorio-insights factorio-browser factorio-network recommend")
+FACTORIO = packages("factorio data data-codegen core runtime icons factorio-output factorio-lua extensions factorio-insights factorio-browser factorio-network recommend")
 # A facade with no selected solver must not pull in a default backend.
 # In particular the portable profile works without either native toolchain.
 BACKENDS = {"good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs", "soplex-sys"}
@@ -34,7 +33,7 @@ DSP = packages("dsp dsp-logistics")
 FOUNDRY = packages("foundry foundry-layout")
 ADAPTERS = packages("activity-io lua") | FOUNDRY | DSP
 STANDALONE = SHELL | MCP | FACTORIO | packages("bundle")
-PROVIDERS = LAYOUT | packages("factorio-browser factorio-insights factorio-network recommend")
+PROVIDERS = packages("factorio-browser factorio-insights factorio-network recommend")
 SCRIPTS = packages("lua factorio-lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
 # Webview transports may themselves use HTTP. The independent adapter and
 # window must not install the product services or its update lifecycle.
@@ -48,7 +47,7 @@ DESKTOP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | FOUNDRY | packages("app
 DOCUMENT_APP_EXTRAS = PRODUCT_SERVICES | FACTORIO | SCRIPTS | {
     "metatorio-app/workspace", "metatorio-bundle/workspace",
 }
-DEFAULTS = DSP | FOUNDRY | packages("bundle factorio") | (PROVIDERS - LAYOUT)
+DEFAULTS = DSP | FOUNDRY | packages("bundle factorio") | PROVIDERS
 
 # Root, Cargo features (None = default, "*" = all, otherwise explicit only),
 # forbidden transitive packages or package/feature pairs. The optional last
@@ -80,9 +79,6 @@ CHECKS = [
     ("foundry", "", BACKENDS | packages("insights")),
     ("network", "*", LIBRARY | ADAPTERS | FACTORIO | BACKENDS | packages("forms games production")),
     ("factorio-output", "*", LIBRARY | MATH | ADAPTERS | PROVIDERS | packages("runtime network games")),
-    ("blueprint", "*", LIBRARY | ADAPTERS | (PROVIDERS - packages("blueprint"))
-      | packages("runtime network games production")),
-    ("blueprint-plugin", "*", LIBRARY | ADAPTERS | (PROVIDERS - LAYOUT) | packages("network")),
     ("runtime", "*", LIBRARY | ADAPTERS | PROVIDERS | packages("extensions network")),
     # The product assembles siblings. No algorithm needs another provider
     # to define its inputs, or to supply a convenient configuration default.
@@ -97,9 +93,9 @@ CHECKS = [
      PROVIDERS | packages("factorio-lua lua")),
     ("bundle", "factorio,browser", HOST | HTTP | ADAPTERS | BACKENDS | (PROVIDERS - packages("factorio-browser")), packages("factorio-browser browser")),
     ("bundle", "browser,network,marginals,recommend,insights", HOST | HTTP | ADAPTERS | MATH | FACTORIO | SCRIPTS | packages("browser network insights")),
-    ("factorio-lua", "*", LIBRARY | DEFAULTS | BACKENDS | LAYOUT | packages("forms activity-io extensions icons")),
-    ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS | LAYOUT),
-    ("extensions", "*", LIBRARY | DEFAULTS | LAYOUT),
+    ("factorio-lua", "*", LIBRARY | DEFAULTS | BACKENDS | packages("forms activity-io extensions icons")),
+    ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS),
+    ("extensions", "*", LIBRARY | DEFAULTS),
     ("bundle", "*", HOST | HTTP),
     ("bundle", "", HOST | HTTP | FACTORIO | MATH | ADAPTERS | SCRIPTS),
     ("bundle", "factorio,marginals,highs", HOST | HTTP | ADAPTERS | SCRIPTS | (PROVIDERS - packages("factorio-insights")), packages("factorio-insights insights")),
@@ -121,20 +117,22 @@ CHECKS = [
     ("app", "foundry-layout,microlp", DOCUMENT_APP_EXTRAS | DSP | OTHER_BACKENDS),
     ("app", "factorio,highs", PRODUCT_SERVICES | SCRIPTS | PROVIDERS | ADAPTERS | packages("icons extensions")),
     ("app", "workspace,highs", DSP | FOUNDRY | SCRIPTS | PROVIDERS),
-    ("app", "workspace,blueprint,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - LAYOUT)),
-    ("app", "blueprint,highs", PRODUCT_SERVICES | DSP | FOUNDRY | SCRIPTS | (PROVIDERS - LAYOUT)),
-    ("app", "browser,network,recommend,insights,factorio-lua,highs", PRODUCT_SERVICES | DSP | FOUNDRY | LAYOUT | packages("extensions")),
+    ("app", "workspace,network,highs", DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
+     packages("factorio-network network shell")),
+    ("app", "factorio,network,highs", PRODUCT_SERVICES | DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
+     packages("factorio-network network")),
+    ("app", "browser,network,recommend,insights,factorio-lua,highs", PRODUCT_SERVICES | DSP | FOUNDRY | packages("extensions")),
     ("game-mcp", "*", GUI | HTTP | SHELL | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("bundle")),
     ("shell", None, GUI | DEFAULTS | SCRIPTS),
-    *(("shell", mode, GUI | DEFAULTS | SCRIPTS | BACKENDS | LAYOUT)
+    *(("shell", mode, GUI | DEFAULTS | SCRIPTS | BACKENDS)
       for mode in ("", "specta")),
-    ("shell", "microlp", GUI | DEFAULTS | SCRIPTS | OTHER_BACKENDS | LAYOUT),
+    ("shell", "microlp", GUI | DEFAULTS | SCRIPTS | OTHER_BACKENDS),
     ("native", "", STANDALONE | MATH | ADAPTERS),
     ("native", "desktop,workshop", STANDALONE | OTHER_BACKENDS | SCRIPTS),
     ("native", "desktop,workshop-highs", STANDALONE | SCRIPTS),
     ("headless", "*", GUI),
-    ("headless", None, GUI | LAYOUT),
-    ("headless", "product,microlp", GUI | OTHER_BACKENDS | LAYOUT),
+    ("headless", None, GUI),
+    ("headless", "product,microlp", GUI | OTHER_BACKENDS),
     ("headless", "catalog,microlp", GUI | HTTP | packages("shell") | MCP | FACTORIO | DSP | FOUNDRY | SCRIPTS | OTHER_BACKENDS),
     ("headless", "lua-adapters,highs,stdio", GUI | HTTP | packages("shell") | FACTORIO | DSP | FOUNDRY),
     ("native", "desktop,lua-adapters,highs", SHELL | MCP | FACTORIO | DSP | FOUNDRY),
@@ -142,7 +140,7 @@ CHECKS = [
     ("headless", "dsp,network,highs", GUI | FACTORIO | HTTP | MCP | SCRIPTS | FOUNDRY | packages("shell browser insights activity-io dsp-logistics"), packages("dsp network")),
     ("headless", "dsp-logistics,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io browser network insights"), packages("dsp-logistics")),
     ("headless", "dsp-logistics,dsp-tools,highs,stdio", GUI | FACTORIO | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io"), packages("dsp-logistics browser network insights")),
-    ("headless", "factorio,dsp,browser,network,marginals,highs", GUI | HTTP | SCRIPTS | FOUNDRY | LAYOUT | packages("shell activity-io recommend"), packages("factorio-browser factorio-network factorio-insights dsp/browser dsp/network dsp/marginals")),
+    ("headless", "factorio,dsp,browser,network,marginals,highs", GUI | HTTP | SCRIPTS | FOUNDRY | packages("shell activity-io recommend"), packages("factorio-browser factorio-network factorio-insights dsp/browser dsp/network dsp/marginals")),
     ("headless", "foundry-layout,microlp", GUI | FACTORIO | HTTP | MCP | SCRIPTS | DSP | OTHER_BACKENDS | packages("shell")),
     ("headless", "factorio-lua,highs", GUI | HTTP | MCP | DSP | FOUNDRY | PROVIDERS | packages("forms icons extensions shell activity-io")),
     ("headless", "factorio,highs", GUI | HTTP | ADAPTERS | SCRIPTS | PROVIDERS | packages("icons extensions shell")),

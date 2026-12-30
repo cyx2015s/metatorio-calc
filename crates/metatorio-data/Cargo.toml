@@ -7,8 +7,6 @@ license = "MIT"
 
 [features]
 specta = ["dep:specta"]
-# Additional prototype facts needed by physical layout consumers.
-placement = []
 
 [dependencies]
 metatorio-ecs.workspace = true

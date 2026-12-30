@@ -316,7 +316,6 @@
   let filterOpen = $state(false);
   let filterActive = $state(false);
   let solveTab = $state<"flows" | "bom" | "clusters">("flows");
-  let blueprintOpen = $state(false);
   let analysisOpen = $state<"frontier" | "recipe-loss" | null>(null);
   let reviewOwner = $state.raw<ReviewOwner | null>(null);
   function reviewMachines() {
@@ -890,18 +889,6 @@
         action: openClusterPanel,
       },
     );
-    if (factorioSelectable("blueprint")) items.push(
-      {
-        id: "export:blueprint",
-        group: "规划与设置",
-        label: "生成 Factorio 工厂蓝图…",
-        disabled: !solved || !!universe,
-        keywords: "blueprint export layout dense 蓝图 导出 紧排 接驳 占地",
-        action: () => {
-          blueprintOpen = true;
-        },
-      },
-    );
     items.push(
       {
         id: "scale:seconds",
@@ -1007,7 +994,6 @@
   function hasOpenModal(): boolean {
     return Boolean(
       commandPaletteOpen ||
-        blueprintOpen ||
         analysisOpen !== null ||
         reviewOwner ||
         activityCatalogOpen ||
@@ -1611,7 +1597,6 @@
       <SolvePanel
         onReview={reviewMachines}
         bind:activeTab={solveTab}
-        onBlueprint={() => (blueprintOpen = true)}
         bind:analysisOpen
         {solve}
         error={solveError}
@@ -1640,19 +1625,6 @@
     </aside>
   </main>
 </div>
-
-<!-- The results rail can be hidden by a breakpoint or a workspace toggle. -->
-{#if factorioSelectable("blueprint")}
-  {#await import("$lib/ui/BlueprintModal.svelte") then modal}
-    <modal.default
-      bind:open={blueprintOpen}
-      projectId={runtime.selectedProjectId}
-      factoryId={runtime.selectedFactoryId}
-      factoryName={runtime.selectedFactory?.name ?? ""}
-      timeScale={project?.settings.time_scale ?? "seconds"}
-    />
-  {/await}
-{/if}
 
 {#if activityCatalogOpen}
   <ActivityCatalog close={() => (activityCatalogOpen = false)} />

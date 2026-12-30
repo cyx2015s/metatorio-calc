@@ -19,7 +19,6 @@ lua-adapters = ["catalog", "dep:metatorio-lua"]
 lua = ["workspace", "lua-adapters", "factorio-lua", "metatorio-extensions/lua"]
 factorio = ["dep:metatorio-factorio"]
 factorio-lua = ["factorio", "metatorio-factorio/lua"]
-blueprint = ["factorio", "metatorio-factorio/blueprint"]
 
 # A shared tool must never opt the host into a game. Only forward it to
 # the games that the owner actually installed. Cargo unifies the features

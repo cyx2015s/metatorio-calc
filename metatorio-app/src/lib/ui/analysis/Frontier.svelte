@@ -135,7 +135,7 @@
       {!candidates ? "保留当前机制列表。" : preserve
         ? "保留已有机制，跳过原地点已停用的配置，追加缺少的机制并启用严格供给。"
         : "将用本点的非零机制替换当前机制列表并启用严格供给。"}
-      可一次撤销。连续台数供规划参考，蓝图按实际布局另算。
+      可一次撤销。连续台数供规划参考。
     </div>
     <button class="btn primary" disabled={saving || reading} onclick={() => apply(selected)}>{saving ? "正在应用…" : "确认应用并重算"}</button>
   </div>

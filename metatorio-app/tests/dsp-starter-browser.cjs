@@ -25,7 +25,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
       modified:cursor > 0,can_undo:cursor > 0,can_redo:cursor+1 < versions.length};
   }
   await page.exposeFunction('starterBridge', (cmd, args) => {
-    if (cmd === 'workspace_mounted' && !standalone) return {workspace:false,blueprint:false};
+    if (cmd === 'workspace_mounted' && !standalone) return false;
     if (cmd === 'game_capabilities') return games;
     if (cmd === 'take_initial_game') return null;
     if (cmd === 'open_game_document') {

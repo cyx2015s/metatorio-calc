@@ -66,7 +66,6 @@
     mechanics,
     solutions,
     activeTab = $bindable<"flows" | "bom" | "clusters">("flows"),
-    onBlueprint,
     onReview,
     analysisOpen = $bindable(null),
     activeClusterZone = null,
@@ -93,7 +92,6 @@
     mechanics: readonly MechanicEntry[];
     solutions: MechanicSolutionMap;
     activeTab?: "flows" | "bom" | "clusters";
-    onBlueprint: () => void;
     onReview: () => void;
     analysisOpen?: "frontier" | "recipe-loss" | null;
     activeClusterZone?: ActiveClusterZone | null;
@@ -398,20 +396,7 @@
     </div>
   {:else if solution}
     <div class="cost-block">
-      <div class="cost-head">
-        <strong class="summary-title">{error || busy || planning ? "上次求解" : "生产概览"}</strong>
-        {#if factorySolved && factorioSelectable("blueprint")}
-          <button
-            type="button"
-            class="btn bp-trigger-btn"
-            disabled={busy}
-            title="为当前已求解工厂配置并生成 Factorio 2.1 蓝图"
-            onclick={onBlueprint}
-          >
-            生成蓝图…
-          </button>
-        {/if}
-      </div>
+      <strong class="summary-title">{error || busy || planning ? "上次求解" : "生产概览"}</strong>
       <div class="metrics">
         <div title="每道工序分别向上取整后相加，不含插件塔和推荐蓄电器">
           <span>预计设备</span>
@@ -694,12 +679,6 @@
     border-left: 2px solid var(--accent);
     border-radius: var(--radius);
     box-shadow: var(--shadow-sm, var(--shadow));
-  }
-  .cost-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
   }
   .next-step {
     margin-top: 18px;
@@ -987,12 +966,6 @@
   .empty-hint {
     padding: 16px 0;
     text-align: center;
-  }
-
-  .bp-trigger-btn {
-    min-height: 22px;
-    padding: 0 8px;
-    font-size: 10.5px;
   }
 
 </style>

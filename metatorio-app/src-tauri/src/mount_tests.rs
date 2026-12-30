@@ -13,15 +13,6 @@ fn extensions(games: Games) -> Extensions {
 }
 
 #[test]
-fn workspace_adapters_require_a_mounted_editor() {
-    let detached = DesktopMount::new(false);
-    assert!(!detached.workspace && !detached.blueprint);
-    let editor = DesktopMount::new(true);
-    assert!(editor.workspace);
-    assert_eq!(editor.blueprint, cfg!(feature = "blueprint"));
-}
-
-#[test]
 fn project_editor_and_mcp_keep_the_same_provider_and_prepare_once() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut app = Default::default();
@@ -66,6 +57,7 @@ fn project_editor_and_mcp_keep_the_same_provider_and_prepare_once() {
             ..Options::default()
         };
         let (state, server) = prepare_host(options, Some(state)).unwrap();
+        assert!(state.has_workspace());
         assert!(state.activity_providers().is_ok());
         let documents = state.games().unwrap();
         let workspace = state.try_read(|r| r.games().clone()).unwrap().unwrap();

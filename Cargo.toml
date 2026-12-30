@@ -34,8 +34,6 @@ members = [
     "crates/metatorio-factorio-network",
     "crates/metatorio-extensions",
     "crates/metatorio-bundle",
-    "crates/metatorio-blueprint",
-    "crates/metatorio-blueprint-plugin",
     "crates/metatorio-icons",
     "crates/metatorio-shell",
     "crates/metatorio-headless",

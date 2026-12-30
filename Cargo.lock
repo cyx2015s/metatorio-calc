@@ -3479,43 +3479,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "metatorio-blueprint"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "ecs-app",
- "flate2",
- "metatorio-core",
- "metatorio-data",
- "metatorio-factorio-output",
- "metatorio-games",
- "metatorio-runtime",
- "metatorio-solver",
- "rayon",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "specta",
-]
-
-[[package]]
-name = "metatorio-blueprint-plugin"
-version = "0.1.0"
-dependencies = [
- "ecs-app",
- "metatorio-blueprint",
- "metatorio-core",
- "metatorio-data",
- "metatorio-games",
- "metatorio-runtime",
- "metatorio-solver",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "specta",
-]
-
-[[package]]
 name = "metatorio-browser"
 version = "0.1.0"
 dependencies = [
@@ -3659,7 +3622,6 @@ name = "metatorio-factorio"
 version = "0.1.0"
 dependencies = [
  "ecs-app",
- "metatorio-blueprint-plugin",
  "metatorio-factorio-browser",
  "metatorio-factorio-insights",
  "metatorio-factorio-lua",
@@ -3985,8 +3947,6 @@ dependencies = [
  "dunce",
  "ecs-app",
  "metatorio-activity-io",
- "metatorio-blueprint",
- "metatorio-blueprint-plugin",
  "metatorio-bundle",
  "metatorio-core",
  "metatorio-data",

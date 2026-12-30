@@ -66,16 +66,11 @@ import {
   mechanicPreviewBatch,
   universeSources,
   solveScope,
-  getBlueprintLogisticsCatalog,
-  generateFactoryBlueprint,
 } from "./client";
 import type {
   Accessible,
   AutoPlanProgress,
   BeaconLayoutStrategy,
-  BlueprintExportResult,
-  BlueprintGenerateOptions,
-  BlueprintLogisticsCatalog,
   AppDocument,
   AppMessage,
   ContextInfo,
@@ -1756,26 +1751,6 @@ class RuntimeStore {
     await this.planningMessage({
       "set-enumerated-beacon-strategy": { beacon: index, strategy },
     });
-  }
-
-  async getSelectedFactoryBlueprintCatalog(manual = false): Promise<BlueprintLogisticsCatalog> {
-    const project = this.selectedProjectId;
-    const factory = this.selectedFactoryId;
-    if (project === null || factory === null) {
-      throw new Error("请先选择一个普通工厂后再配置蓝图。");
-    }
-    return getBlueprintLogisticsCatalog(project, factory, manual);
-  }
-
-  async generateSelectedFactoryBlueprint(
-    options: BlueprintGenerateOptions = {},
-  ): Promise<BlueprintExportResult> {
-    const project = this.selectedProjectId;
-    const factory = this.selectedFactoryId;
-    if (project === null || factory === null) {
-      throw new Error("请先选择一个普通工厂后再生成蓝图。");
-    }
-    return generateFactoryBlueprint(project, factory, options);
   }
 
   /** 编辑枚举插件塔方案的插件配置（插件塔数量/共享/塔内插件等，完整 ModuleAction）。 */

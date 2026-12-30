@@ -21,8 +21,6 @@ use std::{
 mod registry;
 pub use registry::{Column, PrototypeSpec};
 mod force;
-#[cfg(feature = "placement")]
-pub mod placement;
 mod projection;
 pub use projection::Projection;
 mod inlets;
@@ -350,8 +348,6 @@ impl PrototypeStore {
             source: dump,
             rules: rules.as_ref(),
         };
-        #[cfg(feature = "placement")]
-        placement::install_constants(&mut builder);
         decorate(&mut builder).map_err(|e| LoadError {
             total: 1,
             succeeded: 0,
@@ -591,8 +587,6 @@ impl PrototypeCatalog {
                     {
                         entity.collision_mask = default_collision_masks.get(*typename).cloned();
                     }
-                    #[cfg(feature = "placement")]
-                    placement::install(&mut result.world, id, typename, value);
                 }
                 if group == PrototypeGroup::Item
                     && let Some(item) = result.world.get_mut::<ItemComponent>(id)

@@ -17,8 +17,6 @@ pub fn install(app: &mut App) {
     metatorio_factorio_insights::review::install(app);
     #[cfg(feature = "marginals")]
     metatorio_factorio_insights::prices::install(app);
-    #[cfg(feature = "blueprint")]
-    metatorio_blueprint_plugin::install(app);
 }
 
 /// Absolute manifest paths chosen by the executable owner.

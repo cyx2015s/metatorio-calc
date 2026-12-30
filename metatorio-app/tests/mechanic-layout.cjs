@@ -122,15 +122,14 @@ async function seed(page, count, withHeat = false) {
     if(command==='plugin:event|unlisten') return;
     if(command==='plugin:app|version') return '1.5.33';
     if(command==='take_project_open_requests') return [];
-    if(command==='workspace_mounted') return {workspace:true,blueprint:true};
+    if(command==='workspace_mounted') return true;
     if(command==='game_capabilities') {
       const installed={
         plan:['optimize'],candidates:['ranked'],pricing:['fast','expanded'],recommend:['catalog'],
         browse:['details'],network:['fafp-ns','attribution'],
-        blueprint:['factorio.solar-array','factorio.aging-bank','factorio.fluid-power','factorio.dense'],
       };
       return [{id:'factorio',label:'Factorio',description:'test',capabilities:Object.entries(installed).map(([id, choices])=>({
-        id,label:id,description:id,unavailable:null,default_provider:id==='blueprint'?null:choices[0],
+        id,label:id,description:id,unavailable:null,default_provider:choices[0],
         providers:choices.map(id=>({id,label:id==='fafp-ns'?'FAFP-NS':id,description:id})),
       }))}];
     }

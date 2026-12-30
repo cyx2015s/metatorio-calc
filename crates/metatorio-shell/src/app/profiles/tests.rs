@@ -419,42 +419,6 @@ fn independent_game_invocations_never_consume_a_previous_dump() {
     assert!(!script.exists());
 }
 
-#[cfg(feature = "blueprint")]
-#[tokio::test]
-async fn blueprint_rejects_a_different_profile_installed_under_the_same_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = open(dir.path());
-    let state = host.state();
-    let base = seed(&host).await;
-    let first = install_profile(&host, base.clone(), rules(&base))
-        .await
-        .unwrap()
-        .id;
-    let store = context_store_arc(state, &first).await.unwrap();
-    assert!(catalog::blueprint_ports(state, &first, &store).is_ok());
-
-    // The file and its digest are unchanged, only the runtime projection differs.
-    // Load the correct passes, but deliberately give the new projection
-    // the old cache key. The source proof must still reject the old bytes.
-    let passes = state.catalog_passes().unwrap();
-    let newer = profile::prepare_with(RAW, &rules(&base).replace("#1", "#2"), |b| passes.attach(b))
-        .unwrap();
-    assert_ne!(store.profile_id(), newer.store.profile_id());
-    state
-        .runtime
-        .lock()
-        .unwrap()
-        .install_context(first.clone(), newer.store)
-        .unwrap();
-    let replacement = context_store_arc(state, &first).await.unwrap();
-    assert!(catalog::blueprint_ports(state, &first, &store).is_err());
-    assert!(
-        catalog::blueprint_ports(state, &first, &replacement)
-            .unwrap_err()
-            .contains("规则档不同")
-    );
-}
-
 #[tokio::test]
 async fn script_lookups_require_the_registered_catalog_even_after_a_same_id_reinstall() {
     let dir = tempfile::tempdir().unwrap();
