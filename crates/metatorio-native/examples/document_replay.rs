@@ -1,15 +1,17 @@
-//! Emit *actual* IPC receipts for the Svelte benchmark. No solver or files
-//! are needed here, the native editor separately times the same reductions.
+//! Emit runtime publications for the Svelte benchmark and guarded edit tests.
+#[path = "document_replay/planning.rs"]
+mod planning;
+
 use metatorio_native::scenario::{cycle, document};
-use metatorio_runtime::{DocumentUpdate, FactoryId, ProjectId, Runtime, analysis::AnalysisScope};
+use metatorio_runtime::{
+    AppDocument, DocumentUpdate, FactoryId, ProjectId, Runtime, analysis::AnalysisScope,
+};
 use serde_json::json;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let rows = std::env::args()
-        .nth(1)
-        .map_or(10_000, |s| s.parse::<usize>().expect("row count"));
-    let mut document = document(rows);
-    document.projects[0].context_id = Some("test".into());
+fn prepare(mut document: AppDocument) -> Result<Runtime, Box<dyn std::error::Error>> {
+    for project in &mut document.projects {
+        project.context_id = Some("test".into());
+    }
     let mut runtime = Runtime::from_document(document)?;
     let dump =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
@@ -17,6 +19,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "test".into(),
         metatorio_shell::app::load_store_from_dump(&dump).unwrap(),
     )?;
+    Ok(runtime)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rows = match std::env::args().nth(1).as_deref() {
+        Some("planning-actions") => return planning::emit(),
+        Some(rows) => rows.parse::<usize>().expect("row count"),
+        None => 10_000,
+    };
+    let mut runtime = prepare(document(rows))?;
     // Initial editor document and host versions must come from one real IPC response.
     let mut data = {
         let start = runtime.sync_document(None);
