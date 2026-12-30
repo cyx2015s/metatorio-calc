@@ -1,25 +1,45 @@
 const { withBrowser } = require('./browser-harness.cjs');
 const {seed, waitFor} = require('./mechanic-layout.cjs');
+const {editSession} = require('./edit-session.cjs');
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+
+// Emulate only the OS inbox and pickers. Both sessions use the same events.
+function fileDialogs(pending) {
+  const api = window.__TAURI_INTERNALS__, callbacks = new Map();
+  const {invoke, transformCallback} = api;
+  let listener;
+  api.transformCallback = callback => {
+    const id = transformCallback(callback);
+    callbacks.set(id, callback);
+    return id;
+  };
+  window.__queueFiles = files => {pending.push(...files); callbacks.get(listener)?.({payload: null});};
+  window.__opened = [];
+  api.invoke = async (command, args = {}) => {
+    if (command === 'plugin:event|listen' && args.event === 'project-open-requested') listener = args.handler;
+    if (command === 'take_project_open_requests') return pending.splice(0);
+    if (command === 'pick_project_file' || command === 'pick_project_save_path') return window.__pickedFile ?? null;
+    const result = await invoke(command, args);
+    if (command === 'open_project_file') window.__opened.push(result);
+    return result;
+  };
+}
 
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, url) => {
     const page = await browser.newPage({viewport: {width: 1600, height: 1000}});
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await seed(page, 16);
+    await page.addInitScript(fileDialogs, ['C:/工程/启动 文件.metatorio']);
     await page.addInitScript(() => {
       const doc = window.__layoutDocument, template = structuredClone(doc.projects[0]);
-      const pending = ['C:/工程/启动 文件.metatorio'], opened = new Map(), callbacks = new Map();
-      const transform = window.__TAURI_INTERNALS__.transformCallback;
-      window.__TAURI_INTERNALS__.transformCallback = callback => {const id = transform(callback); callbacks.set(id, callback); return id;};
+      const opened = new Map();
       const raw = window.__TAURI_INTERNALS__.invoke;
-      let listener, nextId = 100;
-      window.__fileCalls = [];
-      window.__queueFiles = files => {pending.push(...files); callbacks.get(listener)?.({payload: null});};
+      let nextId = 100;
       window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
-        if (command === 'plugin:event|listen' && args.event === 'project-open-requested') listener = args.handler;
-        if (command === 'take_project_open_requests') return pending.splice(0);
-        if (command === 'pick_project_file') return window.__pickedFile ?? null;
         if (command === 'sync_document') {
           const reply = await raw(command, args);
           reply.catalog_stamps = reply.catalog_stamps.filter(([id]) => id !== 'missing-context');
@@ -28,22 +48,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
         }
         if (command === 'open_project_file') {
           const file = args.path;
-          window.__fileCalls.push(file);
           if (file.includes('损坏')) throw Error(`读取工程「${file}」失败：JSON 解析失败 line 2 column 4`);
           if (file.includes('等待')) await new Promise(resolve => window.__finishFileOpen = resolve);
-          if (file.includes('冲突')) {
-            const project = {...structuredClone(template), id:nextId++, name:file};
-            const warning = '外部输入价格冲突，已合并重复来源。';
-            const notices = [warning, warning].map(message => ({code:'merged-external-price', message}));
-            if (file.includes('冲突二')) {
-              // Only Rust reads the damaged file. Its published sibling IDs
-              // are already unique, and this open has no in-place save path.
-              project.factories[0].mechanics[1].id = 8001;
-              notices.push({code:'remapped-duplicate-id', message:'生产单元同级编号重复，已重新分配编号，请核对后另存。'});
-            }
-            doc.projects.push(project);
-            return {path:file, projects:[project.id], reused:false, notices};
-          }
           if (opened.has(file)) return {path: file, projects: opened.get(file), reused: true};
           const project = structuredClone(template);
           project.id = nextId++;
@@ -103,31 +109,106 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
     assert.equal((await state()).name, 'C:/对话框.metatorio', 'dialog opening uses the same typed loading path');
     await page.evaluate(async () => {window.__pickedFile = null; const {runtime} = await import('/src/lib/runtime/store.svelte.ts'); await runtime.openProject();});
     assert.equal((await state()).opening, null, 'cancelling a dialog clears busy state');
-    // A later successful open (including a separate OS request) must not hide an import warning.
-    const warnings = page.getByRole('alert').filter({hasText: '工程导入警告'});
-    await page.evaluate(() => window.__queueFiles(['C:/冲突一.metatorio', 'C:/正常.json']));
-    await waitFor(async () => (await state()).name === 'C:/正常.json' && !(await state()).opening);
-    await warnings.getByText(/冲突一\.metatorio/).waitFor();
-    await page.evaluate(() => window.__queueFiles(['C:/冲突一.metatorio', 'C:/冲突二.metatorio']));
-    await warnings.getByText(/冲突二\.metatorio/).waitFor();
-    const warningText = await warnings.innerText();
-    assert.match(warningText, /冲突一\.metatorio/);
-    assert.equal(warningText.match(/外部输入价格冲突/g).length, 2);
-    assert.equal(warningText.match(/同级编号重复/g).length, 1);
-    assert.match(warningText, /原件不会被自动覆盖/);
-    await waitFor(async () => (await state()).name === 'C:/冲突二.metatorio' && !(await state()).opening);
-    assert.deepEqual(await page.evaluate(async () => {
-      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-      const project = runtime.selectedProject;
-      return [project.factories[0].mechanics[1].id, runtime.projectSavePath(project.id)];
-    }), [8001, null]);
-    await warnings.getByRole('button', {name: '关闭导入警告'}).click();
-    await warnings.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);
     await page.close();
+    await protectedImports(browser, url);
     await fileStatus(browser, url);
-    console.log('Project file browser passed: startup inbox, OS requests, loading, same-file focus, partial failures, missing context recovery, stale catalogs and dialog reuse.');
+    console.log('Project file browser passed: startup inbox, protected imports, save as, same-file focus, partial failures, missing context recovery and stale catalogs.');
 }).catch(error => {console.error(error); process.exitCode = 1;});
+
+async function protectedImports(browser, url) {
+  const page = await browser.newPage({viewport: {width: 1600, height: 1000}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'metatorio-projects-'));
+  try {
+    const projectFiles = ['冲突一', '正常', '冲突二', '修复副本'].map(name => path.join(dir, name + '.metatorio'));
+    const [prices, clean, damaged, copy] = projectFiles;
+    const file = (id, name, rows = {}) => JSON.stringify({
+      schema_version: {game: 'factorio', requires: []},
+      projects: [{id, name, context_id: 'test', factories: [{id: id + 1, name: '制造', ...rows}]}],
+    });
+    // Heat and HeatSupply bill the same purchase. The last legacy price was effective.
+    const external_inputs = [{id: 13, flow: 'Heat', penalty: 7}, {id: 14, flow: 'HeatSupply', penalty: 3}];
+    const normal = id => ({id, quality: 'normal'});
+    const mechanics = ['iron-gear-wheel', 'copper-cable'].map(recipe => ({
+      id: 23, enabled: true, mechanic: {type: 'recipe', recipe: normal(recipe), machine: normal('assembling-machine-2')},
+    }));
+    const original = file(21, '重复编号', {external_inputs, mechanics});
+    await fs.writeFile(prices, file(11, '重复价格', {external_inputs}));
+    await fs.writeFile(clean, file(31, '正常'));
+    await fs.writeFile(damaged, original);
+    await editSession(page, [{id: 1, name: '起始', factories: [{id: 2}]}], {projectFiles});
+    await page.addInitScript(fileDialogs, [prices, clean]);
+    await page.goto(url);
+    await page.evaluate(async () => {window.editor = (await import('/src/lib/runtime/store.svelte.ts')).runtime;});
+    const selected = name => page.waitForFunction(name =>
+      !window.editor.openingProjectPath && window.editor.selectedProject?.name === name, name);
+    const current = () => page.evaluate(() => {
+      const rt = window.editor, p = rt.selectedProject, f = p.factories[0];
+      return {project: p.id, count: rt.document.projects.length, path: rt.projectSavePath(p.id),
+        dirty: rt.projectUnsaved(p.id), prices: f.external_inputs.map(i => i.penalty),
+        rows: f.mechanics.map(m => [m.id, m.enabled]), opened: window.__opened.at(-1)};
+    });
+    // A later clean open must not hide earlier repairs. Reopening the same
+    // protected file must neither add a project nor duplicate its warnings.
+    await selected('正常');
+    const warnings = page.getByRole('alert').filter({hasText: '工程导入警告'});
+    const first = warnings.getByText(path.basename(prices));
+    await first.waitFor();
+    const firstText = await first.innerText();
+    const initial = await current();
+    assert.ok(initial.path);
+    await page.evaluate(files => window.__queueFiles(files), [prices, damaged]);
+    await selected('重复编号');
+    const repaired = await current();
+    assert.equal(repaired.count, initial.count + 1);
+    assert.equal(repaired.path, null);
+    assert.deepEqual(repaired.prices, [3]);
+    const codes = new Set(repaired.opened.notices.map(n => n.code));
+    assert.ok(codes.has('merged-external-price') && codes.has('remapped-duplicate-id'));
+    assert.equal(await first.innerText(), firstText);
+    const displayed = await warnings.getByText(path.basename(damaged)).innerText();
+    for (const {message} of repaired.opened.notices) assert.ok(displayed.includes(message), message);
+    assert.match(await warnings.innerText(), /原件不会被自动覆盖/);
+    const [[kept], [remapped]] = repaired.rows;
+    assert.equal(kept, 23);
+    assert.notEqual(remapped, kept);
+    await page.locator(`[data-mechanic-row="${remapped}"]`).getByRole('switch').click();
+    await page.waitForFunction(() => !window.editor.busy && !window.editor.selectedScope.mechanics[1].enabled);
+    await page.evaluate(async files => {
+      for (const file of files) await window.editor.openProjectPath(file);
+    }, [clean, damaged]);
+    const reopened = await current();
+    assert.equal(reopened.opened.reused, true);
+    assert.equal(reopened.project, repaired.project);
+    assert.equal(reopened.count, repaired.count);
+    assert.deepEqual(reopened.rows, [[kept, true], [remapped, false]]);
+    assert.equal(reopened.dirty, true);
+    assert.equal(await warnings.getByText(path.basename(damaged)).innerText(), displayed);
+    await warnings.getByRole('button', {name: '关闭导入警告'}).click();
+    await warnings.waitFor({state: 'detached'});
+
+    const save = destination => page.evaluate(async path => {
+      window.__pickedFile = path;
+      return window.editor.saveCurrentProject();
+    }, destination);
+    await assert.rejects(save(damaged));
+    assert.equal((await current()).path, null);
+    assert.equal((await current()).dirty, true);
+    assert.equal(await fs.readFile(damaged, 'utf8'), original);
+    assert.equal(await save(copy), true);
+    assert.equal((await current()).dirty, false);
+    assert.equal(await fs.readFile(damaged, 'utf8'), original);
+    const saved = JSON.parse(await fs.readFile(copy, 'utf8')).projects[0].factories[0];
+    assert.deepEqual(saved.external_inputs.map(i => i.penalty), [3]);
+    assert.deepEqual(saved.mechanics.map(m => [m.id, m.enabled]), reopened.rows);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+}
 
 async function fileStatus(browser, url) {
   const page = await browser.newPage({viewport: {width: 1600, height: 1000}});

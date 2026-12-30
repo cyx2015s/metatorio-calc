@@ -1,7 +1,7 @@
 //! Line-oriented desktop edits for the browser regressions. The first line
 //! supplies project values. All subsequent lines carry the actual invoke args.
 //! An optional rack count selects the external plating catalog for this session.
-//! No Tauri, persistent workspace, application commands or file operations.
+//! Only an explicit --files list from the test runner enables project file I/O.
 #[path = "../tests/support/edit_session.rs"]
 mod fixture;
 #[path = "../tests/support/mod.rs"]
@@ -9,8 +9,9 @@ pub mod support;
 
 use metatorio_core::{DualVar, Location, ProcessKey};
 use metatorio_runtime::{
-    AppMessage, EditGuard, FactoryId, MechanicId, NewMechanic, ProcessFilter, ProjectId,
-    ScopeAction, analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
+    AppMessage, ApplicationAction, EditGuard, FactoryId, MechanicId, NewMechanic, ProcessFilter,
+    ProjectId, ScopeAction, analysis::AnalysisScope, prototype::EditorTarget,
+    validate::MechanicPicker,
 };
 use metatorio_shell::{
     Host,
@@ -29,6 +30,9 @@ use std::io::{self, BufRead, Write};
 enum Request {
     SyncDocument {
         base: Option<u64>,
+    },
+    OpenProjectFile {
+        path: String,
     },
     EffectiveQualityLimit {
         expected: EditGuard,
@@ -127,12 +131,23 @@ fn reply(value: impl serde::Serialize) -> Result<(), Box<dyn std::error::Error>>
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lines = io::stdin().lock().lines();
     let projects = serde_json::from_str(&lines.next().ok_or("missing projects")??)?;
-    let racks = std::env::args().nth(1).map(|n| n.parse()).transpose()?;
+    // The page can only select paths supplied when the runner spawned this process.
+    let mut args = std::env::args().skip(1);
+    let (racks, files) = match args.next().as_deref() {
+        Some("--files") => (None, args.collect::<Vec<_>>()),
+        count => (count.map(str::parse).transpose()?, Vec::new()),
+    };
     let host = fixture::session(projects, racks)?;
     let state = host.state();
     for line in lines {
         match serde_json::from_str::<Request>(&line?)? {
             Request::SyncDocument { base } => reply(app::sync_document(&host, base).await)?,
+            Request::OpenProjectFile { path } => {
+                if !files.contains(&path) {
+                    return Err("unsupported browser fixture path".into());
+                }
+                reply(app::open_project_file(&host, path).await)?;
+            }
             Request::EffectiveQualityLimit { expected, target } => {
                 reply(app::effective_quality_limit(&host, expected, target).await)?
             }
@@ -213,24 +228,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 provider.as_deref(),
             ))?,
             Request::Dispatch { expected, message } => {
-                if !matches!(
-                    message,
-                    AppMessage::Factory { .. }
-                        | AppMessage::Universe { .. }
-                        | AppMessage::Settings { .. }
-                        | AppMessage::DisableIncompatible { .. }
-                        | AppMessage::Edit {
-                            action: ScopeAction::SetName { .. }
-                                | ScopeAction::LocalizeSettings { .. }
-                                | ScopeAction::InheritSettings { .. }
-                                | ScopeAction::AddMechanic { .. }
-                                | ScopeAction::MechanicList(_)
-                                | ScopeAction::ReplaceMechanic(_)
-                                | ScopeAction::Mechanic { .. },
-                            ..
-                        }
-                        | AppMessage::History(_)
-                ) {
+                let save = matches!(&message,
+                    AppMessage::Application(ApplicationAction::SaveProjectAs { path, .. })
+                        if files.contains(path)
+                );
+                if !save
+                    && !matches!(
+                        message,
+                        AppMessage::Factory { .. }
+                            | AppMessage::Universe { .. }
+                            | AppMessage::Settings { .. }
+                            | AppMessage::DisableIncompatible { .. }
+                            | AppMessage::Edit {
+                                action: ScopeAction::SetName { .. }
+                                    | ScopeAction::LocalizeSettings { .. }
+                                    | ScopeAction::InheritSettings { .. }
+                                    | ScopeAction::AddMechanic { .. }
+                                    | ScopeAction::MechanicList(_)
+                                    | ScopeAction::ReplaceMechanic(_)
+                                    | ScopeAction::Mechanic { .. },
+                                ..
+                            }
+                            | AppMessage::History(_)
+                    )
+                {
                     return Err("unsupported browser fixture edit".into());
                 }
                 reply(app::dispatch_desktop(&host, expected, message).await)?;

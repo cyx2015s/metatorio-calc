@@ -3,13 +3,15 @@
 const {lineSession} = require('./line-session.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
-async function editSession(page, projects, {platingRacks} = {}) {
+async function editSession(page, projects, {platingRacks, projectFiles = []} = {}) {
   const plating = platingRacks !== undefined;
   if (plating && (!Number.isInteger(platingRacks) || platingRacks < 1 || platingRacks > 65535)) {
     throw new RangeError('platingRacks must be a positive u16');
   }
+  if (plating && projectFiles.length) throw Error('Choose a plating session or a project file session');
   const binary = require('./rust-hosts.cjs').editSession();
-  const {write, invoke} = lineSession(page, binary, plating ? [String(platingRacks)] : []);
+  const args = plating ? [String(platingRacks)] : projectFiles.length ? ['--files', ...projectFiles] : [];
+  const {write, invoke} = lineSession(page, binary, args);
   write(JSON.stringify(projects));
   const first = await invoke(JSON.stringify({command:'sync_document', args:{base:null}}));
   if ('Err' in first) throw Error(JSON.stringify(first.Err));
@@ -17,7 +19,7 @@ async function editSession(page, projects, {platingRacks} = {}) {
   await page.exposeFunction('editSessionInvoke', invoke);
   await page.addInitScript(({initial, plating}) => {
     const api = window.__TAURI_INTERNALS__, fallback = api.invoke;
-    const commands = new Set(['dispatch','sync_document','implicit_sources','universe_sources','effective_quality_limit','machine_review']);
+    const commands = new Set(['dispatch','sync_document','open_project_file','implicit_sources','universe_sources','effective_quality_limit','machine_review']);
     if (plating) for (const command of [
       'game_capabilities','list_contexts','catalog_index','process_page','process_coverage',
       'process_lookup','process_values','process_preview','suggest','mechanic_preview_batch',
