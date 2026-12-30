@@ -1,14 +1,9 @@
 //! Composition during projection, before the LP exists. An extension
 //! depends on a selected choice contract, never on a fallback implementation.
-use super::{Context, Families, Process, decode, encode};
+use super::{Context, Process, decode, encode};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{
-    any::TypeId,
-    collections::{BTreeMap, HashMap},
-    marker::PhantomData,
-    sync::OnceLock,
-};
+use std::{any::TypeId, collections::HashMap, marker::PhantomData, sync::OnceLock};
 
 /// Read a selected family through the exact Rust choice type shared by
 /// the two plugins. An unrelated plugin reusing the same ID or JSON shape
@@ -21,7 +16,8 @@ pub struct Basis<'a, C> {
 
 impl<'a> Context<'a> {
     pub fn basis<C: 'static>(self, kind: &'a str) -> Result<Basis<'a, C>, String> {
-        if self.families.resolve(kind)?.choice_type() != TypeId::of::<C>() {
+        let (_, family) = self.families.resolve(kind)?;
+        if family.choice_type() != TypeId::of::<C>() {
             return Err(format!("生产机制 {kind} 没有提供所需的选择类型"));
         }
         Ok(Basis {
@@ -53,14 +49,14 @@ impl<'a> Context<'a> {
     }
 
     fn generated(self, kind: &str) -> Result<&'a Batch, String> {
-        let slot = self
+        let (index, family) = self.families.resolve(kind)?;
+        let batches = self
             .batches
-            .and_then(|b| b.0.get(kind))
             .ok_or_else(|| format!("只能在候选生成时请求 {kind} 的选择"))?;
+        let slot = &batches.0[index];
         if let Some(batch) = slot.get() {
             return Ok(batch);
         }
-        let family = self.families.resolve(kind)?;
         let settings = self.project.rules().parameters.get(kind);
         let rows = self
             .visit(kind, |ctx| family.generate_all(ctx, settings))
@@ -104,7 +100,7 @@ impl<C: DeserializeOwned + Serialize> Basis<'_, C> {
                 .ok_or_else(|| format!("{} 未提供候选 {key}", self.kind))?;
             return Ok(batch.rows[*i].1.clone());
         }
-        let f = self.ctx.families.resolve(self.kind)?;
+        let (_, f) = self.ctx.families.resolve(self.kind)?;
         let (selected, work) = self.ctx.visit(self.kind, |ctx| f.expand_line(ctx, &key))?;
         if selected != key {
             return Err(format!("{} 改写了生产选择 {key}", self.kind));
@@ -119,33 +115,28 @@ struct Batch {
     index: OnceLock<HashMap<Value, usize>>,
 }
 
-/// Per automatic solve. Empty in manual mode, gone before pricing.
-pub(super) struct Batches<'a>(BTreeMap<&'a str, OnceLock<Batch>>);
+/// A dependency may fill a later slot first. Consume the slots in the
+/// original registry order, independent of that traversal.
+pub(super) struct Batches(Vec<OnceLock<Batch>>);
 
-impl<'a> Batches<'a> {
-    pub(super) fn new(families: &'a Families) -> Self {
-        Self(
-            families
-                .0
-                .keys()
-                .map(|k| (k.as_str(), OnceLock::new()))
-                .collect(),
-        )
-    }
-    pub(super) fn prepare(&self, ctx: Context<'_>) -> Result<(), String> {
-        let ctx = Context {
-            batches: Some(self),
+impl Batches {
+    pub(super) fn generate(
+        ctx: Context<'_>,
+    ) -> Result<impl Iterator<Item = (&str, Vec<(Value, Process)>)>, String> {
+        let families = &ctx.families.0;
+        let batches = Self(families.keys().map(|_| OnceLock::new()).collect());
+        let active = Context {
+            batches: Some(&batches),
             ..ctx
         };
-        for name in self.0.keys() {
-            ctx.generated(name)?;
+        for name in families.keys() {
+            active.generated(name)?;
         }
-        Ok(())
-    }
-
-    pub(super) fn into_rows(self) -> impl Iterator<Item = (&'a str, Vec<(Value, Process)>)> {
-        self.0
-            .into_iter()
-            .map(|(name, slot)| (name, slot.into_inner().expect("prepared batch").rows))
+        Ok(families.keys().zip(batches.0).map(|(name, slot)| {
+            (
+                name.as_str(),
+                slot.into_inner().expect("prepared batch").rows,
+            )
+        }))
     }
 }

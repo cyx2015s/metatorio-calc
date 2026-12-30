@@ -7,6 +7,7 @@ use crate::{
     order::{Line, Project, positive},
 };
 use metatorio_games::{Capability, Games, Provider};
+use metatorio_solver::AIndexMap;
 use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -26,7 +27,7 @@ pub struct Context<'a> {
     grants: &'a Grants,
     families: &'a Families,
     chain: &'a [&'a str],
-    batches: Option<&'a Batches<'a>>,
+    batches: Option<&'a Batches>,
 }
 
 impl Context<'_> {
@@ -384,7 +385,8 @@ pub struct FamilyInfo {
     pub parameters: Value,
 }
 
-pub(crate) struct Families(BTreeMap<String, Arc<Family>>);
+/// The registry's composition order also assigns automatic candidate indices.
+pub(crate) struct Families(AIndexMap<String, Arc<Family>>);
 
 impl Families {
     pub(crate) fn context<'a>(
@@ -412,10 +414,10 @@ impl Families {
                 .collect(),
         ))
     }
-    fn resolve(&self, kind: &str) -> Result<&dyn Methods, String> {
+    fn resolve(&self, kind: &str) -> Result<(usize, &dyn Methods), String> {
         self.0
-            .get(kind)
-            .map(|p| p.0.as_ref())
+            .get_full(kind)
+            .map(|(index, _, p)| (index, p.0.as_ref()))
             .ok_or_else(|| format!("未安装或未启用生产机制 {kind}"))
     }
     pub fn describe(&self) -> Vec<FamilyInfo> {
@@ -431,9 +433,17 @@ impl Families {
     pub fn collect(&self, ctx: Context<'_>, automatic: bool) -> Result<Choices, String> {
         let settings = &ctx.project.rules().parameters;
         let mut capacities = BTreeMap::new();
-        for (kind, value) in settings {
-            for supply in self
-                .resolve(kind)?
+        // Reject unknown settings, then configure in the declared order
+        // regardless of how the parameter object was serialized.
+        for kind in settings.keys() {
+            self.resolve(kind)?;
+        }
+        for (kind, family) in &self.0 {
+            let Some(value) = settings.get(kind) else {
+                continue;
+            };
+            for supply in family
+                .0
                 .configure(ctx, value)
                 .map_err(|e| format!("{kind} 参数无效，{e}"))?
             {
@@ -446,10 +456,9 @@ impl Families {
         let mut seen = HashMap::new();
         for (_, line) in ctx.project.world().iter::<Line>() {
             let kind = line.kind.as_str();
+            let (_, family) = self.resolve(kind)?;
             let (choice, process) = ctx
-                .visit(kind, |ctx| {
-                    self.resolve(kind)?.expand_line(ctx, &line.choice)
-                })
+                .visit(kind, |ctx| family.expand_line(ctx, &line.choice))
                 .map_err(|e| format!("{kind} 产线无效，{e}"))?;
             if seen.insert((kind, choice.clone()), result.len()).is_some() {
                 return Err(format!("重复产线 {kind} {choice}"));
@@ -461,9 +470,7 @@ impl Families {
             result.push(Candidate::checked(ctx, line, process, true)?);
         }
         if automatic {
-            let batches = Batches::new(self);
-            batches.prepare(ctx)?;
-            for (kind, candidates) in batches.into_rows() {
+            for (kind, candidates) in Batches::generate(ctx)? {
                 for (choice, process) in candidates {
                     // A generated copy may not bypass a user's installed limit.
                     let key = (kind, choice.clone());
