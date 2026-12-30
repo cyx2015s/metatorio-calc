@@ -3,10 +3,10 @@ mod slots;
 pub use crate::types::FluidBoxClaim;
 use crate::{
     AssemblingMachineComponent, CraftingMachineComponent, EntityComponent, FluidComponent,
-    FurnaceComponent, MinableProperties, MiningDrillComponent, RecipeComponent,
-    ResourceEntityComponent, Temperature,
+    FurnaceComponent, MinableProperties, MiningDrillComponent, PrototypeBaseComponent,
+    RecipeComponent, ResourceEntityComponent, Temperature,
     store::{PrototypeCatalog, PrototypeGroup, PrototypeRecord},
-    types::Product,
+    types::{Ingredient, Product},
 };
 pub use slots::{FluidBoxes, FluidSlotError, assign_fluid_boxes};
 
@@ -35,6 +35,22 @@ pub enum RecipeMismatch<'a> {
 }
 
 impl<'w> PrototypeRecord<'w> {
+    /// Whether this recipe can be set to a non-normal quality, independently
+    /// of module effects and force unlocks. Pass this record's recipe component.
+    /// Even a one-sided bound counts, but an explicit zero shift does not.
+    pub fn can_set_recipe_quality(&self, recipe: &RecipeComponent) -> bool {
+        recipe.can_set_quality.unwrap_or_else(|| {
+            recipe.ingredients.iter().any(|ingredient| {
+                matches!(ingredient, Ingredient::Item(item)
+                    if item.quality_min.is_none()
+                        && item.quality_max.is_none()
+                        && item.quality_change == 0)
+            }) || self
+                .component::<PrototypeBaseComponent>()
+                .is_some_and(|base| base.parameter)
+        })
+    }
+
     /// Checks physical recipe support, independently of technology, enabled
     /// flags and surface policies. Some legacy extracts lack the machine's
     /// mandatory category list. Preserve manual rows in that case, without

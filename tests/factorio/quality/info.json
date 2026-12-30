@@ -1,0 +1,9 @@
+{
+  "name": "metatorio-quality",
+  "version": "1.0.0",
+  "title": "Recipe quality, force unlocks and existing materials",
+  "author": "Metatorio lab",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1.28"],
+  "expansion_required": true
+}

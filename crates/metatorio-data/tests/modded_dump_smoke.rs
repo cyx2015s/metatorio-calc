@@ -11,10 +11,47 @@ use metatorio_data::{
     item_weight::WeightSource,
     store::{PrototypeGroup, PrototypeStore},
 };
+use serde_json::json;
 use std::sync::LazyLock;
 
 static MODDED: LazyLock<PrototypeStore> =
     LazyLock::new(|| factorio::load("data-raw-dump-heavily-modded.json").store);
+
+#[test]
+fn recipe_quality_selection_matches_factorio_defaults_and_overrides() {
+    let selectable = |store: &PrototypeStore, name: &str| {
+        let record = store.get(PrototypeGroup::Recipe, name).unwrap();
+        record.can_set_recipe_quality(record.component_required::<RecipeComponent>())
+    };
+    assert!(selectable(&VANILLA, "iron-plate"));
+    assert!(!selectable(&VANILLA, "sulfur")); // Only fluid ingredients.
+    assert!(selectable(&VANILLA, "parameter-0")); // No ingredients.
+
+    // Variants measured in tests/factorio/quality.py on Factorio 2.1.28.
+    let zero = json!({"type":"item","name":"iron-ore","amount":1,"quality_change":0});
+    let bounded = json!({"type":"item","name":"copper-ore","amount":1,"quality_min":"normal"});
+    let variants = PrototypeStore::load(&json!({"recipe":{
+        "zero":{"ingredients":[zero]},
+        "min":{"ingredients":[bounded]},
+        "max":{"ingredients":[{"type":"item","name":"iron-ore","amount":1,"quality_max":"rare"}]},
+        "shift":{"ingredients":[{"type":"item","name":"iron-ore","amount":1,"quality_change":1}]},
+        "mixed":{"ingredients":[bounded,zero]},
+        "disabled":{"ingredients":[zero],"can_set_quality":false},
+        "enabled":{"ingredients":[bounded],"can_set_quality":true}
+    }}))
+    .unwrap();
+    for (name, expected) in [
+        ("zero", true),
+        ("min", false),
+        ("max", false),
+        ("shift", false),
+        ("mixed", true),
+        ("disabled", false),
+        ("enabled", true),
+    ] {
+        assert_eq!(selectable(&variants, name), expected, "{name}");
+    }
+}
 
 #[test]
 fn heavily_modded_dump_loads_all_concerned_prototypes() {
