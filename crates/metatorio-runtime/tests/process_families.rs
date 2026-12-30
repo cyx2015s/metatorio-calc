@@ -130,7 +130,7 @@ impl Mechanism for Sorter {
     }
 }
 
-fn installed(producer: Sorter, revision: u32) -> Games {
+fn installed(producer: impl Mechanism, revision: u32) -> Games {
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(processes::provider(
         "sorter",
@@ -169,8 +169,20 @@ fn document() -> Value {
     }]})
 }
 
-fn setup(doc: Value, games: Games, dump: Value) -> Runtime {
-    let mut rt = Runtime::from_document(serde_json::from_value(doc).unwrap()).unwrap();
+// Author projects, not a second copy of the on-disk capability manifest.
+// Saved artifacts must always go through the real file decoder in reopen.
+fn setup(mut doc: Value, games: Games, dump: Value) -> Runtime {
+    assert!(doc.get("schema_version").is_none());
+    let projects = serde_json::from_value(doc["projects"].take()).unwrap();
+    mount(AppDocument::from_projects(projects), games, dump)
+}
+
+fn reopen(saved: Value, games: Games, dump: Value) -> Runtime {
+    mount(serde_json::from_value(saved).unwrap(), games, dump)
+}
+
+fn mount(document: AppDocument, games: Games, dump: Value) -> Runtime {
+    let mut rt = Runtime::from_document(document).unwrap();
     rt.install_games(games).unwrap();
     let store = PrototypeStore::load_with(&dump, |b| rt.catalog_passes().attach(b)).unwrap();
     rt.install_context("book".into(), store).unwrap();
@@ -260,11 +272,11 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
             2,
             "exactly one physical expansion per key"
         );
-        let mut reloaded = setup(saved.clone(), games.clone(), raw());
+        let mut reloaded = reopen(saved.clone(), games.clone(), raw());
         check_replay(&mut reloaded);
         assert_eq!(calls.load(Ordering::Relaxed), 4);
         for alternative in [factorio::bundled(), installed(Sorter::default(), 4)] {
-            let mut broken = setup(saved.clone(), alternative, raw());
+            let mut broken = reopen(saved.clone(), alternative, raw());
             let msg = broken.solve_factory(P, F).unwrap_err().to_string();
             assert!(msg.contains("sorter/"), "{msg}");
             assert!(broken.solve_universe(P, U).is_err());
@@ -280,7 +292,7 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
     let mut doc = document();
     // Existing disabled rows are exclusions only in preserve mode.
     doc["projects"][0]["planning"]["preserve_existing_mechanics"] = json!(true);
-    let mut rt = setup(doc, installed(Default::default(), 3), raw());
+    let mut rt = setup(doc, installed(Sorter::default(), 3), raw());
     let key = |id: &str| ProcessKey {
         provider: "sorter".into(),
         id: id.into(),
@@ -358,10 +370,82 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
 }
 
 #[test]
+fn recalibrated_zero_cannot_duplicate_or_reenable_a_disabled_mode() {
+    struct Dial([f64; 2]);
+
+    impl Mechanism for Dial {
+        type Choice = [f64; 1];
+        type Output = Process;
+        fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<Self::Choice>, String> {
+            Ok(self.0.map(|offset| [offset]).into())
+        }
+        fn expand(
+            &self,
+            data: &PrototypeCatalog,
+            &[offset]: &Self::Choice,
+        ) -> Result<Process, String> {
+            let drive = if offset == 0. {
+                Drive::Fast
+            } else {
+                Drive::Quiet
+            };
+            Sorter::default().expand(data, &drive)
+        }
+    }
+
+    let bad = Runtime::with_games(installed(Dial([-0., 0.]), 3)).unwrap();
+    assert!(PrototypeStore::load_with(&raw(), |b| bad.catalog_passes().attach(b)).is_err());
+
+    let mut doc = document();
+    doc["projects"][0]["planning"]["preserve_existing_mechanics"] = json!(true);
+    let mut rt = setup(doc, installed(Dial([0., 1.]), 3), raw());
+    let legacy: ProcessKey =
+        serde_json::from_value(json!({"provider":"sorter","revision":3,"id":"[-0.0]"})).unwrap();
+    let add = NewMechanic::new(MechanicKind::Process)
+        .with(MechanicAction::Select(SelectionEdit::Process(legacy)));
+    let mechanic = rt
+        .dispatch(AppMessage::edit(P, F, add.at(None)))
+        .unwrap()
+        .created
+        .mechanics[0];
+    rt.dispatch(AppMessage::edit(
+        P,
+        F,
+        ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+            mechanic,
+            enabled: false,
+        }),
+    ))
+    .unwrap();
+    let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
+    let mut restored = reopen(saved, installed(Dial([-0., 1.]), 3), raw());
+    for session in [&mut rt, &mut restored] {
+        close(
+            session
+                .auto_plan(P, F)
+                .unwrap()
+                .report
+                .plan
+                .unwrap()
+                .objective,
+            12.,
+        );
+        assert!(
+            !session
+                .state()
+                .read_scope(P, F.into())
+                .unwrap()
+                .row(0)
+                .enabled
+        );
+    }
+}
+
+#[test]
 fn editor_and_delivery_share_equipment_and_gross_returns() {
     let mut data = raw();
     data["container"]["sorter"]["heating_energy"] = json!("2kJ");
-    let rt = setup(document(), installed(Default::default(), 3), data);
+    let rt = setup(document(), installed(Sorter::default(), 3), data);
     let store = rt.context_store_by_id("book").unwrap();
     let selected = Processes::choices(store)
         .find(|m| m.process.id == "fast")
@@ -419,7 +503,7 @@ fn invalid_or_incomplete_declarations_never_publish_a_partial_catalog() {
 
 #[test]
 fn standalone_plan_and_committed_rows_publish_the_same_selections() {
-    let games = installed(Default::default(), 3);
+    let games = installed(Sorter::default(), 3);
     let data = serde_json::to_vec(&raw()).unwrap();
     let mut doc = document();
     doc["projects"][0]["context_id"] = json!(metatorio_data::dump::Source::new(&data).id());
@@ -462,7 +546,7 @@ fn standalone_plan_and_committed_rows_publish_the_same_selections() {
 
 #[test]
 fn preferences_and_receipts_bind_the_actual_provider_set_in_both_hosts() {
-    let games = installed(Default::default(), 3);
+    let games = installed(Sorter::default(), 3);
     let mut disabled = games.clone();
     disabled
         .set_preference("factorio", "processes", Preference::Disabled)
@@ -470,7 +554,7 @@ fn preferences_and_receipts_bind_the_actual_provider_set_in_both_hosts() {
     let mut rt = setup(document(), games.clone(), raw());
     let before = rt.solve_snapshot_inputs(P, F).unwrap();
     assert!(rt.install_games(disabled.clone()).is_err());
-    assert!(rt.install_games(installed(Default::default(), 3)).is_err());
+    assert!(rt.install_games(installed(Sorter::default(), 3)).is_err());
     assert!(before.current(&rt));
     let mut other = Runtime::with_games(disabled.clone()).unwrap();
     assert!(
@@ -709,7 +793,7 @@ fn bootstrap_requires_a_catalyst_but_only_net_product_unlocks_a_downstream_machi
     data["item"]["plate"]["place_result"] = json!("press");
     data["fluid"] =
         json!({"plate":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1kJ"}});
-    let games = installed(Default::default(), 3);
+    let games = installed(Sorter::default(), 3);
     let rt = setup(document(), games.clone(), data.clone());
     let store = rt.context_store_by_id("book").unwrap();
     let machine = Accessible::Entity("sorter".into());

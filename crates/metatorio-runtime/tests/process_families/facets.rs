@@ -82,7 +82,7 @@ fn batch(calls: Arc<AtomicUsize>, fault: &'static str) -> Games {
 fn compiled_modes_and_typed_choices_share_identity_physics_and_effective_plans() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut rt = setup(document(), batch(calls.clone(), ""), raw());
-    let other = setup(document(), installed(Default::default(), 3), raw());
+    let other = setup(document(), installed(Sorter::default(), 3), raw());
     let source = other.context_store_by_id("book").unwrap();
     let store = rt.context_store_by_id("book").unwrap();
     let mut captions = Vec::new();

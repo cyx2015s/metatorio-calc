@@ -103,7 +103,7 @@ fn inherited_restrictions_change_both_searches_but_never_the_manual_matrix() {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
 
         let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
-        let mut rt = setup(saved, batch(calls.clone(), "sparse"), raw());
+        let mut rt = reopen(saved, batch(calls.clone(), "sparse"), raw());
         assert_eq!(modes(&rt), [("sorter".into(), "quiet".into())]);
         let u = rt.universe_snapshot_inputs(P, U).unwrap();
         rt.dispatch(AppMessage::edit(
@@ -199,11 +199,11 @@ fn a_rule_applies_to_its_author_only_and_is_checked_again_on_catalog_changes() {
     let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
     for games in [
         factorio::bundled(),
-        installed(Default::default(), 4),
-        installed(Default::default(), 3), // same key, removed facets
+        installed(Sorter::default(), 4),
+        installed(Sorter::default(), 3), // same key, removed facets
         batch(Default::default(), "sparse"), // formerly constant screen changed
     ] {
-        let mut rt = setup(saved.clone(), games, raw());
+        let mut rt = reopen(saved.clone(), games, raw());
         let before = rt.state().read_snapshot();
         for error in [
             rt.auto_plan(P, F).err().unwrap(),

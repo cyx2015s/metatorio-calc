@@ -128,8 +128,46 @@ struct Terrain {
 #[serde(deny_unknown_fields)]
 pub struct ProcessKey {
     pub provider: String,
+    #[serde(deserialize_with = "read_choice_id")]
+    #[schemars(with = "String")]
+    #[cfg_attr(feature = "specta", specta(type = String))]
     pub id: String,
     pub revision: u32,
+}
+
+// A family may use nested, typed values as choices. JSON has two
+// spellings for floating zero, despite their equality in both Rust and
+// serde_json::Value. Do not coerce integer IDs or numeric-looking text.
+fn canonical_choice(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            map.sort_keys();
+            map.values_mut().for_each(canonical_choice);
+        }
+        Value::Array(items) => items.iter_mut().for_each(canonical_choice),
+        Value::Number(n) if n.is_f64() && n.as_f64() == Some(0.) => {
+            *value = Value::from(0.0);
+        }
+        _ => {}
+    }
+}
+
+/// Old typed keys were canonical JSON except for the sign of zero. Migrate
+/// only an exact encoding produced by that writer. Others are opaque names
+/// or invalid selections and must not silently select a different process.
+fn read_choice_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let id = String::deserialize(input)?;
+    if id.contains("-0.0")
+        && let Ok(mut choice) = serde_json::from_str::<serde_json::Value>(&id)
+    {
+        choice.sort_all_objects();
+        if serde_json::to_string(&choice).is_ok_and(|old| old == id) {
+            canonical_choice(&mut choice);
+            return serde_json::to_string(&choice).map_err(serde::de::Error::custom);
+        }
+    }
+    Ok(id)
 }
 
 impl ProcessKey {
@@ -142,7 +180,7 @@ impl ProcessKey {
         T: Serialize + serde::de::DeserializeOwned + PartialEq,
     {
         let mut value = serde_json::to_value(choice).map_err(|e| e.to_string())?;
-        value.sort_all_objects();
+        canonical_choice(&mut value);
         let canonical = serde_json::to_string(&value).map_err(|e| e.to_string())?;
         let round_trip: T = serde_json::from_str(&canonical).map_err(|e| e.to_string())?;
         if &round_trip != choice {
@@ -704,7 +742,20 @@ mod selector_tests {
             a,
             serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap()
         );
-        assert!(a.id.contains(&large.to_string()));
+        let restored: Value = serde_json::from_str(&a.id).unwrap();
+        assert_eq!(restored["id"].as_u64(), Some(large));
+        assert_eq!(key(json!(-0.0)), key(json!(0.0)));
+        assert_ne!(key(json!(0)), key(json!(0.0)));
+        assert_ne!(key(json!("-0.0")), key(json!("0.0")));
+        let old = |id: &str| {
+            serde_json::from_value::<ProcessKey>(json!({"provider":"dial","id":id,"revision":2}))
+                .unwrap()
+        };
+        let zero = key(json!({"modes":[0.0,"-0.0",large]}));
+        assert_eq!(zero, key(json!({"modes":[-0.0,"-0.0",large]})));
+        assert_eq!(zero, old(r#"{"modes":[-0.0,"-0.0",9007199254740993]}"#));
+        assert_ne!(key(json!([0.0])), old("[-0.000]"));
+        assert_eq!(old("manual-0.0"), key(json!("manual-0.0")));
     }
 
     #[test]

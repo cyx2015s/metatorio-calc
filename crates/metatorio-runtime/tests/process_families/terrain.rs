@@ -42,7 +42,7 @@ fn even_a_collision_mask_alone_requires_a_site_in_the_unlock_graph() {
         let sorter = &mut dump["container"]["sorter"];
         sorter.as_object_mut().unwrap().remove("surface_conditions");
         sorter["collision_mask"] = json!({"layers":{"wet":true}});
-        let rt = setup(project(relax), installed(Default::default(), 3), dump);
+        let rt = setup(project(relax), installed(Sorter::default(), 3), dump);
         let access = rt.project_accessibility(P).unwrap();
         assert_eq!(access.is_item_accessible("plate"), dry || relax);
         assert_eq!(
