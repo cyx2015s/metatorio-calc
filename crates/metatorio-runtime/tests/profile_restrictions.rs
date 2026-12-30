@@ -285,6 +285,22 @@ fn old_references_can_be_removed_without_unlocking_or_aliasing_them() {
     ] {
         assert!(rt.dispatch(project(action)).unwrap().changed);
     }
+    let exclude = |name: &str| {
+        project(SettingAction::Planning(
+            PlanningAction::RemoveEnumeratedModule {
+                module: name.into(),
+            },
+        ))
+    };
+    // Removing the reserved module twice is safe, but removing an ordinary
+    // item that was never a module must not report a successful exclusion.
+    let before = rt.state().read_snapshot();
+    assert!(!rt.dispatch(exclude("script-module")).unwrap().changed);
+    assert!(matches!(
+        rt.dispatch(exclude("part")),
+        Err(RuntimeError::InvalidValue(_))
+    ));
+    assert!(before.is_current(rt.state()));
     // The placeable item retains its name. Only the old entity was retired.
     let target = |flow| AppMessage::Factory {
         project: P,

@@ -729,11 +729,13 @@ fn validate_planning(
         PlanningAction::ReorderMachinePreference { machine, .. } => {
             require_id(store, PrototypeGroup::Entity, "机器", machine)
         }
-        PlanningAction::RemoveEnumeratedModule { module } if !changed => {
-            if profile::retired(store, PrototypeGroup::Item, &module.id).is_some() {
-                return require_quality(store, &module.quality);
+        // Real removals clean up old settings, even after a mod change.
+        // For a miss only a known module can be "already excluded".
+        PlanningAction::RemoveEnumeratedModule { module: item } if !changed => {
+            if profile::retired(store, PrototypeGroup::Item, &item.id).is_some() {
+                return require_quality(store, &item.quality);
             }
-            require_id(store, PrototypeGroup::Item, "插件", module)
+            module(store, item).map(|_| ())
         }
         PlanningAction::SetEnumeratedBeacon { plan, .. } => validate_beacon_plan(store, plan),
         PlanningAction::EnumeratedBeaconModule { action, .. } => validate_module(store, action),
@@ -1458,8 +1460,8 @@ mod tests {
 
     fn store() -> PrototypeStore {
         PrototypeStore::load(&json!({
-            "item": {
-                "coal": { "type": "item", "name": "coal" },
+            "item": { "coal": { "type": "item", "name": "coal" } },
+            "module": {
                 "speed-module-3": { "type": "module", "name": "speed-module-3", "category": "speed" }
             },
             "fluid": { "water": { "type": "fluid", "name": "water", "default_temperature":15 } },
@@ -1589,11 +1591,8 @@ mod tests {
         assert!(validate_message(&store, &bad_planet).is_err());
     }
 
-    /// 删除枚举插件：名字不存在要报错（否则是静默 no-op，调用方以为「已排除」），
-    /// 但名字存在、只是**不在列表里**必须照旧放行——重复删除是 GUI 的正常幂等，
-    /// 不能因为加了校验就把「删一个本来就没有的东西」变成错误。
     #[test]
-    fn removing_enumerated_module_checks_existence_only() {
+    fn removing_an_absent_module_requires_a_real_module() {
         let store = store();
         let remove = |name: &str| AppMessage::Settings {
             target: None,
@@ -1605,6 +1604,7 @@ mod tests {
 
         // 存在的插件：不管在不在枚举列表里（校验拿不到列表），都必须放行。
         assert!(validate_message(&store, &remove("speed-module-3")).is_ok());
+        assert!(validate_message(&store, &remove("coal")).is_err());
         // 不存在的插件：报错，并说清是哪个名字。
         let error = validate_message(&store, &remove("speed-module-99")).unwrap_err();
         assert!(error.to_string().contains("speed-module-99"), "{error}");
