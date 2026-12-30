@@ -1,6 +1,7 @@
 //! Line-oriented desktop edits for the browser regressions. The first line
 //! supplies project values. All subsequent lines carry the actual invoke args.
 //! An optional rack count selects the external plating catalog for this session.
+//! --prototypes reads the projects and a set of in-memory dumps together.
 //! Only an explicit --files list from the test runner enables project file I/O.
 #[path = "../tests/support/edit_session.rs"]
 mod fixture;
@@ -126,17 +127,54 @@ fn reply(value: impl serde::Serialize) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+/// The project starts on "test". Additional stores are reachable only
+/// through ordinary context edits. Unbinding leaves no implicit fallback.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scenario {
+    projects: Vec<metatorio_runtime::document::ProjectDocument>,
+    prototypes: serde_json::Value,
+    #[serde(default)]
+    contexts: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Scenario {
+    fn open(self) -> Result<std::sync::Arc<dyn Host>, Box<dyn std::error::Error>> {
+        use metatorio_data::store::PrototypeStore;
+        let mut runtime = fixture::workspace(self.projects)?;
+        if !self.prototypes.is_null() {
+            runtime.install_context("test".into(), PrototypeStore::load(&self.prototypes)?)?;
+        }
+        for (id, dump) in self.contexts {
+            if id == "test" {
+                return Err("duplicate test context".into());
+            }
+            runtime.install_context(id, PrototypeStore::load(&dump)?)?;
+        }
+        Ok(support::memory(AppState::from_runtime(runtime)?))
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lines = io::stdin().lock().lines();
-    let projects = serde_json::from_str(&lines.next().ok_or("missing projects")??)?;
-    // The page can only select paths supplied when the runner spawned this process.
+    let initial = lines.next().ok_or("missing projects")??;
+    // Only the runner can choose a startup mode or authorize paths.
     let mut args = std::env::args().skip(1);
-    let (racks, files) = match args.next().as_deref() {
-        Some("--files") => (None, args.collect::<Vec<_>>()),
-        count => (count.map(str::parse).transpose()?, Vec::new()),
+    let mut files = Vec::new();
+    let host = match args.next().as_deref() {
+        Some("--prototypes") => serde_json::from_str::<Scenario>(&initial)?.open()?,
+        source => {
+            let racks = match source {
+                Some("--files") => {
+                    files.extend(args);
+                    None
+                }
+                count => count.map(str::parse).transpose()?,
+            };
+            fixture::session(serde_json::from_str(&initial)?, racks)?
+        }
     };
-    let host = fixture::session(projects, racks)?;
     let state = host.state();
     for line in lines {
         match serde_json::from_str::<Request>(&line?)? {
@@ -236,6 +274,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         message,
                         AppMessage::Factory { .. }
                             | AppMessage::Universe { .. }
+                            | AppMessage::Project {
+                                action: metatorio_runtime::ProjectAction::SetContext { .. },
+                                ..
+                            }
                             | AppMessage::Settings { .. }
                             | AppMessage::DisableIncompatible { .. }
                             | AppMessage::Edit {

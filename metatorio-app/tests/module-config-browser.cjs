@@ -1,135 +1,202 @@
-// Exercise the actual menu, command encoder and refresh path. The Rust integration
-// tests cover validation and history. This IPC fixture records every attempted write.
+// Every edit, picker capacity and history step goes through the desktop session.
+// Only delivery order, display names and two deliberately sparse tower choices
+// are controlled here.
 const assert = require('node:assert/strict');
 const { withBrowser } = require('./browser-harness.cjs');
-const { seed } = require('./mechanic-layout.cjs');
+const { editSession, peerEdit } = require('./edit-session.cjs');
 
-withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, url) => {
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
-  page.setDefaultTimeout(10000);
-  const errors = [];
-  page.on('pageerror', error => errors.push(String(error)));
-  await seed(page, 3);
-  await page.addInitScript(() => {
-    const project = window.__layoutDocument.projects[0];
-    const [source, target, mining] = project.factories[0].mechanics;
-    source.mechanic.machine.quality = mining.mechanic.machine.quality = 'rare';
-    target.mechanic.machine.id = 'limited-machine';
-    target.mechanic.modules = { modules: [], beacons: [] };
-    const location = { kind: 'planet', name: 'nauvis' };
-    const local = { id: 101, enabled: true, location, mechanic: structuredClone(mining.mechanic) };
-    project.universes = [{ id: 7, name: '宇宙工厂', external_inputs: [], strict_source: true, strict_sink: false,
-      mechanics: [local], targets: [], target_expressions: [] }];
+const q = (id, quality = 'normal') => ({ id, quality });
+const nauvis = { kind: 'planet', name: 'nauvis' };
+const local = mechanic => ({type:'local', location:nauvis, mechanic});
+const recipe = (machine, module_config) => ({type:'recipe', recipe:q('iron-gear-wheel'), machine, module_config});
 
-    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
-    const game = window.game = { revision: 1, generation: 7, attempts: [], pickerReads: [], towerReads: [] };
-    // The menu reads the prototype display stats. The selector requests
-    // effective slot counts from the pinned World. Both see the same catalog.
-    const machineSlots = game.machineSlots = { module_slots: 2, module_slots_by_quality: { rare: 5 } };
-    window.__catalogSource = () => ({installation:game.offline ? null : game.generation});
-    const towerSlots = { module_slots: 2, module_slots_by_quality: { rare: 3 } };
-    ipc.invoke = async (command, args) => {
-      if (command === 'sync_document') {
-        const stamps = [[1, game.generation]];
-        return { ...await invoke(command, args), revision: game.revision,
-          context_generations: game.offline ? [] : stamps, offline_generations: game.offline ? stamps : [] };
-      }
-      if (command === 'catalog_index') {
-        const catalog = await invoke(command, args);
-        const tower = catalog.entries.find(e => e.kind === 'beacon' && e.name === 'beacon');
-        return { ...catalog, entries: [...catalog.entries, { ...tower, name: 'compact', localized_name: '紧凑塔' }] };
-      }
-      if (command === 'mechanic_options' && args.field?.beacon) {
-        game.towerReads.push(structuredClone(args));
-        if (game.holdTower) await game.holdTower;
-        return { kind: 'beacon', choices: args.mechanic === 2 ? [] : [
-          { id: 'beacon', quality: 'rare' }, { id: 'compact', quality: 'legendary' },
-        ] };
-      }
-      if (command === 'mechanic_options' && (args.field === 'module' || args.field?.['beacon-module'])) {
-        const options = await invoke(command, args);
-        const row = args.request.scope.universe === 7 ? local.mechanic
-          : project.factories[0].mechanics.find(m => m.id === args.mechanic).mechanic;
-        const tower = args.field === 'module' ? null : row.modules.beacons[args.field['beacon-module'].beacon];
-        const slots = tower
-          ? (towerSlots.module_slots_by_quality[tower.beacon.quality] ?? towerSlots.module_slots) * tower.count
-          : (machineSlots.module_slots_by_quality[row.machine.quality] ?? machineSlots.module_slots);
-        game.pickerReads.push([args.mechanic, args.field, slots, options.used]);
-        return { ...options, slots };
-      }
-      if (command === 'editor_facts') {
-        if (game.offline) return null;
-        const detail = await invoke(command, args);
-        if (args.kind === 'beacon') return { ...detail, ...towerSlots };
-        if (args.kind.device?.kind === 'recipe' || args.kind.device?.kind === 'mining') {
-          if (game.hold) await game.hold;
-          return { ...detail, ...machineSlots,
-            uses_beacon_effects: args.name !== 'limited-machine' };
-        }
-        return detail;
-      }
-      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{revision:0,  project: 1, universe: 7, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } }};
-      const mutation = args?.message?.action?.action?.mechanic;
-      if (command !== 'dispatch' || !mutation) return invoke(command, args);
-
-      const { message, expected } = args;
-      if (message.scope !== 'edit') throw Error('expected a scoped module edit');
-      const mechanic = message.action.target.universe === 7 ? local.mechanic
-        : project.factories[0].mechanics.find(entry => entry.id === mutation.mechanic).mechanic;
-      const action = mutation.action.module;
-      game.attempts.push(structuredClone({ expected, message, action }));
-      if (game.pauseCommit) await game.pauseCommit;
-      if (expected?.session !== 'browser' || expected.project !== 1 || expected.revision !== game.revision
-          || expected.context_generation !== game.generation) throw { code: 'stale-edit', message: '原配置已更新' };
-      if (game.reject) throw { code: 'invalid-config', message: '此设备不支持该插件' };
-      const row = mechanic.modules.beacons[0];
-      if (action['replace-config']) {
-        const {config} = action['replace-config'];
-        if (mechanic.machine.id === 'limited-machine') {
-          if (config.beacons.length) throw {code: 'invalid-config', message: '此机器不接收插件塔'};
-          if (config.modules.length > 2) throw {code: 'invalid-config', message: '此机器最多安装两个插件'};
-        }
-        mechanic.modules = structuredClone(config);
-      }
-      else if (action['set-module-slot']) {
-        const { slot, module } = action['set-module-slot'];
-        const installed = mechanic.modules.modules;
-        if (module === null) installed.splice(slot, 1);
-        else if (slot < installed.length) installed[slot] = structuredClone(module);
-        else while (installed.length <= slot) installed.push(structuredClone(module));
-      }
-      else if (action['add-beacon']) {
-        mechanic.modules.beacons.push({beacon: structuredClone(action['add-beacon'].beacon), count: 1, share: 1, modules: []});
-      }
-      else if (action['set-beacon']) {
-        const {beacon, value} = action['set-beacon'];
-        mechanic.modules.beacons[beacon].beacon = structuredClone(value);
-      }
-      else if (action['set-beacon-count']) row.count = action['set-beacon-count'].count;
-      else if (action['set-beacon-share']) row.share = action['set-beacon-share'].share;
-      else if (action['set-beacon-module-count']) {
-        const { module, count } = action['set-beacon-module-count'];
-        row.modules[module][1] = count;
-      }
-      else throw Error('unexpected module action: ' + JSON.stringify(action));
-      const revision = ++game.revision;
-      if (game.interleave) game.revision++;
-      return { revision, changed: true, created: [], commands: [], history: { can_undo: true, can_redo: false } };
-    };
-  });
-  await page.goto(url);
+function editor(page) {
   const panel = page.getByRole('dialog', { name: '插件与插件塔', exact: true });
   const button = name => panel.getByRole('button', { name, exact: true });
   const open = async id => {
     await page.locator('[data-mechanic-id="' + id + '"] .config-preview').click();
     await panel.waitFor();
   };
+  return {panel, button, open};
+}
+
+// Use the unmodified game data to check both effects of a single paste.
+// Productivity changes the iron bill. The tower also changes machine load.
+async function vanilla(browser, url) {
+  const page = await browser.newPage({viewport:{width:1600,height:1000}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const machine = q('assembling-machine-2');
+  const source = recipe(machine, {
+    modules:[q('productivity-module')],
+    beacons:[{beacon:q('beacon'),count:1,share:1.5,modules:[[q('speed-module'),2]]}],
+  });
+  const at = flow => ({location:nauvis,flow});
+  await editSession(page, [{
+    id:1, settings:{all_accessible:true,ignore_productivity:false},
+    factories:[{id:2,name:'装配',settings:{planet:'nauvis'},mechanics:[{id:4,enabled:true,mechanic:source}]}],
+    universes:[{id:3,name:'交付',strict_source:true,strict_sink:false,
+      mechanics:[{id:5,enabled:true,mechanic:local(recipe(machine))}],
+      targets:[{id:6,flow:at({Item:q('iron-gear-wheel')}),amount:27}],
+      external_inputs:[{id:7,flow:at({Item:q('iron-plate')}),penalty:1},
+        {id:8,flow:at('Electricity'),penalty:0}]}],
+  }], {catalog:true,solve:true});
+  await page.goto(url, {timeout:60000});
+  const {panel,button,open} = editor(page);
+  await open(4);
+  await button('填满剩余槽').click();
+  await panel.locator('.me-slot').nth(1).waitFor();
+  await button('复制配置').click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'交付',exact:true}).click();
+  await page.locator('[data-mechanic-id="5"]').waitFor();
+  async function delivery(plates, machines) {
+    const {status, report} = await page.evaluate(async () => {
+      const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+      await runtime.recompute();
+      return runtime.solve;
+    });
+    assert.equal(status.status,'solved');
+    const purchase = report.supplies.find(t => t.resource.flow.Item?.id === 'iron-plate');
+    const load = status.mechanics.find(row => row.mechanic === 5);
+    assert.deepEqual(purchase.resource.location,nauvis);
+    assert.deepEqual(load.location,nauvis);
+    assert.ok(Math.abs(purchase.amount - plates) < 1e-7, JSON.stringify(purchase));
+    assert.ok(Math.abs(load.amount - machines) < 1e-7, JSON.stringify(load));
+  }
+  // 0.75 speed / 0.5 s per gear. Two productivity modules give +8% yield.
+  // Their -10% speed and the beacon's +60% make 2.43 gears/s per machine.
+  await delivery(54,18);
+  await open(5);
+  await button('粘贴配置').click();
+  await panel.getByText('已粘贴插件配置').waitFor();
+  await page.keyboard.press('Escape');
+  await delivery(50,27 / 2.43);
+  await page.keyboard.press('Control+z');
+  await page.locator('[data-mechanic-id="5"] .tower-module').waitFor({state:'detached'});
+  await delivery(54,18);
+  await page.keyboard.press('Control+y');
+  await page.locator('[data-mechanic-id="5"] .tower-module').waitFor({state:'attached'});
+  await delivery(50,27 / 2.43);
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
+
+function prototypes(slots = 2, bonus = 3) {
+  const powered = {energy_source:{type:'void'},allowed_effects:['speed','quality']};
+  const assembler = {...powered,crafting_categories:['crafting'],crafting_speed:1,module_slots:2};
+  const tower = {...powered,module_slots:2,quality_affects_module_slots:true,distribution_effectivity:1};
+  return {
+    planet:{nauvis:{}},
+    quality:{normal:{level:0,next:'rare'},rare:{level:1,next:'legendary',beacon_module_slots_bonus:1,
+      mining_drill_module_slots_bonus:bonus,crafting_machine_module_slots_bonus:3},legendary:{level:2}},
+    item:{'iron-ore':{},'iron-gear-wheel':{}},
+    module:{'speed-module-3':{category:'speed',effect:{speed:0.5}},
+      'quality-module-3':{category:'quality',effect:{quality:0.1}}},
+    recipe:{'iron-gear-wheel':{enabled:true,allow_speed:true,allow_quality:true,
+      results:[{type:'item',name:'iron-gear-wheel',amount:1}]}},
+    'assembling-machine':{press:{...assembler,quality_affects_module_slots:true},
+      'limited-machine':{...assembler,effect_receiver:{uses_beacon_effects:false}}},
+    'mining-drill':{drill:{...powered,resource_categories:['basic-solid'],mining_speed:1,
+      module_slots:slots,quality_affects_module_slots:true}},
+    resource:{'iron-ore':{category:'basic-solid',minable:{mining_time:1,result:'iron-ore'}}},
+    beacon:{beacon:tower,compact:{...tower,module_slots:1}},
+  };
+}
+
+async function variants(browser, url) {
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const speed = q('speed-module-3','legendary'), quality = q('quality-module-3','rare');
+  const original = {modules:[quality,quality,speed],beacons:[
+    {beacon:q('beacon','rare'),count:8,share:8,modules:[[speed,16]]},
+  ]};
+  const mining = module_config => ({type:'mining',resource:'iron-ore',machine:q('drill','rare'),module_config});
+  const towerOnly = {modules:[],beacons:original.beacons};
+  const overloaded = {modules:[...original.modules,speed,speed],
+    beacons:[{beacon:q('beacon'),count:2,share:8,modules:[[speed,6],[speed,2]]}]};
+  await editSession(page,[{
+    id:1, settings:{all_accessible:true,quality_limit:'legendary'},
+    factories:[{id:2,name:'装配',settings:{planet:'nauvis'},mechanics:[
+      {id:1,enabled:true,mechanic:recipe(q('press','rare'),original)},
+      {id:2,enabled:true,mechanic:recipe(q('limited-machine'))},
+      {id:3,enabled:true,mechanic:mining(towerOnly)},
+    ]}],
+    universes:[{id:7,name:'宇宙工厂',mechanics:[
+      {id:101,enabled:true,mechanic:local(mining())},
+      {id:102,enabled:true,mechanic:local(mining(overloaded))},
+    ]}],
+  }], {prototypes:prototypes(),contexts:{
+    next:prototypes(),smaller:prototypes(2,0),sealed:prototypes(0,0),maximum:prototypes(65535,65535),
+  },solve:true});
+  await page.addInitScript(() => {
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    const game = window.game = { attempts: [], pickerReads: [], towerReads: [] };
+    const labels = {'iron-ore':'铁矿石',normal:'普通',rare:'稀有',legendary:'传说',
+      beacon:'插件塔',compact:'紧凑塔','speed-module-3':'速度插件 3','quality-module-3':'品质插件 3'};
+    ipc.invoke = async (command, args) => {
+      if (command === 'catalog_index') {
+        const catalog = await invoke(command,args);
+        for (const row of catalog.entries) if (labels[row.name]) row.localized_name = labels[row.name];
+        return catalog;
+      }
+      if (command === 'mechanic_options') {
+        const options = await invoke(command,args);
+        if (options?.kind === 'module') game.pickerReads.push([args.mechanic,args.field,options.slots,options.used]);
+        if (options?.kind === 'beacon') {
+          game.towerReads.push(structuredClone(args));
+          // Restrict the real options to two non-interchangeable pairs.
+          options.choices = options.choices.filter(({id,quality}) =>
+            (id === 'beacon' && quality === 'rare') || (id === 'compact' && quality === 'legendary'));
+          if (game.holdTower) {
+            game.waiting = true;
+            await game.holdTower;
+          }
+        }
+        return options;
+      }
+      if (command === 'editor_facts' && args.name === 'limited-machine' && game.hold) await game.hold;
+      const mutation = args?.message?.action?.action?.mechanic;
+      if (command !== 'dispatch' || !mutation) return invoke(command, args);
+      const { message, expected } = args;
+      const attempt = structuredClone({ expected, message, action:mutation.action.module });
+      game.attempts.push(attempt);
+      if (game.pauseCommit) {
+        await game.pauseCommit;
+        game.pauseCommit = null;
+        await invoke(command,{expected,message:game.interrupt});
+      }
+      try {
+        const result = await invoke(command,args);
+        if (game.interleave) {
+          const intervening = await invoke(command,{
+            expected:{...expected,revision:result.revision},message:game.interleave,
+          });
+          if (!intervening.changed) throw Error('The intervening edit had no effect');
+        }
+        return result;
+      } catch (error) {
+        attempt.error = error;
+        throw error;
+      }
+    };
+  });
+  await page.goto(url);
+  const {panel,button,open} = editor(page);
   const attempts = () => page.evaluate(() => window.game.attempts);
   const idle = () => page.waitForFunction(() => !window.game.runtime.busy);
-  const original = await page.evaluate(async () => {
+  const guard = () => page.evaluate(() => window.game.runtime.captureEdit(1));
+  const saved = id => page.evaluate(id => window.game.runtime.selectedScope.mechanics
+    .find(row => row.id === id).mechanic.modules,id);
+  const other = (mechanic,module,target = {factory:2}) => ({scope:'edit',action:{project:1,
+    target,action:{mechanic:{mechanic,action:{module}}}}});
+  const share = value => other(1,{'set-beacon-share':{beacon:0,share:value}});
+  const reload = context => peerEdit(page,{scope:'project',action:{project:1,action:{'set-context':{context}}}});
+  await page.evaluate(async () => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     window.game.runtime = runtime;
-    return window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.modules;
   });
   // Mining stores a resource name only. Its machine has a separate grade.
   await page.locator('[data-mechanic-id="3"] .primary').click();
@@ -145,6 +212,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
 
   await open(1);
   await button('空插件槽 5').waitFor();
+  const initial = await guard();
   // Both base capacities are already full. The rare variants still have room.
   await button('空插件槽 4').click();
   await picker.getByText('选择插件', { exact: true }).waitFor();
@@ -163,7 +231,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   const confirm = picker.locator('.foot-actions .primary');
   const choices = () => picker.locator('.sg-items > button').evaluateAll(buttons => buttons.map(b => b.getAttribute('aria-label')));
   assert.deepEqual(await page.evaluate(() => window.game.towerReads), [{
-    request: {session: 'browser', project: 1, scope: {factory: 2}, revision: 1, context_generation: 7},
+    request: {...initial, scope:{factory:2}},
     mechanic: 1, field: {beacon: {beacon: 0}},
   }]);
   assert.deepEqual(await choices(), ['插件塔']);
@@ -195,10 +263,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.equal((await attempts()).length, 1);
   assert.deepEqual(first.action, { 'set-module-slot': { slot: 4, module: original.modules.at(-1) } },
     'fill through one guarded slot edit, without transmitting a copy of every module or tower');
-  assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.modules),
-    filled, 'the fill preserves towers and last module quality');
+  assert.deepEqual(await saved(1), filled, 'the fill preserves towers and last module quality');
   assert.ok(await button('填满剩余槽').isDisabled());
-  assert.deepEqual(first.expected, { session: 'browser', project: 1, revision: 1, context_generation: 7 });
+  assert.deepEqual(first.expected,initial);
   await button('复制配置').click();
 
   const total = panel.locator('.me-beacon-module input');
@@ -214,41 +281,51 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.equal((await attempts()).at(-1).action['set-beacon-module-count'].count, 24);
 
   const count = panel.locator('.me-num input').first();
+  const firstCount = await guard();
   await count.fill('9');
   await count.press('Enter');
   await idle();
+  const secondCount = await guard();
+  assert.notEqual(firstCount.revision,secondCount.revision);
   await count.fill('10');
   await count.press('Enter');
   await idle();
-  assert.deepEqual((await attempts()).slice(2).map(a => a.expected.revision), [3, 4]);
+  assert.deepEqual((await attempts()).slice(2).map(a => a.expected), [firstCount,secondCount]);
   assert.equal(await count.inputValue(), '10', 'consecutive changes can advance after a confirmed receipt');
+  assert.equal((await saved(1)).beacons[0].count,10);
 
   // A second window changes the document before blur, then between receipt and refresh.
   await count.focus();
-  await page.evaluate(async () => { window.game.revision++; await window.game.runtime.refresh(); });
+  const focused = await peerEdit(page,share(7));
   await count.fill('11');
   await count.press('Tab');
-  await panel.getByText('原配置已更新').waitFor();
-  assert.equal((await attempts()).at(-1).expected.revision, 5);
+  await idle();
+  const stale = (await attempts()).at(-1);
+  assert.equal(stale.error.code,'stale-edit');
+  await panel.getByText(stale.error.message).waitFor();
+  assert.deepEqual(stale.expected,focused);
   assert.equal(await count.inputValue(), '10');
-  await page.evaluate(() => window.game.interleave = true);
+  const latest = await guard();
+  await page.evaluate(message => window.game.interleave = message,share(6));
   await count.fill('12');
   await count.press('Enter');
   await idle();
   await count.fill('13');
   await count.press('Tab');
   await idle();
-  assert.deepEqual((await attempts()).slice(-2).map(a => a.expected.revision), [6, 6]);
+  assert.deepEqual((await attempts()).slice(-2).map(a => a.expected), [latest,latest]);
+  assert.equal((await attempts()).at(-1).error.code,'stale-edit');
   assert.equal(await count.inputValue(), '12', 'an intervening edit cannot be mistaken for our own receipt');
-  await page.evaluate(() => window.game.interleave = false);
+  assert.equal((await saved(1)).beacons[0].share,6);
 
   // The text alone does not identify a draft. A re-focused control can contain
   // the same value when a previous request eventually fails.
-  await page.evaluate(() => {
+  await page.evaluate(message => {
     const game = window.game;
-    game.reject = true;
+    game.interleave = null;
+    game.interrupt = message;
     game.pauseCommit = new Promise(resolve => game.resume = resolve);
-  });
+  },share(5));
   await count.fill('14');
   await count.press('Tab');
   await page.waitForFunction(() => window.game.runtime.busy);
@@ -256,6 +333,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await count.fill('14');
   await page.evaluate(() => window.game.resume());
   await idle();
+  assert.equal((await attempts()).at(-1).error.code,'stale-edit');
   assert.equal(await count.inputValue(), '14', 'a late failure cannot erase a newer draft');
   await count.fill('12');
   await count.press('Tab');
@@ -267,13 +345,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await page.getByText('当前配置下没有可添加的插件塔', {exact:true}).waitFor();
   assert.equal(await picker.count(), 0, 'an empty answer never opens a free catalog');
   const before = (await attempts()).length;
-  await page.evaluate(() => window.game.reject = true);
+  const unchanged = await guard();
   await button('粘贴配置').click();
-  await panel.getByText('此设备不支持该插件').waitFor();
+  await panel.getByRole('status').waitFor();
+  assert.equal(await panel.getByRole('status').innerText(),(await attempts()).at(-1).error.message);
+  assert.deepEqual(await guard(),unchanged);
   assert.deepEqual((await attempts()).at(-1).action['replace-config'].config, filled,
     'the default paste must reach the World unmodified, even when the menu knows the machine limits');
   assert.equal(await panel.locator('.me-slot').count(), 0, 'rejected replacement cannot partially change the menu');
-  await page.evaluate(() => window.game.reject = false);
   const adjust = () => button('调整后粘贴…').click();
   const approve = () => button('确认调整并粘贴').click();
   await adjust();
@@ -281,15 +360,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await button('取消').click();
   assert.equal((await attempts()).length, before + 1, 'review and cancellation do not dispatch edits');
   await adjust();
-  const reviewed = await page.evaluate(async () => {
-    const game = window.game, before = game.revision++;
-    await game.runtime.refresh();
-    return before;
-  });
+  const reviewed = await peerEdit(page,other(2,{'set-module-slot':{slot:0,module:speed}}));
   await approve();
-  await panel.getByText('原配置已更新').waitFor();
-  assert.equal((await attempts()).at(-1).expected.revision, reviewed, 'confirmation uses the reviewed guard');
-  assert.equal(await panel.locator('.me-slot').count(), 0);
+  await panel.getByRole('status').waitFor();
+  const conflict = (await attempts()).at(-1);
+  assert.equal(conflict.error.code,'stale-edit');
+  assert.deepEqual(conflict.expected,reviewed,'confirmation uses the reviewed guard');
+  assert.deepEqual((await saved(2)).modules,[speed]);
   await adjust();
   await approve();
   await panel.getByText('已按确认的调整粘贴配置').waitFor();
@@ -297,15 +374,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.deepEqual((await attempts()).at(-1).action['replace-config'].config, {
     modules: filled.modules.slice(0, 2), beacons: [],
   });
+  assert.deepEqual(await saved(2),{modules:[quality,quality],beacons:[]});
 
   // Closing the menu while the next generation of data is loading cancels the paste.
   await adjust();
-  await page.evaluate(async () => {
+  await page.evaluate(() => {
     const game = window.game;
     game.hold = new Promise(resolve => game.release = resolve);
-    game.generation++;
-    await game.runtime.refresh();
   });
+  await reload('next');
   await button('确认调整并粘贴').waitFor({state:'detached'});
   await button('粘贴配置').click();
   assert.ok(await button('粘贴配置').isDisabled());
@@ -317,6 +394,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.equal((await attempts()).length, before + 3, 'closed menu cannot commit a late lookup');
   await button('粘贴配置').click();
   await panel.getByText('已粘贴插件配置').waitFor();
+  assert.deepEqual(await saved(101),filled);
   const writes = await attempts();
   assert.equal(writes.length, before + 4);
   assert.deepEqual(writes.at(-1).message, { scope: 'edit', action: {
@@ -328,15 +406,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   // Like runtime/tests/module_config.rs, import an overloaded tower.
   // Two normal beacons have four slots. Improving [6, 2] to [4, 2]
   // must be possible without clearing either stack or changing the towers.
-  await page.evaluate(async () => {
-    const tower = window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.modules.beacons[0];
-    tower.beacon.quality = 'normal';
-    tower.count = 2;
-    tower.modules[0][1] = 6;
-    tower.modules.push([structuredClone(tower.modules[0][0]), 2]);
-    window.game.revision++;
-    await window.game.runtime.refresh();
-  });
+  await page.keyboard.press('Escape');
+  await open(102);
   const firstStack = total.first();
   const quantity = async value => {
     await firstStack.fill(String(value));
@@ -347,17 +418,15 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.equal(await firstStack.inputValue(), '6');
   await quantity(4);
   assert.equal((await attempts()).length, writes.length + 1, 'allow a partial repair');
+  assert.deepEqual((await saved(102)).beacons[0].modules,[[speed,4],[speed,2]]);
   await quantity(5);
   await panel.getByText(/超出槽位上限.*2 座塔 × 每塔 2 槽 = 4/).waitFor();
   assert.equal(await firstStack.inputValue(), '4');
   assert.equal((await attempts()).length, writes.length + 1, 'still reject growth above capacity');
 
-  const generation = await page.evaluate(async () => {
-    window.game.offline = true;
-    window.game.generation++;
-    await window.game.runtime.refresh();
-    return window.game.generation;
-  });
+  const online = await reload(null);
+  const generation = (await guard()).context_generation;
+  assert.notEqual(generation,online.context_generation);
   await quantity(2);
   assert.equal(await firstStack.inputValue(), '2');
   await quantity(3);
@@ -369,25 +438,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.deepEqual(repairs.map(a => a.action['set-beacon-module-count']),
     [4, 2, 0].map(count => ({ beacon: 0, module: 0, count })));
   assert.deepEqual(repairs.slice(1).map(a => a.expected.context_generation), [generation, generation]);
+  assert.deepEqual((await saved(102)).beacons[0].modules,[[speed,0],[speed,2]]);
 
   // The same machine can outlive its prototype or lose its quality bonus.
   // Never inflate its advertised capacity to match an imported configuration.
   const label = panel.locator('.me-slots-row .me-label');
   const installed = i => panel.locator('.me-slot .icon-btn').nth(i - 1);
-  const reload = async slots => page.evaluate(async slots => {
-    const game = window.game;
-    game.offline = false;
-    game.machineSlots.module_slots_by_quality.rare = slots;
-    game.generation++;
-    await game.runtime.refresh();
-  }, slots);
   const prior = (await attempts()).length;
   await label.filter({hasText:'设备数据不可用'}).waitFor();
   assert.match(await label.textContent(), /5\/\?/);
   assert.ok(await installed(1).isDisabled());
   await button('移除插件槽 5').click();
   await label.filter({hasText:'4/?'}).waitFor();
-  await reload(2);
+  await reload('smaller');
   await label.filter({hasText:'4/2'}).waitFor();
   assert.match(await label.textContent(), /超出容量的 2 个插件仅可移除/);
   assert.ok(await installed(2).isEnabled());
@@ -395,7 +458,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   assert.ok(await button('填满剩余槽').isDisabled());
   await button('移除插件槽 4').click();
   await label.filter({hasText:'3/2'}).waitFor();
-  await reload(0);
+  await reload('sealed');
   await label.filter({hasText:'3/0'}).waitFor();
   assert.match(await label.textContent(), /当前机器无插件槽，已装插件仅可移除/);
   assert.equal(await panel.locator('.me-slot .icon-btn[aria-disabled="true"]').count(), 3);
@@ -438,14 +501,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   ]);
   const reads = await page.evaluate(() => window.game.towerReads.slice(-3));
   assert.deepEqual(reads, towerWrites.map(({expected}, i) => ({
-    request:{...expected, scope:{universe:7}}, mechanic:101, field:{beacon:{beacon:[0,null,1][i]}},
+    request:{...expected, scope:{universe:7}}, mechanic:102, field:{beacon:{beacon:[0,null,1][i]}},
   })));
+  const kept = await saved(102);
+  assert.deepEqual(kept.beacons.map(b => b.beacon),[same,q('compact','legendary')]);
+  assert.deepEqual(kept.beacons[0].modules,[[speed,0],[speed,2]]);
+  assert.deepEqual(kept.beacons[1].modules,[]);
+  assert.deepEqual(await saved(101),filled);
   // A lookup is tied to the exact revision and cannot open on a later row.
   await page.evaluate(() => { game.holdTower = new Promise(resolve => game.releaseTower = resolve); });
   await button('+ 添加插件塔').click();
+  await page.waitForFunction(() => window.game.waiting);
+  await peerEdit(page,other(102,{'set-beacon-share':{beacon:0,share:6}},{universe:7}));
   await page.evaluate(async () => {
-    game.revision++;
-    await game.runtime.refresh();
     game.releaseTower();
     await new Promise(requestAnimationFrame);
   });
@@ -454,17 +522,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   // Maximum base slots plus maximum quality bonus on a beacon-only source.
   // Keep the final slot addressable without constructing a control per slot.
   await page.keyboard.press('Escape');
-  const towerOnly = await page.evaluate(async () => {
-    const game = window.game;
-    const mining = window.__layoutDocument.projects[0].factories[0].mechanics[2].mechanic;
-    mining.modules = {modules: [], beacons: mining.modules.beacons};
-    game.machineSlots.module_slots_by_quality.rare = 131070;
-    game.generation++;
-    game.revision++;
-    await game.runtime.refresh();
-    await game.runtime.selectFactory(2);
-    return mining.modules;
-  });
+  await reload('maximum');
+  await page.evaluate(() => window.game.runtime.selectFactory(2));
   await open(3);
   await label.filter({hasText:'0/131070'}).waitFor();
   assert.ok(await button('填满剩余槽').isDisabled());
@@ -480,13 +539,22 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
   await label.filter({hasText:'2/2'}).waitFor();
   const priorPaste = (await attempts()).length;
   assert.equal(await button('调整后粘贴…').count(), 0, 'discarding the entire clipboard is not an adjustment');
+  const priorGuard = await guard();
   await button('粘贴配置').click();
-  await panel.getByText('此机器不接收插件塔').waitFor();
+  await panel.getByRole('status').waitFor();
   const rejected = (await attempts()).slice(priorPaste);
   assert.deepEqual(rejected.map(w => w.action), [{'replace-config': {config: towerOnly}}]);
-  assert.deepEqual(await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics[1].mechanic.modules),
+  assert.equal(await panel.getByRole('status').innerText(),rejected[0].error.message);
+  assert.deepEqual(await guard(),priorGuard);
+  assert.deepEqual(await saved(2),
     {modules: filled.modules.slice(0, 2), beacons: []}, 'incompatible towers must never clear installed modules');
   assert.equal(await panel.locator('.me-slot').count(), 2);
   assert.deepEqual(errors, []);
+  await page.close();
+}
+
+withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, url) => {
+  await vanilla(browser,url);
+  await variants(browser,url);
   console.log('Atomic module editor passed: factory and universe, quality slots, focus guards and delayed responses.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

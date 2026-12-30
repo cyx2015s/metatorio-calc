@@ -1,27 +1,33 @@
 // Document deltas, edits, implicit sources and history come from one Rust host.
-// Plating sessions also read the installed catalog, previews and suggestions there.
+// Catalog sessions also read the installed prototypes, previews and suggestions there.
 const {lineSession} = require('./line-session.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
-async function editSession(page, projects, {platingRacks, projectFiles = [], solve = false} = {}) {
+async function editSession(page, projects, {
+  platingRacks, prototypes, contexts, projectFiles = [], solve = false,
+  catalog = platingRacks !== undefined || prototypes !== undefined,
+} = {}) {
   const plating = platingRacks !== undefined;
+  const custom = prototypes !== undefined;
   if (plating && (!Number.isInteger(platingRacks) || platingRacks < 1 || platingRacks > 65535)) {
     throw new RangeError('platingRacks must be a positive u16');
   }
-  if (plating && projectFiles.length) throw Error('Choose a plating session or a project file session');
+  if ([plating, custom, projectFiles.length > 0].filter(Boolean).length > 1)
+    throw Error('Choose one of plating, prototypes or project files');
+  if (contexts && !custom) throw Error('Additional contexts require an initial prototypes selection');
   const binary = require('./rust-hosts.cjs').editSession();
-  const args = plating ? [String(platingRacks)] : projectFiles.length ? ['--files', ...projectFiles] : [];
+  const args = custom ? ['--prototypes'] : plating ? [String(platingRacks)] : projectFiles.length ? ['--files', ...projectFiles] : [];
   const {write, invoke} = lineSession(page, binary, args);
-  write(JSON.stringify(projects));
+  write(JSON.stringify(custom ? {projects, prototypes, contexts} : projects));
   const first = await invoke(JSON.stringify({command:'sync_document', args:{base:null}}));
   if ('Err' in first) throw Error(JSON.stringify(first.Err));
   await seed(page, 1);
   await page.exposeFunction('editSessionInvoke', invoke);
-  await page.addInitScript(({initial, plating, solve}) => {
+  await page.addInitScript(({initial, catalog, solve}) => {
     const api = window.__TAURI_INTERNALS__, fallback = api.invoke;
     const commands = new Set(['dispatch','sync_document','open_project_file','natural_sources','effective_quality_limit','machine_review']);
     if (solve) commands.add('solve_scope');
-    if (plating) for (const command of [
+    if (catalog) for (const command of [
       'game_capabilities','list_contexts','catalog_index','process_page','process_coverage',
       'process_lookup','process_values','process_preview','suggest','mechanic_preview_batch',
       'preview_template','preview_local_edit','mechanic_options','editor_facts','prototype_detail',
@@ -38,7 +44,7 @@ async function editSession(page, projects, {platingRacks, projectFiles = [], sol
       if ('Err' in response) throw response.Err;
       return response.Ok;
     };
-  }, {initial:first.Ok, plating, solve});
+  }, {initial:first.Ok, catalog, solve});
 }
 
 // Make a competing edit without counting it as a click in the current window.

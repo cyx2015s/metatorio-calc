@@ -10,14 +10,22 @@ use metatorio_shell::{
 };
 use std::{path::Path, sync::Arc};
 
-pub fn session(
+pub fn workspace(
     mut projects: Vec<ProjectDocument>,
-    plating_racks: Option<u16>,
-) -> Result<Arc<dyn Host>, Box<dyn std::error::Error>> {
+) -> Result<Runtime, Box<dyn std::error::Error>> {
     for project in &mut projects {
         project.context_id = Some("test".into());
     }
-    let mut runtime = Runtime::from_document(AppDocument::from_projects(projects))?;
+    Ok(Runtime::from_document(AppDocument::from_projects(
+        projects,
+    ))?)
+}
+
+pub fn session(
+    projects: Vec<ProjectDocument>,
+    plating_racks: Option<u16>,
+) -> Result<Arc<dyn Host>, Box<dyn std::error::Error>> {
+    let mut runtime = workspace(projects)?;
     let store = if let Some(racks) = plating_racks {
         let mut app = ecs_app::App::new()
             .add(metatorio_runtime::factorio::install)
