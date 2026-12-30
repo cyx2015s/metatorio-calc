@@ -1,5 +1,5 @@
-//! A planet with an implicit source but no local activity is present in
-//! the full problem through its cargo routes. It can affect a spend floor.
+//! A free deposit contributes to a volume floor, never to a spend floor.
+//! Distinguish it from an explicit quote when pricing deferred routes.
 use super::*;
 use metatorio_core::{LocatedDualVar, Location};
 use metatorio_runtime::{
@@ -10,7 +10,7 @@ use metatorio_runtime::{
 use serde_json::json;
 
 #[test]
-fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
+fn a_free_remote_deposit_cannot_pay_a_spending_floor_but_can_meet_a_volume_floor() {
     column_generation_session(|| {
         let gear = IdWithQuality::from("gear");
         let home = |key| LocatedDualVar::new(Location::planet("nauvis"), key);
@@ -39,7 +39,46 @@ fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
             penalty: None,
         });
 
-        for remote_source in [true, false] {
+        let patch = LocatedDualVar::new(
+            Location::planet("remote"),
+            DualVar::Entity(IdWithQuality::from("patch")),
+        );
+        // The zero demand at home forces incoming cargo to be consumed.
+        // Satisfying the spend floor there needs both a watt and a machine.
+        // Cargo may instead be discarded on remote if the budget can be
+        // met there. Count only the purchase in that case.
+        for (remote_source, price, metric, destination, expected) in [
+            (false, None, Indicator::ExternalCost, "nauvis", 2.),
+            (true, None, Indicator::ExternalCost, "nauvis", 2.),
+            (true, Some(0.), Indicator::ExternalCost, "nauvis", 2.),
+            (true, Some(3.), Indicator::ExternalCost, "remote", 1.),
+            (
+                true,
+                None,
+                Indicator::Supply(patch.clone().into()),
+                "remote",
+                0.,
+            ),
+            (
+                true,
+                Some(3.),
+                Indicator::Supply(patch.clone().into()),
+                "remote",
+                3.,
+            ),
+        ] {
+            let mut doc = doc.clone();
+            let table = &mut doc.projects[0].universes[0];
+            table.budgets[0].metric = metric;
+            if let Some(penalty) = price {
+                table
+                    .external_inputs
+                    .push(metatorio_runtime::ExternalInput {
+                        id: ExternalInputId(8),
+                        flow: patch.clone(),
+                        penalty,
+                    });
+            }
             let mut data = json!({
                 "planet":{"nauvis":{"surface_properties":{"pressure":1000}},
                           "remote":{"surface_properties":{"pressure":0}}},
@@ -60,15 +99,6 @@ fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
                     json!({"autoplace_settings":{"entity":{"settings":{"patch":{}}}}});
             }
             let store = PrototypeStore::load(&data).unwrap();
-            // Orbit must send exactly one gear per second. At home, both the
-            // gear and the purchased watt have to be consumed by the assembler.
-            // On remote, surplus is permitted. Buying one unit of the implicit
-            // entity source satisfies the floor even without a mining drill.
-            let (destination, expected) = if remote_source {
-                ("remote", 1.)
-            } else {
-                ("nauvis", 2.)
-            };
             let run = |mode: PlanMode| {
                 let mut rt = Runtime::from_document(doc.clone()).unwrap();
                 mode.install(&mut rt);
@@ -91,18 +121,24 @@ fn an_external_cost_floor_counts_implicit_sources_at_transport_only_sites() {
                     row.location == Some(&Location::planet(destination))
                         && matches!(row.content, ReadContent::Cargo(metatorio_core::Transport::OrbitalDrop, item) if item == &gear)
                         && (m.amount - 1.).abs() < 1e-9
-                }), "remote_source={remote_source}, plan={mechanics:?}");
+                }), "remote_source={remote_source}, price={price:?}, expected={expected}, plan={mechanics:?}");
+                let settled = rt.solve_universe(p, u).unwrap();
+                let UniverseSolveStatus::Solved { cost: replay, .. } = settled.status else {
+                    panic!("committed plan could not be solved");
+                };
+                assert!((replay - cost).abs() < 1e-9);
+                assert!((settled.report.budgets[0].value - 1.).abs() < 1e-9);
                 cost
             };
             let full = run(PlanMode::Physical);
             assert!(
                 (full - expected).abs() < 1e-9,
-                "remote_source={remote_source}, full={full}"
+                "remote_source={remote_source}, price={price:?}, expected={expected}, full={full}"
             );
             let actual = run(PlanMode::Optimized);
             assert!(
                 (actual - full).abs() < 1e-9,
-                "remote_source={remote_source}, actual={actual}, full={full}"
+                "remote_source={remote_source}, price={price:?}, expected={expected}, actual={actual}, full={full}"
             );
         }
     });

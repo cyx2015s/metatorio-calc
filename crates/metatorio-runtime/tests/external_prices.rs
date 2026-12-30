@@ -551,3 +551,55 @@ fn price_permutation_requires_each_current_id_exactly_once_before_writing() {
         }
     }
 }
+
+#[cfg(feature = "highs")]
+#[test]
+fn a_free_deposit_can_be_quoted_without_changing_the_requested_quantity() {
+    let mut doc = base();
+    let project = &mut doc.projects[0];
+    let mine = DualVar::Entity(IdWithQuality::from("deposit"));
+    let here = LocatedDualVar::new(Location::planet("home"), mine.clone());
+    project.factories[0].settings.planet = Some("home".into());
+    project.factories[0].targets.push(FlowTarget {
+        id: TargetId(1),
+        flow: mine.clone(),
+        amount: 2.,
+    });
+    project.universes[0].targets.push(FlowTarget {
+        id: TargetId(1),
+        flow: here.clone(),
+        amount: 2.,
+    });
+    let mut runtime = Runtime::from_document(doc).unwrap();
+    runtime.install_context("game".into(), metatorio_data::store::PrototypeStore::load(&json!({
+        "planet":{"home":{"map_gen_settings":{"autoplace_controls":{"ore":{}}}}},
+        "item":{"ore":{}},
+        "resource":{"deposit":{"autoplace":{"control":"ore"},"minable":{"mining_time":1,"result":"ore"}}}
+    })).unwrap()).unwrap();
+
+    let costs = |rt: &Runtime| {
+        let SolveStatus::Solved { cost: local, .. } = rt.solve_factory(P, F).unwrap().status else {
+            panic!("missing ground source")
+        };
+        let UniverseSolveStatus::Solved { cost: joint, .. } =
+            rt.solve_universe(P, U).unwrap().status
+        else {
+            panic!("missing located source")
+        };
+        (local, joint)
+    };
+    // Buy exactly two entity units. A natural source is free even under strict
+    // supply. Its presence grants neither mining equipment nor ore products.
+    assert_eq!(costs(&runtime), (0., 0.));
+    runtime.dispatch(add(mine, 3.)).unwrap();
+    assert_eq!(costs(&runtime), (6., 0.));
+    runtime
+        .dispatch(located(UniverseAction::Table(TableAction::ExternalInput(
+            ExternalInputAction::add(here, 3.),
+        ))))
+        .unwrap();
+    assert_eq!(costs(&runtime), (6., 6.));
+    runtime.undo().unwrap();
+    runtime.undo().unwrap();
+    assert_eq!(costs(&runtime), (0., 0.));
+}

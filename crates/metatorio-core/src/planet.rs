@@ -552,12 +552,10 @@ pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> Flow {
         if !minable.results.iter().any(|p| p.has_output()) {
             continue;
         }
-        *flow
-            .entry(DualVar::Entity(IdWithQuality::new(
-                &record.name,
-                NORMAL_QUALITY,
-            )))
-            .or_insert(0.0) += 1.0;
+        flow.insert(
+            DualVar::Entity(IdWithQuality::new(&record.name, NORMAL_QUALITY)),
+            0.,
+        );
     }
     // **地格流体不再是隐式免费流。**
     //

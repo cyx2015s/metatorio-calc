@@ -12,6 +12,24 @@ pub struct Resource {
     pub flow: DualVar,
 }
 
+impl From<DualVar> for Resource {
+    fn from(flow: DualVar) -> Self {
+        Self {
+            location: None,
+            flow,
+        }
+    }
+}
+
+impl From<LocatedDualVar> for Resource {
+    fn from(value: LocatedDualVar) -> Self {
+        Self {
+            location: Some(value.location),
+            flow: value.flow,
+        }
+    }
+}
+
 /// A Factorio balance identity. Its location and quality remain part of
 /// equality, even when rules for a single physical flow are inspected.
 /// Conversion reachability never makes two prices interchangeable.
