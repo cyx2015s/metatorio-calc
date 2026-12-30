@@ -314,6 +314,16 @@ def check_transport(client):
         result = transport(water, {"method": method}, require_site_capacity=True)
         assert result["plan"]["sites"][0]["minimum_installed"] == 1
         close(result["plan"]["active_machines"], 1)
+        # Three large miners, eleven covered veins each, 4.5x speed,
+        # one second per cycle. The next representable order needs a fourth.
+        for target, positions in ((148.5, 3), (math.nextafter(148.5, math.inf), 4)):
+            drills = {"targets": goals({1001: target}), "rules": {"mining_speed": 4.5},
+                      "lines": [mining(2316)],
+                      "sites": [{"id": "mine", "positions": positions, "deposit": {"kind": "ore", "vein": 1,
+                                 "coverage": [{"machine": 2316, "nodes": 11}]}}]}
+            result = transport(drills, {"method": method}, require_site_capacity=True)
+            assert result["sites"][0]["minimum"] == positions
+            close(balance(result["plan"], 1001)["target"], target)
         # A site has a *different* set of suitable placements for each miner.
         selective = {"targets": goals({1001: 1}), "lines": [],
                      "sites": [{"id": "mine", "positions": 1, "deposit": {"kind": "ore", "vein": 1,

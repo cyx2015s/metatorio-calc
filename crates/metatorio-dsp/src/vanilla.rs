@@ -157,19 +157,22 @@ impl Mechanism for Extraction {
             return Err(format!("设备 {machine} 与采集地点 {} 不匹配", site.id));
         }
         let (item, units) = site.deposit.yield_at_one_second(ctx.catalog, machine)?;
-        let machine_seconds = f64::from(m.period_ticks)
-            / (TICKS_PER_SECOND * units * ctx.project.rules().mining_speed);
+        // Use one second of running the machine as the activity. The native
+        // output rate then goes directly into its product port, without
+        // rounding a reciprocal before testing integer site occupancy.
+        let per_second =
+            TICKS_PER_SECOND * units * ctx.project.rules().mining_speed / f64::from(m.period_ticks);
         Ok(Process {
             work_multiplier: 1.,
             method: None,
             title: format!("{} · {}", site.id, ctx.catalog.item(item)?.name),
             machine,
-            unit: "件".into(),
-            machine_seconds,
+            unit: "设备秒".into(),
+            machine_seconds: 1.,
             site: Some(site.id.clone()),
             draws: Vec::new(),
             approximation: None,
-            ports: vec![Port::plain(item, Direction::Product, 1.)],
+            ports: vec![Port::plain(item, Direction::Product, per_second)],
         })
     }
 }
