@@ -77,7 +77,10 @@ function installServer({fixture, games}) {
     callbacks.set(id, fn);
     return id;
   };
-  const document = fixture?.document ?? window.__layoutDocument;
+  // The preview host and the sync server must address the same editor
+  // projection, including IDs and row order from a Rust replay.
+  const document = window.__layoutDocument;
+  if (fixture?.document) document.projects = fixture.document.projects;
   const project = document.projects[0], factory = project.factories[0];
   const rows = factory.mechanics;
   const implicit = () => fixture?.quality && project.universes?.length;
@@ -406,12 +409,11 @@ function installServer({fixture, games}) {
         return {...receipt, revision, history:structuredClone(history)};
       return receipt;
     }
-    if (command === 'mechanic_preview_batch' && 'factory' in args.request.scope) {
+    if (command === 'mechanic_preview_batch') {
       const request = args.request;
-      if (request.project !== project.id || request.scope.factory !== factory.id ||
-          request.revision !== revision || request.session !== session ||
-          request.context_generation !== (new Map(versions).get(project.id) ?? null) ||
-          args.rows.some(([index, id]) => rows[index]?.id !== id)) throw Error('incorrect snapshot address');
+      if (request.project !== project.id || request.revision !== revision || request.session !== session ||
+          request.context_generation !== (new Map(versions).get(project.id) ?? null))
+        throw Error('incorrect preview frame');
       return reply(command, await raw(command, args));
     }
     return raw(command, args);
@@ -422,7 +424,7 @@ async function open(browser, url, n, fixture = null, games = false) {
   const page = await browser.newPage({viewport:{width:1416,height:911}});
   const errors = [];
   page.on('pageerror', e => { errors.push(String(e)); console.error(e.message); });
-  await seed(page, fixture?.document ? 4 : n);
+  await seed(page, fixture?.document ? 0 : n);
   await page.addInitScript(installServer, {fixture, games});
   await page.goto(url);
   await page.waitForFunction(() => window.__syncProbe?.runtime.ready);
@@ -1320,6 +1322,21 @@ async function sharedQuality(browser, url) {
   // must each refresh the card and filter with one shared IPC request.
   assert.deepEqual(await page.evaluate(() => window.__layoutCalls
     .filter(c => c.command === 'mechanic_preview_batch').map(c => c.args.request.revision)), [0, 2, 3]);
+  // A peer's ID at the same index and an out-of-range index both miss.
+  // They must not remove valid or repeated positions from the same page.
+  const pages = await page.evaluate(async () => {
+    const r = window.__syncProbe.runtime, p = r.selectedProject;
+    const local = p.factories[0], located = p.universes[0];
+    const read = async (kind, owner, peer) => {
+      const request = r.previewRequest({project:p.id, kind, factory:owner.id});
+      const id = owner.mechanics[0].id;
+      const rows = [[0,id], [0,peer.mechanics[0].id], [owner.mechanics.length,id], [0,id]];
+      const values = await window.__TAURI_INTERNALS__.invoke('mechanic_preview_batch', {request, rows});
+      return values.map(row => row?.id ?? null);
+    };
+    return [await read('factory',local,located), await read('universe',located,local)];
+  });
+  assert.deepEqual(pages, [[1,null,null,1], [6,null,null,6]]);
   await close();
   console.log(mode, 'implicit quality and sparse coefficient cache passed');
 }
@@ -1449,6 +1466,7 @@ async function listenersAndTail(page) {
   const row = page.locator('[data-mechanic-row="' + result.tail + '"]');
   await row.scrollIntoViewIfNeeded();
   await row.locator('.mech-card').waitFor();
+  await row.locator('.flow-chip').first().waitFor();
   assert.equal(await row.locator('.mech-card.off').count(), Number(result.off));
   return result;
 }

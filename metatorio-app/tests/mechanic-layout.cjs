@@ -208,19 +208,22 @@ async function seed(page, count, withHeat = false) {
      const {project,scope}=args.request;
      const current=doc.projects.find(p=>p.id===project);
      if(args.rows.length>512)throw Error('unbounded preview');
-     if('universe' in scope) {
-      const universe=current?.universes?.find(u=>u.id===scope.universe);
-      return args.rows.map(([index,id])=>universe?.mechanics[index]?.id===id ? {id,flows:[]} : null);
-     }
+     const located='universe' in scope;
      const factory=scope.factory;
-     const local=current?.factories?.find(f=>f.id===factory);
-     const balance=local?.settings.surface ? {continuous_daylight:true,peak_power:180000,average_power:180000,surplus_per_cycle:0,cycle_seconds:0,recommended_accumulators:0,accumulator_capacity:0} : {continuous_daylight:false,peak_power:60000,average_power:42000,surplus_per_cycle:100,cycle_seconds:420,recommended_accumulators:0.84,accumulator_capacity:5000000};
+     const owner=located ? current?.universes?.find(u=>u.id===scope.universe)
+       : current?.factories?.find(f=>f.id===factory);
+     if(!owner)throw Error('unknown preview scope');
+     const balance=owner.settings?.surface ? {continuous_daylight:true,peak_power:180000,average_power:180000,surplus_per_cycle:0,cycle_seconds:0,recommended_accumulators:0,accumulator_capacity:0} : {continuous_daylight:false,peak_power:60000,average_power:42000,surplus_per_cycle:100,cycle_seconds:420,recommended_accumulators:0.84,accumulator_capacity:5000000};
      return Promise.all(args.rows.map(async ([index,mechanic])=>{
+      // Match select_page: a moved row invalidates only its own slot.
+      const row=owner.mechanics[index];
+      if(!row || row.id!==mechanic)return null;
+      if(located)return {id:mechanic,flows:[]};
       const address={project,factory,mechanic};
       calls.push({command:'fixture:expand',args:address});
       try {
        const data=await window.__expandRow(address);
-       const solar_balance=local?.mechanics[index]?.mechanic.type==='solar' ? balance : undefined;
+       const solar_balance=row.mechanic.type==='solar' ? balance : undefined;
        return {id:mechanic,flows:data.map(([key,value])=>[null,key,value]),solar_balance};
       } catch { return null; }
      }));
@@ -436,6 +439,9 @@ async function run() {
     assert.doesNotMatch(await page.getByRole('tooltip').textContent(),/概率|原始|50%/);
     assert.match(await page.getByRole('tooltip').textContent(),/不受产能加成部分 \+ 可享受产能加成部分/);
     if(process.env.UI_TEST_SCREENSHOT) await page.screenshot({path:process.env.UI_TEST_SCREENSHOT});
+    // The narrow layout moves the trigger away from the pointer. Stay on the open card
+    // so this checks its resize behavior independently of the mouse-leave timeout.
+    await page.getByRole('tooltip').hover();
     await page.setViewportSize({width:800,height:600});
     // The resize event and ResizeObserver update Svelte geometry asynchronously.
     await waitFor(async()=>{
