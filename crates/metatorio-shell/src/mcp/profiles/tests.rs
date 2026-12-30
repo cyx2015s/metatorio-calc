@@ -2,19 +2,9 @@
 use super::super::{AppState, MetatorioMcp, Parameters};
 use super::*;
 use crate::extensions::Extensions;
+use crate::host::testing::in_dir;
 use serde_json::Value;
 use std::{fs, path::PathBuf};
-
-struct MemoryHost(AppState, PathBuf);
-impl Host for MemoryHost {
-    fn state(&self) -> &AppState {
-        &self.0
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        self.1.clone()
-    }
-    fn emit(&self, _: &str, _: Value) {}
-}
 
 fn args<T: serde::de::DeserializeOwned>(value: Value) -> Parameters<T> {
     Parameters(serde_json::from_value(value).unwrap())
@@ -32,10 +22,7 @@ async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, MetatorioMcp, Str
         .join(name)
         .join("profile.json")])
     .unwrap();
-    let host: Arc<dyn Host> = Arc::new(MemoryHost(
-        AppState::with_extensions(plugins),
-        temp.path().to_owned(),
-    ));
+    let host = in_dir(AppState::with_extensions(plugins), temp.path());
     app::restore_contexts(&host);
     let path = temp.path().join("base.json");
     fs::write(&path, dump).unwrap();
@@ -59,10 +46,7 @@ fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
 }
 
 fn local_mcp(dir: &std::path::Path) -> MetatorioMcp {
-    let host: Arc<dyn Host> = Arc::new(MemoryHost(
-        AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()),
-        dir.to_owned(),
-    ));
+    let host = in_dir(AppState::default(), dir);
     app::restore_contexts(&host);
     MetatorioMcp::for_tests(host)
 }
@@ -161,7 +145,7 @@ async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_to
         for need in [
             json!({"recompute":true}),
             json!({"mechanic":7}),
-            json!({"mechanic":7,"picker":"machine"}),
+            json!({"mechanic":7,"picker":{"prototype":"machine"}}),
         ] {
             let mut strict = query.clone();
             strict

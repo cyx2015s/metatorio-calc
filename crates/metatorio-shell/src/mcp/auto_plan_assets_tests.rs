@@ -1,6 +1,7 @@
 //! Real-context tests of the actual MCP handlers, including asynchronous writeback.
 //! No GUI, running game, network listener or user application directory is needed.
 use super::*;
+use crate::host::testing::NoDisk as TestHost;
 use metatorio_runtime::analysis::AnalysisScope;
 #[cfg(feature = "highs")]
 use metatorio_runtime::{SolveStatus, settings::fields};
@@ -25,43 +26,22 @@ mod plan_publication;
 mod project_regressions;
 #[cfg(feature = "highs")]
 mod quote_windows;
+#[path = "../../../../tests/support/factorio.rs"]
+mod test_dumps;
 
 const BASE: &str = "data-raw-dump.json";
 const MODDED: &str = "data-raw-dump-heavily-modded.json";
 // Each solve enumerates the full context. Serialize tests to keep memory bounded
 // even when Cargo's test runner starts many cases simultaneously.
 static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-static BASE_STORE: OnceLock<PrototypeStore> = OnceLock::new();
 static MODDED_STORE: OnceLock<PrototypeStore> = OnceLock::new();
 
 fn store(asset: &str) -> &'static PrototypeStore {
-    let cache = if asset == BASE {
-        &BASE_STORE
-    } else {
-        &MODDED_STORE
-    };
-    cache.get_or_init(|| {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets")
-            .join(asset);
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let dump = serde_json::from_slice(&bytes).expect("asset JSON");
-        PrototypeStore::load(&dump).expect("asset prototypes")
-    })
-}
-
-struct TestHost {
-    state: AppState,
-}
-impl Host for TestHost {
-    fn state(&self) -> &AppState {
-        &self.state
+    match asset {
+        BASE => &test_dumps::VANILLA,
+        MODDED => MODDED_STORE.get_or_init(|| test_dumps::load(MODDED).store),
+        _ => panic!("unknown test dump {asset}"),
     }
-    fn app_data_dir(&self) -> std::path::PathBuf {
-        // New, unsaved projects must never persist or export contexts.
-        panic!("auto_plan test unexpectedly requested an application directory")
-    }
-    fn emit(&self, _: &str, _: Value) {}
 }
 
 fn handler(asset: &str) -> MetatorioMcp {
@@ -1157,6 +1137,10 @@ async fn stress_modules_beacons_quality_and_scale() {
         .ok()
         .map(|s| s.parse::<usize>().unwrap())
         .unwrap_or(usize::MAX);
+    assert!(
+        limit > 0,
+        "AUTOPLAN_STRESS_LIMIT must allow at least one scenario"
+    );
     let mut tested = 0;
     for quality in ["normal", "uncommon", "rare", "epic", "legendary"] {
         for amount in [1e-6, 1.0, 1e6] {
@@ -1175,6 +1159,68 @@ async fn stress_modules_beacons_quality_and_scale() {
             }
         }
     }
+}
+
+/// Keep the same factory, settings and target identity across both runs.
+/// The second job starts with the first job's actual persisted mechanics.
+#[cfg(feature = "highs")]
+#[tokio::test]
+#[ignore = "Fulgora with legendary modules, a fresh plan and a micro-rate replan"]
+async fn fulgora_legendary_plant_auto_plan_scale_invariance() {
+    use metatorio_runtime::message::{FactoryAction, TableAction, TargetAction};
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let ids = start(
+        &mcp,
+        json!({
+            "planet":"fulgora","major_quality":"legendary",
+            "modules":{"best":true,"quality":"legendary"},
+            "targets":[{"item":"electromagnetic-plant","quality":"legendary","amount":1.}]
+        }),
+    )
+    .await;
+    let unit = assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
+    assert!(unit > 0.);
+    let project = ProjectId(ids["project"].as_u64().unwrap());
+    let factory = FactoryId(ids["factory"].as_u64().unwrap());
+    let site = AnalysisScope::Factory(factory);
+    let runtime = &mcp.host.state().runtime;
+    let target = runtime
+        .lock()
+        .unwrap()
+        .state()
+        .read_scope(project, site)
+        .unwrap()
+        .target_id(0)
+        .unwrap();
+    let amount = 1e-6;
+    crate::app::dispatch(
+        &mcp.host,
+        AppMessage::Factory {
+            project,
+            factory,
+            action: FactoryAction::Table(TableAction::Target(TargetAction::SetAmount {
+                target,
+                amount,
+            })),
+        },
+    )
+    .await
+    .unwrap();
+    let guard = {
+        let runtime = runtime.lock().unwrap();
+        let scope = runtime.state().read_scope(project, site).unwrap();
+        assert_eq!(scope.target_count(), 1);
+        assert_eq!(scope.target_id(0), Some(target));
+        assert_eq!(scope.target(0).2, amount);
+        runtime.edit_guard(project).unwrap()
+    };
+    spawn_auto_plan(mcp.host.clone(), site, guard);
+    let small = assert_solved(&mcp, &ids, &finish(&mcp, &ids).await) / amount;
+    assert!(
+        (unit - small).abs() <= 1e-5 * unit,
+        "unit cost at 1/s = {unit}, at {amount}/s = {small}"
+    );
 }
 
 #[cfg(feature = "highs")]

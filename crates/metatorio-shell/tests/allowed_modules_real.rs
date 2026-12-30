@@ -1,13 +1,12 @@
 //! Exercise a real context load and the same World picker as the desktop.
+pub mod support;
+
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     AppMessage, ApplicationAction, MechanicAction, MechanicKind, ModuleAction, NewMechanic,
     ProjectAction, ScopeAction,
     validate::{MechanicOptions, MechanicPicker as Pick, ModuleOptions},
 };
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use metatorio_shell::app::{
     AppState, PickerTarget, PreviewRequest, dispatch, load_dump, mechanic_options,
@@ -15,23 +14,6 @@ use metatorio_shell::app::{
 };
 use metatorio_shell::host::Host;
 use serde_json::json;
-
-struct TestHost {
-    state: AppState,
-    dir: PathBuf,
-}
-
-impl Host for TestHost {
-    fn state(&self) -> &AppState {
-        &self.state
-    }
-
-    fn app_data_dir(&self) -> PathBuf {
-        self.dir.clone()
-    }
-
-    fn emit(&self, _event: &str, _payload: serde_json::Value) {}
-}
 
 fn synthetic_dump_json() -> serde_json::Value {
     json!({
@@ -105,23 +87,14 @@ fn synthetic_dump_json() -> serde_json::Value {
 
 #[tokio::test]
 async fn allowed_modules_filters_by_machine_and_recipe() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "metatorio-allowed-modules-{}-{unique}",
-        std::process::id()
-    ));
-    let app_dir = root.join("app_data");
+    let root = tempfile::tempdir().unwrap();
+    let app_dir = root.path().join("app_data");
     std::fs::create_dir_all(&app_dir).unwrap();
-    let dump_path = root.join("dump.json");
+    let dump_path = root.path().join("dump.json");
     std::fs::write(&dump_path, synthetic_dump_json().to_string()).unwrap();
 
-    let host: Arc<dyn Host> = Arc::new(TestHost {
-        state: AppState::configured(metatorio_bundle::BUNDLED),
-        dir: app_dir,
-    });
+    let state = AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap());
+    let host = support::in_dir(state, &app_dir);
     restore_contexts(&host);
     let ctx = load_dump(&host, dump_path.to_string_lossy().into_owned())
         .await
@@ -269,5 +242,4 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
             .await
             .is_err()
     );
-    let _ = std::fs::remove_dir_all(&root);
 }

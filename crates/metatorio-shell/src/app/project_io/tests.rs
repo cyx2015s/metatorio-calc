@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{RuntimeCommand, dispatch, execute_command};
+use crate::app::{RuntimeCommand, disk_name, dispatch, execute_command};
 use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, ProjectAction};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
@@ -119,18 +119,6 @@ fn dirty(state: &AppState, project: ProjectId) -> bool {
         .state()
         .dirty_projects()
         .contains(&project)
-}
-
-fn disk_name(path: &Path) -> String {
-    let mut runtime = Runtime::new();
-    runtime.load_document_file(path).unwrap();
-    runtime
-        .state()
-        .project_rows()
-        .next()
-        .unwrap()
-        .name()
-        .to_owned()
 }
 
 // Only disk fixtures need the complete collection. Release the runtime lock
@@ -1739,9 +1727,16 @@ async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_orig
     let opened = open_project_file(&host, path.to_string_lossy().into_owned())
         .await
         .unwrap();
-    assert_eq!(opened.notices.len(), 1);
-    assert_eq!(opened.notices[0].code, "legacy-planning-conflict");
-    assert!(opened.notices[0].message.contains("ore"));
+    // Both the incompatible file format and the per-factory conflict
+    // survive the import. A reviewed copy must reopen without either.
+    assert_eq!(opened.notices.len(), 2);
+    assert!(opened.notices.iter().any(|n| n.code == "format-upgrade"));
+    assert!(
+        opened
+            .notices
+            .iter()
+            .any(|n| n.code == "legacy-planning-conflict" && n.message.contains("ore"))
+    );
     let id = opened.projects[0];
     assert_ne!(existing, id);
     assert!(

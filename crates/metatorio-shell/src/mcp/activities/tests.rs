@@ -3,7 +3,7 @@
 use super::super::{MetatorioMcp, Parameters};
 use super::*;
 use crate::extensions::Extensions;
-use crate::host::Host;
+use crate::host::testing::NoEffects as MemoryHost;
 use metatorio_game_mcp::GameTools;
 use std::{path::PathBuf, sync::Arc};
 
@@ -11,19 +11,6 @@ mod exchange;
 
 const MILL: &str = "twin-mill";
 const ORDER: &str = include_str!("../../../../../example/extensions/twin-mill/order.json");
-
-struct MemoryHost(AppState);
-impl Host for MemoryHost {
-    fn state(&self) -> &AppState {
-        &self.0
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        panic!("activity RPC touched an application directory")
-    }
-    fn emit(&self, name: &str, _: Value) {
-        panic!("unexpected event {name}")
-    }
-}
 
 fn handler(extensions: Extensions) -> MetatorioMcp {
     MetatorioMcp::for_tests(Arc::new(MemoryHost(AppState::with_extensions(extensions))))

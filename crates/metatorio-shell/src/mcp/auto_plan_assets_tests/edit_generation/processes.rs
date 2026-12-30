@@ -76,12 +76,16 @@ fn workshop() -> MetatorioMcp {
         rt.set_active_context(Some("shop".into()));
         let draft = json!({"type":"process","machine":IdWithQuality::default(),
             "process":metatorio_core::ProcessKey::default()});
-        rt.import_document_value(json!({"projects":[{"id":1,"context_id":"shop",
-            "factories":[{"id":2,"mechanics":[{"id":3,"enabled":false,"mechanic":draft}]}],
-            "universes":[{"id":6,"mechanics":[{"id":7,"enabled":false,
-                "mechanic":{"type":"local","location":{"kind":"space"},"mechanic":draft}}]}]
-        }]}))
-        .unwrap();
+        let doc = metatorio_runtime::AppDocument::from_projects(
+            serde_json::from_value(json!([{"id":1,"context_id":"shop",
+                "factories":[{"id":2,"mechanics":[{"id":3,"enabled":false,"mechanic":draft}]}],
+                "universes":[{"id":6,"mechanics":[{"id":7,"enabled":false,
+                    "mechanic":{"type":"local","location":{"kind":"space"},"mechanic":draft}}]}]
+            }]))
+            .unwrap(),
+        );
+        rt.import_document_value(serde_json::to_value(doc).unwrap())
+            .unwrap();
     }
     MetatorioMcp::for_tests(Arc::new(TestHost { state }))
 }

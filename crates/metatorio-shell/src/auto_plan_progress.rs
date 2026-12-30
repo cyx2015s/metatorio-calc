@@ -83,7 +83,7 @@ mod tests {
             &self.state
         }
         fn app_data_dir(&self) -> PathBuf {
-            std::env::temp_dir()
+            panic!("progress reporting accessed an application directory")
         }
         fn emit(&self, event: &str, payload: serde_json::Value) {
             if event == "auto-plan-progress" {

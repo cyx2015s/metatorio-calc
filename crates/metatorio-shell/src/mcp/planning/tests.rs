@@ -7,7 +7,7 @@ use metatorio_runtime::{
 };
 
 fn example(n: usize) -> RuntimeState {
-    let mut doc: AppDocument = serde_json::from_value(json!({"projects":[{
+    let projects = serde_json::from_value(json!([{
         "id":1, "name":"planner",
         "factories":[{
             "id":2, "name":"local", "strict_sink":true,
@@ -27,7 +27,8 @@ fn example(n: usize) -> RuntimeState {
             ],
             "targets":[{"id":12,"flow":{"location":{"kind":"space"},"flow":"Electricity"},"amount":2.0}]
         }]
-    }]})).unwrap();
+    }])).unwrap();
+    let mut doc = AppDocument::from_projects(projects);
     let project = &mut doc.projects[0];
     let factory = &mut project.factories[0];
     let mut row = factory.mechanics[0].clone();

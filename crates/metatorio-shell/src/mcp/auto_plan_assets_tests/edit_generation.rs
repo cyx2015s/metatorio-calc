@@ -294,7 +294,7 @@ async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
 #[cfg(any(feature = "highs", feature = "microlp"))]
 #[tokio::test]
 async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_changes() {
-    use metatorio_runtime::{RuntimeState, UniverseId};
+    use metatorio_runtime::{AppDocument, RuntimeState, UniverseId};
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
     let state = mcp.host.state();
@@ -312,10 +312,11 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         {"id":7, "mechanic":{"type":"orbital-drop","location":planet,"item":item}},
         {"id":8, "mechanic":{"type":"orbital-drop","location":{"kind":"space"},"item":item}}
     ]);
-    let replacement = RuntimeState::new(serde_json::from_value(json!({
-        "projects":[{"id":1, "context_id":"asset",
-           "universes":[{"id":4,"overrides":[{"field":"all_accessible","value":true}],"mechanics":rows}]}]
-    })).unwrap()).unwrap();
+    let projects = serde_json::from_value(json!([{
+        "id":1, "context_id":"asset",
+        "universes":[{"id":4,"overrides":[{"field":"all_accessible","value":true}],"mechanics":rows}]
+    }])).unwrap();
+    let replacement = RuntimeState::new(AppDocument::from_projects(projects)).unwrap();
     state
         .runtime
         .lock()

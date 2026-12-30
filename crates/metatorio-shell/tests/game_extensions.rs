@@ -1,4 +1,6 @@
 //! Treat Factorio as one SDK client. No callback receives a runtime writer.
+pub mod support;
+
 use ecs_app::App;
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
@@ -17,17 +19,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, OnceLock, Weak},
 };
-
-struct Local(AppState);
-impl Host for Local {
-    fn state(&self) -> &AppState {
-        &self.0
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        panic!("embedded hosts do not require disk data")
-    }
-    fn emit(&self, _: &str, _: Value) {}
-}
 
 fn local(extensions: Extensions) -> Arc<dyn Host> {
     let mut runtime = Runtime::from_document(
@@ -54,11 +45,11 @@ fn local(extensions: Extensions) -> Arc<dyn Host> {
     runtime.install_context("press".into(), store).unwrap();
     runtime.set_active_context(Some("press".into()));
     // Mounting a workspace must replace its previous defaults, too.
-    Arc::new(Local(
+    support::memory(
         AppState::with_extensions(extensions)
             .with_workspace(runtime)
             .unwrap(),
-    ))
+    )
 }
 
 async fn check_editor(host: &Arc<dyn Host>) {
@@ -250,19 +241,26 @@ async fn foundry_only_host_neither_restores_nor_accepts_factorio_edits() {
             .unwrap(),
         )
     };
-    let host: Arc<dyn Host> = Arc::new(Local(only_foundry()));
-    // Local::app_data_dir panics if startup touches a previous GUI session.
+    let host = support::memory(only_foundry());
+    // Startup must not touch a previous GUI session.
     app::start_host(&host, None);
     let state = host.state();
     assert!(!state.has_workspace());
     assert!(state.try_read(|_| ()).is_err());
     assert!(only_foundry().with_workspace(Runtime::new()).is_err());
     assert!(app::load_bundled_dump(&host).await.is_err());
-    let error = app::open_project_file(&host, "unused.metatorio".into())
-        .await
-        .err()
-        .unwrap();
-    assert!(error.contains("未挂载"), "{error}");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("valid.metatorio");
+    let source = br#"{"projects":[{"id":1,"name":"factory"}]}"#;
+    std::fs::write(&file, source).unwrap();
+    Runtime::new().load_document_file(&file).unwrap();
+    assert!(
+        app::open_project_file(&host, file.to_string_lossy().into_owned())
+            .await
+            .is_err()
+    );
+    assert!(!state.has_workspace());
+    assert_eq!(std::fs::read(&file).unwrap(), source);
     let new_project = metatorio_runtime::AppMessage::Application(
         metatorio_runtime::message::ApplicationAction::NewProject { name: "A".into() },
     );

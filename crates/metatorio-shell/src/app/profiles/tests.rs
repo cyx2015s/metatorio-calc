@@ -1,26 +1,10 @@
 use super::*;
+use crate::host::testing::in_dir;
 use metatorio_runtime::message::{ApplicationAction, HistoryAction, ProjectAction};
 use serde_json::json;
 
-struct TemporaryHost {
-    state: AppState,
-    dir: PathBuf,
-}
-impl Host for TemporaryHost {
-    fn state(&self) -> &AppState {
-        &self.state
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        self.dir.clone()
-    }
-    fn emit(&self, _: &str, _: serde_json::Value) {}
-}
-
 fn open(dir: &Path) -> Arc<dyn Host> {
-    let host: Arc<dyn Host> = Arc::new(TemporaryHost {
-        state: AppState::default(),
-        dir: dir.to_owned(),
-    });
+    let host = in_dir(AppState::default(), dir);
     restore_contexts(&host);
     host
 }
@@ -114,9 +98,10 @@ async fn duplicate_import_is_idempotent_and_rebinding_is_explicit_and_undoable()
     assert!(
         install_profile(&host, a.id.clone(), rules(&a.id))
             .await
-            .unwrap_err()
-            .contains("叠加")
+            .is_err()
     );
+    assert_eq!(list_contexts(state).contexts.len(), 2);
+    assert_eq!(pinned(), id);
     let bind = |id: &str| AppMessage::Project {
         project,
         action: ProjectAction::SetContext {
@@ -128,8 +113,15 @@ async fn duplicate_import_is_idempotent_and_rebinding_is_explicit_and_undoable()
     assert!(
         delete_registered_context(&host, a.id.clone())
             .await
-            .unwrap_err()
-            .contains("引用")
+            .is_err()
+    );
+    assert_eq!(pinned(), a.id);
+    assert!(path.join("data-raw-dump.json").is_file());
+    assert!(
+        list_contexts(state)
+            .contexts
+            .iter()
+            .any(|c| c.id == a.id && c.loaded)
     );
     for (action, expected) in [(HistoryAction::Undo, &id), (HistoryAction::Redo, &a.id)] {
         dispatch(&host, AppMessage::History(action)).await.unwrap();
@@ -196,13 +188,15 @@ async fn cache_content_and_manifest_are_checked_before_install_and_never_overwri
     let host = open(dir.path());
     let id = seed(&host).await;
     let raw = registered(&host, &id).join("data-raw-dump.json");
-    fs::write(&raw, b"{}").unwrap();
+    // The same valid prototypes in different bytes must not satisfy this registration.
+    let changed = [RAW, b" "].concat();
+    fs::write(&raw, &changed).unwrap();
     assert!(
         install_profile(&host, id.clone(), rules(&id))
             .await
-            .unwrap_err()
-            .contains("不匹配")
+            .is_err()
     );
+    assert_eq!(fs::read(&raw).unwrap(), changed);
     assert_eq!(list_contexts(host.state()).contexts.len(), 1);
     fs::write(&raw, RAW).unwrap();
     let a = install_profile(&host, id.clone(), rules(&id))
@@ -210,47 +204,50 @@ async fn cache_content_and_manifest_are_checked_before_install_and_never_overwri
         .unwrap();
     let variant = registered(&host, &a.id);
     let file = variant.join("context.json");
+    let dump = variant.join("data-raw-dump.json");
+    let manifest = fs::read(&file).unwrap();
+    let original = fs::read(&dump).unwrap();
     let mut meta = read_manifest(&file).unwrap();
     meta.profile = None;
     meta.created_at += 500;
-    write_manifest(&file, &meta).unwrap();
-    let restarted = open(dir.path());
-    assert_eq!(list_contexts(restarted.state()).active, None);
-    assert!(
-        ensure_context_loaded_offlock(restarted.state(), &a.id)
-            .await
-            .unwrap_err()
-            .contains("清单不匹配")
-    );
-    assert!(
-        install_profile(&restarted, id.clone(), rules(&id))
-            .await
-            .unwrap_err()
-            .contains("清单不匹配")
-    );
-    fs::write(variant.join("data-raw-dump.json"), RAW).unwrap();
-    assert!(
-        ensure_context_loaded_offlock(restarted.state(), &a.id)
-            .await
-            .unwrap_err()
-            .contains("不匹配")
-    );
-    assert!(
-        install_profile(&restarted, id.clone(), rules(&id))
-            .await
-            .unwrap_err()
-            .contains("未覆盖")
-    );
-    assert_eq!(fs::read(variant.join("data-raw-dump.json")).unwrap(), RAW);
-    assert!(
-        restarted
-            .state()
-            .runtime
-            .lock()
-            .unwrap()
-            .context_store_by_id(&a.id)
-            .is_none()
-    );
+    let incorrect = serde_json::to_vec(&meta).unwrap();
+    let mut altered = original.clone();
+    altered.push(b' ');
+    // Isolate the failures. A bad manifest must not mask unchecked dump content.
+    for (metadata, content, active) in [
+        (&incorrect, &original, None),
+        (&manifest, &altered, Some(&id)),
+    ] {
+        fs::write(&file, metadata).unwrap();
+        fs::write(&dump, content).unwrap();
+        let restarted = open(dir.path());
+        let state = restarted.state();
+        assert_eq!(list_contexts(state).active.as_ref(), active);
+        assert!(ensure_context_loaded_offlock(state, &a.id).await.is_err());
+        assert!(
+            install_profile(&restarted, id.clone(), rules(&id))
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(&file).unwrap(), *metadata);
+        assert_eq!(fs::read(&dump).unwrap(), *content);
+        assert!(
+            state
+                .runtime
+                .lock()
+                .unwrap()
+                .context_store_by_id(&a.id)
+                .is_none()
+        );
+        assert_eq!(list_contexts(state).active.as_ref(), active);
+    }
+    fs::write(&dump, original).unwrap();
+    let repaired = open(dir.path());
+    let restored = install_profile(&repaired, id.clone(), rules(&id))
+        .await
+        .unwrap();
+    assert_eq!(restored.id, a.id);
+    assert!(restored.loaded && !restored.active);
 }
 
 #[tokio::test]
@@ -350,13 +347,16 @@ async fn selecting_a_manifest_or_an_empty_model_cannot_switch_game_data() {
         br#"{"item":{},"name":"line"}"#,
     ] {
         fs::write(&path, raw).unwrap();
-        let error = load_dump(&host, path.to_string_lossy().into_owned())
-            .await
-            .unwrap_err();
-        assert!(error.contains("Factorio"), "{error}");
+        assert!(
+            load_dump(&host, path.to_string_lossy().into_owned())
+                .await
+                .is_err()
+        );
         let list = list_contexts(host.state());
         assert_eq!(list.active.as_ref(), Some(&id));
         assert_eq!(list.contexts.len(), 1);
+        assert_eq!(list.contexts[0].id, id);
+        assert!(list.contexts[0].loaded);
         assert!(!registered(&host, &context_id_of(raw)).exists());
     }
 }
@@ -456,10 +456,7 @@ end
     let open_compiler = || {
         let mut state = AppState::default();
         state.compilers = Ok(compilers.clone());
-        let host: Arc<dyn Host> = Arc::new(TemporaryHost {
-            state,
-            dir: dir.path().to_owned(),
-        });
+        let host = in_dir(state, dir.path());
         restore_contexts(&host);
         host
     };
@@ -480,7 +477,9 @@ end
                 PrototypeStore::load(&serde_json::from_slice(RAW).unwrap()).unwrap(),
             )
             .unwrap();
-        let error = preview_profile(state, base, &input, vec![]).unwrap_err();
-        assert!(error.contains("来源"), "{error}");
+        assert!(preview_profile(state, base, &input, vec![]).is_err());
+        state.runtime.lock().unwrap().remove_context(base);
+        let restored = preview_profile(state, base, &input, vec![]).unwrap();
+        assert_eq!(restored.into_rules().unwrap(), expected);
     }
 }

@@ -1,12 +1,14 @@
 //! A foreign crate owns both annotation types. There is no host-side
 //! branch for the extra dump field, the derived component or its reader.
+pub mod support;
+
 use ecs_app::{App, order::Node};
 use metatorio_data::{
     profile,
     store::{Annotation, CatalogBuilder, PrototypeStore},
 };
 use metatorio_runtime::analysis::inspection::{Findings, InspectionFact, Inspector, PointViewV1};
-use metatorio_runtime::factorio::CatalogPass;
+use metatorio_runtime::factorio::{self, CatalogPass};
 use metatorio_runtime::solve::Runtime;
 use metatorio_shell::{
     Host,
@@ -17,7 +19,7 @@ use metatorio_shell::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, OnceLock, Weak},
 };
 
@@ -76,24 +78,19 @@ impl Inspector for Derived {
     }
 }
 
-struct Local {
-    state: AppState,
-    root: PathBuf,
+// Keep the same production families as detached readers and the bundled
+// runtime when varying only the annotation passes and their settings.
+fn catalog_app() -> App {
+    App::new()
+        .add(loaders::install)
+        .add(factorio::install_game)
+        .add(factorio::processes::install_service)
+        .add(factorio::processes::install_providers)
 }
-impl Host for Local {
-    fn state(&self) -> &AppState {
-        &self.state
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        self.root.clone()
-    }
-    fn emit(&self, _: &str, _: Value) {}
-}
+
 fn open(root: &Path) -> Arc<dyn Host> {
     let reader = Arc::new(OnceLock::new());
-    let mut a = App::new()
-        .add(loaders::install)
-        .add(metatorio_runtime::factorio::install_game)
+    let mut a = catalog_app()
         .add(metatorio_factorio_browser::install)
         .add(metatorio_factorio_insights::equipment)
         .add(metatorio_factorio_insights::profile_trace);
@@ -111,10 +108,7 @@ fn open(root: &Path) -> Arc<dyn Host> {
     ));
     a.provide::<dyn Inspector>(Node::new("community.adjust", Box::new(Derived)));
     let state = AppState::with_extensions(Extensions::assemble(a).unwrap());
-    let host: Arc<dyn Host> = Arc::new(Local {
-        state,
-        root: root.to_owned(),
-    });
+    let host = support::in_dir(state, root);
     assert!(reader.set(Arc::downgrade(&host)).is_ok());
     app::restore_contexts(&host);
     host
@@ -158,9 +152,7 @@ fn configured(rating: u64) -> Extensions {
             b.attach(id, Adjusted(self.0))
         }
     }
-    let mut app = App::new()
-        .add(loaders::install)
-        .add(metatorio_runtime::factorio::install_game);
+    let mut app = catalog_app();
     app.provide::<dyn CatalogPass>(Node::new("factorio:rule-targets", Box::new(Adjust(rating))));
     app.provide::<dyn Inspector>(Node::new("community.adjust", Box::new(Derived)));
     Extensions::assemble(app).unwrap()
@@ -170,6 +162,28 @@ fn preloaded(store: PrototypeStore) -> Runtime {
     let mut rt = Runtime::new();
     rt.install_context("cached".into(), store).unwrap();
     rt
+}
+
+#[test]
+fn a_catalog_with_processes_disabled_cannot_supply_a_standard_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("game.json");
+    fs::write(&file, dump(7)).unwrap();
+    let disabled =
+        Extensions::assemble(App::new().add(loaders::install).add(factorio::install_game)).unwrap();
+    let loader = disabled.inspections.project_loader();
+    let (id, store) = app::load_context_dump_with(&file, None, loader.catalog_passes()).unwrap();
+    let mut original = Runtime::with_loader(loader);
+    original.install_context(id.clone(), store).unwrap();
+
+    // The same raw bytes work when compiled by the receiving installation.
+    let standard = || AppState::with_extensions(Extensions::assemble(catalog_app()).unwrap());
+    let err = standard()
+        .with_workspace(original)
+        .err()
+        .expect("the cached store has a different production installation");
+    assert!(err.contains(&id) && err.contains("生产方式"), "{err}");
+    standard().with_local_dump(&file, Some(&id), None).unwrap();
 }
 
 #[test]
@@ -208,11 +222,11 @@ fn embedding_checks_every_context_against_the_actual_installation() {
     let passes = first.inspections.catalog_passes().clone();
     let (_, old) = app::load_context_dump_with(&file, None, &passes).unwrap();
     drop(passes);
-    assert!(
-        AppState::with_extensions(configured(7))
-            .with_workspace(preloaded(old.clone()))
-            .is_err()
-    );
+    let err = AppState::with_extensions(configured(7))
+        .with_workspace(preloaded(old.clone()))
+        .err()
+        .expect("identical settings do not prove pass identity");
+    assert!(err.contains("factorio:rule-targets"), "{err}");
     let state = AppState::with_extensions(first)
         .with_workspace(preloaded(old.clone()))
         .unwrap();
@@ -238,7 +252,9 @@ fn embedding_checks_every_context_against_the_actual_installation() {
         .err()
         .unwrap();
     assert!(
-        err.contains("cached") && err.contains("CatalogPasses"),
+        err.contains("cached")
+            && err.contains("CatalogPasses")
+            && err.contains("factorio:rule-targets"),
         "{err}"
     );
 
@@ -261,12 +277,7 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
     let file = dir.path().join("profile.json");
     fs::write(&file, &projected).unwrap();
     let bare = PrototypeStore::load(&serde_json::from_slice(&projected).unwrap()).unwrap();
-    let no_passes = Extensions::assemble(
-        App::new()
-            .add(loaders::install)
-            .add(metatorio_runtime::factorio::install_game),
-    )
-    .unwrap();
+    let no_passes = Extensions::assemble(catalog_app()).unwrap();
     AppState::with_extensions(no_passes)
         .with_workspace(preloaded(bare.clone()))
         .unwrap();
@@ -280,11 +291,11 @@ fn detached_profiles_require_a_real_trace_only_when_requested() {
     let fake = configured(7);
     let (_, untraced) =
         app::load_context_dump_with(&file, None, fake.inspections.catalog_passes()).unwrap();
-    assert!(
-        AppState::with_extensions(builtin())
-            .with_workspace(preloaded(untraced))
-            .is_err()
-    );
+    let err = AppState::with_extensions(builtin())
+        .with_workspace(preloaded(untraced))
+        .err()
+        .expect("a matching pass name is not a trace receipt");
+    assert!(err.contains("factorio:rule-targets"), "{err}");
     // A detached reader has no implicit product. A bare catalog must not
     // masquerade as an annotated one, even when loaded from the same bytes.
     let (id, detached) = app::load_context_dump(&file, None).unwrap();
@@ -444,7 +455,10 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
         .inspections
         .inspect_run(&mut run)
         .unwrap_err();
-    assert!(error.contains("CatalogPasses"), "{error}");
+    assert!(
+        error.contains("CatalogPasses") && error.contains("factorio:rule-targets"),
+        "{error}"
+    );
     assert_eq!(serde_json::to_value(run.report()).unwrap(), before);
 
     let offline = app::offline::analyze(metatorio_bundle::BUNDLED, &source, &data, query)

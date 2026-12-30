@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::DEMO_DUMP;
+use crate::host::testing::NoEffects as MemoryHost;
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
@@ -7,25 +8,12 @@ use metatorio_runtime::{
     UniverseId,
 };
 use serde_json::{Value, json};
-use std::path::PathBuf;
 
 mod environment;
 mod located;
 
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
-struct MemoryHost(AppState);
-impl Host for MemoryHost {
-    fn state(&self) -> &AppState {
-        &self.0
-    }
-    fn app_data_dir(&self) -> PathBuf {
-        panic!("previews must not write files")
-    }
-    fn emit(&self, _: &str, _: Value) {
-        panic!("previews must not emit events")
-    }
-}
 
 fn at(host: &Arc<dyn Host>, scope: impl Into<AnalysisScope>, revision: u64) -> PreviewRequest {
     PreviewRequest {

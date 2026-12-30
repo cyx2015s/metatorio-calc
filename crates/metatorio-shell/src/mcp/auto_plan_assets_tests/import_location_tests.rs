@@ -143,24 +143,31 @@ impl Configuration {
 
 #[cfg(feature = "highs")]
 fn report_file(label: &str, offset: usize) -> std::fs::File {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../local/auto-plan-{label}-{offset}.jsonl"));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Keep each manual run, including partial reports from a failed sweep.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, path) = tempfile::Builder::new()
+        .prefix(&format!("auto-plan-{label}-{offset}-"))
+        .suffix(".jsonl")
+        .tempfile_in(dir)
+        .unwrap()
+        .keep()
+        .unwrap();
     eprintln!("report: {}", path.display());
-    std::fs::File::create(path).unwrap()
+    file
 }
 
 #[cfg(feature = "highs")]
 struct CaseOutcome {
     cost: Option<f64>,
-    internal_error: bool,
+    uncertified: bool,
 }
 
 #[cfg(feature = "highs")]
 async fn run_case(
     item: &ImportTarget,
     config: &Configuration,
-    output: &mut std::fs::File,
+    output: &mut impl Write,
 ) -> CaseOutcome {
     let mcp = handler(item.asset);
     let args = config.arguments(item);
@@ -171,28 +178,33 @@ async fn run_case(
     );
     let ids = start(&mcp, args.clone()).await;
     let state = finish(&mcp, &ids).await;
-    let result = &state["auto_plan"]["result"];
-    let failure_kind = if state["auto_plan"]["status"] == "done" {
-        Value::Null
-    } else if state["auto_plan"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("内部错误")
-    {
-        json!("solver-error")
+    let plan = &state["auto_plan"];
+    let result = &plan["result"];
+    let diagnostic = &plan["diagnostic"];
+    // A search limit or backend failure gives no proof of infeasibility.
+    let solved = plan["status"] == "done";
+    let infeasible = plan["status"] == "failed"
+        && plan["changed"] == false
+        && diagnostic["code"] == "auto-plan-not-solved"
+        && diagnostic["reason"] == "infeasible";
+    let failure_kind = if solved {
+        None
+    } else if infeasible {
+        Some("infeasible")
     } else {
-        json!("infeasible")
+        Some("solver-error")
     };
     // Flush the terminal state BEFORE asserting, so the failing case survives
     // even a panic in feasibility verification.
     let row = json!({"asset":item.asset,"kind":item.kind,"item":item.item,"planet":item.planet,
         "major_quality":config.major,"target_quality":config.target,"use_best_modules":config.best,
         "layout":config.layout,"arguments":args,"elapsed_ms":begun.elapsed().as_millis(),
-        "status":state["auto_plan"]["status"],"error":state["auto_plan"]["error"],"failure_kind":failure_kind,
+        "status":plan["status"],"changed":plan["changed"],"error":plan["error"],
+        "diagnostic":diagnostic,"failure_kind":failure_kind,
         "cost":result["status"]["cost"],"report":result["report"]});
     writeln!(output, "{row}").unwrap();
     output.flush().unwrap();
-    if state["auto_plan"]["status"] == "done" {
+    if solved {
         let cost = assert_solved(&mcp, &ids, &state);
         let runtime = mcp.host.state().runtime.lock().unwrap();
         let project = runtime
@@ -235,19 +247,16 @@ async fn run_case(
         );
         CaseOutcome {
             cost: Some(cost),
-            internal_error: false,
+            uncertified: false,
         }
     } else {
-        assert_eq!(state["auto_plan"]["status"], "failed");
-        let error = state["auto_plan"]["error"].as_str().unwrap();
-        assert!(!error.is_empty());
-        assert!(
-            error.starts_with("自动规划未求解："),
-            "infrastructure error must not be counted as an infeasible target: {error}"
-        );
+        assert_eq!(plan["status"], "failed");
+        assert_eq!(plan["changed"], false, "{plan}");
+        assert_eq!(plan["error"], diagnostic["message"]);
+        assert!(plan["error"].as_str().is_some_and(|s| !s.is_empty()));
         CaseOutcome {
             cost: None,
-            internal_error: error.contains("内部错误"),
+            uncertified: !infeasible,
         }
     }
 }
@@ -271,7 +280,7 @@ pub(super) async fn run_import_location_sweep() {
         let outcome = run_case(item, &config, &mut output).await;
         let cost = outcome.cost;
         solved += usize::from(cost.is_some());
-        if outcome.internal_error || (cost.is_none() && !needs_remote_biter_eggs(item)) {
+        if outcome.uncertified || (cost.is_none() && !needs_remote_biter_eggs(item)) {
             unexpected.push(format!("{}/{}/{}", item.asset, item.planet, item.item));
         }
         tested += 1;
@@ -358,9 +367,9 @@ async fn stress_import_location_quality_matrix() {
             let cost = outcome.cost;
             solved += usize::from(cost.is_some());
             tested += 1;
-            if outcome.internal_error {
+            if outcome.uncertified {
                 unexpected.push(format!(
-                    "{}/{}/{}: solver internal error under {config:?}",
+                    "{}/{}/{}: uncertified outcome under {config:?}",
                     item.asset, item.planet, item.item
                 ));
             }
@@ -410,7 +419,7 @@ async fn standard_beacon_regression(item_name: &str, best: bool) {
         .iter()
         .find(|t| t.asset == BASE && t.item == item_name)
         .unwrap();
-    let mut output = report_file(&format!("regression-{item_name}"), 0);
+    let mut output = Vec::new();
     let config = Configuration {
         major: "normal",
         target: "normal",
@@ -419,7 +428,8 @@ async fn standard_beacon_regression(item_name: &str, best: bool) {
     };
     assert!(
         run_case(item, &config, &mut output).await.cost.is_some(),
-        "locally feasible normal target failed with the standard 8/8/16 beacon layout: {item_name}, best={best}"
+        "standard beacon regression for {item_name}, best={best}: {}",
+        String::from_utf8_lossy(&output)
     );
 }
 
@@ -445,7 +455,7 @@ async fn specialty_smoke_internal_errors_have_certified_outcomes() {
         }
     }
     cases.push((BASE, "yumako-seed", "legendary", true));
-    let mut internal_errors = Vec::new();
+    let mut uncertified = Vec::new();
     for (asset, name, target, best) in cases {
         let item = import_targets()
             .iter()
@@ -458,13 +468,13 @@ async fn specialty_smoke_internal_errors_have_certified_outcomes() {
             layout: 0,
         };
         let outcome = run_case(item, &config, &mut output).await;
-        if outcome.internal_error {
-            internal_errors.push(format!("{name}, {config:?}"));
+        if outcome.uncertified {
+            uncertified.push(format!("{name}, {config:?}"));
         }
     }
     assert!(
-        internal_errors.is_empty(),
-        "uncertified specialty outcomes: {internal_errors:?}"
+        uncertified.is_empty(),
+        "uncertified specialty outcomes: {uncertified:?}"
     );
 }
 
@@ -478,7 +488,7 @@ async fn modded_stack_inserter_quality_solver_regression() {
         .find(|t| t.asset == MODDED && t.item == "stack-inserter")
         .unwrap();
     let mut output = report_file("specialty-modded-stack", 0);
-    let mut internal_errors = Vec::new();
+    let mut uncertified = Vec::new();
     for target in ["rare", "epic", "legendary"] {
         for best in [false, true] {
             let config = Configuration {
@@ -487,14 +497,14 @@ async fn modded_stack_inserter_quality_solver_regression() {
                 best,
                 layout: 0,
             };
-            if run_case(item, &config, &mut output).await.internal_error {
-                internal_errors.push(format!("{config:?}"));
+            if run_case(item, &config, &mut output).await.uncertified {
+                uncertified.push(format!("{config:?}"));
             }
         }
     }
     assert!(
-        internal_errors.is_empty(),
-        "uncertified modded stack outcomes: {internal_errors:?}"
+        uncertified.is_empty(),
+        "uncertified modded stack outcomes: {uncertified:?}"
     );
 }
 
@@ -521,10 +531,17 @@ async fn fulgora_strict_quality_comparison() {
     let _permit = GATE.acquire().await.unwrap();
     let template: AppDocument =
         serde_json::from_str(include_str!("fixtures/fulgora-strict-quality.json")).unwrap();
+    let qualities = ["normal", "legendary", "uncommon", "mixed"];
+    let requested = std::env::var("FULGORA_TEST_QUALITY").ok();
+    if let Some(quality) = requested.as_deref() {
+        assert!(
+            qualities.contains(&quality),
+            "unknown Fulgora quality: {quality}"
+        );
+    }
     let label =
         std::env::var("FULGORA_TEST_REPORT").unwrap_or_else(|_| "fulgora-strict-quality".into());
     let mut output = report_file(&label, 0);
-    let requested = std::env::var("FULGORA_TEST_QUALITY").ok();
     let context = if let Some(path) = std::env::var_os("FULGORA_CONTEXT_DUMP") {
         let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         PrototypeStore::load(&dump).unwrap()
@@ -532,7 +549,7 @@ async fn fulgora_strict_quality_comparison() {
         store(BASE).clone()
     };
     let mut failed = Vec::new();
-    for quality in ["normal", "legendary", "uncommon", "mixed"] {
+    for quality in qualities {
         if requested.as_deref().is_some_and(|wanted| wanted != quality) {
             continue;
         }
@@ -584,6 +601,7 @@ async fn fulgora_strict_quality_comparison() {
 #[tokio::test]
 async fn legendary_machines_do_not_supply_missing_product_quality() {
     let _permit = GATE.acquire().await.unwrap();
+    let mut report = Vec::new();
     for name in [
         "metallurgic-science-pack",
         "agricultural-science-pack",
@@ -600,29 +618,21 @@ async fn legendary_machines_do_not_supply_missing_product_quality() {
                 best: false,
                 layout: 0,
             };
-            let mcp = handler(BASE);
-            let ids = start(&mcp, config.arguments(item)).await;
-            let state = finish(&mcp, &ids).await;
-            assert_eq!(
-                state["auto_plan"]["status"], "failed",
-                "machines upgraded product quality without a quality source: {name}/{quality}"
-            );
-            let failure = &state["auto_plan"];
-            assert_eq!(failure["changed"], false);
-            let diagnostic = &failure["diagnostic"];
-            assert_eq!(diagnostic["code"], "auto-plan-not-solved");
-            assert_eq!(
-                diagnostic["reason"], "infeasible",
-                "expected infeasibility, not an internal error: {state}"
-            );
-            assert_eq!(failure["error"], diagnostic["message"]);
+            let outcome = run_case(item, &config, &mut report).await;
             assert!(
-                failure["error"]
-                    .as_str()
-                    .is_some_and(|e| e.contains("无可行解")),
-                "expected an actionable infeasibility message: {state}"
+                outcome.cost.is_none() && !outcome.uncertified,
+                "expected infeasibility without a quality source for {name}/{quality}: {}",
+                String::from_utf8_lossy(&report)
             );
         }
+    }
+    let report = String::from_utf8(report).unwrap();
+    assert_eq!(report.lines().count(), 6);
+    for line in report.lines() {
+        let failure: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(failure["failure_kind"], "infeasible");
+        assert_eq!(failure["diagnostic"]["code"], "auto-plan-not-solved");
+        assert_eq!(failure["diagnostic"]["reason"], "infeasible");
     }
 }
 

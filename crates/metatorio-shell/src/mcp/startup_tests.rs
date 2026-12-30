@@ -1,20 +1,10 @@
 use super::*;
+use crate::host::testing::memory;
 use rmcp::{
     RoleServer,
     model::{CallToolRequestParams, NumberOrString},
     service::{RequestContext, serve_directly},
 };
-
-struct NoDisk(AppState);
-impl Host for NoDisk {
-    fn state(&self) -> &AppState {
-        &self.0
-    }
-    fn app_data_dir(&self) -> std::path::PathBuf {
-        panic!("independent tools must not restore a desktop catalog")
-    }
-    fn emit(&self, _: &str, _: serde_json::Value) {}
-}
 
 fn config(names: &[&str]) -> ServerConfig {
     ServerConfig {
@@ -47,9 +37,7 @@ fn only_self_contained_tools_skip_headless_workspace_startup() {
         ],
     ] {
         let config = config(names);
-        let host: Arc<dyn Host> = Arc::new(NoDisk(
-            config.headless_state(metatorio_bundle::BUNDLED).unwrap(),
-        ));
+        let host = memory(config.headless_state(metatorio_bundle::BUNDLED).unwrap());
         assert!(!host.state().has_workspace());
         crate::app::start_host(&host, None);
         let handler = MetatorioMcp::configured(host, &config.tools).unwrap();
@@ -91,7 +79,7 @@ fn a_missing_adapter_group_is_distinct_from_a_failed_catalog() {
         .headless_state(metatorio_bundle::BUNDLED)
         .unwrap();
     assert!(!absent.has_activity_tools());
-    let host: Arc<dyn Host> = Arc::new(NoDisk(absent));
+    let host = memory(absent);
     let handler = MetatorioMcp::configured(host.clone(), &[]).unwrap();
     assert!(handler.get_tool("evaluate_activity_catalog").is_none());
     assert!(MetatorioMcp::configured(host, &request).is_err());
@@ -102,15 +90,13 @@ fn a_missing_adapter_group_is_distinct_from_a_failed_catalog() {
         failed.activity_providers().err().as_deref(),
         Some("bad adapter")
     );
-    let handler = MetatorioMcp::configured(Arc::new(NoDisk(failed)), &request).unwrap();
+    let handler = MetatorioMcp::configured(memory(failed), &request).unwrap();
     assert!(handler.get_tool("evaluate_activity_catalog").is_some());
 }
 
 #[tokio::test]
 async fn tool_selection_is_per_server_for_discovery_and_invocation() {
-    let host: Arc<dyn Host> = Arc::new(NoDisk(AppState::with_extensions(
-        metatorio_bundle::BUNDLED.install().unwrap(),
-    )));
+    let host = memory(AppState::default());
     let game = MetatorioMcp::configured(host.clone(), &["game_capabilities".into()]).unwrap();
     let live = MetatorioMcp::configured(host.clone(), &["list_contexts".into()]).unwrap();
     let all = MetatorioMcp::configured(host, &[]).unwrap();
@@ -160,9 +146,9 @@ fn installed_games_do_not_require_a_live_editor_or_its_lock() {
         assert!(result.unwrap().unwrap().same_instance(&games));
     });
 
-    let host: Arc<dyn Host> = Arc::new(NoDisk(AppState::without_workspace(
+    let host = memory(AppState::without_workspace(
         metatorio_bundle::BUNDLED.install().unwrap(),
-    )));
+    ));
     let tools = MetatorioMcp::configured(host.clone(), &[]).unwrap();
     assert!(tools.get_tool("evaluate_game").is_some());
     assert!(tools.get_tool("activity_loaders").is_some());
@@ -177,7 +163,7 @@ fn installed_games_do_not_require_a_live_editor_or_its_lock() {
 #[test]
 fn game_only_host_advertises_only_its_document_tools() {
     let games = metatorio_bundle::BUNDLED.install().unwrap().games().clone();
-    let host: Arc<dyn Host> = Arc::new(NoDisk(AppState::games_only(games)));
+    let host = memory(AppState::games_only(games));
     let service = MetatorioMcp::configured(host.clone(), &[]).unwrap();
     for tool in [
         "evaluate_game",
@@ -218,7 +204,7 @@ async fn copy_game_document_uses_the_same_writer_as_a_session_without_an_editor(
         )
         .unwrap();
     let expected = session.save().unwrap();
-    let host: Arc<dyn Host> = Arc::new(NoDisk(AppState::games_only(games)));
+    let host = memory(AppState::games_only(games));
     let service = MetatorioMcp::configured(host, &["copy_game_document".into()]).unwrap();
     let call = |encoded: &str| {
         Parameters(

@@ -3314,7 +3314,21 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
 }
 
 #[cfg(test)]
+fn disk_name(path: &Path) -> String {
+    let mut runtime = Runtime::new();
+    runtime.load_document_file(path).unwrap();
+    runtime
+        .state()
+        .project_rows()
+        .next()
+        .unwrap()
+        .name()
+        .to_owned()
+}
+
+#[cfg(test)]
 mod tests {
+    use crate::host::testing::{FileHost, NoDisk, memory};
     #[cfg(feature = "highs")]
     use metatorio_runtime::message::TableAction;
     use metatorio_runtime::message::{
@@ -3397,11 +3411,7 @@ mod tests {
     #[tokio::test]
     async fn desktop_history_checks_the_shared_stack_even_when_no_project_is_open() {
         use metatorio_runtime::message::HistoryAction::{Redo, Undo};
-        let dir = tempfile::tempdir().unwrap();
-        let host: Arc<dyn Host> = Arc::new(FileHost {
-            state: AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()),
-            dir: dir.path().to_owned(),
-        });
+        let host = memory(AppState::default());
         let add = |name: &str| {
             AppMessage::Application(ApplicationAction::NewProject { name: name.into() })
         };
@@ -3500,10 +3510,7 @@ mod tests {
         };
         let state = AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap());
         *state.runtime.lock().unwrap() = Runtime::from_document(doc()).unwrap();
-        let host: Arc<dyn Host> = Arc::new(FileHost {
-            state,
-            dir: PathBuf::new(),
-        });
+        let host = memory(state);
         let read = |guard| effective_quality_limit(&host, guard, scope);
         let guard = || {
             host.state()
@@ -3620,12 +3627,9 @@ mod tests {
             })
             .unwrap();
         let fresh = runtime.edit_guard(project).unwrap();
-        let file = Arc::new(FileHost {
-            state: AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()),
-            dir: PathBuf::new(),
-        });
-        *file.state.runtime.lock().unwrap() = runtime;
-        let host: Arc<dyn Host> = file.clone();
+        let host = memory(AppState::default());
+        let state = host.state();
+        *state.runtime.lock().unwrap() = runtime;
         let message = || AppMessage::Settings {
             project,
             target: None,
@@ -3648,7 +3652,7 @@ mod tests {
             "stale-edit"
         );
         assert_eq!(
-            file.state.runtime.lock().unwrap().state().revision(),
+            state.runtime.lock().unwrap().state().revision(),
             fresh.revision
         );
         // Occupy the only worker. Dispatch must release the editor before
@@ -3664,7 +3668,7 @@ mod tests {
         })
         .await;
         assert_eq!(
-            file.state.runtime.try_lock().unwrap().state().revision(),
+            state.runtime.try_lock().unwrap().state().revision(),
             fresh.revision
         );
         drop(pending);
@@ -3672,7 +3676,7 @@ mod tests {
         worker.await.unwrap().unwrap();
         tokio::task::spawn_blocking(|| ()).await.unwrap();
         assert_eq!(
-            file.state.runtime.try_lock().unwrap().state().revision(),
+            state.runtime.try_lock().unwrap().state().revision(),
             fresh.revision
         );
         let done = dispatch_edit(&host, Some(fresh), message()).await.unwrap();
@@ -3683,7 +3687,7 @@ mod tests {
             "must share the plugin payload"
         );
         assert_eq!(
-            file.state
+            state
                 .runtime
                 .lock()
                 .unwrap()
@@ -3827,32 +3831,10 @@ mod tests {
         assert!(d.get("module_slots_by_quality").is_none());
     }
 
-    struct FileHost {
-        state: AppState,
-        dir: PathBuf,
-    }
-    impl Host for FileHost {
-        fn state(&self) -> &AppState {
-            &self.state
-        }
-        fn app_data_dir(&self) -> PathBuf {
-            self.dir.clone()
-        }
-        fn emit(&self, _: &str, _: serde_json::Value) {}
-    }
     fn file_host() -> Arc<FileHost> {
-        let dir = std::env::temp_dir().join(format!(
-            "metatorio-file-open-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
         Arc::new(FileHost {
             state: AppState::default(),
-            dir,
+            dir: tempfile::tempdir().unwrap(),
         })
     }
     #[cfg(any(feature = "highs", feature = "microlp"))]
@@ -3913,10 +3895,7 @@ mod tests {
         runtime.set_active_context(Some("other".into()));
         assert!(runtime.context_generation(project).is_none());
         *state.runtime.lock().unwrap() = runtime;
-        let host: Arc<dyn Host> = Arc::new(FileHost {
-            state,
-            dir: dir.path().to_owned(),
-        });
+        let host = crate::host::testing::in_dir(state, dir.path());
         let (ScopedSolution::Factory(result), read) =
             solve_tracked(&host, host.state(), project, factory.into(), &mut None)
                 .await
@@ -4027,8 +4006,8 @@ mod tests {
             ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, ProjectDocument, TargetId,
         };
 
-        let file = file_host();
-        let host: Arc<dyn Host> = file.clone();
+        let host = memory(AppState::default());
+        let state = host.state();
         let project = ProjectId(1);
         let factory = FactoryId(2);
         let flow = DualVar::Item(IdWithQuality::new("ore", "normal"));
@@ -4061,7 +4040,7 @@ mod tests {
         }))
         .unwrap();
         runtime.install_context("test".into(), store).unwrap();
-        *file.state.runtime.lock().unwrap() = runtime;
+        *state.runtime.lock().unwrap() = runtime;
         let request = AnalysisRequest {
             project,
             scope: AnalysisScope::Factory(factory),
@@ -4077,12 +4056,12 @@ mod tests {
         let preview = |id: &str| analyze_factory(&host, id.into(), request.clone());
         preview("old").await.unwrap();
         assert!(preview("old").await.is_err());
-        let frame = || file.state.runtime.lock().unwrap().state().read_snapshot();
+        let frame = || state.runtime.lock().unwrap().state().read_snapshot();
         assert_eq!(frame().export_document(), original);
-        cancel_analysis(&file.state, "old").unwrap();
+        cancel_analysis(state, "old").unwrap();
         assert!(apply_frontier(&host, "old", 0, None).await.is_err());
         preview("old").await.unwrap();
-        file.state
+        state
             .runtime
             .lock()
             .unwrap()
@@ -4092,12 +4071,10 @@ mod tests {
                 action: SettingAction::replace::<fields::IgnoreSurfaceConditions>(true),
             })
             .unwrap();
-        assert!(
-            apply_frontier(&host, "old", 0, Some(vec![]))
-                .await
-                .unwrap_err()
-                .contains("变化")
-        );
+        let edited = frame();
+        assert!(apply_frontier(&host, "old", 0, Some(vec![])).await.is_err());
+        assert_eq!(frame().export_document(), edited.export_document());
+        assert!(inspect_frontier(state, "old", 0).is_err());
         assert!(
             frame()
                 .scope(project, AnalysisScope::Factory(factory))
@@ -4107,13 +4084,10 @@ mod tests {
         );
         preview("chosen").await.unwrap();
         assert_eq!(
-            inspect_frontier(&file.state, "chosen", 0)
-                .unwrap()
-                .supplies
-                .len(),
+            inspect_frontier(state, "chosen", 0).unwrap().supplies.len(),
             1
         );
-        assert!(inspect_frontier(&file.state, "chosen", 1).is_err());
+        assert!(inspect_frontier(state, "chosen", 1).is_err());
         assert!(apply_frontier(&host, "chosen", 1, None).await.is_err());
         assert!(
             apply_frontier(&host, "chosen", 0, Some(vec![]))
@@ -4122,7 +4096,7 @@ mod tests {
                 .changed
         );
         assert!(apply_frontier(&host, "chosen", 0, None).await.is_err());
-        assert!(inspect_frontier(&file.state, "chosen", 0).is_err());
+        assert!(inspect_frontier(state, "chosen", 0).is_err());
         assert_eq!(
             frame()
                 .scope(project, AnalysisScope::Factory(factory))
@@ -4138,12 +4112,10 @@ mod tests {
         assert!(
             apply_frontier(&host, "late", 0, Some(vec![]))
                 .await
-                .unwrap_err()
-                .contains("预算已被其他操作修改")
+                .is_err()
         );
         assert_eq!(frame().export_document(), current.export_document());
-        assert!(inspect_frontier(&file.state, "late", 0).is_err());
-        std::fs::remove_dir_all(&file.dir).unwrap();
+        assert!(inspect_frontier(state, "late", 0).is_err());
     }
 
     #[test]
@@ -4154,25 +4126,20 @@ mod tests {
 
         let project = ProjectId(1);
         let universe = UniverseId(2);
-        let host: Arc<dyn Host> = Arc::new(FileHost {
-            state: AppState::with_extensions(metatorio_bundle::BUNDLED.install().unwrap()),
-            dir: std::env::temp_dir(),
-        });
-        let mut runtime = Runtime::from_document(
-            serde_json::from_value(json!({
-                "projects":[{"id":1,"context_id":"demo","universes":[{"id":2,
-                    "overrides":[{"field":"all_accessible","value":true}],
-                    "mechanics":[{"id":3,"enabled":false,"mechanic":{
-                        "type":"local","location":{"kind":"planet","name":"home"},
-                        "mechanic":{"type":"recipe",
-                            "recipe":IdWithQuality::from("iron-gear-wheel"),
-                            "machine":IdWithQuality::from("assembling-machine-1")}
-                    }}]
-                }]}]
-            }))
-            .unwrap(),
-        )
+        let host = memory(AppState::default());
+        let projects = serde_json::from_value(json!([{
+            "id":1,"context_id":"demo","universes":[{"id":2,
+                "overrides":[{"field":"all_accessible","value":true}],
+                "mechanics":[{"id":3,"enabled":false,"mechanic":{
+                    "type":"local","location":{"kind":"planet","name":"home"},
+                    "mechanic":{"type":"recipe",
+                        "recipe":IdWithQuality::from("iron-gear-wheel"),
+                        "machine":IdWithQuality::from("assembling-machine-1")}
+                }}]
+            }]
+        }]))
         .unwrap();
+        let mut runtime = Runtime::from_document(AppDocument::from_projects(projects)).unwrap();
         let mut dump: serde_json::Value = serde_json::from_str(DEMO_DUMP).unwrap();
         dump["planet"] = json!({"home":{}});
         runtime
@@ -4268,9 +4235,8 @@ mod tests {
 
     #[test]
     fn snapshot_accessibility_is_published_only_after_current_success() {
-        let host = FileHost {
+        let host = NoDisk {
             state: AppState::default(),
-            dir: std::env::temp_dir(),
         };
         let store = || PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap();
         let (project, snapshot) = {
@@ -4380,7 +4346,7 @@ mod tests {
                 &self.file.state
             }
             fn app_data_dir(&self) -> PathBuf {
-                self.file.dir.clone()
+                self.file.app_data_dir()
             }
             fn emit(&self, event: &str, payload: serde_json::Value) {
                 self.observations.lock().unwrap().push((
@@ -4401,7 +4367,7 @@ mod tests {
                 .created
                 .projects[0]
         };
-        let destination = file.dir.join("saved.metatorio");
+        let destination = file.dir.path().join("saved.metatorio");
         let app: Arc<dyn Host> = file.clone();
         prepare_test_destination(&app, project, &destination).await;
         let observed = Arc::new(ObservedHost {
@@ -4428,13 +4394,7 @@ mod tests {
             .expect("edit must be published without waiting for side effects");
         assert!(!event.2, "notification must precede persistence");
         assert_eq!(event.1, serde_json::json!(result.revision));
-        assert!(destination.exists());
-        assert!(
-            std::fs::read_to_string(&destination)
-                .unwrap()
-                .contains("after")
-        );
-        std::fs::remove_dir_all(&file.dir).unwrap();
+        assert_eq!(disk_name(&destination), "after");
     }
 
     #[tokio::test]
@@ -4452,7 +4412,7 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        let file = host.dir.join("中文 空格.metatorio");
+        let file = host.dir.path().join("中文 空格.metatorio");
         let document = AppDocument {
             projects: vec![fixture_project(1)],
             ..Default::default()
@@ -4496,7 +4456,7 @@ mod tests {
             );
             assert!(runtime.state().dirty_projects().contains(&project));
         }
-        let alias = host.dir.join(".").join("中文 空格.metatorio");
+        let alias = host.dir.path().join(".").join("中文 空格.metatorio");
         let repeated = open_project_file(&app, alias.to_string_lossy().into())
             .await
             .unwrap();
@@ -4513,13 +4473,13 @@ mod tests {
                 .name(),
             "unsaved edit"
         );
-        std::fs::remove_dir_all(&host.dir).unwrap();
+        assert_eq!(disk_name(&file), document.projects[0].name);
     }
 
     #[tokio::test]
     async fn collection_imports_have_no_unsafe_single_project_save_destination() {
         let host = file_host();
-        let file = host.dir.join("collection.json");
+        let file = host.dir.path().join("collection.json");
         std::fs::write(
             &file,
             serde_json::to_vec(&AppDocument {
@@ -4541,7 +4501,6 @@ mod tests {
                 .all(|project| project_save_path(&host.state, *project).is_none())
         );
         assert!(open_project_file(&app, result.path).await.unwrap().reused);
-        std::fs::remove_dir_all(&host.dir).unwrap();
     }
 
     #[tokio::test]
@@ -4555,7 +4514,7 @@ mod tests {
             r#"{"projects":[{"id":1,"id":2}]}"#,
             r#"{"schema_version":999,"projects":[{}]}"#,
         ] {
-            let file = host.dir.join("invalid.metatorio");
+            let file = host.dir.path().join("invalid.metatorio");
             std::fs::write(&file, content).unwrap();
             let error = open_project_file(&app, file.to_string_lossy().into())
                 .await
@@ -4574,25 +4533,41 @@ mod tests {
         }
         let error = open_project_file(
             &app,
-            host.dir.join("missing.metatorio").to_string_lossy().into(),
+            host.dir
+                .path()
+                .join("missing.metatorio")
+                .to_string_lossy()
+                .into(),
         )
         .await
         .unwrap_err();
         assert!(error.contains("missing.metatorio"));
-        let error = open_project_file(&app, host.dir.to_string_lossy().into())
+        let error = open_project_file(&app, host.dir.path().to_string_lossy().into())
             .await
             .unwrap_err();
-        assert!(error.contains("读取工程"));
-        std::fs::remove_dir_all(&host.dir).unwrap();
+        assert!(
+            error.contains(host.dir.path().file_name().unwrap().to_str().unwrap()),
+            "{error}"
+        );
+        assert!(
+            host.state
+                .runtime
+                .lock()
+                .unwrap()
+                .state()
+                .project_rows()
+                .next()
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn auto_pair_recipe_and_reject_explicit_wrong_machine_in_both_factory_modes() {
         for universe_mode in [false, true] {
-            let concrete = file_host();
-            let app: Arc<dyn Host> = concrete.clone();
+            let app = memory(AppState::default());
+            let state = app.state();
             let (project, target, mechanic) = {
-                let mut runtime = concrete.state.runtime.lock().unwrap();
+                let mut runtime = state.runtime.lock().unwrap();
                 let dump = serde_json::from_str(include_str!(
                     "../../metatorio-data/tests/fixtures/ammonia-fluid-smelting.json"
                 ))
@@ -4663,7 +4638,7 @@ mod tests {
                     .mechanics[0];
                 (project, target, mechanic)
             };
-            let empty = preview_request(app.state(), project, target);
+            let empty = preview_request(state, project, target);
             let role = metatorio_runtime::PrototypeRole::Machine;
             let field = metatorio_runtime::validate::MechanicPicker::Prototype(role);
             let location = universe_mode.then(|| metatorio_core::Location::planet("nauvis"));
@@ -4710,7 +4685,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(preview.configuration.machine.unwrap().id, "blast-furnace");
-            let now = preview_request(app.state(), project, target);
+            let now = preview_request(state, project, target);
             assert_eq!(empty.revision, now.revision);
             for (edit, valid) in [
                 (
@@ -4737,7 +4712,7 @@ mod tests {
                             .await
                             .is_err()
                     );
-                    let current = preview_request(app.state(), project, target);
+                    let current = preview_request(state, project, target);
                     let offered =
                         mechanic_options(&app, current, PickerTarget::Row(mechanic), machine)
                             .await
@@ -4752,15 +4727,9 @@ mod tests {
                         })
                     );
                 }
-                let before = concrete
-                    .state
-                    .runtime
-                    .lock()
-                    .unwrap()
-                    .state()
-                    .read_snapshot();
+                let before = state.runtime.lock().unwrap().state().read_snapshot();
                 let result = dispatch(&app, serde_json::from_value(message).unwrap()).await;
-                let runtime = concrete.state.runtime.lock().unwrap();
+                let runtime = state.runtime.lock().unwrap();
                 if valid {
                     assert!(result.unwrap().changed);
                 } else {
@@ -4781,7 +4750,6 @@ mod tests {
                 );
                 assert_eq!(selected.machine.unwrap().id, "blast-furnace");
             }
-            std::fs::remove_dir_all(&concrete.dir).unwrap();
         }
     }
 
@@ -4789,7 +4757,7 @@ mod tests {
     async fn concurrent_file_opens_are_deduplicated_and_save_as_updates_origin() {
         let host = file_host();
         let app: Arc<dyn Host> = host.clone();
-        let file = host.dir.join("p.metatorio");
+        let file = host.dir.path().join("p.metatorio");
         std::fs::write(
             &file,
             serde_json::to_vec(&AppDocument {
@@ -4807,7 +4775,7 @@ mod tests {
         let (a, b) = (a.unwrap(), b.unwrap());
         assert_eq!(a.projects, b.projects);
         assert_ne!(a.reused, b.reused);
-        let new_file = host.dir.join("saved-as.metatorio");
+        let new_file = host.dir.path().join("saved-as.metatorio");
         persist_project(
             &app,
             a.projects[0],
@@ -4822,7 +4790,7 @@ mod tests {
                 .reused
         );
         assert!(!open_project_file(&app, path).await.unwrap().reused);
-        std::fs::remove_dir_all(&host.dir).unwrap();
+        assert_eq!(disk_name(&new_file), "p1");
     }
 
     /// 机制流（MCP `get_planning_state {mechanic}` 与 GUI 机制卡读的同一份）的语义：
@@ -4915,19 +4883,22 @@ mod tests {
         );
     }
 
-    /// 上下文注册阶段的图标渲染：**不启动游戏**，直接用 dump 里的 `IconData` 与游戏
-    /// 数据目录把图标画出来，写进缓存的 `icons/<type>/<name>.png`。
-    ///
-    /// 覆盖两件事：(1) 注册流程会为 `IconSource::Render` 建出图标目录并要求渲染；
-    /// (2) 渲染函数确实能产出 64×64、非空的 PNG。需要本机有游戏数据，否则跳过。
+    fn write_test_icon(game: &Path, name: &str) -> Vec<u8> {
+        let source = game.join("data/base").join(name);
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let png = metatorio_icons::Rgba8::from_pixels(64, 64, [37, 131, 209, 255].repeat(64 * 64))
+            .encode_png()
+            .unwrap();
+        std::fs::write(source, &png).unwrap();
+        png
+    }
+
+    /// 在独立的游戏数据目录中验证注册、渲染与旧图标缓存失效。
     #[test]
     fn context_registration_renders_icons_without_running_the_game() {
-        let game = PathBuf::from(r"D:\异星工厂\Factorio_2.1");
-        if !game.join("data/base").is_dir() {
-            eprintln!("[skip] 没有游戏数据目录 {}", game.display());
-            return;
-        }
-        // 最小 dump：一个物品，图标指向真实存在的游戏文件。
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        write_test_icon(&game, "graphics/icons/iron-plate.png");
         let dump = serde_json::json!({
             "item": {
                 "iron-plate": {
@@ -4938,15 +4909,8 @@ mod tests {
             }
         });
         let raw = serde_json::to_vec(&dump).unwrap();
-        let dir = std::env::temp_dir().join(format!("metatorio-icon-test-{}", context_id_of(&raw)));
-        let _ = std::fs::remove_dir_all(&dir);
-
-        // (1) 注册路径：registry 指向临时目录 → 图标目录被建出来、且要求渲染。
         let state = AppState::default();
-        {
-            let mut registry = state.contexts.lock().expect("contexts 锁");
-            registry.dir = dir.clone();
-        }
+        state.contexts.lock().unwrap().dir = root.path().join("contexts");
         let (info, needs_icons) = register_context_files(
             &state,
             "test".to_string(),
@@ -4971,31 +4935,36 @@ mod tests {
         };
         assert!(icon_root.is_dir(), "注册时应建出图标目录");
 
-        // (2) 渲染：产出 64×64、非空的 PNG；非原型素材是另一份计数。
-        let (report, utility) = render_icons_into(&raw, &icon_root, &game, None).expect("渲染图标");
+        // 报告校验写入独立目录，以免直接渲染掩盖注册阶段漏写的图标。
+        let probe = root.path().join("probe");
+        let (report, utility) = render_icons_into(&raw, &probe, &game, None).expect("渲染图标");
         assert_eq!(report.written, 1, "{report:?}");
         assert_eq!(report.failed(), 0, "{report:?}");
-        let bytes = std::fs::read(icon_root.join("item/iron-plate.png")).expect("读渲染结果");
-        let image = metatorio_icons::Rgba8::decode_png(&bytes).expect("解码渲染结果");
-        assert_eq!((image.width, image.height), (64, 64));
-        let opaque = image
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|pixel| pixel[3] > 0)
-            .count();
-        assert!(opaque > 100, "渲染结果几乎是空的：{opaque} 个非透明像素");
+        let check_icon = || {
+            let bytes =
+                icon(&state, "item".into(), "iron-plate".into(), id.clone()).expect("读渲染结果");
+            let image = metatorio_icons::Rgba8::decode_png(&bytes).expect("解码渲染结果");
+            assert_eq!((image.width, image.height), (64, 64));
+            assert_eq!(image.pixels.len(), 64 * 64 * 4);
+            assert!(
+                image
+                    .pixels
+                    .chunks_exact(4)
+                    .all(|rgba| rgba == [37, 131, 209, 255])
+            );
+        };
+        check_icon();
         // 这份最小 dump 里没有 `utility-sprites`：如实报「没得画」，不是失败。
         assert_eq!(utility.written, 0, "{utility:?}");
         assert_eq!(utility.total, 0, "{utility:?}");
         // 渲染完会写下布局版本标记：布局口径变了才认得出旧缓存。
         assert_eq!(read_layout_marker(&icon_root), Some(ICON_LAYOUT_VERSION));
 
-        // (3) 旧布局的缓存：往图标目录塞一个「按原型 type 命名」的假目录 + 旧版本标记，
+        // 旧布局的缓存：往图标目录塞一个「按原型 type 命名」的假目录 + 旧版本标记，
         //     重新注册必须要求**重渲染**，并且把旧目录丢掉（否则前端永远取不到图标）。
         std::fs::create_dir_all(icon_root.join("module")).unwrap();
         std::fs::write(icon_root.join("module/speed-module.png"), b"stale").unwrap();
+        std::fs::write(icon_root.join("item/iron-plate.png"), b"stale").unwrap();
         std::fs::write(icon_root.join(".layout"), b"1\n").unwrap();
         let (_, needs_icons) = register_context_files(
             &state,
@@ -5012,27 +4981,22 @@ mod tests {
         .expect("重新注册");
         assert!(needs_icons, "布局版本不符必须重新渲染");
         assert!(!icon_root.join("module").exists(), "旧布局的目录要被丢掉");
-        let _ = std::fs::remove_dir_all(&dir);
+        check_icon();
     }
 
     #[test]
     fn incomplete_icon_cache_retries_and_tile_catalog_reads_generated_pngs() {
-        let root =
-            std::env::temp_dir().join(format!("metatorio-icon-retry-{}", std::process::id()));
-        let game = root.join("game");
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
         let base = game.join("data/base");
-        std::fs::create_dir_all(&base).unwrap();
-        let png = metatorio_icons::Rgba8::from_pixels(64, 64, vec![255; 64 * 64 * 4])
-            .encode_png()
-            .unwrap();
-        std::fs::write(base.join("good.png"), &png).unwrap();
+        let png = write_test_icon(&game, "good.png");
         let dump = serde_json::json!({
             "item": {"good": {"icon": "__base__/good.png"}, "recover": {"icon": "__base__/recover.png"}},
             "tile": {"water": {"variants": {"main": [{"picture": "__base__/good.png", "size": 1, "scale": 0.5}]}}}
         });
         let raw = serde_json::to_vec(&dump).unwrap();
         let state = AppState::default();
-        state.contexts.lock().unwrap().dir = root.join("contexts");
+        state.contexts.lock().unwrap().dir = root.path().join("contexts");
         let source = IconSource::Render {
             game_root: game.clone(),
             mod_dir: None,
@@ -5053,8 +5017,9 @@ mod tests {
         let id = info.id;
         assert!(needed);
         let icons = state.contexts.lock().unwrap().icon_root(&id);
-        let (report, _) = render_icons_into(&raw, &icons, &game, None).unwrap();
-        assert_eq!(report.missing_source, 1);
+        let probe = root.path().join("probe");
+        let report = || render_icons_into(&raw, &probe, &game, None).unwrap().0;
+        assert_eq!(report().missing_source, 1);
         assert!(icons.join(".incomplete").is_file());
         assert_eq!(read_layout_marker(&icons), Some(ICON_LAYOUT_VERSION));
         assert!(register().1, "部分缺图必须重试");
@@ -5077,25 +5042,26 @@ mod tests {
         );
         // 缺文件变成损坏文件仍需重试；之后修复，不改变 dump/id 也能补齐。
         std::fs::write(base.join("recover.png"), b"bad png").unwrap();
-        let (report, _) = render_icons_into(&raw, &icons, &game, None).unwrap();
-        assert_eq!(report.decode_failed, 1);
+        assert_eq!(report().decode_failed, 1);
         assert!(register().1);
+        assert!(icon(&state, "item".into(), "recover".into(), id.clone()).is_none());
         std::fs::write(base.join("recover.png"), &png).unwrap();
-        let (report, _) = render_icons_into(&raw, &icons, &game, None).unwrap();
+        let report = report();
         assert_eq!(report.missing_source + report.decode_failed, 0);
+        let (repaired, refreshed) = register();
+        assert!(refreshed);
+        assert_eq!(repaired.id, id);
         assert!(!icons.join(".incomplete").exists());
         assert!(!register().1, "补齐后应复用完整缓存");
         assert!(icon(&state, "item".into(), "recover".into(), id).is_some());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// 导出时启用的 mod：只收 `mod-list.json` 里 enabled 的（去掉 `base`），
     /// 版本从 `info.json` 读；名字对不上就留空串（不猜版本）。
     #[test]
     fn enabled_mods_filters_mod_list_and_reads_versions() {
-        let root = std::env::temp_dir().join(format!("metatorio-mods-{}", std::process::id()));
-        let mods = root.join("mods");
-        let _ = std::fs::remove_dir_all(&root);
+        let root = tempfile::tempdir().unwrap();
+        let mods = root.path().join("mods");
         std::fs::create_dir_all(mods.join("quality")).unwrap();
         std::fs::create_dir_all(mods.join("disabled-mod")).unwrap();
         std::fs::write(
@@ -5119,7 +5085,7 @@ mod tests {
         )
         .unwrap();
 
-        let mods = enabled_mods(Some(Path::new(mods.to_str().unwrap())));
+        let mods = enabled_mods(Some(&mods));
         // `disabled-mod` 没启用不出现；`ghost-mod` 虽然启用但文件不在（游戏也不会加载它）
         // → 不记；`base` 不算 mod。
         assert_eq!(
@@ -5131,7 +5097,6 @@ mod tests {
         );
         // `None` = 这次导出**不加载 mod**（原版 + DLC）：必须是空表，不许去猜 `<游戏>/mods`。
         assert!(enabled_mods(None).is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 本地化 key：`planet` 的汉化在 `space-location` 段（游戏就是这么存的），
@@ -5168,10 +5133,8 @@ mod tests {
         assert!(old.mods.is_empty());
 
         // 新格式：版本 + 启用的 mod 逐条记录，路径不出现。
-        let dir = std::env::temp_dir().join(format!("metatorio-manifest-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("context.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context.json");
         let meta = ContextMeta {
             id: "hash-b".to_string(),
             profile: None,
@@ -5190,12 +5153,15 @@ mod tests {
             ],
         };
         write_manifest(&path, &meta).unwrap();
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(!raw.contains("source"), "元数据里不该再有路径字段：{raw}");
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(
+            raw.get("source").is_none(),
+            "元数据里不该再有路径字段：{raw}"
+        );
         let back = read_manifest(&path).expect("读回");
         assert_eq!(back.game_version.as_deref(), Some("2.1.17"));
         assert_eq!(back.mods, meta.mods);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 上下文删除的引用守卫：只有 `context_id` 精确等于目标 id 的项目才算引用；
@@ -5780,7 +5746,7 @@ mod tests {
             &self.state
         }
         fn app_data_dir(&self) -> PathBuf {
-            PathBuf::new()
+            panic!("diagnostic publication accessed an application directory")
         }
         fn emit(&self, event: &str, payload: serde_json::Value) {
             self.events.lock().unwrap().push((event.into(), payload));
@@ -6161,8 +6127,8 @@ mod tests {
     /// 且返回的是 `data` 目录本身（read-data 的语义）；找不到时返回 None。
     #[test]
     fn factorio_data_dir_handles_common_layouts() {
-        let root = std::env::temp_dir().join(format!("metatorio-install-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("install");
         std::fs::create_dir_all(root.join("data")).unwrap();
         let expected = root.join("data");
         let bin_x64 = root.join("bin").join("x64");
@@ -6179,16 +6145,11 @@ mod tests {
         std::fs::write(&bare, b"").unwrap();
         assert_eq!(factorio_data_dir(&bare), Some(expected));
 
-        let elsewhere =
-            std::env::temp_dir().join(format!("metatorio-install-x-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&elsewhere);
+        let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         let stray = elsewhere.join("factorio");
         std::fs::write(&stray, b"").unwrap();
         assert_eq!(factorio_data_dir(&stray), None, "没有 data/ 时不应猜");
-
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_dir_all(&elsewhere);
     }
 
     #[test]
@@ -6217,228 +6178,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(effective_resource_category(&resource), "calcite");
-    }
-
-    /// 复刻用户操作序列（自动规划）：新建项目 → 新建工厂 → 设目标 =
-    /// legendary electromagnetic-plant（amount 1e-6 vs 1.0）→ 星球
-    /// fulgora → 主品质 legendary → 规划偏好"使用最佳插件"（枚举传奇
-    /// 品质 module-3 四件套）→ 严格输入 → 自动规划。
-    ///
-    /// 诊断真实 dump 上目标倍率变化后的解算结果。单独运行此较大的案例。
-    #[cfg(feature = "highs")]
-    #[test]
-    #[ignore]
-    fn fulgora_legendary_plant_auto_plan_scale_invariance() {
-        use metatorio_runtime::message::{
-            ApplicationAction, FactoryAction, FactoryContextAction, PlanningAction, ProjectAction,
-        };
-
-        // 仓库内真实 dump（相对路径，测试可移植；不依赖机器上的 %APPDATA%）。
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/data-raw-dump.json"
-        );
-        if !std::path::Path::new(path).exists() {
-            eprintln!("[skip] 无真实 dump（{path}），跳过");
-            return;
-        }
-        let raw = std::fs::read(path).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        let store = PrototypeStore::load(&dump).expect("dump 加载失败");
-
-        let mut runtime = Runtime::new();
-        runtime.install_context("real".to_string(), store).unwrap();
-        runtime.set_active_context(Some("real".to_string()));
-
-        // 1. 新建项目。
-        runtime
-            .dispatch(AppMessage::Application(ApplicationAction::NewProject {
-                name: "test".to_string(),
-            }))
-            .unwrap();
-        let project = runtime.state().project_rows().next().unwrap().id();
-        // 2. 新建工厂。
-        runtime
-            .dispatch(AppMessage::Project {
-                project,
-                action: ProjectAction::AddFactory {
-                    name: "factory".to_string(),
-                },
-            })
-            .unwrap();
-        let (factory, _) = runtime
-            .state()
-            .read_project(project)
-            .unwrap()
-            .factories()
-            .next()
-            .unwrap();
-
-        // 4. 星球 fulgora + 主品质 legendary。
-        runtime
-            .dispatch(AppMessage::Factory {
-                project,
-                factory,
-                action: FactoryAction::Context(FactoryContextAction::SetPlanet {
-                    planet: Some("fulgora".to_string()),
-                }),
-            })
-            .unwrap();
-        runtime
-            .dispatch(AppMessage::Settings {
-                project,
-                target: None,
-                action: SettingAction::replace::<fields::MajorQuality>("legendary".to_string()),
-            })
-            .unwrap();
-
-        // 5. 规划偏好"使用最佳插件"：枚举传奇品质的 module-3 四件套
-        //    （前端 applyBestModules：清空后逐个添加）。
-        for name in [
-            "efficiency-module-3",
-            "speed-module-3",
-            "productivity-module-3",
-            "quality-module-3",
-        ] {
-            runtime
-                .dispatch(AppMessage::Settings {
-                    project,
-                    target: None,
-                    action: SettingAction::Planning(PlanningAction::AddEnumeratedModule {
-                        module: IdWithQuality::new(name, "legendary"),
-                    }),
-                })
-                .unwrap();
-        }
-        // 6. 严格输入。
-        runtime
-            .dispatch(AppMessage::edit(
-                project,
-                factory,
-                ScopeAction::SetStrictSource { strict: true },
-            ))
-            .unwrap();
-
-        // 7. 品质上限提升到 legendary（UI 设传奇目标时"超出会自动提升"）。
-        runtime
-            .dispatch(AppMessage::Settings {
-                project,
-                target: None,
-                action: SettingAction::replace::<fields::QualityLimit>(Some(
-                    "legendary".to_string(),
-                )),
-            })
-            .unwrap();
-
-        // 复刻用户操作：同一工厂，先设目标 1/s 点自动规划，再改 0.001/s
-        // 点自动规划。auto_plan 会用选中机制替换工厂机制（第二次跑时
-        // 工厂已有第一次的机制，但目标倍率变化不应影响可解性）。
-        // 同一目标跑两次验证求解确定性（用户 0.001 可解、测试不可解，
-        // 若两次不一致说明非确定性）。
-        fn set_target(runtime: &mut Runtime, project: ProjectId, factory: FactoryId, amount: f64) {
-            // 复刻 UI 修改目标金额（SetAmount，目标 id 不变——与删除重建
-            // 不同，后者会改变目标列表顺序影响 LP 目标表达式结构）。
-            let scope = runtime
-                .state()
-                .read_scope(project, AnalysisScope::Factory(factory))
-                .unwrap();
-            if let Some(target) = scope.target_id(0) {
-                runtime
-                    .dispatch(AppMessage::Factory {
-                        project,
-                        factory,
-                        action: FactoryAction::Table(TableAction::Target(
-                            metatorio_runtime::message::TargetAction::SetAmount { target, amount },
-                        )),
-                    })
-                    .unwrap();
-            } else {
-                runtime
-                    .dispatch(AppMessage::Factory {
-                        project,
-                        factory,
-                        action: FactoryAction::Table(TableAction::Target(
-                            metatorio_runtime::message::TargetAction::add(
-                                DualVar::Item(IdWithQuality::new(
-                                    "electromagnetic-plant",
-                                    "legendary",
-                                )),
-                                amount,
-                            ),
-                        )),
-                    })
-                    .unwrap();
-            }
-        }
-
-        // 每个目标用新工厂隔离（auto_plan 会替换机制），验证确定性。
-        fn make_factory(runtime: &mut Runtime, project: ProjectId, amount: f64) -> FactoryId {
-            runtime
-                .dispatch(AppMessage::Project {
-                    project,
-                    action: ProjectAction::AddFactory {
-                        name: format!("factory-{amount}"),
-                    },
-                })
-                .unwrap();
-            let (factory, _) = runtime
-                .state()
-                .read_project(project)
-                .unwrap()
-                .factories()
-                .last()
-                .unwrap();
-            runtime
-                .dispatch(AppMessage::Factory {
-                    project,
-                    factory,
-                    action: FactoryAction::Context(FactoryContextAction::SetPlanet {
-                        planet: Some("fulgora".to_string()),
-                    }),
-                })
-                .unwrap();
-            runtime
-                .dispatch(AppMessage::Settings {
-                    project,
-                    target: None,
-                    action: SettingAction::replace::<fields::MajorQuality>("legendary".to_string()),
-                })
-                .unwrap();
-            runtime
-                .dispatch(AppMessage::edit(
-                    project,
-                    factory,
-                    ScopeAction::SetStrictSource { strict: true },
-                ))
-                .unwrap();
-            set_target(runtime, project, factory, amount);
-            factory
-        }
-
-        // 复刻用户操作：fulgora 传奇电磁工厂自动规划，对比目标倍率
-        // （1e-6 vs 1.0）的可解性。这里只记录 HiGHS 结果，不断言倍率不变。
-        let mut outcomes = Vec::new();
-        for (label, amount) in [("1e-6（小目标）", 1e-6), ("1.0（大目标）", 1.0)] {
-            let factory = make_factory(&mut runtime, project, amount);
-            let result = runtime.auto_plan(project, factory);
-            let status = match &result {
-                Ok(solve) => match &solve.status {
-                    SolveStatus::Solved { .. } => "Solved".to_string(),
-                    SolveStatus::NotSolved { description, .. } => {
-                        format!("NotSolved: {description}")
-                    }
-                },
-                Err(error) => format!("Err: {error}"),
-            };
-            eprintln!("{label}: {status}");
-            outcomes.push((label, amount, result));
-        }
-        // 记录诊断：两种倍率结果（供后续倍率不变性调查）。
-        eprintln!(
-            "倍率对比：1e-6={:?}，1.0={:?}",
-            outcomes[0].2.is_ok(),
-            outcomes[1].2.is_ok()
-        );
     }
 }
 

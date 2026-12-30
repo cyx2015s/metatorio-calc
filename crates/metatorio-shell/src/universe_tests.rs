@@ -43,7 +43,7 @@ impl Host for TestHost {
         &self.state
     }
     fn app_data_dir(&self) -> PathBuf {
-        std::env::temp_dir()
+        panic!("universe fixture accessed an application directory")
     }
     fn emit(&self, event: &str, payload: Value) {
         let unlocked = self.state.runtime.try_lock().is_ok();
