@@ -125,6 +125,17 @@ CHECKS = [
     ("app", "factorio,network,highs", PRODUCT_SERVICES | DSP | FOUNDRY | SCRIPTS | (PROVIDERS - packages("factorio-network")),
      packages("factorio-network network")),
     ("app", "browser,network,recommend,insights,factorio-lua,highs", PRODUCT_SERVICES | DSP | FOUNDRY | packages("extensions")),
+    # The same game package can be selected through the bundle itself.
+    # No alias or game-specific code in each executable is required.
+    *((host, flags + "highs,metatorio-bundle/factorio-lua,metatorio-bundle/insights",
+       unrelated | packages("shell") | MCP | DSP | FOUNDRY |
+       (PROVIDERS - packages("factorio-insights")) | packages("extensions activity-io icons"),
+       packages("factorio-lua factorio-insights") | {"highs"})
+      for host, flags, unrelated in (
+          ("native", "desktop,games,", packages("headless")),
+          ("app", "", PRODUCT_SERVICES),
+          ("headless", "", GUI | HTTP),
+      )),
     ("game-mcp", "*", GUI | HTTP | SHELL | MATH | FACTORIO | ADAPTERS | SCRIPTS | packages("bundle")),
     ("shell", None, GUI | DEFAULTS | SCRIPTS),
     *(("shell", mode, GUI | DEFAULTS | SCRIPTS | BACKENDS)
@@ -280,8 +291,12 @@ def main():
         args = command(name, features)
         try:
             tree = subprocess.check_output(args, cwd=root, encoding="utf-8", errors="replace")
-            requested = features.split(",") if features and features != "*" else ()
-            paths = dependency_paths(tree, name, forbidden | required, requested)
+            requested = set(features.split(",")) if features and features != "*" else set()
+            # Cargo reports dependency features on that package, not on
+            # the root. Require their presence in addition to any effects.
+            dependencies = {item for item in requested if "/" in item}
+            required = required | dependencies
+            paths = dependency_paths(tree, name, forbidden | required, requested - dependencies)
             missing = required - paths.keys()
             unexpected = forbidden & paths.keys()
         except (OSError, subprocess.CalledProcessError, ValueError) as error:

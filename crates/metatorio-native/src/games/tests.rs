@@ -668,6 +668,97 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
     assert!(panel.answer.is_none());
 }
 
+// Run with the same game-only feature set and opt-in process manifest as
+// the minimal CLI. Neither the workspace nor a local Factorio install is used.
+#[cfg(all(feature = "games", feature = "highs"))]
+#[test]
+#[ignore = "requires bundle/factorio-lua, bundle/insights and the sorter manifest"]
+fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
+    let rt = runtime();
+    let games = metatorio_bundle::configured_games().unwrap();
+    for scope in [r#"{"factory":2}"#, r#"{"universe":3}"#] {
+        let ctx = Context::default();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example/extensions/sorter");
+        let mut panel = GamesPanel::new(games.clone(), rt.handle().clone(), move |prompt| {
+            Some(match prompt {
+                Prompt::Open => dir.join("sample.metatorio"),
+                Prompt::Companion(_) => dir.join("dump.json"),
+                _ => panic!("preview and adoption must not write to disk"),
+            })
+        })
+        .unwrap();
+        panel.game = panel.games.iter().position(|g| g.id == "factorio").unwrap();
+        replace(&mut panel, &ctx, "JSON 值", scope);
+        click(&mut panel, &ctx, "打开文档副本…");
+        let service = |id: &str| {
+            panel.games[panel.game]
+                .capabilities
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap()
+        };
+        let plan = service("plan").clone();
+        let startup = service("startup").clone();
+        let planner = plan.providers.iter().find(|p| p.id == "physical").unwrap();
+        click(&mut panel, &ctx, "基础求解");
+        click(&mut panel, &ctx, &format!("{} · {}", plan.label, plan.id));
+        click(
+            &mut panel,
+            &ctx,
+            &format!("默认 · {}", plan.default_provider.unwrap()),
+        );
+        click(
+            &mut panel,
+            &ctx,
+            &format!("{} · {}", planner.label, planner.id),
+        );
+        click(&mut panel, &ctx, "运行");
+        let result = answer(&panel);
+        assert_eq!(result["provider"], planner.id);
+        let cost = result["result"]["result"]["report"]["plan"]["objective"]
+            .as_f64()
+            .unwrap();
+        assert!((cost - 10.).abs() < 1e-8);
+        assert!(!panel.unsaved());
+        let adopt = panel
+            .answer
+            .as_ref()
+            .unwrap()
+            .prepared
+            .as_ref()
+            .unwrap()
+            .label
+            .clone();
+        click(&mut panel, &ctx, &adopt);
+        assert!(panel.unsaved());
+        click(&mut panel, &ctx, "运行");
+        assert_eq!(answer(&panel)["provider"], planner.id);
+        assert!(panel.answer.as_ref().unwrap().prepared.is_none());
+        click(&mut panel, &ctx, "撤销");
+        assert!(!panel.unsaved());
+        click(&mut panel, &ctx, "重做");
+        click(&mut panel, &ctx, &plan.label);
+        click(
+            &mut panel,
+            &ctx,
+            &format!("{} · {}", startup.label, startup.id),
+        );
+        click(&mut panel, &ctx, "运行");
+        let checked = answer(&panel);
+        let point = &checked["result"]["result"];
+        assert_eq!(point["active"], 3);
+        assert_eq!(point["blocked"], 3);
+        let returned: f64 = point["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["resource"]["flow"]["Item"]["id"] == "die")
+            .map(|m| m["returned"].as_f64().unwrap())
+            .sum();
+        assert!((returned - 12.).abs() < 1e-8);
+    }
+}
+
 #[cfg(all(feature = "dsp", feature = "highs"))]
 mod installed_game {
     use super::*;
