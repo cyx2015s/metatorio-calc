@@ -1,4 +1,5 @@
-use metatorio_core::{DualVar, LocalActivity, Location};
+use metatorio_core::{DualVar, LocalActivity, Location, expand::item_fuel_supply};
+use metatorio_data::{ItemComponent, store::PrototypeStore};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -100,8 +101,10 @@ impl<'a> Activities<'a> {
     pub fn bind(
         enabled: HashMap<MechanicId, &'a LocalActivity>,
         mechanics: &'a [MechanicSolution],
+        store: &PrototypeStore,
     ) -> Result<Self, String> {
         let mut solved = HashSet::with_capacity(mechanics.len());
+        let mut drawn = HashMap::<MechanicId, f64>::new();
         for row in mechanics {
             let id = row.mechanic;
             if !enabled.contains_key(&id) {
@@ -116,9 +119,50 @@ impl<'a> Activities<'a> {
             if !row.amount.is_finite() || row.amount < 0. {
                 return Err(format!("机制 #{} 的求解用量无效。", id.0));
             }
-            if row.amount == 0. && row.fuel_draws.as_ref().is_some_and(|v| !v.is_empty()) {
-                return Err(format!("机制 #{} 没有实际用量，不能分配燃料", id.0));
+            for draw in row.fuel_draws.iter().flatten() {
+                if row.amount == 0.
+                    || !draw.watts.is_finite()
+                    || draw.watts <= 0.
+                    || draw
+                        .emission_delta
+                        .iter()
+                        .any(|(_, rate)| !rate.is_finite())
+                {
+                    return Err(format!("机制 #{} 的燃料分配或排放修正无效。", id.0));
+                }
+                *drawn.entry(draw.source).or_default() += draw.watts;
             }
+        }
+        // Metered draws may share a source and precede it in the result.
+        // A converter can also serve a direct energy order. Check only the
+        // upper bound, without reconstructing neutral or unmetered burns.
+        for row in mechanics {
+            if drawn.is_empty() {
+                break;
+            }
+            let Some(watts) = drawn.remove(&row.mechanic) else {
+                continue;
+            };
+            let supply = enabled[&row.mechanic]
+                .components()
+                .solid_fuel_input()
+                .and_then(|fuel| store.item(&fuel.id))
+                .and_then(|record| record.component::<ItemComponent>())
+                .and_then(item_fuel_supply)
+                .map(|(_, joules)| row.amount * joules);
+            if !watts.is_finite()
+                || supply.is_none_or(|available| {
+                    !available.is_finite() || watts - available > 1e-8 * available
+                })
+            {
+                return Err(format!(
+                    "机制 #{} 无法提供已分配的燃料功率。",
+                    row.mechanic.0
+                ));
+            }
+        }
+        if let Some(id) = drawn.keys().next() {
+            return Err(format!("燃料来源 #{} 不在当前工厂的求解结果中。", id.0));
         }
         Ok(Self { enabled, mechanics })
     }

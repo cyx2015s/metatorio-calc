@@ -37,7 +37,7 @@ impl SolveSnapshot {
             environment: &frame.environment,
             store: &self.store,
             game,
-            activities: Activities::bind(enabled, mechanics)?,
+            activities: Activities::bind(enabled, mechanics, &self.store)?,
             transfers: &result.report.transfers,
             settlement,
         })

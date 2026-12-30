@@ -53,7 +53,7 @@ impl Network {
         }
         let solved = snapshot.bind_solution(&solution, game)?;
         let report = provider(&solved)?;
-        report.validate(&solved.activities)?;
+        report.validate(&solved)?;
         Ok(report)
     }
 }

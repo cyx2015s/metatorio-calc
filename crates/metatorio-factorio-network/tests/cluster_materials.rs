@@ -1040,7 +1040,7 @@ fn two_items_spoiling_in_inventory_are_not_two_installed_machines() {
             machines: inventory.data.amount,
             share: 1.,
         });
-    assert!(invented.validate(&solution.activities).is_err());
+    assert!(invented.validate(&solution).is_err());
 }
 
 #[test]

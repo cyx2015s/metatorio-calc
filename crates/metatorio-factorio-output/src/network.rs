@@ -1,9 +1,9 @@
 //! Read-only Factorio partition contract. Implementing a partition algorithm
 //! needs neither a document host nor a solver.
-use crate::{Activities, MechanicId, Solution};
-use metatorio_core::DualVar;
+use crate::{MechanicId, Solution};
+use metatorio_core::{Context, DualVar, expand::port_flows_components};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub type Partition = dyn Fn(&Solution<'_>) -> Result<FactoryClusterReport, String> + Send + Sync;
 
@@ -52,7 +52,7 @@ pub struct FactoryClusterReport {
 }
 
 impl FactoryClusterReport {
-    pub fn validate(&self, solved: &Activities<'_>) -> Result<(), String> {
+    pub fn validate(&self, solved: &Solution<'_>) -> Result<(), String> {
         if [self.inter_zone_transport, self.extra_rounded_machines]
             .iter()
             .any(|n| !n.is_finite() || *n < 0.0)
@@ -62,19 +62,45 @@ impl FactoryClusterReport {
         // A provider is free to exclude e.g. utilities. It cannot invent
         // machines or double count a solved mechanism in different zones.
         let mut amounts: HashMap<_, _> = solved
+            .activities
             .iter()
             .filter(|m| m.row.amount > 0.0)
             .map(|m| (m.row.mechanic, (m.machines(), 0.0_f64, None)))
             .collect();
+        let mut missing = HashSet::new();
         for zone in &self.zones {
             match &zone.anchor {
                 Some(FactoryClusterAnchor::Mechanic(id)) if !amounts.contains_key(id) => {
                     return Err(format!("网络分区的依据引用了当前解中不存在的机制 {}", id.0));
                 }
-                Some(FactoryClusterAnchor::Flow(flow)) if flow.internal() => {
-                    return Err("网络分区引用了求解内部流".into());
+                Some(FactoryClusterAnchor::Flow(flow)) => {
+                    if flow.internal() || matches!(flow, DualVar::Unknown) {
+                        return Err("网络分区引用了未知资源或求解内部流".into());
+                    }
+                    // A settled port can carry traffic even when its net rate is zero.
+                    if solved.settlement.get(flow).is_none() {
+                        missing.insert(flow);
+                    }
                 }
                 _ => {}
+            }
+        }
+        if !missing.is_empty() {
+            // A returned catalyst can cancel inside a single column, before
+            // settlement. Resolve all such references in one lazy pass.
+            let ctx = Context::new(solved.store, &solved.game);
+            for activity in solved.activities.iter().filter(|a| a.row.amount > 0.) {
+                if let Some(ports) = port_flows_components(activity.definition.components(), &ctx) {
+                    for flow in ports.iter().flat_map(|port| port.keys()) {
+                        missing.remove(flow);
+                    }
+                    if missing.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                return Err("网络分区的依据引用了当前解中不存在的资源".into());
             }
         }
         for (zone, members) in self

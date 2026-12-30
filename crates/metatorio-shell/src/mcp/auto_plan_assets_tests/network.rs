@@ -31,15 +31,25 @@ fn setup() -> MetatorioMcp {
         })
     };
     let plate = json!([{"type":"item","name":"plate","amount":1}]);
+    // One die is used and returned on the same machine. The production
+    // column has no net die coefficient and the network needs no shipment.
+    let die = json!({"type":"item","name":"die","amount":1});
+    let mut gear = recipe("gear", plate.clone());
+    gear["ingredients"]
+        .as_array_mut()
+        .unwrap()
+        .push(die.clone());
+    gear["results"].as_array_mut().unwrap().push(die);
     let dump = json!({
         "quality":{"normal":{"level":0}},
-        "item":{"plate":{"stack_size":100},"gear":{"stack_size":100},"cable":{"stack_size":100}},
+        "item":{"plate":{"stack_size":100},"gear":{"stack_size":100},"cable":{"stack_size":100},
+                "die":{"stack_size":1},"spare":{"stack_size":1}},
         "assembling-machine":{"mill":{
             "crafting_categories":["crafting"],"crafting_speed":1,
             "allowed_effects":["productivity"],"energy_source":{"type":"void"},
             "collision_box":[[-0.5,-0.5],[0.5,0.5]]
         }},
-        "recipe":{"plate":recipe("plate",json!([])),"gear":recipe("gear",plate.clone()),
+        "recipe":{"plate":recipe("plate",json!([])),"gear":gear,
                   "cable":recipe("cable",plate)}
     });
     let row = |id: u64, recipe: &str| {
@@ -225,10 +235,45 @@ async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_alg
 }
 
 #[tokio::test]
+async fn flow_anchors_belong_to_the_solved_factory_even_at_zero_net_flow() {
+    let mcp = setup();
+    for (name, valid) in [
+        ("gear", true),
+        ("plate", true),
+        ("die", true),
+        ("spare", false),
+    ] {
+        let flow = DualVar::Item(IdWithQuality::from(name));
+        let anchor = FactoryClusterAnchor::Flow(flow.clone());
+        install(&mcp, move |input| {
+            // The plate has 180/s on both sides. The die cancels before settlement.
+            if name == "plate" {
+                assert_eq!(input.settlement.get(&flow).unwrap().solved, Some(0.));
+            }
+            if name == "die" {
+                assert!(input.settlement.get(&flow).is_none());
+            }
+            let mut report = by_machine(input)?;
+            report.zones[0].anchor = Some(anchor.clone());
+            Ok(report)
+        });
+        let answer = mcp
+            .analyze_factory_clusters(request(json!({"project":1,"factory":2})))
+            .await;
+        if valid {
+            let result = payload(answer.unwrap());
+            assert_eq!(result["members"][0]["anchor"]["flow"]["Item"]["id"], name);
+        } else {
+            assert!(answer.unwrap_err().message.contains("网络分区"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
     let mcp = setup();
     let run = || mcp.analyze_factory_clusters(request(json!({"project":1,"factory":2})));
-    for mode in 0..5 {
+    for mode in 0..6 {
         install(&mcp, move |input| {
             let mut r = by_machine(input)?;
             let m = &mut r.zones[0].members[0];
@@ -240,7 +285,8 @@ async fn provider_cannot_publish_invalid_members_or_race_a_reinstallation() {
                     m.share = 0.5;
                 }
                 3 => r.inter_zone_transport = f64::INFINITY,
-                _ => r.zones[0].anchor = Some(FactoryClusterAnchor::Mechanic(MechanicId(9))),
+                4 => r.zones[0].anchor = Some(FactoryClusterAnchor::Mechanic(MechanicId(9))),
+                _ => r.zones[0].anchor = Some(FactoryClusterAnchor::Flow(DualVar::Unknown)),
             }
             Ok(r)
         });

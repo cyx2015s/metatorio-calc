@@ -100,6 +100,68 @@ fn multiple_draws_do_not_repeat_the_machine_or_its_energy_input() {
 }
 
 #[test]
+fn only_a_live_converter_can_cover_the_combined_draws_and_still_export_fuel() {
+    let mut f = anonymous(2, 1., false);
+    f.targets.push(FlowTarget {
+        id: TargetId(30),
+        flow: supply(),
+        amount: 25_000.,
+    });
+    let rt = runtime(fixture(), vec![f]);
+    let snap = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let mut result = metatorio_runtime::solve_snapshot(&snap).unwrap();
+    // 0.04 carbon/s at 2.5 MJ supplies the burner and a separate 25 kW order.
+    check(&result, &[0.7, 0.04]);
+    let converter = MechanicId(26);
+    let answer = snap.delivery(&result).unwrap();
+    let burner = answer
+        .activities
+        .iter()
+        .find(|a| a.row.fuel_draws.is_some())
+        .unwrap();
+    let draws = burner.row.fuel_draws.as_ref().unwrap();
+    assert_eq!(draws.len(), 1);
+    assert_eq!(draws[0].source, converter);
+    near(draws[0].watts, 75_000.);
+    near(
+        answer.settlement.get(&supply()).unwrap().goal.unwrap(),
+        25_000.,
+    );
+
+    // Change only the receipt. The factory, balances and World stamp still agree.
+    let reject = |edit: &dyn Fn(&mut Vec<metatorio_runtime::solve::FuelDraw>)| {
+        let mut changed = result.clone();
+        let SolveStatus::Solved { mechanics, .. } = &mut changed.status else {
+            unreachable!()
+        };
+        edit(
+            mechanics
+                .iter_mut()
+                .find_map(|m| m.fuel_draws.as_mut())
+                .unwrap(),
+        );
+        assert!(snap.delivery(&changed).is_err());
+    };
+    reject(&|d| d[0].source = MechanicId(999));
+    reject(&|d| d[0].source = burner.row.mechanic);
+    reject(&|d| d[0].watts = 0.);
+    reject(&|d| d[0].watts = -1.);
+    reject(&|d| d[0].watts = f64::NAN);
+    reject(&|d| d[0].emission_delta[0].1 = f64::INFINITY);
+    reject(&|d| d.push(d[0].clone())); // Each draw fits. Together they exceed 100 kW.
+
+    let SolveStatus::Solved { mechanics, .. } = &mut result.status else {
+        unreachable!()
+    };
+    mechanics
+        .iter_mut()
+        .find(|m| m.mechanic == converter)
+        .unwrap()
+        .amount = 0.;
+    assert!(snap.delivery(&result).is_err());
+}
+
+#[test]
 fn extra_imports_cannot_be_credited_as_nominal_emissions() {
     let mut data = raw();
     data["item"][CARBON]["fuel_emissions_multiplier"] = json!(0.);
