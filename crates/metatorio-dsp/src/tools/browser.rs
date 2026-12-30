@@ -1,6 +1,11 @@
 //! A catalog query keeps the original item, process, deposit and research
 //! records. The display projection is optional and never used to plan.
-use crate::{Document, catalog::*, mechanism::FamilyInfo, report::number};
+use crate::{
+    Document,
+    catalog::*,
+    mechanism::FamilyInfo,
+    report::{IconKind, number},
+};
 use ecs_app::App;
 use metatorio_browser::Lookup;
 use metatorio_games::ReportView;
@@ -156,7 +161,7 @@ impl Matches<'_> {
         view.fact("定时制造", self.recipes.len());
         view.fact("分馏", self.fractionation.len());
         view.fact("相关科技", self.technologies.len());
-        view.table(
+        view.table_with_icons(
             "物品与设备",
             ["编号", "名称", "堆叠", "设备解锁"],
             &self.items,
@@ -173,8 +178,9 @@ impl Matches<'_> {
                     .to_owned(),
                 ]
             },
+            |it| doc.images.get(IconKind::Item, it.item.id),
         );
-        view.table(
+        view.table_with_icons(
             "制造工艺",
             ["编号", "名称", "原料", "产物", "基础秒数", "科技条件"],
             &self.recipes,
@@ -188,8 +194,9 @@ impl Matches<'_> {
                     research(r.id),
                 ]
             },
+            |r| doc.images.get(IconKind::Recipe, r.id),
         );
-        view.table(
+        view.table_with_icons(
             "分馏回路",
             ["编号", "进料", "产物", "单次成功率", "科技条件"],
             &self.fractionation,
@@ -202,11 +209,16 @@ impl Matches<'_> {
                     research(r.id),
                 ]
             },
+            |r| doc.images.get(IconKind::Recipe, r.id),
         );
-        view.table("矿脉", ["编号", "名称", "产物"], &self.veins, |v| {
-            [v.id.to_string(), v.name.clone(), title(v.product)]
-        });
-        view.table(
+        view.table_with_icons(
+            "矿脉",
+            ["编号", "名称", "产物"],
+            &self.veins,
+            |v| [v.id.to_string(), v.name.clone(), title(v.product)],
+            |v| doc.images.get(IconKind::Vein, v.id),
+        );
+        view.table_with_icons(
             "科技",
             ["编号", "名称", "解锁工艺", "工程进度"],
             &self.technologies,
@@ -233,6 +245,7 @@ impl Matches<'_> {
                     status.into(),
                 ]
             },
+            |t| doc.images.get(IconKind::Technology, t.id),
         );
         view
     }

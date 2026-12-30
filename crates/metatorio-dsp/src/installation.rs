@@ -6,8 +6,9 @@ mod resources;
 mod serialized;
 
 use crate::catalog::*;
+pub use crate::report::IconKind;
 use equipment::equipment_for;
-pub use icons::{IconKind, Icons};
+pub use icons::Icons;
 use metatorio_games::{DataRoot, DirectoryImport};
 use resources::Resources;
 use serialized::{Cursor, MAX_RECORD, Result, invalid};
@@ -19,10 +20,31 @@ use std::{
 pub const DIRECTORY: DirectoryImport = DirectoryImport::new("戴森球计划游戏根目录", import);
 
 fn import(root: &DataRoot) -> std::result::Result<Vec<u8>, String> {
-    let (data, _) = read(root, None).map_err(|e| format!("无法读取原版戴森球计划数据，{e}"))?;
+    let data = data_only(root)?;
     let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
     Catalog::from_data(data)?;
     Ok(bytes)
+}
+
+fn data_only(root: &DataRoot) -> std::result::Result<Data, String> {
+    read(root, None)
+        .map(|(data, _)| data)
+        .map_err(|e| format!("无法读取原版戴森球计划数据，{e}"))
+}
+
+/// Read the prototype tables once, binding the images to the same archives.
+/// A broken optional image index must not prevent importing a usable catalog.
+pub(crate) fn interactive(
+    root: &DataRoot,
+) -> std::result::Result<(Catalog, crate::report::Images), String> {
+    let (data, images) = match Icons::with_data(root) {
+        Ok((data, icons)) => (data, crate::report::Images::local(icons)),
+        Err(reason) => (
+            data_only(root)?,
+            crate::report::Images::Unavailable(format!("图标目录不可用，{reason}").into()),
+        ),
+    };
+    Ok((Catalog::from_data(data)?, images))
 }
 
 fn names(root: &DataRoot) -> Result<HashMap<String, String>> {
@@ -102,11 +124,7 @@ fn read(
         return Err(invalid("请选择包含 DSPGAME_Data 的游戏根目录"));
     }
     let mut assets = Resources::load(root, icons.as_deref_mut())?;
-    let labels = if icons.is_some() {
-        HashMap::new()
-    } else {
-        names(root)?
-    };
+    let labels = names(root)?;
     let label = |n: &str| labels.get(n).cloned().unwrap_or_else(|| n.into());
     let mut items = Vec::new();
     let mut prefabs = Vec::new();

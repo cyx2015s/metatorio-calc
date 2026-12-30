@@ -403,9 +403,9 @@ fn startup_uses_the_selected_material_loop_and_follows_adoption() {
         assert!(preview.tables.iter().any(|t| {
             t.total == 2
                 && ["Part 1", "Part 2"].iter().all(|part| {
-                    t.rows
-                        .iter()
-                        .any(|r| r.iter().any(|s| s == part) && r.iter().any(|s| s == "Jet"))
+                    t.rows.iter().any(|r| {
+                        r.cells.iter().any(|s| s == part) && r.cells.iter().any(|s| s == "Jet")
+                    })
                 })
         }));
 

@@ -1,5 +1,8 @@
 #![cfg(feature = "installation")]
-use metatorio_dsp::{catalog::*, installation::DIRECTORY};
+use metatorio_dsp::{
+    catalog::*,
+    installation::{DIRECTORY, IconKind as Kind, Icons},
+};
 
 /// Reads the user's installation without shipping or modifying any game data.
 #[test]
@@ -127,26 +130,38 @@ fn local_vanilla_archive() {
     assert_eq!(c.process::<Recipe>(20).unwrap().name, "\u{a0}-\u{a0}推进器");
     assert_eq!(c.item(1405).unwrap().name, "推进器");
 
-    check_local_icons(std::path::Path::new(&path), &c);
+    let path = std::path::Path::new(&path);
+    let mut icons = Icons::open(&metatorio_games::DataRoot::new(path).unwrap()).unwrap();
+    check_local_icons(&mut icons, &c);
+    check_sessions(path, &bytes, &mut icons);
+}
+
+fn check_sessions(path: &std::path::Path, bytes: &[u8], icons: &mut Icons) {
+    use metatorio_games::{Games, Source};
+    let games = ecs_app::App::new()
+        .add(metatorio_dsp::install)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let document = include_str!("../examples/iron.json");
+    let portable = games
+        .open(
+            "dsp",
+            Source {
+                document,
+                data: Some(bytes),
+            },
+            "{}",
+        )
+        .unwrap();
+    let local = games.open_directory("dsp", document, path, "{}").unwrap();
+    assert_eq!(
+        local.save().unwrap().document,
+        portable.save().unwrap().document
+    );
 
     #[cfg(feature = "browser")]
     {
-        use metatorio_games::{Games, Source};
-        let games = ecs_app::App::new()
-            .add(metatorio_dsp::install)
-            .try_finish(Games::assemble)
-            .unwrap();
-        let session = games
-            .open(
-                metatorio_dsp::GAME,
-                Source {
-                    document: include_str!("../examples/iron.json"),
-                    data: Some(&bytes),
-                },
-                "{}",
-            )
-            .unwrap();
-        let hits = session
+        let hits = local
             .run(
                 Some("catalog"),
                 None,
@@ -157,14 +172,66 @@ fn local_vanilla_archive() {
         assert_eq!(hits["items"][0]["item"]["id"], 2401);
         assert_eq!(hits["recipes"][0]["id"], 161);
         assert_eq!(hits["technologies"][0]["id"], 1105);
+        for (kind, table, id) in [
+            (Kind::Item, "item", 1101),
+            (Kind::Recipe, "recipe", 1),
+            (Kind::Vein, "vein", 1),
+            (Kind::Technology, "technology", 1),
+            (Kind::Recipe, "fractionation", 115),
+        ] {
+            let input = serde_json::json!({"kind":table,"query":id.to_string(),"exact_id":true,"direct_only":true}).to_string();
+            let illustrated = local.query(Some("catalog"), None, &input).unwrap();
+            let plain = portable.query(Some("catalog"), None, &input).unwrap();
+            assert_eq!(illustrated.raw, plain.raw);
+            assert!(plain.view.unwrap().tables[0].rows[0].icon.is_none());
+            let view = illustrated.view.unwrap();
+            let icon = view.tables[0].rows[0].icon.as_ref().unwrap();
+            assert_eq!(icon.size(), [80, 80]);
+            assert!(icon.pixels() == icons.rgba80(kind, id).unwrap().unwrap());
+        }
     }
+
+    #[cfg(feature = "highs")]
+    {
+        let illustrated = local.query(None, None, "{}").unwrap();
+        let plain = portable.query(None, None, "{}").unwrap();
+        assert_eq!(illustrated.raw, plain.raw);
+        let preview = illustrated.view.unwrap();
+        for id in [2301, 2302, 1001, 1101] {
+            let expected = icons.rgba80(Kind::Item, id).unwrap().unwrap();
+            assert!(
+                preview.tables.iter().flat_map(|t| &t.rows).any(|r| {
+                    r.icon
+                        .as_ref()
+                        .is_some_and(|icon| icon.pixels() == expected)
+                }),
+                "missing image for {id}"
+            );
+        }
+        #[cfg(feature = "editors")]
+        {
+            use metatorio_dsp::Document;
+            let edited = local
+                .edited(
+                    "trade",
+                    None,
+                    r#"{"action":"deliver","item":"1101","per_second":2}"#,
+                )
+                .unwrap()
+                .unwrap();
+            let next = edited.read::<Document>().unwrap();
+            let plan = next.evaluate(Default::default()).unwrap();
+            assert!(next.view(&plan).tables[0].rows[0].icon.is_some());
+            // A different snapshot cannot lend its own images to this answer.
+            let other = local.read::<Document>().unwrap();
+            assert!(other.view(&plan).tables[0].rows[0].icon.is_none());
+        }
+    }
+    #[cfg(not(any(feature = "browser", feature = "highs")))]
+    let _ = icons;
 }
 
-fn check_local_icons(path: &std::path::Path, catalog: &Catalog) {
-    use metatorio_dsp::installation::{IconKind as Kind, Icons};
-    use metatorio_games::DataRoot;
-
-    let mut icons = Icons::open(&DataRoot::new(path).unwrap()).unwrap();
+fn check_local_icons(icons: &mut Icons, catalog: &Catalog) {
     let w = catalog.world();
     let records = w
         .iter::<Item>()

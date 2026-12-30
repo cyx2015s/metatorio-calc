@@ -60,12 +60,28 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
     assert.equal(copy.suggestedFilename(),'dsp-copy.txt');
     return fs.readFile(await copy.path(),'utf8');
   }
+  async function imageOf(table, label) {
+    const row = table.getByRole('row').filter({has:page.getByRole('cell',{name:label,exact:true})});
+    return row.locator('canvas').evaluate(canvas => {
+      const {width,height} = canvas;
+      const bytes = canvas.getContext('2d').getImageData(0,0,width,height).data;
+      if (!bytes.some((v,i) => i % 4 === 3 && v) || !bytes.some((v,i) => i % 4 === 3 && !v))
+        throw new Error('Expected a visible item on a transparent background');
+      return canvas.toDataURL();
+    });
+  }
+  let ironIcon;
   async function solve() {
     await button('运行基础求解').click();
     await report.getByText('等效设备',{exact:true}).waitFor();
     const lines = report.getByRole('table',{name:'生产线',exact:true});
     assert.equal(await lines.locator('tbody tr').count(),2);
     assert.equal(await lines.getByRole('cell',{name:'电弧熔炉'}).count(),1);
+    const balances = report.getByRole('table',{name:'物料平衡 · 每秒'});
+    const iron = await imageOf(balances,'铁块');
+    assert.notEqual(iron, await imageOf(lines,'电弧熔炉'));
+    ironIcon ??= iron;
+    assert.equal(iron,ironIcon);
     return result();
   }
   const baseline = await solve();
@@ -135,7 +151,11 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   assert.equal(iron.target,2);
   assert.deepEqual(reopened.lines.map(row => row.candidate.line),additions);
   await operation.selectOption('catalog');
-  await dialog.locator('[data-field="query"] input').fill('重氢');
+  const search = dialog.locator('[data-field="query"] input');
+  await search.fill('铁块');
+  await button('运行原型查询').click();
+  assert.equal(await imageOf(report.getByRole('table',{name:'物品与设备'}),'铁块'),ironIcon);
+  await search.fill('重氢');
   await button('运行原型查询').click();
   await report.getByRole('cell',{name:/微型粒子对撞机 · 1142/}).first().waitFor();
   await report.getByRole('cell',{name:/重氢分馏 · 1134/}).first().waitFor();

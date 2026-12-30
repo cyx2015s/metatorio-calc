@@ -5,7 +5,7 @@ use crate::{
     Document, GAME,
     mechanism::Material,
     model::{Answer, Solve},
-    report::number,
+    report::{IconKind, Images, number},
 };
 use ecs_app::App;
 use metatorio_games::{Capability, Operation, Provider, ReportView, Selected, Service, present};
@@ -157,7 +157,12 @@ impl NetworkReport {
             Endpoint::Purchase => "外购".into(),
             Endpoint::Delivery => "交付".into(),
         };
-        view.table(
+        let images = if document.owns(&self.plan) {
+            &document.images
+        } else {
+            &Images::None
+        };
+        view.table_with_icons(
             "物流估算",
             ["来源", "去向", "物品", "件/秒"],
             &self.shipments,
@@ -171,6 +176,7 @@ impl NetworkReport {
                     number(r.per_second),
                 ]
             },
+            |r| images.get(IconKind::Item, r.material.item),
         );
         view
     }

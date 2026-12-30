@@ -1,21 +1,13 @@
 //! Native prototype icons from the local Unity installation. Only the
 //! verified standalone 80 px textures are supported, not arbitrary sprites.
 use super::serialized::{Archive, Cursor, Result, invalid};
+use crate::{catalog::Data, report::IconKind};
 use metatorio_games::DataRoot;
 use std::{collections::HashMap, io::ErrorKind};
 
 const TEXTURE_2D: i32 = 28;
 const ROW: usize = 80 * 4;
 const PIXELS: usize = ROW * 80;
-
-/// Native tables have independent ID spaces. Fractionation is a recipe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum IconKind {
-    Item,
-    Recipe,
-    Vein,
-    Technology,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Texture {
@@ -83,10 +75,12 @@ pub struct Icons {
 
 impl Icons {
     pub fn open(root: &DataRoot) -> std::result::Result<Self, String> {
-        Self::load(root).map_err(|e| format!("无法读取戴森球计划图标目录，{e}"))
+        Self::with_data(root)
+            .map(|(_, icons)| icons)
+            .map_err(|e| format!("无法读取戴森球计划图标目录，{e}"))
     }
 
-    fn load(root: &DataRoot) -> Result<Self> {
+    pub(super) fn with_data(root: &DataRoot) -> Result<(Data, Self)> {
         let shared = match Archive::open(root, "DSPGAME_Data/sharedassets0.assets") {
             Ok(archive) => Some(archive),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -97,7 +91,7 @@ impl Icons {
             paths: HashMap::new(),
             records: HashMap::new(),
         };
-        let (_, mut main) = super::read(root, Some(&mut index))?;
+        let (data, mut main) = super::read(root, Some(&mut index))?;
         let Index {
             mut shared,
             records,
@@ -113,11 +107,14 @@ impl Icons {
                 _ => None,
             }));
         }
-        Ok(Self {
-            main,
-            shared,
-            records,
-        })
+        Ok((
+            data,
+            Self {
+                main,
+                shared,
+                records,
+            },
+        ))
     }
 
     /// Unpremultiplied RGBA8, 80 × 80 pixels, top row first. Absent

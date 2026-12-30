@@ -71,6 +71,7 @@ pub struct Document {
     families: Arc<Families>,
     offers: Arc<[report::Offer]>,
     catalog: Arc<Catalog>,
+    images: report::Images,
     project: Arc<Project>,
     grants: catalog::Grants,
     migrated_lines: bool,
@@ -95,6 +96,28 @@ impl Document {
     }
     pub fn mechanisms(&self) -> Vec<mechanism::FamilyInfo> {
         self.families.describe()
+    }
+
+    fn load(
+        games: &Games,
+        imports: &mut Slots<'_>,
+        document: &str,
+        read: impl FnOnce() -> Result<(Catalog, report::Images), String>,
+    ) -> Result<Self, String> {
+        let file: order::Order = metatorio_json::parse_record(document)
+            .map_err(|e| format!("戴森球计划工程无效，{e}"))?;
+        let (catalog, images) = read()?;
+        Self {
+            games: games.clone(),
+            grants: None,
+            families: Arc::new(Families::load(games)?),
+            offers: imports.take::<report::Offer>().into(),
+            catalog: Arc::new(catalog),
+            images,
+            migrated_lines: file.lines.iter().any(|line| line.replay.is_none()),
+            project: Arc::new(Project::new(file)?),
+        }
+        .checked(None)
     }
 
     fn checked(mut self, previous: Option<&Project>) -> Result<Self, String> {
@@ -122,19 +145,21 @@ impl metatorio_games::Document for Document {
         source: Source<'_>,
         _: Empty,
     ) -> Result<Self, String> {
-        let file: order::Order = metatorio_json::parse_record(source.document)
-            .map_err(|e| format!("戴森球计划工程无效，{e}"))?;
-        let catalog = Catalog::read(source.data.ok_or("缺少戴森球计划原型数据")?)?;
-        Self {
-            games: games.clone(),
-            grants: None,
-            families: Arc::new(Families::load(games)?),
-            offers: imports.take::<report::Offer>().into(),
-            catalog: Arc::new(catalog),
-            migrated_lines: file.lines.iter().any(|line| line.replay.is_none()),
-            project: Arc::new(Project::new(file)?),
-        }
-        .checked(None)
+        Self::load(games, imports, source.document, || {
+            let catalog = Catalog::read(source.data.ok_or("缺少戴森球计划原型数据")?)?;
+            Ok((catalog, report::Images::None))
+        })
+    }
+
+    #[cfg(feature = "installation")]
+    fn open_directory(
+        games: &Games,
+        imports: &mut Slots<'_>,
+        document: &str,
+        root: &metatorio_games::DataRoot,
+        _: Empty,
+    ) -> Result<Self, String> {
+        Self::load(games, imports, document, || installation::interactive(root))
     }
 
     fn solve(&self, input: Self::Solve) -> Result<impl metatorio_games::Response, String> {
@@ -156,6 +181,10 @@ impl metatorio_games::Document for Document {
             warnings.push(
                 "旧工程中的产线缺少物理回放数据，已按当前安装的机制首次展开。请核对后另存。".into(),
             );
+        }
+        #[cfg(feature = "installation")]
+        if let report::Images::Unavailable(reason) = &self.images {
+            warnings.push(reason.to_string());
         }
         warnings
     }
@@ -186,6 +215,7 @@ impl Editable for Document {
             families: self.families.clone(),
             offers: self.offers.clone(),
             catalog: self.catalog.clone(),
+            images: self.images.clone(),
             grants: None,
             project: Arc::new(project),
             migrated_lines: self.migrated_lines,

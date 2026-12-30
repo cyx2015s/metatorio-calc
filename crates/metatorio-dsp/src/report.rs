@@ -2,8 +2,50 @@
 //! and format the requested preview in one place for both UIs.
 use crate::{Document, model::Answer};
 use ecs_app::Slot;
-use metatorio_games::{Editor, ReportView, Selected, Service};
+use metatorio_games::{Editor, ReportIcon, ReportView, Selected, Service};
 use std::sync::Arc;
+
+/// Native tables have independent ID spaces. Fractionation is a recipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IconKind {
+    Item,
+    Recipe,
+    Vein,
+    Technology,
+}
+
+/// Cloned snapshots share only their installation's reader. Answers and
+/// saved projects carry neither the reader nor the image bytes.
+#[derive(Clone)]
+pub(crate) enum Images {
+    None,
+    #[cfg(feature = "installation")]
+    Local(Arc<std::sync::Mutex<crate::installation::Icons>>),
+    #[cfg(feature = "installation")]
+    Unavailable(Arc<str>),
+}
+
+impl Images {
+    #[cfg(feature = "installation")]
+    pub(crate) fn local(reader: crate::installation::Icons) -> Self {
+        Self::Local(Arc::new(std::sync::Mutex::new(reader)))
+    }
+
+    pub(crate) fn get(&self, kind: IconKind, id: i32) -> Result<Option<ReportIcon>, String> {
+        #[cfg(feature = "installation")]
+        if let Self::Local(reader) = self {
+            let pixels = reader
+                .lock()
+                .map_err(|_| "图标读取器不可用")?
+                .rgba80(kind, id)?
+                .ok_or_else(|| format!("原版目录缺少图标 {kind:?} {id}"))?;
+            return ReportIcon::rgba(80, 80, pixels).map(Some);
+        }
+        #[cfg(not(feature = "installation"))]
+        let _ = (kind, id);
+        Ok(None)
+    }
+}
 
 type Suggest = dyn Fn(&Document, &Answer, &mut ReportView) -> Result<(), String> + Send + Sync;
 
@@ -46,14 +88,19 @@ where
 }
 
 impl Document {
+    pub(crate) fn owns(&self, plan: &Answer) -> bool {
+        plan.origin.ptr_eq(&Arc::downgrade(&self.project))
+    }
+
     /// Shared by the base solve and analyses of the same native plan.
     pub fn view(&self, plan: &Answer) -> ReportView {
-        let mut view = plan.view();
-        if !plan.origin.ptr_eq(&Arc::downgrade(&self.project)) {
+        if !self.owns(plan) {
+            let mut view = plan.view();
             view.notes
                 .push("方案来自另一份工程快照，请在当前工程重新规划后采用。".into());
             return view;
         }
+        let mut view = plan.preview(&self.images);
         for offer in self.offers.iter() {
             if let Err(error) = (offer.0)(self, plan, &mut view) {
                 view.notes.push(format!("无法生成建议修改，{error}"));
@@ -78,6 +125,10 @@ pub fn number(x: f64) -> String {
 
 impl Answer {
     pub fn view(&self) -> ReportView {
+        self.preview(&Images::None)
+    }
+
+    fn preview(&self, images: &Images) -> ReportView {
         let mut v = ReportView::default();
         v.fact("等效设备", number(self.active_machines));
         v.fact("额定工作功率", format!("{} kW", number(self.rated_kw)));
@@ -98,7 +149,7 @@ impl Answer {
         v.notes
             .extend(self.excluded_approximations.iter().map(|e| e.note()));
         v.notes.extend(self.installation_warnings.iter().cloned());
-        v.table(
+        v.table_with_icons(
             "生产线",
             ["工艺或地点", "设备", "每秒工作量", "等效台数", "额定 kW"],
             &self.lines,
@@ -115,8 +166,9 @@ impl Answer {
                     number(l.candidate.rated_kw * l.machines),
                 ]
             },
+            |l| images.get(IconKind::Item, l.candidate.process.machine),
         );
-        v.table(
+        v.table_with_icons(
             "空库存启动 · 等待进料",
             ["产线序号", "工艺或地点", "设备", "未到达的物料"],
             &self.startup_blocked,
@@ -140,8 +192,14 @@ impl Answer {
                     names.join("、"),
                 ]
             },
+            |blocked| {
+                images.get(
+                    IconKind::Item,
+                    self.lines[blocked.line].candidate.process.machine,
+                )
+            },
         );
-        v.table(
+        v.table_with_icons(
             "物料平衡 · 每秒",
             ["物品", "进料", "产出", "回流", "外购", "交付", "余量"],
             &self.balances,
@@ -156,6 +214,7 @@ impl Answer {
                     number(b.surplus),
                 ]
             },
+            |b| images.get(IconKind::Item, b.material.item),
         );
         v.table(
             "矿区占位",
