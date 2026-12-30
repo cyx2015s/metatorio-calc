@@ -247,8 +247,10 @@ fn third_party_text_binary_companion_and_copy_need_no_workspace_or_adapter() {
     click(&mut panel, &ctx, "另存新文件…");
     assert_eq!(panel.error, None);
     assert_eq!(fs::read_to_string(output).unwrap(), original);
+    assert_eq!(answer(&panel)["result"], original);
     click(&mut panel, &ctx, "关闭文档");
     assert!(panel.ticket.is_none());
+    assert!(panel.answer.is_none() && panel.copy.is_none());
     click(&mut panel, &ctx, "打开文档副本…");
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], original);
@@ -562,8 +564,15 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
     assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用编号").is_none());
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], 23);
+    // Preparing a backup of the current document must preserve the exact
+    // reviewed version, even if the provider would return a new one next time.
+    let offer = panel.answer.as_ref().unwrap().query.actions[0].id.clone();
+    click(&mut panel, &ctx, "准备副本");
+    assert_eq!(panel.copy.as_ref().unwrap().document, "east-E");
+    assert_eq!(panel.answer.as_ref().unwrap().query.actions[0].id, offer);
     click(&mut panel, &ctx, "采用编号");
     assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用编号").is_none());
+    assert!(panel.copy.is_none());
     click(&mut panel, &ctx, "准备副本");
     assert_eq!(panel.copy.as_ref().unwrap().document, "23");
     click(&mut panel, &ctx, "撤销");

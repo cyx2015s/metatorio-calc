@@ -191,8 +191,10 @@ impl GamesPanel {
             command,
             Command::Open { .. } | Command::Query { .. } | Command::Edit(_) | Command::Prepare
         );
-        if matches!(command, Command::Query { .. } | Command::Prepare) {
+        if matches!(command, Command::Query { .. }) {
             self.answer = None;
+        }
+        if matches!(command, Command::Query { .. } | Command::Prepare) {
             self.copy = None;
         }
         let (send, reply) = oneshot::channel();

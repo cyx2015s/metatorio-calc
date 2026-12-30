@@ -133,7 +133,6 @@ impl GamesPanel {
                 // proposal on each run. Never carry a pointer press across runs.
                 self.answer_generation += 1;
                 self.answer = Some(report::Answer::new(answer));
-                self.copy = None;
             }
             Reply::Edited(ticket) => {
                 let unchanged = self
@@ -155,10 +154,7 @@ impl GamesPanel {
                 }
                 .into();
             }
-            Reply::Prepared(saved) => {
-                self.copy = Some(saved);
-                self.answer = None;
-            }
+            Reply::Prepared(saved) => self.copy = Some(saved),
             Reply::Written(path) => {
                 self.message = format!("已另存 {}。后续修改仍仅保留在内存中。", path.display());
             }
@@ -207,9 +203,9 @@ impl GamesPanel {
     pub fn show(&mut self, ui: &mut Ui) {
         ui.heading("游戏文档");
         ui.weak("在独立副本中操作。原文件不会自动保存或改写。");
-        let pending = self.pending();
+        let generation = self.answer_generation;
         self.progress(ui);
-        let received = pending && !self.pending();
+        let received = generation != self.answer_generation;
         ui.separator();
         let mut command = None;
         ui.add_enabled_ui(!self.pending() && !self.confirm_close, |ui| {
@@ -238,6 +234,14 @@ impl GamesPanel {
                     let output = &mut columns[1];
                     let editor = self.service().is_some_and(|s| s.is_editor());
                     let draft = self.draft();
+                    if let Some(copy) = &self.copy {
+                        // Saving leaves the current report and its actions valid.
+                        let mut preview = ScrollArea::vertical().id_salt("copy");
+                        if self.answer.is_some() {
+                            preview = preview.max_height(output.available_height() * 0.4);
+                        }
+                        preview.show(output, |ui| Self::copy_view(ui, copy, &mut command));
+                    }
                     if let Some(answer) = &mut self.answer {
                         output.heading(if editor {
                             "当前字段"
@@ -252,10 +256,8 @@ impl GamesPanel {
                             command = Some(Command::Edit(edit));
                         }
                         report::show(output, answer, received);
-                    } else {
-                        ScrollArea::vertical().id_salt("copy").show(output, |ui| {
-                            self.copy_view(ui, &mut command);
-                        });
+                    } else if self.copy.is_none() {
+                        output.weak("这里显示运行结果、可编辑字段或文档副本。");
                     }
                 });
             }
@@ -527,23 +529,19 @@ impl GamesPanel {
         }
     }
 
-    fn copy_view(&self, ui: &mut Ui, command: &mut Option<Command>) {
-        if let Some(copy) = &self.copy {
-            ui.heading("核对副本");
-            ui.label("重新打开时的读取范围");
-            ui.code(&copy.selection);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("复制读取范围").clicked() {
-                    ui.ctx().copy_text(copy.selection.clone());
-                }
-                if ui.button("另存新文件…").clicked() {
-                    *command = Some(Command::Write(copy.clone()));
-                }
-            });
-            report::preview(ui, &copy.document);
-        } else {
-            ui.weak("这里显示运行结果、可编辑字段或文档副本。");
-        }
+    fn copy_view(ui: &mut Ui, copy: &Arc<SavedDocument>, command: &mut Option<Command>) {
+        ui.heading("核对副本");
+        ui.label("重新打开时的读取范围");
+        ui.code(&copy.selection);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("复制读取范围").clicked() {
+                ui.ctx().copy_text(copy.selection.clone());
+            }
+            if ui.button("另存新文件…").clicked() {
+                *command = Some(Command::Write(copy.clone()));
+            }
+        });
+        report::preview(ui, &copy.document);
     }
 }
 

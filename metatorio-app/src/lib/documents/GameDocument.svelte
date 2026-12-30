@@ -66,10 +66,14 @@
     return { destroy: () => dialog.close() };
   }
 
-  function clearResult() {
-    response = null;
+  function clearCopy() {
     error = feedback = "";
     copy = null;
+  }
+
+  function clearResult() {
+    response = null;
+    clearCopy();
   }
 
   function stop() {
@@ -175,7 +179,9 @@
 
   async function run(kind: NonNullable<typeof phase>, task: (id: string) => Promise<void>) {
     if (job) return;
-    clearResult();
+    // Saving reads the current ticket. The host keeps its exact proposal live.
+    if (kind === "saving") clearCopy();
+    else clearResult();
     const id = job = crypto.randomUUID();
     phase = kind;
     cancelling = false;

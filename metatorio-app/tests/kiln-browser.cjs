@@ -137,17 +137,20 @@ async function verify(page, url, file) {
   assert.equal(saved, large);
   await compare(saved, 2_251_799_813_685_249, []);
 
-  // Completing the last tray changes only the piece count. The host keeps
-  // the exact proposal while another tab runs a different command.
+  // Save the original before accepting the fill. The same proposal must
+  // survive that download and an unrelated query in another tab.
   await operation.selectOption('fill');
   await button('运行Full trays').click();
   await adopt.waitFor();
+  assert.equal(await download('下载文档副本'), saved);
+  assert.ok(await adopt.isEnabled());
   // Run this tab's first query only after the other tab has changed twice.
   await tabs.getByRole('button', {name:path.basename(other)}).click();
   assert.equal((await solve()).result.loads, 2);
   await tabs.getByRole('button').first().click();
   await adopt.click();
   await panel.getByText('已应用修改', {exact:true}).waitFor();
+  assert.equal(await adopt.count(), 0);
   const filled = await download('下载文档副本');
   assert.equal(filled, '9007199254740996');
   const completed = await evaluate(saved, {capability:'fill', input:'{}'});
@@ -157,7 +160,7 @@ async function verify(page, url, file) {
   await button('撤销').click();
   await panel.getByText('已撤销', {exact:true}).waitFor();
   assert.equal(await download('下载文档副本'), large);
-  assert.equal(downloads, 4);
+  assert.equal(downloads, 5);
   assert.deepEqual(errors, []);
 }
 
