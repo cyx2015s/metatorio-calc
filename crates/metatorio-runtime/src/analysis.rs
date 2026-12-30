@@ -169,6 +169,10 @@ pub struct PlanUsage {
     pub id: MechanicId,
     #[cfg_attr(feature = "specta", specta(type = crate::editor::PlanSelection))]
     pub column: PlanColumn,
+    /// Which parts of the original selection were actually in use. Keep the
+    /// unmodified choice available for adoption and later editing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reception: Option<metatorio_core::modules::ModuleReception>,
     /// An idle configuration may preserve a conversion needed by the plan.
     pub amount: f64,
 }
@@ -515,14 +519,18 @@ impl AnalysisSnapshot {
         };
         check_solve_cancelled()?;
         let mut report = result?;
-        if enumeration.compact()
-            && let AnalysisResult::Frontier(frontier) = &mut report.result
-        {
+        if let AnalysisResult::Frontier(frontier) = &mut report.result {
             for usage in frontier.points.iter_mut().flat_map(|p| &mut p.mechanics) {
-                match &mut usage.column {
-                    PlanColumn::Factory(row) => enumeration.restore(usage.id, row),
-                    PlanColumn::Universe(row) => enumeration.restore_located(usage.id, row),
+                if enumeration.compact() {
+                    match &mut usage.column {
+                        PlanColumn::Factory(row) => enumeration.restore(usage.id, row),
+                        PlanColumn::Universe(row) => enumeration.restore_located(usage.id, row),
+                    }
                 }
+                usage.reception = usage
+                    .column
+                    .local()
+                    .and_then(|row| row.restricted_reception(store));
             }
         }
         Ok(report)
@@ -687,6 +695,7 @@ fn plan_usage<K: Key, R: IndexKey>(
                 .or_insert_with(|| PlanUsage {
                     id,
                     column: origin.owned(),
+                    reception: None,
                     amount: 0.,
                 })
                 .amount += amount;
@@ -706,6 +715,7 @@ fn plan_usage<K: Key, R: IndexKey>(
             usage.entry(id).or_insert_with(|| PlanUsage {
                 id,
                 column: origin.owned(),
+                reception: None,
                 amount: 0.,
             });
         }

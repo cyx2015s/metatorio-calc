@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MechanicFlowPages } from '../src/lib/mechanic-filter.ts';
+import { summarizePreviews } from '../src/lib/mechanics/energy-summary.ts';
 import { modulesLabel, usageLabel } from '../src/lib/ui/analysis/analysis.ts';
 import { activeMechanics, aggregateBomBucket, bomQuantity, buildingsFor, groupEntriesByLocation } from '../src/lib/mechanics/bom.ts';
 
@@ -12,6 +14,11 @@ const line = (id, amount, location, beacons) => ({
   id, enabled:true, location, amount,
   mechanic:{type:'recipe', machine:ref('furnace'), modules:{modules:[ref('speed')], beacons}},
 });
+function billFor(rows, solar = {}) {
+  const expanded = rows.map(({id}) => ({flows: [], solar: solar[id]}));
+  return aggregateBomBucket(rows, summarizePreviews(rows, expanded));
+}
+
 const counts = rows => rows.map(({id,quality,exact,ceil}) => [id,quality,exact,ceil]);
 
 test('a process consumes its recorded equipment once regardless of provider, preserving grade and per-row rounding', () => {
@@ -21,7 +28,7 @@ test('a process consumes its recorded equipment once regardless of provider, pre
     },
   }));
   assert.deepEqual(counts(buildingsFor(rows)), [['device','rare',0.5,2],['device','normal',0.25,1]]);
-  const bill = aggregateBomBucket(rows);
+  const bill = billFor(rows);
   assert.deepEqual(counts(bill.buildings), counts(buildingsFor(rows)));
   assert.ok(bill.buildings.every(row => row.kind === 'entity' && !row.estimated));
   assert.deepEqual(groupEntriesByLocation(rows).map(g => counts(buildingsFor(g.entries))), [
@@ -38,7 +45,7 @@ test('one physical entity used by a recipe and a process is one inventory type i
   assert.deepEqual(rows, buildingsFor([custom, furnace]));
   assert.deepEqual(counts(rows), [['furnace','normal',0.75,2]]);
   furnace.mechanic.modules.modules = [ref('furnace')]; // separate item namespace
-  const bill = aggregateBomBucket([furnace,custom]);
+  const bill = billFor([furnace,custom]);
   assert.deepEqual(bill.buildings, rows);
   assert.deepEqual(counts(bill.machineModules), [['furnace','normal',0.25,1]]);
   const solar = {id:3,amount:1,mechanic:{type:'solar',machine:ref('panel'),accumulator:ref('accumulator')}};
@@ -52,9 +59,9 @@ test('one physical entity used by a recipe and a process is one inventory type i
 
 test('global inventory sums local installation counts, never shares across planets or space', () => {
   const rows = [a,b,space].map((loc,i) => line(i,0.5,loc,[tower()]));
-  const global = aggregateBomBucket(rows);
+  const global = billFor(rows);
   for (const kind of ['buildings','machineModules','beacons','beaconModules']) {
-    const parts = groupEntriesByLocation(rows).map(g => aggregateBomBucket(g.entries)[kind][0]);
+    const parts = groupEntriesByLocation(rows).map(g => billFor(g.entries)[kind][0]);
     assert.equal(global[kind][0].exact,1.5);
     assert.equal(global[kind][0].ceil,3);
     assert.equal(global[kind][0].ceil,parts.reduce((n,part)=>n+part.ceil,0));
@@ -63,13 +70,13 @@ test('global inventory sums local installation counts, never shares across plane
 
 test('coverage estimates use installed machines, respect one receiver and count modules on whole towers', () => {
   const eight = tower({count:8, modules:[[ref('speed'),16]]});
-  const plain = aggregateBomBucket([line(1,0.5,undefined,[eight])]);
+  const plain = billFor([line(1,0.5,undefined,[eight])]);
   assert.deepEqual(counts(plain.beacons),[['tower','normal',4,8]]);
   assert.deepEqual(counts(plain.beaconModules),[['speed','normal',8,16]]);
-  const shared = aggregateBomBucket([line(1,0.5,a,[{...eight,share:4}])]);
+  const shared = billFor([line(1,0.5,a,[{...eight,share:4}])]);
   assert.deepEqual(counts(shared.beacons),[['tower','normal',1,8]]);
   assert.deepEqual(counts(shared.beaconModules),[['speed','normal',2,16]]);
-  const three = aggregateBomBucket([line(1,2.5,a,[tower({share:2,modules:[[ref('speed'),2]]})])]);
+  const three = billFor([line(1,2.5,a,[tower({share:2,modules:[[ref('speed'),2]]})])]);
   assert.deepEqual(counts(three.beacons),[['tower','normal',1.25,2]]);
   assert.deepEqual(counts(three.beaconModules),[['speed','normal',2.5,4]]);
 });
@@ -78,12 +85,12 @@ test('only matching tower and module configurations pool, independent of duplica
   const speed = ref('speed'), efficiency = ref('efficiency');
   const first = tower({share:4, modules:[[speed,1],[efficiency,1],[speed,1]]});
   const same = tower({share:4, modules:[[efficiency,1],[speed,2]]});
-  const both = aggregateBomBucket([line(1,1,a,[first]),line(2,1,a,[same])]);
+  const both = billFor([line(1,1,a,[first]),line(2,1,a,[same])]);
   assert.deepEqual(counts(both.beacons),[['tower','normal',0.5,1]]);
   assert.deepEqual(counts(both.beaconModules),[['speed','normal',1,2],['efficiency','normal',0.5,1]]);
-  const doubled = aggregateBomBucket([line(1,1,a,[first,same])]);
+  const doubled = billFor([line(1,1,a,[first,same])]);
   assert.deepEqual(counts(doubled.beacons),[['tower','normal',0.5,2]]);
-  const mixed = aggregateBomBucket([line(1,0.5,a,[
+  const mixed = billFor([line(1,0.5,a,[
     tower({share:8}), tower({share:8,beacon:ref('other')}), tower({share:8,beacon:ref('tower','rare')}),
     tower({share:8,modules:[[ref('speed','rare'),1]]}), tower({share:8,modules:[]}),
   ])]);
@@ -106,7 +113,7 @@ test('small nonzero loads and fractional accumulators survive; cargo stays in it
   for (const amount of [0,-1,NaN,Infinity,undefined]) {
     assert.deepEqual(activeMechanics(entries,new Map([[1,{amount}]])),[]);
   }
-  const bill = aggregateBomBucket(active,{4:{continuous_daylight:false,recommended_accumulators:0.5}});
+  const bill = billFor(active,{4:{continuous_daylight:false,recommended_accumulators:0.5}});
   assert.deepEqual(bill.transports.map(t=>[t.transport,t.rate,t.location]),
     [['orbital-drop',3,b],['rocket-export',1e-20,a]]);
   assert.equal(bomQuantity(1e-20 * 60),'6.000e-19');
@@ -125,7 +132,7 @@ test('a translation collision cannot merge different installed module variants',
   const mechanic = {type:'recipe', recipe:ref('plate'), machine:ref('mill'), modules:config};
   const entries = [{id:1, enabled:true, mechanic}];
   const active = activeMechanics(entries, new Map([[1, {amount:1}]]));
-  const inventory = aggregateBomBucket(active);
+  const inventory = billFor(active);
   const quantities = rows => rows.map(({id, quality, exact}) => [id, quality, exact]).sort();
   assert.deepEqual(quantities(inventory.machineModules), [
     ['boost-a', 'rare', 2], ['boost-b', 'epic', 1], ['boost-b', 'rare', 1],
@@ -142,4 +149,37 @@ test('a translation collision cannot merge different installed module variants',
     assert.match(label, /boost-b[^×]*epic[^×]*×1/u);
     assert.match(label, /boost-b[^×]*rare[^×]*×2/u);
   }
+});
+
+test('one preview supplies electricity and the actual loadout, while inactive templates stay editable', async () => {
+  const saved = [1, 2, 3, 4].map(id => line(id, 0, id === 2 ? b : a, [tower()]));
+  const rows = activeMechanics(saved, new Map([[1,{amount:1.0000005}], [2,{amount:0.5}],
+    [3,{amount:1}], [4,{amount:2}]]));
+  const originals = structuredClone(saved);
+  const pages = new MechanicFlowPages(async (_, batch) => batch.map(([i, id]) => {
+    if (id === 4) return {id, flows: null};
+    return {id, flows: [[rows[i].location, 'Electricity', id === 2 ? -1000 : -500]],
+      reception: {modules: id === 1, beacons: id === 2}};
+  }));
+  const request = {session:'s', project:1, scope:{universe:2}, revision:1, context_generation:1};
+  const expansions = await Promise.all(rows.map((row, i) => pages.get(request, i, row.id)));
+  const preview = summarizePreviews(rows, expansions);
+  const bill = aggregateBomBucket(rows, preview);
+  assert.equal(preview.missing,1);
+  assert.equal(preview.restricted,3);
+  assert.equal(preview.consumed, 1500.00025);
+  // The third machine rejects both channels. The fourth has no verified
+  // expansion. Their primary machines are known, their saved towers aren't installed.
+  assert.deepEqual(bill.buildings.map(row => row.ceil), [6]);
+  assert.deepEqual(counts(bill.machineModules), [['speed','normal',1.0000005,2]]);
+  assert.deepEqual(counts(bill.beacons), [['tower','normal',0.5,1]]);
+  assert.deepEqual(counts(bill.beaconModules), [['speed','normal',0.5,1]]);
+  assert.deepEqual(aggregateBomBucket(rows, null).beacons, []);
+  const labels = rows.slice(0,3).map((row,i) => usageLabel(
+    {column:row, reception:expansions[i].reception}, (_kind,id) => id));
+  assert.match(labels[0], /speed ×1/);
+  assert.doesNotMatch(labels[0], /tower/);
+  assert.match(labels[1], /tower ×1.*speed ×1/);
+  assert.doesNotMatch(labels[2], /tower|speed/);
+  assert.deepEqual(saved, originals);
 });

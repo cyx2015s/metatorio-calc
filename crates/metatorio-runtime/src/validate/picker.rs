@@ -127,7 +127,7 @@ pub fn module_options(
         }
         let (machine, host) = site.device(store, true)?;
         let used = config.modules.len();
-        if host.receiver().is_some_and(|r| !r.uses_module_effects) {
+        if !host.reception().modules {
             return Ok(Some(ModuleOptions {
                 names: vec![],
                 used,

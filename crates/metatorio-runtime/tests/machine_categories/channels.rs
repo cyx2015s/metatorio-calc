@@ -6,20 +6,20 @@ use metatorio_runtime::analysis::AnalysisScope::{Factory, Universe};
 use metatorio_runtime::beacon_strategy::resolve_auto_beacon_plan;
 
 fn fixture(machine: &str, towers: Vec<BeaconConfig>) -> Runtime {
-    configured(machine, towers, |_| {})
+    configured(machine, config(towers), |_| {})
 }
 
 fn configured(
     machine: &str,
-    towers: Vec<BeaconConfig>,
+    loadout: ModuleConfig,
     configure: impl FnOnce(&mut ProjectDocument),
 ) -> Runtime {
-    let craft = |receives| {
+    let craft = |modules, beacons| {
         json!({
             "crafting_categories":["crafting"], "crafting_speed":1, "module_slots":1,
             "energy_source":{"type":"void"}, "allowed_effects":["speed"],
             "collision_box":[[-1.5,-1.5],[1.5,1.5]],
-            "effect_receiver":{"uses_beacon_effects":receives}
+            "effect_receiver":{"uses_beacon_effects":beacons,"uses_module_effects":modules}
         })
     };
     let tower = json!({
@@ -35,7 +35,8 @@ fn configured(
         "item":{"part":{},"stone":{}},
         "recipe":{"part":{"enabled":true,"energy_required":1,
             "results":[{"type":"item","name":"part","amount":1}]}},
-        "assembling-machine":{"press":craft(true),"exempt":craft(true),"sealed":craft(false)},
+        "assembling-machine":{"press":craft(true,true),"exempt":craft(true,true),
+            "sealed":craft(true,false),"external":craft(false,true),"bare":craft(false,false)},
         "resource":{"ore":{"minable":{"mining_time":1,"result":"stone"}}},
         "mining-drill":{"drill":{"resource_categories":["basic-solid"],"mining_speed":1,
             "energy_source":{"type":"void"}}},
@@ -60,7 +61,7 @@ fn configured(
     } else {
         recipe(machine, "part")
     };
-    row["module_config"] = json!(config(towers));
+    row["module_config"] = json!(loadout);
     let mut doc = document(row, true);
     configure(&mut doc.projects[0]);
     let mut rt = Runtime::from_document(doc).unwrap();
@@ -201,6 +202,74 @@ fn physical_counts_ignore_shares_zero_rows_and_non_receivers() {
     )));
 }
 
+#[test]
+fn dormant_channels_stay_editable_but_do_not_supply_speed_or_occupy_space() {
+    use analysis::{AnalysisQuery, AnalysisResult, Indicator};
+    use metatorio_core::modules::ModuleReception;
+
+    let loadout = ModuleConfig {
+        modules: vec!["speed".into()],
+        beacons: vec![BeaconConfig {
+            modules: vec![("speed".into(), 1)],
+            ..tower("A", 1)
+        }],
+    };
+    let query = AnalysisQuery::Frontier {
+        x: Indicator::Machines,
+        y: Indicator::Cost,
+        budgets: vec![],
+        budget: 4,
+        tolerance: 1e-6,
+    };
+    // The same one part/s order. The machine occupies nine tiles. A
+    // placed tower adds one tile. Each active channel doubles base speed.
+    for (device, modules, beacons, load, area) in [
+        ("sealed", true, false, 0.5, 4.5),
+        ("external", false, true, 0.5, 5.),
+        ("bare", false, false, 1., 9.),
+    ] {
+        let rt = configured(device, loadout.clone(), |_| {});
+        let active = Some(ModuleReception { modules, beacons });
+        let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+        let local = editor::PreviewRows::new(
+            &snapshot.store,
+            &snapshot.game_state(),
+            &snapshot.selected.settings.orbital_transport_costs,
+        )
+        .row(rt.state().read_scope(P, Factory(F)).unwrap().row(0));
+        let universe = rt.universe_snapshot_inputs(P, U).unwrap().preview();
+        for (scope, row) in [(Factory(F), &local), (Universe(U), &universe.mechanics[0])] {
+            assert_eq!(row.expansion.reception, active);
+            let result = rt
+                .analysis_snapshot(P, scope)
+                .unwrap()
+                .analyze(false, &query, |_, _| {})
+                .unwrap();
+            let AnalysisResult::Frontier(frontier) = result.result else {
+                panic!()
+            };
+            let point = &frontier.points[0];
+            assert!((point.cost - area).abs() < 1e-9, "{device}: {point:?}");
+            let [usage] = point.mechanics.as_slice() else {
+                panic!()
+            };
+            assert_eq!(usage.reception, active);
+            assert!((usage.amount - load).abs() < 1e-9);
+            assert_eq!(usage.column.local().unwrap().modules, Some(&loadout));
+            assert_eq!(
+                rt.state()
+                    .read_scope(P, scope)
+                    .unwrap()
+                    .row(0)
+                    .local()
+                    .unwrap()
+                    .modules,
+                Some(&loadout)
+            );
+        }
+    }
+}
+
 fn edit(drill: bool, action: ModuleAction) -> AppMessage {
     if drill {
         AppMessage::edit(
@@ -314,7 +383,7 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
         ..tower(id, count)
     };
     let pair = vec![boosted("A", 1), boosted("C", 1)];
-    let mut rt = configured("press", vec![], |p| {
+    let mut rt = configured("press", ModuleConfig::default(), |p| {
         p.settings.solver = LpSolver::Highs;
         p.settings.quality_limit = Some("normal".into());
         p.planning.alternative_count = Some(1);

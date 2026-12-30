@@ -1,4 +1,4 @@
-import type { IdWithQuality } from '../runtime/types';
+import type { IdWithQuality, ModuleConfig, ModuleReception } from '../runtime/types';
 
 /** Tuple encoding is for Map/DOM identity only. Keep the actual item alongside it. */
 export function variantKey(item: IdWithQuality) {
@@ -19,4 +19,13 @@ export function groupModules(modules: readonly ModuleEntry[]) {
     else groups.set(key, { key, item, count });
   }
   return [...groups.values()];
+}
+
+/** A completed expansion can leave either part of a saved template inactive. */
+export function installedModules(config: ModuleConfig, reception?: ModuleReception): ModuleConfig {
+  if (!reception) return config;
+  return {
+    modules: reception.modules ? config.modules : [],
+    beacons: reception.beacons ? config.beacons : [],
+  };
 }

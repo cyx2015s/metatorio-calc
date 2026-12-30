@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Temperature;
 use crate::id::IdWithQuality;
+use crate::modules::ModuleReception;
 
 // ── 插件配置（ModuleConfig 体系，纯数据）─────────────────────────
 
@@ -155,9 +156,8 @@ impl ModuleConfig {
         machine: Option<&str>,
         receiver: Option<&metatorio_data::EffectReceiver>,
     ) -> ModuleEffects {
-        let uses_modules = receiver.is_none_or(|receiver| receiver.uses_module_effects);
         let mut total_effect = ModuleEffects::default();
-        if uses_modules {
+        if ModuleReception::of(receiver).modules {
             for module in &self.modules {
                 if let Some(effect) = module_effect(ctx, module) {
                     total_effect = total_effect + effect;
@@ -192,7 +192,7 @@ impl ModuleConfig {
         beacons: &[BeaconConfig],
         mut add: impl FnMut(Effect),
     ) {
-        if receiver.is_some_and(|r| !r.uses_beacon_effects) {
+        if !ModuleReception::of(receiver).beacons {
             return;
         }
         let scripted = machine.and_then(|id| ctx.prototype.scripted_beacon_effect(id));
@@ -271,7 +271,7 @@ impl ModuleConfig {
         ctx: &Context,
         receiver: Option<&metatorio_data::EffectReceiver>,
     ) -> f64 {
-        if receiver.is_some_and(|receiver| !receiver.uses_beacon_effects) {
+        if !ModuleReception::of(receiver).beacons {
             return 0.0;
         }
         let mut total_consumption = 0.0;

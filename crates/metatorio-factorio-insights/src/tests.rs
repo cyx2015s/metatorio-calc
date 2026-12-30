@@ -22,6 +22,7 @@ fn report() -> AnalysisReport {
         amount,
     };
     let solar = |id, amount, quality: &str| PlanUsage {
+        reception: None,
         id: MechanicId(id),
         column: PlanColumn::Universe(LocatedMechanic::Local(LocalLocatedMechanic {
             location: Location::Space,
@@ -42,6 +43,7 @@ fn report() -> AnalysisReport {
             solar(4, 1.25, "normal"),
             solar(5, 0., "epic"),
             PlanUsage {
+                reception: None,
                 id: MechanicId(6),
                 amount: 100.,
                 column: PlanColumn::Universe(LocatedMechanic::Local(LocalLocatedMechanic {
@@ -51,6 +53,7 @@ fn report() -> AnalysisReport {
             },
             // Moving a machine as cargo adds no installed equipment.
             PlanUsage {
+                reception: None,
                 id: MechanicId(7),
                 amount: 100.,
                 column: PlanColumn::Universe(LocatedMechanic::Cargo(OrbitalCargoMechanic {

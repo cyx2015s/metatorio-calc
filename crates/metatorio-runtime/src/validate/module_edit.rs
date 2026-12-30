@@ -121,7 +121,7 @@ impl<'a> ModuleSite<'a> {
 }
 
 pub(super) fn receiver(host: ModuleHost<'_>) -> Result<(), RuntimeError> {
-    if host.receiver().is_some_and(|r| !r.uses_beacon_effects) {
+    if !host.reception().beacons {
         return Err(RuntimeError::InvalidOperation("该设备不接收插件塔效果"));
     }
     Ok(())
@@ -134,7 +134,7 @@ pub(super) fn machine_modules(
     start: usize,
     modules: &[IdWithQuality],
 ) -> Result<(), RuntimeError> {
-    if host.receiver().is_some_and(|r| !r.uses_module_effects) {
+    if !host.reception().modules {
         return Err(RuntimeError::InvalidOperation("该设备不接收机器插件效果"));
     }
     let slots = host.slots(store, &machine.quality);

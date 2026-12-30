@@ -191,8 +191,10 @@ test('located pages keep solar and locations; a bad or missing row fails indepen
   const cache = new MechanicFlowCache();
   const read = id => cache.get(String(id),'v1', () => pages.get({...request(1,2,3),scope:{universe:2}},id-8,id), 3);
   const [ok,missing,wrong,refused,malformed,empty] = await Promise.allSettled([8,9,10,11,12,13].map(read));
-  assert.deepEqual(ok.value, {flows:[{...transfer[0],amount:-1},{...transfer[1],amount:1}],solar});
-  assert.deepEqual(empty.value, {flows:[],solar:null});
+  assert.deepEqual(ok.value.flows, [{...transfer[0],amount:-1},{...transfer[1],amount:1}]);
+  assert.deepEqual(ok.value.solar, solar);
+  assert.deepEqual(empty.value.flows, []);
+  assert.equal(empty.value.solar, null);
   assert.match(missing.reason.message, /机制不存在/);
   assert.match(wrong.reason.message, /不匹配/);
   assert.match(refused.reason.message, /禁用设备/);

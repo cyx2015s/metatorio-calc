@@ -207,9 +207,9 @@ pub(crate) fn visit_families<'a>(
             }
             Operation::Mining(drill) => (ModuleHost::Drill(drill), None),
         };
-        let receiver = host.receiver();
+        let active = host.reception();
         let mut allowed_modules = Vec::new();
-        if receiver.is_none_or(|r| r.uses_module_effects) {
+        if active.modules {
             for &(id, module) in &modules {
                 if host.accepts(module) {
                     allowed_modules.push(id.clone());
@@ -218,13 +218,8 @@ pub(crate) fn visit_families<'a>(
         }
         let num_slots = host.slots(store, &machine.quality);
         let slots = Slots::new(allowed_modules.len(), num_slots);
-        let (beacons, missing_layout) = beacon_variants(
-            store,
-            &plans,
-            &machine.id,
-            recipe,
-            receiver.is_none_or(|r| r.uses_beacon_effects),
-        );
+        let (beacons, missing_layout) =
+            beacon_variants(store, &plans, &machine.id, recipe, active.beacons);
         Family {
             name,
             fuels: environment.fuels.choices(&machine.id),

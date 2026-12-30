@@ -949,7 +949,8 @@ pub(crate) fn crafter_score(
     // Apply receiver limits even without a script tower. A raw speed of -1
     // otherwise gives all Py moss farms a zero score before the shortlist.
     let receiver = machine.effect_receiver.as_ref();
-    let scripted = scripted.filter(|_| receiver.is_none_or(|r| r.uses_beacon_effects));
+    let scripted =
+        scripted.filter(|_| metatorio_core::modules::ModuleReception::of(receiver).beacons);
     if receiver.is_some() || scripted.is_some() {
         let base = metatorio_core::expand::recipe_effects(
             machine,

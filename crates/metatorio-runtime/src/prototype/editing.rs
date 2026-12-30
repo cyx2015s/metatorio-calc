@@ -184,9 +184,9 @@ impl EditorFacts {
         };
         self.module_slots = base;
         if !matches!(host, ModuleHost::Beacon(_)) {
-            let receiver = host.receiver();
-            self.uses_beacon_effects = Some(receiver.is_none_or(|r| r.uses_beacon_effects));
-            self.uses_module_effects = Some(receiver.is_none_or(|r| r.uses_module_effects));
+            let active = host.reception();
+            self.uses_beacon_effects = Some(active.beacons);
+            self.uses_module_effects = Some(active.modules);
         }
         if bonus {
             for quality in store.quality_order() {

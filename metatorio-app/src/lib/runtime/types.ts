@@ -68,6 +68,7 @@ export type SolveStatus = SolveResult["status"];
 export type MechanicSolution = Wire.MechanicSolution;
 export type FlowBalance = Wire.ResourceBalance<DualVar>;
 export type SolarBalance = Wire.SolarBalance;
+export type ModuleReception = Wire.ModuleReception;
 export type ContextInfo = Wire.ContextInfo_Serialize;
 export type ContextList = Wire.ContextList_Serialize;
 export type TileCapabilities = Wire.TileCapabilities_Serialize;

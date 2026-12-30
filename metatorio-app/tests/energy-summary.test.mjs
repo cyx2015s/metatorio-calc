@@ -41,13 +41,14 @@ test('row estimates retain fractional amounts, report incomplete coverage and ne
   const solar = {recommended_accumulators:0.5};
   const estimate = summarizePreviews([
     {id:1,amount:0.5},{id:2,amount:0.25},{id:3,amount:9},{id:4,amount:1e-20},
-  ],[
+  ].map(row => ({...row,mechanic:{}})),[
     {flows:[net(a,'Electricity',2e6)],solar},
     {flows:[net(a,'Electricity',-3e6),net(b,heat(400),9e6)]},
     null,
     {flows:[net(a,'Electricity',NaN)]},
   ]);
-  assert.deepEqual(estimate,{solar:{1:solar},generated:1e6,consumed:0.75e6,missing:2});
+  assert.deepEqual(estimate.solar[1],solar);
+  assert.deepEqual([estimate.generated,estimate.consumed,estimate.missing],[1e6,0.75e6,2]);
   assert.deepEqual(summarizeEnergy([]),{ports:[],supply:0,demand:0,summary:''});
   assert.equal(signedWatts(-6e-19),'−6.000e-19 W');
 });

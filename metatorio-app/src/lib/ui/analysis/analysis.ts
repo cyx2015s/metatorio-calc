@@ -1,5 +1,5 @@
 import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
-import { groupModules } from "../../mechanics/inventory.ts";
+import { groupModules, installedModules } from "../../mechanics/inventory.ts";
 import { locationLabel } from "../../mechanics/located.ts";
 import { isCargoKind, mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
 import type { ProcessIndex } from "../../mechanics/processes.ts";
@@ -55,7 +55,7 @@ export function qualityName(kind: string, item: IdWithQuality, name: Localize) {
 
 export function modulesLabel(config: ModuleConfig, name: Localize) {
   const local = groupModules(config.modules);
-  const towers = config.beacons.map(b => ({ ...b, groups: groupModules(b.modules) }));
+  const towers = config.beacons.filter(b => b.count > 0).map(b => ({ ...b, groups: groupModules(b.modules) }));
   // Translation can collapse two IDs or two qualities. Detect those collisions
   // across this whole setup, without counting a repeated ID as a new variant.
   const labels = new Map<string, string>();
@@ -88,7 +88,7 @@ export function usageLabel(entry: Usage, name: Localize, processes?: ProcessInde
   if (isCargoKind(m.type)) pieces.unshift(mechanicKindLabels[m.type]);
   if (proto.mode) pieces.unshift(proto.mode);
   else if (m.machine && proto.prototypeKind !== "entity") pieces.push(qualityName("machine", m.machine, name));
-  if (m.modules) pieces.push(modulesLabel(m.modules, name));
+  if (m.modules) pieces.push(modulesLabel(installedModules(m.modules, entry.reception), name));
   return prefix + pieces.filter(Boolean).join(" · ");
 }
 

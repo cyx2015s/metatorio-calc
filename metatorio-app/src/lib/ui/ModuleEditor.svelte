@@ -214,6 +214,8 @@
       插件槽（{modules.length}/{capacity ?? "?"}）
       {#if capacity == null}
         <span class="muted">{machineDetail === undefined ? "正在读取槽位" : "设备数据不可用"}{modules.length ? "，已装插件仅可移除" : ""}</span>
+      {:else if machineDetail?.uses_module_effects === false}
+        <span class="muted">当前机器不接收插件效果{modules.length ? "，保留的插件不参与生产和备料" : ""}</span>
       {:else if capacity === 0}
         <span class="muted">当前机器无插件槽{modules.length ? "，已装插件仅可移除" : ""}</span>
       {:else if modules.length > capacity}
@@ -334,6 +336,9 @@
         <span class="me-label">插件塔</span>
         {@render addTower()}
       </div>
+      {#if machineDetail?.uses_beacon_effects === false}
+        <div class="me-hint">当前机器不接收插件塔效果。保留的塔和塔内插件不参与生产和备料。</div>
+      {/if}
       {#if beaconWarning}
         <div class="me-warn">{beaconWarning}</div>
       {/if}

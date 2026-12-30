@@ -1,4 +1,5 @@
 import type { BeaconConfig, CargoKind, CatalogKind, IdWithQuality, Location, MechanicEntry, SolarBalance } from '../runtime/types';
+import type { summarizePreviews } from './energy-summary';
 import type { MechanicSolutionMap } from './workspace';
 import { compactNumber } from '../format.ts';
 import { groupModules, variantKey } from './inventory.ts';
@@ -40,9 +41,9 @@ export function bomQuantity(amount: number) {
 
 function units(exact: number) {
   if (!Number.isFinite(exact) || exact <= 0) return 0;
-  // 消除整机边界的 LP 浮点尾差，正用量至少需要一台。
-  const nearest = Math.round(exact);
-  return Math.max(1, Math.abs(exact - nearest) < 1e-6 ? nearest : Math.ceil(exact));
+  // A tiny excess can be a real load. Match the equipment inspector:
+  // dedicated machines round up per operation, even just above an integer.
+  return Math.ceil(exact);
 }
 
 function compare(a: BomModuleRow, b: BomModuleRow) {
@@ -107,7 +108,7 @@ interface Towers {
   onOne: number;
 }
 
-export function aggregateBomBucket(entries: readonly ActiveMechanic[], solar: Record<number, SolarBalance | null> = {}) {
+export function aggregateBomBucket(entries: readonly ActiveMechanic[], preview: ReturnType<typeof summarizePreviews> | null) {
   const machineModules: ItemCounts = new Map(), beacons: ItemCounts = new Map(), beaconModules: ItemCounts = new Map();
   const transports: BomTransportRow[] = [];
   const groups = new Map<string, Towers>();
@@ -116,10 +117,11 @@ export function aggregateBomBucket(entries: readonly ActiveMechanic[], solar: Re
       transports.push({id, transport: m.type, location, item: m.item, rate: amount});
       continue;
     }
-    if (!m.modules) continue;
+    const installed = preview?.installed[id];
+    if (!installed) continue;
     const machines = units(amount);
-    for (const module of m.modules.modules ?? []) count(machineModules, module, amount, machines);
-    for (const config of m.modules.beacons ?? []) {
+    for (const module of installed.modules) count(machineModules, module, amount, machines);
+    for (const config of installed.beacons) {
       const {beacon, count: towers} = config;
       if (!beacon?.id || !(towers > 0)) continue;
       const modules = contents(config);
@@ -146,7 +148,7 @@ export function aggregateBomBucket(entries: readonly ActiveMechanic[], solar: Re
     }
   }
   return {
-    buildings: buildingsFor(entries, solar),
+    buildings: buildingsFor(entries, preview?.solar),
     machineModules: [...machineModules.values()].sort(compare),
     beacons: [...beacons.values()].sort(compare),
     beaconModules: [...beaconModules.values()].sort(compare),

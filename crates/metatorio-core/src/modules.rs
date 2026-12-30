@@ -77,6 +77,40 @@ pub fn module_allowed(
     true
 }
 
+/// Whether saved equipment participates in production on this receiver.
+/// A disabled channel can still have an editable, reusable loadout. This
+/// does not test slot capacity, module compatibility or the size of a bonus.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ModuleReception {
+    pub modules: bool,
+    pub beacons: bool,
+}
+
+impl ModuleReception {
+    pub fn of(receiver: Option<&EffectReceiver>) -> Self {
+        Self {
+            modules: receiver.is_none_or(|r| r.uses_module_effects),
+            beacons: receiver.is_none_or(|r| r.uses_beacon_effects),
+        }
+    }
+}
+
+impl crate::mechanic::MechanicComponents<'_> {
+    /// Only report an exception to the saved loadout. Keep the common case
+    /// sparse, and never turn a derived receiver setting into document state.
+    pub fn restricted_reception(self, store: &PrototypeStore) -> Option<ModuleReception> {
+        let config = self.modules?;
+        if config.modules.is_empty() && config.beacons.is_empty() {
+            return None;
+        }
+        let active = machine_host(store, &self.machine?.id)?.reception();
+        ((!active.modules && !config.modules.is_empty())
+            || (!active.beacons && config.beacons.iter().any(|b| b.count > 0)))
+        .then_some(active)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum ModuleHost<'a> {
     Crafting(&'a CraftingMachineComponent, Option<&'a RecipeComponent>),
@@ -114,6 +148,10 @@ impl<'a> ModuleHost<'a> {
             Self::Drill(m) => m.effect_receiver.as_ref(),
             Self::Beacon(_) => None,
         }
+    }
+
+    pub fn reception(self) -> ModuleReception {
+        ModuleReception::of(self.receiver())
     }
 
     pub fn slots(self, store: &PrototypeStore, quality: &str) -> usize {
@@ -201,10 +239,11 @@ impl<'a> ModuleHost<'a> {
         machine: &IdWithQuality,
         config: &ModuleConfig,
     ) -> Result<(), String> {
-        if !config.modules.is_empty() && self.receiver().is_none_or(|r| r.uses_module_effects) {
+        let active = self.reception();
+        if !config.modules.is_empty() && active.modules {
             self.check_modules(store, machine, 1, config.modules.iter().map(|id| (id, 1)))?;
         }
-        if !config.beacons.is_empty() && self.receiver().is_none_or(|r| r.uses_beacon_effects) {
+        if !config.beacons.is_empty() && active.beacons {
             check_beacons(store, &config.beacons)?;
             check_beacon_channels(store, &machine.id, &config.beacons)?;
         }
@@ -263,9 +302,7 @@ impl ModuleConfig {
     ) -> impl Iterator<Item = &BeaconConfig> {
         let mut towers = self.beacons.as_slice();
         if !towers.is_empty()
-            && machine_host(store, machine)
-                .and_then(ModuleHost::receiver)
-                .is_some_and(|r| !r.uses_beacon_effects)
+            && machine_host(store, machine).is_some_and(|host| !host.reception().beacons)
         {
             towers = &[];
         }
@@ -281,8 +318,8 @@ pub fn beacon_channel_rules<'a>(
 ) -> Option<metatorio_data::store::ForceRules<'a>> {
     let rules = store.restrictions().filter(|r| r.has_beacon_channels())?;
     machine_host(store, machine)?
-        .receiver()
-        .is_none_or(|r| r.uses_beacon_effects)
+        .reception()
+        .beacons
         .then_some(rules)
 }
 

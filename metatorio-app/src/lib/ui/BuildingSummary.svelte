@@ -24,12 +24,11 @@
 
   let groupByLocation = $state(false);
   let preview = $state.raw<ReturnType<typeof summarizePreviews> | null>(null);
-  const solarBalances = $derived(preview?.solar ?? {});
 
   const universeMode = $derived(scope.kind === "universe");
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(scope));
 
-  // 一次行预览同时给出功率和太阳能蓄电器配平。
+  // 一次行预览同时给出功率、蓄电器配平和实际启用的插件。
   $effect(() => {
     const address = scope;
     const entries = activeEntries;
@@ -37,7 +36,11 @@
     void runtime.flowRevision;
 
     preview = null;
-    if (!entries.length || typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    if (!entries.length || typeof window === "undefined") return;
+    if (!("__TAURI_INTERNALS__" in window)) {
+      preview = summarizePreviews(entries, []);
+      return;
+    }
 
     let alive = true;
     untrack(() => Promise.all(entries.map(entry =>
@@ -51,14 +54,14 @@
     };
   });
 
-  const globalBucket = $derived(aggregateBomBucket(activeEntries, solarBalances));
+  const globalBucket = $derived(aggregateBomBucket(activeEntries, preview));
   const locationGroups = $derived.by(() => {
     if (!universeMode || !groupByLocation) return [];
     return groupEntriesByLocation(activeEntries)
       .map((group) => ({
         ...group,
         label: locationLabel(group.location, (k, n) => runtime.localizedName(k, n)),
-        bucket: aggregateBomBucket(group.entries, solarBalances),
+        bucket: aggregateBomBucket(group.entries, preview),
       }))
       .filter(
         (group) =>
@@ -125,7 +128,7 @@
           {/if}
         </span>
         <span class="bom-counts mono">
-          <span class="bom-exact">{bomQuantity(row.exact)}</span>
+          <span class="bom-exact" title={String(row.exact)}>{bomQuantity(row.exact)}</span>
           <span class="bom-ceil">{approx ? `~${row.ceil}` : row.ceil} {unitLabel}</span>
         </span>
       </div>
@@ -160,7 +163,7 @@
               {/if}
             </span>
             <span class="bom-counts mono">
-              <span class="bom-exact">{bomQuantity(row.exact)}</span>
+              <span class="bom-exact" title={String(row.exact)}>{bomQuantity(row.exact)}</span>
               <span class="bom-ceil">{row.ceil} 台</span>
             </span>
           </div>
@@ -196,7 +199,7 @@
         {/if}
       {/if}
     </div>
-  {:else if !compactEmpty}
+  {:else if !compactEmpty && preview && !preview.missing}
     <div class="bom-empty-note">未使用机器插件或插件塔。</div>
   {/if}
 {/snippet}
@@ -232,6 +235,14 @@
       {#if globalBucket.beacons.length}
         <div class="bom-explanation">塔数按整机台数和平均覆盖估算，至少满足单机配置。各地点、塔型、品质和装配分别取整后汇总，未验证布局。</div>
       {/if}
+    {/if}
+    {#if !preview}
+      <div class="bom-explanation">正在核对设备功率、蓄电器与插件配置…</div>
+    {:else if preview.missing}
+      <div class="bom-explanation">{preview.missing} 项预览不可用，设备功率、蓄电器和插件清单可能不完整。</div>
+    {/if}
+    {#if preview?.restricted}
+      <div class="bom-explanation">{preview.restricted} 项活动保留了当前机器不接收的插件或插件塔，清单已排除这些配置。</div>
     {/if}
     {#if universeMode && groupByLocation}
       {#if locationGroups.length > 0}
@@ -276,9 +287,6 @@
           </div>
         </div>
         <div class="bom-explanation">设备功率按单行预览和折算用量估算。</div>
-      {/if}
-      {#if preview?.missing}
-        <div class="bom-explanation">{preview.missing} 项预览不可用，设备功率与推荐蓄电器估算可能不完整。</div>
       {/if}
 
       {#if energy.ports.length}

@@ -37,6 +37,9 @@ pub struct UnitExpansion {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub solar_balance: Option<metatorio_core::SolarBalance>,
+    /// A saved channel is dormant on this device. Absent on an unrestricted loadout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reception: Option<metatorio_core::modules::ModuleReception>,
 }
 
 /// Ordinary factories supply their already resolved environment. A
@@ -85,6 +88,7 @@ impl<'a> PreviewRows<'a> {
             flows: None,
             error: None,
             solar_balance: None,
+            reception: None,
         };
         match row.content {
             ReadContent::Local(fields) => {
@@ -101,6 +105,7 @@ impl<'a> PreviewRows<'a> {
                 };
                 let ctx = Context::new(self.store, game);
                 result.solar_balance = solar_balance_components(&ctx, fields);
+                result.reception = fields.restricted_reception(self.store);
                 result.flows = expand_one(row.id, fields, &ctx).map(|v| {
                     v.flow
                         .into_iter()

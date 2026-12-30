@@ -37,7 +37,7 @@ export const commands = {
 	suggest: (contextId: string, flow: DualVar_Deserialize, provider: string | null) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow, provider }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
-	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey, location: Location | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
+	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey_Deserialize, location: Location | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
 	previewTemplate: (request: PreviewRequest_Deserialize, template: NewMechanic_Deserialize, location: Location | null) => __TAURI_INVOKE<ProductionPreview_Serialize>("preview_template", { request, template, location }),
 	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: PickerTarget_Deserialize, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
 	previewLocalEdit: (message: AppMessage_Deserialize, expected: EditGuard) => __TAURI_INVOKE<LocalEditPreview_Serialize>("preview_local_edit", { message, expected }),
@@ -946,7 +946,7 @@ export type ComponentValues_Deserialize<K> = {
 	heat?: number | null,
 	neighbours?: number | null,
 	launch?: LaunchChoice | null,
-	process?: ProcessKey | null,
+	process?: ProcessKey_Deserialize | null,
 	modules?: ModuleConfig_Deserialize | null,
 	fuel?: Fuel_Deserialize | null,
 };
@@ -970,7 +970,7 @@ export type ComponentValues_Serialize<K> = {
 	heat?: number | null,
 	neighbours?: number | null,
 	launch?: LaunchChoice,
-	process?: ProcessKey,
+	process?: ProcessKey_Serialize,
 	modules?: ModuleConfig_Serialize,
 	fuel?: Fuel_Serialize | null,
 };
@@ -3072,6 +3072,16 @@ export type ModuleOptions = {
 	slots: number,
 };
 
+/**
+ *  Whether saved equipment participates in production on this receiver.
+ *  A disabled channel can still have an editable, reusable loadout. This
+ *  does not test slot capacity, module compatibility or the size of a bonus.
+ */
+export type ModuleReception = {
+	modules: boolean,
+	beacons: boolean,
+};
+
 /**  新增与首次配置共享一次事务。地点由所属工厂的类型决定。 */
 export type NewMechanic = NewMechanic_Serialize | NewMechanic_Deserialize;
 
@@ -3231,6 +3241,11 @@ export type PlanUsage = PlanUsage_Serialize | PlanUsage_Deserialize;
 export type PlanUsage_Deserialize = {
 	id: MechanicId,
 	column: PlanSelection_Deserialize,
+	/**
+	 *  Which parts of the original selection were actually in use. Keep the
+	 *  unmodified choice available for adoption and later editing.
+	 */
+	reception?: ModuleReception | null,
 	/**  An idle configuration may preserve a conversion needed by the plan. */
 	amount: number | null,
 };
@@ -3238,6 +3253,11 @@ export type PlanUsage_Deserialize = {
 export type PlanUsage_Serialize = {
 	id: MechanicId,
 	column: PlanSelection_Serialize,
+	/**
+	 *  Which parts of the original selection were actually in use. Keep the
+	 *  unmodified choice available for adoption and later editing.
+	 */
+	reception?: ModuleReception,
 	/**  An idle configuration may preserve a conversion needed by the plan. */
 	amount: number | null,
 };
@@ -3439,7 +3459,23 @@ export type ProcessFilter_Serialize = {
  *  Stable identity owned by one installed family. A revision change
  *  requires an explicit new selection in an existing document.
  */
-export type ProcessKey = {
+export type ProcessKey = ProcessKey_Serialize | ProcessKey_Deserialize;
+
+/**
+ *  Stable identity owned by one installed family. A revision change
+ *  requires an explicit new selection in an existing document.
+ */
+export type ProcessKey_Deserialize = {
+	provider: string,
+	id: string,
+	revision: number,
+};
+
+/**
+ *  Stable identity owned by one installed family. A revision change
+ *  requires an explicit new selection in an existing document.
+ */
+export type ProcessKey_Serialize = {
 	provider: string,
 	id: string,
 	revision: number,
@@ -3522,7 +3558,7 @@ export type ProcessMenu_Serialize = {
 export type ProcessOption = ProcessOption_Serialize | ProcessOption_Deserialize;
 
 export type ProcessOption_Deserialize = {
-	process: ProcessKey,
+	process: ProcessKey_Deserialize,
 	machine: IdWithQuality,
 	title: string,
 	tile?: string | null,
@@ -3540,7 +3576,7 @@ export type ProcessOption_Deserialize = {
 };
 
 export type ProcessOption_Serialize = {
-	process: ProcessKey,
+	process: ProcessKey_Serialize,
 	machine: IdWithQuality,
 	title: string,
 	tile: string | null,
@@ -4530,11 +4566,11 @@ export type SelectionEdit = SelectionEdit_Serialize | SelectionEdit_Deserialize;
 
 export type SelectionEdit_Deserialize = { role: "machine"; value: IdWithQuality } | { role: "recipe"; value: IdWithQuality } | { role: "item"; value: IdWithQuality } | { role: "accumulator"; value: IdWithQuality } | { role: "fluid"; value: string } | { role: "tile"; value: string } | { role: "resource"; value: string } |
 /**  同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。 */
-{ role: "process"; value: ProcessKey };
+{ role: "process"; value: ProcessKey_Deserialize };
 
 export type SelectionEdit_Serialize = { role: "machine"; value: IdWithQuality } | { role: "recipe"; value: IdWithQuality } | { role: "item"; value: IdWithQuality } | { role: "accumulator"; value: IdWithQuality } | { role: "fluid"; value: string } | { role: "tile"; value: string } | { role: "resource"; value: string } |
 /**  同时选择目录中的生产方式及其设备。流量与功率由本次安装的扩展冻结。 */
-{ role: "process"; value: ProcessKey };
+{ role: "process"; value: ProcessKey_Serialize };
 
 /**  项目和两类工厂共用一套字段操作。集合的增量操作以当前可见值为起点。 */
 export type SettingAction = SettingAction_Serialize | SettingAction_Deserialize;
@@ -5127,6 +5163,8 @@ export type UnitExpansion_Deserialize = {
 	flows?: ([Location | null, DualVar_Deserialize, number | null])[] | null,
 	error?: string | null,
 	solar_balance?: SolarBalance | null,
+	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
+	reception?: ModuleReception | null,
 };
 
 /**  A complete physical preview is independent of document identity. */
@@ -5138,6 +5176,8 @@ export type UnitExpansion_Serialize = {
 	flows: ([Location | null, DualVar_Serialize, number | null])[] | null,
 	error?: string,
 	solar_balance?: SolarBalance,
+	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
+	reception?: ModuleReception,
 };
 
 export type UniverseAction = UniverseAction_Serialize | UniverseAction_Deserialize;

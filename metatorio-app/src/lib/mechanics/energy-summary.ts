@@ -1,5 +1,6 @@
 import type { ExpandedFlow, RowPreview } from '../mechanic-filter';
-import type { SolarBalance } from '../runtime/types';
+import type { ModuleConfig, SolarBalance } from '../runtime/types';
+import { installedModules } from './inventory.ts';
 import type { ActiveMechanic } from './bom';
 import { isHeatFlow } from '../dual-var.ts';
 import { locationKey } from './located.ts';
@@ -52,11 +53,15 @@ export function summarizeEnergy(rows: readonly ExpandedFlow[]) {
 /** 按本次解的折算用量估计设备功率，与外部边界分开。缺失的预览不等于零。 */
 export function summarizePreviews(entries: readonly ActiveMechanic[], previews: readonly (RowPreview | null)[]) {
   const solar: Record<number, SolarBalance> = {};
-  let generated = 0, consumed = 0, missing = 0;
+  const installed: Record<number, ModuleConfig> = {};
+  let generated = 0, consumed = 0, missing = 0, restricted = 0;
   for (const [i, entry] of entries.entries()) {
     const preview = previews[i];
     if (!preview?.flows) { missing++; continue; }
     if (preview.solar) solar[entry.id] = preview.solar;
+    if (preview.reception) restricted++;
+    const saved = entry.mechanic.modules;
+    if (saved) installed[entry.id] = installedModules(saved, preview.reception);
     let incomplete = false;
     for (const {flow, amount} of preview.flows) {
       if (flow !== 'Electricity') continue;
@@ -67,5 +72,5 @@ export function summarizePreviews(entries: readonly ActiveMechanic[], previews: 
     }
     if (incomplete) missing++;
   }
-  return {solar, generated, consumed, missing};
+  return {solar, installed, generated, consumed, missing, restricted};
 }
