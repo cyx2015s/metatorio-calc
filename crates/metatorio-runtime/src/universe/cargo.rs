@@ -15,7 +15,7 @@ pub(crate) struct CargoItem {
     /// Smallest catalog lift that can take one unit. Site availability is
     /// determined by the model's suppliers, never by the cargo itself.
     pub debit: rockets::Debit,
-    spoil_ticks: Option<u32>,
+    spoilage: Option<metatorio_data::ext::Spoilage>,
 }
 
 pub(crate) fn spoil_multiplier(store: &PrototypeStore, quality: &str) -> f64 {
@@ -46,9 +46,7 @@ impl CargoItem {
             weight,
             debit: lifts.map_or(rockets::Debit::Public, |l| l.debit(weight)),
             stack_size: item.map_or(0, |item| item.stack_size),
-            spoil_ticks: item
-                .and_then(|item| item.spoil_ticks)
-                .filter(|&ticks| ticks > 0),
+            spoilage: item.and_then(|item| item.spoilage()),
         }
     }
 
@@ -66,11 +64,10 @@ impl CargoItem {
             return Err(format!("轨道投送物品 {name} 缺少有效堆叠数量"));
         }
         let mut cost = costs.orbital_drop_per_stack / f64::from(self.stack_size);
-        if let Some(ticks) = self.spoil_ticks {
-            let duration = f64::from(ticks) * quality_multiplier;
-            if !duration.is_finite() || duration <= 0.0 {
-                return Err(format!("轨道投送物品 {name} 的有效变质时间必须为有限正数"));
-            }
+        if let Some(spoilage) = self.spoilage {
+            let duration = spoilage
+                .ticks(quality_multiplier)
+                .ok_or_else(|| format!("轨道投送物品 {name} 的有效变质时间必须为有限正数"))?;
             cost += costs.orbital_drop_spoil_penalty / duration;
         }
         Ok(cost)

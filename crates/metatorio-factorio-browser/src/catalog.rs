@@ -79,7 +79,6 @@ fn search(doc: &Project, input: Lookup) -> Result<Answer<'_, Vec<Entry<'_>>>, St
                 .results
                 .iter()
                 .map(|p| p.identity())
-                .chain(minable.result.as_deref().map(|n| (Group::Item, n)))
                 .chain(minable.required_fluid.as_deref().map(|n| (Group::Fluid, n)))
                 .filter_map(port);
             focus.activity(r.id(), ports, std::iter::empty());

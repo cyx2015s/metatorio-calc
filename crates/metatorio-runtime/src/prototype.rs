@@ -131,11 +131,6 @@ pub use editing::{DeviceControls, EditorFacts, EditorTarget, Inlet, fluid_temper
 pub use equipment::{EQUIPMENT, Equipment, equipment};
 pub use metatorio_core::modules::effective_module_slots;
 
-/// 有效产出概率 = 独立概率 × 共享概率区间宽（与 egui normalized_output 一致）。
-pub fn effective_probability(independent: f64, shared_min: f64, shared_max: f64) -> f64 {
-    independent * (shared_max - shared_min)
-}
-
 /// 数字去尾零（3.000 → 3，1.500 → 1.5）。
 pub fn trim_number(value: f64) -> String {
     let mut text = format!("{value:.3}");

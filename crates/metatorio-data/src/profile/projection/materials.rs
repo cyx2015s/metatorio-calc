@@ -96,12 +96,6 @@ pub(super) fn check(dump: &Value, reserved: &BTreeSet<String>) -> Result<(), Str
             } else if mine.mining_time <= 0. {
                 continue;
             }
-            if let Some(result) = &mine.result
-                && mine.count.unwrap_or(1) > 0
-                && reserved.contains(result)
-            {
-                return Err(issue(name, "采集产物", result));
-            }
             for output in &mine.results {
                 if let Product::Item(item) = output
                     && active(item)

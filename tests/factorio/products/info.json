@@ -1,0 +1,10 @@
+{
+  "name": "metatorio-products",
+  "version": "1.0.0",
+  "title": "Isolated quality, spoilage and fluid product measurements",
+  "author": "Metatorio lab",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1.28"],
+  "expansion_required": true,
+  "spoiling_required": true
+}

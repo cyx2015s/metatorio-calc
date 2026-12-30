@@ -1,3 +1,6 @@
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+
 use metatorio_core::{
     Context, DualVar, GameState, IdWithQuality, LocalActivity, VirtualScienceMechanic,
 };
@@ -11,12 +14,13 @@ use serde_json::json;
 #[test]
 fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
     let store = PrototypeStore::load(&json!({
-        "item": {"iron-chunk": {}, "ice-chunk": {}, "other-chunk": {}, "disabled-chunk": {}},
+        "item": {"iron-chunk": {}, "ice-chunk": {}, "other-chunk": {}, "disabled-chunk": {}, "empty": {}, "discarded": {}, "absent": {}},
         "fluid": {"water": {}},
         "planet": {
             "home": {"asteroid_spawn_definitions": [
                 {"asteroid": "direct", "probability": 1},
                 {"asteroid": "big", "probability": 1},
+                {"asteroid": "zero"},
                 {"asteroid": "disabled", "probability": 0}
             ]},
             "other": {"asteroid_spawn_definitions": [{"asteroid": "foreign", "probability": 1}]}
@@ -31,7 +35,9 @@ fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
         },
         "asteroid-chunk": {
             "direct": {"minable": {"mining_time": 1, "result": "iron-chunk"}},
-            "ice": {"minable": {"mining_time": 1, "results": [
+            "zero": {"minable": {"mining_time": 1, "result": "empty", "count": 0}},
+            "ice": {"minable": {"mining_time": 1, "result":"discarded", "results": [
+                {"type": "item", "name": "absent", "amount": 10, "probability": 0},
                 {"type": "item", "name": "ice-chunk", "amount": 2},
                 {"type": "fluid", "name": "water", "amount": 100}
             ]}},
@@ -54,13 +60,18 @@ fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
     assert_eq!(other.len(), 1);
     assert!(other.contains_key(&DualVar::Item(IdWithQuality::new("other-chunk", "normal"))));
     assert!(orbit_asteroid_flows(&store, "missing").is_empty());
+    // A joint project merges locations. It also sees a chunk absent from
+    // this orbit, but cannot conjure the discarded or zero-yield products.
+    let mut global = expected;
+    global.extend(other);
+    global.insert(DualVar::Item("disabled-chunk".into()), 0.);
+    assert_eq!(metatorio_core::planet::space_source_flows(&store), global);
 }
 
 #[test]
 fn vanilla_platform_gets_normal_chunk_items_instead_of_ground_resource_entities() {
-    let dump = serde_json::from_str(include_str!("../../../assets/data-raw-dump.json")).unwrap();
-    let store = PrototypeStore::load(&dump).unwrap();
-    let orbit = implicit_source_flows(&store, "nauvis", Some("space-platform"));
+    let store = &*factorio::VANILLA;
+    let orbit = implicit_source_flows(store, "nauvis", Some("space-platform"));
     assert_eq!(orbit.len(), 3);
     for name in [
         "metallic-asteroid-chunk",
@@ -73,7 +84,7 @@ fn vanilla_platform_gets_normal_chunk_items_instead_of_ground_resource_entities(
         );
     }
     assert!(
-        implicit_source_flows(&store, "nauvis", None)
+        implicit_source_flows(store, "nauvis", None)
             .keys()
             .any(|flow| matches!(flow, DualVar::Entity(_)))
     );

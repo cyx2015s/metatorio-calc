@@ -13,8 +13,7 @@ use metatorio_runtime::factorio::browse::{
     Browser, FlowAmount, Prototype, PrototypeDetail, install_service,
 };
 use metatorio_runtime::prototype::{
-    EditorFacts, effective_probability, effective_recipe_categories, effective_resource_category,
-    surface_condition_text,
+    EditorFacts, effective_recipe_categories, effective_resource_category, surface_condition_text,
 };
 use std::sync::Arc;
 
@@ -201,15 +200,6 @@ pub fn details(
         {
             detail.energy_required = Some(minable.mining_time);
             detail.results = minable.results.iter().map(product_flow).collect();
-            if let Some(result) = &minable.result {
-                detail.results.push(FlowAmount {
-                    kind: "item".into(),
-                    name: result.clone(),
-                    amount: f64::from(minable.count.unwrap_or(1)),
-                    probability: 1.0,
-                    ..Default::default()
-                });
-            }
             if let Some(fluid) = &minable.required_fluid {
                 detail.ingredients.push(FlowAmount {
                     kind: "fluid".into(),
@@ -281,11 +271,7 @@ fn product_flow(product: &metatorio_data::types::Product) -> FlowAmount {
                 kind: "item".to_string(),
                 name: item.name.clone(),
                 amount: base,
-                probability: effective_probability(
-                    item.probability_info.independent_probability,
-                    item.probability_info.shared_probability.min,
-                    item.probability_info.shared_probability.max,
-                ),
+                probability: item.probability_info.chance(),
                 amount_min: item.amount_min.map(f64::from),
                 amount_max: item.amount_max.map(f64::from),
                 productivity,
@@ -302,11 +288,7 @@ fn product_flow(product: &metatorio_data::types::Product) -> FlowAmount {
                 kind: "fluid".to_string(),
                 name: fluid.name.clone(),
                 amount: base,
-                probability: effective_probability(
-                    fluid.probability_info.independent_probability,
-                    fluid.probability_info.shared_probability.min,
-                    fluid.probability_info.shared_probability.max,
-                ),
+                probability: fluid.probability_info.chance(),
                 amount_min: fluid.amount_min,
                 amount_max: fluid.amount_max,
                 productivity,

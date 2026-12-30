@@ -265,6 +265,23 @@ impl<T: DeserializeOwned, N: LenientInt> Alternative<T, N> {
 
 /// 使用 serde 的 remote 派生保留字段默认值和现有的平铺格式。
 macro_rules! alternatives {
+    // Factorio's result/count is shorthand for one fixed item product.
+    // Keep the distinction between "no results field" and "empty results".
+    (@single MinableProperties, $parsed:ident, $name:ident, $count:ident, $single:ident, $extra:ident) => {
+        if let Some(name) = $name {
+            let count: Option<u16> = $count;
+            $parsed.results.push(crate::types::Product::Item(crate::types::ItemProduct {
+                name,
+                amount: Some(count.unwrap_or(1)),
+                affected_by_quality: true,
+                ..Default::default()
+            }));
+        }
+    };
+    (@single $ty:ident, $parsed:ident, $name:ident, $value:ident, $single:ident, $extra:ident) => {
+        $parsed.$single = $name;
+        $parsed.$extra = $value;
+    };
     ($ty:ident, $plural:ident, $single:ident, $extra:ident) => {
         impl<'de> serde::Deserialize<'de> for $ty {
             fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -281,8 +298,7 @@ macro_rules! alternatives {
                 match variant {
                     Alternative::Multiple(items) => parsed.$plural = items,
                     Alternative::Single { name, extra } => {
-                        parsed.$single = name;
-                        parsed.$extra = extra;
+                        crate::lenient::alternatives!(@single $ty, parsed, name, extra, $single, $extra);
                     }
                 }
                 Ok(parsed)

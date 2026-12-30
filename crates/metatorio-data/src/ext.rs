@@ -701,7 +701,35 @@ impl FluidComponent {
     }
 }
 
+/// Per-item facts cached separately from quality and route. An item can
+/// opt out of quality scaling even when it has a positive spoil time.
+#[derive(Debug, Clone, Copy)]
+pub struct Spoilage {
+    base_ticks: std::num::NonZeroU32,
+    scales_with_quality: bool,
+}
+
+impl Spoilage {
+    pub fn ticks(self, quality_multiplier: f64) -> Option<f64> {
+        let base = f64::from(self.base_ticks.get());
+        if !self.scales_with_quality {
+            return Some(base);
+        }
+        // The prototype stores a float. The game then widens it, truncates
+        // the product to ticks and keeps a minimum of one tick (60 × 1.3 → 77).
+        let duration = base * f64::from(quality_multiplier as f32);
+        (duration.is_finite() && duration > 0.).then(|| duration.floor().max(1.))
+    }
+}
+
 impl ItemComponent {
+    pub fn spoilage(&self) -> Option<Spoilage> {
+        Some(Spoilage {
+            base_ticks: std::num::NonZeroU32::new(self.spoil_ticks?)?,
+            scales_with_quality: self.quality_affects_spoil_ticks,
+        })
+    }
+
     /// 默认(literal): "0J"——不作为燃料。
     pub fn fuel_value(&self) -> EnergyAmount {
         self.fuel_value.unwrap_or(ZERO_ENERGY)

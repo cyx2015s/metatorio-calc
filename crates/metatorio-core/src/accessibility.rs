@@ -589,14 +589,6 @@ fn minable_sources(
         )
 }
 
-fn mine_products(mine: &metatorio_data::MinableProperties) -> impl Iterator<Item = Accessible> {
-    mine.result
-        .iter()
-        .cloned()
-        .map(Accessible::Item)
-        .chain(mine.results.iter().map(product_node))
-}
-
 fn sources(store: &PrototypeStore) -> Sources<'_> {
     let mut recipes_by_product: HashMap<Accessible, Vec<_>> = HashMap::new();
     let mut physical_outputs = device_outputs(store);
@@ -623,6 +615,7 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
                     .push(record.name.clone());
             }
             if let Some(spoil) = &item.spoil_result
+                && item.spoilage().is_some()
                 && !spoil.is_empty()
             {
                 spoil_sources
@@ -631,7 +624,11 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
                     .push(record.name.clone());
             }
             // 发射产物：把该物品发射上太空（ItemLaunch 机制）可得到的物品。
-            for product in &item.rocket_launch_products {
+            for product in item
+                .rocket_launch_products
+                .iter()
+                .filter(|p| p.normalized_output().base > 0.)
+            {
                 launch_sources
                     .entry(product.name.clone())
                     .or_default()
@@ -640,7 +637,7 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
         }
     }
     for (record, recipe) in store.query::<RecipeComponent>() {
-        for result in &recipe.results {
+        for result in recipe.results.iter().filter(|p| p.has_output()) {
             recipes_by_product
                 .entry(product_node(result))
                 .or_default()
@@ -648,7 +645,12 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
         }
     }
     for (source, mine) in minable_sources(store) {
-        for product in mine_products(mine) {
+        for product in mine
+            .results
+            .iter()
+            .filter(|p| p.has_output())
+            .map(product_node)
+        {
             let entity = Requirement::Node(Accessible::Entity(source.to_owned()));
             let route = if mine.fluid_amount > 0.
                 && let Some(fluid) = &mine.required_fluid

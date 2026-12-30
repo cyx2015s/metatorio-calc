@@ -1131,6 +1131,9 @@ macro_rules! ty {
 /// 无法在 schema 中命名 → 由手写类型 `crate::types::BoilerMode` 解析；
 /// fire_flicker_enabled 与计算无关 → 完全跳过。
 pub const DEFAULT_FIELD_RULES: &[FieldRule] = &[
+    // MinableProperties deserializes both wire shapes into one product list.
+    skip!("MinableProperties", "result"),
+    skip!("MinableProperties", "count"),
     ty!("FluidBox", "production_type", "String"),
     // An omitted list supplies zero recipe boxes. Index the directions once.
     FieldRule {

@@ -130,6 +130,81 @@ fn check_writeback(doc: AppDocument, store: PrototypeStore, expected: f64) {
 }
 
 #[test]
+fn a_nonuniform_quality_chain_keeps_the_only_reachable_rare_route() {
+    let mut data = sample_data(
+        json!({"type":"void"}),
+        json!({"quality":1.}),
+        json!([{"type":"item","name":"raw","amount":1}]),
+    );
+    data["quality"]["normal"]["next"] = json!("uncommon");
+    data["quality"]["normal"]["chain_probability"] = json!(0);
+    data["quality"]["uncommon"] =
+        json!({"level":1,"next":"rare","next_probability":1,"chain_probability":1});
+    data["item"]["raw"] = json!({"stack_size":50,"weight":1000});
+    // Only normal raw material is available. A single quality roll
+    // reaches uncommon, whose continuation to rare is certain.
+    check_model(
+        PrototypeStore::load(&data).unwrap(),
+        item("rare"),
+        Some((DualVar::Item("raw".into()), 1.)),
+        2.,
+    );
+}
+
+#[test]
+fn a_drill_can_reach_the_target_only_by_combining_a_roll_and_an_offset() {
+    let mut data = sample_data(json!({"type":"void"}), json!({"quality":1.}), json!([]));
+    data["quality"]["normal"]["next"] = json!("uncommon");
+    data["quality"]["uncommon"] = json!({"level":1,"next":"rare","chain_probability":0});
+    data["recipe"] = json!({});
+    data["resource"] = json!({"vein":{"minable":{"mining_time":1,"results":[
+        {"type":"item","name":"sample","amount":2,"probability":0.5,
+            "affected_by_quality":false,"quality_change":1}
+    ]}}});
+    data["mining-drill"] = json!({"drill":{
+        "resource_categories":["basic-solid"],"mining_speed":1,"module_slots":1,
+        "energy_source":{"type":"void"},"allowed_effects":["quality"],
+        "collision_box":[[-0.5,-0.5],[0.5,0.5]]
+    }});
+    // One tile drilling once per second, consuming one unit of ore at price 1.
+    // No roll would give only uncommon. A second roll is impossible.
+    check_model(
+        PrototypeStore::load(&data).unwrap(),
+        item("rare"),
+        Some((DualVar::Entity("vein".into()), 1.)),
+        2.,
+    );
+}
+
+#[test]
+fn a_productivity_cycle_returns_only_the_eligible_part_of_a_fluid_range() {
+    let mut data = sample_data(
+        json!({"type":"void"}),
+        json!({"productivity":1.}),
+        json!([]),
+    );
+    data["fluid"] = json!({"juice":{"default_temperature":25,"max_temperature":100}});
+    data["assembling-machine"]["machine"]["fluid_boxes"] =
+        json!([{"production_type":"output","volume":200,"pipe_connections":[]}]);
+    data["recipe"]["recipe"]["results"] = json!([{
+        "type":"fluid","name":"juice","amount_min":90,"amount_max":100,
+        "ignored_by_productivity":10
+    }]);
+    let target = DualVar::Fluid {
+        name: "juice".into(),
+        temperature: [25.into(); 2],
+    };
+    let mut doc = model_project(target, None);
+    let project = &mut doc.projects[0];
+    project.settings.quality_limit = Some("normal".into());
+    // One ordinary and one productivity output per second. These bounds
+    // were observed independently in tests/factorio/products.py.
+    project.factories[0].targets[0].amount = 180.;
+    project.universes[0].targets[0].amount = 180.;
+    check_writeback(doc, PrototypeStore::load(&data).unwrap(), 1.);
+}
+
+#[test]
 fn zero_net_seed_can_upgrade_returned_ingredients() {
     // A normal sample cancels itself in the seed. With the module the same
     // column needs 0.25 normal and produces 0.25 rare. Four machines + one input.

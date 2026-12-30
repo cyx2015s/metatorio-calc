@@ -69,7 +69,7 @@ impl<'a> RecipeTerms<'a> {
         } else {
             0.5
         };
-        let quality = quality_by_level(ctx, quality_level(ctx, &device.quality));
+        let quality = quality_by_level(ctx, ctx.game.quality_level(&device.quality));
         let speed = machine.speed_at_quality(&device.quality, quality);
         let usage = machine.energy_at_quality(&device.quality, quality);
         let drain = electric_drain_watts(&machine.energy_source, machine.energy_usage, true);
@@ -83,7 +83,7 @@ impl<'a> RecipeTerms<'a> {
             machine,
             fuel: explicit_fuel(fields.fuel.as_ref()),
             silo: crafter.component::<RocketSiloComponent>(),
-            quality: quality_level(ctx, &selection.quality),
+            quality: ctx.game.quality_level(&selection.quality),
             base_rate: speed / recipe_time,
             usage,
             fixed_watts: drain + beacons,

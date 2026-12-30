@@ -425,7 +425,9 @@ pub struct FluidProduct {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProbabilityInfo {
-    #[serde(default = "default_independent_probability")]
+    // Factorio 2.0 uses the old spelling for all products, including
+    // minable resources and rocket launch returns, not just recipes.
+    #[serde(default = "default_independent_probability", alias = "probability")]
     pub independent_probability: f64,
     #[serde(default)]
     pub shared_probability: SharedProbabilityInfo,
@@ -438,6 +440,14 @@ impl Default for ProbabilityInfo {
             independent_probability: 1.0,
             shared_probability: SharedProbabilityInfo::default(),
         }
+    }
+}
+
+impl ProbabilityInfo {
+    /// Marginal chance for one result. Correlation across the shared
+    /// draw does not affect its expected amount in a linear model.
+    pub fn chance(&self) -> f64 {
+        self.independent_probability * (self.shared_probability.max - self.shared_probability.min)
     }
 }
 
@@ -480,6 +490,17 @@ pub enum Product {
     Fluid(FluidProduct),
 }
 
+impl Product {
+    /// A declared port can have zero yield. Keep it for physical slot
+    /// assignment and inspection, but never treat it as a supply path.
+    pub fn has_output(&self) -> bool {
+        match self {
+            Self::Item(item) => item.normalized_output().base > 0.,
+            Self::Fluid(fluid) => fluid.normalized_output().base > 0.,
+        }
+    }
+}
+
 /// 配方产物归一化输出：实际单次产量与每次结算产能加成时的额外产量。
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Production {
@@ -493,9 +514,7 @@ impl ItemProduct {
     /// 计算当前配方的实际单次产量和每次结算产能加成时的额外产量。
     pub fn normalized_output(&self) -> Production {
         let extra = self.extra_count_fraction;
-        let prob = self.probability_info.independent_probability
-            * (self.probability_info.shared_probability.max
-                - self.probability_info.shared_probability.min);
+        let prob = self.probability_info.chance();
         let ignore = match self.ignored_by_productivity {
             Some(value) => f64::from(value),
             None => f64::from(self.ignored_by_stats),
@@ -531,49 +550,30 @@ impl ItemProduct {
 }
 
 impl FluidProduct {
-    /// 计算当前配方的实际单次产量和每次结算产能加成时的额外产量。
+    /// Mean result of an ordinary craft and of a productivity craft.
+    /// For a uniform amount X, only the portion above the ignored
+    /// quantity contributes: E[max(X - ignore, 0)].
     pub fn normalized_output(&self) -> Production {
-        let prob = self.probability_info.independent_probability
-            * (self.probability_info.shared_probability.max
-                - self.probability_info.shared_probability.min);
-        let ignore = match self.ignored_by_productivity {
-            Some(value) => value,
-            None => self.ignored_by_stats,
+        let prob = self.probability_info.chance();
+        let ignore = self
+            .ignored_by_productivity
+            .unwrap_or(self.ignored_by_stats);
+        let low = self.amount.or(self.amount_min).unwrap_or_default();
+        let high = self.amount.or(self.amount_max).unwrap_or(low).max(low);
+        let mean = low + (high - low) * 0.5;
+        let extra = if ignore >= high {
+            0.
+        } else if ignore <= low {
+            // Includes a deterministic quantity and a zero-width range.
+            (low - ignore) + (high - low) * 0.5
+        } else {
+            // Chance of landing above the cutoff times the conditional mean.
+            let eligible = high - ignore;
+            (eligible / (high - low)) * (eligible * 0.5)
         };
-        match self.amount {
-            Some(amount) => {
-                let base = amount;
-                let productivity = f64::max((base - ignore) * prob, 0.0);
-                Production {
-                    base: base * prob,
-                    productivity,
-                }
-            }
-            None => {
-                let min = self.amount_min.unwrap_or(0.0);
-                let max = match self.amount_max {
-                    Some(value) => value,
-                    None => min,
-                };
-                let max = f64::max(max, min);
-                let productivity = if max == min {
-                    f64::max((min - ignore) * prob, 0.0)
-                } else {
-                    f64::max(
-                        // 积分均值
-                        (max - ignore + f64::max(min - ignore, 0.0))
-                            * (max - f64::max(min - ignore, 0.0))
-                            / 2.0
-                            / (max - min)
-                            * prob,
-                        0.0,
-                    )
-                };
-                Production {
-                    base: ((max + min) / 2.0) * prob,
-                    productivity,
-                }
-            }
+        Production {
+            base: mean * prob,
+            productivity: extra * prob,
         }
     }
 }

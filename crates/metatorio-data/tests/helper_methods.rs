@@ -101,21 +101,39 @@ fn fluid_product_normalized_output() {
         }
     );
 
-    // 区间 [1, 5]：base = 3.0，productivity = 6*4/2/4 = 3.0
-    let p = FluidProduct {
-        amount: None,
-        amount_min: Some(1.0),
-        amount_max: Some(5.0),
-        ..Default::default()
-    };
-    let o = p.normalized_output();
-    assert_eq!(
-        o,
-        Production {
-            base: 3.0,
-            productivity: 3.0
+    // Midpoint quadrature is exact on the two linear regions here.
+    // Choose cutoffs on the sample boundaries, including either end,
+    // so this oracle does not duplicate the production integral.
+    for (low, high) in [(1., 5.), (90., 100.), (8.25, 8.25)] {
+        for ignore in [0., low, (low + high) * 0.5, high, high + 1., 10.] {
+            let product = FluidProduct {
+                amount_min: Some(low),
+                amount_max: Some(high),
+                ignored_by_stats: ignore,
+                probability_info: ProbabilityInfo {
+                    independent_probability: 0.5,
+                    shared_probability: metatorio_data::types::SharedProbabilityInfo {
+                        min: 0.25,
+                        max: 0.75,
+                    },
+                },
+                ..Default::default()
+            };
+            let mean = |cut: f64| {
+                (0..64)
+                    .map(|i| {
+                        let x = low + (f64::from(i) + 0.5) * (high - low) / 64.;
+                        (x - cut).max(0.)
+                    })
+                    .sum::<f64>()
+                    / 64.
+            };
+            let actual = product.normalized_output();
+            assert_eq!(actual.base, mean(0.) / 4.);
+            assert_eq!(actual.productivity, mean(ignore) / 4.);
+            assert!(actual.productivity <= actual.base);
         }
-    );
+    }
 }
 
 #[test]

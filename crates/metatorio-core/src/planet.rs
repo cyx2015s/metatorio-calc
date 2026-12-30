@@ -69,10 +69,39 @@ pub fn implicit_source_flows(store: &PrototypeStore, planet: &str, surface: Opti
     }
 }
 
+/// Joint projects use one abstract Space location, so they include every
+/// asteroid chunk. A local platform restricts this same rule to one orbit.
+pub fn space_source_flows(store: &PrototypeStore) -> Flow {
+    let mut flow = Flow::default();
+    for (_, chunk) in store.query::<metatorio_data::AsteroidChunkComponent>() {
+        add_chunk_products(store, chunk, &mut flow);
+    }
+    flow
+}
+
+fn add_chunk_products(
+    store: &PrototypeStore,
+    chunk: &metatorio_data::AsteroidChunkComponent,
+    flow: &mut Flow,
+) {
+    let Some(mine) = &chunk.minable else { return };
+    for product in &mine.results {
+        if let metatorio_data::types::Product::Item(item) = product
+            && product.has_output()
+            && store.item(&item.name).is_some()
+        {
+            flow.insert(
+                DualVar::Item(IdWithQuality::new(&item.name, NORMAL_QUALITY)),
+                0.,
+            );
+        }
+    }
+}
+
 /// 从轨道生成表追踪死亡碎裂链，只将 asteroid-chunk 的物品产物视为免费来源。
 /// 不采用空间连接生成表，也不将可攻击的星岩实体直接交给采矿机制。
 pub fn orbit_asteroid_flows(store: &PrototypeStore, location: &str) -> Flow {
-    use metatorio_data::types::{Product, TriggerEffect};
+    use metatorio_data::types::TriggerEffect;
     use metatorio_data::{
         AsteroidChunkComponent, EntityWithHealthComponent, SpaceLocationComponent,
     };
@@ -102,25 +131,8 @@ pub fn orbit_asteroid_flows(store: &PrototypeStore, location: &str) -> Flow {
         if let Some(chunk) = store
             .get(PrototypeGroup::AsteroidChunk, &name)
             .and_then(|record| record.component::<AsteroidChunkComponent>())
-            && let Some(minable) = &chunk.minable
         {
-            let mut add = |name: &str| {
-                if store.item(name).is_some() {
-                    flow.insert(DualVar::Item(IdWithQuality::new(name, NORMAL_QUALITY)), 0.0);
-                }
-            };
-            if let Some(result) = &minable.result
-                && minable.count.unwrap_or(1) > 0
-            {
-                add(result);
-            }
-            for product in &minable.results {
-                if let Product::Item(item) = product
-                    && item.normalized_output().base > 0.0
-                {
-                    add(&item.name);
-                }
-            }
+            add_chunk_products(store, chunk, &mut flow);
         }
         if let Some(health) = store
             .entity(&name)
@@ -537,8 +549,7 @@ pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> Flow {
         if minable.mining_time <= 0.0 {
             continue;
         }
-        let has_output = minable.result.is_some() || !minable.results.is_empty();
-        if !has_output {
+        if !minable.results.iter().any(|p| p.has_output()) {
             continue;
         }
         *flow

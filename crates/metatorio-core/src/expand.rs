@@ -242,14 +242,6 @@ fn quality_name(ctx: &Context, level: usize) -> String {
         .unwrap_or_else(|| NORMAL_QUALITY.to_string())
 }
 
-fn quality_level(ctx: &Context, name: &str) -> usize {
-    ctx.game
-        .qualities
-        .iter()
-        .position(|quality| quality == name)
-        .unwrap_or(0)
-}
-
 /// Number of quality levels addressable by this game and its prototypes.
 pub fn quality_count(ctx: &Context) -> usize {
     ctx.prototype
@@ -266,7 +258,7 @@ pub fn quality_limit(ctx: &Context) -> usize {
 }
 
 fn default_quality_multiplier(ctx: &Context, quality: &str) -> f64 {
-    quality_by_level(ctx, quality_level(ctx, quality))
+    quality_by_level(ctx, ctx.game.quality_level(quality))
         .map(|quality| quality.default_multiplier())
         .unwrap_or(1.0)
 }
@@ -281,10 +273,10 @@ fn bounded_quality(
     let max = quality_limit(ctx);
     let mut level = (base as i32 + change).clamp(0, max as i32) as usize;
     if let Some(minimum) = minimum {
-        level = level.max(quality_level(ctx, minimum));
+        level = level.max(ctx.game.quality_level(minimum));
     }
     if let Some(maximum) = maximum {
-        level = level.min(quality_level(ctx, maximum));
+        level = level.min(ctx.game.quality_level(maximum));
     }
     level.min(max)
 }
@@ -494,13 +486,27 @@ pub fn recipe_output_quality(
     item: &metatorio_data::types::ItemProduct,
     level: usize,
 ) -> usize {
-    bounded_quality(
+    product_quality(
         ctx,
+        item,
         if item.affected_by_quality {
             level
         } else {
             base
         },
+    )
+}
+
+/// The source determines the roll. Offsets and bounds apply afterwards
+/// for recipe outputs, mined products, harvests and launch returns alike.
+fn product_quality(
+    ctx: &Context,
+    item: &metatorio_data::types::ItemProduct,
+    level: usize,
+) -> usize {
+    bounded_quality(
+        ctx,
+        level,
         i32::from(item.quality_change),
         item.quality_min.as_ref(),
         item.quality_max.as_ref(),
@@ -579,14 +585,17 @@ impl Operation for operands::Mining<'_> {
         crate::modules::ModuleHost::Drill(machine)
             .check_installed(ctx.prototype, device, modules)
             .ok()?;
-        let resource = ctx.prototype.entity(deposit)?.mining_resource(ctx.prototype)?;
+        let resource = ctx
+            .prototype
+            .entity(deposit)?
+            .mining_resource(ctx.prototype)?;
         let inlet = resource.check_drill(machine).ok()?;
         let minable = resource.minable?;
         if minable.mining_time <= 0.0 {
             return None;
         }
 
-        let machine_quality = quality_level(ctx, &device.quality);
+        let machine_quality = ctx.game.quality_level(&device.quality);
         let effects = mining_effects(
             machine,
             ctx.game.mining_productivity,
@@ -634,53 +643,14 @@ impl Operation for operands::Mining<'_> {
 
         let quality_distribution =
             calc_quality_distribution(ctx, effects.quality, 0, quality_limit(ctx));
-        let add_item_output = |temp: &mut A, name: &str, amount: f64, distribution: &[f64]| {
-            for (level, probability) in distribution.iter().copied().enumerate() {
-                if probability > 0.0 {
-                    temp.add(
-                        DualVar::Item(IdWithQuality::new(name, quality_name(ctx, level))),
-                        amount * probability,
-                    );
-                }
-            }
-        };
-
-        if let Some(result) = &minable.result {
-            let count = f64::from(minable.count.unwrap_or(1));
-            add_item_output(
-                &mut temp,
-                result,
-                scale * count * (1.0 + effects.productivity),
-                &quality_distribution,
-            );
-        } else {
-            for result in &minable.results {
-                match result {
-                    Product::Item(item) => {
-                        let output = item.normalized_output();
-                        add_item_output(
-                            &mut temp,
-                            &item.name,
-                            scale * (output.base + output.productivity * effects.productivity),
-                            &quality_distribution,
-                        );
-                    }
-                    Product::Fluid(fluid) => {
-                        let output = fluid.normalized_output();
-                        let temperature = fluid
-                            .temperature
-                            .unwrap_or_else(|| fluid_temperature(ctx, &fluid.name));
-                        add_fluid_interval(
-                            &mut temp,
-                            &fluid.name,
-                            scale * (output.base + output.productivity * effects.productivity),
-                            temperature,
-                            temperature,
-                        )?;
-                    }
-                }
-            }
-        }
+        add_minable_outputs(
+            &mut temp,
+            ctx,
+            minable,
+            scale,
+            effects.productivity,
+            &quality_distribution,
+        )?;
         Some(Output::new(temp))
     }
 }
@@ -701,25 +671,17 @@ impl Operation for operands::Spoil<'_> {
         tag: "spoilable",
         check: |record| {
             let item = record.component::<ItemComponent>().ok_or("缺少物品原型")?;
-            (item.spoil_ticks.unwrap_or(0) > 0)
-                .then_some(())
-                .ok_or("没有有效的变质时间")
+            item.spoilage().map(|_| ()).ok_or("没有有效的变质时间")
         },
     });
 
     fn expand<A: ActivityFlow>(self, ctx: &Context) -> Option<Output<A>> {
         let selection = self.item;
         let item = item_record(ctx, &selection.id)?;
-        if item.spoil_ticks.unwrap_or_default() == 0 {
-            return None;
-        }
-
-        let base_quality = quality_level(ctx, &selection.quality);
-        let spoil_rate = 60.0
-            / (f64::from(item.spoil_ticks.unwrap_or_default())
-                * quality_by_level(ctx, base_quality)
-                    .map(|quality| quality.spoil_ticks_multiplier())
-                    .unwrap_or(1.0));
+        let base_quality = ctx.game.quality_level(&selection.quality);
+        let multiplier =
+            quality_by_level(ctx, base_quality).map_or(1., |q| q.spoil_ticks_multiplier());
+        let spoil_rate = 60. / item.spoilage()?.ticks(multiplier)?;
         let output_quality = bounded_quality(
             ctx,
             base_quality,
@@ -803,7 +765,9 @@ impl Operation for operands::Plant<'_> {
         if let Some(entity) = entity_component(ctx, plant_name)
             && let Some(minable) = entity.minable()
         {
-            add_minable_outputs(&mut temp, ctx, minable, rate, NORMAL_QUALITY)?;
+            // One growing plant, without a tower or modules. The harvested
+            // quality starts at normal regardless of the seed's grade.
+            add_minable_outputs(&mut temp, ctx, minable, rate, 0., &[1.])?;
         }
         Some(Output::new(temp))
     }
@@ -814,21 +778,28 @@ fn add_minable_outputs(
     ctx: &Context,
     minable: &MinableProperties,
     scale: f64,
-    quality: &str,
+    productivity: f64,
+    distribution: &[f64],
 ) -> Option<()> {
-    if let Some(result) = &minable.result {
-        temp.add(
-            DualVar::Item(IdWithQuality::new(result, quality)),
-            scale * f64::from(minable.count.unwrap_or(1)),
-        );
-        return Some(());
-    }
-    for result in &minable.results {
-        match result {
-            Product::Item(item) => temp.add(
-                DualVar::Item(IdWithQuality::new(&item.name, quality)),
-                scale * item.normalized_output().base,
-            ),
+    let amount = |output: metatorio_data::types::Production| {
+        scale * (output.base + output.productivity * productivity)
+    };
+    for product in &minable.results {
+        match product {
+            Product::Item(item) => {
+                let rate = amount(item.normalized_output());
+                for (level, &probability) in distribution.iter().enumerate() {
+                    if probability > 0. && rate != 0. {
+                        // Unlike recipes, the drill and tower still roll for a product
+                        // with affected_by_quality=false (tests/factorio/products.py).
+                        let grade = product_quality(ctx, item, level);
+                        temp.add(
+                            DualVar::Item(IdWithQuality::new(&item.name, quality_name(ctx, grade))),
+                            rate * probability,
+                        );
+                    }
+                }
+            }
             Product::Fluid(fluid) => {
                 let temperature = fluid
                     .temperature
@@ -836,7 +807,7 @@ fn add_minable_outputs(
                 add_fluid_interval(
                     temp,
                     &fluid.name,
-                    scale * fluid.normalized_output().base,
+                    amount(fluid.normalized_output()),
                     temperature,
                     temperature,
                 )?;
@@ -941,9 +912,20 @@ impl Operation for operands::ItemLaunch<'_> {
         if ctx.batch_balances {
             temp.add(launch::batch_port(weight_mode, capacity), -capacity);
         }
+        let base = ctx.game.quality_level(&selection.quality);
         for product in &item.rocket_launch_products {
+            // A payload retains its grade even in a partial catalog with
+            // no quality prototypes, unless the product declares a change.
+            let quality = if product.quality_change == 0
+                && product.quality_min.is_none()
+                && product.quality_max.is_none()
+            {
+                selection.quality.clone()
+            } else {
+                quality_name(ctx, product_quality(ctx, product, base))
+            };
             temp.add(
-                DualVar::Item(IdWithQuality::new(&product.name, selection.quality.clone())),
+                DualVar::Item(IdWithQuality::new(&product.name, quality)),
                 product.normalized_output().base * item_count,
             );
         }

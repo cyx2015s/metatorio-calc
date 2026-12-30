@@ -570,7 +570,7 @@ fn emit_struct(
     let mut fields = String::new();
     let mut helpers = String::new();
 
-    // 复数字段的存在性在 Vec 的缺省值生效前判定，外部仍使用原有组件 API。
+    // 在 Vec 的缺省值生效前选择字段组。采集产物会统一为 results。
     let alternative = match struct_name {
         "MinableProperties" => Some(("results", "result", "count")),
         "IconComponent" => Some(("icons", "icon", "icon_size")),

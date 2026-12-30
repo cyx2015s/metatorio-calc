@@ -44,7 +44,7 @@ fn beacon_prototype<'a>(
     ctx.prototype.entity(name)
 }
 
-/// 品质组件按 order 排序后的第 `level` 个。
+/// 品质组件沿 next 链的第 `level` 个。
 pub(crate) fn quality_by_level<'a>(
     ctx: &'a Context,
     level: usize,

@@ -533,6 +533,49 @@ fn item_launch_uses_rocket_silo_capacity() {
 }
 
 #[test]
+fn a_harvested_payload_and_its_launch_returns_balance_at_the_correct_grades() {
+    let store = PrototypeStore::load(&json!({
+        "quality": {"normal":{"level":0,"next":"uncommon"},
+            "uncommon":{"level":1,"next":"rare"},"rare":{"level":2}},
+        "item": {
+            "seed":{"plant_result":"tree"},
+            "pod":{"stack_size":1,"rocket_launch_products":[
+                {"name":"sample","amount":2,"quality_change":1,"affected_by_quality":false},
+                {"name":"husk","amount":1,"quality_max":"normal"}
+            ]}
+        },
+        "plant":{"tree":{"growth_ticks":60,"minable":{"results":[
+            {"type":"item","name":"pod","amount":1,"quality_min":"uncommon"}
+        ]}}},
+        "rocket-silo":{"silo":{"launch_to_space_platforms":false,"to_be_inserted_to_rocket_inventory_size":1}}
+    })).unwrap();
+    let game = GameState {
+        qualities: store.quality_order().to_vec(),
+        max_quality: 2,
+        ..Default::default()
+    };
+    let seed = IdWithQuality::new("seed", "rare");
+    let pod = IdWithQuality::new("pod", "uncommon");
+    let plant = LocalActivity::plant(PlantMechanic { seed: seed.clone() });
+    let launch = LocalActivity::item_launch(ItemLaunchMechanic {
+        item: pod.clone(),
+        launch: metatorio_core::LaunchChoice::Slots,
+    });
+    let plan = expand([(0, &plant), (1, &launch)], &Context::new(&store, &game));
+    let [grow, send] = plan.variables.as_slice() else {
+        panic!("expected one harvest and one launch")
+    };
+    assert_eq!(grow.flow[&DualVar::Item(seed)], -1.);
+    assert_eq!(grow.flow[&DualVar::Item(pod.clone())], 1.);
+    assert_eq!(send.flow[&DualVar::Item(pod)], -1.);
+    assert_eq!(
+        send.flow[&DualVar::Item(IdWithQuality::new("sample", "rare"))],
+        2.
+    );
+    assert_eq!(send.flow[&DualVar::Item(id("husk"))], 1.);
+}
+
+#[test]
 fn weighted_launch_uses_resolved_weight_and_whole_items_at_every_quality() {
     for quality in ["normal", "legendary"] {
         let dump = json!({

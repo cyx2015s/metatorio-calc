@@ -85,39 +85,7 @@ pub(crate) fn locate_flow(location: &Location, flow: Flow) -> SolverFlow<Located
         .collect()
 }
 
-/// 太空环境中所有星块（asteroid-chunk）物品均作为隐式来源。
-/// 这里刻意合并全部星块原型而非绑定单一太空地点名，因为宇宙工厂使用统一的抽象 `Space` 位置。
-pub(crate) fn space_source_flows(store: &PrototypeStore) -> Flow {
-    let mut out = Flow::default();
-    for record in store.group(PrototypeGroup::AsteroidChunk) {
-        let Some(chunk) = record.component::<metatorio_data::AsteroidChunkComponent>() else {
-            continue;
-        };
-        let Some(minable) = &chunk.minable else {
-            continue;
-        };
-        if minable.count.unwrap_or(1) == 0 {
-            continue;
-        }
-        let mut add = |name: &str| {
-            if store.item(name).is_some() {
-                out.insert(
-                    DualVar::Item(IdWithQuality::new(name, metatorio_core::NORMAL_QUALITY)),
-                    0.0,
-                );
-            }
-        };
-        if let Some(result) = &minable.result {
-            add(result);
-        }
-        for product in &minable.results {
-            if let metatorio_data::types::Product::Item(product) = product {
-                add(&product.name);
-            }
-        }
-    }
-    out
-}
+pub(crate) use metatorio_core::planet::space_source_flows;
 
 pub(crate) fn planet_source_flows(store: &PrototypeStore, planet: &str) -> Flow {
     crate::planet::implicit_source_flows(store, planet, None)

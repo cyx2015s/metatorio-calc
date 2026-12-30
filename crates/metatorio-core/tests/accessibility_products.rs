@@ -225,11 +225,12 @@ fn a_deposit_its_products_and_the_required_fluid_keep_their_own_namespaces() {
             "patch":{"autoplace":{"control":"field"},"minable":{"mining_time":1,"result":"ore"}}
         },
         "asteroid-chunk":{"chunk":{"minable":{"mining_time":1,"results":[
-            {"type":"item","name":"rock","amount":2}
+            {"type":"item","name":"rock","amount":2},
+            {"type":"item","name":"dust","amount":3,"probability":0}
         ]}}},
         "container":{"oil":{"inventory_size":2},"ore":{"inventory_size":1}},
-        "item":{"acid":{},"spring":{},"patch":{},"ore":{},"oil":{},"rock":{}},
-        "fluid":{"acid":{},"ore":{},"oil":{},"rock":{}}
+        "item":{"acid":{},"spring":{},"patch":{},"ore":{},"oil":{},"rock":{},"dust":{}},
+        "fluid":{"acid":{},"ore":{},"oil":{},"rock":{},"dust":{}}
     }))
     .unwrap();
     let graph = build_graph(&store);
@@ -243,6 +244,7 @@ fn a_deposit_its_products_and_the_required_fluid_keep_their_own_namespaces() {
         assert!(dry.is_accessible(&Accessible::Entity(deposit.into())));
         assert!(!dry.is_item_accessible(deposit));
     }
+    assert!(!dry.is_item_accessible("dust"));
     for solid in ["ore", "rock"] {
         assert!(dry.is_item_accessible(solid));
         assert!(!dry.is_accessible(&Accessible::Fluid(solid.into())));

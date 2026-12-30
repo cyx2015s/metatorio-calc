@@ -99,7 +99,7 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
             continue;
         }
         let products = recipe.results.iter().filter_map(|port| match port {
-            Product::Item(p) if p.name == target => Some(p),
+            Product::Item(p) if p.name == target && port.has_output() => Some(p),
             _ => None,
         });
         out.extend(item_recipe(
@@ -108,13 +108,10 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
             &record.name,
             "producer",
             products,
-            |p, base, level| {
-                p.normalized_output().base > 0.0
-                    && recipe_output_quality(&ctx, base, p, base) == level
-            },
+            |p, base, level| recipe_output_quality(&ctx, base, p, base) == level,
         ));
         let ingredients = recipe.ingredients.iter().filter_map(|port| match port {
-            Ingredient::Item(i) if i.name == target => Some(i),
+            Ingredient::Item(i) if i.name == target && i.amount > 0 => Some(i),
             _ => None,
         });
         out.extend(item_recipe(
@@ -123,7 +120,7 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
             &record.name,
             "consumer",
             ingredients,
-            |i, base, level| i.amount > 0 && recipe_ingredient_quality(&ctx, base, i) == level,
+            |i, base, level| recipe_ingredient_quality(&ctx, base, i) == level,
         ));
     }
     for record in store.group(PrototypeGroup::Entity) {
@@ -136,11 +133,11 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
         else {
             continue;
         };
-        let yields_item = minable.result.as_deref() == Some(target)
-            || minable
+        let yields_item = minable.mining_time > 0.
+            && minable
                 .results
                 .iter()
-                .any(|product| matches!(product, Product::Item(p) if p.name == target));
+                .any(|p| matches!(p, Product::Item(i) if i.name == target) && p.has_output());
         if yields_item {
             out.push(Suggestion {
                 preset: NewMechanic::new(Kind::Mining)
@@ -284,8 +281,15 @@ mod tests {
     fn without_quality_prototypes_only_plain_recipes_can_confirm_normal() {
         let store = PrototypeStore::load(&json!({
             "item": {"gear": {"stack_size": 10}},
-            "resource": {"vein": {"minable": {"mining_time":1,"result":"gear"}}},
-            "recipe": {"stamp": {"results": [{"type":"item","name":"gear","amount":1}]}}
+            "resource": {
+                "vein": {"minable": {"mining_time":1,"result":"gear"}},
+                "empty": {"minable": {"mining_time":1,"result":"gear","results":[]}},
+                "dead": {"minable": {"mining_time":1,"result":"gear","count":0}}
+            },
+            "recipe": {
+                "stamp": {"results": [{"type":"item","name":"gear","amount":1}]},
+                "impossible": {"results": [{"type":"item","name":"gear","amount":10,"probability":0}]}
+            }
         }))
         .unwrap();
         for level in ["normal", "rare"] {

@@ -823,7 +823,7 @@ impl PrototypeCatalog {
         out
     }
 
-    /// 按 order 排序的品质名列表（0 = normal）。
+    /// 按 next 链排列的品质名列表（0 = normal）。
     ///
     /// 品质等级 ↔ 名字的稳定映射（品质原型加载后不可变），供
     /// 品质分布计算与品质倍率查询复用——避免每次调用重复排序。
@@ -973,7 +973,6 @@ impl PrototypeCatalog {
         }
         // Collect possible control settings, not proof of local supply.
         // Mines and harvested plants share the minable product format.
-        // A single named item result takes precedence over a results list.
         let plants: std::collections::HashSet<&str> = self
             .group(PrototypeGroup::Item)
             .filter_map(|r| r.component::<ItemComponent>()?.plant_result.as_deref())
@@ -982,7 +981,6 @@ impl PrototypeCatalog {
             if let Some(minable) = record
                 .component::<crate::EntityComponent>()
                 .and_then(crate::EntityComponent::minable)
-                .filter(|m| m.result.is_none())
             {
                 let mined = minable.mining_time > 0.
                     && record

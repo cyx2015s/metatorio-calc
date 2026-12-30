@@ -488,19 +488,47 @@ fn positive_export_price_avoids_surplus_without_strict_space_balance() {
 }
 
 #[test]
-fn drop_spoil_penalty_uses_ticks_and_quality_but_exports_are_unaffected() {
+fn inventory_and_drop_share_effective_lifetime_but_exports_are_unaffected() {
+    use metatorio_core::{Context, GameState, LocalActivity, SpoilMechanic, expand::expand};
     use metatorio_runtime::document::OrbitalTransportCosts;
     use metatorio_runtime::universe::expand_located_mechanic_with_costs;
     let store = PrototypeStore::load(&json!({
-        "item":{"food":{"stack_size":50,"weight":50000,"spoil_ticks":3600,"spoil_result":"waste"},"waste":{"stack_size":50}},
-        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2,"spoil_ticks_multiplier":2}}
-    })).unwrap();
-    for (quality, ticks) in [("normal", 3600.0), ("rare", 7200.0)] {
+        "item":{"food":{"stack_size":50,"weight":50000,"spoil_ticks":3600,"spoil_result":"waste"},
+        "fixed":{"stack_size":50,"weight":50000,"spoil_ticks":3600,"spoil_result":"waste",
+            "quality_affects_spoil_ticks":false},
+        "short":{"stack_size":50,"weight":50000,"spoil_ticks":60,"spoil_result":"waste"},
+        "brief":{"stack_size":50,"weight":50000,"spoil_ticks":3,"spoil_result":"waste"},
+        "waste":{"stack_size":50}},
+        "quality":{"normal":{"level":0,"next":"uncommon"},"uncommon":{"level":1,"next":"rare"},
+            "rare":{"level":2,"spoil_ticks_multiplier":2,"next":"epic"},
+            "epic":{"level":3,"spoil_ticks_multiplier":0.25}}
+    }))
+    .unwrap();
+    let game = GameState {
+        qualities: store.quality_order().to_vec(),
+        max_quality: store.quality_order().len() - 1,
+        ..Default::default()
+    };
+    let ctx = Context::new(&store, &game);
+    for (name, quality, ticks) in [
+        ("food", "normal", 3600.0),
+        ("food", "rare", 7200.0),
+        ("fixed", "normal", 3600.0),
+        ("fixed", "rare", 3600.0),
+        ("short", "uncommon", 77.0),
+        ("brief", "epic", 1.0),
+    ] {
+        let item = IdWithQuality::new(name, quality);
+        let activity = LocalActivity::spoil(SpoilMechanic { item: item.clone() });
+        let flow = &expand([((), &activity)], &ctx).variables[0].flow;
+        assert_eq!(flow[&DualVar::Item(item.clone())], -60. / ticks);
+        assert_eq!(
+            flow[&DualVar::Item(IdWithQuality::new("waste", quality))],
+            60. / ticks
+        );
         let expected = 1.28 + 262_144.0 / ticks;
         let cargo = |direction: Transport| {
-            LocatedMechanic::Cargo(
-                direction.at(&Location::planet("a"), IdWithQuality::new("food", quality)),
-            )
+            LocatedMechanic::Cargo(direction.at(&Location::planet("a"), item.clone()))
         };
         let down =
             expand_located_mechanic(&store, &Default::default(), &cargo(Transport::OrbitalDrop))
