@@ -1,39 +1,69 @@
-//! Phase 3 集成测试：PrototypeStore 加载 fixture dump，
-//! 验证 (group, name) 主键、聚合标签与跨键分组。
+//! 用游戏原型样本验证生成的注册表、组件继承和 (group, name) 索引。
 
-use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_data::{CraftingMachineComponent, ItemComponent, PrototypeBaseComponent};
-use serde_json::Value;
+mod fixtures;
 
-fn load_fixture() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/prototypes-fixture.json"
-    );
-    let text = std::fs::read_to_string(path).expect("fixture 文件不存在");
-    serde_json::from_str(&text).expect("fixture 解析失败")
+use fixtures::FIXTURE;
+use metatorio_data::{
+    AssemblingMachineComponent, CraftingMachineComponent, EntityComponent, FurnaceComponent,
+    ItemComponent, MiningDrillComponent, ModuleComponent, PROTOTYPES, PrototypeBaseComponent,
+    RecipeComponent, TechnologyComponent,
+    store::{PrototypeGroup, PrototypeStore},
+};
+use serde_json::{Value, json};
+use std::sync::LazyLock;
+
+static STORE: LazyLock<PrototypeStore> =
+    LazyLock::new(|| PrototypeStore::load(&FIXTURE).expect("fixture 加载失败"));
+
+#[test]
+fn registry_decodes_inherited_columns_only_for_their_own_classes() {
+    for (class, name, crafting) in [
+        ("assembling-machine", "assembling-machine-1", true),
+        ("furnace", "stone-furnace", true),
+        ("mining-drill", "electric-mining-drill", false),
+    ] {
+        let spec = PROTOTYPES.iter().find(|spec| spec.name == class).unwrap();
+        assert_eq!(spec.group, PrototypeGroup::Entity);
+        assert_eq!(
+            spec.columns
+                .iter()
+                .any(|col| col.is::<CraftingMachineComponent>()),
+            crafting,
+            "{class}"
+        );
+        let row = STORE.entity(name).unwrap();
+        assert!(row.component::<EntityComponent>().is_some());
+        assert_eq!(
+            row.component::<CraftingMachineComponent>().is_some(),
+            crafting,
+            "{name}"
+        );
+        assert_eq!(
+            row.component::<AssemblingMachineComponent>().is_some(),
+            class == "assembling-machine",
+            "{name}"
+        );
+        assert_eq!(
+            row.component::<FurnaceComponent>().is_some(),
+            class == "furnace",
+            "{name}"
+        );
+        assert_eq!(
+            row.component::<MiningDrillComponent>().is_some(),
+            class == "mining-drill",
+            "{name}"
+        );
+    }
 }
 
 #[test]
-fn assembling_machine_is_two_records() {
-    let store = PrototypeStore::load(&load_fixture()).expect("fixture 加载失败");
-
-    // Entity 组：assembling-machine 键 → 含制造机器组件
-    let entity = store
-        .entity("assembling-machine-1")
-        .expect("应有 entity 组记录");
-    assert_eq!(entity.type_, "assembling-machine");
-    assert!(
-        entity.has("CraftingMachineComponent"),
-        "entity 记录应含 Crafter 组件"
-    );
-    let crafter = entity
-        .component::<CraftingMachineComponent>()
-        .expect("Crafter 组件");
-    assert!(
-        (crafter.crafting_speed - 0.5).abs() < 1e-9,
-        "组装机1 速度 0.5"
-    );
+fn assembling_machine_has_distinct_entity_item_and_recipe_records() {
+    let name = "assembling-machine-1";
+    let entity = STORE.entity(name).unwrap();
+    assert!(entity.is_exact::<AssemblingMachineComponent>());
+    let crafter = entity.component_required::<CraftingMachineComponent>();
+    assert_eq!(crafter.crafting_speed, 0.5);
+    // 动态查看器和强类型读取应返回同一份组件。
     assert!(std::ptr::eq(
         (entity.get("CraftingMachineComponent").unwrap() as &dyn std::any::Any)
             .downcast_ref::<CraftingMachineComponent>()
@@ -41,75 +71,98 @@ fn assembling_machine_is_two_records() {
         crafter
     ));
 
-    // Item 组：item 键 → 含物品组件（同名不同组 = 不同原型）
-    let item = store
-        .item("assembling-machine-1")
-        .expect("应有 item 组记录");
-    assert_eq!(item.type_, "item");
-    assert!(item.has("ItemComponent"));
-    assert!(
-        item.component::<ItemComponent>().is_some(),
-        "item 记录应含 Item 组件"
+    let item = STORE.item(name).unwrap();
+    let recipe = STORE.get(PrototypeGroup::Recipe, name).unwrap();
+    assert_eq!(
+        item.component_required::<ItemComponent>().place_result,
+        name
     );
-
-    // 两条记录必须不同（主键 (group, name)）
-    assert_ne!(entity.group, item.group);
-    dbg!(item);
+    assert!(recipe.component::<RecipeComponent>().is_some());
+    assert_ne!(item.id(), entity.id());
+    assert_ne!(item.id(), recipe.id());
+    assert_ne!(recipe.id(), entity.id());
 }
 
 #[test]
 fn speed_module_is_three_records() {
-    let store = PrototypeStore::load(&load_fixture()).expect("fixture 加载失败");
-
-    // "speed-module" 是三个不同原型：recipe / module / technology
-    // （module 是 ItemPrototype 子类 → 聚合到 Item 组，LuaPrototypes 语义）
-    let recipe = store
-        .get(PrototypeGroup::Recipe, "speed-module")
-        .expect("recipe 组记录");
-    let module = store
-        .item("speed-module")
-        .expect("module 键原型聚合到 Item 组");
-    // A concrete subtype retains its parent's fields and its own identity.
-    assert!(module.component::<ItemComponent>().is_some());
-    assert!(module.is_exact::<metatorio_data::ModuleComponent>());
-    assert!(!module.is_exact::<ItemComponent>());
-    let technology = store
+    let recipe = STORE.get(PrototypeGroup::Recipe, "speed-module").unwrap();
+    let module = STORE.item("speed-module").unwrap();
+    let technology = STORE
         .get(PrototypeGroup::Technology, "speed-module")
-        .expect("technology 组记录");
-    assert!(recipe.has("RecipeComponent"));
-    assert!(
-        module.has("ModuleComponent"),
-        "module 记录应含 ModuleComponent"
+        .unwrap();
+    assert!(module.is_exact::<ModuleComponent>());
+    assert!(!module.is_exact::<ItemComponent>());
+    assert_eq!(
+        module.component_required::<ModuleComponent>().category,
+        "speed"
     );
-    assert!(technology.has("TechnologyComponent"));
-
-    // 组件互不相同（证明不是同一原型）
-    assert!(!recipe.has("ModuleComponent"));
-    assert!(!module.has("RecipeComponent"));
+    assert_eq!(module.component_required::<ItemComponent>().stack_size, 50);
+    assert!(technology.component::<TechnologyComponent>().is_some());
+    assert!(recipe.component::<RecipeComponent>().is_some());
+    assert!(recipe.component::<ModuleComponent>().is_none());
+    assert!(module.component::<RecipeComponent>().is_none());
 }
 
 #[test]
-fn group_iteration_and_length() {
-    let store = PrototypeStore::load(&load_fixture()).expect("fixture 加载失败");
-    assert!(!store.is_empty());
+fn registry_covers_every_fixture_class_and_record() {
+    let mut count = 0;
+    for (class, entries) in FIXTURE.as_object().unwrap() {
+        let spec = PROTOTYPES
+            .iter()
+            .find(|spec| spec.name == class.as_str())
+            .unwrap_or_else(|| panic!("未注册的原型类: {class}"));
+        for name in entries.as_object().unwrap().keys() {
+            let record = STORE
+                .get(spec.group, name)
+                .unwrap_or_else(|| panic!("未加载的原型: {class}/{name}"));
+            assert_eq!(record.type_, class.as_str(), "{name}");
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+    assert_eq!(STORE.len(), count);
+    assert_eq!(STORE.groups().map(|(_, n)| n).sum::<usize>(), count);
+}
 
-    let entity_count = store.group(PrototypeGroup::Entity).count();
-    let item_count = store.group(PrototypeGroup::Item).count();
-    let other_count = store.group(PrototypeGroup::Recipe).count();
-    assert!(entity_count > 0, "应有实体记录");
-    assert!(item_count > 0, "应有物品记录");
-    assert!(other_count > 0, "应有配方记录");
-
-    // 总数 = 各组之和（Entity + Item + 全部 Other）
-    assert!(store.len() >= entity_count + item_count);
-
-    assert_eq!(store.groups().map(|(_, n)| n).sum::<usize>(), store.len());
+#[test]
+fn crafting_machine_distinguishes_unset_optional_tables_from_invalid_fields() {
+    // casting_ladle 等模组把 effect_receiver 设为 0 来关闭建筑自带产能。
+    let load = |receiver: Value, energy: Value| {
+        PrototypeStore::load(&json!({"assembling-machine": {"foundry": {
+            "crafting_speed": 2.5, "effect_receiver": receiver, "energy_source": energy
+        }}}))
+    };
+    let electric = json!({"type": "electric"});
+    for sentinel in [json!(null), json!(false), json!(0)] {
+        let store = load(sentinel.clone(), electric.clone()).unwrap();
+        let foundry = store
+            .entity("foundry")
+            .unwrap()
+            .component_required::<CraftingMachineComponent>();
+        assert!(foundry.effect_receiver.is_none(), "{sentinel}");
+        assert_eq!(foundry.crafting_speed, 2.5);
+        assert!(
+            load(sentinel.clone(), sentinel.clone()).is_err(),
+            "energy_source = {sentinel}"
+        );
+    }
+    let valid = load(json!({"uses_module_effects": false}), electric.clone()).unwrap();
+    let machine = valid
+        .entity("foundry")
+        .unwrap()
+        .component_required::<CraftingMachineComponent>();
+    let receiver = machine.effect_receiver.as_ref().unwrap();
+    assert!(!receiver.uses_module_effects);
+    let bad = load(json!({"speed_limits":{"low":"invalid"}}), electric).unwrap_err();
+    assert!(
+        matches!(bad.failures.as_slice(), [(class, name, _)] if class == "assembling-machine" && name == "foundry")
+    );
 }
 
 #[test]
 fn load_error_reports_failures() {
     // 非法 dump（原型 JSON 不是对象）→ 加载报错且含失败明细
-    let bad: Value = serde_json::json!({
+    let bad = json!({
         "item": {
             "broken-item": "not an object",
         }
@@ -127,8 +180,6 @@ fn load_error_reports_failures() {
 
 #[test]
 fn a_malformed_recipe_lock_never_unlocks_a_machine() {
-    use metatorio_data::RecipeComponent;
-    use serde_json::json;
     for kind in ["assembling-machine", "rocket-silo"] {
         let load = |mut source: Value| {
             source["crafting_categories"] = json!(["crafting"]);
@@ -166,7 +217,7 @@ fn a_malformed_recipe_lock_never_unlocks_a_machine() {
 
 #[test]
 fn order_info_three_levels() {
-    let store = PrototypeStore::load(&load_fixture()).expect("fixture 加载失败");
+    let store = &*STORE;
     let order_info = store.order_info();
     let reverse = store.reverse_order_info();
     // 三层结构：大组 → 小组 → 条目名
@@ -218,7 +269,7 @@ fn order_info_three_levels() {
 
 #[test]
 fn technology_dependents_derivation() {
-    let store = PrototypeStore::load(&load_fixture()).expect("fixture 加载失败");
+    let store = &*STORE;
     let dependents = store.technology_dependents();
 
     // 科技只声明 prerequisites；反向依赖应被预处理出来

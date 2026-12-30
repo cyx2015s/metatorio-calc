@@ -1277,34 +1277,15 @@ fn initial_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{compute_productivity, factorio::VANILLA};
     use serde_json::json;
+    use std::sync::LazyLock;
+
+    static REACHABLE: LazyLock<Accessibility> =
+        LazyLock::new(|| compute_accessibility(&VANILLA, &AccessibilityOptions::default()));
 
     fn load(dump: serde_json::Value) -> PrototypeStore {
         PrototypeStore::load(&dump).expect("dump 加载失败")
-    }
-
-    /// 仓库内真实 dump（相对路径，测试可移植；不依赖机器上的 %APPDATA%）。
-    const REAL_DUMP: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/data-raw-dump.json"
-    );
-
-    fn load_real_dump() -> Option<PrototypeStore> {
-        if !std::path::Path::new(REAL_DUMP).exists() {
-            eprintln!("[skip] 无真实 dump（{REAL_DUMP}），跳过");
-            return None;
-        }
-        let raw = std::fs::read(REAL_DUMP).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        match PrototypeStore::load(&dump) {
-            Ok(store) => Some(store),
-            Err(error) => {
-                for failure in &error.failures {
-                    eprintln!("[load 失败] {:?}", failure);
-                }
-                panic!("dump 加载失败: {:?}", error);
-            }
-        }
     }
 
     fn tech(name: &str, prerequisites: Vec<&str>, enabled: bool) -> serde_json::Value {
@@ -1595,92 +1576,32 @@ mod tests {
         );
     }
 
-    /// 真实 dump：基础科技链/物品链应可达，矿藏（minable）应作为来源。
-    /// 依赖本机导出 dump，存在则验证；不存在则跳过。
     #[test]
     fn real_dump_basic_accessibility_chains() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
-        let result = compute_accessibility(&store, &AccessibilityOptions::default());
-
-        // 诊断：打印关键物品的可达性（便于调整断言）。
         for item in [
             "iron-ore",
             "iron-plate",
             "steel-plate",
             "copper-cable",
-            "plastic-bar",
-            "uranium-235",
-            "electromagnetic-science-pack",
-            "space-science-pack",
-            "fusion-reactor",
-        ] {
-            eprintln!("可达性 [{item}] = {}", result.is_item_accessible(item));
-        }
-        // 塑料链断点诊断
-        for item in [
             "coal",
-            "crude-oil",
-            "petroleum-gas",
             "chemical-plant",
             "oil-refinery",
             "sulfur",
+            "plastic-bar",
+            "uranium-235",
+            "spoilage",
         ] {
-            eprintln!("塑料链 [{item}] = {}", result.is_item_accessible(item));
+            assert!(REACHABLE.is_item_accessible(item), "物品应可达: {item}");
         }
-        for tech in [
-            "automation",
-            "oil-processing",
-            "plastics",
-            "advanced-oil-processing",
-            "sulfur-processing",
+        for node in [
+            Accessible::Fluid("crude-oil".into()),
+            Accessible::Fluid("petroleum-gas".into()),
+            Accessible::Tech("oil-processing".into()),
+            Accessible::Tech("plastics".into()),
+            Accessible::Recipe("plastic-bar".into()),
         ] {
-            eprintln!(
-                "科技 [{tech}] = {}",
-                result.is_accessible(&Accessible::Tech(tech.to_string()))
-            );
+            assert!(REACHABLE.is_accessible(&node), "石油链应可达: {node:?}");
         }
-        eprintln!(
-            "配方 [plastic-bar] = {}",
-            result.is_accessible(&Accessible::Recipe("plastic-bar".to_string()))
-        );
-
-        // 基础链：enabled 配方产物
-        assert!(
-            result.is_item_accessible("iron-ore"),
-            "铁矿应可达（enabled 采矿配方）"
-        );
-        assert!(result.is_item_accessible("iron-plate"));
-        assert!(
-            result.is_item_accessible("steel-plate"),
-            "钢（科技链）应可达"
-        );
-        assert!(result.is_item_accessible("copper-cable"));
-        // 石油链（原油 minable 或泵送 + 科技解锁）
-        assert!(
-            result.is_item_accessible("plastic-bar"),
-            "塑料（石油链）应可达"
-        );
-        // 核：离心机链（科技解锁）
-        assert!(
-            result.is_item_accessible("uranium-235"),
-            "铀-235（科技链）应可达"
-        );
-        // 高级链
-        assert!(
-            result.is_item_accessible("electromagnetic-science-pack"),
-            "电磁科学包应可达"
-        );
-        assert!(
-            result.is_item_accessible("space-science-pack"),
-            "空间科学包应可达"
-        );
-        // 变质机制：spoilage（仅靠可变质物品变质而来）应可达
-        assert!(
-            result.is_item_accessible("spoilage"),
-            "spoilage（变质来源）应可达"
-        );
     }
 
     /// 真实 dump：不显式禁用科技时，原版所有科技瓶都应可达（可解锁）。
@@ -1688,11 +1609,6 @@ mod tests {
     /// 是可达性传播完备性的关键验证。
     #[test]
     fn real_dump_all_vanilla_science_packs_reachable() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
-        let result = compute_accessibility(&store, &AccessibilityOptions::default());
-
         let packs = [
             "automation-science-pack",
             "logistic-science-pack",
@@ -1707,49 +1623,53 @@ mod tests {
             "cryogenic-science-pack",
             "promethium-science-pack",
         ];
-        let mut all_ok = true;
         for pack in packs {
-            let ok = result.is_item_accessible(pack);
-            eprintln!("科技瓶 [{pack}] = {ok}");
-            all_ok &= ok;
+            assert!(REACHABLE.is_item_accessible(pack), "科技瓶应可达: {pack}");
         }
-        assert!(all_ok, "不显式禁用科技时原版所有科技瓶都应可达");
     }
 
-    /// 诊断：rail 在 store 中的实际归属（验证"rail 是否在 Item 组"）。
     #[test]
-    fn real_dump_rail_in_store() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
-        eprintln!(
-            "Item 组含 rail = {}",
-            store.get(PrototypeGroup::Item, "rail").is_some()
+    fn real_dump_rail_supply_restores_science_and_productivity_without_unlocking_the_recipe() {
+        // rail 是 rail-planner 子类，同时有同名配方。禁止制造后仍可外供物品。
+        let rail = VANILLA.item("rail").expect("铁轨应归入物品组");
+        assert_eq!(rail.type_, "rail-planner");
+        assert_eq!(
+            rail.component_required::<ItemComponent>().place_result,
+            "straight-rail"
         );
-        eprintln!(
-            "Entity 组含 straight-rail = {}",
-            store.get(PrototypeGroup::Entity, "straight-rail").is_some()
-        );
-        eprintln!(
-            "Recipe 组含 rail = {}",
-            store.get(PrototypeGroup::Recipe, "rail").is_some()
-        );
-        let rail_items: Vec<String> = store
-            .group(PrototypeGroup::Item)
-            .filter(|record| record.name.contains("rail"))
-            .map(|record| record.name.clone())
-            .collect();
-        eprintln!("Item 组含 rail 的名字: {rail_items:?}");
-        // rail 配方的 results 是否含 Product::Item("rail")
-        if let Some(record) = store.get(PrototypeGroup::Recipe, "rail") {
-            if let Some(recipe) = record.component::<RecipeComponent>() {
-                for result in &recipe.results {
-                    if let Product::Item(product) = result {
-                        eprintln!("rail 配方产物: item [{}]", product.name);
-                    }
-                }
-            }
+
+        let graph = build_graph(&VANILLA);
+        let recipe = Accessible::Recipe("rail".into());
+        let mut options = AccessibilityOptions::default();
+        options.forced_inaccessible.insert(recipe.clone());
+        let blocked = graph.compute(&options);
+        options
+            .forced_accessible
+            .insert(Accessible::Item("rail".into()));
+        let supplied = graph.compute(&options);
+
+        assert!(REACHABLE.is_accessible(&recipe));
+        assert!(!blocked.is_accessible(&recipe));
+        assert!(!supplied.is_accessible(&recipe));
+        // 解锁科技仍有效，但没有铁轨就做不出生产科技瓶。回收环也不能自举。
+        assert!(blocked.is_accessible(&Accessible::Recipe("production-science-pack".into())));
+        for node in [
+            Accessible::Item("rail".into()),
+            Accessible::Entity("straight-rail".into()),
+            Accessible::Item("production-science-pack".into()),
+            Accessible::Tech("mining-productivity-3".into()),
+            Accessible::Tech("steel-plate-productivity".into()),
+        ] {
+            assert!(REACHABLE.is_accessible(&node), "默认应可达: {node:?}");
+            assert!(!blocked.is_accessible(&node), "铁轨断供应阻断: {node:?}");
+            assert!(supplied.is_accessible(&node), "外供铁轨应恢复: {node:?}");
         }
+        let before = compute_productivity(&VANILLA, &blocked, &[], false);
+        let after = compute_productivity(&VANILLA, &supplied, &[], false);
+        assert!((before.mining_productivity - 0.2).abs() < 1e-9);
+        assert!(!before.recipe_productivity.contains_key("steel-plate"));
+        assert!((after.mining_productivity - 0.3).abs() < 1e-9);
+        assert!((after.recipe_productivity["steel-plate"] - 0.1).abs() < 1e-9);
     }
 
     /// enabled 但 hidden 的配方视为可达（注册/默认配方常是 hidden 且 enabled）；
@@ -1863,10 +1783,7 @@ mod tests {
     /// 死亡生成链可递推到星岩碎片。
     #[test]
     fn real_dump_asteroid_locations() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
-        let result = compute_accessibility(&store, &AccessibilityOptions::default());
+        let result = &*REACHABLE;
         for e in [
             "metallic-asteroid-chunk",
             "carbonic-asteroid-chunk",
@@ -1897,7 +1814,7 @@ mod tests {
         locked.forced_inaccessible = [Accessible::Space("shattered-planet".to_string())]
             .into_iter()
             .collect();
-        let locked_result = compute_accessibility(&store, &locked);
+        let locked_result = compute_accessibility(&VANILLA, &locked);
         assert!(
             !locked_result
                 .is_accessible(&Accessible::Entity("huge-promethium-asteroid".to_string())),
@@ -1913,27 +1830,27 @@ mod tests {
     /// 科技瓶的科技不可达——至少一半（科技依赖 = 前置科技 + 科技原料物品）。
     #[test]
     fn real_dump_disabling_automation_pack_blocks_half_the_techs() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
         let mut options = AccessibilityOptions::default();
-        options.forced_inaccessible = [Accessible::Item("automation-science-pack".to_string())]
-            .into_iter()
-            .collect();
-        let result = compute_accessibility(&store, &options);
+        options
+            .forced_inaccessible
+            .insert(Accessible::Item("automation-science-pack".into()));
+        let result = compute_accessibility(&VANILLA, &options);
+        assert!(result.is_item_accessible("iron-plate"));
+        assert!(!result.is_item_accessible("logistic-science-pack"));
 
-        let total = store.group(PrototypeGroup::Technology).count();
-        let accessible = store
-            .group(PrototypeGroup::Technology)
-            .filter(|record| result.is_accessible(&Accessible::Tech(record.name.clone())))
-            .count();
-        let inaccessible = total - accessible;
-        eprintln!(
-            "禁用 automation-science-pack：科技 total={total} 可达={accessible} 不可达={inaccessible}"
-        );
+        let technologies = VANILLA.group(PrototypeGroup::Technology);
+        let mut total = 0;
+        let mut blocked = 0;
+        for record in technologies {
+            let node = Accessible::Tech(record.name.clone());
+            total += 1;
+            if REACHABLE.is_accessible(&node) && !result.is_accessible(&node) {
+                blocked += 1;
+            }
+        }
         assert!(
-            inaccessible >= total / 2,
-            "禁用 automation-science-pack 后至少一半科技不可达（实际 {inaccessible}/{total}）"
+            total > 0 && blocked * 2 >= total,
+            "禁用 automation-science-pack 后至少一半科技应从可达变为不可达（实际 {blocked}/{total}）"
         );
     }
 
@@ -1941,15 +1858,12 @@ mod tests {
     /// 依赖最少（无其它科技瓶依赖它），logistics/military 等传递依赖它，应靠后。
     #[test]
     fn milestone_order_follows_transitive_dependencies() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
         let nodes = [
             Accessible::Item("logistic-science-pack".to_string()),
             Accessible::Item("automation-science-pack".to_string()),
             Accessible::Item("military-science-pack".to_string()),
         ];
-        let order = milestone_order(&store, &nodes);
+        let order = milestone_order(&VANILLA, &nodes);
         let pos = |name: &str| {
             order
                 .iter()

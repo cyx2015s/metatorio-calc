@@ -326,35 +326,6 @@ fn category_name_then_subgroup_order_then_recipe_order_break_ties() {
     }
 }
 
-#[test]
-fn full_assets_have_finite_cached_weights_for_every_item() {
-    for file in ["data-raw-dump.json", "data-raw-dump-heavily-modded.json"] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets")
-            .join(file);
-        let dump: Value =
-            serde_json::from_reader(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
-                .unwrap();
-        let s = PrototypeStore::load(&dump).unwrap();
-        let mut sources = std::collections::BTreeMap::new();
-        for record in s.group(PrototypeGroup::Item) {
-            let result = s.item_weight(&record.name).unwrap();
-            assert!(
-                result.weight.is_finite() && result.weight >= 0.0,
-                "{}: {result:?}",
-                record.name
-            );
-            *sources
-                .entry(format!("{:?}", result.source))
-                .or_insert(0usize) += 1;
-            if let Some(explicit) = record.component_required::<ItemComponent>().weight {
-                assert_eq!(result.weight, (explicit * 65536.0).floor() / 65536.0);
-            }
-        }
-        eprintln!("{file}: {sources:?}");
-    }
-}
-
 /// Optional game oracle; keep the game installation and generated dumps out of CI.
 #[test]
 #[ignore = "requires an isolated Factorio raw dump and runtime weight export"]
@@ -369,13 +340,14 @@ fn game_export_matches_all_item_weights() {
         std::io::BufReader::new(std::fs::File::open(weights_path).unwrap()),
     )
     .unwrap();
+    assert!(!expected.is_empty(), "game export has no reference weights");
     let s = PrototypeStore::load(&dump).unwrap();
     let mut mismatches = Vec::new();
     for (name, expected) in &expected {
         let actual = s
             .item_weight(name)
             .unwrap_or_else(|| panic!("missing reference item {name}"));
-        if (actual.weight - expected).abs() > 1.0 / 65536.0 {
+        if !actual.weight.is_finite() || (actual.weight - expected).abs() > 1.0 / 65536.0 {
             mismatches.push(format!("{name}: expected {expected}, actual {actual:?}"));
         }
     }
@@ -385,5 +357,4 @@ fn game_export_matches_all_item_weights() {
         mismatches.len(),
         mismatches.join("\n")
     );
-    eprintln!("Compared {} game item weights", expected.len());
 }

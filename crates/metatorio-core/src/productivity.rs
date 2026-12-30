@@ -90,29 +90,16 @@ pub fn compute_productivity(
 mod tests {
     use super::*;
     use crate::accessibility::{AccessibilityOptions, compute_accessibility};
-    use metatorio_data::store::PrototypeStore;
+    use crate::factorio::VANILLA;
 
-    const REAL_DUMP: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/data-raw-dump.json"
-    );
-
-    fn load_real_dump() -> Option<PrototypeStore> {
-        if !std::path::Path::new(REAL_DUMP).exists() {
-            eprintln!("[skip] 无真实 dump（{REAL_DUMP}），跳过");
-            return None;
-        }
-        let raw = std::fs::read(REAL_DUMP).expect("读 dump");
-        let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump");
-        match PrototypeStore::load(&dump) {
-            Ok(store) => Some(store),
-            Err(error) => {
-                for failure in &error.failures {
-                    eprintln!("[load 失败] {:?}", failure);
-                }
-                panic!("dump 加载失败: {:?}", error);
-            }
-        }
+    fn all_accessible() -> Accessibility {
+        compute_accessibility(
+            &VANILLA,
+            &AccessibilityOptions {
+                all_accessible: true,
+                ..Default::default()
+            },
+        )
     }
 
     fn near(a: f64, b: f64) -> bool {
@@ -123,16 +110,9 @@ mod tests {
     /// 配方产能 = steel-plate-productivity（change 0.1）→ steel-plate = 0.1。
     #[test]
     fn compute_productivity_from_reachability_all_accessible() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
-        let options = AccessibilityOptions {
-            all_accessible: true,
-            ..Default::default()
-        };
-        let accessibility = compute_accessibility(&store, &options);
+        let accessibility = all_accessible();
 
-        let result = compute_productivity(&store, &accessibility, &[], false);
+        let result = compute_productivity(&VANILLA, &accessibility, &[], false);
         assert!(
             near(result.mining_productivity, 0.3),
             "全可达采矿产能应为 0.3，实际 {}",
@@ -149,18 +129,11 @@ mod tests {
     /// 采矿产能增加 0.1×49 = 4.9。
     #[test]
     fn compute_productivity_respects_user_infinite_level() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
-        let options = AccessibilityOptions {
-            all_accessible: true,
-            ..Default::default()
-        };
-        let accessibility = compute_accessibility(&store, &options);
+        let accessibility = all_accessible();
 
-        let base = compute_productivity(&store, &accessibility, &[], false);
+        let base = compute_productivity(&VANILLA, &accessibility, &[], false);
         let overridden = compute_productivity(
-            &store,
+            &VANILLA,
             &accessibility,
             &[("mining-productivity-3".into(), 50)],
             false,
@@ -170,28 +143,28 @@ mod tests {
             near(delta, 4.9),
             "设置 mining-productivity-3 等级 50 应增加 4.9，实际 {delta}"
         );
-        assert!(overridden.mining_productivity > base.mining_productivity);
+        assert_eq!(overridden.recipe_productivity, base.recipe_productivity);
+        let disabled = compute_productivity(
+            &VANILLA,
+            &accessibility,
+            &[("mining-productivity-3".into(), 0)],
+            false,
+        );
+        assert!(near(disabled.mining_productivity, 0.2));
     }
 
     /// 2.c：忽略产能时丢弃自动推算（采矿/配方均 0），但仍保留用户覆盖的无限等级。
     #[test]
     fn compute_productivity_ignore_drops_auto_keeps_user() {
-        let Some(store) = load_real_dump() else {
-            return;
-        };
-        let options = AccessibilityOptions {
-            all_accessible: true,
-            ..Default::default()
-        };
-        let accessibility = compute_accessibility(&store, &options);
+        let accessibility = all_accessible();
 
-        let ignored = compute_productivity(&store, &accessibility, &[], true);
+        let ignored = compute_productivity(&VANILLA, &accessibility, &[], true);
         assert!(near(ignored.mining_productivity, 0.0), "忽略时采矿应 0");
         assert!(ignored.recipe_productivity.is_empty(), "忽略时配方应空");
 
         // 用户覆盖的无限等级仍生效（忽略时也计入）。
         let ignored_user = compute_productivity(
-            &store,
+            &VANILLA,
             &accessibility,
             &[("mining-productivity-3".into(), 10)],
             true,

@@ -139,21 +139,8 @@ fn settle_downgrade_distribution(result: &mut [f64], base_quality: usize) {
 
 #[test]
 fn test_calc_quality_distribution() {
-    fn load_dump() -> serde_json::Value {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/data-raw-dump.json"
-        );
-        let text = std::fs::read_to_string(path).expect("dump 不存在（assets/data-raw-dump.json）");
-        serde_json::from_str(&text).expect("dump 解析失败")
-    }
-    fn store() -> metatorio_data::store::PrototypeStore {
-        let dump = load_dump();
-        metatorio_data::store::PrototypeStore::load(&dump).expect("dump 加载失败")
-    }
-    let s = store();
     let game = crate::context::GameState::default();
-    let ctx = Context::new(&s, &game);
+    let ctx = Context::new(&crate::factorio::VANILLA, &game);
     let qualities = sorted_qualities(&ctx);
     assert!(!qualities.is_empty());
     let distribution = calc_quality_distribution(&ctx, 0.5, 0, 4);
@@ -168,6 +155,7 @@ fn test_calc_quality_distribution() {
 
     let overflow = calc_quality_distribution(&ctx, 20.0, 0, 4);
     let expected_overflow = [0.0, 0.0, 0.8, 0.18, 0.02];
+    assert_eq!(overflow.len(), expected_overflow.len());
     for (actual, expected) in overflow.iter().zip(expected_overflow) {
         assert!((actual - expected).abs() < 1e-12, "overflow: {overflow:?}");
     }
@@ -217,6 +205,7 @@ fn downgrade_overflow_keeps_lower_qualities_first() {
     let ctx = Context::new(&store, &game);
     let distribution = calc_quality_distribution(&ctx, -20.0, 4, 4);
     let expected = [0.02, 0.18, 0.8, 0.0, 0.0];
+    assert_eq!(distribution.len(), expected.len());
     for (actual, expected) in distribution.iter().zip(expected) {
         assert!(
             (actual - expected).abs() < 1e-12,

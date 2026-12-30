@@ -1,19 +1,13 @@
 use metatorio_core::{expand::expand, *};
 use metatorio_data::store::PrototypeStore;
 use serde_json::{Value, json};
-fn dump() -> Value {
-    json!({
-     "quality":{"normal":{"level":0,"next":"rare","order":"a"},"rare":{"level":2,"default_multiplier":1.6,"order":"b"}},
-     "fluid":{"cold":{"default_temperature":-150,"max_temperature":-150},"hot":{"default_temperature":180},"plasma":{"default_temperature":1000000,"max_temperature":10000000,"heat_capacity":"25J","fuel_value":"100MJ"}},
-     "item":{"cell":{"fuel_value":"40GJ","fuel_categories":["fusion"]},"coal":{"fuel_value":"4MJ","fuel_categories":["chemical"]},"junk":{}},
-     "fusion-reactor":{"r":{"max_fluid_usage":4.0/60.0,"power_input":"10MW","heating_energy":"1MW","collision_box":[[-3,-3],[3,3]],
-        "burner":{"fuel_categories":["fusion"],"effectivity":1},"energy_source":{"type":"electric","usage_priority":"primary-input"},
-        "input_fluid_box":{"filter":"cold"},"output_fluid_box":{"filter":"plasma"}}},
-     "fusion-generator":{"g":{"max_fluid_usage":2.0/60.0,"heating_energy":"2MW","collision_box":[[-1.5,-2.5],[1.5,2.5]],
-        "input_fluid_box":{"filter":"plasma"},"output_fluid_box":{"filter":"hot"},"energy_source":{"type":"electric","usage_priority":"secondary-output","output_flow_limit":"50MW"}}},
-     "reactor":{"n":{"consumption":"40MW","neighbour_bonus":1,"energy_source":{"type":"burner","fuel_categories":["fusion"]},"heat_buffer":{"connections":[{"position":[0,0],"direction":0}],"max_transfer":"10GW","specific_heat":"10MJ","max_temperature":1000}}}
-    })
-}
+
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+#[path = "../../../tests/support/fusion.rs"]
+mod fusion;
+use fusion::dump;
+
 fn id(s: &str) -> IdWithQuality {
     IdWithQuality::new(s, "normal")
 }
@@ -212,9 +206,8 @@ fn fractional_output_matches_the_fusion_table_and_generator_inlet() {
 
 #[test]
 fn vanilla_asset_fusion_flows_match_documented_rates() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-    let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let game = GameState::default();
+    let ctx = Context::new(&factorio::VANILLA, &game);
     let r = LocalActivity::fusion_reactor(FusionReactorMechanic {
         reactor: id("fusion-reactor"),
         neighbours: None,
@@ -222,7 +215,7 @@ fn vanilla_asset_fusion_flows_match_documented_rates() {
             item: id("fusion-power-cell"),
         }),
     });
-    let e = run(value.clone(), &r, &GameState::default());
+    let e = expand([(0, &r)], &ctx);
     close(amount(&e, fluid("fusion-plasma", 4000000)), 4.0);
     close(amount(&e, fluid("fluoroketone-cold", -150)), -4.0);
     close(
@@ -234,7 +227,7 @@ fn vanilla_asset_fusion_flows_match_documented_rates() {
         generator: id("fusion-generator"),
         temperature: Some(4000000.into()),
     });
-    let e = run(value, &g, &GameState::default());
+    let e = expand([(0, &g)], &ctx);
     close(amount(&e, fluid("fusion-plasma", 4000000)), -0.5);
     close(amount(&e, fluid("fluoroketone-hot", 180)), 0.5);
     close(amount(&e, DualVar::Electricity), 50e6);

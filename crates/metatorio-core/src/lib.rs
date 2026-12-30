@@ -26,6 +26,10 @@ pub mod quality;
 pub mod science;
 mod temp_flow;
 
+#[cfg(test)]
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+
 pub use accessibility::{
     Accessibility, AccessibilityOptions, Accessible, GraphData, Requirement, build_graph,
     compute_accessibility, milestone_order,
