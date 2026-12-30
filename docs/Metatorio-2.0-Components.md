@@ -185,6 +185,16 @@ cargo run -p metatorio-app --no-default-features --features dsp-tools,highs,taur
 
 这份检查按新增功能需要改哪些消费者来评估。把同一个判断移进更大的宏，或把所有类型都改成字符串，都不会减少需要维护的业务决策。例子是[燃料与排放](../crates/metatorio-core/src/mechanic/operation.rs)。实际燃料入口、是否为单位转换器与辅助排放来自运算定义，规划、手工展开及蓝图不能自行凭机器名推断。
 
+**复核枚举的实际使用者。** 在 `82e0e54b` 和 `0b882c00` 上，取各 crate 和 Tauri 的 `src` 中含 `MechanicKind` 的 Rust 文件，用 `syn` 遍历未展开的标识符。排除测试目录、示例与夹具目录、窗口冒烟测试、直接标记 `#[cfg(test)]` 的模块、导入、函数和测试函数。还显式提到这个名字的文件从 25 份降到 19 份。这个数字包含导入、声明与再导出，不能作为 `match` 次数。别名、宏内部和条件编译也使它无法代表某个二进制的实际分派数。例如 `state.rs` 和 `solve.rs` 中不少命中是测试构造器。
+
+更重要的三个残留点如下。
+
+- [起始列选择](../crates/metatorio-runtime/src/column_gen/seeds.rs)把 `Plant` 的产物视为存在初始种源。这个判断只影响搜索顺序。独立扩展若也有自繁殖机制，不能靠添加一种名称自动获得相同的优先级。
+- [设备选择](../crates/metatorio-runtime/src/prototype/equipment.rs)使用通配导入。只搜索 `MechanicKind::` 会漏掉这种分派。原生设备的编辑条件仍需在这里声明。
+- [布局交接](../crates/metatorio-blueprint/src/planner/contract.rs)和[设备验证](../crates/metatorio-blueprint/src/planner/equipment.rs)还要区分变质储物、太阳能、发电与锅炉。解耦运行时并没有自动消除这些物理判断。
+
+**旧文档类型的去向。** `FactoryDocument` 与 `UniverseDocument` 是[文件数据别名](../crates/metatorio-runtime/src/document.rs)。[兼容读取](../crates/metatorio-runtime/src/solve/files/tagged.rs)和[把输入行装入 World](../crates/metatorio-runtime/src/state/world/rows.rs)仍使用它们。原生演示、蓝图样例与验证命令也会构造这种输入。`located.rs`、`edit_bench.rs` 和 `limits/physical` 则由上级模块限制在测试中。仅删除这两个别名既不会减少求解时的工作，也不能消除两份 `table_data` 中相同的字段映射。下一次增加作用域字段时应先让该映射只写一份。
+
 ### 6.5 哪些能力真正可以拆开
 
 | 可单独使用的能力 | 从哪里取得信息 | 已经验证的使用者 |
