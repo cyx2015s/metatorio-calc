@@ -204,7 +204,9 @@ impl GamesPanel {
             stopping: false,
         });
         self.error = None;
-        if !matches!(command, Command::Query { fields: true, .. }) {
+        if !matches!(command, Command::Query { fields: true, .. })
+            && !(self.worksheet() && matches!(command, Command::Query { .. }))
+        {
             self.message.clear();
         }
         let (host, pick, ctx) = (self.host.clone(), self.pick.clone(), ctx.clone());
@@ -248,15 +250,10 @@ impl GamesPanel {
         match result {
             Ok(Reply::Query(..)) if stopping => self.message = "已取消任务".into(),
             Ok(reply) => {
-                // The receipt publishes a new ticket even on Undo/Redo.
-                // Drop the stale fields before asking for the new schema.
-                let refresh = self.input.is_form()
-                    && self.service().is_some_and(|s| s.is_editor())
-                    && matches!(&reply, Reply::Edited(next)
-                        if self.ticket.as_ref().is_some_and(|t| t.session != next.session));
-                self.receive(reply);
-                if refresh {
-                    self.start(ui.ctx(), self.query("{}".into()));
+                // Commit the new history ticket before reading controls. A
+                // failed live solve must still leave that ticket editable.
+                if let Some(next) = self.receive(reply) {
+                    self.start(ui.ctx(), next);
                 }
             }
             Err(error) => self.error = Some(error),

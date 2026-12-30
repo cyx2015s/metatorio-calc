@@ -367,6 +367,12 @@ fn a_public_command_keeps_the_installation_index_of_each_active_contributor() {
     impl Operation for Pigments {
         type Document = Note;
         type Input = Empty;
+        fn supports(note: &Note, selected: Selected<'_, Self>) -> Result<(), String> {
+            if note.1 == 7 && selected.id() == "red" {
+                return Err("This paper cannot use red".into());
+            }
+            Ok(())
+        }
         fn invoke<'a>(
             _: &'a Note,
             selected: Selected<'a, Self>,
@@ -408,6 +414,11 @@ fn a_public_command_keeps_the_installation_index_of_each_active_contributor() {
     let options = frame(&mut panel, &ctx, vec![]);
     assert!(visible(&options, "carmine · red").is_some());
     assert!(visible(&options, "jade · green").is_none());
+    click(&mut panel, &ctx, "carmine · red");
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "运行").is_none());
+    if visible(&frame(&mut panel, &ctx, vec![]), "indigo · blue").is_none() {
+        click(&mut panel, &ctx, "请选择实现");
+    }
     click(&mut panel, &ctx, "indigo · blue");
     click(&mut panel, &ctx, "运行");
     let reply = answer(&panel);
@@ -818,17 +829,50 @@ mod installed_game {
         let games = metatorio_bundle::configured_games().unwrap();
         let mut panel = GamesPanel::new(games, rt.handle().clone(), move |prompt| {
             Some(match prompt {
+                Prompt::Open => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../metatorio-dsp/examples/iron.json"),
                 Prompt::Directory(_) => root.clone(),
                 Prompt::Companion(_) => file.clone(),
-                _ => panic!("a starter must not ask for a project file"),
+                Prompt::Save => panic!("unexpected save"),
             })
         })
         .unwrap();
         panel.game = panel.games.iter().position(|g| g.id == "dsp").unwrap();
         let descriptor = panel.games[panel.game].document.as_ref().unwrap();
         let folder = format!("目录 · {}", descriptor.data_directory.as_ref().unwrap());
-        click(&mut panel, &ctx, "打开示例");
-        click(&mut panel, &ctx, "运行");
+        let open_iron = |panel: &mut GamesPanel| {
+            click(panel, &ctx, "打开文档副本…");
+            if panel.worksheet() {
+                click(panel, &ctx, "生产规划");
+                click(panel, &ctx, "基础求解");
+            }
+            click(panel, &ctx, "运行");
+        };
+        if panel.games[panel.game]
+            .capabilities
+            .iter()
+            .any(|s| s.write == Some(WriteMode::Worksheet))
+        {
+            click(&mut panel, &ctx, "新建项目");
+            let starter = answer(&panel);
+            assert_eq!(starter["result"]["automatic"], true);
+            assert!(
+                starter["result"]["balances"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["item"] == 1101 && row["target"] == 3. && row["product"] == 3.)
+            );
+            click(&mut panel, &ctx, "已有产线 · 0");
+            assert!(panel.error.is_some() && panel.answer.is_none());
+            click(&mut panel, &ctx, "自动规划");
+            assert_eq!(
+                answer(&panel)["result"]["balances"],
+                starter["result"]["balances"]
+            );
+            click(&mut panel, &ctx, "关闭文档");
+        }
+        open_iron(&mut panel);
         let from_file = answer(&panel);
         let preview = frame(&mut panel, &ctx, vec![]);
         assert!(visible(&preview, "等效设备").is_some());
@@ -844,8 +888,7 @@ mod installed_game {
         );
         click(&mut panel, &ctx, "关闭文档");
         click(&mut panel, &ctx, &folder);
-        click(&mut panel, &ctx, "打开示例");
-        click(&mut panel, &ctx, "运行");
+        open_iron(&mut panel);
         assert_eq!(answer(&panel), from_file);
         assert!(visible(&frame(&mut panel, &ctx, vec![]), "生产线").is_some());
         click(&mut panel, &ctx, "未指定");
@@ -931,12 +974,60 @@ mod bundled_plugins {
     }
 
     #[test]
+    #[cfg(any(feature = "highs", feature = "microlp"))]
+    fn worksheet_keeps_an_infeasible_edit_and_consent_only_in_the_open_project() {
+        let rt = runtime();
+        let ctx = Context::default();
+        let mut panel = foundry_panel(&rt, false);
+        click(&mut panel, &ctx, "打开文档副本…");
+        assert!(panel.answer.is_none() && panel.error.is_none());
+        click(&mut panel, &ctx, "同意并求解");
+        let initial = answer(&panel)["result"]["answer"]["cost"].as_f64().unwrap();
+        assert!((initial - 625.).abs() < 1e-5);
+
+        // The order is valid but the selected mixer would need 1500 SU,
+        // beyond the network's 1000 SU. The failed solve cannot roll it back.
+        // Hide the previous report's identical mixer label before picking
+        // that machine from the order's drop-down.
+        click(&mut panel, &ctx, "原始 JSON");
+        click(&mut panel, &ctx, "编辑");
+        replace(&mut panel, &ctx, "100", "200");
+        click(&mut panel, &ctx, "自动");
+        click(&mut panel, &ctx, "mixer@1");
+        click(&mut panel, &ctx, "应用本行");
+        assert!(panel.error.is_some() && panel.answer.is_none());
+        assert!(panel.ticket.as_ref().unwrap().can_undo);
+        click(&mut panel, &ctx, "准备副本");
+        let saved: serde_json::Value =
+            serde_json::from_str(&panel.copy.as_ref().unwrap().document).unwrap();
+        assert_eq!(saved["selected_machine"], "mixer@1");
+        assert_eq!(saved["target_per_second"], 200.);
+        click(&mut panel, &ctx, "撤销");
+        assert_eq!(answer(&panel)["result"]["answer"]["cost"], initial);
+        click(&mut panel, &ctx, "重做");
+        assert!(panel.error.is_some() && panel.answer.is_none());
+        click(&mut panel, &ctx, "编辑");
+        replace(&mut panel, &ctx, "200", "50");
+        click(&mut panel, &ctx, "应用本行");
+        let reduced = answer(&panel)["result"]["answer"]["cost"].as_f64().unwrap();
+        assert!((reduced - 375.).abs() < 1e-5);
+
+        click(&mut panel, &ctx, "关闭文档");
+        click(&mut panel, &ctx, "放弃修改并关闭");
+        click(&mut panel, &ctx, "打开文档副本…");
+        assert!(panel.answer.is_none() && panel.error.is_none());
+        assert!(visible(&frame(&mut panel, &ctx, vec![]), "同意并求解").is_some());
+    }
+
+    #[test]
     fn foundry_editor_publishes_geometry_with_unchanged_lp_and_preserves_rejected_draft() {
         let rt = runtime();
         let ctx = Context::default();
         let mut panel = foundry_panel(&rt, false);
         click(&mut panel, &ctx, "打开文档副本…");
         let first = panel.ticket.as_ref().unwrap().session.clone();
+        click(&mut panel, &ctx, "混料订单");
+        click(&mut panel, &ctx, "基础求解");
         click(&mut panel, &ctx, "运行");
         assert!(
             panel

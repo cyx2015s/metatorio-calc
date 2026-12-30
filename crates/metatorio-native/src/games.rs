@@ -2,7 +2,7 @@
 //! activity catalogs. The document host owns the reader, history and edit authority.
 use egui::{Button, ComboBox, ScrollArea, TextEdit, Ui};
 use metatorio_games::{
-    CapabilityDescriptor, GameDescriptor, Games, SavedDocument,
+    CapabilityDescriptor, GameDescriptor, Games, SavedDocument, WriteMode,
     host::{DocumentHost, GameDocumentEdit, GameDocumentTicket},
 };
 use std::{path::PathBuf, sync::Arc};
@@ -12,6 +12,7 @@ mod arguments;
 use arguments::Arguments;
 mod report;
 mod tasks;
+mod worksheet;
 pub use tasks::Prompt;
 use tasks::{Command, Picker, Reply, Task};
 
@@ -33,6 +34,7 @@ pub struct GamesPanel {
     provider: Option<usize>,
     input: Arguments,
     input_generation: u64,
+    sheet: worksheet::Sheet,
     answer: Option<report::Answer>,
     answer_generation: u64,
     copy: Option<Arc<SavedDocument>>,
@@ -71,6 +73,7 @@ impl GamesPanel {
             provider: None,
             input: Arguments::default(),
             input_generation: 0,
+            sheet: worksheet::Sheet::default(),
             answer: None,
             answer_generation: 0,
             copy: None,
@@ -94,11 +97,50 @@ impl GamesPanel {
     }
 
     fn draft(&self) -> bool {
-        self.service().is_some_and(|s| s.is_editor()) && self.input.dirty()
+        self.sheet.editing() || self.service().is_some_and(|s| s.is_editor()) && self.input.dirty()
+    }
+
+    fn worksheet(&self) -> bool {
+        self.service()
+            .is_some_and(|s| s.write == Some(WriteMode::Worksheet))
+    }
+
+    // Resolve exactly the named implementation, or the installed default.
+    // A restriction is local to this document and can change on undo.
+    fn source(&self) -> Result<(usize, usize), &str> {
+        let service = self.service().expect("selected capability");
+        if let Some(reason) = &service.unavailable {
+            return Err(reason);
+        }
+        let index = self
+            .provider
+            .or_else(|| {
+                let default = service.default_provider.as_ref()?;
+                service.providers.iter().position(|p| &p.id == default)
+            })
+            .ok_or("请先选择一个实现。")?;
+        if let Some(reason) = restriction(
+            self.ticket.as_ref().unwrap(),
+            service,
+            &service.providers[index].id,
+        ) {
+            return Err(reason);
+        }
+        Ok((self.operation.unwrap(), index))
+    }
+
+    fn sheet_solve(&self) -> Option<Command> {
+        Some(Command::Query {
+            capability: None,
+            provider: None,
+            input: self.sheet.solve(self.source().ok()?)?,
+            fields: false,
+        })
     }
 
     fn reset_input(&mut self) {
         self.input_generation += 1;
+        self.sheet.invalidate();
         let document = self.games[self.game].document.as_ref().unwrap();
         self.input = match self.service() {
             // The editor's static schema describes its read request only.
@@ -116,15 +158,28 @@ impl GamesPanel {
         self.message.clear();
     }
 
-    fn receive(&mut self, reply: Reply) {
+    fn receive(&mut self, reply: Reply) -> Option<Command> {
         match reply {
             Reply::Cancelled => self.message = "已取消选择".into(),
             Reply::Opened(file, ticket) => {
                 self.file = file;
                 self.ticket = Some(ticket);
+                self.operation = self.games[self.game].capabilities.iter().position(|s| {
+                    s.write == Some(WriteMode::Worksheet)
+                        && s.unavailable.is_none()
+                        && s.default_provider.is_some()
+                });
+                self.provider = None;
                 self.reset_input();
+                if self.worksheet() && self.source().is_ok() {
+                    return Some(self.query("{}".into()));
+                }
             }
-            Reply::Query(answer, form) => {
+            Reply::Query(mut answer, form) => {
+                if let Some(sheet) = answer.worksheet.take() {
+                    self.sheet.load(sheet);
+                    return self.sheet_solve();
+                }
                 if let Some(form) = form {
                     self.input_generation += 1;
                     self.input = form;
@@ -139,6 +194,10 @@ impl GamesPanel {
                     .ticket
                     .as_ref()
                     .is_some_and(|t| t.session == ticket.session);
+                let refresh = self.worksheet()
+                    || (!unchanged
+                        && self.input.is_form()
+                        && self.service().is_some_and(|s| s.is_editor()));
                 if unchanged && self.service().is_some_and(|s| s.is_editor()) {
                     // The current schema still applies. A report's proposals,
                     // however, expire even if the edit made no change.
@@ -153,6 +212,9 @@ impl GamesPanel {
                     "已更新文档副本"
                 }
                 .into();
+                if refresh && self.source().is_ok() {
+                    return Some(self.query("{}".into()));
+                }
             }
             Reply::Prepared(saved) => self.copy = Some(saved),
             Reply::Written(path) => {
@@ -163,9 +225,11 @@ impl GamesPanel {
                 self.file.clear();
                 self.operation = None;
                 self.provider = None;
+                self.sheet = worksheet::Sheet::default();
                 self.reset_input();
             }
         }
+        None
     }
 
     fn query(&self, input: String) -> Command {
@@ -182,6 +246,15 @@ impl GamesPanel {
         }
     }
 
+    fn apply_input(&self, input: String) -> Command {
+        let service = self.service().expect("selected editor");
+        Command::Edit(GameDocumentEdit::Apply {
+            capability: service.id.clone(),
+            provider: self.provider.map(|p| service.providers[p].id.clone()),
+            input,
+        })
+    }
+
     fn submit(&mut self) -> Option<Command> {
         let input = match self.input.text() {
             Ok(value) => value,
@@ -191,11 +264,7 @@ impl GamesPanel {
             }
         };
         Some(match self.service() {
-            Some(service) if service.is_editor() => Command::Edit(GameDocumentEdit::Apply {
-                capability: service.id.clone(),
-                provider: self.provider.map(|p| service.providers[p].id.clone()),
-                input,
-            }),
+            Some(service) if service.is_editor() => self.apply_input(input),
             _ => self.query(input),
         })
     }
@@ -243,7 +312,9 @@ impl GamesPanel {
                         preview.show(output, |ui| Self::copy_view(ui, copy, &mut command));
                     }
                     if let Some(answer) = &mut self.answer {
-                        output.heading(if editor {
+                        output.heading(if self.sheet.editing() {
+                            "当前文档结果（不含草稿）"
+                        } else if editor {
                             "当前字段"
                         } else {
                             "运行结果"
@@ -336,7 +407,16 @@ impl GamesPanel {
                 if ui.button("打开文档副本…").clicked() {
                     open(false);
                 }
-                if document.has_example && ui.button("打开示例").clicked() {
+                let starter = if game
+                    .capabilities
+                    .iter()
+                    .any(|s| s.write == Some(WriteMode::Worksheet) && s.unavailable.is_none())
+                {
+                    "新建项目"
+                } else {
+                    "打开示例"
+                };
+                if document.has_example && ui.button(starter).clicked() {
                     open(true);
                 }
             });
@@ -400,6 +480,7 @@ impl GamesPanel {
 
     fn commands_view(&mut self, ui: &mut Ui, command: &mut Option<Command>) {
         let game = &self.games[self.game];
+        let ticket = self.ticket.as_ref().unwrap();
         let draft = self.draft();
         let previous = (self.operation, self.provider);
         ui.add_enabled_ui(!draft, |ui| {
@@ -436,7 +517,15 @@ impl GamesPanel {
                                 .map_or(&default, |p| &service.providers[p].label),
                         )
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.provider, None, &default);
+                            let blocked = service
+                                .default_provider
+                                .as_deref()
+                                .and_then(|p| restriction(ticket, service, p));
+                            ui.add_enabled_ui(blocked.is_none(), |ui| {
+                                ui.selectable_value(&mut self.provider, None, &default);
+                            })
+                            .response
+                            .on_disabled_hover_text(blocked.unwrap_or_default());
                             for (i, p) in service.providers.iter().enumerate() {
                                 // Query, editor and draft identity use the original
                                 // installation index, even when choices have gaps.
@@ -447,12 +536,17 @@ impl GamesPanel {
                                 {
                                     continue;
                                 }
-                                ui.selectable_value(
-                                    &mut self.provider,
-                                    Some(i),
-                                    format!("{} · {}", p.label, p.id),
-                                )
-                                .on_hover_text(&p.description);
+                                let blocked = restriction(ticket, service, &p.id);
+                                ui.add_enabled_ui(blocked.is_none(), |ui| {
+                                    ui.selectable_value(
+                                        &mut self.provider,
+                                        Some(i),
+                                        format!("{} · {}", p.label, p.id),
+                                    )
+                                    .on_hover_text(&p.description);
+                                })
+                                .response
+                                .on_disabled_hover_text(blocked.unwrap_or_default());
                             }
                         });
                 }
@@ -461,15 +555,39 @@ impl GamesPanel {
         });
         let switched = previous != (self.operation, self.provider);
         if switched {
+            self.sheet.switch();
             self.reset_input();
         }
-        if let Some(service) = self.service() {
-            if let Some(reason) = &service.unavailable {
-                ui.weak(reason);
-                return;
-            }
-            if self.provider.is_none() && service.default_provider.is_none() {
-                ui.weak("请先选择一个实现。");
+        if self.operation.is_some() {
+            let source = match self.source() {
+                Ok(source) => source,
+                Err(reason) => {
+                    ui.weak(reason);
+                    return;
+                }
+            };
+            if self.worksheet() {
+                use worksheet::Action;
+                let action = if switched {
+                    Some(Action::Read)
+                } else {
+                    ui.push_id(self.input_generation, |ui| self.sheet.show(ui, source))
+                        .inner
+                };
+                if let Some(action) = action {
+                    *command = match action {
+                        Action::Read => Some(self.query("{}".into())),
+                        Action::Solve => {
+                            self.answer = None;
+                            self.error = None;
+                            self.message.clear();
+                            self.sheet_solve()
+                        }
+                        Action::Edit(edit) => Some(self.apply_input(
+                            serde_json::to_string(&edit).expect("text worksheet edit"),
+                        )),
+                    };
+                }
                 return;
             }
         }
@@ -543,6 +661,18 @@ impl GamesPanel {
         });
         report::preview(ui, &copy.document);
     }
+}
+
+fn restriction<'a>(
+    ticket: &'a GameDocumentTicket,
+    service: &CapabilityDescriptor,
+    provider: &str,
+) -> Option<&'a str> {
+    ticket
+        .unavailable
+        .iter()
+        .find(|u| u.capability == service.id && u.provider == provider)
+        .map(|u| u.reason.as_str())
 }
 
 fn input(ui: &mut Ui, id: impl std::hash::Hash, text: &mut String, rows: usize) -> egui::Response {
