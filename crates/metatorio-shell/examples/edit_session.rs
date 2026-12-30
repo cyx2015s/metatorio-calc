@@ -1,25 +1,31 @@
 //! Line-oriented desktop edits for the browser regressions. The first line
 //! supplies project values. All subsequent lines carry the actual invoke args.
+//! An optional rack count selects the external plating catalog for this session.
 //! No Tauri, persistent workspace, application commands or file operations.
+#[path = "../tests/support/edit_session.rs"]
+mod fixture;
 #[path = "../tests/support/mod.rs"]
 pub mod support;
 
+use metatorio_core::{DualVar, Location, ProcessKey};
 use metatorio_runtime::{
-    AppDocument, AppMessage, EditGuard, FactoryId, ProjectId, Runtime, ScopeAction,
-    analysis::AnalysisScope, document::ProjectDocument,
+    AppMessage, EditGuard, FactoryId, MechanicId, NewMechanic, ProcessFilter, ProjectId,
+    ScopeAction, analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
 };
 use metatorio_shell::{
     Host,
     app::{self, AppState},
 };
 use serde::Deserialize;
-use std::{
-    io::{self, BufRead, Write},
-    path::Path,
-};
+use std::io::{self, BufRead, Write};
 
 #[derive(Deserialize)]
-#[serde(tag = "command", content = "args", rename_all = "snake_case")]
+#[serde(
+    tag = "command",
+    content = "args",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 enum Request {
     SyncDocument {
         base: Option<u64>,
@@ -39,46 +45,173 @@ enum Request {
         project: ProjectId,
         factory: FactoryId,
     },
+    GameCapabilities {},
+    ListContexts {},
+    CatalogIndex {
+        context_id: String,
+    },
+    ProcessPage {
+        pin: app::CatalogPin,
+        query: app::ProcessQuery,
+    },
+    ProcessCoverage {
+        pin: app::CatalogPin,
+        rules: Vec<ProcessFilter>,
+    },
+    ProcessLookup {
+        pin: app::CatalogPin,
+        keys: Vec<ProcessKey>,
+    },
+    ProcessValues {
+        pin: app::CatalogPin,
+        axis: usize,
+        search: String,
+        offset: usize,
+    },
+    ProcessPreview {
+        request: app::PreviewRequest,
+        process: ProcessKey,
+        location: Option<Location>,
+    },
+    Suggest {
+        pin: app::CatalogPin,
+        flow: DualVar,
+        provider: Option<String>,
+        search: String,
+        offset: usize,
+    },
+    MechanicPreviewBatch {
+        request: app::PreviewRequest,
+        rows: Vec<(usize, MechanicId)>,
+    },
+    PreviewTemplate {
+        request: app::PreviewRequest,
+        template: NewMechanic,
+        location: Option<Location>,
+    },
+    PreviewLocalEdit {
+        message: AppMessage,
+        expected: EditGuard,
+    },
+    MechanicOptions {
+        request: app::PreviewRequest,
+        mechanic: app::PickerTarget,
+        field: MechanicPicker,
+    },
+    EditorFacts {
+        context_id: String,
+        kind: EditorTarget,
+        name: String,
+    },
+    PrototypeDetail {
+        context_id: String,
+        kind: String,
+        name: String,
+        provider: Option<String>,
+    },
     Dispatch {
         expected: Option<app::DispatchGuard>,
         message: AppMessage,
     },
 }
 
+fn reply(value: impl serde::Serialize) -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, &value)?;
+    writeln!(out)?;
+    out.flush()?;
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lines = io::stdin().lock().lines();
-    let mut projects: Vec<ProjectDocument> =
-        serde_json::from_str(&lines.next().ok_or("missing projects")??)?;
-    for project in &mut projects {
-        project.context_id = Some("test".into());
-    }
-    let mut runtime = Runtime::from_document(AppDocument::from_projects(projects))?;
-    let dump = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-    runtime.install_context("test".into(), app::load_store_from_dump(&dump)?)?;
-    runtime.set_active_context(Some("test".into()));
-    let host = support::memory(AppState::from_runtime(runtime)?);
-    let mut out = io::stdout().lock();
+    let projects = serde_json::from_str(&lines.next().ok_or("missing projects")??)?;
+    let racks = std::env::args().nth(1).map(|n| n.parse()).transpose()?;
+    let host = fixture::session(projects, racks)?;
+    let state = host.state();
     for line in lines {
         match serde_json::from_str::<Request>(&line?)? {
-            Request::SyncDocument { base } => {
-                serde_json::to_writer(&mut out, &app::sync_document(&host, base).await)?
+            Request::SyncDocument { base } => reply(app::sync_document(&host, base).await)?,
+            Request::EffectiveQualityLimit { expected, target } => {
+                reply(app::effective_quality_limit(&host, expected, target).await)?
             }
-            Request::EffectiveQualityLimit { expected, target } => serde_json::to_writer(
-                &mut out,
-                &app::effective_quality_limit(&host, expected, target).await,
-            )?,
-            Request::MachineReview { project, target } => serde_json::to_writer(
-                &mut out,
-                &app::machine_review(host.state(), project, target).await,
-            )?,
+            Request::MachineReview { project, target } => {
+                reply(app::machine_review(state, project, target).await)?
+            }
             Request::UniverseSources { request } => {
-                serde_json::to_writer(&mut out, &app::universe_sources(&host, request).await)?
+                reply(app::universe_sources(&host, request).await)?
             }
-            Request::ImplicitSources { project, factory } => serde_json::to_writer(
-                &mut out,
-                &app::implicit_sources(&host, project, factory).await,
+            Request::ImplicitSources { project, factory } => {
+                reply(app::implicit_sources(&host, project, factory).await)?
+            }
+            Request::GameCapabilities {} => reply(state.games().map(|games| games.descriptors()))?,
+            Request::ListContexts {} => reply(Ok::<_, String>(app::list_contexts(state)))?,
+            Request::CatalogIndex { context_id } => {
+                reply(app::catalog_index(&host, context_id).await)?
+            }
+            Request::ProcessPage { pin, query } => {
+                reply(app::process_page(state, pin, query).await)?
+            }
+            Request::ProcessCoverage { pin, rules } => {
+                reply(app::process_coverage(state, pin, rules).await)?
+            }
+            Request::ProcessLookup { pin, keys } => {
+                reply(app::process_lookup(state, pin, keys).await)?
+            }
+            Request::ProcessValues {
+                pin,
+                axis,
+                search,
+                offset,
+            } => reply(app::process_values(state, pin, axis, search, offset).await)?,
+            Request::ProcessPreview {
+                request,
+                process,
+                location,
+            } => reply(app::process_preview(&host, request, process, location).await)?,
+            Request::Suggest {
+                pin,
+                flow,
+                provider,
+                search,
+                offset,
+            } => reply(
+                app::suggest_page(state, pin, flow, provider.as_deref(), search, offset).await,
             )?,
+            Request::MechanicPreviewBatch { request, rows } => {
+                reply(app::mechanic_preview_batch(&host, request, rows).await)?
+            }
+            Request::PreviewTemplate {
+                request,
+                template,
+                location,
+            } => reply(app::preview_template(&host, request, template, location).await)?,
+            Request::PreviewLocalEdit { message, expected } => {
+                reply(app::preview_local_edit(&host, message, expected).await)?
+            }
+            Request::MechanicOptions {
+                request,
+                mechanic,
+                field,
+            } => reply(app::mechanic_options(&host, request, mechanic, field).await)?,
+            Request::EditorFacts {
+                context_id,
+                kind,
+                name,
+            } => reply(app::editor_facts(state, context_id, kind, name).await)?,
+            Request::PrototypeDetail {
+                context_id,
+                kind,
+                name,
+                provider,
+            } => reply(app::prototype_detail(
+                state,
+                context_id,
+                kind,
+                name,
+                provider.as_deref(),
+            ))?,
             Request::Dispatch { expected, message } => {
                 if !matches!(
                     message,
@@ -89,21 +222,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         | AppMessage::Edit {
                             action: ScopeAction::SetName { .. }
                                 | ScopeAction::LocalizeSettings { .. }
-                                | ScopeAction::InheritSettings { .. },
+                                | ScopeAction::InheritSettings { .. }
+                                | ScopeAction::AddMechanic { .. }
+                                | ScopeAction::MechanicList(_)
+                                | ScopeAction::ReplaceMechanic(_)
+                                | ScopeAction::Mechanic { .. },
                             ..
                         }
                         | AppMessage::History(_)
                 ) {
                     return Err("unsupported browser fixture edit".into());
                 }
-                serde_json::to_writer(
-                    &mut out,
-                    &app::dispatch_desktop(&host, expected, message).await,
-                )?;
+                reply(app::dispatch_desktop(&host, expected, message).await)?;
             }
         }
-        writeln!(out)?;
-        out.flush()?;
     }
     Ok(())
 }

@@ -1,0 +1,118 @@
+// Both scopes use the installed Rust provider, its catalog, previews and
+// guarded document. The browser gets no private copy of the plating choices.
+const assert = require('node:assert/strict');
+const {withBrowser, waitFor} = require('./browser-harness.cjs');
+const {editSession} = require('./edit-session.cjs');
+
+withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, url) => {
+  const page = await browser.newPage({viewport: {width: 1560, height: 980}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  const output = {Item:{id:'plated',quality:'normal'}};
+  await editSession(page, [{
+    id:1, name:'校准', settings:{all_accessible:true},
+    factories:[{id:2, name:'水槽', settings:{planet:'nauvis'}, targets:[{id:4,flow:output,amount:1}]}],
+    universes:[{id:3, name:'轨道与地面'}],
+  }], {platingRacks:65});
+  await page.goto(url);
+  const button = (el, name) => el.getByRole('button',{name,exact:true});
+  const picker = page.locator('.picker');
+  const choices = picker.locator('.choice');
+  const current = el => el.getByLabel('电流',{exact:true});
+  const rack = el => el.getByLabel('挂架',{exact:true});
+  const card = page.locator('[data-mechanic-id]');
+  const open = async () => {
+    await page.locator('[data-guide="manual"]').click();
+    await page.getByRole('button',{name:/^生产方式 · 455 项/}).click();
+  };
+  const next = async (el, group) =>
+    button(el.getByRole('group',{name:group}), '下一页').click();
+  const rated = /电镀槽 · 电流 4 档 · 挂架 64/;
+  const verify = async el => {
+    await el.getByText('输入 2.25/s · 返还 2.25/s',{exact:true}).waitFor();
+    await el.getByText('-1000000 W',{exact:true}).waitFor();
+    await el.getByText('+1/s',{exact:true}).waitFor();
+  };
+  const view = async () => page.evaluate(async () => {
+    const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+    return runtime.selectedScope?.mechanics;
+  });
+  try {
+    await open();
+    await current(picker).selectOption('4');
+    await picker.getByText('65 项',{exact:true}).waitFor();
+    await next(picker, '生产方式分页');
+    const point = choices.filter({hasText:rated});
+    await point.waitFor();
+    await button(point.locator('..'), '查看').click();
+    await verify(picker.getByRole('region',{name:'单台额定工作点'}));
+    await point.click();
+    await card.getByText(rated).first().waitFor();
+    const [saved] = await view();
+    assert.equal(saved.mechanic.machine.id, 'plating-bath');
+
+    // A saved rack beyond page one remains selected after reopening.
+    await button(card,'更换生产方式').click();
+    await waitFor(async () => await rack(picker).inputValue() === '64');
+    assert.equal(await current(picker).inputValue(),'4');
+    assert.equal(await choices.count(),1);
+    assert.ok(await point.isDisabled());
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+z');
+    await card.waitFor({state:'detached'});
+
+    // Search a gross-only input. The winner keeps its original provider
+    // identity through preview, insertion and a round trip to a different page.
+    await page.locator('.targets-panel .target-row .hover-icon').first().click({button:'right'});
+    const modal = page.getByRole('dialog',{name:'供需建议'});
+    const search = modal.getByLabel('搜索建议');
+    const offer = modal.locator('.prefs-item').filter({hasText:rated});
+    await search.fill('hanger 64');
+    await button(offer,'试配').click();
+    await verify(modal.getByRole('region',{name:'试配结果'}));
+    await button(offer,'添加').click();
+    await offer.getByText('✓ 已添加').waitFor();
+    await search.clear();
+    await next(modal, '供需建议分页');
+    await modal.getByText('41–80 / 455').waitFor();
+    await search.fill('掛け具');
+    await modal.getByText('没有匹配的机制').waitFor();
+    await search.fill('hanger 64');
+    await offer.getByText('✓ 已添加').waitFor();
+    await button(modal, '关闭').click();
+    assert.deepEqual((await view())[0].mechanic,saved.mechanic);
+
+    await button(page,'规划偏好').click();
+    const limits = page.getByRole('region',{name:'工作点限制'});
+    await current(limits).selectOption('4');
+    await limits.getByText('符合 65 / 455 个工作点').waitFor();
+    await limits.getByLabel('搜索挂架').fill('64');
+    await rack(limits).selectOption('64');
+    await limits.getByText('符合 1 / 455 个工作点').waitFor();
+    const apply = button(limits,'应用工作点限制');
+    await apply.click();
+    await apply.waitFor({state:'detached'});
+    await page.keyboard.press('Escape');
+    await button(page,'规划偏好').click();
+    await limits.getByText('符合 1 / 455 个工作点').waitFor();
+    assert.equal(await rack(limits).inputValue(),'64');
+    await page.keyboard.press('Escape');
+
+    await button(page,'轨道与地面').click();
+    await open();
+    await picker.getByLabel('搜索生产方式').fill('电镀 挂架 64');
+    await current(picker).selectOption('4');
+    await point.click();
+    await card.getByText(rated).first().waitFor();
+    const [placed] = await view();
+    assert.deepEqual(placed.mechanic,saved.mechanic);
+    assert.deepEqual(placed.location,{kind:'planet',name:'nauvis'});
+    assert.deepEqual(errors,[]);
+    console.log('Plating passed: two scopes, saved rack, previews, gross search, recommendation, undo and planning filters.');
+  } catch (error) {
+    console.error(errors, (await page.locator('body').innerText()).slice(-1400));
+    throw error;
+  } finally {
+    await page.close();
+  }
+});

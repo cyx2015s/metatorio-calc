@@ -36,6 +36,7 @@
     "test:rich-text-browser": "node tests/rich-text-browser.cjs",
     "test:labels": "node --test tests/display-labels.test.mjs",
     "test:labels-browser": "node tests/localized-labels-browser.cjs",
+    "test:plating-browser": "node tests/plating-browser.cjs",
     "test:selector-browser": "node tests/selector-session-browser.cjs",
     "test:mechanic-filter": "node --test tests/mechanic-filter.test.mjs",
     "test:mechanic-commands": "node --test tests/mechanic-commands.test.mjs tests/component-editor.test.mjs",
