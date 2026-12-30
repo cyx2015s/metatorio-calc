@@ -118,4 +118,42 @@ fn local_vanilla_archive() {
     );
     assert_eq!(c.vein(1).unwrap().product, 1001);
     assert!(c.item(1120).unwrap().fluid);
+
+    assert_eq!(c.item(1804).unwrap().name, "奇异湮灭燃料棒");
+    assert_eq!(c.process::<Recipe>(155).unwrap().name, "负熵熔炉");
+    assert_eq!(c.technology(1509).unwrap().name, "黑雾引力透镜");
+    // Recipe 20 uses a key on the base page. Its result has a distinct
+    // prototype key. The leading nonbreaking spaces belong to the game.
+    assert_eq!(c.process::<Recipe>(20).unwrap().name, "\u{a0}-\u{a0}推进器");
+    assert_eq!(c.item(1405).unwrap().name, "推进器");
+
+    #[cfg(feature = "browser")]
+    {
+        use metatorio_games::{Games, Source};
+        let games = ecs_app::App::new()
+            .add(metatorio_dsp::install)
+            .try_finish(Games::assemble)
+            .unwrap();
+        let session = games
+            .open(
+                metatorio_dsp::GAME,
+                Source {
+                    document: include_str!("../examples/iron.json"),
+                    data: Some(&bytes),
+                },
+                "{}",
+            )
+            .unwrap();
+        let hits = session
+            .run(
+                Some("catalog"),
+                None,
+                r#"{"query":"全息信标","direct_only":true}"#,
+            )
+            .unwrap()
+            .result;
+        assert_eq!(hits["items"][0]["item"]["id"], 2401);
+        assert_eq!(hits["recipes"][0]["id"], 161);
+        assert_eq!(hits["technologies"][0]["id"], 1105);
+    }
 }

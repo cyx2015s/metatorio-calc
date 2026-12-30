@@ -25,11 +25,20 @@ fn import(root: &DataRoot) -> std::result::Result<Vec<u8>, String> {
 }
 
 fn names(root: &DataRoot) -> Result<HashMap<String, String>> {
-    let file = match root.open("Locale/2052/prototype.txt") {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
-        Err(e) => return Err(e),
-    };
+    // These two vanilla pages contain the prototype names. Header.txt
+    // orders prototype (-1) before base (0). The first translation wins.
+    let mut labels = HashMap::new();
+    for page in ["Locale/2052/prototype.txt", "Locale/2052/base.txt"] {
+        match root.open(page) {
+            Ok(file) => read_names(file, &mut labels)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(labels)
+}
+
+fn read_names(file: impl Read, labels: &mut HashMap<String, String>) -> Result<()> {
     let mut bytes = Vec::new();
     file.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_RECORD || bytes.len() % 2 != 0 || !bytes.starts_with(&[0xff, 0xfe])
@@ -41,12 +50,18 @@ fn names(root: &DataRoot) -> Result<HashMap<String, String>> {
         .map(|p| u16::from_le_bytes([p[0], p[1]]))
         .collect();
     let text = String::from_utf16(&words).map_err(|_| invalid("原型名称文件编码无效"))?;
-    Ok(text
-        .lines()
-        .filter_map(|line| line.split_once("\t\t5\t"))
-        .filter(|(_, v)| !v.trim().is_empty())
-        .map(|(k, v)| (k.into(), v.into()))
-        .collect())
+    for line in text.lines() {
+        // Localization.LoadLanguage skips both metadata fields, including
+        // the varying numeric third column. Preserve display whitespace.
+        let mut fields = line.splitn(4, '\t');
+        if let (Some(key), Some(value)) = (fields.next(), fields.nth(2))
+            && !key.is_empty()
+            && !value.trim().is_empty()
+        {
+            labels.entry(key.into()).or_insert_with(|| value.into());
+        }
+    }
+    Ok(())
 }
 
 fn department(id: i32) -> Result<Department> {
@@ -281,4 +296,27 @@ fn read(root: &DataRoot) -> Result<Data> {
         veins,
         technologies,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vanilla_names_use_the_first_nonempty_translation_across_pages() {
+        let mut labels = HashMap::new();
+        for text in [
+            "device\t\t2\t新设备\r\nore\t\t5\t\r\ntech\t?\t0\t新科技",
+            "device\t\t5\t旧设备\nore\t\t3\t\u{a0}矿石",
+        ] {
+            let bytes: Vec<_> = std::iter::once(0xfeff)
+                .chain(text.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            read_names(&bytes[..], &mut labels).unwrap();
+        }
+        assert_eq!(labels["device"], "新设备");
+        assert_eq!(labels["tech"], "新科技");
+        assert_eq!(labels["ore"], "\u{a0}矿石");
+    }
 }
