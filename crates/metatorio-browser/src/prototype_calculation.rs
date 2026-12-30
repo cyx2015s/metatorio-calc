@@ -8,7 +8,8 @@ use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::{
     AccumulatorComponent, BeaconComponent, CraftingMachineComponent, EntityComponent,
     FluidComponent, MiningDrillComponent, ModuleComponent, OffshorePumpComponent, PlanetComponent,
-    QualityComponent, RecipeComponent, SolarPanelComponent, SurfaceComponent, TechnologyComponent,
+    QualityComponent, RecipeComponent, ResourceEntityComponent, SolarPanelComponent,
+    SurfaceComponent, TechnologyComponent,
 };
 use metatorio_runtime::factorio::browse::{
     CalculationDetail, CalculationStat, QualityCalculation, ResearchCalculation,
@@ -92,7 +93,7 @@ pub fn calculation_detail(
             Percent,
         );
     }
-    if record.has("ResourceEntityComponent")
+    if record.component::<ResourceEntityComponent>().is_some()
         && let Some(entity) = record.component::<EntityComponent>()
         && let Some(minable) = entity.minable()
     {

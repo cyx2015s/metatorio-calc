@@ -5,7 +5,7 @@ use metatorio_factorio_output::MechanicId;
 use std::collections::{HashMap, HashSet};
 
 use metatorio_core::{NORMAL_QUALITY, mechanic::MechanicKind};
-use metatorio_data::{ElectricPoleComponent, store::PrototypeStore};
+use metatorio_data::{ContainerComponent, ElectricPoleComponent, store::PrototypeStore};
 
 use super::{DevicePlacement, Planner, Proposal};
 use crate::{
@@ -599,7 +599,8 @@ pub(crate) fn check(
                 .ok_or_else(|| format!("缺少设备原型「{name}」"))?;
             if device.footprint.is_none()
                 || device.footprint != crate::catalog::entity_footprint_from_store(store, name)
-                || (prototype.type_ == "container" && !registry.available_container(name))
+                || (prototype.is_exact::<ContainerComponent>()
+                    && !registry.available_container(name))
                 || (task.kind == MechanicKind::Spoil && registry.storage_slots(name).is_none())
             {
                 return Err(format!("当前原型或可达性无法实现「{name}」。"));

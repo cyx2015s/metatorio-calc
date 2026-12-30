@@ -68,6 +68,17 @@ pub fn effective_resource_category(resource: &ResourceEntityComponent) -> String
     resource.effective_category().to_owned()
 }
 
+/// The neighbouring-reactor setting also applies to fusion reactors.
+/// It does not imply that the device can export heat to a network.
+pub fn supports_reactor_neighbours(record: PrototypeRecord<'_>) -> bool {
+    record
+        .component::<metatorio_data::ReactorComponent>()
+        .is_some()
+        || record
+            .component::<metatorio_data::FusionReactorComponent>()
+            .is_some()
+}
+
 /// A missing inlet and an inlet without compatible prototypes are distinct.
 /// The names are physical choices, before applying any UI search filter.
 #[derive(Debug, Clone, PartialEq, Eq)]

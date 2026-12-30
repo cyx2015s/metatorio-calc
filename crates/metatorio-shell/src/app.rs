@@ -20,10 +20,11 @@ use metatorio_core::{Accessible, DualVar};
 #[cfg(test)]
 use metatorio_core::{IdWithQuality, LocalActivity};
 use metatorio_data::locale::{self as rich_text, localized_name, normalize_for_match};
-use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
-    CraftingMachineComponent, MiningDrillComponent, ModuleComponent, RecipeComponent,
+    AccumulatorComponent, BeaconComponent, CraftingMachineComponent, EntityComponent,
+    MiningDrillComponent, ModuleComponent, OffshorePumpComponent, RecipeComponent,
     ResourceEntityComponent, TechnologyComponent,
 };
 use metatorio_runtime::factorio::browse::{Browser, Prototype};
@@ -1942,119 +1943,115 @@ pub(crate) fn catalog_index_from_store(
         for (big, subgroups) in order {
             for (sub, names) in subgroups {
                 for name in names {
-                    let categories = if kind == "recipe" {
-                        store
-                            .get(PrototypeGroup::Recipe, name)
-                            .and_then(|record| record.component::<RecipeComponent>())
-                            .map(effective_recipe_categories)
-                            .unwrap_or_default()
-                    } else if kind == "item" {
-                        item_tags(store, name)
-                    } else if kind == "fluid" {
-                        fluid_tags(store, name)
-                    } else {
-                        Vec::new()
-                    };
-                    let (fuel_categories, fuel_value_j) = if kind == "item" {
-                        item_fuel_info(store, name)
-                    } else if kind == "fluid" {
-                        fluid_fuel_info(store, name)
-                    } else {
-                        (Vec::new(), None)
-                    };
-                    let technology_max_level = if kind == "technology" {
-                        store
-                            .get(PrototypeGroup::Technology, name)
-                            .and_then(|record| record.component::<TechnologyComponent>())
-                            .and_then(|tech| technology_max_level_value(tech, name))
-                    } else {
-                        None
-                    };
-                    let technology_base_level = if kind == "technology" {
-                        technology_base_level(name)
-                    } else {
-                        0
-                    };
-                    out.push(IndexEntry {
+                    let mut entry = IndexEntry {
                         kind: kind.to_string(),
                         name: name.clone(),
                         localized_name: localized_name(locale, kind, name),
                         group: big.clone(),
                         subgroup: sub.clone(),
                         icon_type: icon_type.to_string(),
-                        categories,
-                        fuel_categories,
-                        fuel_value_j,
-                        technology_max_level,
-                        technology_base_level,
                         ..Default::default()
-                    });
+                    };
+                    match group {
+                        PrototypeGroup::Recipe => {
+                            if let Some(recipe) = store
+                                .get(group, name)
+                                .and_then(|record| record.component::<RecipeComponent>())
+                            {
+                                entry.categories = effective_recipe_categories(recipe);
+                            }
+                        }
+                        PrototypeGroup::Item => {
+                            entry.categories = item_tags(store, name);
+                            (entry.fuel_categories, entry.fuel_value_j) =
+                                item_fuel_info(store, name);
+                        }
+                        PrototypeGroup::Fluid => {
+                            entry.categories = fluid_tags(store, name);
+                            (entry.fuel_categories, entry.fuel_value_j) =
+                                fluid_fuel_info(store, name);
+                        }
+                        PrototypeGroup::Technology => {
+                            entry.technology_base_level = technology_base_level(name);
+                            entry.technology_max_level = store
+                                .get(group, name)
+                                .and_then(|record| record.component::<TechnologyComponent>())
+                                .and_then(|tech| technology_max_level_value(tech, name));
+                        }
+                        _ => {}
+                    }
+                    out.push(entry);
                 }
             }
         }
     }
 
-    // Equipment membership is shared with validation and manual pickers.
-    // Remaining categories have no stand-alone machine selector.
-    let extra = [
-        ("offshore-pump", "OffshorePumpComponent"),
-        ("accumulator", "AccumulatorComponent"),
-        ("beacon", "BeaconComponent"),
-        ("entity", "EntityComponent"),
-    ];
-    let devices = metatorio_runtime::prototype::EQUIPMENT
-        .iter()
-        .map(|family| (family.catalog, Some(family), ""));
-    for (kind, device, component) in
-        devices.chain(extra.map(|(kind, component)| (kind, None, component)))
-    {
-        let Some(order) = store.order_info().get(&PrototypeGroup::Entity) else {
-            continue;
-        };
-        for (big, subgroups) in order {
-            for (sub, names) in subgroups {
+    // Resolve the ordering to borrowed rows once. A machine can be
+    // offered in several catalogues, each with the same display order.
+    struct OrderedEntity<'a> {
+        record: PrototypeRecord<'a>,
+        group: &'a str,
+        subgroup: &'a str,
+    }
+    let mut entities = Vec::new();
+    if let Some(order) = store.order_info().get(&PrototypeGroup::Entity) {
+        for (group, subgroups) in order {
+            for (subgroup, names) in subgroups {
                 for name in names {
-                    let Some(record) = store.get(PrototypeGroup::Entity, name) else {
-                        continue;
-                    };
-                    if !device
-                        .map_or_else(|| record.has(component), |family| family.accepts(record))
-                    {
-                        continue;
+                    if let Some(record) = store.entity(name) {
+                        entities.push(OrderedEntity {
+                            record,
+                            group,
+                            subgroup,
+                        });
                     }
-                    let slots = if device.is_some() {
-                        record
-                            .component::<CraftingMachineComponent>()
-                            .and_then(|machine| machine.module_slots)
-                    } else {
-                        None
-                    };
-                    let categories = match kind {
-                        "machine" => record
-                            .component::<CraftingMachineComponent>()
-                            .map(|machine| machine.crafting_categories.clone())
-                            .unwrap_or_default(),
-                        "mining-machine" => record
-                            .component::<MiningDrillComponent>()
-                            .map(|drill| drill.resource_categories.clone())
-                            .unwrap_or_default(),
-                        _ => Vec::new(),
-                    };
-                    out.push(IndexEntry {
-                        kind: kind.to_string(),
-                        name: name.clone(),
-                        localized_name: localized_name(locale, kind, name),
-                        group: big.clone(),
-                        subgroup: sub.clone(),
-                        icon_type: "entity".to_string(),
-                        module_slots: slots,
-                        categories,
-                        ..Default::default()
-                    });
                 }
             }
         }
     }
+    let entity_entry = |kind: &str, row: &OrderedEntity<'_>| {
+        let name = &row.record.name;
+        IndexEntry {
+            kind: kind.to_string(),
+            name: name.clone(),
+            localized_name: localized_name(locale, kind, name),
+            group: row.group.to_owned(),
+            subgroup: row.subgroup.to_owned(),
+            icon_type: "entity".to_string(),
+            ..Default::default()
+        }
+    };
+    // Equipment membership is shared with validation and manual pickers.
+    for family in metatorio_runtime::prototype::EQUIPMENT {
+        for row in &entities {
+            if !family.accepts(row.record) {
+                continue;
+            }
+            let mut entry = entity_entry(family.catalog, row);
+            if let Some(machine) = row.record.component::<CraftingMachineComponent>() {
+                entry.module_slots = machine.module_slots;
+                entry.categories = machine.crafting_categories.clone();
+            } else if let Some(drill) = row.record.component::<MiningDrillComponent>() {
+                entry.categories = drill.resource_categories.clone();
+            }
+            out.push(entry);
+        }
+    }
+    let mut extra = |kind: &str, accepts: fn(PrototypeRecord<'_>) -> bool| {
+        for row in &entities {
+            if accepts(row.record) {
+                out.push(entity_entry(kind, row));
+            }
+        }
+    };
+    extra("offshore-pump", |r| {
+        r.component::<OffshorePumpComponent>().is_some()
+    });
+    extra("accumulator", |r| {
+        r.component::<AccumulatorComponent>().is_some()
+    });
+    extra("beacon", |r| r.component::<BeaconComponent>().is_some());
+    extra("entity", |r| r.component::<EntityComponent>().is_some());
 
     // 地格的能力供通用设备面板及物品倾倒选择器使用。
     // 能力随索引一起下发；前端按用途过滤，不为每块地格发送详情请求。
@@ -2099,33 +2096,11 @@ pub(crate) fn catalog_index_from_store(
         }
     }
 
-    // resource：Entity order_info 过滤 type_ == "resource"
-    if let Some(order) = store.order_info().get(&PrototypeGroup::Entity) {
-        for (big, subgroups) in order {
-            for (sub, names) in subgroups {
-                for name in names {
-                    let Some(record) = store.get(PrototypeGroup::Entity, name) else {
-                        continue;
-                    };
-                    if record.type_ != "resource" {
-                        continue;
-                    }
-                    let categories = record
-                        .component::<ResourceEntityComponent>()
-                        .map(|resource| vec![effective_resource_category(resource)])
-                        .unwrap_or_default();
-                    out.push(IndexEntry {
-                        kind: "resource".to_string(),
-                        name: name.clone(),
-                        localized_name: localized_name(locale, "resource", name),
-                        group: big.clone(),
-                        subgroup: sub.clone(),
-                        icon_type: "entity".to_string(),
-                        categories,
-                        ..Default::default()
-                    });
-                }
-            }
+    for row in &entities {
+        if let Some(resource) = row.record.component::<ResourceEntityComponent>() {
+            let mut entry = entity_entry("resource", row);
+            entry.categories.push(effective_resource_category(resource));
+            out.push(entry);
         }
     }
 

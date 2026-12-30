@@ -125,8 +125,8 @@ pub struct WorkingConflict {
 
 impl MechanicComponents<'_> {
     fn working_inlet<'s>(self, store: &'s PrototypeStore) -> Option<Inlet<'s>> {
-        let machine = store.entity(&self.machine?.id)?;
         self.fluid?;
+        let machine = store.entity(&self.machine?.id)?;
         machine
             .component()
             .map(Inlet::Boiler)

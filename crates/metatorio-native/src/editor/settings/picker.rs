@@ -5,6 +5,7 @@ use super::{
 };
 use metatorio_core::{Accessible, IdWithQuality};
 use metatorio_data::{
+    CraftingMachineComponent, MiningDrillComponent, ModuleComponent, OffshorePumpComponent,
     TechnologyComponent,
     store::{PrototypeGroup as Group, PrototypeRecord, PrototypeStore},
 };
@@ -45,13 +46,13 @@ impl Picker {
                     })
             }
             fields::MachinePreferences::KEY => {
-                record.has("CraftingMachineComponent")
-                    || record.has("MiningDrillComponent")
-                    || record.has("OffshorePumpComponent")
+                record.component::<CraftingMachineComponent>().is_some()
+                    || record.component::<MiningDrillComponent>().is_some()
+                    || record.component::<OffshorePumpComponent>().is_some()
             }
-            fields::EnumerateModules::KEY => record.has("ModuleComponent"),
+            fields::EnumerateModules::KEY => record.component::<ModuleComponent>().is_some(),
             fields::ReactorNeighbours::KEY => {
-                record.has("ReactorComponent") || record.has("FusionReactorComponent")
+                metatorio_runtime::prototype::supports_reactor_neighbours(record)
             }
             _ => true,
         }

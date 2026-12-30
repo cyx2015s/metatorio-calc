@@ -40,7 +40,12 @@ impl Sorting {
             ..Default::default()
         };
         for (r, c) in store.query::<ContainerComponent>() {
-            if r.type_ != "container" || !visible(r) || !placeable.contains(r.name.as_str()) {
+            // The strategy assumes a passive, persistent buffer. Logistic
+            // and temporary containers inherit the same inventory fields.
+            if !r.is_exact::<ContainerComponent>()
+                || !visible(r)
+                || !placeable.contains(r.name.as_str())
+            {
                 continue;
             }
             let slots = (c.inventory_size > 0

@@ -49,6 +49,9 @@ pub fn allowed_machines(
     store: &PrototypeStore,
     row: MechanicComponents<'_>,
 ) -> Result<Vec<String>, RuntimeError> {
+    if !row.valid_shape() {
+        return Err(RuntimeError::InvalidOperation("生产组件与机制类型不匹配"));
+    }
     let family = crate::prototype::equipment(row.kind)
         .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
     let mut choices: Vec<_> = if let Some(work) = row.recipe {

@@ -1256,7 +1256,10 @@ fn enumerate_energy<'a>(
                 out,
             );
         }
-        if record.has("FusionReactorComponent") {
+        if record
+            .component::<metatorio_data::FusionReactorComponent>()
+            .is_some()
+        {
             out.push(LocalActivity::fusion_reactor(
                 metatorio_core::FusionReactorMechanic {
                     reactor: IdWithQuality::new(record.name.clone(), major_quality.clone()),

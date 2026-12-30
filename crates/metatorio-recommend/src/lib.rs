@@ -6,7 +6,7 @@ use metatorio_core::{
     expand::{item_fuel_supply, recipe_ingredient_quality, recipe_output_quality},
 };
 use metatorio_data::{
-    EntityComponent, ItemComponent, RecipeComponent,
+    EntityComponent, ItemComponent, RecipeComponent, ResourceEntityComponent,
     store::{PrototypeGroup, PrototypeStore},
     types::{Ingredient, Product},
 };
@@ -127,7 +127,7 @@ fn item_suggestions(store: &PrototypeStore, item: &IdWithQuality) -> Vec<Suggest
         ));
     }
     for record in store.group(PrototypeGroup::Entity) {
-        if record.type_ != "resource" {
+        if record.component::<ResourceEntityComponent>().is_none() {
             continue;
         }
         let Some(minable) = record

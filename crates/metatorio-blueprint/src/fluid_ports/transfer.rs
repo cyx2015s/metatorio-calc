@@ -113,7 +113,7 @@ impl Catalog {
                     continue;
                 };
                 Some(guard)
-            } else if r.type_ == "container"
+            } else if r.is_exact::<ContainerComponent>()
                 && let Some(c) = r.component::<ContainerComponent>()
                 && c.inventory_size > 0
                 && !matches!(c.inventory_type, Some(InventoryType::WithCustomStackSize))
@@ -238,7 +238,7 @@ impl Inventory {
                 store.weight_constants().default_rocket_lift_weight
             }
         } else {
-            if record.type_ != "container" {
+            if !record.is_exact::<ContainerComponent>() {
                 return false;
             }
             let Some(container) = record.component::<ContainerComponent>() else {

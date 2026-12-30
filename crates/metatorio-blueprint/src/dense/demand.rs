@@ -7,7 +7,7 @@ use metatorio_core::Temperature;
 #[cfg(test)]
 use metatorio_core::{DualVar, GameState, LocalActivity};
 use metatorio_data::{
-    CraftingMachineComponent, RecipeComponent,
+    AssemblingMachineComponent, CraftingMachineComponent, FurnaceComponent, RecipeComponent,
     store::{PrototypeGroup, PrototypeStore},
     types::{EnergySource, Product},
 };
@@ -152,7 +152,10 @@ pub(super) fn project(
         let Some(entity) = store.entity(machine) else {
             return Err(format!("找不到设备 {machine}"));
         };
-        if !matches!(entity.type_.as_str(), "assembling-machine" | "furnace")
+        // This layout does not handle silos, which inherit the
+        // assembling-machine fields.
+        let is_furnace = entity.is_exact::<FurnaceComponent>();
+        if !(entity.is_exact::<AssemblingMachineComponent>() || is_furnace)
             || b.beacon.is_some()
             || !b.furnace_modes.is_empty()
             || !(entity
@@ -200,7 +203,7 @@ pub(super) fn project(
             recipe_quality: b.recipe_quality.clone(),
             machine: machine.clone(),
             machine_quality: b.machine_quality.clone(),
-            is_furnace: entity.type_ == "furnace",
+            is_furnace,
             is_direct_drop: b.is_direct_drop,
             catalyst_items: b.catalyst_items.clone(),
             footprint: b.footprint,

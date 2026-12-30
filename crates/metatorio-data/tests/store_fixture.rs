@@ -69,6 +69,10 @@ fn speed_module_is_three_records() {
     let module = store
         .item("speed-module")
         .expect("module 键原型聚合到 Item 组");
+    // A concrete subtype retains its parent's fields and its own identity.
+    assert!(module.component::<ItemComponent>().is_some());
+    assert!(module.is_exact::<metatorio_data::ModuleComponent>());
+    assert!(!module.is_exact::<ItemComponent>());
     let technology = store
         .get(PrototypeGroup::Technology, "speed-module")
         .expect("technology 组记录");

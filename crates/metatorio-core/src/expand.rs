@@ -580,13 +580,13 @@ impl Operation for operands::Mining<'_> {
             .check_installed(ctx.prototype, device, modules)
             .ok()?;
         let resource_record = ctx.prototype.entity(deposit)?;
-        let resource = resource_record.component::<EntityComponent>()?;
-        if let Some(resource_type) = resource_record.component::<ResourceEntityComponent>()
-            && machine.supports_resource(resource_type) == Some(false)
-        {
+        // A dismantlable building or a hand-mineable rock can have the
+        // same mining yields. Only an actual deposit can feed a drill.
+        let resource = resource_record.component::<ResourceEntityComponent>()?;
+        if machine.supports_resource(resource) == Some(false) {
             return None;
         }
-        let minable = resource.minable()?;
+        let minable = resource_record.component::<EntityComponent>()?.minable()?;
         if minable.mining_time <= 0.0 {
             return None;
         }

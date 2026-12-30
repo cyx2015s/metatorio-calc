@@ -190,39 +190,38 @@ pub fn details(
     }
     if let Some(resource) = record.component::<ResourceEntityComponent>() {
         detail.categories = vec![effective_resource_category(resource)];
-    }
-    if record.has("ResourceEntityComponent")
-        && let Some(entity) = record.component::<EntityComponent>()
-        && let Some(minable) = entity.minable()
-    {
-        detail.energy_required = Some(minable.mining_time);
-        detail.results = minable.results.iter().map(product_flow).collect();
-        if let Some(result) = &minable.result {
-            detail.results.push(FlowAmount {
-                kind: "item".into(),
-                name: result.clone(),
-                amount: f64::from(minable.count.unwrap_or(1)),
-                probability: 1.0,
-                ..Default::default()
-            });
-        }
-        if let Some(fluid) = &minable.required_fluid {
-            detail.ingredients.push(FlowAmount {
-                kind: "fluid".into(),
-                name: fluid.clone(),
-                amount: minable.fluid_amount / 10.0,
-                probability: 1.0,
-                ..Default::default()
-            });
-        }
-        if minable.mining_time > 0.0 {
-            for flow in detail
-                .ingredients
-                .iter_mut()
-                .chain(detail.results.iter_mut())
-            {
-                let rate = flow.amount / minable.mining_time;
-                flow.base_rate = rate.is_finite().then_some(rate);
+        if let Some(entity) = record.component::<EntityComponent>()
+            && let Some(minable) = entity.minable()
+        {
+            detail.energy_required = Some(minable.mining_time);
+            detail.results = minable.results.iter().map(product_flow).collect();
+            if let Some(result) = &minable.result {
+                detail.results.push(FlowAmount {
+                    kind: "item".into(),
+                    name: result.clone(),
+                    amount: f64::from(minable.count.unwrap_or(1)),
+                    probability: 1.0,
+                    ..Default::default()
+                });
+            }
+            if let Some(fluid) = &minable.required_fluid {
+                detail.ingredients.push(FlowAmount {
+                    kind: "fluid".into(),
+                    name: fluid.clone(),
+                    amount: minable.fluid_amount / 10.0,
+                    probability: 1.0,
+                    ..Default::default()
+                });
+            }
+            if minable.mining_time > 0.0 {
+                for flow in detail
+                    .ingredients
+                    .iter_mut()
+                    .chain(detail.results.iter_mut())
+                {
+                    let rate = flow.amount / minable.mining_time;
+                    flow.base_rate = rate.is_finite().then_some(rate);
+                }
             }
         }
     }

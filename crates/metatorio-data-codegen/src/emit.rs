@@ -241,6 +241,11 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
                     &candidates,
                     &mut stats,
                 ));
+                if let Some(typename) = &layer.typename {
+                    out.push_str(&format!(
+                        "impl crate::store::PrototypeClass for {layer_name} {{\n    const TYPE_NAME: &'static str = {typename:?};\n}}\n\n"
+                    ));
+                }
             }
         }
     }

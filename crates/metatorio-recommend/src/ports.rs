@@ -7,8 +7,8 @@ use metatorio_core::{
     mechanic::MechanicComponents,
 };
 use metatorio_data::{
-    BoilerComponent, FluidComponent, FusionGeneratorComponent, FusionReactorComponent,
-    GeneratorComponent,
+    BoilerComponent, BurnerGeneratorComponent, FluidComponent, FusionGeneratorComponent,
+    FusionReactorComponent, GeneratorComponent,
     fusion::{DEFAULT_REACTOR_NEIGHBOURS, fusion_temperature},
     store::PrototypeRecord,
     types::BoilerMode,
@@ -327,7 +327,7 @@ pub(super) fn suggest(store: &PrototypeStore, wanted: &DualVar) -> Vec<Suggestio
                 }
             }
             Kind::Generator
-        } else if fluid.is_none() && entity.has("BurnerGeneratorComponent") {
+        } else if fluid.is_none() && entity.component::<BurnerGeneratorComponent>().is_some() {
             ports.probe(
                 &ctx,
                 wanted,

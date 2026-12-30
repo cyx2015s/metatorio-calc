@@ -661,7 +661,7 @@ pub(crate) fn validate_setting(
                 for name in estimates.keys() {
                     require(store, PrototypeGroup::Entity, "反应堆", name)?;
                     let entity = store.entity(name).unwrap();
-                    if !entity.has("ReactorComponent") && !entity.has("FusionReactorComponent") {
+                    if !crate::prototype::supports_reactor_neighbours(entity) {
                         return Err(RuntimeError::InvalidValue(format!("{name} 不是反应堆")));
                     }
                 }

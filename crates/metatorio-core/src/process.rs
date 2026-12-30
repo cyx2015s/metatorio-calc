@@ -12,7 +12,8 @@
 
 use crate::{AIndexMap, Accessibility, Accessible, DualVar, Flow, IdWithQuality, NORMAL_QUALITY};
 use metatorio_data::{
-    EntityComponent, FluidComponent, TechnologyComponent, TileComponent,
+    ContainerComponent, EntityComponent, FluidComponent, SimpleEntityWithForceComponent,
+    SimpleEntityWithOwnerComponent, StorageTankComponent, TechnologyComponent, TileComponent,
     store::{
         Annotation, CatalogBuilder, Projection, PrototypeCatalog, PrototypeGroup, PrototypeStore,
     },
@@ -356,11 +357,11 @@ impl Physical for Process {
         // These entity classes have no native active power, modules or fuel.
         // A script may charge a separate electrical draw while operating.
         // Reject active devices rather than losing their underlying behavior.
-        if !matches!(
-            device.type_.as_str(),
-            "container" | "simple-entity-with-owner" | "simple-entity-with-force" | "storage-tank"
-        ) || store.scripted_beacon_effect(&machine.id).is_some()
-        {
+        let passive = device.is_exact::<ContainerComponent>()
+            || device.is_exact::<SimpleEntityWithOwnerComponent>()
+            || device.is_exact::<SimpleEntityWithForceComponent>()
+            || device.is_exact::<StorageTankComponent>();
+        if !passive || store.scripted_beacon_effect(&machine.id).is_some() {
             return Err(format!(
                 "设备 {} 不支持脚本独占工作方式，不能省略原生负载",
                 machine.id

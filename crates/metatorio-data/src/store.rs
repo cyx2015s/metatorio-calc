@@ -40,6 +40,12 @@ pub struct PrototypeIdentity {
     pub group: PrototypeGroup,
 }
 
+/// A concrete schema class. A derived prototype also carries the base
+/// component, but retains its own class (e.g. a silo is an assembler).
+pub trait PrototypeClass {
+    const TYPE_NAME: &'static str;
+}
+
 /// Runtime inspection of generated components without a global value enum.
 pub trait Inspectable: std::any::Any + fmt::Debug + Send + Sync {}
 impl<T: std::any::Any + fmt::Debug + Send + Sync> Inspectable for T {}
@@ -67,6 +73,11 @@ impl<'a> PrototypeRecord<'a> {
     }
     pub fn identity(self) -> &'a PrototypeIdentity {
         self.component_required()
+    }
+    /// Use only when subclasses have different semantics. Use
+    /// [Self::component] for a capability shared through inheritance.
+    pub fn is_exact<T: PrototypeClass>(self) -> bool {
+        self.type_ == T::TYPE_NAME
     }
     pub fn has(self, name: &str) -> bool {
         self.get(name).is_some()
