@@ -1,157 +1,178 @@
-// Select through the real editor, including fast confirmation. The fixture
-// returns the consequences of a Rust trial, never edits the row on preview.
+// Rust owns the catalog, trials, guarded writes and undo history. Delay either
+// side of a trial to exercise the WebView while another editor is active.
 const assert = require('node:assert/strict');
-const { withBrowser } = require('./browser-harness.cjs');
-const { seed } = require('./mechanic-layout.cjs');
+const {withBrowser} = require('./browser-harness.cjs');
+const {editSession, peerEdit} = require('./edit-session.cjs');
 
-withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, url) => {
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+const normal = id => ({id, quality:'normal'});
+const item = id => ({Item:normal(id)});
+const assembler = module_slots => ({
+  crafting_categories:['crafting'], crafting_speed:1, module_slots,
+  allowed_effects:['speed','productivity'], energy_source:{type:'void'},
+});
+const craft = name => ({
+  enabled:true, energy_required:1, allow_speed:true, allow_productivity:name === 'iron-gear-wheel',
+  ingredients:[{type:'item', name:'iron-plate', amount:2}], results:[{type:'item', name, amount:1}],
+});
+const ore = result => ({category:'basic-solid', minable:{mining_time:1, result}});
+const prototypes = {
+  planet:{nauvis:{}}, quality:{normal:{level:0, next:'rare'}, rare:{level:2}},
+  item:{'iron-gear-wheel':{}, 'iron-plate':{}, 'transport-belt':{}, 'iron-ore':{}, coal:{}},
+  module:{
+    'speed-module-3':{category:'speed', effect:{speed:0.5}},
+    'productivity-module':{category:'productivity', effect:{productivity:0.1}},
+  },
+  recipe:{'iron-gear-wheel':craft('iron-gear-wheel'), 'transport-belt':craft('transport-belt')},
+  'assembling-machine':{'assembling-machine-3':assembler(4), 'assembling-machine-2':assembler(2)},
+  resource:{'iron-ore':ore('iron-ore'), coal:ore('coal')},
+  'mining-drill':{'electric-mining-drill':{
+    mining_speed:1, resource_categories:['basic-solid'], energy_source:{type:'void'},
+  }},
+  fluid:{steam:{default_temperature:15, max_temperature:165.5, heat_capacity:'0.2kJ'}},
+  generator:{'steam-engine':{
+    fluid_box:{filter:'steam'}, maximum_temperature:165.5, fluid_usage_per_tick:0.5,
+    burns_fluid:false, effectivity:1, max_power_output:'900kW',
+    energy_source:{type:'electric', usage_priority:'secondary-output'},
+  }},
+  'burner-generator':{'burner-generator':{
+    max_power_output:'10MW', burner:{type:'burner', fuel_inventory_size:1, fuel_categories:['chemical']},
+    energy_source:{type:'electric', usage_priority:'secondary-output'},
+  }},
+  boiler:{boiler:{fluid_box:{filter:'steam'}, energy_source:{type:'void'}, energy_consumption:'1MW'}},
+};
+const gear = modules => ({
+  type:'recipe', recipe:normal('iron-gear-wheel'), machine:normal('assembling-machine-3'),
+  module_config:{modules, beacons:[]},
+});
+const factory = {
+  id:2, name:'车间', settings:{planet:'nauvis'}, strict_source:true,
+  mechanics:[
+    {id:1, enabled:true, mechanic:gear(Array.from({length:4}, () => normal('speed-module-3')))},
+    {id:2, enabled:true, mechanic:{type:'generator', generator:normal('steam-engine'), fluid:'steam', temperature:165}},
+    {id:3, enabled:true, mechanic:{type:'mining', machine:normal('electric-mining-drill'), resource:'iron-ore'}},
+  ],
+  targets:[{id:4, flow:item('iron-gear-wheel'), amount:6}],
+  external_inputs:[{id:5, flow:item('iron-plate'), penalty:1}],
+};
+const universe = {
+  id:2, name:'星港', mechanics:[{id:1, enabled:true, mechanic:{
+    type:'local', location:{kind:'planet', name:'nauvis'}, mechanic:gear([normal('productivity-module')]),
+  }}],
+};
+const edit = action => ({scope:'edit', action:{project:1, target:{factory:2}, action}});
+const productivity = value => ({scope:'settings', action:{project:1, target:{factory:2},
+  action:{'set-value':{field:'mining_productivity', value}}}});
+
+withBrowser({port:Number(process.env.UI_TEST_PORT || 5379)}, async (browser, url) => {
+  const page = await browser.newPage({viewport:{width:1600, height:1000}});
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   page.setDefaultTimeout(10000);
-  await seed(page, 3);
+  await editSession(page, [{id:1, settings:{all_accessible:true, time_scale:'seconds'},
+    factories:[factory], universes:[universe]}], {prototypes, solve:true});
   await page.addInitScript(() => {
-    const p = window.__layoutDocument.projects[0], factory = p.factories[0];
-    factory.name = '车间';
-    const normal = id => ({ id, quality: 'normal' });
-    const ordinary = factory.mechanics[0].mechanic;
-    ordinary.recipe = normal('iron-gear-wheel');
-    ordinary.machine = normal('assembling-machine-3');
-    ordinary.modules = { modules: Array.from({length: 4}, () => normal('speed-module-3')), beacons: [] };
-    const local = structuredClone(ordinary);
-    local.modules.modules = [normal('productivity-module')];
-    const generator = {
-      type:'generator', machine:normal('steam-engine'), fluid:'steam', input:165,
-    };
-    factory.mechanics[1].mechanic = generator;
-    const mining = factory.mechanics[2].mechanic;
-    mining.machine = normal('electric-mining-drill');
-    mining.modules = {modules:[], beacons:[]};
-    p.universes = [{ id: 2, name: '星港', targets: [], external_inputs: [], target_expressions: [],
-      strict_source: true, strict_sink: false, mechanics: [{ id: 1, enabled: true,
-        location: {kind: 'planet', name: 'nauvis'}, mechanic: local,
-      }] }];
-    const g = window.probe = { revision: 3, trials: [], writes: [], machines: [], ordinary, local, generator, mining };
+    const probe = window.probe = {completed:0};
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
-    ipc.invoke = async (command, args = {}) => {
+    ipc.invoke = async (command, args) => {
       if (command === 'sync_document') {
+        // Enable the direct save shortcut behind the modal. This host has no file.
+        return {...await invoke(command, args), project_paths:[[1,'fixture.metatorio']]};
+      }
+      if (command !== 'preview_local_edit') return invoke(command, args);
+      const pause = probe.pause;
+      const wait = () => new Promise(resolve => probe.release = resolve);
+      probe.pause = null;
+      probe.error = null;
+      try {
+        if (pause === 'request') await wait();
         const reply = await invoke(command, args);
-        return { ...reply, revision: g.revision, context_generations: [[1, 19]],
-          // Ensure history and direct save are actionable behind the confirmation.
-          history: {can_undo:true, can_redo:true}, project_paths:[[1,'fixture.metatorio']],
-          solve_generations: window.__scopeVersions(reply.update.document, g.revision) };
+        if (pause === 'reply') await wait();
+        return reply;
+      } catch (error) {
+        probe.error = error;
+        throw error;
+      } finally {
+        probe.completed++;
       }
-      if (command === 'catalog_index') {
-        const result = await invoke(command, args);
-        for (const [kind, name, localized_name] of [
-          ['machine','assembling-machine-3','组装机 3 型'], ['recipe','iron-gear-wheel','铁齿轮'],
-          ['recipe','transport-belt','传送带'], ['generator','steam-engine','蒸汽机'],
-          ['generator','burner-generator','燃烧发电机'], ['mining-machine','electric-mining-drill','电力采矿机'],
-        ]) if (!result.entries.some(e => e.kind === kind && e.name === name)) {
-          result.entries.push({ ...result.entries.find(e => e.kind === kind), name, localized_name });
-        }
-        return result;
-      }
-      if (command === 'mechanic_options' && args.field?.prototype === 'machine') {
-        g.machines.push(structuredClone(args));
-        if (args.mechanic === 1) return {kind:'prototype',role:'machine', names:['assembling-machine-3','assembling-machine-2']};
-        if (args.mechanic === 2) return {kind:'prototype',role:'machine', names:['steam-engine','burner-generator']};
-        return invoke(command, args);
-      }
-      if (command === 'editor_facts' && args.kind.device?.kind === 'generator') {
-        const burner = args.name === 'burner-generator';
-        return {...await invoke(command, args),
-          controls: {fluid: !burner, input: !burner, converted_fuel:burner, output: false, heat: null, fuel: null,
-            working: args.kind.device.fluid === 'steam' && !burner
-              ? {grades:[15,165.5], default_input:15, separate:null} : null},
-          burner_fuel_categories: burner ? ['chemical'] : [],
-          burns_fluid: burner ? null : false, machine_energy_source: burner ? 'burner' : null};
-      }
-      if (command === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{ project: 1, universe: 2, revision: g.revision,
-        report:{context_generation:19}, status: { status: 'solved', cost: 0, flows: [], mechanics: [] } }};
-      const edit = args.message?.action?.action?.mechanic;
-      if (!edit || !['preview_local_edit', 'dispatch'].includes(command)) return invoke(command, args);
-      const located = args.message.action.target.universe === 2;
-      const preview = command === 'preview_local_edit';
-      (preview ? g.trials : g.writes).push(JSON.parse(JSON.stringify(args)));
-      if (args.expected?.revision !== g.revision || g.stale)
-        throw { code: 'stale-edit', message: '预览版本已过期', no_provider:[], no_consumer:[], flows:[] };
-      if (preview) {
-        if (g.pause) {
-          const fail = g.pause === 'reject';
-          g.pause = false;
-          await new Promise(resolve => { window.releaseTrial = resolve; });
-          if (fail) throw {code:'preview-failed', message:'车间旧预览错误'};
-        }
-        const clean = {changed:true,machine:null, removed_modules:0, cleared_fields:[], issues:[]};
-        if (located) return {...clean, issues:['传送带配方不支持保留的产能插件']};
-        if (edit.mechanic === 2 && generator.machine.id === 'burner-generator' && generator.fluid === '')
-          return {...clean, changed:false};
-        if (edit.mechanic === 2) return {...clean, machine:normal('burner-generator'),
-          cleared_fields:['工作流体','输入温度']};
-        if (edit.mechanic === 3) return clean;
-        return {...clean, machine:normal('assembling-machine-2'), removed_modules:2};
-      }
-      if (located) local.recipe = edit.action.select.value;
-      else if (edit.mechanic === 2) Object.assign(generator, {
-        machine:edit.action.select.value, fluid:'', input:null,
-      });
-      else if (edit.mechanic === 3) mining.resource = edit.action.select.value;
-      else {
-        ordinary.machine = edit.action.select.value;
-        ordinary.modules.modules.length = 2;
-      }
-      return { revision: ++g.revision, changed: true, commands: [], created: {}, history: {can_undo:true, can_redo:false} };
     };
   });
+  await page.goto(url);
   const card = id => page.locator('[data-mechanic-id="' + id + '"]');
   const modules = n => card(1).getByRole('button', {name:new RegExp('^编辑插件与插件塔：' + n + ' 个')});
-  const openFixture = async () => {
-    await page.goto(url);
-    await modules(4).waitFor();
-    await page.evaluate(async () => {
-      window.live = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
-    });
-  };
-  await openFixture();
-  const published = revision => page.waitForFunction(revision =>
-    window.live.captureEdit(1).revision === revision && !window.live.busy, revision);
+  await modules(4).waitFor();
+  await page.evaluate(async () => {
+    window.live = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
+  });
+  // Both history shortcuts have real work to do if the modal leaks a key.
+  await peerEdit(page, productivity(0.1), productivity(0.2), {scope:'history', action:'undo'});
+  assert.ok(await page.evaluate(() => window.live.history.can_undo && window.live.history.can_redo));
+  const row = id => page.evaluate(id => window.live.selectedScope.mechanics.find(r => r.id === id).mechanic, id);
+  const cursor = () => page.evaluate(() => window.live.captureEdit(1));
+  const writes = () => page.evaluate(() => window.__layoutCalls.filter(c => c.command === 'dispatch').length);
   const picker = page.getByRole('dialog').filter({has:page.getByLabel('搜索原型')});
-  const select = async (id, name, field = '.icon-btn.primary', label) => {
-    await card(id).locator(field).click();
+  const select = async (id, name, double = false) => {
+    await card(id).locator(id === 1 && name.startsWith('assembling-machine-') ? '.machine-button' : '.icon-btn.primary').click();
     const search = picker.getByLabel('搜索原型');
     if (id === 2) {
-      await picker.getByRole('button', {name:'燃烧发电机', exact:true}).waitFor();
-      assert.equal(await picker.getByRole('button', {name:'锅炉', exact:true}).count(), 0,
-        'generator catalog entries outside the compatible set must not leak into the picker');
+      await picker.getByRole('button', {name:'burner-generator', exact:true}).waitFor();
+      assert.equal(await picker.getByRole('button', {name:'boiler', exact:true}).count(), 0);
     }
     await search.fill(name);
-    if (label) await picker.getByRole('button', {name:label, exact:true}).dblclick();
+    if (double) await picker.getByRole('button', {name, exact:true}).dblclick();
     else await search.press('Enter');
+    await picker.waitFor({state:'hidden'});
   };
-  const machine = label => select(1, 'assembling-machine-2', '.machine-button', label);
+  const machine = double => select(1, 'assembling-machine-2', double);
   const removed = page.getByText(/将移除\s*2\s*个插件/);
   const apply = page.getByRole('button', {name:'应用更改', exact:true});
-  const read = () => page.evaluate(() => window.probe);
-  const expected = (revision, target, mechanic, action) => ({
-    message: {scope:'edit', action:{project:1, target, action:{mechanic:{mechanic, action}}}},
-    expected: {session:'browser', project:1, revision, context_generation:19},
-  });
-  const swap = expected(3, {factory:2}, 1, {select:{role:'machine',value:{id:'assembling-machine-2', quality:'normal'}}});
+  const cancel = page.getByRole('button', {name:'取消', exact:true}).last();
+  const hold = async (pause = 'reply', id = 1) => {
+    await page.evaluate(pause => { window.probe.pause = pause; }, pause);
+    if (id === 1) await machine(pause === 'request');
+    else await select(id, 'burner-generator');
+    await page.waitForFunction(() => !!window.probe.release);
+  };
+  const release = async () => {
+    const completed = await page.evaluate(() => {
+      const probe = window.probe;
+      probe.release();
+      delete probe.release;
+      return probe.completed;
+    });
+    await page.waitForFunction(n => window.probe.completed > n, completed);
+    return page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      return window.probe.error;
+    });
+  };
+
+  // Four +50% modules produce three gears per second. A two-slot machine
+  // produces only two. The iron order and bill of materials are unchanged.
+  const delivery = async load => {
+    const {status, report} = await page.evaluate(async () => {
+      await window.live.recompute();
+      return window.live.solve;
+    });
+    assert.equal(status.status, 'solved');
+    const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, actual + ' != ' + expected);
+    close(status.mechanics.find(r => r.mechanic === 1)?.amount, load);
+    close(report.supplies.find(r => r.resource.flow.Item?.id === 'iron-plate')?.amount, 12);
+    close(report.boundary.find(r => r.role === 'order' && r.resource.flow.Item?.id === 'iron-gear-wheel')?.amount, 6);
+  };
+
+  const initial = await cursor(), before = await writes();
+  const original = await row(1);
   await machine();
   await page.getByText('确认更换', {exact:true}).waitFor();
   await removed.waitFor();
-  assert.deepEqual((await read()).trials, [swap]);
-  await page.getByRole('button', {name:'取消', exact:true}).last().click();
+  await cancel.click();
   await apply.waitFor({state:'hidden'});
-  assert.deepEqual((await read()).writes, []);
-  assert.equal((await read()).ordinary.modules.modules.length, 4);
+  assert.deepEqual(await row(1), original);
+  assert.deepEqual(await cursor(), initial);
 
-  // The search box disappeared after Enter. No click or focus() should
-  // be needed to keep keyboard navigation inside the newly opened review.
+  // Enter closes search. Focus moves into the review and stays there.
   await machine();
   await removed.waitFor();
-  const cancel = page.getByRole('button', {name:'取消', exact:true}).last();
   await page.waitForFunction(button => document.activeElement === button, await cancel.elementHandle());
   for (const [key, destination] of [
     ['Tab', apply], ['Tab', cancel], ['Shift+Tab', apply], ['Shift+Tab', cancel],
@@ -164,150 +185,139 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
     assert.ok(await cancel.evaluate(button => document.activeElement === button), key);
   }
   assert.equal(await page.getByRole('dialog', {name:'命令面板'}).count(), 0);
-  assert.deepEqual(await page.evaluate(() => window.__layoutCalls
-    .filter(({command}) => command === 'dispatch')
-    .map(({args}) => args.message)
-    .filter(m => m.scope === 'history' || m.action?.['save-project'])), []);
   await page.keyboard.press('Escape');
   await apply.waitFor({state:'hidden'});
-  assert.deepEqual((await read()).writes, []);
-  assert.equal((await read()).ordinary.modules.modules.length, 4);
+  assert.equal(await writes(), before);
+  assert.deepEqual(await cursor(), initial);
+  assert.deepEqual(await row(1), original);
+  await delivery(2);
 
-  // A failed trial must not fall through to the old direct write path.
-  await page.evaluate(() => { window.probe.stale = true; });
-  await machine('组装机 2 型');
-  await page.getByText(/预览版本已过期/).first().waitFor();
-  assert.deepEqual((await read()).writes, []);
-  assert.equal(await apply.count(), 0);
-  if (await picker.isVisible()) await page.keyboard.press('Escape');
-  await page.evaluate(() => { window.probe.stale = false; });
-
-  const hold = async (pause = true) => {
-    await page.evaluate(pause => {
-      delete window.releaseTrial;
-      window.probe.pause = pause;
-    }, pause);
-    await machine();
-    await page.waitForFunction(() => !!window.releaseTrial);
+  const toUniverse = async () => {
+    await page.getByTitle('切换到宇宙工厂：星港').click();
+    await modules(1).waitFor();
   };
-  const release = () => page.evaluate(async () => {
-    window.releaseTrial();
-    await new Promise(requestAnimationFrame);
-  });
-  // Same project, scope number, row number and revision. A delayed trial
-  // from the factory must never prompt the user on the universe tab.
-  await hold();
-  await page.getByTitle('切换到宇宙工厂：星港').click();
-  await modules(1).waitFor();
-  await release();
+  const toFactory = async () => {
+    await page.getByTitle('切换到工厂：车间').click();
+    await modules(4).waitFor();
+  };
+  // Same project, scope ID and row ID. Neither a late rejection nor a late
+  // success may show the old factory's review on the universe tab.
+  await hold('request');
+  await toUniverse();
+  await peerEdit(page, productivity(0.3));
+  const late = await release();
+  assert.equal(late.code, 'stale-edit');
+  assert.equal(await page.getByText(late.message).count(), 0);
   assert.equal(await apply.count(), 0);
-  assert.deepEqual((await read()).writes, []);
+  await toFactory();
 
-  // A retained incompatible module is a reason to confirm even at zero removals.
+  // The same real guard failure in the active factory must reach the user,
+  // without falling through to a write.
+  await hold('request');
+  await peerEdit(page, productivity(0.4));
+  const failed = await release();
+  assert.equal(failed.code, 'stale-edit');
+  await page.getByText(failed.message).first().waitFor();
+  assert.equal(await apply.count(), 0);
+  assert.deepEqual(await row(1), original);
+
+  await hold();
+  await toUniverse();
+  assert.equal(await release(), null);
+  assert.equal(await apply.count(), 0);
+  assert.equal(await writes(), before);
+
+  // A retained incompatible module requires consent even at zero removals.
+  const local = await row(1);
   await select(1, 'transport-belt');
-  await page.getByText(/传送带配方不支持保留的产能插件/).first().waitFor();
-  const recipe = expected(3, {universe:2}, 1, {select:{role:'recipe',value:{id:'transport-belt', quality:'normal'}}});
-  assert.deepEqual((await read()).trials, [swap, swap, swap, swap, recipe]);
-  assert.deepEqual((await read()).writes, []);
-  assert.equal(await removed.count(), 0);
-  await apply.click();
-  await published(4);
-  const { writes, ordinary, local } = await read();
-  assert.deepEqual(writes, [recipe]);
-  assert.equal(ordinary.recipe.id, 'iron-gear-wheel');
-  assert.equal(local.recipe.id, 'transport-belt');
-  assert.equal(local.modules.modules[0].id, 'productivity-module');
-
-  await page.getByTitle('切换到工厂：车间').click();
-  await modules(4).waitFor();
-  await machine('组装机 2 型');
-  await removed.waitFor();
-  assert.equal((await read()).writes.length, 1);
-  await apply.click();
-  await modules(2).waitFor();
-  const machineEdit = {...swap, expected:{...swap.expected, revision:4}};
-
-  // No slot loss or unresolved issues. Clearing either field still requires consent.
-  const workingFluid = card(2).getByRole('button', {name:/^更换流体：/});
-  const temperatures = card(2).locator('.settings-button');
-  assert.equal(await workingFluid.count(), 1);
-  assert.equal(await temperatures.count(), 1);
-  await temperatures.click();
-  await page.getByText('入口 15–165.5 ℃', {exact:true}).waitFor();
-  assert.equal(await page.locator('input[placeholder="15"]').filter({visible: true}).inputValue(),'165');
-  await temperatures.click();
-  await select(2, 'burner-generator');
-  assert.deepEqual((await read()).machines.at(-1), {mechanic:2,field:{prototype:'machine'},request:{
-    session:'browser',project:1,scope:{factory:2},revision:5,context_generation:19,
-  }});
   await apply.waitFor();
-  await page.getByText(/工作流体/).first().waitFor();
-  await page.getByText(/输入温度/).first().waitFor();
-  assert.equal((await read()).generator.input, 165);
-  assert.deepEqual((await read()).writes, [recipe, machineEdit]);
+  await page.getByText(/以下冲突可能导致求解失败/).waitFor();
+  assert.equal(await removed.count(), 0);
+  assert.deepEqual(await row(1), local);
   await apply.click();
-  await published(6);
-  const generatorEdit = expected(5, {factory:2}, 2, {select:{role:'machine',value:{id:'burner-generator',quality:'normal'}}});
+  await card(1).getByRole('button', {name:'更换配方：transport-belt', exact:true}).waitFor();
+  assert.deepEqual(await row(1), {...local, recipe:normal('transport-belt')});
+  assert.deepEqual(local.modules.modules, [normal('productivity-module')]);
+  await toFactory();
+  assert.deepEqual(await row(1), original);
 
-  // A safe change keeps the one-step UX, with no quality on a resource.
-  await select(3, 'coal');
-  await published(7);
-  const miningEdit = expected(6, {factory:2}, 3, {select:{role:'resource',value:'coal'}});
-  const done = await read();
-  assert.equal(await apply.count(), 0);
-  assert.deepEqual(done.trials.slice(5), [machineEdit, generatorEdit, miningEdit]);
-  assert.deepEqual(done.writes, [recipe, machineEdit, generatorEdit, miningEdit]);
-  await page.getByText('燃料 · chemical').waitFor();
-  assert.equal(await workingFluid.count(), 0);
-  assert.equal(await temperatures.count(), 0);
-  assert.equal(done.generator.fluid, '');
-  assert.equal(done.generator.input, null);
-  assert.equal(done.mining.resource, 'coal');
-
-  // A no-op is decided by the same reducer as a repair, after the trial.
-  await select(2, 'burner-generator');
-  await page.waitForFunction(n => window.probe.trials.length > n, done.trials.length);
-  await picker.waitFor({state:'hidden'});
-  assert.equal(await apply.count(), 0);
-  assert.deepEqual((await read()).writes, done.writes);
-
-  // Start with the four installed modules again. A rejected trial for a
-  // superseded owner must not post a notification over the new workspace.
-  await openFixture();
-  await hold('reject');
-  await page.getByTitle('切换到宇宙工厂：星港').click();
-  await modules(1).waitFor();
-  await release();
-  assert.equal(await page.getByText(/车间旧预览错误/).count(), 0);
-  await page.getByTitle('切换到工厂：车间').click();
-  await modules(4).waitFor();
-
-  // An independent edit to #3 does not invalidate the pending review for #1.
+  // An independent edit to #3 does not retire the pending review for #1.
+  const undo = () => page.evaluate(() => window.live.undo());
   await hold();
-  await page.evaluate(async () => {
-    window.probe.mining.resource = 'coal';
-    window.probe.revision++;
-    await window.live.refresh();
-  });
-  await published(4);
-  await release();
+  await peerEdit(page, edit({mechanic:{mechanic:3, action:{select:{role:'resource', value:'coal'}}}}));
+  assert.equal((await row(3)).resource, 'coal');
+  assert.equal(await release(), null);
   await removed.waitFor();
   await cancel.click();
   await apply.waitFor({state:'hidden'});
+  await undo();
+  assert.equal((await row(3)).resource, 'iron-ore');
 
-  // Removing #1 does invalidate it, even though the tab, context and
-  // selection have not changed. Do not offer to edit a vanished row.
+  // Removing #1 does retire the review. Undo restores its four modules.
   await hold();
-  await page.evaluate(async () => {
-    window.__layoutDocument.projects[0].factories[0].mechanics.shift();
-    window.probe.revision++;
-    await window.live.refresh();
-  });
-  await published(5);
+  const priorWrites = await writes();
+  await peerEdit(page, edit({'mechanic-list':{remove:{mechanic:1}}}));
   await card(1).waitFor({state:'detached'});
-  await release();
+  assert.equal(await release(), null);
   assert.equal(await apply.count(), 0);
-  assert.deepEqual((await read()).trials, [swap, swap, machineEdit]);
-  assert.deepEqual((await read()).writes, []);
+  assert.equal(await writes(), priorWrites);
+  await undo();
+  await modules(4).waitFor();
+  assert.deepEqual(await row(1), original);
+
+  await machine(true);
+  await removed.waitFor();
+  assert.deepEqual(await row(1), original);
+  await apply.click();
+  await modules(2).waitFor();
+  assert.deepEqual((await row(1)).machine, normal('assembling-machine-2'));
+  await delivery(3);
+  await undo();
+  await modules(4).waitFor();
+  assert.deepEqual(await row(1), original);
+  await delivery(2);
+  await page.evaluate(() => window.live.redo());
+  await modules(2).waitFor();
+  await delivery(3);
+
+  // Changing to solid fuel clears both the working fluid and the pinned
+  // temperature. The controls and the old values survive until consent.
+  const workingFluid = card(2).getByRole('button', {name:/^更换流体：/});
+  const temperatures = card(2).locator('.settings-button');
+  await workingFluid.waitFor();
+  await temperatures.click();
+  await page.getByText('入口 15–165.5 ℃', {exact:true}).waitFor();
+  assert.equal(await page.locator('input[placeholder="15"]').filter({visible:true}).inputValue(), '165');
+  await temperatures.click();
+  const steam = await row(2);
+  await select(2, 'burner-generator');
+  await apply.waitFor();
+  await page.getByText(/将清空工作流体、输入温度/).waitFor();
+  assert.deepEqual(await row(2), steam);
+  await apply.click();
+  await card(2).getByText('燃料 · chemical').waitFor();
+  assert.equal(await workingFluid.count(), 0);
+  assert.equal(await temperatures.count(), 0);
+  const burner = await row(2);
+  assert.deepEqual(burner.machine, normal('burner-generator'));
+  assert.equal(burner.fluid, '');
+  assert.equal(burner.input, null);
+
+  // A safe change commits immediately. Re-selecting the burner is a real
+  // no-op trial, so it should not write or consume an undo step.
+  await select(3, 'coal');
+  await page.waitForFunction(() => !window.live.busy &&
+    window.live.selectedScope.mechanics.find(m => m.id === 3)?.mechanic.resource === 'coal');
+  assert.equal(await apply.count(), 0);
+  const after = await cursor(), committed = await writes();
+  await hold('reply', 2);
+  assert.equal(await release(), null);
+  assert.equal(await apply.count(), 0);
+  assert.equal(await writes(), committed);
+  assert.deepEqual(await cursor(), after);
+  await undo();
+  assert.equal((await row(3)).resource, 'iron-ore');
+  assert.deepEqual(await row(2), burner);
   assert.deepEqual(errors, []);
-}).catch(error => { console.error(error); process.exitCode = 1; });
+  console.log('Local edit review: guarded changes, late results, focus, machine load, repair and undo passed.');
+}).catch(error => {console.error(error); process.exitCode = 1;});

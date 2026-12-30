@@ -33,16 +33,10 @@ fn store(silos: Value) -> PrototypeStore {
     PrototypeStore::load(&dump(silos)).unwrap()
 }
 fn dump(silos: Value) -> Value {
-    json!({
-        "quality":{"normal":{"level":0}},
-        "planet":{"nauvis":{"surface_properties":{"pressure":1000}}},
-        "surface":{"space-platform":{"surface_properties":{"pressure":0}}},
-        "item":{
-            "payload":{"stack_size":1,"weight":500,"rocket_launch_products":[{"name":"science","amount":2}]},
-            "science":{"stack_size":1,"weight":500}
-        },
-        "rocket-silo":silos
-    })
+    let mut raw: Value =
+        serde_json::from_str(include_str!("../../../tests/support/launch.json")).unwrap();
+    raw["rocket-silo"] = silos;
+    raw
 }
 
 fn project(port: DualVar, unit_cost: f64) -> ProjectDocument {
