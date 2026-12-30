@@ -305,7 +305,9 @@ await call("dispatch", {
 }
 ```
 
-流体目标也用 `item` 标明名称，另用 `temperature` 指定上下限，例如 `[500,500]`。只对物品传 `quality`。自动规划要求严格供给，成功写入时会启用 `strict_source`。缺少原料时应声明外供。
+`targets[].item` 优先按原始 ID 查找物品或流体。只有原始 ID 不存在时，才匹配本地化名称或忽略大小写、分隔符后的名称。多条匹配时请用原始 ID。同一 ID 既是物品又是流体时，传 `quality` 选物品，传 `temperature` 选流体，例如 `[500,500]`。无法唯一确定时，请求会在创建项目前被拒绝。
+
+只有目标的 `item` 字段接受名称。排除的插件、插件塔、塔内插件和外供流都应填写原始 ID。`localized_names` 的 `exact` 返回所有匹配，填写前请核对 `name` 和 `kind`。自动规划要求严格供给，成功写入时会启用 `strict_source`。缺少原料时应声明外供。
 
 首次回执只表示已经受理。按 `poll.tool` 和 `poll.arguments` 轮询 `get_planning_state`，例如 `{"project":1,"target":{"factory":2}}`。查看 `auto_plan`。单独返回的 `factory` 是创建回执里的 ID。
 

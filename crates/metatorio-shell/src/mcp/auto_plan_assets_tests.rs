@@ -15,6 +15,8 @@ use std::time::Instant;
 // Calls through auto_plan, including rejected requests, require HiGHS in tests.
 mod edit_generation;
 mod games;
+#[cfg(feature = "highs")]
+mod identities;
 mod import_location_tests;
 mod inspection_tests;
 mod network;
@@ -119,7 +121,7 @@ fn desktop_and_mcp_keep_the_exact_fluid_interval() {
         let resolve = |temperature| {
             resolve_auto_plan_targets(
                 &index,
-                Some(&store),
+                &store,
                 &[AutoPlanTarget {
                     item: "蒸汽".into(),
                     quality: None,
@@ -221,6 +223,7 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     let runtime = mcp.host.state().runtime.lock().unwrap();
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
+    assert_eq!((result.project, result.factory), (project, factory));
     let scope = runtime
         .state()
         .read_scope(project, AnalysisScope::Factory(factory))
@@ -236,22 +239,21 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     for flow in flows {
         assert!(flow.amount.is_finite());
     }
-    for index in 0..scope.target_count() {
-        let (_, flow, amount) = scope.target(index);
-        let supplied: f64 = flows
-            .iter()
-            .filter(|f| &f.flow == flow)
-            .map(|f| f.amount)
-            .sum();
-        assert!(
-            supplied + amount.abs().max(1e-9) * 1e-5 >= amount,
-            "target {flow:?}: wanted {amount}, got {supplied}"
-        );
-    }
-    // Independently solve the persisted factory rather than trusting the report flag.
+    let inputs = runtime.factory_task(project, factory).unwrap();
     let rechecked = runtime
         .solve_factory(project, factory)
         .expect("solve written document");
+    drop(runtime);
+    // A trade-only target need not have a production row. Settle both
+    // answers against the committed orders, including repeated targets,
+    // actual purchases, disposals and transfers.
+    let snapshot = inputs.resolve().unwrap();
+    for point in [&result, &rechecked] {
+        snapshot
+            .frame()
+            .settlement(point, &snapshot.store)
+            .expect("solved balances and trades must fulfill the written orders");
+    }
     let SolveStatus::Solved { cost: new_cost, .. } = rechecked.status else {
         panic!("written factory is infeasible: {rechecked:?}");
     };

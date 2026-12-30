@@ -589,15 +589,16 @@ impl MetatorioMcp {
         规划工厂请用这个入口，**不要**一个个配方手工往里加——规划器的强项是从目标\
         反推整条链，手工拼装既费力又容易漏配严格供给。  \
         必填 `targets` = [{ item, quality?, temperature?, amount }]：`item` 可给原型 id\
-        （`iron-plate` / `steam`）或本地化名（`铁板` / `蒸汽`），分隔符不敏感。**物品和\
+        （`iron-plate` / `steam`）或本地化名（`铁板` / `蒸汽`）。原型 id 优先，找不到时\
+        才按忽略分隔符的名字查找。物品和流体同名时请用 `quality` 指定物品或用\
+        `temperature` 指定流体。无法唯一确定时拒绝建项。**物品和\
         流体都接受**：流体目标用 `temperature: [下限, 上限]` 指定闭温区，支持小数。\
         省略时取原型默认温度至最高温度的完整闭区间。\
         `[500,500]` 只要 500°C 的蒸汽。拼错、或给了不存在的类型会被拒绝并附候选（拿不准先用 `localized_names`\
         查）；物品给 `temperature`、流体给 `quality` 会**显式报错**，不静默忽略。  \
-        **所有手写名字都在建任何东西之前按当前上下文校验**（`item`、`modules.exclude`、\
-        `beacons[].beacon`、`beacons[].modules[].module`、`external_inputs[].flow`）：\
-        错一个就整个调用失败并给候选，**一个对象都不建**——一个「悄悄什么也没做」\
-        （或把垃圾写进文档）的名字比报错危险得多。  \
+        只有目标 `item` 支持按名字查找。`modules.exclude`、`beacons[].beacon`、\
+        `beacons[].modules[].module`、`external_inputs[].flow` 内的原型必须使用原始 id。\
+        配置未通过校验时不会创建项目。  \
         可选：`planet`、`major_quality`、`modules` = {best, quality, exclude[]}、\
         `beacons` = [{beacon:{id,quality}, count?, share?, modules:[{module,count?}]}]、\
         `external_inputs` = [{flow, penalty?}]（**缺原料就在这里声明外部输入**——\
@@ -632,9 +633,7 @@ impl MetatorioMcp {
                 .map_err(|e| McpError::invalid_params(e, None))?,
         )
         .map_err(|e| McpError::invalid_params(e, None))?;
-        // 1) 目标名 → 流：用当前/指定的上下文目录索引解析（只接受精确命中的**物品或
-        //    流体**原型）。流体目标默认取原型 [default, max] 内的整数，所以这里
-        //    还要拿到原型库。
+        // Resolve target aliases and stage the private project against the same installation.
         let state = host.state();
         let context_id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|error| McpError::invalid_params(error, None))?;
@@ -647,37 +646,42 @@ impl MetatorioMcp {
                 .map_err(|e| e.to_string())
         })
         .map_err(|error| McpError::invalid_params(error, None))?;
-        let store = task.store();
+        let store = task.store().clone();
         let index = catalog_for_store(state, &context_id, store.clone())
             .await
             .map_err(|error| McpError::invalid_params(format!("读取目录失败: {error}"), None))?;
-        let targets = resolve_auto_plan_targets(&index, Some(store.as_ref()), &params.targets)
-            .map_err(|error| McpError::invalid_params(error, None))?;
-        // 手写名字（插件/插件塔/外部输入）全部先过一遍：不通过就一个对象都不建。
-        validate_auto_plan_names(&index, &params)
-            .map_err(|error| McpError::invalid_params(error, None))?;
-
         // Only stage the draft on a worker. If the caller drops this future
         // at the await, nobody can publish the abandoned draft.
         let (prepared, params, targets) = tokio::task::spawn_blocking(move || {
-            let prepared = task.build(
-                params
-                    .project_name
-                    .clone()
-                    .unwrap_or_else(|| "自动规划".into()),
-                params
-                    .factory_name
-                    .clone()
-                    .unwrap_or_else(|| "主工厂".into()),
-                |p, f| auto_plan_body_messages(&params, p, f, &targets),
-            );
-            (prepared, params, targets)
+            let targets = resolve_auto_plan_targets(&index, &store, &params.targets)?;
+            let prepared = task
+                .build(
+                    params
+                        .project_name
+                        .clone()
+                        .unwrap_or_else(|| "自动规划".into()),
+                    params
+                        .factory_name
+                        .clone()
+                        .unwrap_or_else(|| "主工厂".into()),
+                    |p, f| auto_plan_body_messages(&params, p, f, &targets),
+                )
+                .map_err(|error| {
+                    // The transaction validates typed IDs and prices. Search is
+                    // only a diagnostic aid and can never authorize a write.
+                    let hint = missing_plan_id(&store, &params)
+                        .map(|name| {
+                            let result = resolve_index_entry(&index.entries, name, 8);
+                            format!("。请核对原型 id「{name}」{}", name_hint(&result))
+                        })
+                        .unwrap_or_default();
+                    format!("auto_plan 配置失败: {error}{hint}")
+                })?;
+            Ok::<_, String>((prepared, params, targets))
         })
         .await
-        .map_err(|error| McpError::internal_error(format!("准备自动规划失败: {error}"), None))?;
-        let prepared = prepared.map_err(|error| {
-            McpError::invalid_params(format!("auto_plan 配置失败: {error}"), None)
-        })?;
+        .map_err(|error| McpError::internal_error(format!("准备自动规划失败: {error}"), None))?
+        .map_err(|error| McpError::invalid_params(error, None))?;
 
         // No suspension point between publication, scheduling and completion
         // of the idempotency claim. No public rollback edits.
@@ -1078,7 +1082,7 @@ impl MetatorioMcp {
     /// 名字 ↔ 本地化名互查：把求解结果里的 id 换成人话，或把群友口述的名字换成 id。
     #[tool(description = "原型名 ↔ 本地化名互查。`queries` 里可以给原始原型 id\
         （如 `iron-gear-wheel`），也可以给玩家口中的本地化名（如 `铁齿轮`）；每个查询\
-        先精确匹配（先 id、再本地化名），然后按前缀/子串模糊匹配，每条命中都带\
+        同时返回 id 和本地化名的精确匹配，以及前缀/子串的模糊匹配，每条命中都带\
         `matched_by`，以便区分「精确命中」与「差不多」。  \
         匹配时**忽略分隔符**：`processing unit`、`processing_unit`、`PROCESSING-UNIT` \
         都能命中 `processing-unit`（返回的 `name` 始终是真实 id）。  \
@@ -1091,10 +1095,9 @@ impl MetatorioMcp {
         它是 null 说明有几个名字同样接近（`processing-unit-2` 与 `-3`）或都不够近——\
         **去问人，不要猜**：一个错的 id 能顺利通过校验，然后悄悄算出一份错的计划。  \
         上下文没有语言 dump 时 `localized_name` 为空（那就退回 `list_prototypes`）。\
-        一次查询的 `exact` 可能有多条：同一个名字可能同时是物品 / 配方 / 科技 / 实体，\
-        用 `kind` 收窄。  \
-        每个查询的各桶按 `limit_per_query`（默认 8、最多 50）截断，且每次调用最多接受\
-        50 个查询，因此返回始终有界。")]
+        `exact` 保留所有匹配，包括相同译名或仅分隔符不同的多个原型。请核对 `name` 和 `kind`，\
+        不要默认选择首项。每个查询的 `partial` 和 `typo` 分别按 `limit_per_query`\
+        （默认 8、最多 50）截断，每次调用最多接受 50 个查询。")]
     async fn localized_names(
         &self,
         Parameters(params): Parameters<LocalizedNamesParams>,
@@ -1466,7 +1469,7 @@ metatorio_json::json_record! {
     #[schemars(deny_unknown_fields)]
     struct AutoPlanTarget {
         /// 目标名：原型 id（`iron-plate` / `steam`）或本地化名（`铁板` / `蒸汽`）都行；
-        /// 分隔符不敏感。**物品和流体都接受**。
+        /// 优先精确 id，其次按忽略分隔符的名字唯一匹配。同名时用 quality 指定物品，temperature 指定流体。
         item: String,
         /// 品质（`normal` / `uncommon` / …）；省略 = `normal`。仅物品有意义。
         #[serde(default)]
@@ -1491,7 +1494,7 @@ metatorio_json::json_record! {
         /// `best` 使用的品质，省略时沿用新项目主品质。
         #[serde(default)]
         quality: Option<String>,
-        /// 从枚举列表里剔除的插件（在 `best` 之后应用，例如排除效率 3）。
+        /// 从枚举列表里剔除的插件（原型 id + 品质，在 `best` 之后应用）。
         #[serde(default, deserialize_with = "metatorio_json::reject_unknown")]
         exclude: Vec<IdWithQuality>,
     }
@@ -1521,6 +1524,7 @@ metatorio_json::json_record! {
     #[derive(Debug, Clone, JsonSchema)]
     #[schemars(deny_unknown_fields)]
     struct AutoPlanBeaconModule {
+        /// 塔内插件的原型 id 和品质。
         #[serde(deserialize_with = "metatorio_json::reject_unknown")]
         module: IdWithQuality,
         #[serde(default)]
@@ -1534,7 +1538,7 @@ metatorio_json::json_record! {
     #[derive(Debug, Clone, JsonSchema)]
     #[schemars(deny_unknown_fields)]
     struct AutoPlanExternalInput {
-        /// 流（`{"Item":{"id":"iron-plate","quality":"normal"}}` / `{"Fluid":{…}}` / `"Electricity"`）。
+        /// 流中的原型使用原始 id（`{"Item":{"id":"iron-plate","quality":"normal"}}` / `{"Fluid":{…}}` / `"Electricity"`）。
         #[serde(deserialize_with = "metatorio_json::reject_unknown")]
         flow: DualVar,
         /// 惩罚系数；省略 = 1.0。
@@ -1694,22 +1698,51 @@ fn auto_plan_body_messages(
     messages
 }
 
-/// 把目标里的名字解析成 `(DualVar, amount)`：**物品和流体都接受**（原型 id 或
-/// 本地化名，分隔符不敏感），但**只接受精确命中的原型**——不猜：名字打错或指向配方时
-/// 报错并附候选（含错拼候选），因为错误的名字能通过校验、却会让计划悄悄跑偏。
-///
-/// 为什么要支持流体：`auto_plan` 是「常规规划的权威入口」，而**产出指定温度的流体**
-/// 恰恰是最需要自动规划的场景（也是求解器严格产出语义修好后第一个被验证的场景）。
-/// 之前它只收物品，调用方只能退回 `dispatch` 手工拼 `TargetAction::add`——实测
-/// 每次都先浪费两次 `auto_plan` 调用（"蒸汽是流体、不是物品"）。
-///
-/// 保留显式温度区间。省略时与桌面选择器共用原型温度范围，无法推断时在建项目前报错。
+/// Literal item / fluid IDs have precedence over every search alias. A type
+/// mismatch on a real ID must never retarget the request to another prototype.
+fn target_identity<'a>(
+    target: &AutoPlanTarget,
+    candidates: impl Iterator<Item = (PrototypeGroup, &'a str)>,
+) -> Result<Option<(PrototypeGroup, String)>, String> {
+    let mut matched: Option<(PrototypeGroup, &str)> = None;
+    let mut mismatch = None;
+    for (kind, name) in candidates {
+        if kind == PrototypeGroup::Item && target.temperature.is_some() {
+            mismatch = Some("物品不接受 temperature");
+            continue;
+        }
+        if kind == PrototypeGroup::Fluid && target.quality.is_some() {
+            mismatch = Some("流体不接受 quality");
+            continue;
+        }
+        if let Some((other, id)) = matched
+            && (other, id) != (kind, name)
+        {
+            return Err(format!(
+                "目标「{}」有多个匹配：{id} [{}]、{name} [{}]。请用原型 id，同名物品指定 quality，流体指定 temperature",
+                target.item,
+                other.key(),
+                kind.key()
+            ));
+        }
+        matched = Some((kind, name));
+    }
+    match (matched, mismatch) {
+        (Some((kind, id)), _) => Ok(Some((kind, id.to_owned()))),
+        (None, Some(reason)) => Err(format!("目标「{}」的{reason}", target.item)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Only a name without an exact ID needs the localized catalog lookup. Keep
+/// typo/partial matches for diagnostics, never as candidates for a write.
 fn resolve_auto_plan_targets(
     index: &CatalogIndex,
-    store: Option<&PrototypeStore>,
+    store: &PrototypeStore,
     targets: &[AutoPlanTarget],
 ) -> Result<Vec<(DualVar, f64)>, String> {
-    let mut resolved = Vec::new();
+    let search = std::cell::LazyCell::new(|| name_resolver(index.entries.iter(), 8));
+    let mut resolved = Vec::with_capacity(targets.len());
     for target in targets {
         if !(target.amount.is_finite() && target.amount > 0.0) {
             return Err(format!(
@@ -1717,43 +1750,41 @@ fn resolve_auto_plan_targets(
                 target.item
             ));
         }
-        let (name, kind) = require_index_entry_of(index, &["item", "fluid"], "目标", &target.item)?;
-        let flow = if kind == "fluid" {
-            if target.quality.is_some() {
-                return Err(format!("目标「{}」是流体，不接受 quality", target.item));
-            }
+        let groups = [PrototypeGroup::Item, PrototypeGroup::Fluid];
+        let native = groups
+            .into_iter()
+            .filter(|group| store.get(*group, &target.item).is_some())
+            .map(|group| (group, target.item.as_str()));
+        let (kind, name) = if let Some(identity) = target_identity(target, native)? {
+            identity
+        } else {
+            let outcome = search(&target.item);
+            let aliases = outcome.exact.iter().filter_map(|hit| {
+                let group = groups.into_iter().find(|group| group.key() == hit.kind)?;
+                Some((group, hit.name.as_str()))
+            });
+            target_identity(target, aliases)?.ok_or_else(|| {
+                format!("找不到物品或流体「{}」{}", target.item, name_hint(&outcome))
+            })?
+        };
+        let flow = if kind == PrototypeGroup::Fluid {
             let temperature = match target.temperature {
                 Some(range) => range,
                 None => {
                     let fluid = store
-                        .and_then(|s| s.get(PrototypeGroup::Fluid, &name))
+                        .get(PrototypeGroup::Fluid, &name)
                         .and_then(|record| record.component::<FluidComponent>())
-                        .ok_or_else(|| {
-                            format!(
-                                "无法读取流体「{name}」的原型，必须给 temperature: [下限, 上限]"
-                            )
-                        })?;
+                        .ok_or_else(|| format!("无法读取流体「{name}」的原型"))?;
                     fluid_temperature_range(fluid).ok_or_else(|| {
                         format!("流体「{name}」的原型温度范围无效，无法推断 temperature")
                     })?
                 }
             };
-            if temperature[0] > temperature[1] {
-                return Err(format!(
-                    "目标「{}」的 temperature 下界 {} 大于上界 {}",
-                    target.item, temperature[0], temperature[1]
-                ));
-            }
             let flow = DualVar::Fluid { name, temperature };
-            if let Some(store) = store {
-                metatorio_runtime::validate::require_flow(store, &flow)
-                    .map_err(|err| err.to_string())?;
-            }
+            metatorio_runtime::validate::require_flow(store, &flow)
+                .map_err(|err| err.to_string())?;
             flow
         } else {
-            if target.temperature.is_some() {
-                return Err(format!("目标「{}」是物品，不接受 temperature", target.item));
-            }
             let quality = target
                 .quality
                 .clone()
@@ -1766,7 +1797,7 @@ fn resolve_auto_plan_targets(
 }
 
 /// 「近似候选」提示：把精确/模糊/错拼命中压成短标签，附在报错里。
-fn name_candidates(outcome: &ResolvedQuery) -> Vec<String> {
+fn name_hint(outcome: &ResolvedQuery) -> String {
     let mut hints: Vec<String> = outcome
         .exact
         .iter()
@@ -1782,95 +1813,45 @@ fn name_candidates(outcome: &ResolvedQuery) -> Vec<String> {
             hit.distance.unwrap_or(0)
         )
     }));
-    hints
-}
-
-/// 手写名字必须**精确命中** `kinds` 里的某一种原型，命中则返回规范原型名，否则报错
-/// 并附候选（id / 本地化名 / 错拼都行，分隔符不敏感）。
-///
-/// 规划参数允许按本地化名查找。建表前统一校验，避免把写错的插件名当成
-/// 已排除，或把外供报价发给错误的资源。最终编辑仍按对应目录复核。
-fn require_index_entry(
-    index: &CatalogIndex,
-    kinds: &[&str],
-    label: &str,
-    name: &str,
-) -> Result<String, String> {
-    require_index_entry_of(index, kinds, label, name).map(|(name, _)| name)
-}
-
-/// 同上，但把命中的**原型种类**一起返回（调用方要按种类走不同分支时用）。
-fn require_index_entry_of(
-    index: &CatalogIndex,
-    kinds: &[&str],
-    label: &str,
-    name: &str,
-) -> Result<(String, String), String> {
-    let outcome = resolve_index_entry(&index.entries, name, 8);
-    if let Some(hit) = outcome
-        .exact
-        .iter()
-        .find(|hit| kinds.contains(&hit.kind.as_str()))
-    {
-        return Ok((hit.name.clone(), hit.kind.clone()));
-    }
-    let hints = name_candidates(&outcome);
-    Err(if hints.is_empty() {
-        format!("{label}「{name}」不存在于当前游戏上下文：用 localized_names 查一下正确名字")
+    if hints.is_empty() {
+        "，请用 localized_names 核对原型 id".into()
     } else {
-        format!(
-            "{label}「{name}」不存在于当前游戏上下文，近似候选：{}",
-            hints.join("、")
-        )
-    })
+        format!("，近似候选：{}", hints.join("、"))
+    }
 }
 
-/// `auto_plan` 里**所有手写名字的参数**在「建任何东西之前」统一过一遍：插件剔除项、
-/// 插件塔与其插件、外部输入的物品/流体/实体。
-///
-/// 名称校验通过后仍须完整执行草稿中的编辑，成功才可提交。
-/// 虚拟流（电/热/污染/燃料流）不是原型，不校验。
-fn validate_auto_plan_names(index: &CatalogIndex, params: &AutoPlanParams) -> Result<(), String> {
-    if let Some(modules) = &params.modules {
-        for module in &modules.exclude {
-            require_index_entry(index, &["module", "item"], "要剔除的插件", &module.id)?;
-        }
-    }
-    for (position, beacon) in params.beacons.iter().enumerate() {
-        let label = format!("第 {} 个插件塔", position + 1);
-        require_index_entry(index, &["beacon", "entity"], &label, &beacon.beacon.id)?;
-        for module in &beacon.modules {
-            require_index_entry(
-                index,
-                &["module", "item"],
-                &format!("{label}里的插件"),
-                &module.module.id,
-            )?;
-        }
-    }
-    metatorio_runtime::supply::check_prices(
-        params
-            .external_inputs
-            .iter()
-            .map(|input| (&input.flow, input.penalty.unwrap_or(1.0))),
-    )
-    .map_err(|error| error.to_string())?;
-    for input in &params.external_inputs {
-        match &input.flow {
-            DualVar::Item(item) => {
-                require_index_entry(index, &["item"], "外部输入物品", &item.id)?;
-            }
-            DualVar::Fluid { name, .. } => {
-                require_index_entry(index, &["fluid"], "外部输入流体", name)?;
-            }
-            DualVar::Entity(entity) => {
-                require_index_entry(index, &["entity"], "外部输入实体", &entity.id)?;
-            }
-            // 电 / 热 / 污染 / 燃料流 / 自定义流都是虚拟流，没有对应原型。
-            _ => {}
-        }
-    }
-    Ok(())
+/// Only after the transaction fails, find a missing ID to suggest corrections.
+/// Component, quality, price and flow validation live in the runtime.
+fn missing_plan_id<'a>(store: &PrototypeStore, params: &'a AutoPlanParams) -> Option<&'a str> {
+    use PrototypeGroup::{Entity, Fluid, Item};
+    let modules = params
+        .modules
+        .iter()
+        .flat_map(|m| &m.exclude)
+        .chain(
+            params
+                .beacons
+                .iter()
+                .flat_map(|b| b.modules.iter().map(|m| &m.module)),
+        )
+        .map(|m| (Item, m.id.as_str()));
+    let beacons = params
+        .beacons
+        .iter()
+        .map(|b| (Entity, b.beacon.id.as_str()));
+    let inputs = params
+        .external_inputs
+        .iter()
+        .filter_map(|input| match &input.flow {
+            DualVar::Item(item) => Some((Item, item.id.as_str())),
+            DualVar::Fluid { name, .. } => Some((Fluid, name.as_str())),
+            DualVar::Entity(entity) => Some((Entity, entity.id.as_str())),
+            _ => None,
+        });
+    modules
+        .chain(beacons)
+        .chain(inputs)
+        .find_map(|(kind, id)| store.get(kind, id).is_none().then_some(id))
 }
 
 /// 分页参数：所有返回集合的工具共用（`limit` 默认 50、上限 1000）。
@@ -2743,27 +2724,35 @@ mod tests {
         )));
     }
 
-    /// 目标名解析：id 与本地化名都行、分隔符不敏感；**不猜**——指向配方或拼错时
-    /// 报错并给出候选（错误的名字能过校验，却会让计划悄悄跑偏）。
+    fn target_catalog() -> (PrototypeStore, CatalogIndex) {
+        let store = PrototypeStore::load(&serde_json::json!({
+            "item": {"iron-plate":{"stack_size":100}, "processing-unit":{"stack_size":100}},
+            "recipe": {"processing-unit":{}},
+            "fluid": {"steam":{"default_temperature":15,"max_temperature":500}}
+        }))
+        .unwrap();
+        let entries = catalog_index_from_store(
+            &store,
+            &[
+                ("item/iron-plate".into(), "铁板".into()),
+                ("item/processing-unit".into(), "处理器".into()),
+                ("recipe/processing-unit".into(), "处理器".into()),
+                ("fluid/steam".into(), "蒸汽".into()),
+            ]
+            .into(),
+        );
+        (
+            store,
+            CatalogIndex {
+                entries,
+                ..Default::default()
+            },
+        )
+    }
+
     #[test]
     fn auto_plan_targets_resolve_strictly_with_hints() {
-        let entry = |kind: &str, name: &str, localized: &str| IndexEntry {
-            kind: kind.to_string(),
-            name: name.to_string(),
-            localized_name: localized.to_string(),
-            ..Default::default()
-        };
-        let index = CatalogIndex {
-            processes: vec![],
-            context_id: "c".to_string(),
-            qualities: vec!["normal".to_string()],
-            names: Default::default(),
-            entries: vec![
-                entry("item", "processing-unit", "处理器"),
-                entry("recipe", "processing-unit", "处理器"),
-                entry("item", "iron-plate", "铁板"),
-            ],
-        };
+        let (store, index) = target_catalog();
         let target = |item: &str, amount: f64| AutoPlanTarget {
             item: item.to_string(),
             quality: None,
@@ -2774,7 +2763,7 @@ mod tests {
         // id / 本地化名 / 分隔符变体都能解析到物品原型。
         for name in ["iron-plate", "铁板", "IRON_PLATE", "iron plate"] {
             let resolved =
-                resolve_auto_plan_targets(&index, None, &[target(name, 1.0)]).expect(name);
+                resolve_auto_plan_targets(&index, &store, &[target(name, 1.0)]).expect(name);
             let DualVar::Item(item) = &resolved[0].0 else {
                 panic!("应当是物品流: {:?}", resolved[0].0)
             };
@@ -2784,7 +2773,7 @@ mod tests {
         }
         // 同名跨 item/recipe 时取物品（目标同时接受物品与流体）。
         let resolved =
-            resolve_auto_plan_targets(&index, None, &[target("processing unit", 5.0)]).unwrap();
+            resolve_auto_plan_targets(&index, &store, &[target("processing unit", 5.0)]).unwrap();
         let DualVar::Item(item) = &resolved[0].0 else {
             panic!("应当是物品流")
         };
@@ -2792,7 +2781,7 @@ mod tests {
         // 品质原样带上。
         let resolved = resolve_auto_plan_targets(
             &index,
-            None,
+            &store,
             &[AutoPlanTarget {
                 item: "铁板".to_string(),
                 quality: Some("legendary".to_string()),
@@ -2807,43 +2796,19 @@ mod tests {
         assert_eq!(item.quality, "legendary");
         // 拼错 → 报错并附错拼候选，不猜。
         let error =
-            resolve_auto_plan_targets(&index, None, &[target("iron-plte", 1.0)]).unwrap_err();
+            resolve_auto_plan_targets(&index, &store, &[target("iron-plte", 1.0)]).unwrap_err();
         assert!(error.contains("iron-plate"), "{error}");
         // 完全不认识 → 提示去查名字。
         let error =
-            resolve_auto_plan_targets(&index, None, &[target("nonsense-xyz", 1.0)]).unwrap_err();
+            resolve_auto_plan_targets(&index, &store, &[target("nonsense-xyz", 1.0)]).unwrap_err();
         assert!(error.contains("localized_names"), "{error}");
         // amount 必须是正数。
-        let error =
-            resolve_auto_plan_targets(&index, None, &[target("iron-plate", 0.0)]).unwrap_err();
-        assert!(error.contains("正数"), "{error}");
+        assert!(resolve_auto_plan_targets(&index, &store, &[target("iron-plate", 0.0)]).is_err());
     }
 
-    /// 流体目标：解析成 DualVar::Fluid，温度原样带上；物品/流体各自不该有的字段
-    /// **显式报错**，不静默忽略。
-    ///
-    /// 实测驱动：auto_plan 原先只收物品，而「产出指定温度的流体」恰恰是最需要自动
-    /// 规划的场景（也是严格产出语义修好后第一个被验证的场景）。调用方只能退回
-    /// dispatch 手工拼 TargetAction，实测每次先浪费两次 auto_plan 调用
-    /// （返回「蒸汽是流体、不是物品」）。
     #[test]
     fn auto_plan_accepts_fluid_targets() {
-        let entry = |kind: &str, name: &str, localized: &str| IndexEntry {
-            kind: kind.to_string(),
-            name: name.to_string(),
-            localized_name: localized.to_string(),
-            ..Default::default()
-        };
-        let index = CatalogIndex {
-            processes: vec![],
-            context_id: "c".to_string(),
-            qualities: vec!["normal".to_string()],
-            names: Default::default(),
-            entries: vec![
-                entry("item", "iron-plate", "铁板"),
-                entry("fluid", "steam", "蒸汽"),
-            ],
-        };
+        let (store, index) = target_catalog();
         let target =
             |name: &str, temperature: Option<[i32; 2]>, quality: Option<&str>| AutoPlanTarget {
                 item: name.to_string(),
@@ -2858,189 +2823,24 @@ mod tests {
 
         // 本地化名 + 温度区间。
         let resolved =
-            resolve_auto_plan_targets(&index, None, &[target("蒸汽", Some([15, 500]), None)])
+            resolve_auto_plan_targets(&index, &store, &[target("蒸汽", Some([15, 500]), None)])
                 .unwrap();
         assert_eq!(resolved[0].0, fluid([15, 500]));
         // 精确温度也是合法的区间。
         let resolved =
-            resolve_auto_plan_targets(&index, None, &[target("steam", Some([500, 500]), None)])
+            resolve_auto_plan_targets(&index, &store, &[target("steam", Some([500, 500]), None)])
                 .unwrap();
         assert_eq!(resolved[0].0, fluid([500, 500]));
-        // 流体没给温度、又拿不到原型库 → 报错要求显式给，不塞一个猜的默认值。
-        let error =
-            resolve_auto_plan_targets(&index, None, &[target("steam", None, None)]).unwrap_err();
-        assert!(error.contains("temperature"), "{error}");
-        // 区间反了 → 报错。
-        let error =
-            resolve_auto_plan_targets(&index, None, &[target("steam", Some([500, 15]), None)])
-                .unwrap_err();
-        assert!(error.contains("下界"), "{error}");
-        // 流体不接受 quality。
-        let error = resolve_auto_plan_targets(
-            &index,
-            None,
-            &[target("steam", Some([15, 500]), Some("legendary"))],
-        )
-        .unwrap_err();
-        assert!(error.contains("不接受 quality"), "{error}");
-        // 物品不接受 temperature（不静默忽略）。
-        let error =
-            resolve_auto_plan_targets(&index, None, &[target("iron-plate", Some([1, 2]), None)])
-                .unwrap_err();
-        assert!(error.contains("不接受 temperature"), "{error}");
-    }
-
-    /// `auto_plan` 的手写名字必须在**建任何东西之前**被挡住：两类实测过的静默失败
-    /// ——`remove-enumerated-module` 对不存在的插件是 no-op（`retain` 找不到就报
-    /// 「无变化」），新增外供会把不存在的物品**原样写进文档**、自动规划
-    /// 照常报「成功」。两者都会让调用方以为配置生效了，所以这里必须报错并给候选。
-    #[test]
-    fn auto_plan_rejects_unknown_names_before_creating_anything() {
-        let entry = |kind: &str, name: &str, localized: &str| IndexEntry {
-            kind: kind.to_string(),
-            name: name.to_string(),
-            localized_name: localized.to_string(),
-            ..Default::default()
-        };
-        let index = CatalogIndex {
-            processes: vec![],
-            context_id: "c".to_string(),
-            qualities: vec!["normal".to_string()],
-            names: Default::default(),
-            entries: vec![
-                entry("item", "iron-plate", "铁板"),
-                entry("module", "speed-module-3", "速度插件 3"),
-                entry("beacon", "beacon", "插件塔"),
-                entry("fluid", "water", "水"),
-            ],
-        };
-        let module = |id: &str| IdWithQuality::new(id, "normal");
-        let params = |modules: Option<AutoPlanModules>,
-                      beacons: Vec<AutoPlanBeacon>,
-                      inputs: Vec<AutoPlanExternalInput>| AutoPlanParams {
-            targets: vec![AutoPlanTarget {
-                item: "iron-plate".to_string(),
-                quality: None,
-                temperature: None,
-                amount: 1.0,
-            }],
-            project_name: None,
-            factory_name: None,
-            planet: None,
-            major_quality: None,
-            modules,
-            beacons,
-            external_inputs: inputs,
-            context_id: None,
-            request_id: None,
-        };
-        let fluid = |name: &str| DualVar::Fluid {
-            name: name.to_string(),
-            temperature: [15.into(); 2],
-        };
-        let exclude = |ids: &[&str]| {
-            Some(AutoPlanModules {
-                best: false,
-                quality: None,
-                exclude: ids.iter().map(|id| module(id)).collect(),
-            })
-        };
-
-        // 合法名字全部通过：包括「索引里的模块既是 item 也是 module」的两种 kind，
-        // 以及没有原型的虚拟流（电）。
-        assert!(
-            validate_auto_plan_names(
-                &index,
-                &params(
-                    exclude(&["speed-module-3"]),
-                    vec![AutoPlanBeacon {
-                        beacon: module("beacon"),
-                        count: None,
-                        share: None,
-                        modules: vec![AutoPlanBeaconModule {
-                            module: module("speed-module-3"),
-                            count: None,
-                        }],
-                    }],
-                    vec![
-                        AutoPlanExternalInput {
-                            flow: DualVar::Item(module("iron-plate")),
-                            penalty: None,
-                        },
-                        AutoPlanExternalInput {
-                            flow: fluid("water"),
-                            penalty: None,
-                        },
-                        AutoPlanExternalInput {
-                            flow: DualVar::Electricity,
-                            penalty: None,
-                        },
-                    ],
-                )
-            )
-            .is_ok()
-        );
-
-        // 剔除一个不存在的插件 → 报错，并把正确名字当候选给出来。
-        let error = validate_auto_plan_names(
-            &index,
-            &params(exclude(&["speed-module-99"]), Vec::new(), Vec::new()),
-        )
-        .unwrap_err();
-        assert!(error.contains("speed-module-3"), "{error}");
-        assert!(error.contains("要剔除的插件"), "{error}");
-        // 外部输入写错物品 → 报错（否则垃圾会被原样写进文档）。
-        let error = validate_auto_plan_names(
-            &index,
-            &params(
-                None,
-                Vec::new(),
-                vec![AutoPlanExternalInput {
-                    flow: DualVar::Item(module("iron-plte")),
-                    penalty: None,
-                }],
-            ),
-        )
-        .unwrap_err();
-        assert!(error.contains("iron-plate"), "{error}");
-        assert!(error.contains("外部输入物品"), "{error}");
-        // 外部输入写错流体。
-        let error = validate_auto_plan_names(
-            &index,
-            &params(
-                None,
-                Vec::new(),
-                vec![AutoPlanExternalInput {
-                    flow: fluid("watter"),
-                    penalty: None,
-                }],
-            ),
-        )
-        .unwrap_err();
-        assert!(error.contains("water"), "{error}");
-        // 插件塔写错。
-        let error = validate_auto_plan_names(
-            &index,
-            &params(
-                None,
-                vec![AutoPlanBeacon {
-                    beacon: module("beacon-99"),
-                    count: None,
-                    share: None,
-                    modules: Vec::new(),
-                }],
-                Vec::new(),
-            ),
-        )
-        .unwrap_err();
-        assert!(error.contains("插件塔"), "{error}");
-        // 完全不着边际的名字 → 提示去查名字（不许猜一个相近的原型）。
-        let error = validate_auto_plan_names(
-            &index,
-            &params(exclude(&["zzzzzzzz"]), Vec::new(), Vec::new()),
-        )
-        .unwrap_err();
-        assert!(error.contains("localized_names"), "{error}");
+        let resolved =
+            resolve_auto_plan_targets(&index, &store, &[target("steam", None, None)]).unwrap();
+        assert_eq!(resolved[0].0, fluid([15, 500]));
+        for invalid in [
+            target("steam", Some([500, 15]), None),
+            target("steam", Some([15, 500]), Some("legendary")),
+            target("iron-plate", Some([1, 2]), None),
+        ] {
+            assert!(resolve_auto_plan_targets(&index, &store, &[invalid]).is_err());
+        }
     }
 
     /// `--mcp-bind` 解析：默认/`localhost` → 回环；本机 IP → 该 IP 进 Host 白名单；
@@ -3516,6 +3316,9 @@ mod tests {
             serde_json::json!({"project":1,"target":{"universe":3},"mechanic":9,"recompute":true}),
         )
         .unwrap();
-        assert_eq!(params.target, Some(AnalysisScope::Universe(metatorio_runtime::UniverseId(3))));
+        assert_eq!(
+            params.target,
+            Some(AnalysisScope::Universe(metatorio_runtime::UniverseId(3)))
+        );
     }
 }
