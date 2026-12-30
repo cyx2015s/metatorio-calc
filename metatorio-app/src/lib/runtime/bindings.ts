@@ -3798,8 +3798,6 @@ export type ProductionPreview_Deserialize = {
 	expansion: UnitExpansion_Deserialize,
 	/**  A provider can require heat even when placement was relaxed. */
 	site?: ProcessSite_Deserialize | null,
-	/**  Gross ports which net quantities alone cannot reconstruct. */
-	returns: ([DualVar_Deserialize, number | null, number | null])[],
 };
 
 /**
@@ -3812,8 +3810,6 @@ export type ProductionPreview_Serialize = {
 	expansion: UnitExpansion_Serialize,
 	/**  A provider can require heat even when placement was relaxed. */
 	site: ProcessSite_Serialize | null,
-	/**  Gross ports which net quantities alone cannot reconstruct. */
-	returns: ([DualVar_Serialize, number | null, number | null])[],
 };
 
 export type ProductionRow = ProductionRow_Serialize | ProductionRow_Deserialize;
@@ -5410,6 +5406,8 @@ export type UnitExpansion_Deserialize = {
 	 *  a diagnostic. An unfinished selection can still be edited.
 	 */
 	flows?: ([Location | null, DualVar_Deserialize, number | null])[] | null,
+	/**  Same-site gross input and output, including ports absent from the net column. */
+	returns: ([DualVar_Deserialize, number | null, number | null])[],
 	error?: string | null,
 	solar_balance?: SolarBalance | null,
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */
@@ -5423,6 +5421,8 @@ export type UnitExpansion_Serialize = {
 	 *  a diagnostic. An unfinished selection can still be edited.
 	 */
 	flows: ([Location | null, DualVar_Serialize, number | null])[] | null,
+	/**  Same-site gross input and output, including ports absent from the net column. */
+	returns?: ([DualVar_Serialize, number | null, number | null])[],
 	error?: string,
 	solar_balance?: SolarBalance,
 	/**  A saved channel is dormant on this device. Absent on an unrestricted loadout. */

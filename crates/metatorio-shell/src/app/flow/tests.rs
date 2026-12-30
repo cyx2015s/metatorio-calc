@@ -222,7 +222,7 @@ async fn process_preview_reads_the_pinned_key_with_gross_returns_before_any_row_
             .unwrap()
             .contains(&(None, DualVar::Heat, -3000.))
     );
-    assert_eq!(rated.returns, cycle.returns);
+    assert_eq!(rated.expansion.returns, cycle.returns);
     assert_eq!(rated.configuration.machine.unwrap(), cycle.machine);
     assert_eq!(
         before,

@@ -15,8 +15,8 @@ use crate::mechanic::{
 };
 use crate::prim_var::{ExpandedVariable, Expansion, Flow};
 use crate::quality::calc_quality_distribution;
-pub use crate::temp_flow::PhysicalFlows;
 use crate::temp_flow::{ActivityFlow, Balance, FlowSink};
+pub use crate::temp_flow::{PhysicalFlows, PreviewFlows};
 use crate::{NORMAL_QUALITY, Temperature};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore, SciencePack};
 use metatorio_data::types::{BoilerMode, Effect, EnergyAmount, EnergySource, Ingredient, Product};
@@ -54,7 +54,7 @@ pub fn expand_components<'a, C>(
     expansion
 }
 
-/// Expand a preview or pricing probe without allocating a one-row batch.
+/// Expand a solver column or pricing probe without allocating a one-row batch.
 #[inline]
 pub fn expand_one<C>(
     config: C,
@@ -492,6 +492,14 @@ impl Operation for operands::Recipe<'_> {
 
 pub fn port_flows(mechanic: &LocalActivity, ctx: &Context) -> Option<[Flow; 2]> {
     port_flows_components(mechanic.components(), ctx)
+}
+
+/// The exact solver column and its bidirectional ports in one expansion.
+pub fn preview_flows_components(
+    fields: MechanicComponents<'_>,
+    ctx: &Context,
+) -> Option<PreviewFlows> {
+    Some(expand_row(fields, ctx)?.0)
 }
 
 /// Gross inputs (negative) and outputs (positive), including fuel, returned

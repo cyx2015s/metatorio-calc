@@ -9,7 +9,7 @@ use crate::{
 };
 use metatorio_core::{
     Context, DualVar, GameState, Location,
-    expand::{expand_one, solar_balance_components},
+    expand::{preview_flows_components, solar_balance_components},
 };
 use metatorio_data::store::PrototypeStore;
 use std::collections::HashMap;
@@ -33,6 +33,9 @@ pub struct UnitExpansion {
     /// None means no physical column. A validation failure also carries
     /// a diagnostic. An unfinished selection can still be edited.
     pub flows: Option<MechanicColumn>,
+    /// Same-site gross input and output, including ports absent from the net column.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub returns: Vec<(DualVar, f64, f64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +89,7 @@ impl<'a> PreviewRows<'a> {
     fn expand(&mut self, row: ReadRow<'a>) -> UnitExpansion {
         let mut result = UnitExpansion {
             flows: None,
+            returns: Vec::new(),
             error: None,
             solar_balance: None,
             reception: None,
@@ -106,12 +110,20 @@ impl<'a> PreviewRows<'a> {
                 let ctx = Context::new(self.store, game);
                 result.solar_balance = solar_balance_components(&ctx, fields);
                 result.reception = fields.restricted_reception(self.store);
-                result.flows = expand_one(row.id, fields, &ctx).map(|v| {
-                    v.flow
+                if let Some(column) = preview_flows_components(fields, &ctx) {
+                    result.flows = Some(
+                        column
+                            .net
+                            .into_iter()
+                            .map(|(flow, rate)| (row.location.cloned(), flow, rate))
+                            .collect(),
+                    );
+                    result.returns = column
+                        .returns
                         .into_iter()
-                        .map(|(flow, rate)| (row.location.cloned(), flow, rate))
-                        .collect()
-                });
+                        .map(|(key, [input, output])| (key, input, output))
+                        .collect();
+                }
             }
             ReadContent::Cargo(direction, item) => {
                 let transport = || {
@@ -133,9 +145,15 @@ impl<'a> PreviewRows<'a> {
             }
         }
         if let Some(flows) = &mut result.flows {
-            if flows.iter().any(|(_, _, rate)| !rate.is_finite()) {
+            if flows.iter().any(|(_, _, rate)| !rate.is_finite())
+                || result
+                    .returns
+                    .iter()
+                    .any(|(_, input, output)| !input.is_finite() || !output.is_finite())
+            {
                 result.error = Some("机制的单位流量不是有限数".into());
                 result.flows = None;
+                result.returns.clear();
             } else {
                 flows.retain(|(_, _, rate)| *rate != 0.);
             }

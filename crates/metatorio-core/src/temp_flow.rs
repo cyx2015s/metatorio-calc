@@ -1,7 +1,10 @@
-//! Collect the same signed physical events either into a compact solver
-//! column or into separate delivery ports. Only the latter materializes
-//! both maps. Item traffic is counted before any catalyst is cancelled.
-use crate::{dual_var::DualVar, prim_var::Flow, process::FrozenProcess};
+//! Collect the same signed physical events for solving, previews or delivery.
+//! Only delivery needs both complete maps of signed ports.
+use crate::{
+    dual_var::DualVar,
+    prim_var::{AIndexMap, Flow},
+    process::FrozenProcess,
+};
 
 pub(crate) trait FlowSink {
     fn add(&mut self, key: DualVar, amount: f64);
@@ -38,7 +41,7 @@ impl FlowSink for Flow {
     }
 }
 
-/// Both sinks can start with an already compiled operation. A stored net
+/// Each sink can start with an already compiled operation. A stored net
 /// coefficient alone is insufficient to reconstruct a returned ingredient.
 pub(crate) trait ActivityFlow: FlowSink + Default {
     fn process(mode: &FrozenProcess) -> Self;
@@ -71,6 +74,59 @@ impl FlowSink for Balance {
     fn scale(&mut self, factor: f64) {
         self.net.scale(factor);
         self.items_per_second *= factor.abs();
+    }
+}
+
+/// Editor-only column. Until a resource changes direction its net rate
+/// is its entire gross rate. Never derive a small return by subtraction.
+#[derive(Debug, Default)]
+pub struct PreviewFlows {
+    pub net: Flow,
+    /// Only bidirectional resources, with `[negative input, positive output]`.
+    pub returns: AIndexMap<DualVar, [f64; 2]>,
+}
+
+impl ActivityFlow for PreviewFlows {
+    fn process(mode: &FrozenProcess) -> Self {
+        Self {
+            net: mode.net().clone(),
+            returns: mode
+                .returns()
+                .iter()
+                .map(|(key, input, output)| (key.clone(), [*input, *output]))
+                .collect(),
+        }
+    }
+}
+
+impl FlowSink for PreviewFlows {
+    fn add(&mut self, key: DualVar, amount: f64) {
+        if amount == 0. {
+            return;
+        }
+        if let Some(sides) = self.returns.get_mut(&key) {
+            sides[usize::from(amount > 0.)] += amount;
+        } else if let Some(&prior) = self.net.get(&key) {
+            if prior < 0. && amount > 0. {
+                self.returns.insert(key.clone(), [prior, amount]);
+            } else if prior > 0. && amount < 0. {
+                self.returns.insert(key.clone(), [amount, prior]);
+            }
+        }
+        // Use the same event order, rounding, removal and reinsertion as Balance.
+        self.net.add(key, amount);
+    }
+
+    fn scale(&mut self, factor: f64) {
+        self.net.scale(factor);
+        self.returns.retain(|_, sides| {
+            sides[0] *= factor;
+            sides[1] *= factor;
+            if factor < 0. {
+                sides.swap(0, 1);
+            }
+            sides[0] != 0. && sides[1] != 0.
+        });
     }
 }
 

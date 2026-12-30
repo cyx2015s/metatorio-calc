@@ -202,10 +202,20 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
 #[tokio::test]
 async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() {
     let store = PrototypeStore::load(&json!({
-        "item":{"die":{},"sample":{}},
-        "assembling-machine":{"press":{"crafting_speed":1,"energy_source":{"type":"void"}}},
+        "item":{"die":{},"sample":{},
+            "cell":{"fuel_categories":["chemical"],"fuel_value":"60kJ","burnt_result":"case"},
+            "case":{}},
+        "assembling-machine":{
+            "press":{"crafting_speed":1,"energy_source":{"type":"void"}},
+            "charger":{"crafting_speed":1,"energy_usage":"60kW","crafting_categories":["crafting"],
+                "energy_source":{"type":"burner","fuel_categories":["chemical"],
+                    "fuel_inventory_size":1,"burnt_inventory_size":1,"effectivity":1}}},
         "recipe":{"trace":{"energy_required":2e12,"ingredients":[],
                    "results":[{"type":"item","name":"sample","amount":1}]},
+                  "refill":{"energy_required":1,
+            "ingredients":[{"type":"item","name":"case","amount":1},{"type":"item","name":"sample","amount":1}],
+            "results":[{"type":"item","name":"cell","amount":1},
+                       {"type":"item","name":"case","amount":1,"independent_probability":0.1}]},
                   "loop":{"energy_required":1,
             "ingredients":[{"type":"item","name":"die","amount":1}],
             "results":[{"type":"item","name":"die","amount":1}]}}
@@ -213,13 +223,17 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
     .unwrap();
     let cycle = json!({"type":"recipe","recipe":IdWithQuality::from("loop"),"machine":IdWithQuality::from("press")});
     let trace = json!({"type":"recipe","recipe":IdWithQuality::from("trace"),"machine":IdWithQuality::from("press")});
+    let refill = json!({"type":"recipe","recipe":IdWithQuality::from("refill"),
+        "machine":IdWithQuality::from("charger"),"fuel":{"kind":"item","item":IdWithQuality::from("cell")}});
     let draft = json!({"type":"fluid-heat"});
     let here =
         |mechanic: &Value| json!({"type":"local","location":Location::Space,"mechanic":mechanic});
     let input = json!({"projects":[{
         "id":1,"context_id":"demo","settings":{"all_accessible":true},
-        "factories":[{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft},{"id":9,"mechanic":trace}]}],
-        "universes":[{"id":3,"mechanics":[{"id":7,"mechanic":here(&cycle)},{"id":8,"mechanic":here(&draft)},{"id":9,"mechanic":here(&trace)}]}]
+        "factories":[{"id":2,"mechanics":[{"id":7,"mechanic":cycle},{"id":8,"mechanic":draft},
+            {"id":9,"mechanic":trace},{"id":10,"mechanic":refill}]}],
+        "universes":[{"id":3,"mechanics":[{"id":7,"mechanic":here(&cycle)},{"id":8,"mechanic":here(&draft)},
+            {"id":9,"mechanic":here(&trace)},{"id":10,"mechanic":here(&refill)}]}]
     }]});
     let mut runtime = Runtime::from_document(serde_json::from_value(input).unwrap()).unwrap();
     runtime.install_context("demo".into(), store).unwrap();
@@ -233,7 +247,12 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
         let zero = request(0, 7).await.unwrap();
         let unfinished = request(1, 8).await.unwrap();
         let trace = request(2, 9).await.unwrap();
+        let refill = request(3, 10).await.unwrap();
         assert_eq!(zero.expansion.flows, Some(MechanicColumn::new()));
+        assert_eq!(
+            zero.expansion.returns,
+            [(DualVar::Item("die".into()), -1., 1.)]
+        );
         assert!(zero.expansion.error.is_none());
         assert!(unfinished.expansion.flows.is_none() && unfinished.expansion.error.is_none());
         assert!(request(0, 8).await.is_err());
@@ -242,21 +261,51 @@ async fn empty_net_column_is_distinct_from_a_missing_operation_in_both_scopes() 
         assert_eq!(
             trace.expansion.flows,
             Some(vec![(
-                expected_location,
+                expected_location.clone(),
                 DualVar::Item("sample".into()),
                 5e-13
             )])
         );
+        // The charger burns exactly the cell it produces. The sample is the
+        // only net input and the expected case return is 0.1/s. Subtracting
+        // already-rounded gross rates 1.1 - 1.0 would alter the net column.
+        let case = DualVar::Item("case".into());
+        let net = refill.expansion.flows.as_ref().unwrap();
+        assert_eq!(net.len(), 2);
+        assert!(net.contains(&(
+            expected_location.clone(),
+            DualVar::Item("sample".into()),
+            -1.
+        )));
+        assert!(net.contains(&(expected_location, case.clone(), 0.1)));
+        let ports = &refill.expansion.returns;
+        assert_eq!(ports.len(), 2);
+        assert!(ports.contains(&(case, -1., 1.1)));
+        assert!(ports.contains(&(DualVar::Item("cell".into()), -1., 1.)));
         let values = mechanic_preview_batch(
             &host,
             at(&host, scope, 0),
-            vec![(0, MechanicId(7)), (1, MechanicId(8)), (2, MechanicId(9))],
+            vec![
+                (0, MechanicId(7)),
+                (1, MechanicId(8)),
+                (2, MechanicId(9)),
+                (3, MechanicId(10)),
+            ],
         )
         .await
         .unwrap();
-        assert_eq!(values, [Some(zero), Some(unfinished), Some(trace)]);
+        assert_eq!(
+            values,
+            [Some(zero), Some(unfinished), Some(trace), Some(refill)]
+        );
         assert_eq!(json!(values[0])["flows"], json!([]));
+        assert_eq!(
+            json!(values[0])["returns"],
+            json!([[DualVar::Item("die".into()), -1., 1.]])
+        );
         assert_eq!(json!(values[1])["flows"], Value::Null);
+        assert!(json!(values[1]).get("returns").is_none());
+        assert!(json!(values[2]).get("returns").is_none());
         let task = host
             .state()
             .runtime

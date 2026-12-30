@@ -310,7 +310,10 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         {"id":5, "enabled":false, "mechanic":local},
         {"id":6, "mechanic":{"type":"rocket-export","location":planet,"item":item}},
         {"id":7, "mechanic":{"type":"orbital-drop","location":planet,"item":item}},
-        {"id":8, "mechanic":{"type":"orbital-drop","location":{"kind":"space"},"item":item}}
+        {"id":8, "mechanic":{"type":"orbital-drop","location":{"kind":"space"},"item":item}},
+        {"id":9, "mechanic":{"type":"local","location":planet,"mechanic":{"type":"recipe",
+            "machine":IdWithQuality::from("centrifuge"),
+            "recipe":IdWithQuality::from("kovarex-enrichment-process")}}}
     ]);
     let projects = serde_json::from_value(json!([{
         "id":1, "context_id":"asset",
@@ -354,7 +357,7 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
             .collect::<Vec<_>>()
     );
     let guard = state.runtime.lock().unwrap().edit_guard(project).unwrap();
-    assert_eq!(full.mechanics.len(), 4);
+    assert_eq!(full.mechanics.len(), 5);
     assert!(full.mechanics[0].expansion.solar_balance.is_some());
     assert!(
         full.mechanics[1..3]
@@ -363,6 +366,25 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
                 && r.expansion.flows.as_ref().is_some_and(|v| !v.is_empty()))
     );
     assert!(full.mechanics[3].expansion.error.is_some());
+    // One normal centrifuge runs one enrichment cycle per minute. The two
+    // uranium grades have opposite net signs and both circulate through it.
+    let enrichment = &full.mechanics[4].expansion;
+    assert_eq!(enrichment.returns.len(), 2);
+    for (isotope, consumed, produced) in [("uranium-235", 40., 41.), ("uranium-238", 5., 2.)] {
+        let key = DualVar::Item(isotope.into());
+        let (_, input, output) = enrichment.returns.iter().find(|(k, ..)| k == &key).unwrap();
+        let (site, _, net) = enrichment
+            .flows
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|(_, k, _)| k == &key)
+            .unwrap();
+        assert_eq!(json!(site), planet);
+        assert!((60. * input + consumed).abs() < 1e-12);
+        assert!((60. * output - produced).abs() < 1e-12);
+        assert!((60. * net - (produced - consumed)).abs() < 1e-12);
+    }
     let table = payload(
         mcp.get_planning_state(params(json!({"project":1,"target":{"universe":4}})))
             .await
@@ -385,6 +407,13 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         assert_eq!(response["mechanic"]["id"], expected.id.0);
         assert_eq!(response["mechanic"]["enabled"], index != 0);
         assert_eq!(response["mechanic"], rows[index]);
+        if !expected.expansion.returns.is_empty() {
+            assert_eq!(response["returns"], json!(expected.expansion.returns));
+            assert_eq!(
+                response["page"]["totals"]["returns"],
+                expected.expansion.returns.len()
+            );
+        }
         let expansion = &response["expansion"];
         if let Some(error) = &expected.expansion.error {
             assert_eq!(expansion["error"], *error);

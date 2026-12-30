@@ -30,7 +30,7 @@
     {#if result.expansion.error}
       <span role="status">尚需调整 · {result.expansion.error}</span>
     {:else if result.expansion.flows}
-      <UnitRates site={result.site} flows={result.expansion.flows} returns={result.returns} />
+      <UnitRates site={result.site} flows={result.expansion.flows} returns={result.expansion.returns} />
     {:else}
       <span>配置尚未产生生产列，可继续补充字段。</span>
     {/if}

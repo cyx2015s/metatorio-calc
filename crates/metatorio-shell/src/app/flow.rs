@@ -306,8 +306,6 @@ pub struct ProductionPreview {
     pub expansion: UnitExpansion,
     /// A provider can require heat even when placement was relaxed.
     pub site: Option<ProcessSite>,
-    /// Gross ports which net quantities alone cannot reconstruct.
-    pub returns: Vec<(DualVar, f64, f64)>,
 }
 
 impl ProductionPreview {
@@ -323,7 +321,6 @@ impl ProductionPreview {
             controls: None,
             expansion,
             site: None,
-            returns: vec![],
         };
         if let ReadContent::Local(row) = content {
             if let Some(key) = row.process {
@@ -332,7 +329,6 @@ impl ProductionPreview {
                 if result.expansion.error.is_none() {
                     let mode = key.get(store)?;
                     result.site = Some(scope.process_site(store, mode, location)?);
-                    result.returns = mode.returns().to_vec();
                 }
             } else if row.machine.is_some() {
                 result.controls = Some(DeviceControls::for_row(store, row));

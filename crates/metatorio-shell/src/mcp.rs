@@ -362,7 +362,8 @@ impl MetatorioMcp {
         字段名清单、单行内的配置和表达式项保持完整。  \
         单独给 `forms=true` 分页读取模板。components 包含所有配置槽。selectors 按序列出可选引用，required_selection 为必选项。\
         mechanic 也可为 {\"template\":{\"kind\":\"plant\",\"fields\":[]}}，宇宙工厂须同层提供 location。依照 add-mechanic 规则试配，\
-        不插入行、不求解。返回 configuration、controls 和 expansion。工作点另含 site、returns，返还行是 [流, 负输入, 正输出]。\
+        不插入行、不求解。返回 configuration、controls 和 expansion。工作点另含 site。\
+        试配和已保存的本地机制都用 returns 单独分页列出同时输入和产出的流，每项为 [流, 负输入, 正输出]，净额为零也保留。\
         `picker` 需要 project、target、mechanic。模板可用空 fields 查第一个选择器，或携已选字段查后续候选。\
         用 picker={\"prototype\":\"item\"} 查询种子等，prototype 对应 selector.role。模板查询不创建行。\
         查 picker={\"prototype\":\"process\"} 时 options.choices 列出已安装的完整选项，select 的 value 用其中的 process 原键。\
@@ -2230,11 +2231,13 @@ fn production_detail(
         ("expansion".into(), expansion),
         ("rate_note".into(), json!(PREVIEW_RATES)),
     ]);
-    if let Some(site) = detail.site {
-        let mut ports = detail.returns;
+    if detail.site.is_some() || !preview.returns.is_empty() {
+        let mut ports = preview.returns;
         report.trim(&mut ports, "returns", page);
-        value.insert("site".into(), json!(site));
         value.insert("returns".into(), json!(ports));
+    }
+    if let Some(site) = detail.site {
+        value.insert("site".into(), json!(site));
     }
     (detail.configuration, value)
 }

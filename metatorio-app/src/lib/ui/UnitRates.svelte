@@ -4,8 +4,10 @@
   import type { ProductionPreview_Serialize as Preview } from "$lib/runtime/bindings";
   import FlowRef from "./FlowRef.svelte";
 
-  let { site, flows, returns, nominal = false }: Pick<Preview, "site" | "returns"> & {
+  let { site, flows, returns = [], nominal = false }: {
+    site: Preview["site"];
     flows: NonNullable<Preview["expansion"]["flows"]>;
+    returns?: Preview["expansion"]["returns"];
     nominal?: boolean;
   } = $props();
 </script>
@@ -47,7 +49,8 @@
     <div>
       <FlowRef {flow} size={18} />
       {#if input !== null && input < 0 && output !== null && output > 0}
-        <span class="mono">输入 {-input}/s · 返还 {output}/s</span>
+        {@const unit = isEnergyFlow(flow) ? " W" : "/s"}
+        <span class="mono">输入 {-input}{unit} · 返还 {output}{unit}</span>
       {:else}
         <span role="alert">无效返还流量</span>
       {/if}

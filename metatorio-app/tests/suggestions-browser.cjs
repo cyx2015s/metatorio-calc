@@ -60,8 +60,8 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         window.trials.push(structuredClone(args));
         const t=args.template.fields[2]['set-temperature'].input;
         if (t===500) await new Promise(resolve => window.releaseTrial = resolve);
-        return {configuration:engine('rare'), expansion:{flows:[[null,'Electricity',t===500?9999:25]]},controls:null,
-          site:null, returns:[[{Item:q('iron-plate')},-2,2]]};
+        return {configuration:engine('rare'), controls:null, site:null, expansion:{
+          flows:[[null,'Electricity',t===500?9999:25]], returns:[[{Item:q('iron-plate')},-2,2]]}};
       }
       if (cmd === 'dispatch' && args.message.action?.action?.['add-mechanic']) {
         const {message, expected} = JSON.parse(JSON.stringify(args));

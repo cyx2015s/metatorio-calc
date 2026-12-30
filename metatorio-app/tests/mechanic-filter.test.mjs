@@ -188,7 +188,7 @@ test('located pages keep solar and locations; a bad or missing row fails indepen
     return calls.length === 1 ? [
       good(8), null, good(44), {...good(11),error:'禁用设备'},
       {...good(12),flows:[[null, 'Heat', 2]]},
-      {id:13,flows:[],solar_balance:null,error:null},
+      {id:13,flows:[],returns:[[fluid('water',15),-2,2]],solar_balance:null,error:null},
     ] : rows.map(([,id]) => good(id));
   });
   const cache = new MechanicFlowCache();
@@ -197,6 +197,7 @@ test('located pages keep solar and locations; a bad or missing row fails indepen
   assert.deepEqual(ok.value.flows, [{...transfer[0],amount:-1},{...transfer[1],amount:1}]);
   assert.deepEqual(ok.value.solar, solar);
   assert.deepEqual(empty.value.flows, []);
+  assert.deepEqual(empty.value.returns, [[fluid('water',15),-2,2]]);
   assert.equal(empty.value.solar, null);
   assert.match(missing.reason.message, /机制不存在/);
   assert.match(wrong.reason.message, /不匹配/);
@@ -222,21 +223,34 @@ test('same numeric IDs never batch across worlds, catalogs or kinds and every lo
   await assert.rejects(pages.get(base,3,1),/地点/);
 });
 
-test('an unfinished selection, a zero net activity and a trace port remain distinct in the cache', async () => {
+test('cached returns survive unrelated edits without changing net filters or the next selection', async () => {
   const tiny = 5e-13;
+  const die = item('die','rare');
   const batches = [];
-  const pages = new MechanicFlowPages(async (scope, rows) => {
+  const pages = new MechanicFlowPages(async ({revision}, rows) => {
     batches.push(rows);
-    return rows.map(([,id]) => ({id,flows:id===1 ? null : id===2 ? [] : [[null,'Heat',tiny]]}));
+    return rows.map(([,id]) => {
+      if (id === 1) return {id,flows:null};
+      if (id === 2) return revision < 5 ? {id,flows:[],returns:[[die,-2,2]]} : {id,flows:[[null,die,-1]]};
+      return {id,flows:[[null,'Heat',tiny]],returns:[['Heat',-1,1+tiny]]};
+    });
   });
   const cache = new MechanicFlowCache();
-  const read = id => cache.get(String(id),'draft',() => pages.get(request(1,2,3),id-1,id),3);
-  for (let pass=0;pass<2;pass++) {
-    const [draft, empty, trace] = await Promise.all([1,2,3].map(read));
+  const read = (id, revision, config = 'draft') =>
+    cache.get(String(id),config,() => pages.get(request(1,2,revision),id-1,id),revision);
+  for (const revision of [3,4]) {
+    const [draft, empty, trace] = await Promise.all([1,2,3].map(id => read(id,revision)));
     assert.equal(draft.flows,null);
     assert.deepEqual(empty.flows,[]);
+    assert.deepEqual(empty.returns,[[die,-2,2]]);
+    assert.equal(matchesMechanic(empty.flows,{flow:die},null),false);
     assert.deepEqual(trace.flows,[{flow:'Heat',amount:tiny}]);
+    assert.deepEqual(trace.returns,[['Heat',-1,1+tiny]]);
+    assert.equal(matchesMechanic(trace.flows,{flow:'Heat'},null),false);
     assert.equal(matchesMechanic(trace.flows,null,{flow:'Heat'}),true);
   }
-  assert.equal(batches.length,1);
+  const changed = await read(2,5,'replacement');
+  assert.equal(changed.returns,undefined);
+  assert.equal(matchesMechanic(changed.flows,{flow:die},null),true);
+  assert.deepEqual(batches, [[[0,1],[1,2],[2,3]], [[1,2]]]);
 });

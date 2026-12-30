@@ -1,5 +1,5 @@
 import type { DualVar, LocatedDualVar, Location, ModuleReception, SolarBalance } from './runtime/types';
-import { MECHANIC_FLOW_BATCH_LIMIT as FLOW_PAGE_SIZE } from './runtime/bindings.ts';
+import { MECHANIC_FLOW_BATCH_LIMIT as FLOW_PAGE_SIZE, type UnitExpansion_Serialize } from './runtime/bindings.ts';
 import { locationKey } from './mechanics/located.ts';
 
 export interface ExpandedFlow { location?: Location; flow: DualVar; amount: number }
@@ -82,8 +82,10 @@ export { FLOW_PAGE_SIZE };
 type LoadPage = typeof import('./runtime/client').mechanicPreviewBatch;
 type Request = Parameters<LoadPage>[0];
 type Page = { rows: Parameters<LoadPage>[1]; result: ReturnType<LoadPage> };
+export type ReturnedFlows = NonNullable<UnitExpansion_Serialize['returns']>;
 export interface RowPreview {
   flows: ExpandedFlow[] | null;
+  returns?: ReturnedFlows;
   solar: SolarBalance | null;
   reception?: ModuleReception;
 }
@@ -142,6 +144,8 @@ export class MechanicFlowPages {
       if (!location) throw Error('宇宙工厂缺少地点');
       return {...located({ location, flow }), amount};
     });
-    return {flows, solar:row.solar_balance ?? null, reception:row.reception};
+    const preview: RowPreview = {flows, solar:row.solar_balance ?? null, reception:row.reception};
+    if (row.returns?.length) preview.returns = row.returns;
+    return preview;
   }
 }

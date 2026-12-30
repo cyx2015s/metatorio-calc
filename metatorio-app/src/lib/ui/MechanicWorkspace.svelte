@@ -112,7 +112,7 @@
       environmentKey,
       localize: (kind, name) => runtime.localizedName(kind, name),
     };
-  }, entry => actions!.loadFlow(entry));
+  }, entry => runtime.loadMechanicPreview(address!, entry));
   let prevWorkspaceScope = untrack(() => scope);
   let lastTraceSeq = 0;
   let lastFocusSeq = 0;

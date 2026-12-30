@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 import type { MechanicEntry } from '../runtime/types';
-import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } from '../mechanic-filter';
+import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter, type ReturnedFlows, type RowPreview } from '../mechanic-filter';
 import { displayIndex } from './rates';
 import type { MechanicSolutionMap } from './workspace';
 import { normalizeSearch } from '../rich-text';
@@ -67,24 +67,30 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
   return parts;
 }
 
-const emptyIndex: ReadonlyMap<number, ExpandedFlow[]> = new Map();
+const emptyIndex = {
+  flows: new Map<number, ExpandedFlow[]>(),
+  returns: new Map<number, ReturnedFlows>(),
+};
 
 /** Shared query and expansion state; the workspace owns its reactive lifecycle. */
 export class MechanicWorkspaceState {
   private filters = $state<{input: FlowFilter | null; output: FlowFilter | null}>({input: null, output: null});
   textQuery = $state('');
   private previews = $state.raw(emptyIndex);
+  // Gross rates are per unit at the row's own location, independent of its solved load.
+  get returns(): ReadonlyMap<number, ReturnedFlows> { return this.previews.returns; }
   readonly index = $derived.by(() => {
-    if (!this.previews.size) return this.previews;
+    const { flows } = this.previews;
+    if (!flows.size) return flows;
     const { entries, solutions } = this.source();
-    return displayIndex(this.previews, entries, solutions);
+    return displayIndex(flows, entries, solutions);
   });
   failures = $state.raw<number[]>([]);
   noColumnCount = $state(0);
   completed = $state(0);
   retry = $state(0);
   private source: () => MechanicWorkspaceSource;
-  private loadFlow: (entry: MechanicEntry) => Promise<ExpandedFlow[] | null>;
+  private loadPreview: (entry: MechanicEntry) => Promise<RowPreview>;
   private previousScope = '';
 
   get input() { return this.filters.input; }
@@ -93,9 +99,9 @@ export class MechanicWorkspaceState {
   set output(value: FlowFilter | null) { this.filters.output = value; }
 
   constructor(source: () => MechanicWorkspaceSource,
-    load: (entry: MechanicEntry) => Promise<ExpandedFlow[] | null>) {
+    load: (entry: MechanicEntry) => Promise<RowPreview>) {
     this.source = source;
-    this.loadFlow = load;
+    this.loadPreview = load;
   }
 
   syncScope() {
@@ -124,14 +130,15 @@ export class MechanicWorkspaceState {
     // only a completed index from this particular immutable document.
     this.resetIndex();
     if (!entries.length) return;
-    const index = new Map<number, ExpandedFlow[]>();
+    const flows = new Map<number, ExpandedFlow[]>();
+    let returns: Map<number, ReturnedFlows> | undefined;
     const failures: number[] = [];
     let noColumnCount = 0;
     let alive = true;
     void (async () => {
       for (let offset = 0; offset < entries.length && alive; offset += FLOW_PAGE_SIZE) {
         const batch = await Promise.allSettled(entries.slice(offset, offset + FLOW_PAGE_SIZE).map(
-          entry => untrack(() => this.loadFlow(entry)),
+          entry => untrack(() => this.loadPreview(entry)),
         ));
         if (!alive) return;
         batch.forEach((result, i) => {
@@ -139,12 +146,15 @@ export class MechanicWorkspaceState {
           // A successful null has no production column. An empty array
           // represents a column with zero net flow. Neither needs a retry.
           if (result.status === 'rejected') failures.push(id);
-          else if (result.value === null) noColumnCount++;
-          else index.set(id, result.value);
+          else if (result.value.flows === null) noColumnCount++;
+          else {
+            flows.set(id, result.value.flows);
+            if (result.value.returns) (returns ??= new Map()).set(id, result.value.returns);
+          }
         });
         this.completed = offset + batch.length;
       }
-      this.previews = index;
+      this.previews = {flows, returns: returns ?? emptyIndex.returns};
       this.failures = failures;
       this.noColumnCount = noColumnCount;
     })();

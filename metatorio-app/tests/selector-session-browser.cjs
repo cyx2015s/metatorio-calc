@@ -327,7 +327,7 @@ async function checkProcessEdits(browser, url) {
       if (command === 'preview_template') {
         game.trial = structuredClone(args);
         return {configuration:{type:'process',machine:{id:'sorter',quality:'normal'}},controls:null,
-          site:null,expansion:{flows:[[args.location,'Electricity',-500000]]},returns:[]};
+          site:null,expansion:{flows:[[args.location,'Electricity',-500000]]}};
       }
       if (command === 'process_preview') {
         game.reads.push(structuredClone(args));
