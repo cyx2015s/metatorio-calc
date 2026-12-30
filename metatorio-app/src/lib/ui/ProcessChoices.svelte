@@ -161,7 +161,7 @@
       <div class="choices">
         {#each rows as option, i (processKey(option.process))}
           {@const key = processKey(option.process)}
-          {@const selected = matches && session.key && key === processKey(session.key)}
+          {@const selected = session.key && key === processKey(session.key) && matchesProcess(option, session.machine)}
           {@const expanded = active && inspected === key}
           {@const label = previewId + "-choice-" + i}
           <div class="mode">

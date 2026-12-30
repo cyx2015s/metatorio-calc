@@ -46,14 +46,26 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     await point.waitFor();
     await button(point.locator('..'), '查看').click();
     await verify(picker.getByRole('region',{name:'单台额定工作点'}));
+    // Interrupt the first label read *after* the edit. A retry must use
+    // the same installation and must not submit a second edit.
+    await page.evaluate(() => {
+      const api = window.__TAURI_INTERNALS__, read = api.invoke;
+      api.invoke = async (command, args) => {
+        if (command !== 'process_lookup') return read(command, args);
+        api.invoke = read;
+        throw Error('模拟目录读取中断');
+      };
+    });
     await point.click();
-    await card.getByText(rated).first().waitFor();
+    await card.waitFor();
     const [saved] = await view();
     assert.equal(saved.mechanic.machine.id, 'plating-bath');
 
     // A saved rack beyond page one remains selected after reopening.
     await button(card,'更换生产方式').click();
     await waitFor(async () => await rack(picker).inputValue() === '64');
+    await waitFor(async () => (await card.getAttribute('aria-label'))?.includes('挂架 64'));
+    assert.deepEqual(await view(), [saved]);
     assert.equal(await current(picker).inputValue(),'4');
     assert.equal(await choices.count(),1);
     assert.ok(await point.isDisabled());

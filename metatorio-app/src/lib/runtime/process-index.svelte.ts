@@ -14,9 +14,8 @@ export function catalogPin({ context_id, session, stamp }: Pin): Pin {
  * Coalesce reads in one render. A new installation gets a new cache,
  * including for missing keys. Never parse the provider's id in JS. */
 export class InstalledProcesses implements ProcessIndex {
-  private readonly requested = new Set<string>();
+  private readonly status = new Map<string, "reading" | "ready">();
   private readonly waiting: Key[] = [];
-  private readonly resolved = new Set<string>();
   private options = $state.raw<Option[]>([]);
   private index = $derived.by(() => indexProcesses(this.options, this.localize));
 
@@ -30,28 +29,38 @@ export class InstalledProcesses implements ProcessIndex {
   lookup(key: Key) {
     if (!this.pin) return null;
     const id = processKey(key);
-    if (!this.requested.has(id)) {
-      this.requested.add(id);
+    if (!this.status.has(id)) {
+      this.status.set(id, "reading");
       this.waiting.push(key);
       if (this.waiting.length === 1) queueMicrotask(() => this.read());
     }
     const option = this.index.lookup(key);
-    return option ?? (this.resolved.has(id) ? undefined : null);
+    return option ?? (this.status.get(id) === "ready" ? undefined : null);
   }
 
   private async read() {
     if (!this.pin || !this.current()) return;
     const batch = this.waiting.splice(0);
     const options: Option[] = [];
+    let done = 0;
     try {
-      for (let i = 0; i < batch.length; i += 256) {
-        options.push(...await processLookup(this.pin, batch.slice(i, i + 256)));
+      while (done < batch.length) {
+        const keys = batch.slice(done, done + 256);
+        options.push(...await processLookup(this.pin, keys));
         if (!this.current()) return;
+        done += keys.length;
       }
-      for (const key of batch) this.resolved.add(processKey(key));
-      this.options = [...this.options, ...options];
     } catch (error) {
       if (this.current()) this.fail(error);
+    } finally {
+      // A failed read says nothing about the existence of those modes.
+      // Keep completed pages, release the rest for the next render or
+      // picker opening. A failed first page cannot trigger a retry loop.
+      for (const [i, key] of batch.entries()) {
+        if (i < done) this.status.set(processKey(key), "ready");
+        else this.status.delete(processKey(key));
+      }
+      if (done && this.current()) this.options = [...this.options, ...options];
     }
   }
 }

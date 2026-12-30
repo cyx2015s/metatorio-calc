@@ -23,13 +23,14 @@
   let draft = $state.raw<Draft | null>(null);
   let saving = $state(false);
   let heading = $state<HTMLElement>();
+  let controls = $state<HTMLDivElement>();
 
   // The draft buttons disappear on success or discard. Keep keyboard
   // navigation inside the dialog unless the user has already moved on.
   function finish() {
     draft = null;
     const active = document.activeElement;
-    if (active === document.body || active?.closest(".controls")?.parentElement === heading?.parentElement) {
+    if (active === document.body || controls?.contains(active)) {
       heading?.focus({preventScroll:true});
     }
   }
@@ -109,7 +110,7 @@
       {/each}
     {/if}
     {#if draft}
-      <div class="controls">
+      <div class="controls" bind:this={controls}>
         <button class="btn ghost" disabled={saving} onclick={finish}>{stale ? "重新读取" : "撤销选择"}</button>
         <button class="btn primary" disabled={blocked || !!stale || impossible || !!result.unavailable.length} onclick={apply}>应用工作点限制</button>
       </div>
