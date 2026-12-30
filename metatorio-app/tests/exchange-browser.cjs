@@ -82,7 +82,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     // Supply the wire defaults omitted by this minimal on-disk project.
     const project = window.__layoutDocument.projects[0];
     const p = doc.projects[0], f = p.factories[0];
-    const factory = {...project.factories[0], ...f, settings:{planet:null, surface:null, major_quality:'normal'},
+    const factory = {...project.factories[0], ...f, settings:{planet:null, surface:null},
       mechanics:f.mechanics.map(m => ({...m, mechanic:{modules:{modules:[],beacons:[]}, fuel:null, ...m.mechanic}}))};
     const sibling = {...factory, id:33, name:'另一工厂', targets:[], mechanics:[], external_inputs:[]};
     Object.assign(project, p, {settings:{...project.settings, ...p.settings}, factories:[factory, sibling]});

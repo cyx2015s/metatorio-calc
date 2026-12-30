@@ -7,7 +7,7 @@ import {scopeKey, solveVersions, type ScopeVersions} from './solve-versions';
 import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
-import { locationKey, universeView } from "$lib/mechanics/located";
+import { locationKey } from "$lib/mechanics/located";
 import { chooseLocation, initialLocations, planetChoices, type LocationChange } from "$lib/mechanics/universe-locations";
 import { isCargoKind } from "$lib/mechanics/presentation";
 import { InstalledProcesses, catalogPin } from "./process-index.svelte";
@@ -78,10 +78,9 @@ import type {
   ContextList,
   DispatchResult,
   FactoryContextAction,
-  FactoryDocument,
+  ProductionTable,
   FactoryId,
   UniverseId,
-  UniverseDocument,
   UniverseSolveResult,
   UniverseAction,
   Location,
@@ -354,7 +353,7 @@ class RuntimeStore {
   private sourceLists = new MechanicFlowCache<LocatedDualVar[]>(8);
   private pages = new MechanicFlowPages(mechanicPreviewBatch);
   private lastEnvironments = new Map<string, string>();
-  private flowPositions = new WeakMap<FactoryDocument['mechanics'] | UniverseDocument['mechanics'], Map<number, number>>();
+  private flowPositions = new WeakMap<ProductionTable['mechanics'], Map<number, number>>();
   private flowSettings = new WeakMap<ProjectDocument, Map<string, { stamp: string; value: string }>>();
   private implicitQuality = $state.raw<ReadonlyMap<string, number>>();
   flowRevision = $state(0);
@@ -1163,7 +1162,7 @@ class RuntimeStore {
     const actual = effectiveProject(project, factory.overrides);
     const next = JSON.stringify([stamp, mechanicFlowSettings(actual.settings),
       actual.planning?.ignore_surface_conditions ?? false,
-      'settings' in factory ? factory.settings : null,
+      factory.settings,
       cargo ? actual.settings.orbital_transport_costs : null]);
     // Scalar edits replace the project shell. Reuse an equal string once
     // per scope so a long milestone list isn't compared for every row.
@@ -1177,7 +1176,7 @@ class RuntimeStore {
   }
 
   private positionedRow(scope: ScopeAddress, id: MechanicId) {
-    const rows = this.mechanicDestination(scope)?.mechanics;
+    const rows = this.productionTable(scope)?.mechanics;
     if (!rows) return;
     let positions = this.flowPositions.get(rows);
     if (!positions) {
@@ -1588,7 +1587,7 @@ class RuntimeStore {
     order: ExternalInputId[], scope: ScopeAddress = this.requireScope(), expected = this.captureEdit(scope.project),
   ): Promise<void> {
     await reorderIds(order,
-      () => this.mechanicDestination(scope)?.external_inputs ?? [],
+      () => this.productionTable(scope)?.external_inputs ?? [],
       (input, position) => this.send(tableMessage(scope, {
         "external-input": { reorder: { input, position } },
       }), expected),
@@ -1624,23 +1623,18 @@ class RuntimeStore {
       this.selectUniverseLocation({ filter: null });
     }
   }
-  private mechanicDestination({project, target}: ScopeAddress) {
+  productionTable({project, target}: ScopeAddress) {
     const defaults = this.document?.projects.find(p => p.id === project);
     return scopeDocument(defaults ?? null, target);
-  }
-  mechanicFactory(scope: ScopeAddress) {
-    const document = this.mechanicDestination(scope);
-    if (!document) return null;
-    return "settings" in document ? document : universeView(document);
   }
   dispatchUniverse(project: ProjectId, universe: UniverseId, action: UniverseAction, expected?: EditGuard) {
     return this.send({scope:'universe', action:{project, universe, action}}, expected);
   }
 
-  /** Scope captured once; a universe projection never becomes the selected factory. */
+  /** Scope captured once; subsequent tab changes cannot redirect an edit. */
   mechanicCommands(scope: ScopeAddress = this.requireScope(), expected?: EditGuard): MechanicCommands {
     return new MechanicCommands({
-      getFactory: scope => this.mechanicDestination(scope) ?? null,
+      getFactory: scope => this.productionTable(scope) ?? null,
       universeAddLocation: () => this.universeAddLocation,
       send: async message => {
         // A recommendation may refer to a site hidden by the current
@@ -1804,17 +1798,11 @@ class RuntimeStore {
   }
 
   get selectedFactory() {
-    const project = this.selectedProject;
-    return (
-      project?.factories.find((factory) => factory.id === this.selectedFactoryId) ?? null
-    );
+    return this.selectedTarget?.factory != null ? this.selectedScope : null;
   }
 
   get selectedUniverse() {
-    const project = this.selectedProject;
-    return (
-      project?.universes?.find((universe) => universe.id === this.selectedUniverseId) ?? null
-    );
+    return this.selectedTarget?.universe != null ? this.selectedScope : null;
   }
 
   /** 绑定原型查询及其异步回执。相同 ID 重新加载后也不能复用旧设备参数。 */

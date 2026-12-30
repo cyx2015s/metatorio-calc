@@ -61,7 +61,7 @@ async function seed(page, count, withHeat = false) {
    {type:'tile-dispose',tile:'lava',item:q('iron-plate')}
   ];
   const mechanics=Array.from({length:count},(_,i)=>({id:i+1,enabled:true,mechanic:structuredClone(variants[i%variants.length])}));
-  const project={id:1,name:'布局验证',context_id:'test',settings:{time_scale:'minutes',milestones:[],recipe_productivity:[],infinite_levels:[],ignore_productivity:false,mining_productivity:0,all_accessible:true,quality_limit:'legendary'},planning:{preserve_existing_mechanics:false,alternative_count:1,machine_preferences:[],enumerate_modules:[],enumerate_beacons:[]},factories:[{id:2,name:'65 机制 · 混合品质',settings:{planet:'nauvis',surface:null,major_quality:'rare',debug:false},targets:[{id:1,flow:{Item:q('iron-plate')},amount:1}],external_inputs:[],target_expressions:[],mechanics,strict_source:true,strict_sink:true}]};
+  const project={id:1,name:'布局验证',context_id:'test',settings:{time_scale:'minutes',milestones:[],recipe_productivity:[],infinite_levels:[],ignore_productivity:false,mining_productivity:0,all_accessible:true,quality_limit:'legendary'},planning:{preserve_existing_mechanics:false,alternative_count:1,machine_preferences:[],enumerate_modules:[],enumerate_beacons:[]},factories:[{id:2,name:'65 机制 · 混合品质',settings:{planet:'nauvis',surface:null},targets:[{id:1,flow:{Item:q('iron-plate')},amount:1}],external_inputs:[],target_expressions:[],mechanics,strict_source:true,strict_sink:true}]};
   const doc={projects:[project]};
   const ctx={id:'test',name:'vanilla-2.1',created_at:0,game_version:'2.1.22',mods:[],loaded:true,groups:[],icon_root:null,active:true};
   let callbacks=new Map(),callbackId=1; const calls=[]; window.__layoutCalls=calls; window.__layoutDocument=doc;

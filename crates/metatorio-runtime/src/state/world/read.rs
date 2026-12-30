@@ -2,6 +2,7 @@
 //! edit/solve stamps always refer to the same generation. File IDs are
 //! stable across publications, entity handles are private to this view.
 use super::*;
+mod editor;
 pub(super) mod frame;
 mod project;
 mod solve;

@@ -3,11 +3,9 @@ import { reorderIds } from '../reorder.ts';
 import { captureScope, scopeMessage, type ScopeAddress } from "./scope.ts";
 import type { LaunchChoice, NewMechanic_Deserialize as NewMechanic, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
-  AppMessage, DispatchResult, FactoryDocument, Location, MechanicAction,
-  MechanicId, ModuleAction, ScopeAction, UniverseDocument,
+  AppMessage, DispatchResult, ProductionTable, Location, MechanicAction,
+  MechanicId, ModuleAction, ScopeAction,
 } from './types';
-
-type MechanicDocument = FactoryDocument | UniverseDocument;
 
 type ReferenceField = Exclude<Selector, {role: "process"}>;
 
@@ -27,7 +25,7 @@ export interface FieldChange {
 
 export interface MechanicCommandHost {
   send(message: AppMessage): Promise<DispatchResult>;
-  getFactory(scope: ScopeAddress): MechanicDocument | null;
+  getFactory(scope: ScopeAddress): ProductionTable | null;
   universeAddLocation(): Location;
 }
 

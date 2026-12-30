@@ -95,10 +95,10 @@
   let handledFocusSeq = 0;
   let unfilterAttemptSeq = 0;
   const document = $derived(runtime.projectFor(actions.commands.scope));
-  const factoryDocument = $derived(actions.commands.scope.target.universe != null ? null : document?.factories.find(f => f.id === factory));
-  const universeDocument = $derived(actions.commands.scope.target.universe != null ? document?.universes?.find(u => u.id === factory) : null);
+  const table = $derived(runtime.productionTable(actions.commands.scope));
+  const universe = $derived(actions.commands.scope.target.universe);
   let locatedSources = $state<import('$lib/runtime/types').LocatedDualVar[]>([]);
-  const sourceKey = $derived(universeDocument ? runtime.universeSourceKey(project, factory) : '');
+  const sourceKey = $derived(universe != null ? runtime.universeSourceKey(project, universe) : '');
   $effect(() => {
     locatedSources = [];
     if (!sourceKey) return;
@@ -110,12 +110,9 @@
   });
   const timeScale = $derived(document?.settings.time_scale ?? 'seconds');
   const model = $derived(buildNetwork({entries, visibleIds, index: workspace.index, solutions, solved,
-    locatedTargets: [...(universeDocument?.targets.map(t => t.flow) ?? []), ...(universeDocument?.target_expressions.flatMap(e => e.terms.map(t => t.flow)) ?? [])],
-    locatedImplicitInputs: locatedSources,
-    locatedExternalInputs: universeDocument?.external_inputs??[],
-    targets: [...(factoryDocument?.targets.map(t => t.flow) ?? []),
-      ...(factoryDocument?.target_expressions.flatMap(expression => expression.terms.map(term => term.flow)) ?? [])],
-    externalInputs: factoryDocument?.external_inputs ?? [], implicitInputs: universeDocument ? [] : runtime.implicitSourcesCache,
+    targets: [...(table?.targets ?? []), ...(table?.target_expressions.flatMap(e => e.terms.filter(t => t.coefficient !== 0)) ?? [])],
+    externalInputs: table?.external_inputs ?? [],
+    implicitInputs: universe != null ? locatedSources : runtime.implicitSourcesCache.map(flow => ({flow})),
     localize: (kind, name) => runtime.localizedName(kind, name), processes: runtime.processes, timeScale,
     mergeRecipes, collapse, showUtilities, onlyEnabled, isolateLocations: groupLocations, locationFilter}));
   const entryById = $derived(new Map(entries.map(entry => [entry.id, entry])));

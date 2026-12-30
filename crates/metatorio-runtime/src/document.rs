@@ -105,9 +105,9 @@ pub struct ProjectContent<F, U> {
     pub planning: PlanningPreferences,
     /// 该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。
     pub context_id: Option<String>,
-    pub factories: Vec<FactoryContent<F>>,
+    pub factories: Vec<F>,
     /// 宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。
-    pub universes: Vec<UniverseContent<U>>,
+    pub universes: Vec<U>,
     /// Display-only extensions. Addresses are local to this file's project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_annotations: Vec<SavedRowAnnotation>,
@@ -118,7 +118,7 @@ pub struct ProjectContent<F, U> {
     pub inspection_settings: crate::settings::InspectionSettings,
 }
 
-pub type ProjectDocument = ProjectContent<MechanicEntry, UniverseMechanicEntry>;
+pub type ProjectDocument = ProjectContent<FactoryDocument, UniverseDocument>;
 
 impl<F, U> Default for ProjectContent<F, U> {
     fn default() -> Self {
@@ -291,20 +291,17 @@ pub struct InfiniteTechLevel {
     pub level: u32,
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct FactoryContent<R> {
+pub struct FactoryDocument {
     pub id: FactoryId,
     pub name: String,
     pub settings: FactorySettings,
     pub targets: Vec<FlowTarget>,
     pub target_expressions: Vec<TargetExpression>,
     #[serde(deserialize_with = "saved_prices")]
-    #[cfg_attr(feature = "specta", specta(type = Vec<ExternalInput>))]
     pub external_inputs: Vec<ExternalInput>,
-    #[cfg_attr(feature = "specta", specta(type = Vec<R>))]
-    pub mechanics: MechanicRows<R>,
+    pub mechanics: MechanicRows<MechanicEntry>,
     pub strict_source: bool,
     pub strict_sink: bool,
     /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
@@ -320,9 +317,7 @@ pub struct FactoryContent<R> {
     pub inspection_settings: crate::settings::InspectionSettings,
 }
 
-pub type FactoryDocument = FactoryContent<MechanicEntry>;
-
-impl<R> Default for FactoryContent<R> {
+impl Default for FactoryDocument {
     fn default() -> Self {
         Self {
             id: FactoryId::default(),
@@ -455,22 +450,17 @@ fn saved_located_prices<'de, D: serde::Deserializer<'de>>(
 }
 
 /// 跨地点联合规划的宇宙工厂。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UniverseContent<R> {
+pub struct UniverseDocument {
     pub id: UniverseId,
     pub name: String,
-    #[cfg_attr(feature = "specta", specta(type = Vec<R>))]
-    pub mechanics: MechanicRows<R>,
+    pub mechanics: MechanicRows<UniverseMechanicEntry>,
     #[serde(deserialize_with = "saved_targets")]
-    #[cfg_attr(feature = "specta", specta(type = Vec<LocatedTarget>))]
     pub targets: Vec<LocatedTarget>,
     #[serde(deserialize_with = "saved_expressions")]
-    #[cfg_attr(feature = "specta", specta(type = Vec<LocatedTargetExpression>))]
     pub target_expressions: Vec<LocatedTargetExpression>,
     #[serde(deserialize_with = "saved_located_prices")]
-    #[cfg_attr(feature = "specta", specta(type = Vec<LocatedExternalInput>))]
     pub external_inputs: Vec<LocatedExternalInput>,
     pub strict_source: bool,
     pub strict_sink: bool,
@@ -487,9 +477,7 @@ pub struct UniverseContent<R> {
     pub inspection_settings: crate::settings::InspectionSettings,
 }
 
-pub type UniverseDocument = UniverseContent<UniverseMechanicEntry>;
-
-impl<R> Default for UniverseContent<R> {
+impl Default for UniverseDocument {
     fn default() -> Self {
         Self {
             id: UniverseId::default(),
@@ -507,7 +495,6 @@ impl<R> Default for UniverseContent<R> {
     }
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FactorySettings {

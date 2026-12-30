@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {universeView} from '../src/lib/mechanics/located.ts';
 import {chooseLocation, initialLocations, planetChoices} from '../src/lib/mechanics/universe-locations.ts';
 import {mergeDocument} from '../src/lib/runtime/snapshot.ts';
 import {buildNetwork} from '../src/lib/mechanics/network.ts';
@@ -42,25 +41,36 @@ test('only current catalog planets and space can be selected for new entries', (
 
 const item={Item:{id:'iron',quality:'normal'}};
 const local=(id,location)=>({id,enabled:true,location,mechanic:{type:'recipe',fuel:null,modules:{modules:[],beacons:[]},recipe:{id:'iron',quality:'normal'},machine:{id:'furnace',quality:'normal'}}});
-const universe={id:7,name:'宇宙',strict_source:true,strict_sink:false,mechanics:[local(1,planet('nauvis')),local(2,planet('fulgora')),{id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:item.Item}}],targets:[{id:4,flow:{location:space,flow:item},amount:1}],target_expressions:[{id:5,constant:0,terms:[{id:6,flow:{location:planet('fulgora'),flow:item},coefficient:1}]}]};
+const universe = {
+  id:7, name:'宇宙', strict_source:true, strict_sink:false,
+  mechanics:[local(1,planet('nauvis')),local(2,planet('fulgora')),
+    {id:3,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:item.Item}}],
+  external_inputs:[],
+  targets:[{id:4, location:space, flow:item, amount:1}],
+  target_expressions:[{id:5, constant:0, terms:[{id:6, location:planet('fulgora'), flow:item, coefficient:1}]}],
+};
+const publish = table => mergeDocument(null, null, {revision:0,
+  update:{kind:'full', document:{projects:[{id:1, factories:[], universes:[table]}]}},
+});
 const source=extra=>({entries:universe.mechanics,index:new Map(),visibleIds:null,solutions:new Map(),solved:false,targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:true,collapse:false,showUtilities:true,onlyEnabled:false,...extra});
 
-test('located projection keeps IDs, location and transfer identity without mutating documents',()=>{
-  const before=JSON.stringify(universe),view=universeView(universe);
+test('the editor publishes sites and cargo directly without a second table',()=>{
+  const before=structuredClone(universe),view=publish(universe).projects[0].universes[0];
+  assert.equal(view, universe);
   const cargo = view.mechanics[2];
   assert.deepEqual(cargo.mechanic,{type:'rocket-export',item:item.Item});
   assert.deepEqual(cargo.location,planet('nauvis'));
   assert.equal('transport' in cargo,false);
   assert.deepEqual(view.targets[0].location,space);
   assert.deepEqual(view.target_expressions[0].terms[0].location,planet('fulgora'));
-  assert.equal(JSON.stringify(universe),before);
+  assert.deepEqual(universe,before);
 });
 
 test('both cargo directions retain type and quality without acquiring a local launch role',()=>{
   const ref={id:'ore',quality:'legendary'},location=planet('fulgora');
   for (const type of ['rocket-export','orbital-drop']) {
     const row={id:2,enabled:true,location,mechanic:{type,item:ref}};
-    const view=universeView({mechanics:[row],targets:[],target_expressions:[]}).mechanics[0];
+    const view=publish({...universe,mechanics:[row]}).projects[0].universes[0].mechanics[0];
     assert.deepEqual(view,{id:2,enabled:true,location,mechanic:{type,item:ref}});
     assert.equal(view,row);
     assert.equal(mechanicPrimary(view.mechanic).quality,'legendary');
@@ -68,7 +78,8 @@ test('both cargo directions retain type and quality without acquiring a local la
     assert.equal(mechanicUnit(view.mechanic.type),'件/s');
   }
   const launch={type:'item-launch',item:ref};
-  const local=universeView({mechanics:[{id:2,enabled:true,location,mechanic:launch}],targets:[],target_expressions:[]}).mechanics[0];
+  const local=publish({...universe,mechanics:[{id:2,enabled:true,location,mechanic:launch}]})
+    .projects[0].universes[0].mechanics[0];
   assert.equal(local.mechanic,launch);
   assert.equal(isCargoKind(local.mechanic.type),false);
   assert.equal(mechanicUnit(local.mechanic.type),'系数');
@@ -77,9 +88,10 @@ test('both cargo directions retain type and quality without acquiring a local la
 
 test('located external inputs preserve location and replace only matching implicit network sources',()=>{
   const flow={location:planet('nauvis'),flow:item};
-  const external={id:88,flow,penalty:9};
-  assert.deepEqual(universeView({...universe,external_inputs:[external]}).external_inputs,[{id:88,flow:item,location:planet('nauvis'),penalty:9}]);
-  const model=buildNetwork(source({locatedTargets:[flow,{location:space,flow:item}],locatedExternalInputs:[external],locatedImplicitInputs:[flow,{location:space,flow:item}]}));
+  const table=publish({...universe,external_inputs:[{id:88,...flow,penalty:9}],
+    targets:[...universe.targets,{id:8,...flow,amount:2}]}).projects[0].universes[0];
+  const model=buildNetwork(source({targets:table.targets,externalInputs:table.external_inputs,
+    implicitInputs:[flow,{location:space,flow:item}]}));
   const inputs=model.nodes.filter(n=>n.kind==='external');
   assert.equal(inputs.length,2);
   assert.equal(inputs.find(n=>n.location.kind==='planet').implicit,false);
@@ -96,24 +108,24 @@ test('same recipe on different planets never merges and equal items never share 
 test('transfer edges bridge its own source and space; targets and compatibility stay location scoped',()=>{
   const fluid=t=>({Fluid:{name:'water',temperature:t}});
   const index=new Map([[1,[{location:planet('nauvis'),flow:fluid([15,15]),amount:1}]],[2,[{location:planet('fulgora'),flow:fluid([15,100]),amount:-1}]],[3,[{location:planet('nauvis'),flow:item,amount:-1},{location:space,flow:item,amount:1}]]]);
-  const model=buildNetwork(source({index,locatedTargets:[{location:space,flow:item}]}));
+  const model=buildNetwork(source({index,targets:universe.targets}));
   assert.equal(model.edges.filter(e=>e.kind==='compatibility').length,0);
   assert.deepEqual(model.nodes.filter(n=>n.target).map(n=>n.location),[space]);
   assert.equal(model.edges.filter(e=>e.source==='m:3'||e.target==='m:3').length,2);
 });
 
-test('scalar, single row and full replies retain precisely the unchanged universe views', () => {
+test('scalar, single row and full replies retain precisely the unchanged universe rows', () => {
   const at = {location: space, flow: item};
   const table = {
-    ...universe, external_inputs: [{id: 7, flow: at, penalty: 4}],
-    targets: [...universe.targets, {id: 8, flow: at, amount: 2}],
+    ...universe, external_inputs: [{id: 7, ...at, penalty: 4}],
+    targets: [...universe.targets, {id: 8, ...at, amount: 2}],
     target_expressions: [{...universe.target_expressions[0], terms: [
-      ...universe.target_expressions[0].terms, {id: 9, flow: at, coefficient: 3},
+      ...universe.target_expressions[0].terms, {id: 9, ...at, coefficient: 3},
     ]}],
   };
-  let doc = {projects: [{id: 1, factories: [], universes: [table]}]};
+  let doc = publish(table);
   let revision = 0;
-  const project = () => universeView(doc.projects[0].universes[0]);
+  const project = () => doc.projects[0].universes[0];
   const accept = update => {
     const base = revision++;
     doc = mergeDocument(doc, base, {revision, update: {base, project: 1, ...update}});
@@ -127,6 +139,7 @@ test('scalar, single row and full replies retain precisely the unchanged univers
   assert.equal(amount.target_expressions, before.target_expressions);
   assert.equal(amount.targets[1], before.targets[1]);
   assert.equal(amount.targets[0].amount, 42);
+  assert.equal(amount.targets[0].location, before.targets[0].location);
   assert.equal(before.targets[0].amount, 1);
 
   const term = accept({kind: 'scalar', scope: {universe: 7},
@@ -134,6 +147,7 @@ test('scalar, single row and full replies retain precisely the unchanged univers
   assert.equal(term.targets, amount.targets);
   assert.equal(term.target_expressions[0].terms[0], amount.target_expressions[0].terms[0]);
   assert.equal(term.target_expressions[0].terms[1].coefficient, -2);
+  assert.equal(term.target_expressions[0].terms[1].location, amount.target_expressions[0].terms[1].location);
   assert.equal(amount.target_expressions[0].terms[1].coefficient, 3);
 
   const moved = accept({kind: 'row', scope:{universe: 7}, index: 1, entry: local(2, space)});
@@ -155,6 +169,6 @@ test('scalar, single row and full replies retain precisely the unchanged univers
 
   const reopened = structuredClone(table);
   reopened.mechanics[2].mechanic.type = 'orbital-drop';
-  assert.equal(universeView(reopened).mechanics[2].mechanic.type, 'orbital-drop');
+  assert.equal(publish(reopened).projects[0].universes[0].mechanics[2].mechanic.type, 'orbital-drop');
   assert.equal(after.mechanics[2].mechanic.type, 'rocket-export');
 });

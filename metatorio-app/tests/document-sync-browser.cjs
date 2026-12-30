@@ -100,7 +100,7 @@ function installServer({fixture, games}) {
   if (games) project.universes = [7, 9].map(id => ({
     id, name:'外星' + id, strict_source:true, strict_sink:false,
     external_inputs:['Electricity','Heat'].map((flow, i) => ({
-      id:10 * id + i, flow:{location:{kind:'space'},flow}, penalty:0,
+      id:10 * id + i, location:i ? {kind:'planet', name:'nauvis'} : {kind:'space'}, flow, penalty:0,
     })),
     mechanics:[], targets:[], target_expressions:[],
   }));
@@ -108,7 +108,7 @@ function installServer({fixture, games}) {
   let session = fixture?.session ?? 'sync-browser';
   let versions = fixture?.context_generations ?? [[project.id, 1]];
   window.__catalogSource = () => ({session, active:project.context_id ?? 'test', installation:versions.find(([id]) => id === project.id)?.[1] ?? null});
-  let inputs = fixture?.solve_generations, scalarFactoryStamp;
+  let inputs = fixture?.solve_generations, untouchedFactoryStamp;
   let revision = fixture?.revision ?? 0;
   let history = fixture?.history ?? { can_undo: false, can_redo: false };
   let patch, forced, hold, changed, response, rejectSolve = false;
@@ -178,14 +178,14 @@ function installServer({fixture, games}) {
     rejectNextSolve: () => rejectSolve = true,
     addTarget(base, flow) {
       factory.targets.push({id:1000 + revision, flow, amount:1});
-      patch = {kind:'factory-table', base, project:project.id, factory:factory.id,
+      patch = {kind:'table', base, project:project.id, scope:{factory:factory.id},
         table:{targets:factory.targets}};
       history = {can_undo:true, can_redo:false, undo_label:'add ' + flow};
       revision++;
     },
     addSupply(flow) {
       factory.external_inputs.push({id:1000 + revision, flow, penalty:0});
-      patch = {kind:'factory-table', base:revision, project:project.id, factory:factory.id,
+      patch = {kind:'table', base:revision, project:project.id, scope:{factory:factory.id},
         table:{external_inputs:factory.external_inputs}};
       revision++;
     },
@@ -268,7 +268,7 @@ function installServer({fixture, games}) {
       }
       const solve_generations = inputs ?? [
         ...project.factories.map(f => [project.id, {factory:f.id}, patch?.kind === 'revision-only' ? patch.base :
-          patch?.kind === 'scalar' ? scalarFactoryStamp : revision]),
+          patch?.scope?.universe !== undefined ? untouchedFactoryStamp : revision]),
         ...(project.universes ?? []).map(u => [project.id, {universe:u.id}, universeVersions.get(u.id) ?? 0]),
       ];
       const value = {...window.__catalogFrame(), revision, history, dirty_projects: [], project_paths: [], offline_generations:fixture?.offline_generations
@@ -341,18 +341,19 @@ function installServer({fixture, games}) {
           if (rejectSolve) {
             rejectSolve = false;
             await reply(command, null);
+            const {location, flow} = u.external_inputs[0];
             throw {code:'auto-plan-not-solved', message:'找不到跨星球供给', no_provider:[], no_consumer:[], flows:[],
-              located_no_provider:[u.external_inputs[0].flow]};
+              located_no_provider:[{location, flow}]};
           }
           const result = solution(91);
           if (hold?.beforeEffects) await reply(command, null);
           await window.__server.emit('solve-result', result);
           return reply(command, receipt);
         }
+        if (patch?.scope?.universe === undefined) untouchedFactoryStamp = revision;
         if (price) {
           const index = u.external_inputs.findIndex(row => row.id === price.input);
           if (index < 0) throw Error('removed input');
-          if (patch?.kind !== 'scalar') scalarFactoryStamp = revision;
           u.external_inputs[index].penalty = price.penalty;
           patch = { kind:'scalar', base:revision, project:project.id, scope:{universe:u.id},
             cell:{kind:'penalty',index,id:price.input}, value:price.penalty };
@@ -360,6 +361,8 @@ function installServer({fixture, games}) {
           const i = u.external_inputs.findIndex(row => row.id === move.input);
           if (i < 0) throw Error('removed input');
           u.external_inputs.splice(move.position, 0, ...u.external_inputs.splice(i, 1));
+          patch = {kind:'table', base:revision, project:project.id, scope:{universe:u.id},
+            table:{external_inputs:u.external_inputs}};
         } else if (action['set-strict-source']) {
           const {strict} = action['set-strict-source'];
           if (strict === u.strict_source) return receipt;
@@ -376,6 +379,7 @@ function installServer({fixture, games}) {
           receipt.created.mechanics.push(id);
           u.mechanics.push({id, enabled:true, location, mechanic:{type, item}});
         } else throw Error('unexpected edit ' + JSON.stringify(message));
+        if (!price && !move) patch = undefined;
         receipt.revision = ++revision;
         receipt.changed = true;
         if (!move) universeVersions.set(u.id, revision);
@@ -616,7 +620,7 @@ async function regressions(browser, url) {
       revision:r.captureEdit(1).revision - base, history:r.history.undo_label};
   });
   assert.deepEqual(recovered, {
-    calls:[['factory-table',0],['factory-table',0]], failed:true, kept:true,
+    calls:[['table',0],['table',0]], failed:true, kept:true,
     added:['Electricity','Heat'], revision:2, history:'add Heat',
   });
   assert.deepEqual(restarted, {replies:['current','full'], changed:true, session:true, sameRevision:true, reset:true});
@@ -628,7 +632,7 @@ async function regressions(browser, url) {
     await r.refresh();
     return [s.stats.at(-1).kind, r.selectedFactory.external_inputs.at(-1).flow,
       window.__layoutCalls.slice(before).some(c => c.command === 'implicit_sources')];
-  }), ['factory-table', 'Electricity', true]);
+  }), ['table', 'Electricity', true]);
   await close();
   console.log(mode, 'document sync, races, history, identity, filtering and drag passed');
 }
@@ -696,7 +700,7 @@ async function catalogPublication(page) {
     return {kept, stayed, failed, safe, restart, installed, malformed, stillInstalled, empty:r.inspectionCatalog};
   });
   assert.deepEqual(checks, {
-    kept:[['current',true],['row',true],['factory-table',true],['revision-only',true]],
+    kept:[['current',true],['row',true],['table',true],['revision-only',true]],
     stayed:true, failed:true, safe:true, restart:['current','full'], installed:'demo.view@2',
     malformed:['current','full'], stillInstalled:'demo.view@2', empty:[],
   });
@@ -1090,7 +1094,7 @@ async function scalarEdits(browser, url) {
     }
   });
   assert.deepEqual(reads, {partial:0, compared:true, refreshed:true,
-    replies:['scalar','current','row','factory-table','full']});
+    replies:['scalar','current','row','table','full']});
   await close();
 }
 
@@ -1110,7 +1114,7 @@ async function universePlanning(browser, url) {
     await r.recompute();
     const failure = await start(true);
     await failure();
-    const cause = [r.solveError, r.solveDiagnostic?.located_no_provider?.length,
+    const cause = [r.solveError, r.solveDiagnostic?.located_no_provider,
       r.lastError, r.autoPlanning];
 
     const save = await start(false);
@@ -1159,7 +1163,8 @@ async function universePlanning(browser, url) {
     return {cause, persisted, newer, switched, refreshed, stamped, pending, settled, reloaded};
   });
   assert.deepEqual(results, {
-    cause:['找不到跨星球供给', 1, null, false], persisted:[91, '自动保存失败', null], newer:37,
+    cause:['找不到跨星球供给', [{location:{kind:'space'},flow:'Electricity'}], null, false],
+    persisted:[91, '自动保存失败', null], newer:37,
     switched:[false, false, null, null], refreshed:[false, true, null], stamped:'重算失败',
     pending:[true, true, true, null], settled:[false, false, 91], reloaded:[true, null, false],
   });
@@ -1178,8 +1183,11 @@ async function universeEdits(browser, url) {
     const first = s.delay('solve_scope');
     await r.selectUniverse(7);
     await first.started;
+    const sources = r.selectedUniverse.external_inputs, start = s.stats.length;
     await move(70);
-    const order = r.selectedUniverse.external_inputs.map(row => row.id);
+    const order = r.selectedUniverse.external_inputs.map((row, i) =>
+      [row.id, row.flow, row.location, row === sources[1-i]]);
+    const updates = s.stats.slice(start).map(row => row.kind);
     const waiting = r.isSolvingCurrent;
     first.release();
     await new Promise(requestAnimationFrame);
@@ -1216,9 +1224,10 @@ async function universeEdits(browser, url) {
       write.release();
       await receipt;
     }
-    return {order, waiting, initial, noOp:noOp.changed, rejected, unchanged, replaced, racing, latest:result()};
+    return {order, updates, waiting, initial, noOp:noOp.changed, rejected, unchanged, replaced, racing, latest:result()};
   });
-  assert.deepEqual(state, {order:[71,70], waiting:true, initial:[37,false],
+  assert.deepEqual(state, {order:[[71,'Heat',{kind:'planet',name:'nauvis'},true],[70,'Electricity',{kind:'space'},true]],
+    updates:['table'], waiting:true, initial:[37,false],
     noOp:false, rejected:true, unchanged:[37,false], replaced:[73,false],
     racing:[[true,null,false,false],[true,null,false,true]], latest:[73,false]});
 

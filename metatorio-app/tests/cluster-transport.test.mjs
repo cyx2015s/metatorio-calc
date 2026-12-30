@@ -69,17 +69,31 @@ test('list and graph share row location slices without filtering the far cargo p
 test('a located electricity target keeps its material edge in the primary layout only there',()=>{
   const electricity=location=>[{location,flow:'Electricity',amount:1}];
   const model=build({index:new Map([[3,electricity(nauvis)],[4,electricity(fulgora)]]),
-    locatedTargets:[{location:nauvis,flow:'Electricity'}]});
+    targets:[{location:nauvis,flow:'Electricity'}]});
   assert.equal(model.edges.find(edge=>edge.source==='m:3')?.utility,false);
   assert.equal(model.edges.find(edge=>edge.source==='m:4')?.utility,true);
 });
+test('a paid source replaces the implicit source only on its own planet',()=>{
+  const supplies=[nauvis,fulgora].map(location=>({location,flow:item}));
+  const model=build({
+    entries:[local(3,nauvis),local(4,fulgora)],
+    index:new Map([[3,[flow(nauvis,-1)]],[4,[flow(fulgora,-1)]]]),
+    externalInputs:[{...supplies[0],id:9,penalty:5}],implicitInputs:supplies,
+  });
+  const sources=model.nodes.filter(n=>n.kind==='external');
+  assert.equal(sources.length,2);
+  assert.deepEqual(sources.find(n=>n.external?.id===9)?.location,nauvis);
+  assert.deepEqual(sources.find(n=>n.implicit)?.location,fulgora);
+  assert.equal(model.edges.filter(e=>e.kind==='external').length,2);
+  assertLocal(model);
+});
 test('space targets and actual local space production/consumption are preserved',()=>{
   const shown=build({entries:[...entries,local(5,space),local(6,space)],
-    index:new Map([...index,[5,[flow(space,1)]],[6,[flow(space,-1)]]]),locatedTargets:[{location:space,flow:item}]});
+    index:new Map([...index,[5,[flow(space,1)]],[6,[flow(space,-1)]]]),targets:[{location:space,flow:item}]});
   assertLocal(shown);
   assert.ok(shown.nodes.some(n=>n.target&&n.location.kind==='space'));
   assert.equal(shown.edges.filter(e=>e.source==='m:5'||e.target==='m:6').length,2);
-  const targetOnly=build({locatedTargets:[{location:space,flow:item}]});
+  const targetOnly=build({targets:[{location:space,flow:item}]});
   assert.ok(targetOnly.nodes.some(n=>n.target&&n.location.kind==='space'));
   assertLocal(targetOnly);
 });

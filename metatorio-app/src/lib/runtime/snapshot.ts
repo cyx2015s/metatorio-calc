@@ -1,5 +1,5 @@
 import type { DocumentSync_Serialize as DocumentSync } from './bindings';
-import type { AppDocument, DualVar, FactoryDocument, LocatedDualVar, UniverseDocument } from './types';
+import type { AppDocument, DualVar, Location, ProductionTable } from './types';
 
 // Only these lists have a World identity. An ID belongs to one parent and
 // one table. Plugin data, budget definitions and settings remain plain JSON.
@@ -68,9 +68,7 @@ const validIndex = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
 // Require the stable ID to still occupy the transmitted position. Never
 // copy or walk the production rows for a scalar update.
-function writeScalar<T extends FactoryDocument | UniverseDocument>(
-  before: T, { cell, value }: Scalar
-): T | undefined {
+function writeScalar(before: ProductionTable, { cell, value }: Scalar): ProductionTable | undefined {
   if (!Number.isFinite(value) || !cell || !validIndex(cell.index) || !validIndex(cell.id)) return;
   const { index, id } = cell;
   if (cell.kind === 'amount') {
@@ -108,20 +106,8 @@ function writeScalar<T extends FactoryDocument | UniverseDocument>(
   return { ...before, target_expressions };
 }
 
-type TableUpdate = Extract<DocumentSync['update'], {kind: 'factory-table' | 'universe-table'}>;
-
-// Check the wire envelope, including the coordinate type. The Rust catalog
-// owns flow semantics. Unresolved legacy rows must remain visible.
-function hasFlow(value: DualVar | LocatedDualVar, located: boolean): boolean {
-  if (typeof value === 'string') return !located && value.length > 0;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (!('location' in value)) return !located && !('flow' in value) && Object.keys(value).length === 1;
-  const at = value.location;
-  return located && !!at && (at.kind === 'space' || (at.kind === 'planet' && typeof at.name === 'string'))
-    && hasFlow(value.flow, false);
-}
-
-type Lists = Pick<FactoryDocument | UniverseDocument, 'targets' | 'external_inputs' | 'target_expressions'>;
+type TableUpdate = Extract<DocumentSync['update'], {kind: 'table'}>;
+type Lists = Pick<ProductionTable, 'targets' | 'external_inputs' | 'target_expressions'>;
 type ListRow = Lists[keyof Lists][number];
 
 type Sibling = { id: number; terms?: Sibling[] };
@@ -129,36 +115,56 @@ type Sibling = { id: number; terms?: Sibling[] };
 // The Runtime repairs ambiguous file IDs before publication. Validate the
 // wire reply per parent and per table. Never remap IDs locally: commands
 // and guards must address exactly the World that produced this snapshot.
-function uniqueIds(rows: readonly Sibling[]): boolean {
+function uniqueIds<T extends Sibling>(rows: readonly T[], valid?: (row: T) => boolean): boolean {
   if (!Array.isArray(rows)) return false;
   const seen = rows.length > 1 ? new Set<number>() : null;
   for (const row of rows) {
-    if (!row || !validIndex(row.id) || seen?.has(row.id)) return false;
+    if (!row || !validIndex(row.id) || seen?.has(row.id) || (valid && !valid(row))) return false;
     seen?.add(row.id);
-    if (row.terms !== undefined && !uniqueIds(row.terms)) return false;
   }
   return true;
 }
 
-type Owner = FactoryDocument | UniverseDocument;
-
-function validSite(entry: Owner['mechanics'][number], located: boolean) {
+function validSite(entry: {location?: Location}, located: boolean) {
   if (!entry || typeof entry !== 'object') return false;
   const at = entry.location;
   if (!located) return !('location' in entry);
   return !!at && (at.kind === 'space' || (at.kind === 'planet' && typeof at.name === 'string'));
 }
 
-function validScopes(located: boolean, scopes?: Owner[], previous?: Owner[]): boolean {
+// Full frames and single-list replies have the same flat coordinates.
+// Check the envelope only. Unknown prototypes must remain editable.
+function validFlow(row: {flow: DualVar; location?: Location}, located: boolean): boolean {
+  if (!validSite(row, located)) return false;
+  const {flow} = row;
+  if (typeof flow === 'string') return flow.length > 0;
+  return !!flow && typeof flow === 'object' && !Array.isArray(flow)
+    && !('location' in flow) && !('flow' in flow) && Object.keys(flow).length === 1;
+}
+
+function validTargets(rows: Lists['targets'], located: boolean) {
+  return uniqueIds(rows, row => validFlow(row, located) && Number.isFinite(row.amount));
+}
+
+function validInputs(rows: Lists['external_inputs'], located: boolean) {
+  return uniqueIds(rows, row => validFlow(row, located) && Number.isFinite(row.penalty));
+}
+
+function validExpressions(rows: Lists['target_expressions'], located: boolean) {
+  return uniqueIds(rows, row => Number.isFinite(row.constant) &&
+    uniqueIds(row.terms, term => validFlow(term, located) && Number.isFinite(term.coefficient)));
+}
+
+function validScopes(located: boolean, scopes?: ProductionTable[], previous?: ProductionTable[]): boolean {
   if (scopes === previous || scopes === undefined) return true;
   if (!uniqueIds(scopes)) return false;
   return scopes.every((scope, i) => {
     const prior = previous?.[i];
     return scope === prior ||
-      (scope.mechanics === prior?.mechanics || (uniqueIds(scope.mechanics) && scope.mechanics.every(row => validSite(row, located)))) &&
-      (scope.targets === prior?.targets || uniqueIds(scope.targets)) &&
-      (scope.external_inputs === prior?.external_inputs || uniqueIds(scope.external_inputs)) &&
-      (scope.target_expressions === prior?.target_expressions || uniqueIds(scope.target_expressions));
+      (scope.mechanics === prior?.mechanics || uniqueIds(scope.mechanics, row => validSite(row, located))) &&
+      (scope.targets === prior?.targets || validTargets(scope.targets, located)) &&
+      (scope.external_inputs === prior?.external_inputs || validInputs(scope.external_inputs, located)) &&
+      (scope.target_expressions === prior?.target_expressions || validExpressions(scope.target_expressions, located));
   });
 }
 
@@ -191,20 +197,19 @@ function align<T extends Sibling>(before: T[], rows: T[]): T[] | undefined {
   return ordered;
 }
 
-function writeTable<T extends FactoryDocument | UniverseDocument>(
-  before: T, update: TableUpdate, versions: DocumentSync['solve_generations']
-): T | undefined {
+function writeTable(
+  before: ProductionTable, update: TableUpdate, versions: DocumentSync['solve_generations']
+): ProductionTable | undefined {
   const {table} = update;
   if (!table || typeof table !== 'object' || Object.keys(table).length !== 1) return;
-  const located = update.kind === 'universe-table';
+  const located = 'universe' in update.scope;
   if (!Array.isArray(versions)) return;
   const stamp = versions.find(row => row?.[0] === update.project &&
-    (located ? row[1]?.universe : row[1]?.factory) === before.id)?.[2];
+    row[1]?.universe === update.scope.universe && row[1]?.factory === update.scope.factory)?.[2];
   if (stamp === undefined || !validIndex(stamp)) return;
   const orderOnly = stamp <= update.base;
   function install<K extends keyof Lists>(key: K, list: Lists[K]) {
     const old = before[key];
-    if (!uniqueIds(list)) return;
     const aligned = orderOnly ? align<ListRow>(old, list) : old;
     if (!aligned) return;
     const replacement = reconcileRows<ListRow>(aligned, list, key === 'target_expressions' ? expressionRows : leaf);
@@ -212,17 +217,11 @@ function writeTable<T extends FactoryDocument | UniverseDocument>(
     if (old === replacement) return before;
     return { ...before, [key]: replacement };
   }
-  if ('targets' in table && Array.isArray(table.targets) && table.targets.every(
-    r => r && hasFlow(r.flow, located) && Number.isFinite(r.amount)
-  )) return install('targets', table.targets);
-  if ('external_inputs' in table && Array.isArray(table.external_inputs) && table.external_inputs.every(
-    r => r && hasFlow(r.flow, located) && Number.isFinite(r.penalty)
-  )) return install('external_inputs', table.external_inputs);
-  if ('target_expressions' in table && Array.isArray(table.target_expressions) && table.target_expressions.every(
-    r => r && Number.isFinite(r.constant) && Array.isArray(r.terms) && r.terms.every(
-      t => t && hasFlow(t.flow, located) && Number.isFinite(t.coefficient)
-    )
-  )) return install('target_expressions', table.target_expressions);
+  if (table.targets && validTargets(table.targets, located)) return install('targets', table.targets);
+  if (table.external_inputs && validInputs(table.external_inputs, located)) return install('external_inputs', table.external_inputs);
+  if (table.target_expressions && validExpressions(table.target_expressions, located)) {
+    return install('target_expressions', table.target_expressions);
+  }
 }
 
 /** A reply is valid only for the last document actually accepted. A newer
@@ -251,20 +250,17 @@ export function mergeDocument(previous: AppDocument | null, base: number | null,
   if (i < 0) return;
   const projects = previous.projects.slice();
   const project = projects[i];
-  if (update.kind === 'scalar' || update.kind === 'row' || update.kind === 'factory-table' || update.kind === 'universe-table') {
-    const scoped = update.kind === 'scalar' || update.kind === 'row';
-    if (scoped !== ('scope' in update)) return;
-    const scope = scoped ? update.scope : update;
+  if (update.kind === 'scalar' || update.kind === 'row' || update.kind === 'table') {
+    const {scope} = update;
     if (!scope || typeof scope !== 'object' || ('factory' in scope) === ('universe' in scope)) return;
     const key = 'factory' in scope ? 'factories' : 'universes';
-    if (!scoped && (update.kind === 'factory-table') !== (key === 'factories')) return;
     const owner = 'factory' in scope ? scope.factory : scope.universe;
     if (owner === undefined || !validIndex(owner)) return;
     const tables = project[key];
     if (!tables) return;
     const j = tables.findIndex(table => table.id === owner);
     if (j < 0) return;
-    let replacement: Owner | undefined;
+    let replacement: ProductionTable | undefined;
     if (update.kind === 'row') {
       const {index, entry} = update;
       if (!entry || !validIndex(index) || !validSite(entry, key === 'universes')) return;

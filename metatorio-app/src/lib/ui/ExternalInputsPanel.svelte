@@ -1,91 +1,102 @@
 <script lang="ts">
-  import { dndzone, type DndEvent } from "svelte-dnd-action";
+  import { untrack } from "svelte";
+  import { dndzone } from "svelte-dnd-action";
   import { dragOrigin } from "./drag";
-  import { runtime, type EditGuard } from "$lib/runtime/store.svelte.ts";
-  import type {
-    DualVar,
-    ExternalInput,
-    FactoryDocument,
-    ProjectDocument,
-  } from "$lib/runtime/types";
+  import { runtime, type EditGuard } from "$lib/runtime/store.svelte";
+  import { scopeKey } from "$lib/runtime/solve-versions";
+  import type { DualVar, LocatedDualVar, ProductionTable } from "$lib/runtime/types";
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
   import SupplyActions from "./SupplyActions.svelte";
-  import FlowRef from "$lib/ui/FlowRef.svelte";
-  import {
-    sourceKey,
-    DISABLED_RESOURCE_PENALTY,
-  } from "$lib/external-input-shortcuts";
+  import FlowRef from "./FlowRef.svelte";
+  import { sourceKey, DISABLED_RESOURCE_PENALTY } from "$lib/external-input-shortcuts";
   import type { FlowSelection } from "$lib/mechanics/flow-selection";
   import { presentFlow } from "$lib/dual-var";
   import FlowRangeEditor from "./FlowRangeEditor.svelte";
   import ExternalCost from "./ExternalCost.svelte";
+  import LocationIcon from "./LocationIcon.svelte";
+  import LocationPicker from "./LocationPicker.svelte";
 
   let {
-    project,
-    factory,
+    table,
     selectFlow,
     inputs,
     open = $bindable(true),
   }: {
     open?: boolean;
     inputs: PlanningInputs;
-    project: ProjectDocument;
-    factory: FactoryDocument;
+    table: ProductionTable;
     selectFlow: (request: FlowSelection) => void;
   } = $props();
 
-  let externalInputs = $derived(factory.external_inputs ?? []);
-  let implicitInputs = $derived(runtime.implicitSourcesCache);
-  const inputKeys = $derived(new Set(externalInputs.map(input => sourceKey(input.flow))));
-  let implicitPromotions = $state<Record<string, boolean>>({});
-  const implicitPromotionKey = (flow: DualVar) =>
-    `${project.id}:${factory.id}:${sourceKey(flow)}`;
+  type Input = ProductionTable["external_inputs"][number];
+  type Source = Pick<Input, "flow" | "location">;
+  const project = $derived(inputs.scope.project);
+  const universe = $derived(inputs.scope.target.universe);
+  const compact = $derived(universe != null);
+  const owner = $derived(scopeKey(project, inputs.scope.target));
+  const externalInputs = $derived(table.external_inputs);
 
-  async function promoteImplicitInput(flow: DualVar, penalty: number, expected?: EditGuard) {
-    const key = implicitPromotionKey(flow);
-    if (implicitPromotions[key] || inputKeys.has(sourceKey(flow))) return;
-    implicitPromotions[key] = true;
+  // 普通工厂随选择刷新缓存。宇宙的环境来源取决于整张表涉及的地点，按求解版本读取。
+  const environment = $derived(universe == null ? undefined : runtime.universeSourceKey(project, universe));
+  let locatedSources = $state.raw<LocatedDualVar[]>([]);
+  let loading = $state(false);
+  let error = $state("");
+  $effect(() => {
+    const id = universe;
+    if (id == null) return;
+    void environment;
+    void runtime.flowRevision;
+    let alive = true;
+    loading = true;
+    error = "";
+    locatedSources = [];
+    untrack(() => runtime.loadUniverseSources(project, id))
+      .then(values => { if (alive) locatedSources = values; })
+      .catch(reason => { if (alive) error = String(reason); })
+      .finally(() => { if (alive) loading = false; });
+    return () => { alive = false; };
+  });
+
+  const keyOf = ({ flow, location }: Source) => sourceKey(flow, location);
+  const inputKeys = $derived(new Set(externalInputs.map(keyOf)));
+  const implicitInputs = $derived.by(() => {
+    const sources: Source[] = universe == null
+      ? runtime.implicitSourcesCache.map(flow => ({ flow }))
+      : locatedSources;
+    return sources.filter(source => !inputKeys.has(keyOf(source)));
+  });
+  const pending = $state<Record<string, boolean>>({});
+  async function promote(source: Source, penalty: number, expected?: EditGuard) {
+    const key = keyOf(source);
+    if (pending[key] || inputKeys.has(key)) return;
+    pending[key] = true;
     try {
-      await inputs.setCost(flow, penalty, undefined, expected);
+      await inputs.setCost(source.flow, penalty, source.location, expected);
     } finally {
-      delete implicitPromotions[key];
+      delete pending[key];
     }
   }
 
-  let dragInputs = $state<ExternalInput[]>([]);
-  $effect(() => {
-    dragInputs = externalInputs;
-  });
-
+  let dragInputs = $state<Input[]>([]);
+  $effect(() => { dragInputs = externalInputs; });
   const drag = dragOrigin(() => inputs.startInputDrag(), () => { dragInputs = externalInputs; });
-  function handleInputsConsider({detail}: CustomEvent<DndEvent<ExternalInput>>) {
-    if (drag.consider(detail.info, externalInputs)) dragInputs = detail.items;
-  }
 
-  function handleInputsFinalize({detail}: CustomEvent<DndEvent<ExternalInput>>) {
-    return drag.finalize(detail.info, externalInputs, commit => {
-      dragInputs = detail.items;
-      return commit(dragInputs.map(input => input.id));
-    });
-  }
-
-  /** 流的显示名：物品/流体/实体优先本地化名，否则内部 id。 */
   function flowLabel(flow: DualVar): string {
     return presentFlow(flow, (kind, name) => runtime.localizedName(kind, name)).description;
   }
 
-  function editExternalInput(input: ExternalInput) {
-    const commands = inputs, expected = runtime.captureEdit(project.id);
+  function editExternalInput({ id, flow, location }: Input) {
+    const commands = inputs, expected = runtime.captureEdit(project);
     selectFlow({
       title: "更改外部输入流",
       respectAccessibility: false,
-      initialFlow: input.flow,
-      onSelectFlow: flow => { void commands.setInputFlow(input.id, flow, expected); },
+      initialFlow: flow,
+      onSelectFlow: next => { void commands.setInputFlow(id, next, expected, location); },
     });
   }
 </script>
 
-<section class="panel" aria-label="外部输入" data-guide="inputs">
+<section class="panel inputs-panel" aria-label="外部输入" data-guide="inputs">
   <button
     class="title panel-toggle"
     aria-expanded={open}
@@ -106,42 +117,53 @@
     {/if}
     <div
       class="rows"
-      use:dndzone={{ items: dragInputs, flipDurationMs: 120 }}
-      onconsider={handleInputsConsider}
-      onfinalize={handleInputsFinalize}
+      use:dndzone={{ items: dragInputs, type: `inputs-${owner}`, flipDurationMs: 120 }}
+      onconsider={({ detail }) => {
+        if (drag.consider(detail.info, externalInputs)) dragInputs = detail.items;
+      }}
+      onfinalize={({ detail }) => drag.finalize(detail.info, externalInputs, commit => {
+        dragInputs = detail.items;
+        return commit(dragInputs.map(input => input.id));
+      })}
     >
       {#each dragInputs as input (input.id)}
         {@const fluidRange = typeof input.flow === "object" && "Fluid" in input.flow}
-        <div class="row-item" data-external-input-id={input.id}>
+        {@const label = flowLabel(input.flow)}
+        {@const disabled = input.penalty === DISABLED_RESOURCE_PENALTY}
+        <div class="row-item input-row" data-external-input-id={input.id}>
+          {#if input.location}
+            <LocationPicker {project} value={input.location} label="外部输入地点"
+              onChange={(location, expected) => inputs.setInputFlow(input.id, input.flow, expected, location)} />
+          {/if}
           <FlowRef
             flow={input.flow}
             grow
             showQualifiers={false}
-            size={26}
+            size={compact ? 22 : 26}
             showBadge={!fluidRange}
             title="外部输入 · 点击更改"
             onClick={() => editExternalInput(input)}
           />
-          {#if input.penalty === DISABLED_RESOURCE_PENALTY}<span class="chip" title="使用极高成本抑制该来源">已禁用</span>{/if}
+          {#if disabled}<span class="chip" title="使用极高成本抑制该来源">已禁用</span>{/if}
           {#if fluidRange}
-            <FlowRangeEditor flow={input.flow} project={project.id}
-              onChange={(flow, expected) => inputs.setInputFlow(input.id, flow, expected)} />
-            <span class="cost-inline" aria-hidden="true">成本</span>
+            <FlowRangeEditor flow={input.flow} {project}
+              onChange={(flow, expected) => inputs.setInputFlow(input.id, flow, expected, input.location)} />
+            {#if !compact}<span class="cost-inline" aria-hidden="true">成本</span>{/if}
           {/if}
-          <ExternalCost project={project.id} flow={input.flow} label={flowLabel(input.flow)} penalty={input.penalty}
+          <ExternalCost {project} {compact} flow={input.flow} {label} penalty={input.penalty}
             onPrice={(value, expected) => inputs.setInputPrice(input.id, value, expected)} />
           <span class="row-actions">
-            {#if input.penalty === DISABLED_RESOURCE_PENALTY}
+            {#if disabled}
               <button
                 class="icon-btn"
-                aria-label={`撤销禁用：${flowLabel(input.flow)}`}
+                aria-label={`撤销禁用：${label}`}
                 title="移除极高成本覆盖，当前环境若提供该资源则恢复免费输入"
                 onclick={() => inputs.removeInput(input.id)}
               >↶</button>
             {/if}
             <button
               class="icon-btn danger"
-              title={`移除外部输入「${flowLabel(input.flow)}」`}
+              title={`移除外部输入「${label}」，若环境提供该资源则恢复免费输入`}
               aria-label="移除外部输入"
               onclick={() => inputs.removeInput(input.id)}
             >×</button>
@@ -149,36 +171,40 @@
         </div>
       {/each}
     </div>
+    {#if loading}<div class="empty-hint">读取环境来源…</div>{/if}
+    {#if error}<div class="error" role="status">{error}</div>{/if}
     {#if implicitInputs.length > 0}
       <details open={implicitInputs.length <= 6}>
         <summary class="implicit-hint">环境免费提供（{implicitInputs.length}）</summary>
         <div class="rows">
-          {#each implicitInputs as flow (JSON.stringify(flow))}
-            <div class="row-item one-line implicit">
+          {#each implicitInputs as source (keyOf(source))}
+            {@const label = flowLabel(source.flow)}
+            {@const disabled = pending[keyOf(source)]}
+            <div class="row-item input-row implicit" class:one-line={!compact}>
+              {#if source.location}<LocationIcon location={source.location} size={20} />{/if}
               <FlowRef
-                {flow}
+                flow={source.flow}
                 grow
                 showQualifiers={false}
-                size={24}
+                size={compact ? 22 : 24}
                 title="环境自带 · 严格供给下也免费"
               />
-              <ExternalCost project={project.id} {flow} label={flowLabel(flow)}
-                disabled={implicitPromotions[implicitPromotionKey(flow)]}
-                onPrice={(value, expected) => promoteImplicitInput(flow, value, expected)} />
+              <ExternalCost {project} {compact} flow={source.flow} {label} {disabled}
+                onPrice={(value, expected) => promote(source, value, expected)} />
               <span class="row-actions">
                 <button
                   class="icon-btn"
-                  title={`以零成本把「${flowLabel(flow)}」保存为手动外部输入`}
+                  title={`以零成本把「${label}」保存为手动外部输入`}
                   aria-label="设为手动外部输入"
-                  disabled={implicitPromotions[implicitPromotionKey(flow)]}
-                  onclick={() => promoteImplicitInput(flow, 0).catch(() => {})}
+                  {disabled}
+                  onclick={() => promote(source, 0)}
                 >+</button>
                 <button
                   class="icon-btn danger"
-                  aria-label={`禁用环境资源：${flowLabel(flow)}`}
+                  aria-label={`禁用环境资源：${label}`}
                   title="将外部输入成本设为 10¹²，优先使用其他来源"
-                  disabled={implicitPromotions[implicitPromotionKey(flow)]}
-                  onclick={() => promoteImplicitInput(flow, DISABLED_RESOURCE_PENALTY).catch(() => {})}
+                  {disabled}
+                  onclick={() => promote(source, DISABLED_RESOURCE_PENALTY)}
                 >⊘</button>
               </span>
             </div>
@@ -308,6 +334,7 @@
   }
 
   .list-head {
+    margin: 2px 0 4px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -318,10 +345,6 @@
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-  }
-
-  .list-head {
-    margin: 2px 0 4px;
   }
 
   .implicit-hint {
@@ -343,6 +366,19 @@
     font-size: 9.5px;
     font-weight: 600;
     white-space: nowrap;
+  }
+
+  .empty-hint {
+    padding: 12px 4px;
+    color: var(--faint);
+    font-size: 11px;
+    line-height: 1.55;
+  }
+
+  .error {
+    color: var(--danger);
+    font-size: 11px;
+    margin: 6px 0;
   }
 
   @media (max-width: 1360px) {

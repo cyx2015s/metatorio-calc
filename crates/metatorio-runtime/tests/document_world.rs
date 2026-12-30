@@ -411,21 +411,57 @@ fn ordered_world_windows_match_slicing_the_boundary_value() {
         project.setting::<QualityLimit>().unwrap()
     );
     s.dispatch(toggle(true)).unwrap();
-    for (scope, mut document, published) in [
-        (
-            f,
-            json!(expected.factories[0]),
-            json!(editor.projects[0].factories[0]),
-        ),
-        (
-            project.universes().next().unwrap().1,
-            json!(expected.universes[0]),
-            json!(editor.projects[0].universes[0]),
-        ),
+    let local = &editor.projects[0].factories[0];
+    let across = &editor.projects[0].universes[0];
+    // A legacy display preference survives export but is not an environment.
+    assert_eq!(
+        json!(local.settings),
+        json!({"planet":"vulcanus","surface":"foundry"})
+    );
+    assert!(across.settings.is_none());
+    assert_eq!(local.mechanics[0].mechanic, across.mechanics[0].mechanic);
+    assert_eq!(json!(local.mechanics[0])["mechanic"]["input"], 165);
+    assert!(!local.mechanics[0].enabled && across.mechanics[0].enabled);
+    assert!(local.mechanics.iter().all(|row| row.location.is_none()));
+    assert_eq!(json!(across.mechanics[0].location), orbit["location"]);
+    assert_eq!(json!(across.mechanics[1].location), ground["location"]);
+
+    let mut flat = json!(expected.universes[0]);
+    flat["targets"] =
+        json!([{"id":4,"location":orbit["location"],"flow":"Electricity","amount":8.0}]);
+    flat["external_inputs"] =
+        json!([{"id":9,"location":ground["location"],"flow":"Electricity","penalty":2.0}]);
+    flat["target_expressions"][0]["terms"] = json!([
+        {"id":8,"location":ground["location"],"flow":"Electricity","coefficient":2.0},
+        {"id":10,"location":orbit["location"],"flow":"Electricity","coefficient":-1.0}
+    ]);
+    let mut plain = json!(expected.factories[0]);
+    plain["settings"].as_object_mut().unwrap().remove("debug");
+    for (scope, mut saved, document) in [
+        (f, plain, json!(local)),
+        (project.universes().next().unwrap().1, flat, json!(across)),
     ] {
-        // Only the mechanism rows change shape at the editor boundary.
-        document["mechanics"] = json!(scope.rows().map(|row| row.editor_row()).collect::<Vec<_>>());
-        assert_eq!(published, document);
+        for (row, published) in saved["mechanics"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(document["mechanics"].as_array().unwrap())
+        {
+            assert_eq!(row["id"], published["id"]);
+            assert_eq!(row["enabled"], published["enabled"]);
+        }
+        assert_eq!(
+            saved["mechanics"].as_array().unwrap().len(),
+            scope.rows().len()
+        );
+        assert_eq!(
+            document["mechanics"].as_array().unwrap().len(),
+            scope.rows().len()
+        );
+        saved.as_object_mut().unwrap().remove("mechanics");
+        let mut metadata = document.clone();
+        metadata.as_object_mut().unwrap().remove("mechanics");
+        assert_eq!(metadata, saved);
         for range in [
             0..0,
             0..1,

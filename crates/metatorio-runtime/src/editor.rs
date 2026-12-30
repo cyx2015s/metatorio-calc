@@ -3,7 +3,8 @@
 //! including edits initiated by a host with an older component snapshot.
 pub use crate::{ActivityKind, PrototypeRole};
 use crate::{
-    MechanicAction as Edit, MechanicId, MechanicKind, SelectionEdit,
+    ExternalInput, FactoryId, FlowTarget, MechanicAction as Edit, MechanicId, MechanicKind,
+    SelectionEdit, TargetExpressionId, TargetTerm, UniverseId,
     document::ProjectContent,
     state::{
         mechanism::Transport,
@@ -23,7 +24,49 @@ pub use site::ProcessSite;
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct EditorDocument {
-    pub projects: Vec<ProjectContent<ProductionRow, ProductionRow>>,
+    pub projects: Vec<ProjectContent<ProductionTable<FactoryId>, ProductionTable<UniverseId>>>,
+}
+
+/// Committed editor data. Both kinds of table use exactly the same
+/// selectors and prices. Only a local factory owns an ambient site.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProductionTable<I> {
+    pub id: I,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<crate::FactoryEnvironment>,
+    pub mechanics: Vec<ProductionRow>,
+    pub targets: Vec<SiteRow<FlowTarget>>,
+    pub target_expressions: Vec<ExpressionRow>,
+    pub external_inputs: Vec<SiteRow<ExternalInput>>,
+    pub strict_source: bool,
+    pub strict_sink: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub budgets: Vec<crate::analysis::Budget>,
+    #[serde(skip_serializing_if = "crate::LocalSettings::is_empty")]
+    pub overrides: crate::LocalSettings,
+    #[serde(skip_serializing_if = "crate::settings::InspectionSettings::is_empty")]
+    pub inspection_settings: crate::settings::InspectionSettings,
+}
+
+/// The optional site belongs to one editable resource. Terms in the
+/// same expression can refer to different places.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SiteRow<T> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    #[serde(flatten)]
+    pub row: T,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExpressionRow {
+    pub id: TargetExpressionId,
+    pub constant: f64,
+    pub terms: Vec<SiteRow<TargetTerm>>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]

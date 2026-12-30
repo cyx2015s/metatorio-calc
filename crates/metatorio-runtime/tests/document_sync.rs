@@ -203,16 +203,17 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) -> Value {
                 json!({"kind":"revision-only","base":old.revision()})
             );
         }
-        "factory-table" | "universe-table" => {
+        "table" => {
             let project = &mut actual["projects"][0];
             assert_eq!(update["project"], project["id"]);
-            let (group, owner) = if kind == "factory-table" {
-                ("factories", "factory")
-            } else {
-                ("universes", "universe")
+            let target: analysis::AnalysisScope =
+                serde_json::from_value(update["scope"].clone()).unwrap();
+            let (group, owner) = match target {
+                analysis::AnalysisScope::Factory(f) => ("factories", f.0),
+                analysis::AnalysisScope::Universe(u) => ("universes", u.0),
             };
             let scope = &mut project[group][0];
-            assert_eq!(update[owner], scope["id"]);
+            assert_eq!(scope["id"], owner);
             let table = update["table"].as_object().unwrap();
             assert_eq!(table.len(), 1);
             let (key, rows) = table.iter().next().unwrap();
@@ -545,10 +546,10 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
         })),
     })
     .unwrap();
-    verify(r.state(), &fresh, "universe-table");
+    verify(r.state(), &fresh, "table");
     let pinned = r.sync_task(Some(fresh.revision()));
     r.dispatch(price(4.0)).unwrap();
-    verify(r.state(), &fresh, "universe-table");
+    verify(r.state(), &fresh, "table");
     let pinned = pinned();
     assert!(stamp(&pinned.solve_generations, UniverseId(3)) <= fresh.revision());
     let reordered = serde_json::to_value(pinned.update).unwrap();
@@ -567,10 +568,6 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
         power: F,
     ) {
         let mut s = scalar_state();
-        let kind = match scope {
-            metatorio_runtime::analysis::AnalysisScope::Factory(_) => "factory-table",
-            metatorio_runtime::analysis::AnalysisScope::Universe(_) => "universe-table",
-        };
         let rows = s.read_scope(ProjectId(1), scope).unwrap();
         let repaired = rows.target_id(2).unwrap();
         assert_eq!(rows.target_id(1), Some(TargetId(8)));
@@ -618,7 +615,7 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
         ] {
             let before = s.read_snapshot();
             assert!(s.dispatch(at(edit)).unwrap().changed);
-            verify(&s, &before, kind);
+            verify(&s, &before, "table");
             let stamps = s.sync_document(Some(before.revision())).solve_generations;
             assert_eq!(stamps.len(), 2);
             for (p, key, version) in stamps {
@@ -627,10 +624,10 @@ fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
             }
             let after = s.read_snapshot();
             s.undo().unwrap();
-            verify(&s, &after, kind);
+            verify(&s, &after, "table");
             let undone = s.read_snapshot();
             s.redo().unwrap();
-            verify(&s, &undone, kind);
+            verify(&s, &undone, "table");
             verify(&s, &before, "full"); // obsolete publication of this checkpoint
         }
     }
@@ -675,7 +672,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
         })))
         .unwrap();
     }
-    verify(&s, &aba, "factory-table");
+    verify(&s, &aba, "table");
     assert_eq!(s.read_snapshot().export_document(), aba.export_document());
     let sync = s.sync_document(Some(aba.revision()));
     assert!(stamp(&sync.solve_generations, FactoryId(2)) > aba.revision());
@@ -708,7 +705,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
                 .changed
         );
     }
-    verify(&s, &start, "factory-table");
+    verify(&s, &start, "table");
     let end = s.read_snapshot();
     let rows = end.scope(ProjectId(1), FactoryId(2).into()).unwrap();
     assert_eq!(rows.target_id(1), Some(repaired));
@@ -716,7 +713,7 @@ fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
     for _ in 0..4 {
         s.undo().unwrap();
     }
-    verify(&s, &end, "factory-table");
+    verify(&s, &end, "table");
     let branch = s.read_snapshot();
     s.dispatch(here(TableAction::Target(TargetAction::add(
         DualVar::Heat,

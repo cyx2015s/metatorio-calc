@@ -475,119 +475,6 @@ fn inspectors(w: &World, project: Entity) -> Arc<InspectionRegistry> {
     part::<Arc<InspectionRegistry>>(w, part::<ChildOf>(w, project).0).clone()
 }
 
-/// Slice the ordered entity IDs *before* decoding components. The editor
-/// and its pages use identical role names, including explicit null values.
-/// Only a whole-file read can populate the frozen file-entry cache.
-struct TableRead<'a> {
-    world: &'a World,
-    owner: Entity,
-    window: std::ops::Range<usize>,
-}
-
-impl<'a> read::ReadScope<'a> {
-    /// The range applies to each collection separately. A target
-    /// expression and its terms always remain together.
-    pub fn editor_page(self, window: std::ops::Range<usize>) -> impl serde::Serialize + 'a {
-        TableRead {
-            world: self.w,
-            owner: self.id,
-            window,
-        }
-    }
-}
-
-impl serde::Serialize for TableRead<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let rows = self.editor_rows();
-        if self.world.get::<FactoryId>(self.owner).is_some() {
-            self.factory_with(rows).serialize(serializer)
-        } else {
-            self.universe_with(rows).serialize(serializer)
-        }
-    }
-}
-
-impl<'a> TableRead<'a> {
-    fn full(world: &'a World, owner: Entity) -> Self {
-        Self {
-            world,
-            owner,
-            window: 0..usize::MAX,
-        }
-    }
-
-    fn selected<K: Key>(&self) -> impl ExactSizeIterator<Item = Entity> + '_ {
-        let children = order::<K>(self.world, self.owner);
-        children
-            .get(self.window.start..self.window.end.min(children.len()))
-            .unwrap_or_default()
-            .iter()
-            .copied()
-    }
-
-    fn rows<T: Node>(&self) -> Vec<T> {
-        self.selected::<T::Id>()
-            .map(|e| T::read(self.world, e))
-            .collect()
-    }
-
-    fn editor_rows(&self) -> MechanicRows<crate::editor::ProductionRow> {
-        self.selected::<MechanicId>()
-            .map(read::row_reader(self.world))
-            .map(read::ReadRow::editor_row)
-            .collect()
-    }
-
-    fn factory_with<R>(&self, mechanics: MechanicRows<R>) -> crate::document::FactoryContent<R> {
-        let (w, id) = (self.world, self.owner);
-        let c = part::<Constraints>(w, id);
-        crate::document::FactoryContent {
-            name: part::<Title>(w, id).0.clone(),
-            overrides: builtin_settings()
-                .overrides(w, id)
-                .expect("factory settings"),
-            inspection_settings: InspectionSettings::read(w, id),
-            id: *part(w, id),
-            settings: {
-                let site = part::<crate::FactoryEnvironment>(w, id);
-                crate::FactorySettings {
-                    planet: site.planet.clone(),
-                    surface: site.surface.clone(),
-                    debug: w.get::<LegacyDebug>(id).is_some(),
-                    legacy_major_quality: String::new(),
-                }
-            },
-            mechanics,
-            external_inputs: self.rows(),
-            targets: self.rows(),
-            target_expressions: self.rows(),
-            strict_source: c.strict_source,
-            strict_sink: c.strict_sink,
-            budgets: c.budgets.clone(),
-        }
-    }
-
-    fn universe_with<R>(&self, mechanics: MechanicRows<R>) -> crate::document::UniverseContent<R> {
-        let (w, id) = (self.world, self.owner);
-        let c = part::<Constraints>(w, id);
-        crate::document::UniverseContent {
-            name: part::<Title>(w, id).0.clone(),
-            overrides: builtin_settings()
-                .overrides(w, id)
-                .expect("universe settings"),
-            inspection_settings: InspectionSettings::read(w, id),
-            id: *part(w, id),
-            mechanics,
-            external_inputs: self.rows(),
-            targets: self.rows(),
-            target_expressions: self.rows(),
-            strict_source: c.strict_source,
-            strict_sink: c.strict_sink,
-            budgets: c.budgets.clone(),
-        }
-    }
-}
-
 // A historical display preference, preserved only to round-trip old
 // projects. New factories need no value or column for it.
 #[derive(Clone, Copy)]
@@ -619,12 +506,31 @@ impl Node for FactoryDocument {
         self.table_data().install(w, id, parent, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
-        TableRead::full(w, id).factory_with(read::frame::freeze_rows(
-            w,
-            id,
-            false,
-            read::ReadRow::factory_entry,
-        ))
+        let c = part::<Constraints>(w, id);
+        Self {
+            name: part::<Title>(w, id).0.clone(),
+            overrides: builtin_settings()
+                .overrides(w, id)
+                .expect("factory settings"),
+            inspection_settings: InspectionSettings::read(w, id),
+            id: *part(w, id),
+            settings: {
+                let site = part::<crate::FactoryEnvironment>(w, id);
+                crate::FactorySettings {
+                    planet: site.planet.clone(),
+                    surface: site.surface.clone(),
+                    debug: w.get::<LegacyDebug>(id).is_some(),
+                    legacy_major_quality: String::new(),
+                }
+            },
+            mechanics: read::frame::freeze_rows(w, id, false, read::ReadRow::factory_entry),
+            external_inputs: materialize(w, id),
+            targets: materialize(w, id),
+            target_expressions: materialize(w, id),
+            strict_source: c.strict_source,
+            strict_sink: c.strict_sink,
+            budgets: c.budgets.clone(),
+        }
     }
 }
 
@@ -637,12 +543,22 @@ impl Node for UniverseDocument {
         self.table_data().install(w, id, parent, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
-        TableRead::full(w, id).universe_with(read::frame::freeze_rows(
-            w,
-            id,
-            false,
-            read::ReadRow::universe_entry,
-        ))
+        let c = part::<Constraints>(w, id);
+        Self {
+            name: part::<Title>(w, id).0.clone(),
+            overrides: builtin_settings()
+                .overrides(w, id)
+                .expect("universe settings"),
+            inspection_settings: InspectionSettings::read(w, id),
+            id: *part(w, id),
+            mechanics: read::frame::freeze_rows(w, id, false, read::ReadRow::universe_entry),
+            external_inputs: materialize(w, id),
+            targets: materialize(w, id),
+            target_expressions: materialize(w, id),
+            strict_source: c.strict_source,
+            strict_sink: c.strict_sink,
+            budgets: c.budgets.clone(),
+        }
     }
 }
 
@@ -674,11 +590,11 @@ impl Node for ProjectDocument {
     }
 }
 
-fn read_project<F, U>(
+pub(super) fn read_project<F, U>(
     w: &World,
     id: Entity,
-    factories: Vec<crate::document::FactoryContent<F>>,
-    universes: Vec<crate::document::UniverseContent<U>>,
+    factories: Vec<F>,
+    universes: Vec<U>,
 ) -> crate::document::ProjectContent<F, U> {
     let settings = builtin_settings().project(w, id).expect("project settings");
     crate::document::ProjectContent {
@@ -691,27 +607,5 @@ fn read_project<F, U>(
         inspection_settings: InspectionSettings::read(w, id),
         factories,
         universes,
-    }
-}
-
-impl DocumentWorld {
-    /// A live document is never round-tripped through its disk representation.
-    pub(in crate::state) fn editor_document(&self) -> crate::editor::EditorDocument {
-        let w = &self.w;
-        let table = |id| TableRead::full(w, id);
-        let projects = nodes::<ProjectId>(w, self.root)
-            .map(|id| {
-                let factories = nodes::<FactoryId>(w, id)
-                    .map(table)
-                    .map(|t| t.factory_with(t.editor_rows()))
-                    .collect();
-                let universes = nodes::<UniverseId>(w, id)
-                    .map(table)
-                    .map(|t| t.universe_with(t.editor_rows()))
-                    .collect();
-                read_project(w, id, factories, universes)
-            })
-            .collect();
-        crate::editor::EditorDocument { projects }
     }
 }

@@ -1311,22 +1311,22 @@ export type DocumentSync_Serialize = {
 };
 
 /**
- *  One complete ordered list, with the same wire key and rows as in the file.
+ *  One complete ordered list, with the same key and rows as the editor.
  *  An expression owns its ordered terms. Their IDs are local to that expression.
  */
-export type DocumentTable<F> = DocumentTable_Serialize<F> | DocumentTable_Deserialize<F>;
+export type DocumentTable = DocumentTable_Serialize | DocumentTable_Deserialize;
 
 /**
- *  One complete ordered list, with the same wire key and rows as in the file.
+ *  One complete ordered list, with the same key and rows as the editor.
  *  An expression owns its ordered terms. Their IDs are local to that expression.
  */
-export type DocumentTable_Deserialize<F> = ({ targets: FlowTarget_Deserialize<F>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: TargetExpression_Deserialize<F>[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: ExternalInput<F>[] }) & { target_expressions?: never; targets?: never };
+export type DocumentTable_Deserialize = ({ targets: SiteRow_Deserialize<FlowTarget_Deserialize<DualVar_Deserialize>>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: ExpressionRow_Deserialize[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: SiteRow_Deserialize<ExternalInput<DualVar_Deserialize>>[] }) & { target_expressions?: never; targets?: never };
 
 /**
- *  One complete ordered list, with the same wire key and rows as in the file.
+ *  One complete ordered list, with the same key and rows as the editor.
  *  An expression owns its ordered terms. Their IDs are local to that expression.
  */
-export type DocumentTable_Serialize<F> = ({ targets: FlowTarget_Serialize<F>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: TargetExpression_Serialize<F>[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: ExternalInput<F>[] }) & { target_expressions?: never; targets?: never };
+export type DocumentTable_Serialize = ({ targets: SiteRow_Serialize<FlowTarget_Serialize<DualVar_Serialize>>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: ExpressionRow_Serialize[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: SiteRow_Serialize<ExternalInput<DualVar_Serialize>>[] }) & { target_expressions?: never; targets?: never };
 
 /**
  *  Replacements carry committed data, never operations to replay.
@@ -1342,7 +1342,7 @@ export type DocumentUpdate = DocumentUpdate_Serialize | DocumentUpdate_Deseriali
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Deserialize = { kind: "full"; document: EditorDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Deserialize<DualVar_Deserialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Deserialize<LocatedDualVar_Deserialize> } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Deserialize };
+export type DocumentUpdate_Deserialize = { kind: "full"; document: EditorDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "table"; base: number; project: ProjectId; scope: AnalysisScope; table: DocumentTable_Deserialize } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Deserialize };
 
 /**
  *  Replacements carry committed data, never operations to replay.
@@ -1350,7 +1350,7 @@ export type DocumentUpdate_Deserialize = { kind: "full"; document: EditorDocumen
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Serialize = { kind: "full"; document: EditorDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Serialize<DualVar_Serialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Serialize<LocatedDualVar_Serialize> } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Serialize };
+export type DocumentUpdate_Serialize = { kind: "full"; document: EditorDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "table"; base: number; project: ProjectId; scope: AnalysisScope; table: DocumentTable_Serialize } | { kind: "row"; base: number; project: ProjectId; scope: AnalysisScope; index: number; entry: ProductionRow_Serialize };
 
 /**
  *  流标识。
@@ -1513,11 +1513,11 @@ export type EditGuard = {
 export type EditorDocument = EditorDocument_Serialize | EditorDocument_Deserialize;
 
 export type EditorDocument_Deserialize = {
-	projects: (ProjectContent_Deserialize<ProductionRow_Deserialize, ProductionRow_Deserialize>)[],
+	projects: (ProjectContent_Deserialize<ProductionTable_Deserialize<FactoryId>, ProductionTable_Deserialize<UniverseId>>)[],
 };
 
 export type EditorDocument_Serialize = {
-	projects: (ProjectContent_Serialize<ProductionRow_Serialize, ProductionRow_Serialize>)[],
+	projects: (ProjectContent_Serialize<ProductionTable_Serialize<FactoryId>, ProductionTable_Serialize<UniverseId>>)[],
 };
 
 export type EditorFacts = EditorFacts_Serialize | EditorFacts_Deserialize;
@@ -1668,6 +1668,20 @@ export type ExportInfo = {
 	height: number,
 	tile_width: number,
 	tile_height: number,
+};
+
+export type ExpressionRow = ExpressionRow_Serialize | ExpressionRow_Deserialize;
+
+export type ExpressionRow_Deserialize = {
+	id: TargetExpressionId,
+	constant: number | null,
+	terms: SiteRow_Deserialize<TargetTerm_Deserialize<DualVar_Deserialize>>[],
+};
+
+export type ExpressionRow_Serialize = {
+	id: TargetExpressionId,
+	constant: number | null,
+	terms: SiteRow_Serialize<TargetTerm_Serialize<DualVar_Serialize>>[],
 };
 
 export type ExpressionTerm<F = DualVar_Serialize | DualVar_Deserialize> = ExpressionTerm_Serialize<F> | ExpressionTerm_Deserialize<F>;
@@ -1855,42 +1869,6 @@ export type FactoryClusterZone_Serialize = {
 	members: FactoryClusterMember[],
 };
 
-export type FactoryContent<R> = FactoryContent_Serialize<R> | FactoryContent_Deserialize<R>;
-
-export type FactoryContent_Deserialize<R> = {
-	id?: FactoryId,
-	name?: string,
-	settings?: FactorySettings_Deserialize,
-	targets?: FlowTarget_Deserialize<DualVar_Deserialize>[],
-	target_expressions?: TargetExpression_Deserialize<DualVar_Deserialize>[],
-	external_inputs?: ExternalInput<DualVar_Deserialize>[],
-	mechanics?: R[],
-	strict_source?: boolean,
-	strict_sink?: boolean,
-	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
-	budgets?: Budget_Deserialize[],
-	/**  Only fields explicitly owned by this factory are saved here. */
-	overrides?: LocalSettings_Deserialize,
-	inspection_settings?: InspectionSettings,
-};
-
-export type FactoryContent_Serialize<R> = {
-	id: FactoryId,
-	name: string,
-	settings: FactorySettings_Serialize,
-	targets: FlowTarget_Serialize<DualVar_Serialize>[],
-	target_expressions: TargetExpression_Serialize<DualVar_Serialize>[],
-	external_inputs: ExternalInput<DualVar_Serialize>[],
-	mechanics: R[],
-	strict_source: boolean,
-	strict_sink: boolean,
-	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
-	budgets?: Budget_Serialize[],
-	/**  Only fields explicitly owned by this factory are saved here. */
-	overrides?: LocalSettings_Serialize,
-	inspection_settings?: InspectionSettings,
-};
-
 export type FactoryContextAction = FactoryContextAction_Serialize | FactoryContextAction_Deserialize;
 
 export type FactoryContextAction_Deserialize = ({ "set-planet": {
@@ -1904,6 +1882,30 @@ export type FactoryContextAction_Serialize = ({ "set-planet": {
 } }) & { "set-surface"?: never } | ({ "set-surface": {
 	surface: string | null,
 } }) & { "set-planet"?: never };
+
+/**
+ *  Physical inputs of an ordinary factory. File-only legacy preferences
+ *  are neither ECS environment data nor part of a numerical cache key.
+ */
+export type FactoryEnvironment = FactoryEnvironment_Serialize | FactoryEnvironment_Deserialize;
+
+/**
+ *  Physical inputs of an ordinary factory. File-only legacy preferences
+ *  are neither ECS environment data nor part of a numerical cache key.
+ */
+export type FactoryEnvironment_Deserialize = {
+	planet?: string | null,
+	surface?: string | null,
+};
+
+/**
+ *  Physical inputs of an ordinary factory. File-only legacy preferences
+ *  are neither ECS environment data nor part of a numerical cache key.
+ */
+export type FactoryEnvironment_Serialize = {
+	planet: string | null,
+	surface: string | null,
+};
 
 export type FactoryExchangeInput = FactoryExchangeInput_Serialize | FactoryExchangeInput_Deserialize;
 
@@ -2016,27 +2018,6 @@ export type FactoryExchangeReport_Serialize = {
 };
 
 export type FactoryId = number;
-
-export type FactorySettings = FactorySettings_Serialize | FactorySettings_Deserialize;
-
-export type FactorySettings_Deserialize = {
-	planet?: string | null,
-	surface?: string | null,
-	/**
-	 *  旧版工厂级主品质，加载时迁移为项目默认值或工厂本地值。
-	 *  新工程不再序列化该字段。
-	 */
-	major_quality?: string,
-	/**  仅用于往返保留旧版 metatorio-egui 工程中的值。 */
-	debug?: boolean,
-};
-
-export type FactorySettings_Serialize = {
-	planet: string | null,
-	surface: string | null,
-	/**  仅用于往返保留旧版 metatorio-egui 工程中的值。 */
-	debug: boolean,
-};
 
 /**
  *  Machine-readable status, independent of translated diagnostic text.
@@ -3829,6 +3810,50 @@ export type ProductionRow_Serialize = {
 
 export type ProductionStatus<M, F> = { status: "solved"; cost: number | null; mechanics: M[]; flows: ResourceBalance<F>[] } | { status: "not-solved"; reason: FailureReason; description: string; no_provider: F[]; no_consumer: F[] };
 
+/**
+ *  Committed editor data. Both kinds of table use exactly the same
+ *  selectors and prices. Only a local factory owns an ambient site.
+ */
+export type ProductionTable<I> = ProductionTable_Serialize<I> | ProductionTable_Deserialize<I>;
+
+/**
+ *  Committed editor data. Both kinds of table use exactly the same
+ *  selectors and prices. Only a local factory owns an ambient site.
+ */
+export type ProductionTable_Deserialize<I> = {
+	id: I,
+	name: string,
+	settings?: FactoryEnvironment_Deserialize | null,
+	mechanics: ProductionRow_Deserialize[],
+	targets: SiteRow_Deserialize<FlowTarget_Deserialize<DualVar_Deserialize>>[],
+	target_expressions: ExpressionRow_Deserialize[],
+	external_inputs: SiteRow_Deserialize<ExternalInput<DualVar_Deserialize>>[],
+	strict_source: boolean,
+	strict_sink: boolean,
+	budgets: Budget_Deserialize[],
+	overrides: LocalSettings_Deserialize,
+	inspection_settings: InspectionSettings,
+};
+
+/**
+ *  Committed editor data. Both kinds of table use exactly the same
+ *  selectors and prices. Only a local factory owns an ambient site.
+ */
+export type ProductionTable_Serialize<I> = {
+	id: I,
+	name: string,
+	settings?: FactoryEnvironment_Serialize,
+	mechanics: ProductionRow_Serialize[],
+	targets: SiteRow_Serialize<FlowTarget_Serialize<DualVar_Serialize>>[],
+	target_expressions: ExpressionRow_Serialize[],
+	external_inputs: SiteRow_Serialize<ExternalInput<DualVar_Serialize>>[],
+	strict_source: boolean,
+	strict_sink: boolean,
+	budgets?: Budget_Serialize[],
+	overrides?: LocalSettings_Serialize,
+	inspection_settings?: InspectionSettings,
+};
+
 /**  面向前端的产能视图：区分**自动推算**与**用户指定**（用户值有虚线边框）。 */
 export type ProductivityView = ProductivityView_Serialize | ProductivityView_Deserialize;
 
@@ -3985,9 +4010,9 @@ export type ProjectContent_Deserialize<F, U> = {
 	planning?: PlanningPreferences_Deserialize,
 	/**  该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。 */
 	context_id?: string | null,
-	factories?: FactoryContent_Deserialize<F>[],
+	factories?: F[],
 	/**  宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。 */
-	universes?: UniverseContent_Deserialize<U>[],
+	universes?: U[],
 	/**  Display-only extensions. Addresses are local to this file's project. */
 	row_annotations?: SavedRowAnnotation[],
 	inspection_settings?: InspectionSettings,
@@ -4000,9 +4025,9 @@ export type ProjectContent_Serialize<F, U> = {
 	planning: PlanningPreferences_Serialize,
 	/**  该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。 */
 	context_id: string | null,
-	factories: FactoryContent_Serialize<F>[],
+	factories: F[],
 	/**  宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。 */
-	universes: UniverseContent_Serialize<U>[],
+	universes: U[],
 	/**  Display-only extensions. Addresses are local to this file's project. */
 	row_annotations?: SavedRowAnnotation[],
 	inspection_settings?: InspectionSettings,
@@ -4839,6 +4864,28 @@ export type ShadowPrice_Serialize = {
 };
 
 /**
+ *  The optional site belongs to one editable resource. Terms in the
+ *  same expression can refer to different places.
+ */
+export type SiteRow<T> = SiteRow_Serialize<T> | SiteRow_Deserialize<T>;
+
+/**
+ *  The optional site belongs to one editable resource. Terms in the
+ *  same expression can refer to different places.
+ */
+export type SiteRow_Deserialize<T> = {
+	location?: Location | null,
+} & T;
+
+/**
+ *  The optional site belongs to one editable resource. Terms in the
+ *  same expression can refer to different places.
+ */
+export type SiteRow_Serialize<T> = {
+	location?: Location,
+} & T;
+
+/**
  *  太阳能配平信息：界面、LP 出力与设备成本共用同一计算。
  *
  *  昼夜结构（[Factorio 官方默认](https://wiki.factorio.com/Game-day)，
@@ -5170,8 +5217,6 @@ export type TargetAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> 
 	position: number,
 } }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never };
 
-export type TargetExpression<F = DualVar_Serialize | DualVar_Deserialize> = TargetExpression_Serialize<F> | TargetExpression_Deserialize<F>;
-
 export type TargetExpressionAction<F = DualVar_Serialize | DualVar_Deserialize> = TargetExpressionAction_Serialize<F> | TargetExpressionAction_Deserialize<F>;
 
 export type TargetExpressionAction_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = ({ add: {
@@ -5241,18 +5286,6 @@ export type TargetExpressionAction_Serialize<F = DualVar_Serialize | DualVar_Des
 } }) & { "add-term"?: never; "remove-term"?: never; "set-constant"?: never; "set-term-coefficient"?: never; "set-term-flow"?: never; add?: never; remove?: never; reorder?: never };
 
 export type TargetExpressionId = number;
-
-export type TargetExpression_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = {
-	id?: TargetExpressionId,
-	constant?: number | null,
-	terms?: TargetTerm_Deserialize<F>[],
-};
-
-export type TargetExpression_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = {
-	id: TargetExpressionId,
-	constant: number | null,
-	terms: TargetTerm_Serialize<F>[],
-};
 
 export type TargetId = number;
 
@@ -5376,43 +5409,6 @@ export type UniverseAction_Serialize = ({ table: TableAction_Serialize<LocatedDu
 	mechanic: MechanicId,
 	location: Location,
 } }) & { table?: never };
-
-/**  跨地点联合规划的宇宙工厂。 */
-export type UniverseContent<R> = UniverseContent_Serialize<R> | UniverseContent_Deserialize<R>;
-
-/**  跨地点联合规划的宇宙工厂。 */
-export type UniverseContent_Deserialize<R> = {
-	id?: UniverseId,
-	name?: string,
-	mechanics?: R[],
-	targets?: FlowTarget_Deserialize<LocatedDualVar_Deserialize>[],
-	target_expressions?: TargetExpression_Deserialize<LocatedDualVar_Deserialize>[],
-	external_inputs?: ExternalInput<LocatedDualVar_Deserialize>[],
-	strict_source?: boolean,
-	strict_sink?: boolean,
-	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
-	budgets?: Budget_Deserialize[],
-	/**  Only fields explicitly owned by this factory are saved here. */
-	overrides?: LocalSettings_Deserialize,
-	inspection_settings?: InspectionSettings,
-};
-
-/**  跨地点联合规划的宇宙工厂。 */
-export type UniverseContent_Serialize<R> = {
-	id: UniverseId,
-	name: string,
-	mechanics: R[],
-	targets: FlowTarget_Serialize<LocatedDualVar_Serialize>[],
-	target_expressions: TargetExpression_Serialize<LocatedDualVar_Serialize>[],
-	external_inputs: ExternalInput<LocatedDualVar_Serialize>[],
-	strict_source: boolean,
-	strict_sink: boolean,
-	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
-	budgets?: Budget_Serialize[],
-	/**  Only fields explicitly owned by this factory are saved here. */
-	overrides?: LocalSettings_Serialize,
-	inspection_settings?: InspectionSettings,
-};
 
 export type UniverseId = number;
 

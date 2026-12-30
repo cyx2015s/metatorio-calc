@@ -30,13 +30,12 @@
   import ActivityCatalog from "$lib/ui/analysis/ActivityCatalog.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
-  import UniverseInputsPanel from "$lib/ui/UniverseInputsPanel.svelte";
   import AutoPlanProgress from "$lib/ui/AutoPlanProgress.svelte";
   import FirstRunGuide from "$lib/ui/FirstRunGuide.svelte";
   import AppTopBar from "$lib/ui/AppTopBar.svelte";
   import ErrorBanner from "$lib/ui/ErrorBanner.svelte";
   import PlanningNotices from "$lib/ui/PlanningNotices.svelte";
-  import FactoryExternalInputsPanel from "$lib/ui/FactoryExternalInputsPanel.svelte";
+  import ExternalInputsPanel from "$lib/ui/ExternalInputsPanel.svelte";
   import ProjectMilestones from "$lib/ui/ProjectMilestones.svelte";
   import ProjectSettingsPanel from "$lib/ui/ProjectSettingsPanel.svelte";
   import GameDataModal from "$lib/ui/GameDataModal.svelte";
@@ -51,7 +50,7 @@
     type RenameContextState,
     type RenameTargetState,
   } from "$lib/ui/WorkspaceDialogs.svelte";
-  import { locationKey, locationLabel, universeView } from "$lib/mechanics/located";
+  import { locationKey, locationLabel } from "$lib/mechanics/located";
   import { mechanicLoads } from "$lib/mechanics/rates";
   import { createMechanicActions } from "$lib/mechanics/actions";
   import type { FlowSelection } from "$lib/mechanics/flow-selection";
@@ -232,7 +231,7 @@
   let project = $derived(runtime.selectedProject);
   let planning = $derived(project?.planning ?? null);
   const universe = $derived(runtime.selectedUniverse);
-  let factory = $derived(universe ? universeView(universe) : runtime.selectedFactory);
+  const factory = $derived(runtime.selectedScope);
 
   function closeMenus() {
     mechMenuOpen = false;
@@ -553,10 +552,10 @@
       addLoc(entry.location);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    for (const target of universe.targets) addLoc(target.flow.location);
-    for (const input of universe.external_inputs ?? []) addLoc(input.flow.location);
+    for (const target of universe.targets) addLoc(target.location);
+    for (const input of universe.external_inputs ?? []) addLoc(input.location);
     for (const expr of universe.target_expressions ?? []) {
-      for (const term of expr.terms) addLoc(term.flow.location);
+      for (const term of expr.terms) addLoc(term.location);
     }
     if (seen.size === 0) return [];
     // 只要宇宙工厂中已有地点，始终在末尾提供「太空」切换切片。
@@ -850,7 +849,7 @@
         id: "analysis:frontier",
         group: "规划与设置",
         label: "帕累托前沿与工厂预算",
-        disabled: !project || !(universe || runtime.selectedFactory),
+        disabled: !project || !factory,
         keywords: "pareto frontier budget 帕累托 预算 限额 取舍",
         action: () => { analysisOpen = "frontier"; },
       },
@@ -858,7 +857,7 @@
         id: "analysis:recipe-loss",
         group: "规划与设置",
         label: "配方亏模度与影子价格",
-        disabled: !project || !(universe || runtime.selectedFactory),
+        disabled: !project || !factory,
         keywords: "recipe loss reduced cost shadow price 定价 亏模 检验数 影子价格",
         action: () => { analysisOpen = "recipe-loss"; },
       },
@@ -1231,40 +1230,24 @@
                 onAddTarget={() => addTarget(false)}
               />
             {/key}
-            {#if universe}
-              <details class="panel universe-settings">
-                <summary>环境与约束 <span>跨星球 · 太空</span></summary>
-                {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
-              </details>
-            {:else}
-              <details class="panel">
-                <summary>
-                  环境与约束
-                  <span>{factory.settings.planet ? runtime.localizedName("planet", factory.settings.planet) : "未选择星球"}</span>
-                </summary>
+            <details class="panel" class:universe-settings={!!universe}>
+              <summary>
+                环境与约束
+                <span>{universe ? "跨星球 · 太空" : factory.settings?.planet ? runtime.localizedName("planet", factory.settings.planet) : "未选择星球"}</span>
+              </summary>
+              {#if factory.settings}
                 {@render environmentControl("planet", factory.settings.planet)}
                 {@render environmentControl("surface", factory.settings.surface)}
-                {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
-              </details>
-            {/if}
-            {#key actions?.commands.scope}
-              {#if universe && project}
-                <UniverseInputsPanel
-                  project={project.id}
-                  {universe}
-                  {planningInputs}
-                  bind:open={inputsOpen}
-                  selectFlow={(request) => (flowSelector = { ...request, respectAccessibility: false })}
-                />
-              {:else if project}
-                <FactoryExternalInputsPanel
-                  {project}
-                  {factory}
-                  inputs={planningInputs}
-                  bind:open={inputsOpen}
-                  selectFlow={(request) => (flowSelector = request)}
-                />
               {/if}
+              {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
+            </details>
+            {#key planningInputs}
+              <ExternalInputsPanel
+                table={factory}
+                inputs={planningInputs}
+                bind:open={inputsOpen}
+                selectFlow={(request) => (flowSelector = request)}
+              />
             {/key}
           {:else}
             <div class="rail-empty">

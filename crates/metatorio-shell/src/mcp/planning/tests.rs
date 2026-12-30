@@ -128,9 +128,10 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
         let scope = view.scope(ProjectId(1), target).unwrap();
         let rows = scope_page(scope, first, &mut PageReport::default()).unwrap();
         assert_eq!(rows["targets"].as_array().unwrap().len(), 1);
-        let flow = &rows["targets"][0]["flow"];
+        let row = &rows["targets"][0];
+        assert_eq!(row["flow"], "Electricity");
         if target == AnalysisScope::Factory(FactoryId(2)) {
-            assert_eq!(flow, "Electricity");
+            assert!(row.get("location").is_none());
             let end = Page {
                 offset: 2_048,
                 limit: 1,
@@ -138,10 +139,10 @@ fn indexes_count_both_kinds_and_leave_target_rows_to_the_selected_scope() {
             let last = scope_page(scope, end, &mut PageReport::default()).unwrap();
             assert_eq!(last["targets"][0]["amount"], 2_049.0);
         } else {
-            assert_eq!(
-                flow,
-                &json!({"location":{"kind":"space"},"flow":"Electricity"})
-            );
+            assert_eq!(row["location"], json!({"kind":"space"}));
+            let term = &rows["target_expressions"][0]["terms"][0];
+            assert_eq!(term["location"], row["location"]);
+            assert_eq!(term["flow"], row["flow"]);
         }
     }
     let tail = project_index(&view, ProjectId(1), second, &mut PageReport::default()).unwrap();

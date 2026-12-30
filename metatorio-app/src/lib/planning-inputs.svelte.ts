@@ -14,7 +14,7 @@ export function createPlanningInputs(
 ) {
   const { project } = scope;
   const universe = scope.target.universe != null;
-  const current = () => runtime.mechanicFactory(scope);
+  const current = () => runtime.productionTable(scope);
   const shortcuts = createExternalInputShortcuts({
     getFactory: current,
     send: (message, expected) => runtime.send(message, expected),

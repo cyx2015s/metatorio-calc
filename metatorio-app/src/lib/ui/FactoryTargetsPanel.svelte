@@ -41,7 +41,7 @@
 
   function reader() {
     const destination = {...scope};
-    return () => runtime.mechanicFactory(destination);
+    return () => runtime.productionTable(destination);
   }
   function choose(title: string, current: DualVar | undefined, apply: (flow:DualVar) => void) {
     selectFlow({title,initialFlow: current,onSelectFlow:apply});

@@ -46,14 +46,9 @@ export type ProjectSettings = Wire.ProjectSettings_Serialize;
 export type LpSolver = Wire.LpSolver;
 export type Location = Wire.Location;
 export type LocatedDualVar = Wire.LocatedDualVar_Serialize;
-export type LocatedTarget = Wire.FlowTarget_Serialize<LocatedDualVar>;
-export type LocatedTargetTerm = Wire.TargetTerm_Serialize<LocatedDualVar>;
-export type LocatedTargetExpression = Wire.TargetExpression_Serialize<LocatedDualVar>;
-export type UniverseDocument = Wire.UniverseContent_Serialize<MechanicEntry>;
 export type LocatedMechanicSolution = Wire.LocatedMechanicSolution_Serialize;
 export type LocatedFlow = Wire.ResourceBalance<LocatedDualVar>;
 export type UniverseSolveResult = Wire.UniverseSolveResult_Serialize;
-export type FactorySettings = Wire.FactorySettings_Serialize;
 export type Suggestion = Wire.Suggestion_Serialize;
 export type BeaconConfig = Wire.BeaconConfig_Serialize;
 export type ModuleConfig = Wire.ModuleConfig_Serialize;
@@ -85,14 +80,14 @@ export type AutoPlanProgress = Wire.AutoPlanProgressEvent_Serialize;
 export type MechanicEntry = Wire.ProductionRow_Serialize;
 export type Mechanic = MechanicEntry["mechanic"];
 export type CargoKind = Wire.Transport;
-type LocalFactory = Wire.FactoryContent_Serialize<MechanicEntry>;
-export type FlowTarget = Wire.FlowTarget_Serialize<DualVar> & { location?: Location };
-export type TargetTerm = Wire.TargetTerm_Serialize<DualVar> & { location?: Location };
-export type ExternalInput = LocalFactory["external_inputs"][number] & { location?: Location };
-export type TargetExpression = Omit<Wire.TargetExpression_Serialize<DualVar>, "terms"> & { terms: TargetTerm[] };
-export type FactoryDocument = Omit<LocalFactory, "targets" | "target_expressions" | "external_inputs"> & { targets: FlowTarget[]; target_expressions: TargetExpression[]; external_inputs: ExternalInput[] };
-export type ProjectDocument = Omit<Wire.ProjectContent_Serialize<MechanicEntry, MechanicEntry>, "factories"> & { factories: FactoryDocument[] };
-export type AppDocument = Omit<Wire.EditorDocument_Serialize, "projects"> & { projects: ProjectDocument[] };
+export type AppDocument = Wire.EditorDocument_Serialize;
+export type ProjectDocument = AppDocument["projects"][number];
+export type ProductionTable = ProjectDocument["factories"][number];
+export type FlowTarget = ProductionTable["targets"][number];
+export type TargetExpression = ProductionTable["target_expressions"][number];
+export type TargetTerm = TargetExpression["terms"][number];
+export type ExternalInput = ProductionTable["external_inputs"][number];
+
 export function itemOf(flow: DualVar): IdWithQuality | undefined {
   if (flow !== null && typeof flow === "object" && "Item" in flow) {
     return flow.Item as IdWithQuality;

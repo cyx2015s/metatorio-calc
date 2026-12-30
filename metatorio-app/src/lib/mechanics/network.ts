@@ -1,5 +1,6 @@
 import {locationKey, locationLabel, productionGroup, visibleRows} from "./located.ts";
-import type { Location, LocatedDualVar } from "../runtime/types";
+import type { Location } from "../runtime/types";
+import { sourceKey } from '../external-input-shortcuts.ts';
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
 import { flowObjectKey, type ExpandedFlow } from '../mechanic-filter.ts';
 import type { MechanicSolutionMap } from './workspace';
@@ -57,18 +58,16 @@ export function networkIconQualities(node: NetworkNode): string[] {
     return typeof prototype === 'object' ? [prototype.quality] : [];
   }))];
 }
+type Resource = Pick<ExternalInput, 'flow' | 'location'>;
 export interface NetworkSource {
   entries: MechanicEntry[];
   index: ReadonlyMap<number, ExpandedFlow[]>;
   visibleIds: number[] | null;
   solutions: MechanicSolutionMap;
   solved: boolean;
-  targets: DualVar[];
-  locatedTargets?: LocatedDualVar[];
-  locatedImplicitInputs?: LocatedDualVar[];
-  locatedExternalInputs?: {id:number;flow:LocatedDualVar;penalty:number|null}[];
+  targets: Resource[];
   externalInputs: ExternalInput[];
-  implicitInputs: DualVar[];
+  implicitInputs: Resource[];
   localize: Localize;
   processes?: ProcessIndex;
   timeScale: TimeScale;
@@ -148,12 +147,13 @@ function utility(flow: DualVar): boolean {
 export function buildNetwork(source: NetworkSource): NetworkModel {
   const nodes = new Map<string, NetworkNode>(), edges = new Map<string, NetworkEdge>();
   const filterLocationKey = source.locationFilter ? locationKey(source.locationFilter) : null;
-  const scopedKey = (flow: DualVar, location?: Location) => `${locationKey(location)}|${networkFlowKey(flow)}`;
-  const targetKeys = new Set([...source.targets.map(flow => scopedKey(flow)), ...(source.locatedTargets ?? []).map(f => scopedKey(f.flow, f.location))]);
+  const scopedKey = (flow: DualVar, location?: Location) => location
+    ? JSON.stringify([locationKey(location), networkFlowKey(flow)]) : networkFlowKey(flow);
+  const targetKeys = new Set(source.targets.map(({flow, location}) => scopedKey(flow, location)));
   // 若电力或热量本身是生产目标，则属于该工厂主生产链，不按可选公共流隐藏。
   const isUtility = (flow: DualVar, location?: Location) => utility(flow) && !targetKeys.has(scopedKey(flow, location));
   const flowNode = (flow: DualVar, location?: Location) => {
-    const id = `f:${location ? locationKey(location) + "|" : ""}${networkFlowKey(flow)}`;
+    const id = `f:${scopedKey(flow, location)}`;
     if (!nodes.has(id)) {
       const info = presentFlow(flow, source.localize);
       nodes.set(id, {id, kind: 'flow', label: [info.label, ...info.qualifiers].join('\n'),
@@ -163,7 +163,7 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     return nodes.get(id)!;
   };
   const edge = (from: string, to: string, flow: DualVar, location: Location | undefined, kind: NetworkEdge['kind'] = 'flow') => {
-    const id = JSON.stringify([kind, from, to, location ? scopedKey(flow, location) : networkFlowKey(flow)]);
+    const id = JSON.stringify([kind, from, to, scopedKey(flow, location)]);
     if (!edges.has(id)) edges.set(id, {id, source: from, target: to, flow, location, kind,
       contributions: [], label: '', utility: !!(nodes.get(from)?.utility || nodes.get(to)?.utility)});
     return edges.get(id)!;
@@ -208,20 +208,16 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     if (node.location) node.search += ` ${locationLabel(node.location,source.localize)}`;
   }
   // 完整视图保留孤立目标，使缺少供给的生产缺口保持可见。
-  if (source.visibleIds === null && filterLocationKey === null) for (const flow of source.targets) {
-    if (source.showUtilities || !isUtility(flow)) flowNode(flow);
-  }
-  if (source.visibleIds === null) for (const target of source.locatedTargets ?? []) {
-    if (filterLocationKey !== null && locationKey(target.location) !== filterLocationKey) continue;
-    if (source.showUtilities || !isUtility(target.flow, target.location)) flowNode(target.flow, target.location);
+  if (source.visibleIds === null) for (const {flow, location} of source.targets) {
+    if (filterLocationKey !== null && locationKey(location) !== filterLocationKey) continue;
+    if (source.showUtilities || !isUtility(flow, location)) flowNode(flow, location);
   }
   const usedFlows = [...nodes.values()].filter(node => node.flow);
+  const prices = new Set(source.externalInputs.map(({flow, location}) => sourceKey(flow, location)));
   const externals = [
-    ...source.externalInputs.map(external => ({flow: external.flow, external, implicit: false, location: undefined as Location | undefined})),
-    ...source.implicitInputs.filter(flow => !source.externalInputs.some(input => networkFlowKey(input.flow) === networkFlowKey(flow)))
-      .map(flow => ({flow, external: undefined, implicit: true, location: undefined as Location | undefined})),
-    ...(source.locatedExternalInputs ?? []).map(input=>({flow:input.flow.flow, location:input.flow.location, external:{...input,flow:input.flow.flow},implicit:false})),
-    ...(source.locatedImplicitInputs ?? []).filter(input=>!(source.locatedExternalInputs??[]).some(e=>scopedKey(e.flow.flow,e.flow.location)===scopedKey(input.flow,input.location))).map(input => ({flow: input.flow, location: input.location, external: undefined, implicit: true})),
+    ...source.externalInputs.map(external => ({flow: external.flow, location: external.location, external, implicit: false})),
+    ...source.implicitInputs.filter(({flow, location}) => !prices.has(sourceKey(flow, location)))
+      .map(({flow, location}) => ({flow, location, external: undefined, implicit: true})),
   ];
   for (const input of externals) {
     if (filterLocationKey !== null && locationKey(input.location) !== filterLocationKey) continue;
@@ -243,7 +239,12 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
       : 'Fluid' in flow ? `fluid:${(flow.Fluid as {name: string}).name}`
       : 'ItemFuelSupply' in flow || 'ItemFuel' in flow ? 'fuel'
       : 'FluidHeat' in flow ? 'fluid-heat' : 'FluidFuel' in flow ? 'fluid-fuel' : undefined;
-    if (family) { const group = families.get(`${locationKey(node.location)}|${family}`) ?? []; group.push(node); families.set(`${locationKey(node.location)}|${family}`, group); }
+    if (family) {
+      const key = JSON.stringify([locationKey(node.location), family]);
+      const group = families.get(key) ?? [];
+      group.push(node);
+      families.set(key, group);
+    }
   }
   for (const group of families.values()) for (const from of group) for (const to of group) {
     if (from.id !== to.id && networkCompatible(from.flow!, to.flow!)) edge(from.id, to.id, from.flow!, from.location, 'compatibility').label = '兼容';

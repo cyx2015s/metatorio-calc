@@ -32,6 +32,7 @@ function freeze(value) {
 const kinds = new Set();
 const cells = new Set();
 const owners = new Set();
+const lists = {factory:new Set(), universe:new Set()};
 const cargo = new Set();
 const collisions = new Set();
 const prefix = 'METATORIO_SYNC ';
@@ -44,6 +45,19 @@ for (const line of result.stdout.split(/\r?\n/)) {
   assert.deepEqual(actual, expected, `${kind} from ${base} to ${sync.revision}`);
   kinds.add(kind);
   if (kind === 'scalar') cells.add(sync.update.cell.kind);
+  if (kind === 'table') {
+    const {scope, table} = sync.update;
+    assert.equal(Object.keys(scope).length, 1);
+    const [owner] = Object.keys(scope);
+    const [[name, rows]] = Object.entries(table);
+    for (const row of rows) {
+      for (const entry of name === 'target_expressions' ? row.terms : [row]) {
+        assert.equal(Object.hasOwn(entry, 'location'), owner === 'universe');
+        assert.equal(Object.hasOwn(entry.flow, 'flow'), false);
+        lists[owner].add(name);
+      }
+    }
+  }
   if (kind === 'row') {
     const { entry, index, project, scope } = sync.update;
     const keys = Object.keys(scope);
@@ -74,10 +88,12 @@ for (const line of result.stdout.split(/\r?\n/)) {
   samples++;
 }
 assert.deepEqual(kinds, new Set([
-  'full', 'current', 'revision-only', 'row',
-  'factory-table', 'universe-table', 'scalar',
+  'full', 'current', 'revision-only', 'row', 'table', 'scalar',
 ]));
 assert.deepEqual(owners, new Set(['factory', 'universe']));
+for (const owner of owners) {
+  assert.deepEqual(lists[owner], new Set(['targets', 'external_inputs', 'target_expressions']));
+}
 assert.deepEqual(collisions, owners);
 assert.deepEqual(cargo, new Set(['rocket-export', 'orbital-drop']));
 assert.deepEqual(cells, new Set(['amount', 'constant', 'coefficient', 'penalty']));

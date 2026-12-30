@@ -4,7 +4,6 @@
   import { onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { diagnosticFrom } from "../../diagnostic";
-  import { universeView } from "../../mechanics/located";
   import { richTextPlain } from "../../rich-text";
   import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
@@ -31,7 +30,7 @@
 
   const project = $derived(runtime.selectedProject!);
   const universe = $derived(runtime.selectedUniverse);
-  const factory = $derived(universe ? universeView(universe) : runtime.selectedFactory!);
+  const factory = $derived(runtime.selectedScope!);
   const name = (kind: string, id: string) => richTextPlain(runtime.localizedName(kind, id));
   const active = $derived(factory.mechanics.filter(row => row.enabled).length);
   let scope = $state<"current" | "quotes" | "all">(untrack(() => active === 0 && factorioEnabled("candidates") ? "all" : "current"));
@@ -96,19 +95,18 @@
   // candidate policies can change without affecting an ordinary factory solve.
   const settings = $derived(project.settings);
   const planning = $derived(project.planning);
-  const selected = $derived(universe ?? factory);
   // Inspection edits replace the scope object, but cannot affect budgets,
   // prices or candidate policies. Compare branch references, never all rows.
   let planKeys: readonly unknown[] = [];
   const plan = $derived.by(() => {
-    const { inspection_settings, ...source } = selected;
+    const { inspection_settings, ...source } = factory;
     const keys = Object.entries(source).flat();
     if (!sameKeys(planKeys, keys)) planKeys = keys;
     return planKeys;
   });
-  const limits = $derived(selected.budgets);
+  const limits = $derived(factory.budgets);
   const inspections = $derived(runtime.inspectionCatalog.flatMap(control => [
-    control.field, inspectionValue(control, project.inspection_settings, selected.inspection_settings),
+    control.field, inspectionValue(control, project.inspection_settings, factory.inspection_settings),
   ]));
   const owner = $derived(runtime.selectedAddress!);
   const version = $derived(runtime.analysisVersion(owner));

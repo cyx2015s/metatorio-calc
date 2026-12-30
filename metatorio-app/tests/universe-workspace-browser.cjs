@@ -79,23 +79,26 @@ async function checkEditing(browser,url) {
   const promoted=await snapshot();
   assert.equal(promoted.inputs.length,1);
   assert.equal(promoted.inputs[0].penalty,120);
-  assert.deepEqual(promoted.inputs[0].flow.location,{kind:'planet',name:'nauvis'});
+  assert.deepEqual(promoted.inputs[0].location,{kind:'planet',name:'nauvis'});
   assert.equal(promoted.localSolve,initial.localSolve);
   assert.ok(promoted.universeSolve>initial.universeSolve,'the old universe result no longer describes these prices');
   await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
   await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
-  await waitFor(async()=>(await readInputs())[0]?.flow.location.kind==='space');
+  await waitFor(async()=>(await readInputs())[0]?.location.kind==='space');
   await waitFor(async()=>await implicit.count()===count);
   assert.equal(await coal('nauvis').count(),1);
   await inputsPanel.getByRole('button',{name:'移除外部输入',exact:true}).click();
   await waitFor(async()=>(await readInputs()).length===0 && await implicit.count()===count);
   await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
   await waitFor(async()=>(await readInputs()).length===2);
-  const free=location=>['Electricity','Heat'].map(flow=>({flow:{location,flow},penalty:0}));
+  const free=location=>['Electricity','Heat'].map(flow=>({location,flow,penalty:0}));
   const prices=free({kind:'planet',name:'nauvis'});
-  assert.deepEqual((await readInputs()).map(({flow,penalty})=>({flow,penalty})),prices);
+  const priceRow=({flow,location,penalty})=>({flow,location,penalty});
+  assert.deepEqual((await readInputs()).map(priceRow),prices);
   assert.equal(await inputsPanel.getByRole('button',{name:'已接入免费电力与热量',exact:true}).isDisabled(),true);
-  assert.deepEqual((await writes()).at(-1).action.action.table,{'external-input':{'set-prices':{prices}}});
+  assert.deepEqual((await writes()).at(-1).action.action.table,{'external-input':{'set-prices':{
+    prices:prices.map(({flow,location,penalty})=>({flow:{location,flow},penalty})),
+  }}});
   const priced=await snapshot();
   const beforeInputReorder=(await writes()).length;
   const inputRows=inputsPanel.locator('.input-row:not(.implicit)');
@@ -104,7 +107,7 @@ async function checkEditing(browser,url) {
   await page.keyboard.press('Space');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Space');
-  await waitFor(async()=>(await readInputs())[0]?.flow.flow==='Heat');
+  await waitFor(async()=>(await readInputs())[0]?.flow==='Heat');
   const reorder=(await writes()).slice(beforeInputReorder);
   assert.equal(reorder.length,1);
   assert.ok(reorder[0].action.action.table['external-input'].reorder);
@@ -118,13 +121,13 @@ async function checkEditing(browser,url) {
   assert.equal(await applyHeat.isDisabled(), true);
   await temperature.fill('4999.99');
   await applyHeat.click();
-  await waitFor(async()=>(await readInputs())[0]?.flow.flow.HeatAt?.temperature===4999.99);
+  await waitFor(async()=>(await readInputs())[0]?.flow.HeatAt?.temperature===4999.99);
   await inputRows.first().getByText(/4999\.99/).waitFor();
   await editHeat.click();
   assert.equal(await temperature.inputValue(), '4999.99');
   await temperature.fill('');
   await applyHeat.click();
-  await waitFor(async()=>(await readInputs())[0]?.flow.flow==='Heat');
+  await waitFor(async()=>(await readInputs())[0]?.flow==='Heat');
   const heatCost=inputRows.first().getByRole('spinbutton');
   await heatCost.fill('2.5');
   await heatCost.press('Tab');
@@ -145,12 +148,12 @@ async function checkEditing(browser,url) {
   await waitFor(async()=>(await readInputs()).length===4);
   const allInputs=await readInputs();
   assert.deepEqual(allInputs.slice(0,2),localInputs,'free space supplies must preserve planet prices');
-  assert.deepEqual(allInputs.slice(2).map(({flow, penalty})=>({flow, penalty})),free({kind:'space'}));
+  assert.deepEqual(allInputs.slice(2).map(priceRow),free({kind:'space'}));
   await idle();
   const beforeConflict=await snapshot();
   await inputRows.first().getByRole('button',{name:'外部输入地点',exact:true}).click();
   await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
-  const spaceHeat=allInputs.find(row=>row.flow.location.kind==='space' && row.flow.flow==='Heat');
+  const spaceHeat=allInputs.find(row=>row.location.kind==='space' && row.flow==='Heat');
   await page.getByText('该资源已有外供 #'+spaceHeat.id,{exact:false}).first().waitFor();
   await idle();
   assert.deepEqual(await snapshot(),{...beforeConflict,diagnostic:'duplicate-external-price'});
@@ -269,7 +272,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await page.addInitScript(()=>{
    const doc=window.__layoutDocument,p=doc.projects[0],planet=name=>({kind:'planet',name}),q=id=>({id,quality:'normal'}),flow={Item:q('iron-plate')};
    const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.factories[0].mechanics[0].mechanic)});
-   p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),{id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:q('iron-plate')}}],targets:[{id:201,flow:{location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}}},amount:1},{id:202,flow:{location:{kind:'space'},flow},amount:2}],target_expressions:[{id:301,constant:1,terms:[{id:401,flow:{location:planet('fulgora'),flow},coefficient:1},{id:402,flow:{location:{kind:'space'},flow},coefficient:2}]}]}];
+   p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,
+    mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),
+     {id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:q('iron-plate')}}],
+    targets:[{id:201,location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}},amount:1},
+     {id:202,location:{kind:'space'},flow,amount:2}],
+    target_expressions:[{id:301,constant:1,terms:[{id:401,location:planet('fulgora'),flow,coefficient:1},
+     {id:402,location:{kind:'space'},flow,coefficient:2}]}]}];
    const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
@@ -307,7 +316,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       if(changed){u.mechanics.push(local(104,planet('nauvis')),local(105,planet('fulgora')));inputs=++revision;}
      }
      await new Promise(r=>setTimeout(r,40));
-     const result={project:1,universe:7,revision,status:{status:'solved',cost:12.345,mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.location,amount:0.5,cost:4,rate:0.5})),flows:u.targets.map(t=>({flow:t.flow,amount:t.amount,rate:t.amount}))}};
+     const result={project:1,universe:7,revision,status:{status:'solved',cost:12.345,
+      mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.location,amount:0.5,cost:4,rate:0.5})),
+      flows:u.targets.map(({location,flow,amount})=>({flow:{location,flow},amount,rate:amount}))}};
      if (revision === 0) result.report = {
        supplies: [{resource:{location:planet('fulgora'),flow:'Electricity'},amount:2e6,cost:0}],
        disposals: [{resource:{location:planet('nauvis'),flow},amount:1e-20,cost:-2}],
@@ -363,7 +374,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       const index=terms.findIndex(t=>t.id===edit.term);
       if(index<0)throw Error('missing expression term');
       if(expr['set-term-coefficient'])terms[index].coefficient=edit.coefficient;
-      else if(expr['set-term-flow'])terms[index].flow=edit.flow;
+      else if(expr['set-term-flow'])Object.assign(terms[index],edit.flow);
       else terms.splice(edit.position,0,...terms.splice(index,1));
      } else {
       // Reuse the layout fixture while controlling delivery of solve events.
@@ -461,8 +472,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   // Crossing the endpoints sorts them but preserves a wide range touching
   // the default grade, including the fractional upper bound in the projection.
   await page.getByLabel('期望温度下限（℃）').fill('120.125');await page.getByLabel('期望温度下限（℃）').press('Tab');
-  await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].universes[0].targets[0].flow.flow.Fluid.temperature)==='[15,120.125]'));
-  await waitFor(async()=>page.evaluate(()=>JSON.stringify(window.__publishedUniverse()?.targets[0].flow.flow.Fluid.temperature)==='[15,120.125]'));
+  await page.waitForFunction(()=>window.__publishedUniverse()?.targets[0].flow.Fluid.temperature[1]===120.125);
+  assert.deepEqual(await page.evaluate(()=>window.__publishedUniverse().targets[0]),{
+    id:201,location:{kind:'planet',name:'nauvis'},flow:{Fluid:{name:'water',temperature:[15,120.125]}},amount:1,
+  });
   const beforeTargetReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.target?.reorder).length);
   await page.locator('.targets-panel .rows > .row-item').first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].targets[0].id===202));
@@ -688,8 +701,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   const targetSearch=page.getByRole('dialog',{name:'添加生产目标'}).getByLabel('搜索原型');
   await targetSearch.fill('铁矿石');
   await targetSearch.press('Enter');
-  await waitFor(async()=>page.evaluate(()=>window.__publishedUniverse()?.targets.at(-1).flow.flow.Item?.id==='iron-ore'));
-  assert.deepEqual(await page.evaluate(()=>window.__publishedUniverse().targets.at(-1).flow.location),
+  await waitFor(async()=>page.evaluate(()=>window.__publishedUniverse()?.targets.at(-1).flow.Item?.id==='iron-ore'));
+  assert.deepEqual(await page.evaluate(()=>window.__publishedUniverse().targets.at(-1).location),
     {kind:'planet',name:'fulgora'});
   assert.match(await defaults.getAttribute('title'),/太空/);
   const beforeCargo=await page.evaluate(()=>window.__universeWrites.length);

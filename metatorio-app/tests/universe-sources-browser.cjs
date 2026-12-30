@@ -11,7 +11,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     const located = (i, name) => ({location: {kind: 'planet', name}, flow: {Custom: {name: `source-${i}`}}});
     const sources = Array.from({length: 300}, (_, i) => [located(i, 'nauvis'), located(i, 'fulgora')]).flat();
     p.universes = [{id: 9, name: 'Large sources', mechanics: [], targets: [], target_expressions: [],
-      external_inputs: Array.from({length: 300}, (_, i) => ({id: i + 100, flow: located(i, 'nauvis'), penalty: 1})), strict_source: true, strict_sink: false}];
+      external_inputs: Array.from({length: 300}, (_, i) => ({id: i + 100, ...located(i, 'nauvis'), penalty: 1})), strict_source: true, strict_sink: false}];
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__sourceKeys = 0; window.__sourcePreviews = 0;
     const stringify = JSON.stringify;

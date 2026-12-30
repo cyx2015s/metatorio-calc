@@ -9,7 +9,8 @@ pub use rows::*;
 
 /// Physical inputs of an ordinary factory. File-only legacy preferences
 /// are neither ECS environment data nor part of a numerical cache key.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct FactoryEnvironment {
     pub planet: Option<String>,
     pub surface: Option<String>,

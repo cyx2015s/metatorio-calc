@@ -105,17 +105,17 @@ async function checkDropRaces(browser, url) {
     const project = window.__layoutDocument.projects[0], factory = project.factories[0];
     project.settings.time_scale = 'seconds';
     factory.mechanics = factory.mechanics.slice(2); // 3 ungrouped rows
-    const tables = id => {
-      const flow = {Custom: {name: 'stock'}};
-      const at = id === 2 ? flow : {location: {kind: 'planet', name: 'nauvis'}, flow};
+    const tables = (id, location) => {
+      const resource = {flow: {Custom: {name: 'stock'}}};
+      if (location) resource.location = location;
       return {
-        targets: [{id: id * 10, flow: at, amount: 1}],
-        external_inputs: [{id: id * 10 + 1, flow: at, penalty: 2}],
-        target_expressions: [{id: id * 10 + 2, constant: 3, terms: [{id: id * 10 + 3, flow: at, coefficient: 4}]}],
+        targets: [{id: id * 10, ...resource, amount: 1}],
+        external_inputs: [{id: id * 10 + 1, ...resource, penalty: 2}],
+        target_expressions: [{id: id * 10 + 2, constant: 3, terms: [{id: id * 10 + 3, ...resource, coefficient: 4}]}],
       };
     };
     Object.assign(factory, tables(2));
-    project.universes = [{id: 9, name: 'Late drops', ...tables(9), mechanics: [], strict_source: true, strict_sink: false}];
+    project.universes = [{id: 9, name: 'Late drops', ...tables(9, {kind: 'planet', name: 'nauvis'}), mechanics: [], strict_source: true, strict_sink: false}];
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__drops = {revision: 0, pending: []};
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
@@ -180,7 +180,7 @@ async function checkDropRaces(browser, url) {
       const check = async (selector, field, items, row, key) => {
         const zone = document.querySelector(selector).parentElement;
         const read = () => Number(document.querySelector(selector).querySelector(field).value);
-        const frozen = JSON.parse(JSON.stringify(items(runtime.mechanicFactory(scope))));
+        const frozen = JSON.parse(JSON.stringify(items(runtime.productionTable(scope))));
         window.__drop(zone, 'consider', frozen);
         row[key] += 10;
         window.__drops.revision++;
@@ -195,7 +195,7 @@ async function checkDropRaces(browser, url) {
       const expression = doc.target_expressions[0];
       return [
         await check('.target-row', 'input.num', f => f.targets, doc.targets[0], 'amount'),
-        await check('[data-external-input-id]', 'input.num', () => doc.external_inputs, doc.external_inputs[0], 'penalty'),
+        await check('[data-external-input-id]', 'input.num', f => f.external_inputs, doc.external_inputs[0], 'penalty'),
         await check('.expr-card', '.expr-const input', f => f.target_expressions, expression, 'constant'),
         await check('.expr-term', 'input.num', f => f.target_expressions[0].terms, expression.terms[0], 'coefficient'),
         window.__drops.pending.length,

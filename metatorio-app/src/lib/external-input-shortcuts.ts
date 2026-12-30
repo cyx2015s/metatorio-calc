@@ -4,14 +4,14 @@ import { rateFactor, rateUnit } from './target-rate.ts';
 import { tableMessage } from './runtime/table-message.ts';
 import {captureScope, type ScopeAddress} from './runtime/scope.ts';
 import type { EditGuard } from './runtime/store.svelte';
-import type { AppMessage, DualVar, ExternalInput, FactoryDocument, Location, TimeScale } from './runtime/types';
+import type { AppMessage, DualVar, ExternalInput, ProductionTable, Location, TimeScale } from './runtime/types';
 
 /** Finite, internal per-second/per-watt cost. Never convert with display units. */
 export const DISABLED_RESOURCE_PENALTY = 1e12;
 export const FREE_ENERGY_FLOWS = ['Electricity', 'Heat'] as const;
 
 interface Host {
-  getFactory(scope: ScopeAddress): FactoryDocument | null;
+  getFactory(scope: ScopeAddress): ProductionTable | null;
   send(message: AppMessage, expected?: EditGuard): Promise<unknown>;
 }
 

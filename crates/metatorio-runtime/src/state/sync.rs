@@ -2,12 +2,11 @@
 //! when deciding whether a row or one ordered flow table is sufficient.
 use super::{HistoryStatus, RuntimeState, history::Delta};
 use crate::{
-    ExternalInput, FactoryId, FlowTarget, ProjectId, TargetExpression, UniverseId,
+    ExternalInput, FlowTarget, ProjectId,
     analysis::AnalysisScope,
-    editor::{EditorDocument, ProductionRow},
+    editor::{EditorDocument, ExpressionRow, ProductionRow, SiteRow},
     id::{ExternalInputId, TargetExpressionId, TargetId, TargetTermId},
 };
-use metatorio_core::{DualVar, LocatedDualVar};
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 use std::sync::Arc;
@@ -68,15 +67,15 @@ pub enum DocumentCell {
     },
 }
 
-/// One complete ordered list, with the same wire key and rows as in the file.
+/// One complete ordered list, with the same key and rows as the editor.
 /// An expression owns its ordered terms. Their IDs are local to that expression.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DocumentTable<F> {
-    Targets(Vec<FlowTarget<F>>),
-    TargetExpressions(Vec<TargetExpression<F>>),
-    ExternalInputs(Vec<ExternalInput<F>>),
+pub enum DocumentTable {
+    Targets(Vec<SiteRow<FlowTarget>>),
+    TargetExpressions(Vec<ExpressionRow>),
+    ExternalInputs(Vec<SiteRow<ExternalInput>>),
 }
 
 /// Replacements carry committed data, never operations to replay.
@@ -103,17 +102,11 @@ pub enum DocumentUpdate {
         cell: DocumentCell,
         value: f64,
     },
-    FactoryTable {
+    Table {
         base: u64,
         project: ProjectId,
-        factory: FactoryId,
-        table: DocumentTable<DualVar>,
-    },
-    UniverseTable {
-        base: u64,
-        project: ProjectId,
-        universe: UniverseId,
-        table: DocumentTable<LocatedDualVar>,
+        scope: AnalysisScope,
+        table: DocumentTable,
     },
     Row {
         base: u64,

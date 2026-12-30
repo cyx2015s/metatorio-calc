@@ -84,6 +84,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     const shared = await page.evaluate(async devices => {
       const {createMechanicActions} = await import('/src/lib/mechanics/actions.ts');
       const {MechanicCommands} = await import('/src/lib/runtime/mechanic-commands.ts');
+      const {scopeDocument} = await import('/src/lib/runtime/project-settings.ts');
       const document = structuredClone(window.__layoutDocument), requests = [], messages = [], notices = [];
       const machine = {id:'fusion',quality:'rare'};
       document.projects[0].factories[0].mechanics.push(
@@ -99,12 +100,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
         get selectedUniverseId() { return selected.universe ?? null; },
         captureEdit: project => ({...guard, project}),
         previewRequest: ({project, target}) => ({...guard, project, scope:target}),
-        mechanicFactory: ({project, target}) => document.projects.find(p=>p.id===project)?.factories.find(f=>f.id===target.factory) ?? null,
         localizedName: (_kind, name) => name,
         mechanicCommands(scope) {
           return new MechanicCommands({
             send: async message => { messages.push(message); },
-            getFactory: this.mechanicFactory,
+            getFactory: ({project, target}) => scopeDocument(document.projects.find(p=>p.id===project), target),
           }, scope);
         },
       };

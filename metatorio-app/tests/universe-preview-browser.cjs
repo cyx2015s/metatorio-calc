@@ -19,7 +19,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     mechanics[2].mechanic = {type:'rocket-export', item:item('iron-plate')};
     const located = {location:at('vulcanus'), flow:{Item:item('iron-plate')}};
     const u = {id:2,name:'分页验证',mechanics,strict_source:true,strict_sink:false,
-      external_inputs:[{id:8,flow:located,penalty:1}],targets:[{id:9,flow:located,amount:1}],target_expressions:[]};
+      external_inputs:[{id:8,...located,penalty:1}],targets:[{id:9,...located,amount:1}],target_expressions:[]};
     p.universes = [u];
     const s = window.__pages = {p,u,revision:0,session:'browser',game:1,level:0,calls:[],updates:[],sources:0,invalid:0,
       relocate(index, name) {

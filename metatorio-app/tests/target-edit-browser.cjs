@@ -116,6 +116,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     };
     const normal = kind === 'factory';
     const at = flow => normal ? flow : { location: { kind: 'planet', name: 'nauvis' }, flow };
+    const checkResource = (row, expected, location = {kind:'planet', name:'nauvis'}) => {
+      assert.deepEqual(row.flow, expected);
+      if (normal) assert.ok(!Object.hasOwn(row, 'location'));
+      else assert.deepEqual(row.location, location);
+    };
     const change = { target: 1, amount: 2 };
     await stale(() => amount.fill('120'), () => amount.press('Enter'),
       { target: { 'set-amount': change } });
@@ -267,6 +272,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       assert.deepEqual(await page.evaluate(() => window.probe.guard), before);
     };
     const targetIcon = page.locator('.targets-panel .flow-ref .hover-icon').nth(2);
+    const publishedTarget = () => page.evaluate(kind => window.probe.owner(kind).targets[2], kind);
     const targetFlow = flow => ({target:{'set-flow':{target:5, flow:at(flow)}}});
     await reselect(targetIcon, targetFlow(hot));
     await reselect(page.locator('[data-external-input-id="15"] .flow-ref .hover-icon'), {
@@ -287,7 +293,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
     await reselect(targetIcon, targetFlow(steel('rare')));
     await commitTable(pick(targetIcon, () => picker.locator('.q-chip[aria-label="普通"]').click()),
       targetFlow(steel('normal')));
-    assert.deepEqual(await page.evaluate(kind => window.probe.owner(kind).targets[2].flow, kind), at(steel('normal')));
+    checkResource(await publishedTarget(), steel('normal'));
 
     // Display rounding of the exchanger grade must never reach the row.
     const rated = { HeatAt: { temperature: 5000 + 560 / 60 } };
@@ -305,7 +311,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await confirmHeat.click();
     }, targetFlow(rated));
     assert.deepEqual(await page.evaluate(() => window.probe.guard), beforeHeat);
-    assert.deepEqual(await page.evaluate(kind => window.probe.owner(kind).targets[2].flow, kind), at(rated));
+    checkResource(await publishedTarget(), rated);
 
     // A blank, a partial number or an underflow must not remove a constraint.
     // Zero is still a valid value when typed explicitly.
@@ -397,6 +403,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
       await filter.press('Enter');
     }, {'add-term':{expression, flow:located({Fluid:{name:'steam',temperature:[15.25,15.75]}}), coefficient:1}});
     assert.equal(await card.locator('.expr-term').count(), 3);
+    checkResource((await added()).terms.at(-1), {Fluid:{name:'steam',temperature:[15.25,15.75]}}, location);
     assert.equal(await card.getByLabel('期望温度下限（℃）').inputValue(), '15.25');
     assert.equal(await card.getByLabel('期望温度上限（℃）').inputValue(), '15.75');
   }

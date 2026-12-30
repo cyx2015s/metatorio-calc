@@ -54,9 +54,8 @@ export function solveVersions(document: AppDocument, reply: DocumentSync, old: S
     if (!stamp || stamp.since <= update.base) return;
   }
   // Reordering independent rows can keep the existing solution.
-  if (update?.kind === 'factory-table' || update?.kind === 'universe-table') {
-    const target = update?.kind === 'factory-table' ? {factory:update.factory} : {universe:update.universe};
-    const key = scopeKey(update.project, target);
+  if (update?.kind === 'table') {
+    const key = scopeKey(update.project, update.scope);
     const stamp = next.get(key);
     if (!stamp || (stamp.since <= update.base && stamp !== old.get(key))) return;
   }

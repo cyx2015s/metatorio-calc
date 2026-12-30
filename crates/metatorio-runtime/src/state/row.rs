@@ -49,19 +49,11 @@ pub(super) fn update(
                 entry: rows.row(index).editor_row(),
             }
         }
-        Row::Table(table) => match scope {
-            AnalysisScope::Factory(factory) => DocumentUpdate::FactoryTable {
-                base,
-                project,
-                factory,
-                table: rows.flow_table(table),
-            },
-            AnalysisScope::Universe(universe) => DocumentUpdate::UniverseTable {
-                base,
-                project,
-                universe,
-                table: rows.flow_table(table),
-            },
+        Row::Table(table) => DocumentUpdate::Table {
+            base,
+            project,
+            scope,
+            table: rows.flow_table(table),
         },
         Row::Scalar(cell) => {
             let value = match cell {

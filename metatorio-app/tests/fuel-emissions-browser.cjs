@@ -13,7 +13,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5371)}, async (browser, ur
     const p = window.__layoutDocument.projects[0], f = p.factories[0];
     const location = {kind: 'planet', name: 'nauvis'}, air = {Pollution: {name: 'pollution'}};
     f.mechanics[1].mechanic = {type: 'item-fuel', item: {id: 'coal', quality: 'normal'}};
-    p.universes = [{...f, name: '燃料复核', targets: [], mechanics: f.mechanics.map(row => ({
+    p.universes = [{id: f.id, name: '燃料复核', strict_source: f.strict_source, strict_sink: f.strict_sink,
+      targets: [], external_inputs: [], target_expressions: [], mechanics: f.mechanics.map(row => ({
       ...row, location,
     }))}];
     const mix = (amount, delta) => ({mechanic: 1, amount, cost: 9,

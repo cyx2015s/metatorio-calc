@@ -4,7 +4,7 @@ import { scopeKey, solveVersions } from '../src/lib/runtime/solve-versions.ts';
 import { sameImplicitSources } from '../src/lib/mechanics/factory-signature.ts';
 
 const fixture = () => ({projects:[{id:1,context_id:'test',settings:{time_scale:'seconds',reactor_neighbours:{}},factories:[{
-  id:2,name:'factory',settings:{planet:'nauvis'},strict_source:true,strict_sink:false,
+  id:2,name:'factory',settings:{planet:'nauvis',surface:null},strict_source:true,strict_sink:false,
   mechanics:[{id:3,enabled:true,mechanic:{type:'recipe',recipe:{id:'iron',quality:'normal'}}},{id:4,enabled:true,mechanic:{type:'solar'}}],
   targets:[{id:5,flow:'Electricity',amount:1}],external_inputs:[],target_expressions:[],
 }]}]});
@@ -69,7 +69,7 @@ test('the catalog binding, planet, arbitrary surfaces and exact external flows b
   assert.equal(same(f => f.external_inputs[1].flow.Fluid.temperature[1] = 0.125),false);
   assert.equal(same(f => f.external_inputs.reverse()),true);
   assert.equal(same((f,p) => {
-    f.settings.debug = true;
+    f.settings = {...f.settings};
     p.factories[1].settings.planet = 'other';
     p.factories.reverse();
     p.universes[0].external_inputs = [];

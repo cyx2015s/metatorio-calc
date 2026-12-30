@@ -131,7 +131,7 @@ test('filter first, aggregate second; zero flow is ignored and disabled visibili
 
 test('collapse preserves quantities on both ends, target nodes and distinct parallel flows', () => {
   const graph = buildNetwork(base({entries: [entry(1), entry(2, 'mining')], collapse: true,
-    targets: [item('goal')], index: new Map([
+    targets: [{flow: item('goal')}], index: new Map([
       [1, [{flow: item('iron'), amount: 2}, {flow: item('copper'), amount: 4}]],
       [2, [{flow: item('iron'), amount: -3}, {flow: item('copper'), amount: -1}]],
     ])}));
@@ -143,15 +143,15 @@ test('collapse preserves quantities on both ends, target nodes and distinct para
 test('explicit and implicit sources retain identity; explicit overrides only its exact implicit flow', () => {
   const graph = buildNetwork(base({entries: [entry(1)], index: new Map([[1,
     [{flow: item('ore'), amount: -1}, {flow: item('ore', 'rare'), amount: -1}]]]),
-    externalInputs: [{id: 7, flow: item('ore'), penalty: 5}], implicitInputs: [item('ore'), item('ore', 'rare')]}));
+    externalInputs: [{id: 7, flow: item('ore'), penalty: 5}], implicitInputs: [{flow: item('ore')}, {flow: item('ore', 'rare')}]}));
   assert.equal(graph.nodes.filter(n => n.kind === 'external').length, 2);
   assert.equal(graph.nodes.filter(n => n.implicit).length, 1);
-  assert.ok(graph.edges.filter(e => e.kind === 'external').every(e => e.label === ''));
+  assert.deepEqual(graph.edges.filter(e => e.kind === 'external').map(e => e.label), ['', '']);
 });
 
 test('utility visibility hides utility sources and links, without hiding mechanism nodes', () => {
   const graph = buildNetwork(base({entries: [entry(1)], showUtilities: false,
-    index: new Map([[1, [{flow: 'Electricity', amount: -100}, {flow: item('iron'), amount: 1}]]]), implicitInputs: ['Electricity']}));
+    index: new Map([[1, [{flow: 'Electricity', amount: -100}, {flow: item('iron'), amount: 1}]]]), implicitInputs: [{flow: 'Electricity'}]}));
   assert.equal(graph.nodes.length, 2);
   assert.ok(graph.nodes.every(n => !n.utility));
   assert.equal(networkRate('Electricity', 24000, 'minutes'), '24 kW');
@@ -160,7 +160,7 @@ test('utility visibility hides utility sources and links, without hiding mechani
 
 test('power and heat goals remain visible main-chain nodes when optional utilities are hidden', () => {
   for (const goal of ['Electricity', 'Heat']) {
-    const graph = buildNetwork(base({entries: [entry(1)], showUtilities: false, targets: [goal],
+    const graph = buildNetwork(base({entries: [entry(1)], showUtilities: false, targets: [{flow: goal}],
       index: new Map([[1, [{flow: goal, amount: 1000}]]])}));
     assert.ok(graph.nodes.some(node => node.flow === goal && node.target && !node.utility));
     assert.equal(graph.edges.length, 1);

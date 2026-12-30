@@ -17,8 +17,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     });
     const u = {id:7,name:'分站供能', strict_source:true,strict_sink:false,
       mechanics:[local(101,a),local(102,b)],
-      external_inputs:[{id:201,flow:{location:b,flow:'Electricity'},penalty:1}],
-      targets:[{id:202,flow:{location:a,flow:'Electricity'},amount:1e6}],target_expressions:[]};
+      external_inputs:[{id:201,location:b,flow:'Electricity',penalty:1}],
+      targets:[{id:202,location:a,flow:'Electricity',amount:1e6}],target_expressions:[]};
     project.universes = [u];
     const original = window.__TAURI_INTERNALS__.invoke;
     const net = (location, flow, amount) => ({flow:{location,flow},amount});

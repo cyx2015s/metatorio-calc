@@ -4,9 +4,10 @@ import { mergeDocument, reconcileSnapshot } from '../src/lib/runtime/snapshot.ts
 import { solveVersions, scopeKey } from '../src/lib/runtime/solve-versions.ts';
 import { mechanicFlowSettings } from '../src/lib/runtime/flow-settings.ts';
 
-const fixture = () => ({ projects: [{ id: 1, settings: { time_scale: 'seconds', mining_productivity: 0 }, factories: [
-  { id: 2, mechanics: [{ id: 3, mechanic: { type: 'recipe', modules: ['a', 'b'] } }], targets: [] },
-  { id: 4, mechanics: [], targets: [] },
+const empty = () => ({mechanics:[], targets:[], external_inputs:[], target_expressions:[]});
+const fixture = () => ({ projects: [{ id: 1, settings: { time_scale: 'seconds', mining_productivity: 0 }, universes: [], factories: [
+  { ...empty(), id: 2, settings:{}, mechanics: [{ id: 3, mechanic: { type: 'recipe', modules: ['a', 'b'] } }] },
+  { ...empty(), id: 4, settings:{} },
 ] }] });
 
 test('local coefficient identity excludes display/backend/prices and retains physical project settings', () => {
@@ -60,7 +61,7 @@ test('document updates replace the addressed row and retain all other identities
   for (const located of [false, true]) {
     const previous = fixture();
     const project = previous.projects[0];
-    project.universes = [{ id: 5, mechanics: [{id: 3, location:{kind:'space'}, mechanic:{type:'recipe'}}] }];
+    project.universes = [{ ...empty(), id: 5, mechanics: [{id: 3, location:{kind:'space'}, mechanic:{type:'recipe'}}] }];
     const scope = located ? 'universes' : 'factories';
     const row = project[scope][0].mechanics[0];
     const saved = structuredClone(previous);
@@ -124,17 +125,13 @@ test('wrong revisions, positions, IDs and scopes request a complete snapshot wit
 });
 
 function scalarFixture() {
-  const before = fixture();
-  const fields = {
-    targets:[{id:5, amount:5}, {id:6, amount:9}],
-    external_inputs:[{id:6, penalty:6}, {id:7, penalty:12}],
-    target_expressions:[
-      {id:7, constant:7, terms:[{id:8, coefficient:8}, {id:9, coefficient:16}]},
-      {id:8, constant:10, terms:[{id:8, coefficient:2}]},
-    ],
-  };
-  Object.assign(before.projects[0].factories[0], fields);
-  before.projects[0].universes = [{id:2, mechanics:[], ...structuredClone(fields)}];
+  const before = flowFixture();
+  const {factories, universes} = before.projects[0];
+  for (const owner of [factories[0], universes[0]]) {
+    owner.external_inputs[0].penalty = 6;
+    const first = owner.target_expressions[0];
+    owner.target_expressions.push({id:8, constant:10, terms:[{...first.terms[0], coefficient:2}]});
+  }
   return before;
 }
 
@@ -198,22 +195,23 @@ test('A → B → A preserves references while requiring a new solve stamp only 
 
 function flowFixture() {
   const doc = fixture();
-  const lists = wrap => ({
-    targets: ['Heat', 'Heat'].map((flow, i) => ({ id:5 + i, flow:wrap(flow), amount:i - 1 })),
-    external_inputs: ['Electricity', 'Heat'].map((flow, i) => ({ id:6 + i, flow:wrap(flow), penalty:i })),
-    target_expressions: [{ id:8, constant:5, terms:['Heat', 'Electricity'].map(
-      (flow, i) => ({ id:9 + i, flow:wrap(flow), coefficient:-i })
+  const lists = at => ({
+    targets: ['Heat', 'Heat'].map((flow, i) => ({ id:5 + i, flow, ...at(0), amount:i - 1 })),
+    external_inputs: ['Electricity', 'Heat'].map((flow, i) => ({ id:6 + i, flow, ...at(i), penalty:i })),
+    target_expressions: [{ id:7, constant:5, terms:['Heat', 'Electricity'].map(
+      (flow, i) => ({ id:8 + i, flow, ...at(i), coefficient:8 * (i + 1) })
     ) }],
   });
-  Object.assign(doc.projects[0].factories[0], lists(f => f));
-  doc.projects[0].universes = [{ id:2, mechanics:[], ...lists(flow => ({ location:{kind:'space'}, flow })) }];
+  Object.assign(doc.projects[0].factories[0], lists(() => ({})));
+  doc.projects[0].universes = [{ id:2, mechanics:[], ...lists(i =>
+    ({ location:i ? {kind:'planet', name:'retired-planet'} : {kind:'space'} })) }];
   return doc;
 }
 
 function tableReply(update, revision, stamp = revision) {
   return { revision, update, session:'x', solve_generations:[
-    [1,{factory:2},update.kind === 'factory-table' ? stamp : 0],[1,{factory:4},0],
-    [1,{universe:2},update.kind === 'universe-table' ? stamp : 0],
+    [1,{factory:2},update.scope?.factory === 2 ? stamp : 0],[1,{factory:4},0],
+    [1,{universe:2},update.scope?.universe === 2 ? stamp : 0],
   ]};
 }
 
@@ -343,7 +341,7 @@ test('even a fresh solve stamp cannot publish ambiguous table or term IDs', () =
       const siblings = name === 'terms' ? rows[0].terms : rows;
       if (siblings.length === 1) siblings.push(structuredClone(siblings[0]));
       siblings[1].id = siblings[0].id;
-      const update = {kind:owner+'-table', project:1, [owner]:2, base:1, table:{[key]:rows}};
+      const update = {kind:'table', project:1, scope:{[owner]:2}, base:1, table:{[key]:rows}};
       assert.equal(mergeDocument(doc, 1, tableReply(update, 2)), undefined);
     }
   }
@@ -359,7 +357,7 @@ test('flow table replacements preserve repeated demands and share untouched list
       if (name === 'targets') rows.shift(); // same resource, distinct target rows
       if (name === 'external_inputs') rows[1].penalty = 12;
       if (name === 'target_expressions') rows[0].terms[1].coefficient = -4;
-      const update = {kind:owner+'-table', project:1, [owner]:2, base:7,
+      const update = {kind:'table', project:1, scope:{[owner]:2}, base:7,
         table:{ [name]:structuredClone(rows) }};
       assert.equal(mergeDocument(before, 7, tableReply(structuredClone(update), 11, 4)), undefined);
       const after = mergeDocument(before, 7, tableReply(update, 11));
@@ -381,12 +379,13 @@ test('flow table replacements preserve repeated demands and share untouched list
 test('malformed, mixed, late or mislocated flow tables require a full sync', () => {
   const before = flowFixture(), saved = structuredClone(before);
   const row = {id:7, amount:0, flow:'Heat'};
-  const update = {kind:'factory-table', base:1, project:1, factory:2, table:{targets:[row]}};
+  const update = {kind:'table', base:1, project:1, scope:{factory:2}, table:{targets:[row]}};
   const merge = change => mergeDocument(before, 1, tableReply({...update, ...change}, 2));
   assert.equal(mergeDocument(before, 1, {revision:2, update}), undefined);
   for (const change of [
-    {base:0}, {factory:3}, {project:4}, {universe:2},
-    {kind:'universe-table'}, {kind:'future'}, {table:null}, {table:{}}, {table:{mechanics:[]}},
+    {base:0}, {scope:{factory:3}}, {project:4}, {scope:{universe:2}},
+    {scope:{}}, {scope:null}, {scope:{factory:2, universe:2}},
+    {kind:'future'}, {table:null}, {table:{}}, {table:{mechanics:[]}},
     {table:{targets:[], external_inputs:[]}}, {table:{targets:{}}}, {table:{targets:[null]}},
     ...[{id:-1}, {id:0.2}, {amount:null}, {flow:{}}, {flow:{flow:'Heat',location:{kind:'space'}}}].map(
       changes => ({table:{targets:[{...row,...changes}]}})
@@ -396,10 +395,31 @@ test('malformed, mixed, late or mislocated flow tables require a full sync', () 
       terms => ({table:{target_expressions:[{id:2, constant:1, terms}]}})
     ),
   ]) assert.equal(merge(change), undefined);
-  const {factory, ...rest} = update;
-  for (const flow of ['Heat', {flow:'Heat'}, {location:{kind:'planet'}, flow:'Heat'}, {location:{kind:'space'}}]) {
-    const malformed = {...rest, kind:'universe-table', universe:factory, table:{targets:[{...row,flow}]}};
-    assert.equal(mergeDocument(before, 1, tableReply(malformed, 2)), undefined);
+  for (const location of [null, {kind:'planet'}, {kind:'planet',name:2}, {kind:'future'}]) {
+    assert.equal(merge({scope:{universe:2}, table:{targets:[{...row,location}]}}), undefined);
+  }
+  assert.deepEqual(before, saved);
+});
+
+test('full and table replies enforce the same site for targets, inputs and individual expression terms', () => {
+  const before = flowFixture(), saved = structuredClone(before);
+  const full = (previous, document) => mergeDocument(previous, previous ? 1 : null,
+    {revision:2, update:{kind:'full', document:structuredClone(document)}});
+  assert.deepEqual(full(null, before), before);
+  for (const [scope, group] of [[{factory:2},'factories'], [{universe:2},'universes']]) {
+    for (const name of ['targets','external_inputs','target_expressions']) {
+      for (const nested of [false,true]) {
+        const document = structuredClone(before), rows = document.projects[0][group][0][name];
+        const row = name === 'target_expressions' ? rows[0].terms[1] : rows[1];
+        if (nested) row.flow = {location:{kind:'space'}, flow:row.flow};
+        else if ('universe' in scope) delete row.location;
+        else row.location = {kind:'space'};
+        const update = {kind:'table', base:1, project:1, scope, table:{[name]:rows}};
+        assert.equal(mergeDocument(before, 1, tableReply(update, 2)), undefined);
+        assert.equal(full(null, document), undefined);
+        assert.equal(full(before, document), undefined);
+      }
+    }
   }
   assert.deepEqual(before, saved);
 });
@@ -410,7 +430,7 @@ test('order-only flow tables keep the previous solve while a numerical edit requ
     solve_generations:[[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},2]]};
   const old = solveVersions(doc, initial, new Map());
   const list = doc.projects[0].universes[0].external_inputs;
-  const update = {kind:'universe-table', project:1, universe:2, base:2,
+  const update = {kind:'table', project:1, scope:{universe:2}, base:2,
     table:{external_inputs:structuredClone(list).reverse()}};
   const reply = {...initial, revision:4, update};
   const changed = mergeDocument(doc, 2, reply);
@@ -422,10 +442,17 @@ test('order-only flow tables keep the previous solve while a numerical edit requ
   const fake = structuredClone(reply);
   fake.update.table.external_inputs[0].penalty++;
   assert.equal(mergeDocument(doc, 2, fake), undefined);
+  const relocated = structuredClone(reply);
+  relocated.update.table.external_inputs[0].location = {kind:'space'};
+  assert.equal(mergeDocument(doc, 2, relocated), undefined);
   assert.equal(versions({...reply, solve_generations:[[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},1]]}), undefined);
   // A coalesced edit and undo can advance the stamp even when the
   // result looks like a simple permutation.
   const fresh = [[1,{factory:2},0],[1,{factory:4},1],[1,{universe:2},4]];
+  const moved = mergeDocument(doc, 2, {...relocated, solve_generations:fresh}).projects[0].universes[0].external_inputs;
+  assert.deepEqual(moved[0], {...list[1], location:{kind:'space'}});
+  assert.equal(moved[1], list[0]);
+  assert.equal(list[1].location.kind, 'planet');
   assert.deepEqual(mergeDocument(doc, 2, {...structuredClone(reply), solve_generations:fresh}), changed);
   const advanced = versions({...reply,solve_generations:fresh});
   assert.equal(advanced.get(scopeKey(1,{universe:2})).since, 4);
@@ -435,7 +462,7 @@ test('order-only flow tables keep the previous solve while a numerical edit requ
 test('table ABA and nested reorders preserve membership within each expression only', () => {
   const doc = flowFixture(), scope = doc.projects[0].factories[0];
   const table = (list, rows, stamp) => tableReply({
-    kind:'factory-table', base:1, project:1, factory:2, table:{[list]:structuredClone(rows)},
+    kind:'table', base:1, project:1, scope:{factory:2}, table:{[list]:structuredClone(rows)},
   }, 4, stamp);
   const expression = scope.target_expressions[0];
   const reversed = [{...expression, terms:[...expression.terms].reverse()}];

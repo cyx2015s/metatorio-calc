@@ -8,20 +8,6 @@ use std::collections::HashSet;
 
 type Applied = Result<Outcome, RuntimeError>;
 
-impl read::ReadScope<'_> {
-    pub(in crate::state) fn flow_table<F: FlowKey>(self, table: row::Table) -> DocumentTable<F> {
-        match table {
-            row::Table::Targets => DocumentTable::Targets(materialize(self.w, self.id)),
-            row::Table::TargetExpressions => {
-                DocumentTable::TargetExpressions(materialize(self.w, self.id))
-            }
-            row::Table::ExternalInputs => {
-                DocumentTable::ExternalInputs(materialize(self.w, self.id))
-            }
-        }
-    }
-}
-
 struct Tables<'a, 'tx, S> {
     edit: &'a mut Edit<'tx>,
     project: ProjectId,

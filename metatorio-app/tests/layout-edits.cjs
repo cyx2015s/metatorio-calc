@@ -77,17 +77,27 @@ function installLayoutEdits(host = globalThis) {
     if (list.reorder) return move(rows, list.reorder.mechanic, list.reorder.position);
     if (list['set-order']) return reorder(rows, list['set-order'].mechanics);
   }
-  function editTable(owner, table, created) {
+  function editTable(owner, table, created, universe) {
     const rows = owner.external_inputs;
     const input = table['external-input'];
     const target = table.target;
+    // Universe commands carry a located flow. The editor publishes both
+    // fields on the row so changing the site alone is a real edit too.
+    function setFlow(row, value) {
+      if (!universe) return set(row, 'flow', value);
+      if (!value.location || value.flow == null) throw Error('Expected a located flow');
+      const moved = set(row, 'location', value.location);
+      return set(row, 'flow', value.flow) || moved;
+    }
     function insert(key, entry) {
       const list = owner[key];
       const id = entry.id ?? Math.max(nextId, ...list.map(row => row.id + 1));
       if (list.some(row => row.id === id)) throw Error('Repeated layout id ' + id);
       nextId = Math.max(nextId, id + 1);
       (created[key] ??= []).push(id);
-      list.push({...entry, id});
+      const row = {...entry, id};
+      setFlow(row, entry.flow);
+      list.push(row);
       return true;
     }
     if (target?.add) return insert('targets', target.add);
@@ -100,7 +110,7 @@ function installLayoutEdits(host = globalThis) {
     }
     if (target?.['set-flow']) {
       const {target:id, flow} = target['set-flow'];
-      return set(find(owner.targets, id), 'flow', flow);
+      return setFlow(find(owner.targets, id), flow);
     }
     // Selector/layout probes need simple inserts. Price identity, conflicts,
     // batch operations and history are exercised by the Rust edit session.
@@ -111,7 +121,7 @@ function installLayoutEdits(host = globalThis) {
     }
     if (input?.['set-flow']) {
       const {input:id, flow} = input['set-flow'];
-      return set(find(rows, id), 'flow', flow);
+      return setFlow(find(rows, id), flow);
     }
     if (input?.remove) {
       rows.splice(rows.indexOf(find(rows, input.remove.input)), 1);
@@ -171,7 +181,7 @@ function installLayoutEdits(host = globalThis) {
         : find(project.universes, address.universe);
       const orderOnly = action.table.target?.reorder || action.table['external-input']?.reorder ||
         action.table['external-input']?.['set-order'];
-      return publish(project, editTable(owner, action.table, created), orderOnly ? [] : [owner]);
+      return publish(project, editTable(owner, action.table, created, scope === 'universe'), orderOnly ? [] : [owner]);
     }
     if (scope === 'edit') {
       const owner = 'factory' in target ? find(project.factories, target.factory) : find(project.universes, target.universe);
