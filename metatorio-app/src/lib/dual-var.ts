@@ -1,5 +1,5 @@
 import { flowName, heatTemperatureLabel, type Localize } from './display-labels.ts';
-import type { DualVar, IdWithQuality } from './runtime/types';
+import type { DualVar, FlowChannel, IdWithQuality } from './runtime/types';
 
 export interface FlowMatch { quality?: string; temperature?: [number, number] }
 export interface FlowPresentation {
@@ -68,6 +68,15 @@ export function presentFlow(flow: DualVar, localize: Localize, match?: FlowMatch
   } else if (kind === 'Unknown') info.kindLabel = '未指定的流';
   info.description = [info.kindLabel, info.label, ...info.qualifiers].join(' · ');
   return info;
+}
+
+/** A capacity is a property of one rocket, independent of the display time scale. */
+export function channelLabel(flow: DualVar, channel?: FlowChannel): string {
+  if (!channel || channel === 'shared') return '';
+  if (channel === 'outlet') return '交付或结余';
+  if (channel.fuel !== undefined) return `燃料组 ${channel.fuel}`;
+  if (channel.batch !== undefined) return `${channel.batch ?? '?'} ${flow === 'RocketSlotCapacity' ? '槽' : 'g'} 批次`;
+  return `货运 ≥ ${channel.freight ?? '?'} g`;
 }
 
 export function isEnergyFlow(flow: DualVar): boolean {

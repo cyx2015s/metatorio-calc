@@ -77,6 +77,7 @@ fn factory(n: u64) -> SolveResult {
             cost: 5.25,
             mechanics: (0..n)
                 .map(|i| MechanicSolution {
+                    fuel_group: None,
                     fuel_draws: None,
                     mechanic: MechanicId(i + 1),
                     amount: 2.,
@@ -120,6 +121,8 @@ fn factory(n: u64) -> SolveResult {
                 .collect(),
             transfers: (0..n)
                 .map(|i| ResourceTransfer {
+                    from_channel: Default::default(),
+                    to_channel: Default::default(),
                     location: None,
                     from: flow(i),
                     to: flow(i + 1),
@@ -222,6 +225,7 @@ fn universe_pages_include_location_and_infeasibility_windows() {
                 .map(|i| LocatedMechanicSolution {
                     location: Location::Space,
                     load: MechanicSolution {
+                        fuel_group: None,
                         fuel_draws: None,
                         mechanic: MechanicId(i + 1),
                         amount: 2.,

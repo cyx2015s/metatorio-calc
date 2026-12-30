@@ -12,8 +12,8 @@ use metatorio_production::{BalanceModel, FlowSpec};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse};
 use std::collections::{BTreeMap, HashMap};
 
-use metatorio_factorio_output::BalanceTransfer;
 pub use metatorio_factorio_output::ResourceTransfer;
+use metatorio_factorio_output::{BalanceTransfer, FlowChannel};
 
 /// A real transfer always has a column at both ends, even when the
 /// intermediate grade nets to zero. Use those observed grades to check
@@ -68,6 +68,8 @@ pub(crate) fn bind_transfers<K: Key>(
                 _ => None,
             };
             Ok(BalanceTransfer {
+                from_channel: edge.from_channel,
+                to_channel: edge.to_channel,
                 from,
                 to,
                 amount: edge.amount,
@@ -88,12 +90,17 @@ fn valid_at_site(
 ) -> bool {
     use DualVar::*;
     let watts = edge.released_heat_watts;
-    if edge.from == edge.to
-        || !edge.amount.is_finite()
-        || edge.amount <= 0.
-        || !watts.is_finite()
-        || watts < 0.
-    {
+    if !edge.amount.is_finite() || edge.amount <= 0. || !watts.is_finite() || watts < 0. {
+        return false;
+    }
+    if edge.from_channel != FlowChannel::Shared || edge.to_channel != FlowChannel::Shared {
+        // An allocation is not a new resource conversion. Only metered
+        // supply can simultaneously cross a compatibility bridge.
+        return watts == 0.
+            && edge.from_channel != edge.to_channel
+            && (edge.from == edge.to || edge.from.supplies_burner(&edge.to));
+    }
+    if edge.from == edge.to {
         return false;
     }
     match (&edge.from, &edge.to) {
@@ -291,6 +298,8 @@ fn infer<'a, K: Key + 'a, R: IndexKey>(
                 entries.push((
                     id.clone(),
                     ResourceTransfer {
+                        from_channel: FlowChannel::Shared,
+                        to_channel: FlowChannel::Shared,
                         location: site.location().cloned(),
                         from: from.clone(),
                         to: to.clone(),

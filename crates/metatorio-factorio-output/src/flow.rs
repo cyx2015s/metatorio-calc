@@ -1,6 +1,5 @@
 //! One resource identity for World tables, budget selectors and expanded LPs.
 use metatorio_core::{DualVar, LocatedDualVar, Location};
-use metatorio_solver::IndexKey;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -22,7 +21,7 @@ fn supply_flow(flow: &DualVar) -> &DualVar {
 }
 
 impl Resource {
-    pub(crate) fn supply_key(&self) -> (Option<&Location>, &DualVar) {
+    pub fn supply_key(&self) -> (Option<&Location>, &DualVar) {
         (self.location.as_ref(), supply_flow(&self.flow))
     }
 }
@@ -48,7 +47,7 @@ impl From<LocatedDualVar> for Resource {
 /// A Factorio balance identity. Its location and quality remain part of
 /// equality, even when rules for a single physical flow are inspected.
 /// Conversion reachability never makes two prices interchangeable.
-pub trait FlowKey: IndexKey {
+pub trait FlowKey: std::fmt::Debug + Clone + Eq + std::hash::Hash + Send + Sync + 'static {
     /// At the pricing boundary an ungraded heat quote may feed any grade.
     /// Keep that inlet separate from a low-temperature heat output.
     fn purchase_port(&self) -> Cow<'_, Self> {

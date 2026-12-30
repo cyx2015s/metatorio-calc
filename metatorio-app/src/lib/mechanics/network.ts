@@ -103,7 +103,8 @@ export function networkRate(flow: DualVar, amount: number, timeScale: TimeScale)
     return `${compactNumber(value)} W`;
   }
   const factor = timeScale === 'hours' ? 3600 : timeScale === 'minutes' ? 60 : 1;
-  return `${compactNumber(value * factor)}${timeScale === 'hours' ? '/h' : timeScale === 'minutes' ? '/min' : '/s'}`;
+  const unit = flow === 'RocketWeightCapacity' ? ' g' : flow === 'RocketSlotCapacity' ? ' 槽' : '';
+  return `${compactNumber(value * factor)}${unit}${timeScale === 'hours' ? '/h' : timeScale === 'minutes' ? '/min' : '/s'}`;
 }
 
 /** 仅展示来自 runtime `add_conversion_flows` 的零成本兼容关系。

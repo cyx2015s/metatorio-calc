@@ -162,15 +162,15 @@ fn lower<K: Key, R: IndexKey + Copy>(
     problem: &mut BalanceModel<K, R>,
     fuel: combustion::Inputs<R>,
     pending: impl IntoIterator<Item = K>,
-    record: Option<&mut Vec<(R, super::conversion::ResourceTransfer)>>,
+    mut record: Option<&mut Vec<(R, super::conversion::ResourceTransfer)>>,
     mut next: impl FnMut() -> R,
 ) -> Result<Routing<K, R>, RuntimeError> {
     let mut routing = Routing::default();
-    routing.fuel = fuel.lower(problem, &mut next, &mut routing, record)?;
+    routing.fuel = fuel.lower(problem, &mut next, &mut routing, record.as_deref_mut())?;
     let mut sites = super::classify_balances(problem);
     sites.extend(pending);
     routing.private_rockets = if !sites.is_empty() {
-        rockets::lower(store, problem, sites, &mut routing, next)?
+        rockets::lower(store, problem, sites, &mut routing, record, next)?
     } else {
         problem
             .exact_balance

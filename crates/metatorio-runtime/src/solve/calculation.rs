@@ -228,7 +228,7 @@ impl FactoryInput<'_> {
                         inputs.project,
                         factory,
                         base.solver,
-                        HashMap::new(),
+                        Default::default(),
                     ));
                 }
                 // The game changed, or we need the full feasibility diagnostics.
@@ -413,7 +413,7 @@ impl UniverseInput<'_> {
                         inputs.project,
                         universe,
                         base.solver,
-                        HashMap::new(),
+                        Default::default(),
                     )));
                 }
                 // Failed RHS solves need the original rows, including

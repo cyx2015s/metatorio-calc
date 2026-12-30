@@ -13,6 +13,7 @@ use super::{FuelDraw, MechanicId, RuntimeError};
 use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
+use metatorio_factorio_output::FlowChannel;
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
 use std::collections::HashMap;
@@ -126,11 +127,13 @@ impl<R: IndexKey + Copy> Inputs<R> {
         // These private columns also move public power between compatible
         // ports. A burn, a direct export and a vent use the same physical
         // conversion. Only the burn creates a per-machine FuelDraw.
-        let mut transfer = |id, supply: &K, demand: &K| {
+        let mut transfer = |id, supply: &K, demand: &K, from_channel, to_channel| {
             if let Some(rows) = &mut record {
                 rows.push((
                     id,
                     super::conversion::ResourceTransfer {
+                        from_channel,
+                        to_channel,
                         location: supply.location().cloned(),
                         from: supply.flow().clone(),
                         to: demand.flow().clone(),
@@ -279,11 +282,26 @@ impl<R: IndexKey + Copy> Inputs<R> {
                 assert!(replaced.is_none());
                 Ok(id)
             };
-            result.neutral.insert(slot.clone(), make(None)?);
+            let burner = FlowChannel::Fuel(grades.len() + result.loads.len() + 1);
+            let neutral = make(None)?;
+            transfer(
+                neutral,
+                &load.demand,
+                &load.demand,
+                FlowChannel::Shared,
+                burner,
+            );
+            result.neutral.insert(slot.clone(), neutral);
             for (source, grade) in grades.iter().enumerate() {
                 if accepts(&grade.0, &load.demand) {
                     let assignment = make(Some(grade))?;
-                    transfer(assignment, &grade.0, &load.demand);
+                    transfer(
+                        assignment,
+                        &grade.0,
+                        &load.demand,
+                        FlowChannel::Fuel(source + 1),
+                        burner,
+                    );
                     result.draws.push((assignment, source, result.loads.len()));
                 }
             }
@@ -313,7 +331,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
         };
         let mut surplus = Vec::new();
         if !problem.strict_sink {
-            for (s, _, private) in &grades {
+            for (source, (s, _, private)) in grades.iter().enumerate() {
                 if s.flow().requires_energy_use() || !owned(s) {
                     continue;
                 }
@@ -324,7 +342,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
                     .chain(problem.sources.keys())
                     .find(|d| accepts(s, d) && !d.flow().requires_energy_use() && !owned(d))
                 {
-                    surplus.push((s.clone(), private.clone(), d.clone()));
+                    surplus.push((source, s.clone(), private.clone(), d.clone()));
                 }
             }
         }
@@ -334,10 +352,16 @@ impl<R: IndexKey + Copy> Inputs<R> {
             assert!(replaced.is_none());
             id
         };
-        for (s, private, d) in surplus {
+        for (source, s, private, d) in surplus {
             let flow = [(s.clone(), -MW), (private, -1.)].into_iter().collect();
             let id = emit(flow);
-            transfer(id, &s, &d);
+            transfer(
+                id,
+                &s,
+                &d,
+                FlowChannel::Fuel(source + 1),
+                FlowChannel::Outlet,
+            );
             routing.vent.push((id, d, MW));
         }
         // A target can also consume energy directly without burning it.
@@ -366,7 +390,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
             if matches!(terminal, Exit::Closed) {
                 continue;
             }
-            for (s, _, private) in &grades {
+            for (source, (s, _, private)) in grades.iter().enumerate() {
                 if s != &dest && !accepts(s, &dest) {
                     continue;
                 }
@@ -379,14 +403,20 @@ impl<R: IndexKey + Copy> Inputs<R> {
                         flow.insert(dest.clone(), MW);
                     }
                     let id = emit(flow);
-                    if s != &dest {
-                        transfer(id, s, &dest);
-                    }
+                    transfer(
+                        id,
+                        s,
+                        &dest,
+                        FlowChannel::Fuel(source + 1),
+                        FlowChannel::Outlet,
+                    );
                 } else {
                     // A regular non-spent surplus can be discarded. Consume
                     // both the physical MW and its meter, never the meter alone.
                     flow.insert(s.clone(), -MW);
-                    routing.vent.push((emit(flow), s.clone(), MW));
+                    let id = emit(flow);
+                    transfer(id, s, s, FlowChannel::Fuel(source + 1), FlowChannel::Outlet);
+                    routing.vent.push((id, s.clone(), MW));
                 }
             }
         }
@@ -466,7 +496,28 @@ impl<K: Key, R: IndexKey> Routing<K, R> {
     }
 }
 
-pub(super) type Receipts = HashMap<MechanicId, Vec<FuelDraw>>;
+#[derive(Default)]
+pub(crate) struct Receipts {
+    groups: HashMap<MechanicId, usize>,
+    draws: HashMap<MechanicId, Vec<FuelDraw>>,
+}
+impl Receipts {
+    pub(crate) fn load(
+        &mut self,
+        mechanic: MechanicId,
+        amount: f64,
+        cost: f64,
+    ) -> super::MechanicSolution {
+        super::MechanicSolution {
+            mechanic,
+            amount,
+            cost,
+            fuel_draws: self.draws.remove(&mechanic),
+            fuel_group: self.groups.get(&mechanic).copied(),
+        }
+    }
+}
+
 impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
     pub fn active(&self) -> bool {
         !self.draws.is_empty()
@@ -501,8 +552,15 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
         };
         let mut sources = remaining(&self.supplies);
         let mut loads = remaining(&self.loads);
+        // Group identity belongs to the physical LP, whereas allocating
+        // watts among its equivalent members is only an accounting choice.
+        for (group, members) in sources.iter().chain(&loads).enumerate() {
+            receipts
+                .groups
+                .extend(members.iter().map(|&(id, _)| (id, group + 1)));
+        }
         for &(id, _) in loads.iter().flatten() {
-            receipts.entry(id).or_default();
+            receipts.draws.entry(id).or_default();
         }
         for &(edge, s, d) in &self.draws {
             let mut left = prim.get(&edge).copied().unwrap_or_default();
@@ -520,7 +578,7 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
                     )));
                 };
                 let amount = left.min(*a).min(*b);
-                receipts.get_mut(dest).unwrap().push(FuelDraw {
+                receipts.draws.get_mut(dest).unwrap().push(FuelDraw {
                     source: *source,
                     watts: amount * MW,
                     emission_delta: self.rates[d]

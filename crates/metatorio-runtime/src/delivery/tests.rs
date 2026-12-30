@@ -9,6 +9,7 @@ fn row(id: u64) -> MechanicSolution {
         mechanic: MechanicId(id),
         amount: 1.,
         cost: 0.,
+        fuel_group: None,
         fuel_draws: None,
     }
 }
@@ -16,8 +17,12 @@ fn row(id: u64) -> MechanicSolution {
 #[test]
 fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_same_watt_twice() {
     // Two burners can use 75 kW each. Only 100 kW is available at the source.
-    let converter = row(1);
+    let converter = MechanicSolution {
+        fuel_group: Some(1),
+        ..row(1)
+    };
     let mut burner = row(2);
+    burner.fuel_group = Some(2);
     burner.fuel_draws = Some(vec![FuelDraw {
         source: converter.mechanic,
         watts: 75_000.,
@@ -54,6 +59,7 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
                     )
                 };
                 Ok(ActivityPorts {
+                    lift: FlowChannel::Shared,
                     working: vec![],
                     fuel: vec![port],
                 })
@@ -76,6 +82,7 @@ fn a_metered_burn_and_a_separate_order_can_share_a_converter_but_not_spend_the_s
     let mut idle = converter.clone();
     idle.amount = 0.;
     assert!(check([&idle, &burner, &other]).is_err());
+    other.fuel_group = Some(2);
     other.fuel_draws = burner.fuel_draws.clone();
     assert!(check([&converter, &burner, &other]).is_err());
     other.fuel_draws.as_mut().unwrap()[0].watts = 25_000.;
@@ -125,6 +132,8 @@ fn a_downgrade_must_explain_both_signed_heat_orders_even_without_machines() {
     let mut settlement = Settlement::new(
         ports,
         vec![BalanceTransfer {
+            from_channel: FlowChannel::Shared,
+            to_channel: FlowChannel::Shared,
             from,
             to,
             amount: 1e6,

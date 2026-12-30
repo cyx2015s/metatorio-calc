@@ -21,7 +21,7 @@ pub mod diagnostic;
 pub mod document;
 pub mod editor;
 pub mod factorio;
-pub mod flow;
+pub use metatorio_factorio_output::flow;
 pub mod id;
 pub mod message;
 pub mod migrate;

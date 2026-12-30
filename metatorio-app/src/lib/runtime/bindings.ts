@@ -2088,6 +2088,19 @@ export type FlowAmount_Serialize = {
 	quality_change: number | null,
 };
 
+/**
+ *  An address is (resource key including its site, channel). A fuel group
+ *  belongs to this solution alone. Its members have identical permissions
+ *  and unit emissions, so their individual accounting splits are exchangeable.
+ */
+export type FlowChannel = "shared" | ({ fuel: number }) & { batch?: never; freight?: never } |
+/**  A particular whole rocket size, in the resource's own unit. */
+({ batch: number | null }) & { freight?: never; fuel?: never } |
+/**  Freight fits this minimum capacity or any larger one. */
+({ freight: number | null }) & { batch?: never; fuel?: never } |
+/**  Already committed to an order or released as surplus. */
+"outlet";
+
 export type FlowTarget<F = DualVar_Serialize | DualVar_Deserialize> = FlowTarget_Serialize<F> | FlowTarget_Deserialize<F>;
 
 export type FlowTarget_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = {
@@ -2924,6 +2937,11 @@ export type MechanicSolution = MechanicSolution_Serialize | MechanicSolution_Des
 
 export type MechanicSolution_Deserialize = {
 	/**
+	 *  Within this solution the metered fuel port is interchangeable
+	 *  only with rows in the same group. Applies to suppliers and burners.
+	 */
+	fuel_group?: number | null,
+	/**
 	 *  None for a plain compatibility group. In a metered group only these
 	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
 	 */
@@ -2935,6 +2953,11 @@ export type MechanicSolution_Deserialize = {
 };
 
 export type MechanicSolution_Serialize = {
+	/**
+	 *  Within this solution the metered fuel port is interchangeable
+	 *  only with rows in the same group. Applies to suppliers and burners.
+	 */
+	fuel_group?: number,
 	/**
 	 *  None for a plain compatibility group. In a metered group only these
 	 *  draws may have a non-unit multiplier. The remainder burns at 1x.
@@ -4507,18 +4530,22 @@ export type ResourceBalance<F> = {
 };
 
 /**
- *  A nonzero transfer of one resource into another at the same site.
+ *  A nonzero transfer at one site. A movement between channels of the
+ *  same resource does not change its total.
  *  Amounts use the native per-second balance units, independent of the
  *  scaling chosen for LP columns. Cooling can additionally release heat.
  */
 export type ResourceTransfer = ResourceTransfer_Serialize | ResourceTransfer_Deserialize;
 
 /**
- *  A nonzero transfer of one resource into another at the same site.
+ *  A nonzero transfer at one site. A movement between channels of the
+ *  same resource does not change its total.
  *  Amounts use the native per-second balance units, independent of the
  *  scaling chosen for LP columns. Cooling can additionally release heat.
  */
 export type ResourceTransfer_Deserialize = {
+	from_channel?: FlowChannel,
+	to_channel?: FlowChannel,
 	location?: Location | null,
 	from: DualVar_Deserialize,
 	to: DualVar_Deserialize,
@@ -4527,11 +4554,14 @@ export type ResourceTransfer_Deserialize = {
 };
 
 /**
- *  A nonzero transfer of one resource into another at the same site.
+ *  A nonzero transfer at one site. A movement between channels of the
+ *  same resource does not change its total.
  *  Amounts use the native per-second balance units, independent of the
  *  scaling chosen for LP columns. Cooling can additionally release heat.
  */
 export type ResourceTransfer_Serialize = {
+	from_channel?: FlowChannel,
+	to_channel?: FlowChannel,
 	location: Location | null,
 	from: DualVar_Serialize,
 	to: DualVar_Serialize,
@@ -4955,9 +4985,9 @@ export type SolveDiagnostics_Deserialize = {
 	/**  仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。 */
 	plan?: PlanSummary | null,
 	/**
-	 *  Actual inter-port movements, including metered fuel power. A
-	 *  FuelDraw identifies who used that power and its emissions correction.
-	 *  It must not be counted as a second movement.
+	 *  Actual movements between resources and between channels of a
+	 *  resource. FuelDraw apportions these same watts to individual rows
+	 *  for emissions accounting. Do not count those rates a second time.
 	 */
 	transfers?: ResourceTransfer_Deserialize[],
 	/**  Actual purchases in this solution. Includes free environment inputs. */
@@ -4990,9 +5020,9 @@ export type SolveDiagnostics_Serialize = {
 	/**  仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。 */
 	plan: PlanSummary | null,
 	/**
-	 *  Actual inter-port movements, including metered fuel power. A
-	 *  FuelDraw identifies who used that power and its emissions correction.
-	 *  It must not be counted as a second movement.
+	 *  Actual movements between resources and between channels of a
+	 *  resource. FuelDraw apportions these same watts to individual rows
+	 *  for emissions accounting. Do not count those rates a second time.
 	 */
 	transfers?: ResourceTransfer_Serialize[],
 	/**  Actual purchases in this solution. Includes free environment inputs. */

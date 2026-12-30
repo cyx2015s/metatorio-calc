@@ -1,3 +1,4 @@
+use crate::FlowChannel;
 use metatorio_core::{DualVar, LocalActivity, LocatedMechanic, Location};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,10 @@ pub struct FuelDraw {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MechanicSolution {
+    /// Within this solution the metered fuel port is interchangeable
+    /// only with rows in the same group. Applies to suppliers and burners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuel_group: Option<usize>,
     /// None for a plain compatibility group. In a metered group only these
     /// draws may have a non-unit multiplier. The remainder burns at 1x.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,12 +95,17 @@ pub struct ResourceBalance<F> {
 
 pub type FlowBalance = ResourceBalance<DualVar>;
 
-/// A nonzero transfer of one resource into another at the same site.
+/// A nonzero transfer at one site. A movement between channels of the
+/// same resource does not change its total.
 /// Amounts use the native per-second balance units, independent of the
 /// scaling chosen for LP columns. Cooling can additionally release heat.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResourceTransfer {
+    #[serde(default, skip_serializing_if = "FlowChannel::is_shared")]
+    pub from_channel: FlowChannel,
+    #[serde(default, skip_serializing_if = "FlowChannel::is_shared")]
+    pub to_channel: FlowChannel,
     pub location: Option<Location>,
     pub from: DualVar,
     pub to: DualVar,
@@ -110,6 +120,9 @@ pub struct ResourceTransfer {
 /// FuelDraw values are already totals per second.
 #[derive(Debug)]
 pub struct ActivityPorts<K> {
+    /// Qualification of the rocket capacity port, if any. This is never
+    /// a second supply of grams or slots.
+    pub lift: FlowChannel,
     pub working: Vec<(K, f64)>,
     pub fuel: Vec<(K, f64)>,
 }

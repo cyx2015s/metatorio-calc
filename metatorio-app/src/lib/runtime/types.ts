@@ -14,6 +14,7 @@ export type TargetExpressionId = Wire.TargetExpressionId;
 export type TargetTermId = Wire.TargetTermId;
 export type IdWithQuality = Wire.IdWithQuality;
 export type DualVar = Wire.DualVar_Serialize;
+export type FlowChannel = Wire.FlowChannel;
 export type ApplicationAction = Variant<Wire.ApplicationAction_Deserialize>;
 export type TimeScale = Wire.TimeScale;
 export type Accessible = Wire.Accessible;

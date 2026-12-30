@@ -5,7 +5,12 @@ edition = "2024"
 publish = false
 description = "Optional analysis and review plugins for Factorio plans"
 
+[[test]]
+name = "startup"
+required-features = ["highs"]
+
 [features]
+highs = ["metatorio-runtime/highs"]
 marginals = ["dep:metatorio-insights", "dep:schemars"]
 
 [dependencies]

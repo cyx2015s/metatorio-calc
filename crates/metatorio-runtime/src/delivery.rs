@@ -11,7 +11,7 @@ use metatorio_core::{
     expand::physical_flows_components,
 };
 use metatorio_factorio_output::{
-    ActivityPorts, MechanicSolution, Solution, SolvedActivity, UniverseSolution,
+    ActivityPorts, FlowChannel, MechanicSolution, Solution, SolvedActivity, UniverseSolution,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -61,7 +61,7 @@ impl SolveSnapshot {
         let frame = self.frame();
         let settlement = frame.settlement(result, &self.store)?;
         let enabled = frame.enabled_by_id().map_err(|e| e.to_string())?;
-        let ctx = Context::new(&self.store, &game);
+        let ctx = Context::new(&self.store, &game).for_balance();
         let activities = bind(
             &enabled,
             mechanics.iter().map(|row| (None, row)),
@@ -105,23 +105,32 @@ impl UniverseSnapshot {
                 LocatedMechanic::Local(local) => {
                     let site = &local.location;
                     let game = inputs.cached(&mut games, site);
-                    let ctx = Context::new(&self.store, game);
+                    let ctx = inputs.lifts().context(&self.store, game);
                     local_ports(&local.mechanic, &ctx, rate, |f| {
                         LocatedDualVar::new(site.clone(), f)
                     })
                 }
                 LocatedMechanic::Cargo(cargo) => {
-                    // Public grams, not the private LP grade used to match a lift.
-                    let (ports, _) = crate::universe::transport_column(
+                    let (ports, _) = crate::universe::expand_model_cargo(
                         &self.store,
-                        &cargo.location,
-                        cargo.transport,
-                        &cargo.item,
+                        cargo,
                         costs,
-                        None,
+                        inputs.lifts(),
                     )?;
+                    let mut lift = FlowChannel::Shared;
+                    let mut working = Vec::with_capacity(ports.len());
+                    for (mut key, value) in ports {
+                        if let Some(size) = crate::solve::rockets::freight_capacity(&key.flow) {
+                            lift = FlowChannel::Freight(size);
+                            key.flow = DualVar::RocketWeightCapacity;
+                        } else if key.flow.internal() {
+                            return Err("当前货物没有可用的火箭运力".into());
+                        }
+                        working.push((key, value * rate));
+                    }
                     Ok(ActivityPorts {
-                        working: ports.into_iter().map(|(k, v)| (k, v * rate)).collect(),
+                        lift,
+                        working,
                         fuel: Vec::new(),
                     })
                 }
@@ -139,16 +148,43 @@ impl UniverseSnapshot {
     }
 }
 
-fn local_ports<K>(
+fn local_ports<K: FlowKey>(
     local: &LocalActivity,
     ctx: &Context<'_>,
     amount: f64,
     locate: impl Fn(DualVar) -> K,
 ) -> Result<ActivityPorts<K>, String> {
     let ports = physical_flows_components(local.components(), ctx).ok_or("无法展开为有效生产列")?;
+    // The exact batch is a qualifier on a matching public capacity port,
+    // not a second source of grams or slots.
+    let mut batch = None;
+    let mut working = Vec::new();
     let scale = |(flow, rate): (DualVar, f64)| (locate(flow), rate * amount);
+    for (flow, rate) in ports.working.into_iter().flatten() {
+        if let Some((weight, size)) = metatorio_core::expand::launch::batch_capacity(&flow) {
+            if batch.replace((weight, size, rate)).is_some() {
+                return Err("单条生产活动包含多组火箭批次".into());
+            }
+        } else {
+            working.push(scale((flow, rate)));
+        }
+    }
+    if let Some((weight, _, rate)) = batch {
+        let public = if weight {
+            DualVar::RocketWeightCapacity
+        } else {
+            DualVar::RocketSlotCapacity
+        };
+        if !working
+            .iter()
+            .any(|(key, r)| *key.flow() == public && *r == rate * amount)
+        {
+            return Err("火箭批次与公开运力不一致".into());
+        }
+    }
     Ok(ActivityPorts {
-        working: ports.working.into_iter().flatten().map(&scale).collect(),
+        lift: batch.map_or(FlowChannel::Shared, |(_, size, _)| FlowChannel::Batch(size)),
+        working,
         fuel: ports.fuel.into_iter().map(scale).collect(),
     })
 }
@@ -182,6 +218,7 @@ fn bind<'a, D, K: FlowKey>(
         }
         let ports = if row.amount == 0. {
             ActivityPorts {
+                lift: FlowChannel::Shared,
                 working: Vec::new(),
                 fuel: Vec::new(),
             }
@@ -210,6 +247,7 @@ fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result
     }
     let mut sources: HashMap<_, _> = activities
         .iter()
+        .filter(|a| a.row.fuel_group.is_some())
         .filter_map(|a| {
             let (key, supplied) = a
                 .ports
@@ -224,10 +262,10 @@ fn check_draws<D, K: FlowKey>(activities: &[SolvedActivity<'_, D, K>]) -> Result
         let Some(draws) = &a.row.fuel_draws else {
             continue;
         };
-        if draws.is_empty() {
-            continue;
-        }
         let id = a.row.mechanic;
+        if a.row.fuel_group.is_none() {
+            return Err(format!("机制 #{} 的计量记录缺少燃料分组。", id.0));
+        }
         let Some((demand, rate)) = a
             .ports
             .iter()

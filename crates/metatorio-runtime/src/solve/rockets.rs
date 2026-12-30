@@ -24,6 +24,7 @@ use metatorio_core::{
     expand::{launch::batch_port, launch_capacity},
 };
 use metatorio_data::{RocketSiloComponent, store::PrototypeStore};
+use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
 use metatorio_production::{BalanceModel, FlowSpec};
 use metatorio_solver::{AIndexSet, IndexKey, Sparse};
 
@@ -135,6 +136,7 @@ pub(super) fn lower<K: Key, R: IndexKey + Copy>(
     problem: &mut BalanceModel<K, R>,
     sites: AIndexSet<K>,
     routing: &mut Routing<K, R>,
+    mut record: Option<&mut Vec<(R, ResourceTransfer)>>,
     mut next: impl FnMut() -> R,
 ) -> Result<bool, RuntimeError> {
     let mut active = false;
@@ -165,12 +167,29 @@ pub(super) fn lower<K: Key, R: IndexKey + Copy>(
             problem.strict_sink,
             &mut emit,
         );
+        let mut note = |id, from, to| {
+            if let Some(entries) = &mut record {
+                entries.push((
+                    id,
+                    ResourceTransfer {
+                        location: port.location().cloned(),
+                        from: port.flow().clone(),
+                        to: port.flow().clone(),
+                        from_channel: from,
+                        to_channel: to,
+                        amount: 1.,
+                        released_heat_watts: 0.,
+                    },
+                ));
+            }
+        };
         let mut previous = None;
         for &size in values.iter() {
             let batch = port.at_site(batch_port(weight, size));
             // An allocation has no public output. Actual purchases and
             // explicitly permitted imports are its only backing.
-            emit([(batch.clone(), 1.)].into_iter().collect());
+            let assign = emit([(batch.clone(), 1.)].into_iter().collect());
+            note(assign, FlowChannel::Shared, FlowChannel::Batch(size));
             if weight
                 && port
                     .location()
@@ -179,7 +198,7 @@ pub(super) fn lower<K: Key, R: IndexKey + Copy>(
                 let load = port.at_site(freight(size));
                 // Every freight coordinate is exact. Summing them cancels
                 // downgrades, so total entry equals total eligible exports.
-                emit(
+                let carry = emit(
                     [
                         (batch.clone(), -1.),
                         (port.clone(), -1.),
@@ -188,17 +207,25 @@ pub(super) fn lower<K: Key, R: IndexKey + Copy>(
                     .into_iter()
                     .collect(),
                 );
-                if let Some(smaller) = previous.replace(load.clone()) {
-                    emit([(load, -1.), (smaller, 1.)].into_iter().collect());
+                note(carry, FlowChannel::Batch(size), FlowChannel::Freight(size));
+                if let Some((smaller, lower)) = previous.replace((load.clone(), size)) {
+                    let step = emit([(load, -1.), (smaller, 1.)].into_iter().collect());
+                    note(
+                        step,
+                        FlowChannel::Freight(size),
+                        FlowChannel::Freight(lower),
+                    );
                 }
             }
             match &exit {
                 Exit::Closed => {}
                 Exit::Target(net) => {
-                    emit([(batch, -1.), (net.clone(), 1.)].into_iter().collect());
+                    let export = emit([(batch, -1.), (net.clone(), 1.)].into_iter().collect());
+                    note(export, FlowChannel::Batch(size), FlowChannel::Outlet);
                 }
                 Exit::Discard => {
                     let discard = emit([(batch, -1.), (port.clone(), -1.)].into_iter().collect());
+                    note(discard, FlowChannel::Batch(size), FlowChannel::Outlet);
                     routing.vent.push((discard, port.clone(), 1.));
                 }
             }

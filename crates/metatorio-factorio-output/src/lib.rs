@@ -1,7 +1,10 @@
 //! The physical operating point of a Factorio factory. Consumers borrow the
 //! original activities and solution, including zero-duty suppliers, without
 //! opening a document, choosing an LP backend, or interpreting budget policy.
+mod channel;
+pub mod flow;
 pub mod network;
+pub use channel::{FlowChannel, Port};
 mod rows;
 use metatorio_core::{AIndexMap, DualVar, GameState, LocatedDualVar, LocatedMechanic};
 use metatorio_data::store::PrototypeStore;
@@ -36,16 +39,20 @@ pub struct BoundaryPort {
 /// additional output at the same site, with its own resource identity.
 #[derive(Debug)]
 pub struct BalanceTransfer<K> {
+    pub from_channel: FlowChannel,
+    pub to_channel: FlowChannel,
     pub from: K,
     pub to: K,
     pub amount: f64,
     pub heat: Option<(K, f64)>,
 }
 
-impl<K> BalanceTransfer<K> {
+impl<K: Eq> BalanceTransfer<K> {
+    /// Internal allocations leave the public quantity unchanged.
     pub fn ports(&self) -> impl Iterator<Item = (&K, f64)> {
         [(&self.from, -self.amount), (&self.to, self.amount)]
             .into_iter()
+            .filter(|_| self.from != self.to)
             .chain(self.heat.iter().map(|(k, w)| (k, *w)))
     }
 }

@@ -475,7 +475,7 @@ pub(crate) fn universe_result(
     project: ProjectId,
     universe: UniverseId,
     solver: metatorio_solver::LpSolver,
-    mut receipts: HashMap<MechanicId, Vec<crate::solve::FuelDraw>>,
+    mut receipts: crate::solve::combustion::Receipts,
 ) -> UniverseSolveResult {
     let (prim, flow_totals, report, cost) = match solution {
         ProductionSolution::Solved {
@@ -542,12 +542,7 @@ pub(crate) fn universe_result(
                 .map(
                     |(mechanic, (location, amount, cost))| LocatedMechanicSolution {
                         location,
-                        load: crate::solve::MechanicSolution {
-                            fuel_draws: receipts.remove(&mechanic),
-                            mechanic,
-                            amount,
-                            cost,
-                        },
+                        load: receipts.load(mechanic, amount, cost),
                     },
                 )
                 .collect(),

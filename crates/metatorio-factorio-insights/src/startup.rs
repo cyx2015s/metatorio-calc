@@ -1,13 +1,12 @@
 //! Optional first-use analysis of a *realized* Factorio point. No recipe
 //! lookups and no candidate enumeration. A transfer is an activity too.
 use metatorio_core::{AIndexMap, DualVar};
-use metatorio_factorio_output::{Settlement, SolvedActivity};
+use metatorio_factorio_output::{FlowChannel, Port, Settlement, SolvedActivity, flow::FlowKey};
 use metatorio_games::{Capability, Empty, Operation, Provider, ReportView, Selected, Service};
 use metatorio_runtime::{
     MechanicId, SolveStatus, UniverseSolveStatus,
     analysis::{AnalysisSnapshot, Resource},
     factorio::{self, Project, labels},
-    flow::FlowKey,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -63,6 +62,7 @@ pub struct Report {
 #[derive(Serialize)]
 pub struct Missing {
     pub mechanic: MechanicId,
+    pub channel: FlowChannel,
     pub resource: Resource,
     /// Gross rates per second, not the size of an initial stockpile.
     pub intake: f64,
@@ -75,6 +75,27 @@ pub struct Inlet {
     pub purchased: f64,
     pub open: f64,
     pub negative_order: f64,
+}
+
+impl Missing {
+    fn label(&self) -> String {
+        let mut name = labels::resource(&self.resource);
+        match self.channel {
+            FlowChannel::Shared => (),
+            FlowChannel::Batch(size) => {
+                let unit = if matches!(self.resource.flow, DualVar::RocketSlotCapacity) {
+                    "槽"
+                } else {
+                    "g"
+                };
+                name.push_str(&format!(" · {size} {unit} 批次"));
+            }
+            FlowChannel::Freight(size) => name.push_str(&format!(" · 单次载重至少 {size} g")),
+            FlowChannel::Fuel(group) => name.push_str(&format!(" · 燃料组 {group}")),
+            FlowChannel::Outlet => unreachable!("outlets have no consumer"),
+        }
+        name
+    }
 }
 
 impl Report {
@@ -90,8 +111,10 @@ impl Report {
             view.notes
                 .push("先检查同一工序返还的物料。上游开始后，下游等待可能一起解除。".into());
         }
-        view.notes
-            .push("能源与运力按公共端口检查。未模拟批次、时序、预热和设备布局。".into());
+        view.notes.push(
+            "同组燃料可互换，火箭按本次分配的运力档位检查。未模拟整批装箱、时序、预热和设备布局。"
+                .into(),
+        );
         view.table(
             "等待的入口",
             ["工序", "资源", "毛输入", "本行返还", "单位"],
@@ -99,7 +122,7 @@ impl Report {
             |m| {
                 [
                     format!("#{}", m.mechanic.0),
-                    labels::resource(&m.resource),
+                    m.label(),
                     m.intake.to_string(),
                     m.returned.to_string(),
                     labels::unit(&m.resource.flow).into(),
@@ -151,20 +174,19 @@ fn analyze(doc: &Project) -> Result<Report, String> {
 
 fn split<'a, K: FlowKey>(
     row: Option<usize>,
-    ports: impl Iterator<Item = (&'a K, f64)>,
-) -> (Option<usize>, Vec<&'a K>, Vec<&'a K>) {
+    ports: impl Iterator<Item = (Port<'a, K>, f64)>,
+) -> (Option<usize>, Vec<Port<'a, K>>, Vec<Port<'a, K>>) {
     let mut needs = Vec::new();
     let mut gives = Vec::new();
-    for (key, rate) in ports {
+    for (port, rate) in ports {
         // Pollution is an indicator, not stock required by a machine.
-        if matches!(key.flow(), DualVar::Pollution { .. }) {
+        if matches!(port.key.flow(), DualVar::Pollution { .. }) {
             continue;
         }
         if rate < 0. {
-            needs.push(key);
-        }
-        if rate > 0. {
-            gives.push(key);
+            needs.push(port);
+        } else if rate > 0. {
+            gives.push(port);
         }
     }
     (row, needs, gives)
@@ -185,7 +207,7 @@ pub fn inspect<D, K: FlowKey>(rows: &[SolvedActivity<'_, D, K>], point: &Settlem
                 open: e.open_input,
                 negative_order,
             });
-            sources.push(key);
+            sources.push(Port::shared(key));
         }
     }
     let mut active = 0;
@@ -195,9 +217,12 @@ pub fn inspect<D, K: FlowKey>(rows: &[SolvedActivity<'_, D, K>], point: &Settlem
         .filter(|(_, a)| a.row.amount > 0.)
         .map(|(i, a)| {
             active += 1;
-            split(Some(i), a.ports.iter())
+            split(Some(i), a.routed_ports())
         });
-    let transfers = point.transfers.iter().map(|t| split(None, t.ports()));
+    let transfers = point
+        .transfers
+        .iter()
+        .map(|t| split(None, t.routed_ports()));
     let waits = metatorio_reachability::blocked_inputs(work.chain(transfers), sources);
     let mut missing = Vec::new();
     let mut blocked = 0;
@@ -208,17 +233,18 @@ pub fn inspect<D, K: FlowKey>(rows: &[SolvedActivity<'_, D, K>], point: &Settlem
         let activity = &rows[i];
         blocked += 1;
         let mut amounts: AIndexMap<_, _> = keys.into_iter().map(|key| (key, [0., 0.])).collect();
-        for (key, rate) in activity.ports.iter() {
-            if let Some(pair) = amounts.get_mut(key) {
+        for (port, rate) in activity.routed_ports() {
+            if let Some(pair) = amounts.get_mut(&port) {
                 pair[usize::from(rate > 0.)] += rate.abs();
             }
         }
         missing.extend(
             amounts
                 .into_iter()
-                .map(|(key, [intake, returned])| Missing {
+                .map(|(port, [intake, returned])| Missing {
                     mechanic: activity.row.mechanic,
-                    resource: key.resource(),
+                    resource: port.key.resource(),
+                    channel: port.channel,
                     intake,
                     returned,
                 }),

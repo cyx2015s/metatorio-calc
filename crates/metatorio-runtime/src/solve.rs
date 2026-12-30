@@ -136,9 +136,9 @@ pub struct SolveDiagnostics {
     pub columns: Option<metatorio_solver::ColumnCounts>,
     /// 仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。
     pub plan: Option<PlanSummary>,
-    /// Actual inter-port movements, including metered fuel power. A
-    /// FuelDraw identifies who used that power and its emissions correction.
-    /// It must not be counted as a second movement.
+    /// Actual movements between resources and between channels of a
+    /// resource. FuelDraw apportions these same watts to individual rows
+    /// for emissions accounting. Do not count those rates a second time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transfers: Vec<ResourceTransfer>,
     /// Actual purchases in this solution. Includes free environment inputs.
@@ -2267,7 +2267,7 @@ fn factory_result(
     project_id: ProjectId,
     factory_id: FactoryId,
     solver: metatorio_solver::LpSolver,
-    mut receipts: HashMap<MechanicId, Vec<FuelDraw>>,
+    mut receipts: combustion::Receipts,
 ) -> SolveResult {
     match solution {
         ProductionSolution::Solved {
@@ -2289,12 +2289,7 @@ fn factory_result(
                     .into_iter()
                     .filter_map(|(id, amount)| {
                         let mechanic = id.mechanic()?;
-                        Some(MechanicSolution {
-                            fuel_draws: receipts.remove(&mechanic),
-                            mechanic,
-                            amount,
-                            cost: origins.machines[&id],
-                        })
+                        Some(receipts.load(mechanic, amount, origins.machines[&id]))
                     })
                     .collect(),
                 flows: sum

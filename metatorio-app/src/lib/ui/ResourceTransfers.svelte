@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from "$lib/dual-var";
   import { networkRate } from "$lib/mechanics/network";
   import type { SolveDiagnostics, TimeScale } from "$lib/runtime/types";
   import FlowRef from "./FlowRef.svelte";
@@ -19,8 +20,10 @@
         <div class="transfer-row">
           {#if transfer.location}<LocationIcon location={transfer.location} size={18} />{/if}
           <FlowRef flow={transfer.from} size={18} />
+          {channelLabel(transfer.from, transfer.from_channel)}
           <span>→</span>
           <FlowRef flow={transfer.to} size={18} />
+          {channelLabel(transfer.to, transfer.to_channel)}
           <strong>{networkRate(transfer.from, transfer.amount ?? NaN, timeScale)}</strong>
           {#if transfer.released_heat_watts}
             <span>释放热量 {networkRate("Heat", transfer.released_heat_watts, timeScale)}</span>
