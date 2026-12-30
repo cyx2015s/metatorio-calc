@@ -24,16 +24,16 @@ use std::{
 };
 
 fn fixture() -> Value {
-    json!({
-        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
-        "item":{
-            "ore":{"stack_size":20}, "plate":{"stack_size":20}, "die":{"stack_size":20}
-        },
-        "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}},
-        "container":{"sorter":{"inventory_size":1, "collision_box":[[0,0],[1,1]]}},
-        "assembling-machine":{"press":{"crafting_speed":1, "energy_source":{"type":"void"},
-                                         "collision_box":[[0,0],[1,1]]}}
-    })
+    serde_json::from_str(include_str!("../../../example/extensions/sorter/dump.json")).unwrap()
+}
+
+fn trial_catalog() -> Value {
+    let mut dump = fixture();
+    dump["quality"]["normal"]["next"] = json!("rare");
+    dump["quality"]["rare"] = json!({"level":2});
+    dump["fluid"]["steam"] =
+        json!({"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"});
+    dump
 }
 
 fn example() -> PathBuf {
@@ -78,6 +78,11 @@ fn script(dir: &Path, source: &str) -> PathBuf {
 fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
     let games = install(&example()).unwrap();
     let mut dump = fixture();
+    let fine_plate = dump["item"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fine-plate")
+        .unwrap();
     let basic = load(&games, &dump).unwrap();
     let item = |id: &str| DualVar::Item(id.into());
     for (id, rate, watts) in [("fast", 3., 3e6), ("quiet", 1., 5e5)] {
@@ -106,7 +111,7 @@ fn published_modes_keep_distinct_keys_facets_and_gross_ports_on_each_catalog() {
         unreachable!()
     };
     assert!(fine.get(&basic).is_err());
-    dump["item"]["fine-plate"] = json!({"stack_size":50});
+    dump["item"]["fine-plate"] = fine_plate;
     let extended = load(&games, &dump).unwrap();
     let mode = fine.get(&extended).unwrap();
     assert_eq!(mode.net()[&item("fine-plate")], 0.75);
@@ -148,6 +153,11 @@ fn technology_is_a_runtime_prerequisite_for_discovery_and_for_downstream_unlocks
     );
     let games = install(&path).unwrap();
     let mut dump = fixture();
+    // This project has no planet. Isolate the technology gate from terrain.
+    dump["container"]["sorter"]
+        .as_object_mut()
+        .unwrap()
+        .remove("surface_conditions");
     dump["technology"] = json!({"precision":{"prerequisites":["metallurgy"]}, "metallurgy":{}});
     dump["item"]["plate"]["place_result"] = json!("press");
     let project = ProjectId(1);
@@ -217,11 +227,12 @@ fn registration_snapshots_code_but_every_import_gets_a_fresh_bounded_view() {
     );
     let games = install(&path).unwrap();
     fs::write(dir.path().join("main.lua"), "error('new revision')").unwrap();
+    let dump = trial_catalog();
     let Select(SelectionEdit::Process(key)) = selection("trial", 7, "boil") else {
         unreachable!()
     };
     for _ in 0..2 {
-        let store = load(&games, &fixture()).unwrap();
+        let store = load(&games, &dump).unwrap();
         let mode = key.get(&store).unwrap();
         assert_eq!(mode.machine().quality, "rare");
         for (range, expected) in [([15., 79.25], -1.), ([500., 500.], 1.)] {
@@ -239,11 +250,11 @@ fn registration_snapshots_code_but_every_import_gets_a_fresh_bounded_view() {
         );
     }
     let newer = install(&path).unwrap();
-    let error = load(&newer, &fixture()).err().unwrap();
+    let error = load(&newer, &dump).err().unwrap();
     assert!(error.contains("new revision"), "{error}");
     for preference in ["factorio/processes=-", "factorio/processes=offshore"] {
         let selected = select_providers(newer.clone(), preference).unwrap();
-        let store = load(&selected, &fixture()).unwrap();
+        let store = load(&selected, &dump).unwrap();
         assert!(key.get(&store).is_err());
     }
 }
@@ -252,6 +263,7 @@ fn registration_snapshots_code_but_every_import_gets_a_fresh_bounded_view() {
 fn a_bad_manifest_cannot_install_a_prefix_or_silently_claim_other_permissions() {
     let dir = tempfile::tempdir().unwrap();
     let path = script(dir.path(), "local api = ...; return api.array()");
+    install(&path).unwrap();
     let original: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     for (field, value) in [
         ("revision", json!(0)),
@@ -287,6 +299,21 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         local rows = api.array{mode("ok"), mode("test")}
         local bad = rows[2]
     "#;
+    let dump = trial_catalog();
+    let compile = |change: &str| {
+        let path = script(dir.path(), &format!("{header}\n{change}\nreturn rows"));
+        let games = install(&path).unwrap();
+        load(&games, &dump)
+    };
+    let valid = compile("").unwrap();
+    for id in ["ok", "test"] {
+        let Select(SelectionEdit::Process(key)) = selection("trial", 7, id) else {
+            unreachable!()
+        };
+        let mode = key.get(&valid).unwrap();
+        assert_eq!(mode.net()[&DualVar::Electricity], -10.);
+        assert_eq!(mode.net()[&DualVar::Item("plate".into())], 1.);
+    }
     for change in [
         "bad.id='ok'",
         "bad.cost=0",
@@ -325,9 +352,7 @@ fn malformed_or_unsupported_declarations_reject_the_entire_catalog() {
         "rows=nil",
         "rows[2]=nil; rows[3]=bad",
     ] {
-        let path = script(dir.path(), &format!("{header}\n{change}\nreturn rows"));
-        let games = install(&path).unwrap();
-        let error = load(&games, &fixture())
+        let error = compile(change)
             .err()
             .unwrap_or_else(|| panic!("accepted {change}"));
         assert!(error.contains("trial"), "{change}: {error}");

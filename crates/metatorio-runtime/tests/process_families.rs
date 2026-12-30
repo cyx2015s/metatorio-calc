@@ -16,15 +16,15 @@ mod terrain;
 
 use ecs_app::App;
 use metatorio_core::{
-    Context, DualVar, GameState, LocalActivity, LocatedDualVar, Location, Process, ProcessKey,
-    Processes,
+    Context, DualVar, GameState, IdWithQuality, LocalActivity, LocatedDualVar, Location, Process,
+    ProcessKey, Processes,
     expand::{expand, port_flows, port_flows_components},
 };
 use metatorio_data::store::{PrototypeCatalog, PrototypeStore};
 use metatorio_games::{Games, Preference, Provider, Source};
 use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
-    analysis::{Budget, Indicator},
+    analysis::{AnalysisQuery, AnalysisResult, AnalysisScope},
     factorio::{
         self,
         processes::{self, Mechanism},
@@ -43,23 +43,15 @@ const P: ProjectId = ProjectId(1);
 const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
+// The Rust provider and the Lua example work against the same customer order.
+const DUMP: &[u8] = include_bytes!("../../../example/extensions/sorter/dump.json");
+const SAMPLE: Source<'static> = Source {
+    document: include_str!("../../../example/extensions/sorter/sample.metatorio"),
+    data: Some(DUMP),
+};
+
 fn raw() -> Value {
-    json!({
-        "planet":{"nauvis":{"surface_properties":{"pressure":1}}},
-        "surface":{"space-platform":{"surface_properties":{"pressure":0}}},
-        "quality":{"normal":{"level":0}},
-        "item":{"ore":{"stack_size":20}, "plate":{"stack_size":20}, "die":{"stack_size":20}, "gear":{"stack_size":20}},
-        "container":{"sorter":{"inventory_size":1, "collision_box":[[0,0],[1,1]],
-            "surface_conditions":[{"property":"pressure","min":1}]}},
-        "module":{"fast":{"stack_size":1,"tier":1,"category":"speed","effect":{"speed":1}}},
-        "assembling-machine":{"press":{"crafting_categories":["crafting"],
-            "crafting_speed":1,"module_slots":1, "energy_source":{"type":"void"},
-            "allowed_effects":["speed"],"allowed_module_categories":["speed"],
-            "collision_box":[[0,0],[1,1]]}},
-        "recipe":{"gear":{"enabled":true,"energy_required":1,
-            "ingredients":[{"type":"item","name":"plate","amount":1}],
-            "results":[{"type":"item","name":"gear","amount":1}]}}
-    })
+    serde_json::from_slice(DUMP).unwrap()
 }
 
 fn item(name: &str) -> DualVar {
@@ -143,34 +135,13 @@ fn installed(producer: impl Mechanism, revision: u32) -> Games {
 }
 
 fn document() -> Value {
-    let here = |x| LocatedDualVar::new(Location::planet("nauvis"), x);
-    let cap = Budget {
-        metric: Indicator::Power,
-        min: None,
-        max: Some(4.5),
-        penalty: None,
-    };
-    json!({"projects":[{"id":P,"context_id":"book",
-        "settings":{"all_accessible":true,"solver":LpSolver::Highs},
-        "planning":{"preserve_existing_mechanics":false,
-            "ignore_surface_conditions":false,"enumerate_modules":[metatorio_core::IdWithQuality::from("fast")]},
-        "factories":[{"id":F,"strict_source":true,"strict_sink":true,"settings":{"planet":"nauvis"},
-            "targets":[{"id":4,"flow":item("gear"),"amount":6}],
-            "external_inputs":[
-                {"id":5,"flow":item("ore"),"penalty":0.5},
-                {"id":6,"flow":DualVar::Electricity,"penalty":0}],
-            "budgets":[cap]}],
-        "universes":[{"id":U,"strict_source":true,"strict_sink":true,
-            "targets":[{"id":7,"flow":here(item("gear")),"amount":6}],
-            "external_inputs":[
-                {"id":8,"flow":here(item("ore")),"penalty":0.5},
-                {"id":9,"flow":here(DualVar::Electricity),"penalty":0}],
-            "budgets":[cap]}]
-    }]})
+    let mut sample: Value = serde_json::from_str(SAMPLE.document).unwrap();
+    sample["projects"][0]["context_id"] = json!("book");
+    json!({"projects": sample["projects"].take()})
 }
 
-// Author projects, not a second copy of the on-disk capability manifest.
-// Saved artifacts must always go through the real file decoder in reopen.
+// In-memory variations can introduce new capabilities. The file decoder
+// checks the manifest when the workspace is saved and opened again.
 fn setup(mut doc: Value, games: Games, dump: Value) -> Runtime {
     assert!(doc.get("schema_version").is_none());
     let projects = serde_json::from_value(doc["projects"].take()).unwrap();
@@ -178,7 +149,8 @@ fn setup(mut doc: Value, games: Games, dump: Value) -> Runtime {
 }
 
 fn reopen(saved: Value, games: Games, dump: Value) -> Runtime {
-    mount(serde_json::from_value(saved).unwrap(), games, dump)
+    let file = ProjectImport::parse(&saved.to_string()).unwrap();
+    mount(file.into_document().unwrap(), games, dump)
 }
 
 fn mount(document: AppDocument, games: Games, dump: Value) -> Runtime {
@@ -193,6 +165,44 @@ fn close(cost: f64, expected: f64) {
     assert!((cost - expected).abs() < 1e-8, "{cost} != {expected}");
 }
 
+fn check_loads(
+    rt: &Runtime,
+    scope: AnalysisScope,
+    loads: impl IntoIterator<Item = (MechanicId, f64, f64)>,
+) {
+    let site = (scope == U.into()).then(|| Location::planet("nauvis"));
+    let rows = rt.state().read_scope(P, scope).unwrap();
+    let mut expected =
+        std::collections::BTreeMap::from([("fast", 1.), ("quiet", 3.), ("gear", 3.)]);
+    assert_eq!(rows.len(), expected.len());
+    for (id, amount, cost) in loads {
+        let row = rows.rows().find(|row| row.id == id).unwrap();
+        assert!(row.enabled);
+        assert_eq!(row.location, site.as_ref());
+        let local = row.local().unwrap();
+        let key = match (local.process, local.recipe) {
+            (Some(process), None) => {
+                assert_eq!(local.machine.unwrap(), &IdWithQuality::from("sorter"));
+                assert!(matches!(process.id.as_str(), "fast" | "quiet"));
+                process.id.as_str()
+            }
+            (None, Some(recipe)) => {
+                assert_eq!(recipe, &IdWithQuality::from("gear"));
+                assert_eq!(local.machine.unwrap(), &IdWithQuality::from("press"));
+                assert_eq!(
+                    local.modules.unwrap().modules,
+                    [IdWithQuality::from("fast")]
+                );
+                "gear"
+            }
+            _ => panic!("unexpected mechanism {id:?} in {scope:?}"),
+        };
+        close(cost, 1.);
+        close(amount, expected.remove(key).unwrap());
+    }
+    assert!(expected.is_empty(), "{scope:?} missing loads: {expected:?}");
+}
+
 fn check_replay(rt: &mut Runtime) {
     let SolveStatus::Solved {
         cost, mechanics, ..
@@ -201,38 +211,92 @@ fn check_replay(rt: &mut Runtime) {
         panic!()
     };
     close(cost, 10.);
-    let factory = rt.state().read_scope(P, F.into()).unwrap();
-    for m in mechanics {
-        let local = factory
-            .rows()
-            .find(|r| r.id == m.mechanic)
-            .unwrap()
-            .local()
-            .unwrap();
-        close(m.cost, 1.);
-        let id = local.process.map(|p| p.id.as_str()).unwrap_or("gear");
-        close(
-            m.amount,
-            match id {
-                "fast" => 1.,
-                "quiet" | "gear" => 3.,
-                _ => panic!(),
-            },
-        );
-    }
-    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status else {
+    check_loads(
+        rt,
+        F.into(),
+        mechanics
+            .into_iter()
+            .map(|m| (m.mechanic, m.amount, m.cost)),
+    );
+    let UniverseSolveStatus::Solved {
+        cost, mechanics, ..
+    } = rt.solve_universe(P, U).unwrap().status
+    else {
         panic!()
     };
     close(cost, 10.);
-    for scope in [F.into(), U.into()] {
-        let rows = rt.state().read_scope(P, scope).unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(
-            rows.rows()
-                .filter(|r| r.local().unwrap().process.is_some())
-                .count(),
-            2
-        );
+    check_loads(
+        rt,
+        U.into(),
+        mechanics.into_iter().map(|m| {
+            assert_eq!(m.location, Location::planet("nauvis"));
+            (m.mechanic, m.amount, m.cost)
+        }),
+    );
+}
+
+fn check_prices(rt: &Runtime) {
+    // Near q=6 gears/s and B=4.5 MW, 3x+y=q and 3x+y/2=B.
+    // Presses and ore each cost q/2, so x+y+q = (8q-4B)/3.
+    for (scope, site) in [
+        (F.into(), None),
+        (U.into(), Some(Location::planet("nauvis"))),
+    ] {
+        let result = rt
+            .analysis_snapshot(P, scope)
+            .unwrap()
+            .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+            .unwrap();
+        let AnalysisResult::RecipeLoss(prices) = result.result else {
+            panic!()
+        };
+        close(prices.cost, 10.);
+        close(prices.dual_cost, 10.);
+        let [target] = prices.target_prices.as_slice() else {
+            panic!("{prices:?}")
+        };
+        let [term] = target.terms.as_slice() else {
+            panic!("{target:?}")
+        };
+        assert_eq!(term.resource.flow, item("gear"));
+        assert_eq!(term.resource.location, site);
+        close(target.constant, 6.);
+        close(term.coefficient, 1.);
+        close(target.price, 8. / 3.);
+        let [power] = prices.budgets.as_slice() else {
+            panic!("{prices:?}")
+        };
+        assert_eq!(power.budget.metric, analysis::Indicator::Power);
+        close(power.usage.value, 4.5);
+        close(power.max_price.unwrap(), -4. / 3.);
+    }
+}
+
+fn check_saved_modes(file: &Value) {
+    let project = &file["projects"][0];
+    for scope in ["factories", "universes"] {
+        let rows = project[scope][0]["mechanics"].as_array().unwrap();
+        let mut expected = std::collections::BTreeSet::from(["fast", "quiet"]);
+        for row in rows {
+            let mut machine = &row["mechanic"];
+            if scope == "universes" {
+                assert_eq!(machine["type"], "local");
+                assert_eq!(machine["location"], json!(Location::planet("nauvis")));
+                machine = &machine["mechanic"];
+            }
+            if machine["type"] == "process" {
+                let id = machine["process"]["id"].as_str().unwrap();
+                assert!(expected.remove(id), "{scope}: {machine}");
+                assert_eq!(
+                    *machine,
+                    json!({
+                        "type":"process", "machine":{"id":"sorter","quality":"normal"},
+                        "process":{"provider":"sorter","revision":3,"id":id}
+                    })
+                );
+            }
+        }
+        assert!(expected.is_empty(), "{scope} missing modes: {expected:?}");
     }
 }
 
@@ -265,24 +329,44 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
         assert!(rt.state().read_scope(P, U.into()).unwrap().is_empty());
         rt.redo().unwrap();
         check_replay(&mut rt);
-        let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
-        assert!(!saved.to_string().contains("watts"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("order.metatorio");
+        let saved = rt.document_for_save(P).unwrap();
+        write_document_file(&saved, &path).unwrap();
+        check_saved_modes(&parse_document_file(&path).unwrap());
+        let loaded = ProjectImport::read(&path).unwrap().into_document().unwrap();
+        assert_eq!(loaded, saved);
         assert_eq!(
             calls.load(Ordering::Relaxed),
             2,
             "exactly one physical expansion per key"
         );
-        let mut reloaded = reopen(saved.clone(), games.clone(), raw());
+        let mut reloaded = mount(loaded.clone(), games.clone(), raw());
         check_replay(&mut reloaded);
+        check_prices(&reloaded);
         assert_eq!(calls.load(Ordering::Relaxed), 4);
         for alternative in [factorio::bundled(), installed(Sorter::default(), 4)] {
-            let mut broken = reopen(saved.clone(), alternative, raw());
-            let msg = broken.solve_factory(P, F).unwrap_err().to_string();
-            assert!(msg.contains("sorter/"), "{msg}");
+            let mut broken = mount(loaded.clone(), alternative, raw());
+            let before = broken.state().read_snapshot();
+            let store = broken.context_store_by_id("book").unwrap();
+            for scope in [F.into(), U.into()] {
+                let rows = broken.state().read_scope(P, scope).unwrap();
+                let keys: Vec<_> = rows
+                    .rows()
+                    .filter_map(|row| row.local().unwrap().process)
+                    .collect();
+                assert_eq!(keys.len(), 2);
+                for key in keys {
+                    assert_eq!(key.revision, 3);
+                    assert!(key.get(store).is_err(), "{key}");
+                }
+            }
+            assert!(broken.solve_factory(P, F).is_err());
             assert!(broken.solve_universe(P, U).is_err());
             assert!(broken.auto_plan(P, F).is_err());
             assert!(broken.auto_plan_universe(P, U).is_err());
-            assert_eq!(broken.state().read_scope(P, F.into()).unwrap().len(), 3);
+            assert!(before.is_current(broken.state()));
+            assert_eq!(broken.document_for_save(P).unwrap(), saved);
         }
     }
 }
@@ -472,6 +556,19 @@ fn editor_and_delivery_share_equipment_and_gross_returns() {
     assert_eq!(column.flow[&DualVar::Heat], gross[0][&DualVar::Heat]);
 }
 
+fn reject_family(games: Games, fault: &str) {
+    let rt = Runtime::with_games(games).unwrap();
+    let error = PrototypeStore::load_with(&raw(), |b| rt.catalog_passes().attach(b)).unwrap_err();
+    assert_eq!(error.succeeded, 0, "{fault}: {error}");
+    assert!(
+        error
+            .failures
+            .iter()
+            .any(|(kind, _, reason)| kind == "extension" && reason.contains("sorter")),
+        "{fault}: {error}"
+    );
+}
+
 #[test]
 fn invalid_or_incomplete_declarations_never_publish_a_partial_catalog() {
     for fault in [
@@ -493,54 +590,46 @@ fn invalid_or_incomplete_declarations_never_publish_a_partial_catalog() {
             },
             3,
         );
-        let rt = Runtime::with_games(games).unwrap();
-        let error = PrototypeStore::load_with(&raw(), |b| rt.catalog_passes().attach(b))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("sorter"), "{fault} {error}");
+        reject_family(games, fault);
     }
 }
 
 #[test]
 fn standalone_plan_and_committed_rows_publish_the_same_selections() {
     let games = installed(Sorter::default(), 3);
-    let data = serde_json::to_vec(&raw()).unwrap();
-    let mut doc = document();
-    doc["projects"][0]["context_id"] = json!(metatorio_data::dump::Source::new(&data).id());
-    let doc = doc.to_string();
     let mut rt = setup(document(), games.clone(), raw());
     rt.auto_plan(P, F).unwrap();
     rt.auto_plan_universe(P, U).unwrap();
+    check_replay(&mut rt);
     for (selection, scope) in [("{}", F.into()), (r#"{"scope":{"universe":3}}"#, U.into())] {
-        let source = Source {
-            document: &doc,
-            data: Some(&data),
-        };
-        let open = games.open("factorio", source, selection).unwrap();
+        let open = games.open("factorio", SAMPLE, selection).unwrap();
         let result = open.run(Some("plan"), None, "{}").unwrap().result;
-        let published = result["result"]["mechanics"].as_array().unwrap();
+        let result = &result["result"];
+        close(result["report"]["plan"]["objective"].as_f64().unwrap(), 10.);
+        let mut published = result["mechanics"].as_array().unwrap().clone();
         let rows = rt.state().read_scope(P, scope).unwrap();
-        assert_eq!(published.len(), 3);
-        for row in rows.rows() {
-            let mut expected = serde_json::to_value(row.editor_row()).unwrap();
-            let fields = expected.as_object_mut().unwrap();
-            fields.remove("id");
-            fields.remove("enabled");
-            assert!(
-                published.contains(&expected),
-                "{expected} missing from {published:?}"
-            );
-        }
+        assert_eq!(published.len(), rows.len());
         let press = published
             .iter()
-            .find(|v| v["mechanic"]["type"] == "recipe")
+            .find(|r| r["mechanic"]["recipe"]["id"] == "gear")
             .unwrap();
-        assert!(
-            !press["mechanic"]["modules"]["modules"]
-                .as_array()
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            press["mechanic"]["modules"]["modules"],
+            json!([{"id":"fast","quality":"normal"}])
         );
+        for row in rows.rows() {
+            let saved = row.editor_row();
+            let expected = json!(editor::PlanSelection {
+                location: saved.location,
+                mechanic: saved.mechanic,
+            });
+            let index = published
+                .iter()
+                .position(|row| row == &expected)
+                .unwrap_or_else(|| panic!("{expected} missing from {published:?}"));
+            published.swap_remove(index);
+        }
+        assert!(published.is_empty(), "{scope:?}: {published:?}");
     }
 }
 
@@ -565,16 +654,15 @@ fn preferences_and_receipts_bind_the_actual_provider_set_in_both_hosts() {
             )
             .is_err()
     );
-    let data = serde_json::to_vec(&raw()).unwrap();
-    let mut doc = document();
-    doc["projects"][0]["context_id"] = json!(metatorio_data::dump::Source::new(&data).id());
+    let mut doc: Value = serde_json::from_str(SAMPLE.document).unwrap();
+    doc["projects"][0]["context_id"] = json!(metatorio_data::dump::Source::new(DUMP).id());
     let doc = doc.to_string();
-    let source = || Source {
+    let source = Source {
         document: &doc,
-        data: Some(&data),
+        data: Some(DUMP),
     };
     for (games, expected) in [(games, 2), (disabled, 0)] {
-        let open = games.open("factorio", source(), "{}").unwrap();
+        let open = games.open("factorio", source, "{}").unwrap();
         let project = open.read::<factorio::Project>().unwrap();
         assert_eq!(Processes::choices(project.store()).count(), expected);
         let workspace = setup(document(), games, raw());

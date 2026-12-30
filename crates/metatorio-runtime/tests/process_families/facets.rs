@@ -110,10 +110,8 @@ fn compiled_modes_and_typed_choices_share_identity_physics_and_effective_plans()
         rt.auto_plan_universe(P, U).unwrap();
         check_replay(&mut rt);
     }
-    let saved = serde_json::to_string(&rt.document_for_save(P).unwrap()).unwrap();
-    for presentation in ["facets", "分拣", "screen", "筛网"] {
-        assert!(!saved.contains(presentation));
-    }
+    let saved = serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
+    check_saved_modes(&saved);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
@@ -130,11 +128,7 @@ fn a_bad_second_mode_never_installs_a_partial_family() {
         "title",
     ] {
         let calls = Arc::new(AtomicUsize::new(0));
-        let rt = Runtime::with_games(batch(calls.clone(), fault)).unwrap();
-        let error = PrototypeStore::load_with(&raw(), |b| rt.catalog_passes().attach(b))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("sorter"), "{fault} {error}");
+        reject_family(batch(calls.clone(), fault), fault);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }
