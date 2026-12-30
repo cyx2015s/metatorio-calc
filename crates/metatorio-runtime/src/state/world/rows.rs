@@ -15,13 +15,25 @@ pub(crate) use transfer::ProjectDraft;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Enabled(pub bool);
 
+impl<'a> From<&'a MechanicEntry> for ReadRow<'a> {
+    fn from(entry: &'a MechanicEntry) -> Self {
+        Self::local_row(entry.id, entry.enabled, entry.mechanic.components())
+    }
+}
+
+impl<'a> From<&'a UniverseMechanicEntry> for ReadRow<'a> {
+    fn from(entry: &'a UniverseMechanicEntry) -> Self {
+        Self::located(entry.id, entry.enabled, &entry.mechanic)
+    }
+}
+
 impl Node for MechanicEntry {
     type Id = MechanicId;
     fn key(&self) -> Self::Id {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
-        ReadRow::local_row(self.id, self.enabled, self.mechanic.components()).put(w, id);
+        ReadRow::from(self).put(w, id);
     }
     fn read(w: &World, id: Entity) -> Self {
         read::row_reader(w)(id).factory_entry()
@@ -60,7 +72,7 @@ impl Node for UniverseMechanicEntry {
         self.id
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, _: u64) {
-        ReadRow::located(self.id, self.enabled, &self.mechanic).put(w, id);
+        ReadRow::from(self).put(w, id);
     }
     fn read(w: &World, id: Entity) -> Self {
         read::row_reader(w)(id).universe_entry()

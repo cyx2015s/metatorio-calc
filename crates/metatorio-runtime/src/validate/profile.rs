@@ -219,55 +219,20 @@ pub(crate) fn scope_profile(
     Ok(())
 }
 
-/// Validate the source profile before binding its sparse solved activities.
-pub fn check_profile_factory(
+/// Original terms, before enumeration renumbers activities or the LP
+/// cancels opposing flows. Replacement rows are checked on publication.
+pub(crate) fn frame_profile<'a, I, S, M, F: crate::flow::FlowKey>(
     store: &PrototypeStore,
-    factory: &crate::FactoryFrame,
-) -> Result<(), RuntimeError> {
-    factory_profile(store, factory, true, &[])?;
-    if store.restrictions().is_some() {
-        super::validate_budgets(store, &factory.budgets, false)?;
-    }
-    Ok(())
-}
-
-// Candidate exports and publications may bypass the solver. Check original
-// IDs before enumeration renumbers them, or writeback allocates new IDs.
-pub(crate) fn factory_profile(
-    store: &PrototypeStore,
-    factory: &crate::FactoryFrame,
+    frame: &'a crate::solve::ProductionFrame<I, S, crate::MechanicEntry<M>, F>,
     preserve: bool,
-    plan: &[LocalActivity],
-) -> Result<(), RuntimeError> {
-    check_flows(store, factory.balance_keys())?;
-    if store.restrictions().is_some() {
-        if preserve {
-            for e in factory.mechanics.iter().filter(|e| e.enabled) {
-                check_profile_row(store, e.id, &e.mechanic)?;
-            }
-        }
-        for row in plan {
-            check_profile_row(store, None, row)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn universe_profile(
-    store: &PrototypeStore,
-    universe: &crate::UniverseFrame,
-    preserve: bool,
-    plan: &[LocatedMechanic],
-) -> Result<(), RuntimeError> {
-    check_flows(store, universe.balance_keys().map(|key| &key.flow))?;
-    if store.restrictions().is_some() {
-        if preserve {
-            for e in universe.mechanics.iter().filter(|e| e.enabled) {
-                check_located_profile_row(store, e.id, &e.mechanic)?;
-            }
-        }
-        for row in plan {
-            check_located_profile_row(store, None, row)?;
+) -> Result<(), RuntimeError>
+where
+    crate::state::read::ReadRow<'a>: From<&'a crate::MechanicEntry<M>>,
+{
+    check_flows(store, frame.balance_keys().map(|k| k.flow()))?;
+    if preserve && store.restrictions().is_some() {
+        for row in frame.enabled_rows() {
+            check_profile_content(store, row)?;
         }
     }
     Ok(())

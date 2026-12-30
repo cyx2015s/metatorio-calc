@@ -184,7 +184,7 @@ fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
     let mechanics = universe
         .mechanics
         .iter()
-        .map(|entry| page.row(ReadRow::located(entry.id, entry.enabled, &entry.mechanic)))
+        .map(|entry| page.row(ReadRow::from(entry)))
         .collect();
     let sources = SourceSites::frame(universe, universe.budgets.iter().map(|b| &b.metric))
         .sources(store, accessibility);
@@ -284,7 +284,7 @@ pub(crate) fn build_universe_problem<'a>(
 ) -> Result<UniverseProblem, crate::RuntimeError> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
-    crate::validate::universe_profile(store, universe, false, &[])?;
+    crate::validate::frame_profile(store, universe, false)?;
     let sources = universe.source_prices(
         store,
         accessibility,

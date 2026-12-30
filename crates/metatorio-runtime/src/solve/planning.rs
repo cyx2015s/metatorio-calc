@@ -9,25 +9,62 @@ use metatorio_games::{Capability, Games, Provider, Service};
 pub use super::publication::PlanSource;
 
 impl<'a> PlanSource<'a> {
-    /// Planning replaces operations. Solving a fixed factory or analysing
-    /// its activities has no such precondition.
-    pub(crate) fn requested_budgets(self) -> Result<&'a [crate::analysis::Budget], RuntimeError> {
+    /// Automatic planning inherits the saved orders and budgets. A candidate
+    /// frontier has its own budgets, but the same replacement rules.
+    pub(crate) fn check_automatic(self) -> Result<(), RuntimeError> {
         fn check<F: crate::flow::FlowKey>(
+            store: &PrototypeStore,
             r: &Requirements<F>,
-        ) -> Result<&[crate::analysis::Budget], RuntimeError> {
+            located: bool,
+        ) -> Result<(), RuntimeError> {
             if r.targets.is_empty() && r.target_expressions.is_empty() && r.budgets.is_empty() {
-                // When assembly won't run, report corrupt prices before the
-                // empty-request hint, just as for an ordinary calculation.
+                // An empty request never reaches assembly. Keep price errors visible.
                 crate::supply::explicit_prices(&r.external_inputs)?;
                 return Err(RuntimeError::InvalidOperation(
                     "自动规划需要生产目标、目标表达式或预算",
                 ));
             }
-            Ok(&r.budgets)
+            crate::validate::validate_budgets(store, &r.budgets, located)
         }
+        let store = &self.inputs().0.store;
         match self {
-            Self::Factory(f) => check(f.frame()),
-            Self::Universe(u) => check(u.frame()),
+            Self::Factory(f) => {
+                check(store, f.frame(), false)?;
+                crate::validate::frame_profile(store, f.frame(), false)?;
+            }
+            Self::Universe(u) => {
+                check(store, u.frame(), true)?;
+                crate::validate::frame_profile(store, u.frame(), false)?;
+            }
+        }
+        self.check_replacement()
+    }
+
+    /// An enabled authored operation whose provider revision disappeared
+    /// requires an explicit repair or disable even in replacement mode.
+    /// Preserved rows survive at zero load, so all of them must still work.
+    pub(super) fn check_replacement(self) -> Result<(), RuntimeError> {
+        let (inputs, _) = self.inputs();
+        let store = &inputs.store;
+        let preserve = inputs.selected.planning.preserve_existing_mechanics;
+        let check = |row: crate::state::read::ReadRow<'_>| match row.local() {
+            Some(fields) if preserve || fields.process.is_some() => {
+                crate::validate::configured_components(store, row.id, fields)
+            }
+            None if preserve => crate::validate::check_profile_content(store, row),
+            _ => Ok(()),
+        };
+        match self {
+            Self::Factory(f) => f.frame().enabled_rows().try_for_each(check),
+            Self::Universe(u) => u.frame().enabled_rows().try_for_each(check),
+        }
+    }
+
+    #[cfg(feature = "highs")]
+    pub(crate) fn budgets(self) -> &'a [crate::analysis::Budget] {
+        match self {
+            Self::Factory(f) => &f.frame().budgets,
+            Self::Universe(u) => &u.frame().budgets,
         }
     }
 }
@@ -458,7 +495,7 @@ pub(super) fn run_with(
     mut progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(ProductionPlan, AutoPlanReport), RuntimeError> {
     check_solve_cancelled()?;
-    source.requested_budgets()?;
+    source.check_automatic()?;
     let verified = planner.plan(Job {
         source,
         progress: &mut progress,

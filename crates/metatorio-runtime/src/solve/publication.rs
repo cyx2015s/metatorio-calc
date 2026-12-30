@@ -289,6 +289,9 @@ impl AnalysisSnapshot {
         use crate::{analysis::PlanColumn, state::ProductionPlan};
         let (snapshot, scope) = self.inputs();
         let project = snapshot.project;
+        if rows.is_some() {
+            self.source().check_replacement()?;
+        }
         let mismatch = || RuntimeError::InvalidOperation("前沿折点包含其他类型工厂的候选");
         let plan = match (scope, rows) {
             (_, None) => None,

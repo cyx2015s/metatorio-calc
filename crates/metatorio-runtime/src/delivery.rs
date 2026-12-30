@@ -20,6 +20,8 @@ mod replay;
 mod tests;
 
 impl<T> ScopeSnapshot<T> {
+    // A calculation has already resolved the profile, activity bindings
+    // and budgets. Only recheck identity, then replay the measured ports.
     fn check_delivery<R>(
         &self,
         result: &Published<R>,
@@ -57,7 +59,6 @@ impl SolveSnapshot {
             return Err("工厂未求解成功。".into());
         };
         let frame = self.frame();
-        crate::validate::check_profile_factory(&self.store, frame).map_err(|e| e.to_string())?;
         let settlement = frame.settlement(result, &self.store)?;
         let enabled = frame.enabled_by_id().map_err(|e| e.to_string())?;
         let ctx = Context::new(&self.store, &game);
@@ -91,8 +92,6 @@ impl UniverseSnapshot {
             return Err("宇宙工厂未求解成功。".into());
         };
         let frame = self.frame();
-        crate::validate::universe_profile(&self.store, frame, false, &[])
-            .map_err(|e| e.to_string())?;
         let settlement = frame.settlement(result, &self.store, self.resolve_accessibility())?;
         let enabled = frame.enabled_by_id().map_err(|e| e.to_string())?;
         let inputs = self.universe_inputs();

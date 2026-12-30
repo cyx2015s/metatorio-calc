@@ -149,7 +149,7 @@ const DIRECTIONAL_MODEL: &str = "燃料或火箭运力的净出口方向取决�
 /// The backend, saved budgets and providers must belong to the same
 /// captured scope, even when a caller bypasses the automatic planner.
 fn pricing_host(source: PlanSource<'_>) -> Result<&metatorio_games::Games, crate::RuntimeError> {
-    let budgets = source.requested_budgets()?;
+    let budgets = source.budgets();
     let (snapshot, _) = source.inputs();
     if snapshot.selected.settings.solver != LpSolver::Highs {
         return Err(crate::RuntimeError::InvalidOperation(
@@ -187,6 +187,7 @@ pub(crate) fn selected<'a>(
 /// revives disabled services, picks a built-in provider or switches models.
 fn required(source: PlanSource<'_>) -> Result<&dyn Algorithm, crate::RuntimeError> {
     crate::solve::check_solve_cancelled()?;
+    source.check_automatic()?;
     let games = pricing_host(source)?;
     crate::solve::planning::check_available(games).map_err(crate::RuntimeError::InvalidValue)?;
     games
@@ -647,7 +648,6 @@ pub fn solve_universe_autoplan_column_gen(
     on_solving: impl FnMut(usize, usize),
 ) -> ColumnPlan<metatorio_core::LocatedMechanic> {
     let pricing = required(PlanSource::Universe(snapshot))?;
-    crate::solve::check_universe_plan(snapshot)?;
     let inputs = snapshot.universe_inputs();
     columns_only(
         plan_universe_selected(&inputs, pricing, on_solving),

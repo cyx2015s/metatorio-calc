@@ -377,6 +377,74 @@ fn installed_processes_survive_planning_pricing_and_document_round_trip() {
 }
 
 #[test]
+fn candidate_frontier_cannot_replace_enabled_retired_processes() {
+    let mut old = setup(document(), installed(Sorter::default(), 3), raw());
+    for scope in [F.into(), U.into()] {
+        old.auto_plan_scope(P, scope).unwrap();
+    }
+    let saved = old.document_for_save(P).unwrap();
+    let mut rt = mount(saved.clone(), installed(Sorter::default(), 4), raw());
+    let adopt = |rt: &mut Runtime, scope| {
+        let query = AnalysisQuery::Frontier {
+            x: analysis::Indicator::Cost,
+            y: analysis::Indicator::Power,
+            budgets: rt.state().read_scope(P, scope).unwrap().budgets().to_vec(),
+            budget: 16,
+            tolerance: 1e-7,
+        };
+        let run = rt
+            .analysis_snapshot(P, scope)?
+            .analyze_run(true, query, |_, _| {})?;
+        let AnalysisResult::Frontier(frontier) = &run.report().result else {
+            panic!()
+        };
+        close(frontier.points[0].cost, 10.);
+        close(frontier.points[0].y, 4.5);
+        run.apply(rt, 0)
+    };
+
+    // The new provider offers the same modes on the same machine. Replacing
+    // the whole list must not silently upgrade an enabled authored choice.
+    let before = rt.input_version();
+    for scope in [F.into(), U.into()] {
+        assert!(adopt(&mut rt, scope).is_err(), "{scope:?}");
+        assert_eq!(rt.input_version(), before);
+        assert_eq!(rt.document_for_save(P).unwrap(), saved);
+    }
+
+    for scope in [F.into(), U.into()] {
+        let modes = |rt: &Runtime, revision| {
+            let rows = rt.state().read_scope(P, scope).unwrap();
+            let mut ids = Vec::new();
+            for row in rows.rows() {
+                if let Some(key) = row.local().unwrap().process {
+                    assert!(row.enabled);
+                    assert_eq!(key.provider, "sorter");
+                    assert_eq!(key.revision, revision);
+                    ids.push(row.id);
+                }
+            }
+            assert_eq!(ids.len(), 2);
+            ids
+        };
+        for mechanic in modes(&rt, 3) {
+            rt.dispatch(AppMessage::edit(
+                P,
+                scope,
+                ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                    mechanic,
+                    enabled: false,
+                }),
+            ))
+            .unwrap();
+        }
+        assert!(adopt(&mut rt, scope).unwrap().changed);
+        modes(&rt, 4);
+    }
+    check_replay(&mut rt);
+}
+
+#[test]
 fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
     let mut doc = document();
     // Existing disabled rows are exclusions only in preserve mode.

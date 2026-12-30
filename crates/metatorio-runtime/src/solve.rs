@@ -966,11 +966,10 @@ pub(crate) fn enumerate_universe_rows(
     let recipes_only = enumeration.recipes_only();
     use crate::document::UniverseMechanicEntry;
     use metatorio_core::{LocatedMechanic, Location};
-    crate::validate::universe_profile(
+    crate::validate::frame_profile(
         store,
         universe_doc,
         !recipes_only && effective.planning.preserve_existing_mechanics,
-        &[],
     )?;
     // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
     // 再组装为统一的宇宙 LP 一次联合求解。
@@ -1177,39 +1176,6 @@ fn planning_backend(
     Ok(Vec::new())
 }
 
-// A missing production family changes the available physics even if
-// replanning would normally replace the old equipment. Require explicit
-// repair, disable or removal before discarding an active scripted choice.
-fn check_planning_row(
-    store: &PrototypeStore,
-    id: MechanicId,
-    row: &LocalActivity,
-    preserve: bool,
-) -> Result<(), RuntimeError> {
-    if preserve || row.components().process.is_some() {
-        crate::validate::configured_machine(store, id, row)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn check_universe_plan(snapshot: &UniverseSnapshot) -> Result<(), RuntimeError> {
-    use metatorio_core::LocatedMechanic;
-    let effective = &snapshot.selected;
-    let store = &snapshot.store;
-    let universe_doc = snapshot.frame();
-    crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)?;
-    crate::validate::universe_profile(store, universe_doc, false, &[])?;
-    let preserve = effective.planning.preserve_existing_mechanics;
-    for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
-        if let LocatedMechanic::Local(local) = &entry.mechanic {
-            check_planning_row(store, entry.id, &local.mechanic, preserve)?;
-        } else if preserve {
-            crate::validate::check_located_profile_row(store, entry.id, &entry.mechanic)?;
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn universe_failure(
     reason: FailureReason,
     description: String,
@@ -1234,7 +1200,6 @@ fn plan_universe(
         ..AutoPlanProgress::preparing()
     });
     let mut planning_notices = planning_backend(snapshot, &search)?;
-    check_universe_plan(snapshot)?;
     let universe_doc = snapshot.frame();
     let inputs = snapshot.universe_inputs();
     let failure = universe_failure;
@@ -1700,11 +1665,10 @@ pub(crate) fn enumerate_factory_candidates(
     let store = &snapshot.store;
     let effective = &snapshot.selected;
     let factory_doc = snapshot.frame();
-    crate::validate::factory_profile(
+    crate::validate::frame_profile(
         store,
         factory_doc,
         effective.planning.preserve_existing_mechanics,
-        &[],
     )?;
     let mut candidates = crate::auto_plan::enumerate_with_inputs(
         store,
@@ -1792,18 +1756,6 @@ impl<'a> FactoryPlan<'a> {
         let store = &snapshot.store;
         let effective = &snapshot.selected;
         let factory_doc = snapshot.frame();
-        crate::validate::indicators(store, factory_doc.budgets.iter().map(|b| &b.metric), false)?;
-        crate::validate::factory_profile(store, factory_doc, false, &[])?;
-        // In preserve mode every enabled row survives the commit, even if the
-        // optimizer never uses its column. Do not wait for replay to reject it.
-        for entry in factory_doc.mechanics.iter().filter(|e| e.enabled) {
-            check_planning_row(
-                store,
-                entry.id,
-                &entry.mechanic,
-                effective.planning.preserve_existing_mechanics,
-            )?;
-        }
         let game = snapshot.game_state();
         let options = factory_options(snapshot, &game);
         // Preserve the historical LP column order for auto-planning.
@@ -2296,7 +2248,7 @@ pub(crate) fn build_enumerated_factory_problem(
     enumeration: &Enumeration,
     mut origins: Option<&mut Origins<ExpandedVarId, f64>>,
 ) -> Result<FactoryProblem, RuntimeError> {
-    crate::validate::factory_profile(prototype, factory, false, &[])?;
+    crate::validate::frame_profile(prototype, factory, false)?;
     let sources = factory_source_prices(prototype, factory)?;
     let mut problem = factory.balances(project.settings.solver, target, sources)?;
     let mut fuel = combustion::Inputs::default();

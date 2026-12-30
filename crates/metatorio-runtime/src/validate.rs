@@ -32,11 +32,10 @@ mod module_edit;
 mod picker;
 pub use picker::{MechanicOptions, MechanicPicker, ModuleOptions, beacon_options, module_options};
 mod profile;
+pub use profile::check_profile_row;
 pub(crate) use profile::{
-    check_located_profile_row, check_profile_content, factory_profile, scope_profile,
-    universe_profile,
+    check_located_profile_row, check_profile_content, frame_profile, scope_profile,
 };
-pub use profile::{check_profile_factory, check_profile_row};
 
 /// 校验一条消息里引用的原型名。只校验**本次要写入的字段**——文档里已有的
 /// 其它引用（可能来自别的上下文/旧 modpack）不受影响。

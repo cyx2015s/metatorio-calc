@@ -1,5 +1,6 @@
 //! Project activity and target rows into their actual solver representation.
 use super::ProductionFrame;
+use crate::state::read::ReadRow;
 use crate::{
     ExternalInput, FlowTarget, MechanicEntry, MechanicId, RuntimeError, TargetExpression,
     TargetTerm,
@@ -42,6 +43,18 @@ pub(crate) fn balance_keys<'a, F: 'a>(
 }
 
 impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
+    /// Borrow the same row view as the live World. No projection back to
+    /// document or reconstruction of component values during planning.
+    pub(crate) fn enabled_rows<'a>(&'a self) -> impl Iterator<Item = ReadRow<'a>>
+    where
+        ReadRow<'a>: From<&'a MechanicEntry<M>>,
+    {
+        self.mechanics
+            .iter()
+            .filter(|entry| entry.enabled)
+            .map(ReadRow::from)
+    }
+
     pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &F> {
         balance_keys(
             self.external_inputs.iter(),
