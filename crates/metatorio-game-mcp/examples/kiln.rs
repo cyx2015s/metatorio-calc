@@ -1,5 +1,5 @@
 //! The same small installation runs the ordinary game CLI, an MCP stdio
-//! server, or one interactive document for the standalone browser regression.
+//! server, or interactive documents for the standalone browser regression.
 #[path = "../tests/support/kiln.rs"]
 mod kiln;
 

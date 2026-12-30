@@ -1,8 +1,8 @@
 //! One independent author installation for in-process tools, stdio, CLI and the browser.
 use ecs_app::App;
 use metatorio_games::{
-    Capability, Document, Editable, Editor, Empty, Game, Games, Provider, Selected, Service, Slots,
-    Source, Writable,
+    Capability, Document, Editable, Editor, Empty, Game, Games, Operation, Proposal, Provider,
+    Response, Selected, Service, Slots, Source, Writable,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -90,12 +90,65 @@ impl Editor for Resize {
     }
 }
 
+// A native proposal has no dependency on Resize. The UI handles even the
+// largest piece counts without parsing the provider's answer into a Number.
+pub struct Fill;
+impl Capability for Fill {
+    const GAME: &'static str = Order::GAME;
+    const ID: &'static str = "fill";
+    type Provider = dyn Fn(&Order) -> Result<u64, String> + Send + Sync;
+}
+
+impl Operation for Fill {
+    type Document = Order;
+    type Input = Empty;
+    fn invoke<'a>(
+        order: &'a Order,
+        selected: Selected<'a, Self>,
+        _: Empty,
+    ) -> Result<impl Response + 'a, String> {
+        (selected.provider)(order)
+    }
+}
+
+impl Proposal for Fill {
+    const LABEL: &'static str = "Fill last tray";
+    fn prepare<'a>(
+        order: &'a Order,
+        draft: &mut <Self::Document as Editable>::Draft<'_>,
+        selected: Selected<'a, Self>,
+        _: Empty,
+    ) -> Result<impl Response + 'a, String> {
+        *draft = (selected.provider)(order)?;
+        Ok(*draft)
+    }
+}
+
 pub fn app(resize: impl Fn(u64) -> u64 + Send + Sync + 'static) -> App {
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Order>("Kiln", "Fire whole trays"));
     app.provide::<Service>(Service::editor::<Resize>("Resize", "Change the order"));
     app.provide::<Provider>(
         Provider::new::<Resize>("exact", "Exact", "Set pieces", Arc::new(resize)).preferred(),
+    );
+    app.provide::<Service>(Service::proposal::<Fill>(
+        "Full trays",
+        "Preview a full last tray",
+    ));
+    app.provide::<Provider>(
+        Provider::new::<Fill>(
+            "whole",
+            "Round up",
+            "Keep the same number of trays",
+            Arc::new(|order| {
+                order
+                    .pieces
+                    .div_ceil(order.capacity)
+                    .checked_mul(order.capacity)
+                    .ok_or_else(|| "too many pieces".into())
+            }),
+        )
+        .preferred(),
     );
     app
 }

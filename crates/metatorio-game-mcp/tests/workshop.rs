@@ -67,7 +67,9 @@ async fn discover_read_edit_and_copy_a_native_document_without_a_workspace() {
     let game = &menu["games"][0];
     assert_eq!(game["id"], "kiln");
     assert_eq!(game["document"]["writable"], true);
-    assert_eq!(game["capabilities"][0]["editor"], true);
+    let services = game["capabilities"].as_array().unwrap();
+    let editor = services.iter().find(|s| s["id"] == Resize::ID).unwrap();
+    assert_eq!(editor["editor"], true);
 
     let original = order(json!({"game":"kiln"}));
     let solved = run("evaluate_game", original.clone()).await.unwrap();
