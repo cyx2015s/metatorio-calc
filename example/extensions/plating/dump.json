@@ -1,0 +1,17 @@
+{
+  "planet": { "nauvis": { "surface_properties": { "pressure": 1 } } },
+  "surface": { "space-platform": { "surface_properties": { "pressure": 0 } } },
+  "quality": { "normal": { "level": 0 } },
+  "item": {
+    "blank": { "stack_size": 50 },
+    "plated": { "stack_size": 50 },
+    "hanger": { "stack_size": 10 }
+  },
+  "container": {
+    "plating-bath": {
+      "inventory_size": 3,
+      "collision_box": [[0, 0], [1, 1]],
+      "surface_conditions": [{ "property": "pressure", "min": 1 }]
+    }
+  }
+}

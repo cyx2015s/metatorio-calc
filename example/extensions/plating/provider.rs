@@ -5,7 +5,7 @@
 
 use metatorio_data::store::PrototypeCatalog;
 use metatorio_games::Provider;
-use metatorio_runtime::factorio::processes::{self, DualVar, Mechanism, Process};
+use metatorio_runtime::factorio::processes::{self, DualVar, Facet, Mechanism, Process};
 use std::ops::RangeInclusive;
 
 pub const ID: &str = "plating";
@@ -63,11 +63,25 @@ impl Mechanism for Bath {
         Ok(settings)
     }
 
-    fn title(&self, setting: &Setting) -> Option<String> {
-        Some(format!(
-            "电流 {} 档 · 挂架 {}",
-            setting.current, setting.rack
-        ))
+    fn title(&self, _: &Setting) -> Option<String> {
+        Some("电镀槽".into())
+    }
+
+    fn facets(&self, setting: &Setting) -> Vec<Facet> {
+        vec![
+            Facet {
+                key: "current".into(),
+                label: "电流".into(),
+                value: setting.current.to_string(),
+                text: format!("{} 档", setting.current),
+            },
+            Facet {
+                key: "rack".into(),
+                label: "挂架".into(),
+                value: setting.rack.to_string(),
+                text: setting.rack.to_string(),
+            },
+        ]
     }
 
     fn expand(&self, _: &PrototypeCatalog, setting: &Setting) -> Result<Process, String> {

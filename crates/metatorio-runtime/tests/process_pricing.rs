@@ -100,16 +100,10 @@ fn with_pricing(
     mode: PlanMode,
     policy: Option<(&str, Provider)>,
 ) -> Runtime {
-    let data = json!({
-        "planet": {"nauvis": {"surface_properties": {"pressure": 1}}},
-        "surface": {"space-platform": {"surface_properties": {"pressure": 0}}},
-        "quality": {"normal": {"level": 0}},
-        "item": {"blank": {"stack_size": 50}, "plated": {"stack_size": 50}, "hanger": {"stack_size": 10}},
-        "container": {(plating::BATH): {
-            "inventory_size": 3, "collision_box": [[0,0],[1,1]],
-            "surface_conditions": [{"property": "pressure", "min": 1}]
-        }}
-    });
+    let data = serde_json::from_str(include_str!(
+        "../../../example/extensions/plating/dump.json"
+    ))
+    .unwrap();
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(provider);
     let choice = policy.map(|(id, provider)| {
