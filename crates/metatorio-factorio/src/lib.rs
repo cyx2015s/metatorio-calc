@@ -18,7 +18,10 @@ pub fn install(app: &mut App) {
     #[cfg(feature = "recommend")]
     metatorio_recommend::install(app);
     #[cfg(feature = "insights")]
-    metatorio_factorio_insights::review::install(app);
+    {
+        metatorio_factorio_insights::review::install(app);
+        metatorio_factorio_insights::startup::install(app);
+    }
     #[cfg(feature = "marginals")]
     metatorio_factorio_insights::prices::install(app);
 }

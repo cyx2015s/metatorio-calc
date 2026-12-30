@@ -7,6 +7,7 @@ mod equipment;
 pub mod prices;
 mod profile;
 pub mod review;
+pub mod startup;
 mod supply;
 #[cfg(test)]
 mod tests;

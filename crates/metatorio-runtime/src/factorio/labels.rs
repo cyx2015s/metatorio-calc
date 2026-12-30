@@ -28,6 +28,7 @@ pub fn flow(flow: &DualVar) -> String {
         } => format!("{name} · {lo}–{hi} °C"),
         DualVar::Electricity => "电力".into(),
         DualVar::Heat => "热量".into(),
+        DualVar::HeatSupply => "外供热量 · 不限温级".into(),
         DualVar::HeatAt { temperature } => format!("热量 · {} °C", temperature.0),
         DualVar::Pollution { name } => format!("排放 · {name}"),
         DualVar::RocketSlotCapacity => "火箭槽位".into(),

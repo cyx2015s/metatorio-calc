@@ -15,6 +15,8 @@ metatorio-tasks.workspace = true
 ecs-app.workspace = true
 metatorio-data = { path = "../metatorio-data" }
 metatorio-core = { path = "../metatorio-core" }
+metatorio-factorio-output = { path = "../metatorio-factorio-output" }
+metatorio-reachability.workspace = true
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 

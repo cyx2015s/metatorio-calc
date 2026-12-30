@@ -1,6 +1,9 @@
 //! This same integration test runs without a shell or the product bundle.
 #[path = "support/offline.rs"]
 mod offline;
+#[cfg(any(feature = "insights", feature = "product"))]
+#[path = "processes/startup.rs"]
+mod startup;
 
 use metatorio_bundle::LUA_PROCESSES;
 use serde_json::{Value, json};
@@ -136,10 +139,17 @@ fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
     }
 }
 
+fn fine_plate_order() -> Value {
+    let mut doc: Value = serde_json::from_str(DOC).unwrap();
+    let project = &mut doc["projects"][0];
+    project["factories"][0]["targets"][0]["flow"]["Item"]["id"] = json!("fine-plate");
+    project["universes"][0]["targets"][0]["flow"]["flow"]["Item"]["id"] = json!("fine-plate");
+    doc
+}
+
 #[test]
 fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
-    let mut doc: Value = serde_json::from_str(DOC).unwrap();
-    doc["projects"][0]["factories"][0]["targets"][0]["flow"]["Item"]["id"] = json!("fine-plate");
+    let doc = fine_plate_order();
     let plan = run(
         &[
             "game",
