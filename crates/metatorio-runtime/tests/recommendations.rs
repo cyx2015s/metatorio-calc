@@ -76,11 +76,11 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
         )),
     };
     let session = games.open("factorio", source, "{}").unwrap();
-    let input = serde_json::to_string(&DualVar::Item("iron-plate".into())).unwrap();
+    let input = serde_json::json!({"flow": DualVar::Item("iron-plate".into())}).to_string();
     let reply = session.run(Some("recommend"), None, &input).unwrap();
     assert_eq!(reply.provider.as_deref(), Some("guide"));
     assert_eq!(reply.result["scope"]["factory"], 2);
-    let row = &reply.result["result"][0];
+    let row = &reply.result["result"]["entries"][0]["suggestion"];
     assert_eq!(row["note"], "approved");
     assert_eq!(
         row["preset"],
@@ -91,7 +91,7 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
             .run(Some("recommend"), Some("catalog"), &input)
             .is_err()
     );
-    let unsupported = serde_json::to_string(&DualVar::Electricity).unwrap();
+    let unsupported = serde_json::json!({"flow":DualVar::Electricity}).to_string();
     let error = session
         .run(Some("recommend"), None, &unsupported)
         .unwrap_err();

@@ -6,6 +6,9 @@ use metatorio_core::{DualVar, ProcessKey};
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 
+mod page;
+pub use page::{PAGE, RecommendationQuery, SuggestionEntry, SuggestionPage};
+
 /// The provider emits suggestions in its chosen order. One preset may
 /// serve several roles. For the same installation and input, emit the
 /// same sequence on every call so different pages refer to the same
@@ -34,13 +37,13 @@ impl Recommendations {
 
 impl metatorio_games::Operation for Recommendations {
     type Document = crate::factorio::Project;
-    type Input = DualVar;
+    type Input = RecommendationQuery;
     fn invoke<'a>(
         document: &'a Self::Document,
         recommend: metatorio_games::Selected<'a, Self>,
-        flow: DualVar,
+        query: RecommendationQuery,
     ) -> Result<impl metatorio_games::Response + 'a, String> {
-        Ok(document.answer(Self::collect(recommend.provider, document.store(), flow)?))
+        Ok(document.answer(query.page(recommend.provider, document.store(), None, PAGE)?))
     }
 }
 
@@ -50,7 +53,7 @@ pub fn install_service(app: &mut ecs_app::App) {
     use metatorio_games::Service;
     app.provide::<Service>(Service::command::<Recommendations>(
         "供需推荐",
-        "按指定目录中的流查找生产和消耗机制，不修改工厂",
+        "按资源及关键词查找生产和消耗机制。每页最多 40 条，offset 跳过指定数量的匹配结果。",
     ));
 }
 

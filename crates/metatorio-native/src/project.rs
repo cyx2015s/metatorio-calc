@@ -373,7 +373,11 @@ pub(crate) fn matches_process(
     labels: Option<&CatalogLabels>,
     query: &str,
 ) -> bool {
-    metatorio_shell::app::ProcessSearch::interactive(labels, query).matches(key, mode)
+    metatorio_runtime::factorio::processes::ProcessSearch::words(
+        labels.map(|l| l.names.as_ref()),
+        query,
+    )
+    .matches(key, mode)
 }
 
 #[test]

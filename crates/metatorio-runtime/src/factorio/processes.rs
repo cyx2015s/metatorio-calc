@@ -10,9 +10,11 @@
 //! require different semantics and are not approximated here.
 
 mod index;
+mod search;
 pub use index::{
     CatalogAxis, CatalogSource, CatalogValue, ProcessCatalog, ProcessMatches, ResolvedFilter,
 };
+pub use search::ProcessSearch;
 
 use ecs_app::{App, Slot};
 pub use metatorio_core::process::{

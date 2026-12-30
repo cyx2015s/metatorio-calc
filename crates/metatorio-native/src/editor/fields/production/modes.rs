@@ -147,7 +147,10 @@ impl Modes {
             rows.extend(candidates);
         } else {
             let modes = Processes::active(store);
-            let mut search = metatorio_shell::app::ProcessSearch::interactive(labels, &query);
+            let mut search = metatorio_runtime::factorio::processes::ProcessSearch::words(
+                labels.map(|l| l.names.as_ref()),
+                &query,
+            );
             rows.extend(candidates.filter(|&i| {
                 modes
                     .at(i)

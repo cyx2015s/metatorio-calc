@@ -144,10 +144,10 @@ fn exposed_commands_and_internal_capabilities_are_distinct() {
         )
         .unwrap();
     assert_eq!(detail.result["result"]["stack_size"], 100.0);
-    let flow = serde_json::to_string(&DualVar::Item("se-arcosphere".into())).unwrap();
+    let flow = json!({"flow":DualVar::Item("se-arcosphere".into())}).to_string();
     let recommended = doc.run(Some("recommend"), Some("catalog"), &flow).unwrap();
     assert_eq!(recommended.provider.as_deref(), Some("catalog"));
-    assert!(recommended.result["result"].is_array());
+    assert!(recommended.result["result"]["entries"].is_array());
     for (capability, provider, arg) in [
         (Some("candidates"), None, "{}"),
         (Some("browse"), Some("missing"), "{}"),
@@ -403,10 +403,10 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
         };
         games.open("factorio", source, "{}").unwrap()
     };
-    let flow = serde_json::to_string(&DualVar::Item("iron-plate".into())).unwrap();
+    let flow = json!({"flow":DualVar::Item("iron-plate".into())}).to_string();
     let note = |doc: &Session, provider: Option<&str>| {
         let reply = doc.run(Some("recommend"), provider, &flow).unwrap();
-        let first = &reply.result["result"][0];
+        let first = &reply.result["result"]["entries"][0]["suggestion"];
         assert_eq!(first["name"], "smelt");
         first["note"].clone()
     };

@@ -18,8 +18,8 @@ use metatorio_shell::{
 use serde_json::json;
 use std::sync::Arc;
 
-async fn open(racks: u16) -> (Arc<dyn Host>, app::PublishedCatalog, CatalogPin) {
-    let project = serde_json::from_value(json!({
+fn project(racks: u16) -> metatorio_runtime::document::ProjectDocument {
+    serde_json::from_value(json!({
         "id": 1, "settings": {"all_accessible": true},
         "planning": {"process_filters": [{
             "provider": plating::ID, "revision": plating::REVISION,
@@ -27,8 +27,10 @@ async fn open(racks: u16) -> (Arc<dyn Host>, app::PublishedCatalog, CatalogPin) 
         }]},
         "factories": [{"id": 2, "settings": {"planet": "nauvis"}}]
     }))
-    .unwrap();
-    let host = fixture::session(vec![project], Some(racks)).unwrap();
+    .unwrap()
+}
+async fn open(racks: u16) -> (Arc<dyn Host>, app::PublishedCatalog, CatalogPin) {
+    let host = fixture::session(vec![project(racks)], Some(racks)).unwrap();
     let catalog = app::catalog_index(&host, "test".into()).await.unwrap();
     let pin = CatalogPin {
         session: catalog.session.clone(),
@@ -51,6 +53,60 @@ async fn frame(host: &Arc<dyn Host>) -> Result<(EditGuard, EditorDocument), Stri
         context_generation,
     };
     Ok((guard, document))
+}
+
+#[tokio::test]
+async fn the_game_contract_and_desktop_page_the_same_gross_returns() -> Result<(), String> {
+    use metatorio_games::Source;
+    let (host, _, pin) = open(65).await;
+    let state = host.state();
+    let file = metatorio_runtime::AppDocument::from_projects(vec![project(65)]);
+    let saved = serde_json::to_string(&file).unwrap();
+    let games = state.games()?;
+    let session = games.open(
+        "factorio",
+        Source {
+            document: &saved,
+            data: Some(include_bytes!(
+                "../../../example/extensions/plating/dump.json"
+            )),
+        },
+        "{}",
+    )?;
+    let flow = DualVar::Item("hanger".into());
+    let mut offset = 0;
+    let mut ordinals = Vec::new();
+    // Every current and rack requires and returns the hanger. Its zero
+    // net balance should not hide it in an independent game workspace.
+    while offset < 455 {
+        let request = json!({"flow": flow, "search":"hanger", "offset":offset});
+        let reply = session.run(Some("recommend"), None, &request.to_string())?;
+        let page = app::suggest_page(
+            state,
+            pin.clone(),
+            flow.clone(),
+            None,
+            "hanger".into(),
+            offset,
+        )
+        .await?;
+        assert_eq!(reply.result["result"], json!(page));
+        assert_eq!((page.total, page.matched), (455, 455));
+        assert!(!page.entries.is_empty() && page.entries.len() < 455);
+        assert_eq!(page.processes.len(), page.entries.len());
+        for entry in page.entries {
+            assert_eq!(entry.suggestion.role, "return");
+            ordinals.push(entry.ordinal);
+        }
+        offset = ordinals.len();
+    }
+    assert!(ordinals.into_iter().eq(0..455));
+    let request = json!({"flow":flow,"search":"hanger 64","offset":3});
+    let tail = session.run(Some("recommend"), None, &request.to_string())?;
+    let entries = tail.result["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0]["ordinal"], 3 * 65 + 64);
+    Ok(())
 }
 
 #[tokio::test]

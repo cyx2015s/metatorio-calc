@@ -2,16 +2,15 @@
 //! send row membership arrays or construct a ProcessOption for a skipped row.
 use super::*;
 use metatorio_core::{
-    IdWithQuality, ProcessKey, ProcessMechanic, Processes,
-    process::{FrozenProcess, ProcessOption},
+    IdWithQuality, ProcessKey, ProcessMechanic, Processes, process::ProcessOption,
 };
 use metatorio_runtime::ProcessFilter;
-use metatorio_runtime::factorio::processes::{CatalogAxis, CatalogValue, ProcessCatalog};
+use metatorio_runtime::factorio::processes::{CatalogValue, ProcessCatalog, ProcessSearch};
 
 mod suggestions;
 pub use suggestions::*;
 
-const PAGE: usize = 40;
+use metatorio_runtime::suggestion::PAGE;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Deserialize)]
@@ -245,7 +244,7 @@ pub async fn process_page(
         let order = focus
             .into_iter()
             .chain(rows.filter(move |i| Some(*i) != focus));
-        let mut search = ProcessSearch::words(labels, &query.search);
+        let mut search = ProcessSearch::words(Some(labels), &query.search);
         let mut result = window(modes, order, &mut search, query.offset, PAGE);
         result.selection = selection;
         Ok(result)
@@ -279,7 +278,7 @@ pub async fn process_values(
     read_catalog(state, &pin.context_id, Some(&pin), move |store, labels| {
         let menu = store.projection::<ProcessCatalog>();
         let axis = menu.axes.get(axis).ok_or("工作点维度已变化")?;
-        let mut filter = ProcessSearch::words(labels, &search);
+        let mut filter = ProcessSearch::words(Some(labels), &search);
         let mut entries = Vec::new();
         let mut matched = 0;
         for c in axis.choices.iter().filter(|c| filter.choice(axis, c)) {
@@ -329,147 +328,6 @@ pub async fn process_coverage(
     .await
 }
 
-/// Resolve references by their own namespace, including pollutants. Cache
-/// common names for this scan only. Distinct modes can share all their ports.
-struct Term<'s> {
-    needle: String,
-    names: HashMap<(&'static str, &'s str), bool>,
-}
-
-impl<'s> Term<'s> {
-    fn text(&self, s: &str) -> bool {
-        !self.needle.is_empty() && rich_text::plain_contains(s, &self.needle)
-    }
-
-    fn named(&self, labels: &HashMap<String, String>, kind: &str, name: &str) -> bool {
-        self.text(name)
-            || labels.get(&format!("{kind}/{name}")).is_some_and(|label| {
-                if !label.contains('[') {
-                    return self.text(label);
-                }
-                self.text(&rich_text::plain_text_with(label, |kind, id| {
-                    labels
-                        .get(&format!("{kind}/{id}"))
-                        .map(|s| rich_text::plain_text(s))
-                }))
-            })
-    }
-
-    fn reference(
-        &mut self,
-        labels: &HashMap<String, String>,
-        kind: &'static str,
-        name: &'s str,
-    ) -> bool {
-        if let Some(&hit) = self.names.get(&(kind, name)) {
-            return hit;
-        }
-        let hit = self.named(labels, kind, name);
-        self.names.insert((kind, name), hit);
-        hit
-    }
-
-    fn point(
-        &mut self,
-        labels: &HashMap<String, String>,
-        key: &ProcessKey,
-        mode: Option<&'s FrozenProcess>,
-    ) -> bool {
-        if self.text(&key.provider)
-            || self.text(&key.id)
-            || (self.needle.contains(['/', '@']) && self.text(&key.to_string()))
-            || (self.needle.contains('@')
-                && self.text(&format!("{}@{}", key.provider, key.revision)))
-            || (self.needle.as_bytes().iter().all(u8::is_ascii_digit)
-                && !self.needle.is_empty()
-                && key.revision.to_string().contains(&self.needle))
-        {
-            return true;
-        }
-        let Some(mode) = mode else {
-            return false;
-        };
-        self.text(mode.title())
-            || self.reference(labels, "entity", &mode.machine().id)
-            || self.reference(labels, "quality", &mode.machine().quality)
-            || mode
-                .required_tile()
-                .is_some_and(|v| self.reference(labels, "tile", v))
-            || mode
-                .required_technology()
-                .is_some_and(|v| self.reference(labels, "technology", v))
-            || mode.facets().any(|f| {
-                [&f.key, &f.value, &f.label, &f.text]
-                    .into_iter()
-                    .any(|s| self.text(s))
-            })
-            || mode.port_keys().any(|k| match k {
-                DualVar::Item(i) => {
-                    self.reference(labels, "item", &i.id)
-                        || self.reference(labels, "quality", &i.quality)
-                }
-                DualVar::Fluid { name, .. } => self.reference(labels, "fluid", name),
-                DualVar::Pollution { name } => self.reference(labels, "airborne-pollutant", name),
-                _ => false,
-            })
-    }
-}
-
-/// Text lookup shared by the native picker, desktop pages and MCP.
-/// The cache borrows both this installation's labels and candidate IDs.
-pub struct ProcessSearch<'l, 's> {
-    labels: &'l HashMap<String, String>,
-    terms: Vec<Term<'s>>,
-}
-
-impl<'l, 's> ProcessSearch<'l, 's> {
-    fn new<'t>(
-        labels: &'l HashMap<String, String>,
-        terms: impl IntoIterator<Item = &'t str>,
-    ) -> Self {
-        Self {
-            labels,
-            terms: terms
-                .into_iter()
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| Term {
-                    needle: normalize_for_match(s),
-                    names: HashMap::new(),
-                })
-                .collect(),
-        }
-    }
-
-    fn words(labels: &'l HashMap<String, String>, text: &str) -> Self {
-        let mut search = Self::new(labels, text.split_whitespace());
-        search.terms.retain(|term| !term.needle.is_empty());
-        search
-    }
-
-    pub fn interactive(labels: Option<&'l CatalogLabels>, text: &str) -> Self {
-        static EMPTY: std::sync::LazyLock<HashMap<String, String>> =
-            std::sync::LazyLock::new(HashMap::new);
-        let labels = labels.map_or(&*EMPTY, |l| l.names.as_ref());
-        Self::words(labels, text)
-    }
-
-    pub fn matches(&mut self, key: &ProcessKey, mode: Option<&'s FrozenProcess>) -> bool {
-        self.terms
-            .iter_mut()
-            .all(|term| term.point(self.labels, key, mode))
-    }
-
-    fn choice(&mut self, axis: &CatalogAxis, choice: &'s CatalogValue) -> bool {
-        self.terms.iter_mut().all(|term| {
-            choice.text.as_ref().is_some_and(|s| term.text(s))
-                || choice.value.as_deref().is_some_and(|s| match axis.catalog {
-                    Some(kind) => term.reference(self.labels, kind, s),
-                    None => term.text(s),
-                })
-        })
-    }
-}
-
 fn window<'s>(
     modes: &'s Processes,
     rows: impl Iterator<Item = usize>,
@@ -480,7 +338,7 @@ fn window<'s>(
     let mut matched = 0;
     let mut entries = Vec::new();
     for index in rows {
-        if search.terms.is_empty() && (matched < offset || entries.len() >= limit) {
+        if search.is_empty() && (matched < offset || entries.len() >= limit) {
             matched += 1;
             continue;
         }

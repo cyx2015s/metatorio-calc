@@ -225,13 +225,22 @@ async fn detached_game_commands_cannot_write_or_consult_the_active_workspace() {
         .await
         .unwrap_err();
     assert!(wrong.message.contains("dump"));
-    let built_in=payload(mcp.evaluate_game(native_call(project,Some(dump),json!({
-        "game":"factorio",
-        "capability":"recommend",
-        "input":serde_json::to_string(&DualVar::Item(IdWithQuality::from("plate"))).unwrap(),
-    }))).await.unwrap());
+    let built_in = payload(
+        mcp.evaluate_game(native_call(
+            project,
+            Some(dump),
+            json!({
+                "game":"factorio",
+                "capability":"recommend",
+                "input":json!({"flow":DualVar::Item(IdWithQuality::from("plate"))}).to_string(),
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
     assert_eq!(built_in["provider"], "quiet");
-    assert_eq!(built_in["result"]["result"], json!([]));
+    assert_eq!(built_in["result"]["result"]["total"], 0);
+    assert_eq!(built_in["result"]["result"]["entries"], json!([]));
 
     let brass = include_str!("../../../../metatorio-foundry/fixtures/brass-oriented.json");
     let result = payload(
@@ -302,7 +311,7 @@ async fn check_native_cancellation(mounted: bool) {
                 "../../../../../example/extensions/purchases/dump.json"
             )),
             json!({"game":"factorio", "capability":"recommend","provider":"slow",
-            "input":serde_json::to_string(&DualVar::Item(IdWithQuality::from("plate"))).unwrap()}),
+            "input":json!({"flow":DualVar::Item(IdWithQuality::from("plate"))}).to_string()}),
         )
     };
     let stop = async {
