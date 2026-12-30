@@ -1519,14 +1519,14 @@ fn solve_stamps_cover_both_scope_types_without_touching_unaffected_siblings() {
 fn project_setting_stamps_follow_only_the_scopes_that_inherit_the_field() {
     // Same owners as the settings browser fixture. A change in either
     // direction must leave the foundry's cached analysis alone.
-    let mut s = RuntimeState::new(serde_json::from_value(json!({"projects":[{
+    let mut s = RuntimeState::new(metatorio_runtime::AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1, "settings":{"all_accessible":true,"mining_productivity":0.0,"time_scale":"minutes"},
         "factories":[{"id":2,"overrides":[
             {"field":"mining_productivity","value":0.4},
             {"field":"all_accessible","value":false}
         ]},{"id":3}],
         "universes":[{"id":9}]
-    }]})).unwrap()).unwrap();
+    }])).unwrap())).unwrap();
     let project = ProjectId(1);
     let expected = |s: &RuntimeState, since| {
         for base in [None, Some(s.revision())] {

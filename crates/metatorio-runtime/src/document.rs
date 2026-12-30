@@ -30,7 +30,10 @@ pub struct AppDocument {
 }
 
 impl AppDocument {
-    pub(crate) fn from_projects(projects: Vec<ProjectDocument>) -> Self {
+    /// Assemble current, typed project records in memory. File readers must
+    /// decode the whole document so required capabilities and migrations
+    /// are checked before a draft can be opened or saved.
+    pub fn from_projects(projects: Vec<ProjectDocument>) -> Self {
         Self {
             projects,
             ..Self::default()

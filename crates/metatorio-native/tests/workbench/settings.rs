@@ -31,7 +31,9 @@ fn submit(ui: &mut Frame, r: &mut Runtime) -> AppMessage {
 }
 
 fn quality_runtime(project: serde_json::Value) -> Runtime {
-    let doc = serde_json::from_value(json!({ "projects": [project] })).unwrap();
+    let doc = metatorio_runtime::AppDocument::from_projects(vec![
+        serde_json::from_value(project).unwrap(),
+    ]);
     let mut runtime = Runtime::from_document(doc).unwrap();
     let store = metatorio_data::store::PrototypeStore::load(&json!({
         "quality": {

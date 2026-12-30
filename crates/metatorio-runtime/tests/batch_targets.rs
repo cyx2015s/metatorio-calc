@@ -9,13 +9,15 @@ const F: FactoryId = FactoryId(2);
 const U: UniverseId = UniverseId(3);
 
 fn setup() -> Runtime {
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":1, "context_id":"game",
-        "settings":{"quality_limit":"normal","all_accessible":false},
-        "factories":[{"id":2}],
-        "universes":[{"id":3,"overrides":[{"field":"quality_limit","value":"normal"}]}]
-    }]}))
-    .unwrap();
+    let doc = AppDocument::from_projects(
+        serde_json::from_value(json!([{
+            "id":1, "context_id":"game",
+            "settings":{"quality_limit":"normal","all_accessible":false},
+            "factories":[{"id":2}],
+            "universes":[{"id":3,"overrides":[{"field":"quality_limit","value":"normal"}]}]
+        }]))
+        .unwrap(),
+    );
     let mut r = Runtime::from_document(doc).unwrap();
     let store = PrototypeStore::load(&json!({
         "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
