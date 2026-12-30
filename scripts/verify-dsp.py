@@ -143,8 +143,65 @@ def check_tables(client):
           f"{tested} machine/process pairs, {len(catalog['veins'])} vein types")
 
 
+def check_starter(client, sweep):
+    # Start with the actual desktop entry. No injected supply of items that
+    # happen to lack a timed recipe (including critical photons).
+    starter = client.call("game-example", "dsp")
+    sheet = client.run(starter, cap="worksheet")
+    options = json.loads(sheet["presets"][0]["input"])
+    assert options["automatic"] and not starter.get("supplies") and not starter.get("lines")
+    assert client.run(starter, options, data=client.root) == client.run(starter, options)
+    [target] = [g for g in sheet["groups"] if g["id"] == "targets"]
+    [record] = target["rows"]
+    choices = {int(it["value"]) for it in sheet["lists"]["items"]}
+    assert choices == {it["id"] for it in client.catalog["items"]}
+
+    # Independent topological reachability for this particular unrestricted
+    # vanilla start. It deliberately does not model capacity or disposal.
+    # If the solver disagrees, investigate the material, not just the count.
+    veins = {v["id"]: v["product"] for v in client.catalog["veins"]}
+    reachable = set()
+    for site in starter["sites"]:
+        assert site["positions"] is None
+        deposit = site["deposit"]
+        if deposit["kind"] == "ore":
+            reachable.add(veins[deposit["vein"]])
+        elif deposit["kind"] == "ocean":
+            reachable.add(deposit["item"])
+        else:
+            assert deposit["kind"] == "oil"
+            reachable.add(1007)
+    assert reachable == {1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007}
+    while True:
+        before = len(reachable)
+        for r in client.catalog["recipes"]:
+            if all(s["item"] in reachable for s in r["inputs"]):
+                reachable.update(out["item"] for out in r["outputs"])
+        if before == len(reachable):
+            break
+    sample = {1101, 1104, 1102, 1201, 1202, 1301, 1801, 1203, 1107, 1120, *range(6001, 6006)}
+    assert sample <= reachable and 6006 not in reachable and 2105 not in reachable
+    for item in sorted(choices if sweep else sample | {6006, 2105}):
+        edit = {"kind": "set", "group": target["id"], "row": record["id"],
+                "values": {"item": str(item), "rate": "3"}}
+        saved = json.loads(client.run(starter, edit, "worksheet", edit=True)["saved"]["document"])
+        assert saved["targets"] == goals({item: 3})
+        if item not in reachable:
+            assert "infeasible" in client.run(saved, options, ok=False), item
+            continue
+        result = client.run(saved, options)
+        close(balance(result, item)["target"], 3)
+        assert result["column_generation"] and not any(b["purchase"] for b in result["balances"])
+        if item in sample:
+            close(result["objective"], client.run(saved, {**options, "method": "full"})["objective"])
+    print("Starter:", len(reachable), "reachable of", len(choices), "checked",
+          len(choices) if sweep else len(sample) + 2, "orders and", len(sample), "full/column comparisons")
+    return starter
+
+
 def check_plans(client):
-    iron = client.call("game-example", "dsp")
+    # The bounded calibration order still owns its original configured lines.
+    iron = json.loads((ROOT / "crates/metatorio-dsp/examples/iron.json").read_text("utf8"))
     reference = client.run(iron, data=client.root)
     assert reference == client.run(iron)
     close(reference["active_machines"], 4)
@@ -685,7 +742,7 @@ def check_exchange(client):
     print("Energy exchange: charge, discharge, transportable storage, scarce external power and mixed purchases")
 
 
-def check_stdio(client, iron):
+def check_stdio(client, starter, iron):
     proc = subprocess.Popen([client.exe, "game-stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, env=client.env)
     responses = queue.Queue()
@@ -718,12 +775,31 @@ def check_stdio(client, iron):
         sample = rpc("tools/call", {"name": "game_example", "arguments": {"game": "dsp"}}, 5)
         native = sample["result"]["structuredContent"]["document"]
         assert native.encode() == client.call("game-example", "dsp", raw=True)
-        assert json.loads(native) == iron
+        assert json.loads(native) == starter
         args = {"run_id": "iron", "request": {"game": "dsp", "input": '{"automatic":true}'},
                 "document": native, "data": client.data.read_text("utf8")}
         call = {"name": "evaluate_game", "arguments": args}
         report = rpc("tools/call", call, 3)["result"]["structuredContent"]
-        assert report["result"] == client.run(iron, {"automatic": True})
+        assert report["result"] == client.run(starter, {"automatic": True})
+        args.update(run_id="bounded", document=text(iron))
+        bounded = rpc("tools/call", call, 6)["result"]["structuredContent"]
+        assert bounded["result"] == client.run(iron, {"automatic": True})
+        # Reopen an edited native copy via another request. The MCP client
+        # uses the selected provider's controls and the same live preset.
+        args.update(run_id="sheet", document=native, request={"game": "dsp", "capability": "worksheet"})
+        sheet = rpc("tools/call", call, 7)["result"]["structuredContent"]["result"]
+        [group] = [g for g in sheet["groups"] if g["id"] == "targets"]
+        [target] = group["rows"]
+        edit = {"kind": "set", "group": group["id"], "row": target["id"],
+                "values": {"item": "1104", "rate": "5"}}
+        args["request"]["input"] = text(edit)
+        args["run_id"] = "switch"
+        reply = rpc("tools/call", {"name": "edit_game_copy", "arguments": args}, 8)["result"]["structuredContent"]
+        assert reply["changed"]
+        args.update(run_id="reopen", document=reply["saved"]["document"],
+                    request={"game": "dsp", "input": sheet["presets"][0]["input"]})
+        plan = rpc("tools/call", call, 9)["result"]["structuredContent"]["result"]
+        assert [(b["item"], b["target"]) for b in plan["balances"] if b["target"]] == [(1104, 5)]
         args.update(run_id="raw-path", data=client.root)
         assert "error" in rpc("tools/call", call, 4)
     finally:
@@ -741,6 +817,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=os.getenv("METATORIO_DSP_ROOT"), type=Path)
     parser.add_argument("--headless", default=os.getenv("METATORIO_HEADLESS"), type=Path)
+    parser.add_argument("--all-targets", action="store_true", help="switch the starter to every item and compare to recipe reachability")
     parser.add_argument("--all-devices", action="store_true", help="solve every timed process on each compatible machine")
     parser.add_argument("--stdio", action="store_true", help="exercise a detached stdio MCP server too")
     args = parser.parse_args()
@@ -750,6 +827,7 @@ def main():
         client = Client(args.headless.resolve(), args.root.resolve(), Path(temp))
         descriptor = next(g for g in client.call("games")["games"] if g["id"] == "dsp")
         assert descriptor["document"]["data_directory"]
+        starter = check_starter(client, args.all_targets)
         iron = check_plans(client)
         check_buildings(client)
         check_progress(client, iron)
@@ -758,7 +836,7 @@ def main():
         check_exchange(client)
         check_spraying(client)
         if args.stdio:
-            check_stdio(client, iron)
+            check_stdio(client, starter, iron)
         if args.all_devices:
             check_tables(client)
 
