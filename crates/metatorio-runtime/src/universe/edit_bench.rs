@@ -8,6 +8,7 @@ use crate::{
     Runtime, TableAction, TargetAction, TargetId, UniverseAction, UniverseMechanicEntry,
 };
 use metatorio_core::{LocalActivity, LocalLocatedMechanic, RecipeMechanic};
+use metatorio_production::BalanceModel;
 use metatorio_solver::{EditSession, LpSolver};
 use std::time::{Duration, Instant};
 
@@ -122,7 +123,7 @@ fn smelter(disabled: u64) -> AppDocument {
     doc
 }
 
-fn model(snapshot: &crate::solve::UniverseSnapshot) -> BalanceModel<LocatedDualVar, UniverseVarId> {
+fn model(snapshot: &crate::solve::UniverseSnapshot) -> BalanceModel<LocatedDualVar, ExpandedVarId> {
     let doc = snapshot.frame();
     assert!(doc.budgets.is_empty());
     build_universe_problem(

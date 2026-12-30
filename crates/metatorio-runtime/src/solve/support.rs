@@ -2,41 +2,40 @@
 //! An idle row can be the only witness of a cooling grade or an outlet
 //! for unspent energy. Removing that row can change the feasible set.
 
-use super::{RuntimeError, check_solve_cancelled};
+use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
 use crate::document::UniverseMechanicEntry;
 use crate::flow::FlowKey as Key;
 use crate::id::MechanicId;
 use metatorio_core::{DualVar, LocalActivity, LocatedMechanic};
 use metatorio_production::{BalanceModel, ProductionSolution};
-use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
+use metatorio_solver::{AIndexMap, Sparse as Flow};
 
 /// Each edge points to an observed resource and one real candidate
 /// witnessing it. Intern grades because O(n²) cooling edges can share only
 /// n destinations. Keep the complete key, including the location. Never
 /// invent a grade or recipe by looking it up in the prototype store.
-pub(crate) struct ConversionSupport<K, R> {
-    edges: Vec<(R, usize)>,
-    grades: Vec<(K, R)>,
+pub(crate) struct ConversionSupport<K> {
+    edges: Vec<(ExpandedVarId, usize)>,
+    grades: Vec<(K, ExpandedVarId)>,
 }
 
-impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
+impl<K: Key> ConversionSupport<K> {
     pub(crate) fn collect<'a>(
-        problem: &'a BalanceModel<K, R>,
-        routing: &'a super::routing::Routing<K, R>,
-        real: impl Fn(&R) -> bool,
+        problem: &'a BalanceModel<K, ExpandedVarId>,
+        routing: &'a super::routing::Routing<K>,
     ) -> Result<Self, RuntimeError> {
         // Both native builders append conversions as a contiguous suffix.
         // Read it *before* CG defers/prunes any real candidates. A pure item
         // model needs no scan of real columns and no extra solve.
         let mut edges = Vec::new();
-        let mut grades: AIndexMap<&K, Option<&R>> = AIndexMap::default();
+        let mut grades: AIndexMap<&K, Option<&ExpandedVarId>> = AIndexMap::default();
         let owned = |key: &K| {
             problem
                 .target
                 .iter()
                 .any(|t| t.coefficients.contains_key(key))
         };
-        let mut record = |id: &R, key: &'a K| {
+        let mut record = |id: &ExpandedVarId, key: &'a K| {
             let grade = if let Some(index) = grades.get_index_of(key) {
                 index
             } else {
@@ -45,7 +44,7 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
                 }
                 grades.insert_full(key, None).0
             };
-            edges.push((id.clone(), grade));
+            edges.push((*id, grade));
         };
         // A metered surplus is subtracted before crossing the public
         // bridge. Its real discharge coordinate lives only on the receipt.
@@ -58,7 +57,7 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
             if i.is_multiple_of(4096) {
                 check_solve_cancelled()?;
             }
-            if real(id) {
+            if id.mechanic().is_some() {
                 break;
             }
             for (key, amount) in &spec.coefficients {
@@ -112,7 +111,7 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
             for key in spec.coefficients.keys() {
                 if let Some(slot) = grades.get_mut(key)
                     && slot.is_none()
-                    && real(id)
+                    && id.mechanic().is_some()
                 {
                     *slot = Some(id);
                     remaining -= 1;
@@ -122,7 +121,7 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
         let grades = grades
             .into_iter()
             .map(|(key, id)| {
-                id.map(|id| (key.clone(), id.clone())).ok_or_else(|| {
+                id.map(|id| (key.clone(), *id)).ok_or_else(|| {
                     RuntimeError::InvalidValue(format!("无法追溯资源转换的来源配置：{key:?}"))
                 })
             })
@@ -137,15 +136,18 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
 
     pub(crate) fn needed<'a>(
         &'a self,
-        active: impl Fn(&R) -> bool + 'a,
-    ) -> impl Iterator<Item = &'a (K, R)> {
+        active: impl Fn(&ExpandedVarId) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a (K, ExpandedVarId)> {
         self.edges
             .iter()
             .filter(move |(edge, _)| active(edge))
             .map(|(_, grade)| &self.grades[*grade])
     }
 
-    pub(crate) fn active<'a>(&'a self, prim: &'a Flow<R>) -> impl Iterator<Item = &'a R> {
+    pub(crate) fn active<'a>(
+        &'a self,
+        prim: &'a Flow<ExpandedVarId>,
+    ) -> impl Iterator<Item = &'a ExpandedVarId> {
         self.needed(|id| prim.get(id).is_some_and(|q| *q > 0.))
             .filter_map(|(_, witness)| {
                 // A live original column already preserves its observed grades.
@@ -160,20 +162,19 @@ impl<K: Key, R: IndexKey> ConversionSupport<K, R> {
     /// separate and a row declaring several grades needs materializing once.
     pub(crate) fn select<M>(
         &self,
-        prim: &Flow<R>,
-        identify: impl Fn(&R) -> Option<MechanicId>,
+        prim: &Flow<ExpandedVarId>,
         materialize: impl Fn(MechanicId) -> Result<M, RuntimeError>,
     ) -> Result<(Vec<M>, Vec<M>), RuntimeError> {
         let used = prim
             .iter()
             .filter(|(_, amount)| **amount != 0.)
-            .filter_map(|(id, _)| identify(id))
+            .filter_map(|(id, _)| id.mechanic())
             .map(&materialize)
             .collect::<Result<Vec<_>, _>>()?;
         let mut witnesses = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for column in self.active(prim) {
-            let id = identify(column).ok_or(RuntimeError::InvalidOperation(
+            let id = column.mechanic().ok_or(RuntimeError::InvalidOperation(
                 "转换依赖的物理列缺少候选编号",
             ))?;
             if seen.insert(id) {
@@ -300,7 +301,6 @@ pub(crate) fn factory<'a>(
     expected: Expected,
 ) -> Result<usize, RuntimeError> {
     let snapshot = plan.snapshot;
-    let store = &snapshot.store;
     let frame = snapshot.frame();
     let budgets = &frame.budgets;
     let retained = frame
@@ -317,8 +317,8 @@ pub(crate) fn factory<'a>(
         witnesses,
         expected.verify_support || !budgets.is_empty(),
         |entries| {
-            let mut probe = plan.problem(entries);
-            let routing = super::routing::candidates(store, entries, true, &mut probe)?;
+            let (probe, routing) =
+                plan.candidates(entries, &crate::auto_plan::Enumeration::Physical, true)?;
             let mut result = if budgets.is_empty() && !routing.ambiguous() {
                 probe.solve()
             } else {
@@ -332,7 +332,7 @@ pub(crate) fn factory<'a>(
             };
             // A replay can have the right cost and still fail to assign
             // physical fuel. Verify it as strictly as the initial solve.
-            routing.decode_local(&mut result)?;
+            routing.decode(&mut result)?;
             match result {
                 ProductionSolution::Solved { cost, .. } => check_cost(cost, expected.cost),
                 ProductionSolution::NotSolved { description, .. } => Err(
@@ -412,25 +412,17 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let conversions = ConversionSupport::<DualVar, ExpandedVarId> {
+        let conversions = ConversionSupport::<DualVar> {
             edges: vec![(ExpandedVarId::Conversion(0), 0); 2],
             grades: vec![(DualVar::Electricity, ExpandedVarId::Mechanic(MechanicId(4)))],
         };
         let (filtered, witnesses) = conversions
-            .select(
-                &prim,
-                |id| id.mechanic(),
-                |id| local_candidate(&candidates, id).copied(),
-            )
+            .select(&prim, |id| local_candidate(&candidates, id).copied())
             .unwrap();
         assert_eq!(witnesses, ["zero"]);
         assert!(
             conversions
-                .select(
-                    &prim,
-                    |id| id.mechanic(),
-                    |id| local_candidate(&candidates[..4], id).copied()
-                )
+                .select(&prim, |id| local_candidate(&candidates[..4], id).copied())
                 .is_err()
         );
         assert_eq!(filtered, vec!["zero-id", "kept", "tiny", "tail"]);
@@ -458,7 +450,6 @@ mod tests {
         rows[0].enabled = false;
         assert!(located_candidate(&rows, MechanicId(1)).is_err());
     }
-    use std::cell::Cell;
 
     #[test]
     fn no_dynamic_conversion_or_budget_needs_no_second_solve() {
@@ -471,13 +462,8 @@ mod tests {
             );
         }
         let problem = BalanceModel::new_simple(Flow::default(), flows);
-        let checks = Cell::new(0);
-        let conversions = ConversionSupport::collect(&problem, &Default::default(), |id| {
-            checks.set(checks.get() + 1);
-            id.mechanic().is_some()
-        })
-        .unwrap();
-        assert_eq!(checks.get(), 1);
+        let conversions = ConversionSupport::collect(&problem, &Default::default()).unwrap();
+        assert!(conversions.is_empty());
         let mut used = vec![ExpandedVarId::Mechanic(MechanicId(1))];
         let prim = Flow::default();
         let added = certify(

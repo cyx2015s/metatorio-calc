@@ -16,6 +16,7 @@
 //! Gross public flows are restored when decoding, including unused lift.
 //!
 //! Cargo remains a steady divisible weight rate, not a packing certificate.
+use super::ExpandedVarId;
 use super::routing::{Exit, Routing};
 use crate::RuntimeError;
 use crate::flow::FlowKey as Key;
@@ -26,7 +27,7 @@ use metatorio_core::{
 use metatorio_data::{RocketSiloComponent, store::PrototypeStore};
 use metatorio_factorio_output::{FlowChannel, ResourceTransfer};
 use metatorio_production::{BalanceModel, FlowSpec};
-use metatorio_solver::{AIndexSet, IndexKey, Sparse};
+use metatorio_solver::{AIndexSet, Sparse};
 
 struct Freight;
 
@@ -131,13 +132,13 @@ pub(super) fn blocked(port: &DualVar) -> bool {
 
 /// The catalogue defines the eligible grades. Only actual physical columns
 /// at this site produce them. Pending route pricing can start with no cargo.
-pub(super) fn lower<K: Key, R: IndexKey + Copy>(
+pub(super) fn lower<K: Key>(
     store: &PrototypeStore,
-    problem: &mut BalanceModel<K, R>,
+    problem: &mut BalanceModel<K, ExpandedVarId>,
     sites: AIndexSet<K>,
-    routing: &mut Routing<K, R>,
-    mut record: Option<&mut Vec<(R, ResourceTransfer)>>,
-    mut next: impl FnMut() -> R,
+    routing: &mut Routing<K>,
+    mut record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
+    mut next: impl FnMut() -> ExpandedVarId,
 ) -> Result<bool, RuntimeError> {
     let mut active = false;
     let mut grades = [None, None];

@@ -7,6 +7,7 @@ mod order;
 use metatorio_core::{
     DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, RecipeMechanic,
 };
+use metatorio_factorio_output::SolvedActivity;
 use metatorio_runtime::{
     analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, PriceReport, RecipeStatus},
     *,
@@ -14,7 +15,7 @@ use metatorio_runtime::{
 use order::{F, P, U};
 use serde_json::json;
 
-fn workshop() -> Runtime {
+fn workshop(disabled_alternative: bool) -> Runtime {
     let silo = |recipe: &str, lift: u32, parts: u32| {
         json!({
             "launch_to_space_platforms":true, "lift_weight":lift, "rocket_parts_required":parts,
@@ -68,13 +69,15 @@ fn workshop() -> Runtime {
         item: "payload".into(),
         launch: LaunchChoice::Silo("large".into()),
     });
-    for (ids, row) in [
-        ([20, 30], craft("light", "small")),
-        ([21, 31], craft("heavy", "large")),
-        ([22, 32], launch),
-    ] {
-        order::add_local(&mut p, ids.map(MechanicId), row, true);
+    let mut add = |ids: [u64; 2], row, enabled| {
+        order::add_local(&mut p, ids.map(MechanicId), row, enabled);
+    };
+    add([29, 41], craft("light", "small"), true);
+    if disabled_alternative {
+        add([80, 81], craft("extra", "alternative"), false);
     }
+    add([13, 0], craft("heavy", "large"), true);
+    add([22, 17], launch, true);
     order::install(&data, p)
 }
 
@@ -138,7 +141,7 @@ fn verify(report: &PriceReport, site: Option<&Location>, candidates: bool) {
 
 #[test]
 fn equal_throughput_does_not_merge_launch_grades_in_prices_or_pages() {
-    let rt = workshop();
+    let rt = workshop(false);
     for (scope, site) in [
         (AnalysisScope::Factory(F), None),
         (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
@@ -175,6 +178,62 @@ fn equal_throughput_does_not_merge_launch_grades_in_prices_or_pages() {
                 assert_eq!(json!(page.recipes), json!([expected]));
                 serde_json::to_string(&page).unwrap();
             }
+        }
+    }
+}
+
+#[test]
+fn sparse_manual_ids_survive_a_disabled_silo_in_delivery_and_prices() {
+    // Direct project documents allow zero. The disabled alternative between
+    // the silos must never claim a load or the next recipe's price.
+    let rt = workshop(true);
+    let factory = rt.solve_snapshot_inputs(P, F).unwrap();
+    let universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    let f = solve_snapshot(&factory).unwrap();
+    let u = universe.solve().unwrap();
+    let local = factory.delivery(&f).unwrap();
+    let remote = universe.delivery(&u).unwrap();
+
+    fn delivered<D, K: flow::FlowKey>(rows: &[SolvedActivity<'_, D, K>]) -> [MechanicId; 3] {
+        let [small, large, launch] = rows else {
+            panic!("expected two silos and one launch");
+        };
+        for (activity, amount, grams) in
+            [(small, 1., 500.), (large, 2., 1000.), (launch, 1., -1000.)]
+        {
+            near(activity.row.amount, amount);
+            let weight = activity
+                .ports
+                .iter()
+                .filter(|(key, _)| key.flow() == &DualVar::RocketWeightCapacity)
+                .map(|(_, rate)| rate)
+                .sum();
+            near(weight, grams);
+        }
+        [small, large, launch].map(|a| a.row.mechanic)
+    }
+    let here = delivered(&local.activities);
+    let there = delivered(&remote.activities);
+    assert_eq!(here, [29, 13, 22].map(MechanicId));
+    assert_eq!(there, [41, 0, 17].map(MechanicId));
+    for (scope, [small, large, _]) in [
+        (AnalysisScope::Factory(F), here),
+        (AnalysisScope::Universe(U), there),
+    ] {
+        let report = rt
+            .analysis_snapshot(P, scope)
+            .unwrap()
+            .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+            .unwrap();
+        let AnalysisResult::RecipeLoss(prices) = report.result else {
+            panic!()
+        };
+        let site = matches!(scope, AnalysisScope::Universe(_)).then(|| Location::planet("nauvis"));
+        verify(&prices, site.as_ref(), false);
+        assert_eq!(prices.recipes.len(), 2);
+        for (id, recipe) in [(small, "light"), (large, "heavy")] {
+            let quote = prices.recipes.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(quote.recipe.id, recipe);
         }
     }
 }

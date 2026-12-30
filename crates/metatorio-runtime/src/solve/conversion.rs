@@ -1,15 +1,18 @@
 //! A site's conversion graph depends on distinct ports and on the
 //! existence of a heat producer. It does not depend on the number of
 //! columns mentioning a port. Compute the same closure for both scopes.
-use super::{ExpandedVarId, SolveDiagnostics};
+use super::{
+    ExpandedVarId, MechanicId, MechanicSolution, ProductionStatus, ResourceBalance,
+    SolveDiagnostics,
+};
 use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, Flow, Location, Temperature};
 use metatorio_data::{
     FluidComponent,
     store::{PrototypeGroup, PrototypeStore},
 };
-use metatorio_production::{BalanceModel, FlowSpec};
-use metatorio_solver::{AIndexMap, IndexKey, Sparse};
+use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
+use metatorio_solver::{AIndexMap, Sparse};
 use std::collections::{BTreeMap, HashMap};
 
 pub use metatorio_factorio_output::ResourceTransfer;
@@ -158,12 +161,12 @@ fn valid_at_site(
 /// Metadata for decoding a fixed solve or a later change of target amounts.
 /// Analysis, quoting and delayed pricing build no such display tables.
 #[derive(Debug)]
-pub(crate) struct Origins<V, O> {
-    pub machines: HashMap<V, O>,
-    pub transfers: Vec<(V, ResourceTransfer)>,
+pub(crate) struct Origins<Site> {
+    pub machines: HashMap<MechanicId, (Site, f64)>,
+    pub transfers: Vec<(ExpandedVarId, ResourceTransfer)>,
 }
 
-impl<V, O> Default for Origins<V, O> {
+impl<Site> Default for Origins<Site> {
     fn default() -> Self {
         Self {
             machines: HashMap::new(),
@@ -172,11 +175,72 @@ impl<V, O> Default for Origins<V, O> {
     }
 }
 
-impl<V: IndexKey, O> Origins<V, O> {
-    pub fn diagnostics<K: Key>(
+impl<Site> Origins<Site> {
+    /// Convert the signed physical solution in column order. Only the row
+    /// wrapper needs to know whether this table carries an explicit site.
+    pub fn result<K: Key, M>(
+        &self,
+        solution: ProductionSolution<K, ExpandedVarId>,
+        solver: metatorio_solver::LpSolver,
+        mut receipts: super::combustion::Receipts,
+        wrap: impl Fn(&Site, MechanicSolution) -> M,
+    ) -> (ProductionStatus<M, K>, SolveDiagnostics) {
+        match solution {
+            ProductionSolution::Solved {
+                prim,
+                sum,
+                cost,
+                report,
+                purchases,
+                disposals,
+                open_inputs,
+            } => {
+                let report = self.diagnostics(report, &prim, purchases, disposals, open_inputs);
+                let mechanics = prim
+                    .into_iter()
+                    .filter_map(|(id, amount)| {
+                        let mechanic = id.mechanic()?;
+                        let (site, cost) = &self.machines[&mechanic];
+                        Some(wrap(site, receipts.load(mechanic, amount, *cost)))
+                    })
+                    .collect();
+                let flows = sum
+                    .into_iter()
+                    .map(|(flow, amount)| ResourceBalance { flow, amount })
+                    .collect();
+                (
+                    ProductionStatus::Solved {
+                        cost,
+                        mechanics,
+                        flows,
+                    },
+                    report,
+                )
+            }
+            ProductionSolution::NotSolved {
+                reason,
+                description,
+                no_provider,
+                no_consumer,
+            } => (
+                ProductionStatus::NotSolved {
+                    reason,
+                    description,
+                    no_provider,
+                    no_consumer,
+                },
+                SolveDiagnostics {
+                    solver,
+                    ..Default::default()
+                },
+            ),
+        }
+    }
+
+    fn diagnostics<K: Key>(
         &self,
         report: metatorio_solver::SolveReport,
-        point: &Sparse<V>,
+        point: &Sparse<ExpandedVarId>,
         purchases: Vec<metatorio_production::Trade<K>>,
         disposals: Vec<metatorio_production::Trade<K>>,
         open_inputs: Vec<K>,
@@ -246,11 +310,11 @@ pub fn add_conversion_flows(
 
 /// Production models already have a fresh ID allocator. Read the actual
 /// equations, including zero RHS, without inventing a second target map.
-pub(crate) fn append<K: Key, R: IndexKey>(
-    model: &mut BalanceModel<K, R>,
+pub(crate) fn append<K: Key>(
+    model: &mut BalanceModel<K, ExpandedVarId>,
     prototype: &PrototypeStore,
-    record: Option<&mut Vec<(R, ResourceTransfer)>>,
-    allocate: impl FnMut() -> R,
+    record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
+    allocate: impl FnMut() -> ExpandedVarId,
 ) {
     let columns = infer(
         prototype,
@@ -267,14 +331,14 @@ pub(crate) fn append<K: Key, R: IndexKey>(
     }
 }
 
-fn infer<'a, K: Key + 'a, R: IndexKey>(
+fn infer<'a, K: Key + 'a>(
     prototype: &PrototypeStore,
     target: impl Iterator<Item = &'a K>,
     sources: &'a Sparse<K>,
     flows: impl Iterator<Item = &'a Sparse<K>>,
-    mut record: Option<&mut Vec<(R, ResourceTransfer)>>,
-    mut allocate: impl FnMut() -> R,
-) -> Vec<(R, Sparse<K>)> {
+    mut record: Option<&mut Vec<(ExpandedVarId, ResourceTransfer)>>,
+    mut allocate: impl FnMut() -> ExpandedVarId,
+) -> Vec<(ExpandedVarId, Sparse<K>)> {
     let mut sites = BTreeMap::<Option<&Location>, (&K, Ports)>::new();
     for key in target {
         observe(&mut sites, key, Origin::Target);
@@ -296,7 +360,7 @@ fn infer<'a, K: Key + 'a, R: IndexKey>(
             let id = allocate();
             if let Some(entries) = record.as_deref_mut() {
                 entries.push((
-                    id.clone(),
+                    id,
                     ResourceTransfer {
                         from_channel: FlowChannel::Shared,
                         to_channel: FlowChannel::Shared,

@@ -51,7 +51,6 @@ use metatorio_core::{
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{LabComponent, PrototypeBaseComponent};
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
-use metatorio_solver::IndexKey;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::metrics::MeasuredGrades;
@@ -1257,7 +1256,7 @@ fn plan_universe(
         ..AutoPlanProgress::preparing()
     });
     check_solve_cancelled()?;
-    let (problem, mapping, _, routing) = crate::universe::build_universe_problem(
+    let (problem, routing) = crate::universe::build_universe_problem(
         &inputs,
         &temp,
         temp.budgets.iter().map(|budget| &budget.metric),
@@ -1270,25 +1269,14 @@ fn plan_universe(
         routing,
         budgeted: !temp.budgets.is_empty(),
         method: PlanMethod::enumerated(selected_support, enumeration.compact()),
-        physical_columns: mapping.len(),
         planning_notices,
     }
     .solve(
         progress,
         |problem, pairs, progress| {
-            let entries = temp.enabled_by_id()?;
-            crate::analysis::solve_universe_budgets(
-                problem,
-                &temp.budgets,
-                &entries,
-                &mapping,
-                pairs,
-                None,
-                progress,
-            )
-            .map(|(solution, _)| solution)
+            crate::analysis::solve_universe_budgets(problem, &temp, pairs, None, progress)
+                .map(|(solution, _)| solution)
         },
-        |id| mapping.get(id).copied(),
         |id| {
             let mut row = support::located_candidate(&temp.mechanics, id)?.clone();
             enumeration.restore_located(id, &mut row);
@@ -1779,44 +1767,37 @@ impl<'a> FactoryPlan<'a> {
         Context::new(&self.snapshot.store, &self.game).for_balance()
     }
 
-    fn indexed(
+    /// The compact enumeration, a restricted pool and the rows replayed
+    /// before writeback share one emission policy and conversion closure.
+    pub(crate) fn candidates(
+        &self,
         rows: &[LocalActivity],
-    ) -> impl Iterator<Item = (MechanicId, &LocalActivity)> + Clone {
-        rows.iter()
-            .enumerate()
-            .map(|(i, row)| (MechanicId(i as u64), row))
-    }
-
-    fn build(
-        &self,
-        expansion: metatorio_core::Expansion<MechanicId>,
-    ) -> BalanceModel<DualVar, ExpandedVarId> {
-        let mut problem = self.balances.clone();
+        enumeration: &Enumeration,
+        price_emissions: bool,
+    ) -> Result<PhysicalProblem<DualVar>, RuntimeError> {
+        let store = &self.snapshot.store;
         let costs = &self.snapshot.selected.settings.orbital_transport_costs;
-        problem
-            .flows
-            .extend(expansion.variables.into_iter().map(|variable| {
-                let cost = local_cost(&variable, costs);
-                (
-                    ExpandedVarId::Mechanic(variable.config),
-                    FlowSpec::variable(variable.flow, cost),
-                )
-            }));
-        let mut next = 0..;
-        conversion::append(&mut problem, &self.snapshot.store, None, || {
-            ExpandedVarId::Conversion(next.next().unwrap())
-        });
-        problem
-    }
-
-    pub(crate) fn problem(
-        &self,
-        mechanics: &[LocalActivity],
-    ) -> BalanceModel<DualVar, ExpandedVarId> {
-        self.build(metatorio_core::expand::expand(
-            Self::indexed(mechanics),
-            &self.context(),
-        ))
+        let mut problem = self.balances.clone();
+        let mut fuel = combustion::Inputs::default();
+        let indexed = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (MechanicId(i as u64), row));
+        let expanded = enumeration.expand(indexed, &self.context(), false)?;
+        problem.flows.reserve(expanded.variables.len());
+        for variable in expanded.variables {
+            let id = ExpandedVarId::Mechanic(variable.config);
+            if price_emissions {
+                fuel.note(store, id, &rows[variable.config.0 as usize]);
+            }
+            let cost = local_cost(&variable, costs);
+            problem
+                .flows
+                .insert(id, FlowSpec::variable(variable.flow, cost));
+        }
+        let routing =
+            routing::with_conversions(store, &mut problem, fuel, std::iter::empty(), None)?;
+        Ok((problem, routing))
     }
 }
 
@@ -1861,7 +1842,6 @@ fn plan_factory(
             );
         }
     };
-    let store = &snapshot.store;
     let factory_doc = snapshot.frame();
     let mut planning_notices = planning_backend(snapshot, &search)?;
     let plan = FactoryPlan::new(snapshot)?;
@@ -1927,17 +1907,13 @@ fn plan_factory(
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
     });
-    let expansion = enumeration.expand(FactoryPlan::indexed(&candidates), &context, false)?;
-    let physical_columns = expansion.variables.len();
-    let mut problem = plan.build(expansion);
-    let routing = routing::candidates(store, &candidates, true, &mut problem)?;
+    let (problem, routing) = plan.candidates(&candidates, &enumeration, true)?;
     phase("expanded", problem.flows.len());
     let result = planning::CandidateModel {
         problem,
         routing,
         budgeted: !factory_doc.budgets.is_empty(),
         method: PlanMethod::enumerated(selected_support, enumeration.compact()),
-        physical_columns,
         planning_notices,
     }
     .solve(
@@ -1951,7 +1927,6 @@ fn plan_factory(
                 progress,
             )
         },
-        |id| id.mechanic(),
         |id| {
             let mut row = support::local_candidate(&candidates, id)?.clone();
             enumeration.restore(id, &mut row);
@@ -1974,8 +1949,8 @@ pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
 }
 /// Both factory scopes share the same physical policy. Classify before
 /// building the pricing cone, and preserve the location of every balance.
-fn classify_balances<I: crate::flow::FlowKey, R: IndexKey>(
-    problem: &mut BalanceModel<I, R>,
+fn classify_balances<I: crate::flow::FlowKey>(
+    problem: &mut BalanceModel<I, ExpandedVarId>,
 ) -> metatorio_solver::AIndexSet<I> {
     let mut rocket_ports = metatorio_solver::AIndexSet::default();
     for item in problem
@@ -2164,10 +2139,10 @@ pub fn factory_source_prices(
     )
 }
 
-type FactoryProblem = (
-    BalanceModel<DualVar, ExpandedVarId>,
-    routing::Routing<DualVar, ExpandedVarId>,
-);
+/// Every Factorio operating point, including a shipment, expands to at
+/// most one physical column. Conversions are a distinct namespace appended
+/// after the physical prefix, in both scopes.
+pub(crate) type PhysicalProblem<K> = (BalanceModel<K, ExpandedVarId>, routing::Routing<K>);
 
 pub(crate) fn build_factory_problem(
     prototype: &PrototypeStore,
@@ -2175,8 +2150,8 @@ pub(crate) fn build_factory_problem(
     factory: &FactoryFrame,
     game: &GameState,
     target: Flow,
-    origins: Option<&mut Origins<ExpandedVarId, f64>>,
-) -> Result<FactoryProblem, RuntimeError> {
+    origins: Option<&mut Origins<()>>,
+) -> Result<PhysicalProblem<DualVar>, RuntimeError> {
     build_enumerated_factory_problem(
         prototype,
         project,
@@ -2224,8 +2199,8 @@ pub(crate) fn build_enumerated_factory_problem(
     game: &GameState,
     target: Flow,
     enumeration: &Enumeration,
-    mut origins: Option<&mut Origins<ExpandedVarId, f64>>,
-) -> Result<FactoryProblem, RuntimeError> {
+    mut origins: Option<&mut Origins<()>>,
+) -> Result<PhysicalProblem<DualVar>, RuntimeError> {
     crate::validate::frame_profile(prototype, factory, false)?;
     let sources = factory_source_prices(prototype, factory)?;
     let mut problem = factory.balances(project.settings.solver, target, sources)?;
@@ -2239,7 +2214,7 @@ pub(crate) fn build_enumerated_factory_problem(
             let flow_id = ExpandedVarId::Mechanic(id);
             fuel.note(prototype, flow_id, mechanism);
             if let Some(rows) = origins.as_deref_mut() {
-                rows.machines.insert(flow_id, cost);
+                rows.machines.insert(id, ((), cost));
             }
             problem
                 .flows
@@ -2248,14 +2223,12 @@ pub(crate) fn build_enumerated_factory_problem(
         },
     )?;
 
-    let mut next = 0..;
     let routing = routing::with_conversions(
         prototype,
         &mut problem,
         fuel,
         std::iter::empty(),
         origins.map(|o| &mut o.transfers),
-        || ExpandedVarId::Conversion(next.next().unwrap()),
     )?;
 
     Ok((problem, routing))
@@ -2263,61 +2236,19 @@ pub(crate) fn build_enumerated_factory_problem(
 
 fn factory_result(
     solution: ProductionSolution<DualVar, ExpandedVarId>,
-    origins: &Origins<ExpandedVarId, f64>,
+    origins: &Origins<()>,
     project_id: ProjectId,
     factory_id: FactoryId,
     solver: metatorio_solver::LpSolver,
-    mut receipts: combustion::Receipts,
+    receipts: combustion::Receipts,
 ) -> SolveResult {
-    match solution {
-        ProductionSolution::Solved {
-            prim,
-            sum,
-            cost,
-            report,
-            purchases,
-            disposals,
-            open_inputs,
-        } => SolveResult {
-            revision: 0,
-            project: project_id,
-            factory: factory_id,
-            report: origins.diagnostics(report, &prim, purchases, disposals, open_inputs),
-            status: SolveStatus::Solved {
-                cost,
-                mechanics: prim
-                    .into_iter()
-                    .filter_map(|(id, amount)| {
-                        let mechanic = id.mechanic()?;
-                        Some(receipts.load(mechanic, amount, origins.machines[&id]))
-                    })
-                    .collect(),
-                flows: sum
-                    .into_iter()
-                    .map(|(flow, amount)| FlowBalance { flow, amount })
-                    .collect(),
-            },
-        },
-        ProductionSolution::NotSolved {
-            reason,
-            no_provider,
-            no_consumer,
-            description,
-        } => SolveResult {
-            revision: 0,
-            project: project_id,
-            factory: factory_id,
-            report: SolveDiagnostics {
-                solver,
-                ..SolveDiagnostics::default()
-            },
-            status: SolveStatus::NotSolved {
-                reason,
-                no_provider,
-                no_consumer,
-                description,
-            },
-        },
+    let (status, report) = origins.result(solution, solver, receipts, |_, load| load);
+    SolveResult {
+        revision: 0,
+        project: project_id,
+        factory: factory_id,
+        status,
+        report,
     }
 }
 

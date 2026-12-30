@@ -329,19 +329,17 @@ pub(crate) fn solve_factory_columns(
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
     let columns = |rows: &[LocalActivity]| {
-        let mut problem = plan.problem(rows);
-        let routing =
-            crate::solve::routing::candidates(store, rows, price_emissions, &mut problem)?;
-        Ok::<_, Failure<DualVar>>((problem, routing))
+        plan.candidates(
+            rows,
+            &crate::auto_plan::Enumeration::Physical,
+            price_emissions,
+        )
     };
     let (mut seed_problem, routing) = columns(&active_mechanics)?;
     if routing.ambiguous() {
         return Ok(None);
     }
-    let conversions =
-        crate::solve::support::ConversionSupport::collect(&seed_problem, &routing, |id| {
-            id.mechanic().is_some()
-        })
+    let conversions = crate::solve::support::ConversionSupport::collect(&seed_problem, &routing)
         .map_err(Failure::invalid)?;
     drop(routing);
     if budgets.is_empty() {
@@ -432,11 +430,9 @@ pub(crate) fn solve_factory_columns(
             return Err(gaps.infeasible(&stats.planning_notices));
         };
         let (mut used, witnesses) = conversions
-            .select(
-                &primal_flows,
-                |id| id.mechanic(),
-                |id| crate::solve::support::local_candidate(&active_mechanics, id).cloned(),
-            )
+            .select(&primal_flows, |id| {
+                crate::solve::support::local_candidate(&active_mechanics, id).cloned()
+            })
             .map_err(Failure::backend)?;
         let expected = crate::solve::support::Expected {
             cost,
@@ -662,7 +658,6 @@ pub(crate) fn plan_universe_selected(
     mut on_solving: impl FnMut(usize, usize),
 ) -> ColumnAttempt<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
     use crate::document::UniverseMechanicEntry;
-    use crate::universe::UniverseVarId;
     use metatorio_core::{LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location};
 
     let (store, effective, universe_doc, accessibility) = inputs.parts();
@@ -690,8 +685,7 @@ pub(crate) fn plan_universe_selected(
         .map_err(Failure::unsupported)?;
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut loc_pricings: Vec<LocationPricing> = Vec::with_capacity(locations.len());
-    let mut mechanic_to_group: std::collections::HashMap<MechanicId, (usize, usize)> =
-        std::collections::HashMap::new();
+    let mut seed_links = Vec::new();
     let mut next_mechanic = 1u64;
     let mut cache = pricing::EffectCache::default();
     let mut raw_full_candidates = 0usize;
@@ -753,11 +747,10 @@ pub(crate) fn plan_universe_selected(
 
         if !groups.is_empty() {
             let loc_idx = loc_pricings.len();
-            for (seed_idx, group_idx) in recipe_seed_links {
-                mechanic_to_group.insert(
-                    MechanicId(base_mechanic_id + seed_idx as u64),
-                    (loc_idx, group_idx),
-                );
+            if budgets.is_empty() {
+                seed_links.extend(recipe_seed_links.into_iter().map(|(seed, group)| {
+                    (MechanicId(base_mechanic_id + seed as u64), (loc_idx, group))
+                }));
             }
             loc_pricings.push(LocationPricing {
                 location: location.clone(),
@@ -806,15 +799,11 @@ pub(crate) fn plan_universe_selected(
         )
         .map_err(Failure::from)
     };
-    let (mut seed_problem, mut var_to_mechanic, mut next_var_id, routing) =
-        columns(&temp, &transport_pool)?;
+    let (mut seed_problem, routing) = columns(&temp, &transport_pool)?;
     if routing.ambiguous() {
         return Ok(None);
     }
-    let conversions =
-        crate::solve::support::ConversionSupport::collect(&seed_problem, &routing, |id| {
-            var_to_mechanic.contains_key(id)
-        })
+    let conversions = crate::solve::support::ConversionSupport::collect(&seed_problem, &routing)
         .map_err(Failure::invalid)?;
     drop(routing);
     let mut active_entries = temp.mechanics;
@@ -826,8 +815,7 @@ pub(crate) fn plan_universe_selected(
             &mut seed_problem,
             &mut loc_pricings,
             &active_entries,
-            &var_to_mechanic,
-            &mechanic_to_group,
+            seed_links,
             &transport_pool,
         );
     }
@@ -867,14 +855,11 @@ pub(crate) fn plan_universe_selected(
         budgets,
         &seed_problem,
         |var| {
-            var_to_mechanic
-                .get(var)
+            var.mechanic()
                 .map(|id| {
-                    let entry = active_entries
-                        .get(id.0 as usize - 1)
-                        .filter(|e| e.id == *id)
-                        .ok_or_else(|| "宇宙种子列缺少配置".to_string())?;
-                    Ok(Origin::Universe(&entry.mechanic))
+                    crate::solve::support::located_candidate(&active_entries, id)
+                        .map(Origin::Universe)
+                        .map_err(|e| e.to_string())
                 })
                 .transpose()
         },
@@ -978,7 +963,7 @@ pub(crate) fn plan_universe_selected(
                     let used = primal_flows
                         .iter()
                         .filter(|&(_, &amount)| amount > 0.0)
-                        .filter_map(|(var, _)| var_to_mechanic.get(var))
+                        .filter_map(|(var, _)| var.mechanic())
                         .map(|id| &active_entries[id.0 as usize - 1].mechanic);
                     select_local_columns(&mut local_w, batch_size, &loc_pricings, used);
                     let trans_batch = batch_size.max(MIN_ROUTE_BATCH);
@@ -1007,8 +992,7 @@ pub(crate) fn plan_universe_selected(
                     location: lp.location.clone(),
                     mechanic: mech,
                 });
-                let var_id = UniverseVarId(next_var_id);
-                next_var_id += 1;
+                let var_id = ExpandedVarId::Mechanic(mech_id);
                 quote.append(
                     master,
                     var_id,
@@ -1021,7 +1005,6 @@ pub(crate) fn plan_universe_selected(
                     enabled: true,
                     mechanic,
                 });
-                var_to_mechanic.insert(var_id, mech_id);
             }
             for (cargo, _) in routes {
                 crate::solve::check_solve_cancelled()?;
@@ -1044,9 +1027,7 @@ pub(crate) fn plan_universe_selected(
                     enabled: true,
                     mechanic: LocatedMechanic::Cargo(cargo),
                 });
-                let var_id = UniverseVarId(next_var_id);
-                next_var_id += 1;
-                var_to_mechanic.insert(var_id, mech_id);
+                let var_id = ExpandedVarId::Mechanic(mech_id);
                 master
                     .add_flow_with_side_rows(var_id, flow, cost, &transport_side)
                     .map_err(|e| Failure::assembly("追加运输列失败", e))?;
@@ -1084,7 +1065,6 @@ pub(crate) fn plan_universe_selected(
         } = result.state
         else {
             drop(master);
-            drop(var_to_mechanic);
             temp.mechanics = active_entries;
             let problem = columns(&temp, &transport_pool)?.0;
             let mut gaps = failure::Gaps::of(problem, &result.material)?;
@@ -1099,17 +1079,12 @@ pub(crate) fn plan_universe_selected(
         };
         stats.candidate_cols = master
             .flow_ids()
-            .filter(|id| var_to_mechanic.contains_key(*id))
+            .filter(|id| id.mechanic().is_some())
             .count();
         let (selected, witnesses) = conversions
-            .select(
-                &primal_flows,
-                |id| var_to_mechanic.get(id).copied(),
-                |id| {
-                    crate::solve::support::located_candidate(&active_entries, id)
-                        .map(|row| (id, row))
-                },
-            )
+            .select(&primal_flows, |id| {
+                crate::solve::support::located_candidate(&active_entries, id).map(|row| (id, row))
+            })
             .map_err(Failure::backend)?;
         let selected: HashSet<_> = selected.into_iter().map(|(id, _)| id).collect();
         // Retained rows and conversion witnesses can be
@@ -1152,7 +1127,7 @@ pub(crate) fn plan_universe_selected(
         let alternatives = master
             .zero_reduced_cost_flows()
             .iter()
-            .filter_map(|id| var_to_mechanic.get(id).copied());
+            .filter_map(|id| id.mechanic());
         let used = match verify_universe_support(
             inputs,
             &active_entries,

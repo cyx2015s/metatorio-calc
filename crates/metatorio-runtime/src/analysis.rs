@@ -20,11 +20,12 @@ pub use pricing::{
 };
 pub use quotes::{QuoteWindow, RecipeQuotes};
 
+use crate::ExpandedVarId;
 use crate::solve::{SolveSnapshot, UniverseSnapshot, check_solve_cancelled};
 use crate::{FactoryId, MechanicEntry, MechanicId, ProjectId, Runtime, RuntimeError, UniverseId};
 use metatorio_core::{LocalActivity, LocatedMechanic};
 use metatorio_production::analysis::{FrontierOptions, Model};
-use metatorio_solver::{IndexKey, LpSolution, lp_model::ResolutionError};
+use metatorio_solver::{LpSolution, lp_model::ResolutionError};
 use metrics::{Columns, MeasuredGrades};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -498,11 +499,11 @@ impl AnalysisSnapshot {
                         None,
                     )
                 };
-                let (problem, ids, _, routing) = build(doc)?;
+                let (problem, routing) = build(doc)?;
                 let mut report = analyze(
                     snapshot.revision,
                     Model::new(problem).map_err(|e| search.error(e))?,
-                    (Columns::universe(&doc.enabled_by_id()?, &ids), routing),
+                    (Columns::universe(doc), routing),
                     search,
                     &doc.budgets,
                     query,
@@ -512,12 +513,8 @@ impl AnalysisSnapshot {
                     check_solve_cancelled()?;
                     progress(2, 2);
                     let expanded = expanded.as_ref().unwrap();
-                    let (problem, ids, _, _) = build(expanded)?;
-                    pricing::quote_additional(
-                        &mut report,
-                        &problem,
-                        &Columns::universe(&expanded.enabled_by_id()?, &ids),
-                    )?;
+                    let (problem, _) = build(expanded)?;
+                    pricing::quote_additional(&mut report, &problem, &Columns::universe(expanded))?;
                 }
                 Ok(report)
             }
@@ -542,10 +539,10 @@ impl AnalysisSnapshot {
     }
 }
 
-fn analyze<K: Key, R: IndexKey>(
+fn analyze<K: Key>(
     revision: u64,
-    mut model: Model<K, R>,
-    (columns, routing): (Columns<R>, crate::solve::routing::Routing<K, R>),
+    mut model: Model<K, ExpandedVarId>,
+    (columns, routing): (Columns<'_>, crate::solve::routing::Routing<K>),
     mut search: AnalysisSearch<'_>,
     current: &[Budget],
     query: &AnalysisQuery,
@@ -620,13 +617,7 @@ fn analyze<K: Key, R: IndexKey>(
                 .map_err(|e| search.error(e))?;
             let conversions = search
                 .candidates
-                .then(|| {
-                    crate::solve::support::ConversionSupport::collect(
-                        model.data(),
-                        &routing,
-                        |id| columns.0.contains_key(id),
-                    )
-                })
+                .then(|| crate::solve::support::ConversionSupport::collect(model.data(), &routing))
                 .transpose()?;
             let mut previous: Option<(f64, f64)> = None;
             let mut points = Vec::with_capacity(frontier.points.len());
@@ -689,33 +680,30 @@ fn analyze<K: Key, R: IndexKey>(
     })
 }
 
-fn plan_usage<K: Key, R: IndexKey>(
-    model: &Model<K, R>,
-    columns: &Columns<R>,
+fn plan_usage<K: Key>(
+    model: &Model<K, ExpandedVarId>,
+    columns: &Columns<'_>,
     sol: &LpSolution,
-    conversions: Option<&crate::solve::support::ConversionSupport<K, R>>,
+    conversions: Option<&crate::solve::support::ConversionSupport<K>>,
 ) -> Vec<PlanUsage> {
     let conversions = conversions.filter(|c| !c.is_empty());
     let mut covered = std::collections::HashSet::new();
     let mut active_aux = std::collections::HashSet::new();
-    let mut usage = metatorio_solver::AIndexMap::<MechanicId, PlanUsage>::default();
+    let mut usage = Vec::new();
     for (r, amount) in model.activities(sol) {
         if amount <= 0. {
             continue;
         }
-        if let Some(&(id, origin)) = columns.0.get(r) {
+        if let Some((id, origin)) = columns.get(r) {
             if conversions.is_some() {
                 covered.extend(model.data().flows[r].coefficients.keys());
             }
-            usage
-                .entry(id)
-                .or_insert_with(|| PlanUsage {
-                    id,
-                    column: origin.owned(),
-                    reception: None,
-                    amount: 0.,
-                })
-                .amount += amount;
+            usage.push(PlanUsage {
+                id,
+                column: origin.owned(),
+                reception: None,
+                amount,
+            });
         } else if conversions.is_some() {
             active_aux.insert(r);
         }
@@ -727,9 +715,9 @@ fn plan_usage<K: Key, R: IndexKey>(
         .flat_map(|c| c.needed(|id| active_aux.contains(id)))
     {
         if !covered.contains(grade) {
-            let (id, origin) = columns.0[witness];
+            let (id, origin) = columns.get(witness).expect("physical conversion witness");
             covered.extend(model.data().flows[witness].coefficients.keys());
-            usage.entry(id).or_insert_with(|| PlanUsage {
+            usage.push(PlanUsage {
                 id,
                 column: origin.owned(),
                 reception: None,
@@ -737,5 +725,5 @@ fn plan_usage<K: Key, R: IndexKey>(
             });
         }
     }
-    usage.into_values().collect()
+    usage
 }

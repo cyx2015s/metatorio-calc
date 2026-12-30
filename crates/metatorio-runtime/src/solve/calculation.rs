@@ -6,48 +6,49 @@ use crate::{
     FlowTarget, TargetExpression, UniverseId, UniverseSolveResult,
     analysis::AnalysisScope,
     state::read::ReadScope,
-    universe::{self, UniverseInputs, UniverseVarId, VarOrigin},
+    universe::{self, UniverseInputs},
 };
 use metatorio_core::LocatedDualVar;
 use metatorio_production::PreparedTargets;
 use metatorio_solver::EditSession;
+use metatorio_solver::IndexKey;
 use std::borrow::Cow;
 
-type FactoryTemplate = Template<FactoryFrame, DualVar, ExpandedVarId, f64>;
-type UniverseTemplate = Template<UniverseFrame, LocatedDualVar, UniverseVarId, VarOrigin>;
+type FactoryTemplate = Template<FactoryFrame, DualVar, ()>;
+type UniverseTemplate = Template<UniverseFrame, LocatedDualVar, metatorio_core::Location>;
 type Slot<T> = Mutex<Option<Arc<T>>>;
 pub(super) type FactorySlot = Slot<FactoryTemplate>;
 pub(super) type UniverseSlot = Slot<UniverseTemplate>;
-type FactoryInput<'a> = Input<'a, FactoryFrame, DualVar, ExpandedVarId, f64>;
-type UniverseInput<'a> = Input<'a, UniverseFrame, LocatedDualVar, UniverseVarId, VarOrigin>;
+type FactoryInput<'a> = Input<'a, FactoryFrame, DualVar, ()>;
+type UniverseInput<'a> = Input<'a, UniverseFrame, LocatedDualVar, metatorio_core::Location>;
 
 // One immutable template per scope kind and Runtime, never per project
 // or history frame. Do not retain a ProjectSnapshot here: it owns the slots.
 #[derive(Debug)]
-pub(super) struct Template<D, F: IndexKey, V: IndexKey, O> {
+pub(super) struct Template<D, F: IndexKey, Site> {
     store: std::sync::Weak<PrototypeStore>,
     game: GameState,
     table: D,
     merged: Option<inputs::MergeOrder>,
     costs: crate::document::OrbitalTransportCosts,
     solver: metatorio_solver::LpSolver,
-    lp: PreparedTargets<F, V>,
-    origins: Origins<V, O>,
+    lp: PreparedTargets<F, ExpandedVarId>,
+    origins: Origins<Site>,
 }
 
 #[derive(Clone)]
-enum Input<'a, D: Clone, F: IndexKey, V: IndexKey, O> {
+enum Input<'a, D: Clone, F: IndexKey, Site> {
     Full(Cow<'a, D>),
     Targets {
-        base: Arc<Template<D, F, V, O>>,
+        base: Arc<Template<D, F, Site>>,
         values: Vec<f64>,
     },
 }
 
-impl<D: Clone, F: IndexKey, V: IndexKey, O> Input<'_, D, F, V, O> {
+impl<D: Clone, F: IndexKey, Site> Input<'_, D, F, Site> {
     fn bind(
         inputs: &ProjectSnapshot,
-        slot: &Slot<Template<D, F, V, O>>,
+        slot: &Slot<Template<D, F, Site>>,
         read: impl FnOnce(&D) -> Option<Vec<f64>>,
     ) -> Option<Self> {
         let base = slot.lock().ok()?.clone()?;
@@ -86,15 +87,15 @@ fn restore<F>(
     }
 }
 
-impl<D, F: IndexKey, V: IndexKey, O> Template<D, F, V, O> {
+impl<D, F: IndexKey, Site> Template<D, F, Site> {
     fn install(
         slot: &Slot<Self>,
         inputs: &ProjectSnapshot,
         game: GameState,
         table: D,
         merged: Option<inputs::MergeOrder>,
-        lp: PreparedTargets<F, V>,
-        origins: Origins<V, O>,
+        lp: PreparedTargets<F, ExpandedVarId>,
+        origins: Origins<Site>,
     ) {
         let next = Arc::new(Self {
             store: Arc::downgrade(&inputs.store),
@@ -114,7 +115,7 @@ impl<D, F: IndexKey, V: IndexKey, O> Template<D, F, V, O> {
         game: &GameState,
         values: &[f64],
         session: &EditSession,
-    ) -> Result<Option<ProductionSolution<F, V>>, RuntimeError> {
+    ) -> Result<Option<ProductionSolution<F, ExpandedVarId>>, RuntimeError> {
         if self.game != *game {
             return Ok(None);
         }
@@ -300,7 +301,7 @@ fn solve_cold(
     // Planning checks the eligible prototypes as a set, including candidates
     // that could not be enumerated. A failed replay only checks active rows.
     let replay = witnesses.is_none();
-    let finish = |solution, costs: &Origins<_, _>, receipts| {
+    let finish = |solution, costs: &Origins<_>, receipts| {
         let mut result = factory_result(
             solution,
             costs,
@@ -335,9 +336,7 @@ fn solve_cold(
     )?;
     let conversions = witnesses
         .as_ref()
-        .map(|_| {
-            support::ConversionSupport::collect(&problem, &routing, |id| id.mechanic().is_some())
-        })
+        .map(|_| support::ConversionSupport::collect(&problem, &routing))
         .transpose()?;
     check_solve_cancelled()?;
     let mut prepared = None;
@@ -357,7 +356,7 @@ fn solve_cold(
     {
         witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));
     }
-    let receipts = routing.decode_local(&mut solution)?;
+    let receipts = routing.decode(&mut solution)?;
     let mut result = finish(solution, &origins, receipts);
     result.report.budgets = budgets;
     if let (Some(slot), Some(lp)) = (templates, prepared) {

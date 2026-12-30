@@ -16,7 +16,6 @@ use metatorio_solver::{AIndexMap, AIndexSet, IndexKey};
 use super::pricing::{PricingGroup, pricing_group_io};
 use super::{CargoRoutes, LocationPricing};
 use crate::solve::ExpandedVarId;
-use crate::universe::UniverseVarId;
 use metatorio_core::Transport;
 
 pub(super) fn prune_single_factory_backward_cone(
@@ -32,7 +31,7 @@ pub(super) fn prune_single_factory_backward_cone(
 }
 
 pub(super) fn prune_universe_backward_cone(
-    problem: &mut BalanceModel<LocatedDualVar, UniverseVarId>,
+    problem: &mut BalanceModel<LocatedDualVar, ExpandedVarId>,
     locations: &mut [LocationPricing],
     transport: &mut CargoRoutes,
     store: &PrototypeStore,

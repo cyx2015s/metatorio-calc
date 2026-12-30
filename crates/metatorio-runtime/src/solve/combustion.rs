@@ -9,13 +9,13 @@
 //! a favorable multiplier or a real fuel from losing an unfavorable one.
 //! One row per (site, categories, ash, emissions vector), not per machine ×
 //! item × quality. Each real activity retains its cost, identity and energy.
-use super::{FuelDraw, MechanicId, RuntimeError};
+use super::{ExpandedVarId, FuelDraw, MechanicId, RuntimeError};
 use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, LocalActivity};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_factorio_output::FlowChannel;
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
-use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
+use metatorio_solver::{AIndexMap, Sparse as Flow};
 use std::collections::HashMap;
 
 pub(crate) const MW: f64 = 1_000_000.;
@@ -89,22 +89,14 @@ pub(crate) fn emission_rates<K: Key>(
 
 /// Only inspect the two kinds of rows with metadata not already present in
 /// the expansion. In particular, don't revisit the catalog per recipe.
-pub(crate) struct Inputs<R> {
-    suppliers: Vec<(R, f64)>,
-    electric: HashMap<R, Vec<(String, f64)>>,
+#[derive(Default)]
+pub(crate) struct Inputs {
+    suppliers: Vec<(ExpandedVarId, f64)>,
+    electric: HashMap<ExpandedVarId, Vec<(String, f64)>>,
 }
 
-impl<R> Default for Inputs<R> {
-    fn default() -> Self {
-        Self {
-            suppliers: Vec::new(),
-            electric: HashMap::new(),
-        }
-    }
-}
-
-impl<R: IndexKey + Copy> Inputs<R> {
-    pub fn note(&mut self, store: &PrototypeStore, id: R, row: &LocalActivity) {
+impl Inputs {
+    pub fn note(&mut self, store: &PrototypeStore, id: ExpandedVarId, row: &LocalActivity) {
         if let Some((_, multiplier)) = metered_supply(store, row) {
             self.suppliers.push((id, multiplier));
         }
@@ -115,11 +107,11 @@ impl<R: IndexKey + Copy> Inputs<R> {
 
     pub fn lower<K: Key>(
         self,
-        problem: &mut BalanceModel<K, R>,
-        mut next: impl FnMut() -> R,
-        routing: &mut super::routing::Routing<K, R>,
-        mut record: Option<&mut Vec<(R, super::conversion::ResourceTransfer)>>,
-    ) -> Result<Routing<K, R>, RuntimeError> {
+        problem: &mut BalanceModel<K, ExpandedVarId>,
+        mut next: impl FnMut() -> ExpandedVarId,
+        routing: &mut super::routing::Routing<K>,
+        mut record: Option<&mut Vec<(ExpandedVarId, super::conversion::ResourceTransfer)>>,
+    ) -> Result<Routing<K>, RuntimeError> {
         let mut result = Routing::default();
         if self.suppliers.is_empty() {
             return Ok(result);
@@ -151,7 +143,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
         };
         // Distinct quality or fuel rows may share exactly the same supply
         // key and multiplier. Keep the original rows for physical replay.
-        let mut supplies = AIndexMap::<(K, u64), Vec<(R, f64)>>::default();
+        let mut supplies = AIndexMap::<(K, u64), Vec<(ExpandedVarId, f64)>>::default();
         // Unavailable candidates have no column. Resolve membership only
         // here, once per metered converter, never per candidate loadout.
         for (id, multiplier) in self.suppliers {
@@ -180,7 +172,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
             return Ok(result);
         }
 
-        let mut loads = AIndexMap::<Load<K>, Vec<(R, f64)>>::default();
+        let mut loads = AIndexMap::<Load<K>, Vec<(ExpandedVarId, f64)>>::default();
         for (i, (&id, spec)) in problem.flows.iter().enumerate() {
             if i.is_multiple_of(4096) {
                 super::check_solve_cancelled()?;
@@ -447,19 +439,19 @@ impl<K> Load<K> {
 /// Map the few metered assignments back to the original rows after the
 /// sparse LP has been consumed. Never store a product of source × load IDs.
 #[derive(Debug)]
-pub(crate) struct Routing<K, R> {
+pub(crate) struct Routing<K> {
     // A quoted recipe can be the first emission-sensitive consumer.
     // Retain the original sparse keys even if no private rows were needed.
-    pub producers: Vec<(R, f64)>,
-    supplies: Vec<Vec<(R, f64)>>,
-    loads: Vec<Vec<(R, f64)>>,
-    draws: Vec<(R, usize, usize)>,
+    pub producers: Vec<(ExpandedVarId, f64)>,
+    supplies: Vec<Vec<(ExpandedVarId, f64)>>,
+    loads: Vec<Vec<(ExpandedVarId, f64)>>,
+    draws: Vec<(ExpandedVarId, usize, usize)>,
     rates: Vec<Vec<(String, f64, f64)>>,
     pub grades: Vec<(K, f64, K)>,
-    neutral: HashMap<K, R>,
+    neutral: HashMap<K, ExpandedVarId>,
 }
 
-impl<K, R> Default for Routing<K, R> {
+impl<K> Default for Routing<K> {
     fn default() -> Self {
         Self {
             producers: vec![],
@@ -473,10 +465,14 @@ impl<K, R> Default for Routing<K, R> {
     }
 }
 
-impl<K: Key, R: IndexKey> Routing<K, R> {
+impl<K: Key> Routing<K> {
     /// Reconstruct the unbound physical recipe for pricing. This is the
     /// same row delivered by the independent paged expansion.
-    pub fn nominal(&self, spec: &FlowSpec<K>, data: &BalanceModel<K, R>) -> Option<FlowSpec<K>> {
+    pub fn nominal(
+        &self,
+        spec: &FlowSpec<K>,
+        data: &BalanceModel<K, ExpandedVarId>,
+    ) -> Option<FlowSpec<K>> {
         if self.grades.is_empty() {
             return None;
         }
@@ -518,15 +514,14 @@ impl Receipts {
     }
 }
 
-impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
+impl<K: Key> Routing<K> {
     pub fn active(&self) -> bool {
         !self.draws.is_empty()
     }
 
     pub fn decode(
         &self,
-        result: &mut ProductionSolution<K, R>,
-        identify: impl Fn(R) -> MechanicId,
+        result: &mut ProductionSolution<K, ExpandedVarId>,
     ) -> Result<Receipts, RuntimeError> {
         let mut receipts = Receipts::default();
         if !self.active() {
@@ -535,7 +530,7 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
         let ProductionSolution::Solved { prim, .. } = result else {
             return Ok(receipts);
         };
-        let remaining = |groups: &[Vec<(R, f64)>]| {
+        let remaining = |groups: &[Vec<(ExpandedVarId, f64)>]| {
             groups
                 .iter()
                 .map(|terms| {
@@ -544,7 +539,8 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
                         .rev()
                         .filter_map(|(id, mw)| {
                             let amount = prim.get(id).copied().unwrap_or_default() * mw;
-                            (amount > 0.).then(|| (identify(*id), amount))
+                            (amount > 0.)
+                                .then(|| (id.mechanic().expect("physical fuel row"), amount))
                         })
                         .collect::<Vec<_>>()
                 })

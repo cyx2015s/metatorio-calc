@@ -25,19 +25,15 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
 
-use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
+use metatorio_production::{FlowSpec, ProductionSolution};
 use metatorio_solver::Sparse as SolverFlow;
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 use crate::document::{ProjectDocument, UniverseDocument};
 use crate::id::{MechanicId, ProjectId, UniverseId};
-use crate::solve::UniverseFrame;
+use crate::solve::{ExpandedVarId, PhysicalProblem, UniverseFrame};
 use crate::solve::{SolveDiagnostics, apply_environment_to_game_state, conversion::Origins};
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct UniverseVarId(pub u64);
 
 pub use metatorio_factorio_output::LocatedMechanicSolution;
 
@@ -54,13 +50,6 @@ pub struct UniverseSolveResult {
     pub universe: UniverseId,
     pub status: UniverseSolveStatus,
     pub report: SolveDiagnostics,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct VarOrigin {
-    mechanic: MechanicId,
-    location: Location,
-    cost: f64,
 }
 
 pub(crate) fn environment_for(location: &Location) -> (Option<&str>, Option<&str>) {
@@ -191,13 +180,6 @@ fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
     UniversePreview { mechanics, sources }
 }
 
-type UniverseProblem = (
-    BalanceModel<LocatedDualVar, UniverseVarId>,
-    HashMap<UniverseVarId, MechanicId>,
-    u64,
-    crate::solve::routing::Routing<LocatedDualVar, UniverseVarId>,
-);
-
 /// Expand only the supplied rows, reusing each site's environment. Both
 /// complete problems and physical quote windows retain the original IDs.
 pub(crate) fn visit_universe_columns(
@@ -281,8 +263,8 @@ pub(crate) fn build_universe_problem<'a>(
     metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
     enumeration: &crate::auto_plan::Enumeration,
     restricted: Option<RestrictedSites<'_>>,
-    mut origins: Option<&mut Origins<UniverseVarId, VarOrigin>>,
-) -> Result<UniverseProblem, crate::RuntimeError> {
+    mut origins: Option<&mut Origins<Location>>,
+) -> Result<PhysicalProblem<LocatedDualVar>, crate::RuntimeError> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
     crate::validate::frame_profile(store, universe, false)?;
@@ -294,8 +276,6 @@ pub(crate) fn build_universe_problem<'a>(
     )?;
     let mut problem =
         universe.balances(project.settings.solver, universe.direct_targets(), sources)?;
-    let mut var_to_mechanic: HashMap<UniverseVarId, MechanicId> = HashMap::new();
-    let mut next_id = 0u64;
     let mut fuel = crate::solve::combustion::Inputs::default();
 
     visit_universe_columns(
@@ -303,7 +283,7 @@ pub(crate) fn build_universe_problem<'a>(
         &universe.mechanics,
         enumeration,
         |mechanic, row, flow, cost| {
-            let id = UniverseVarId(next_id);
+            let id = ExpandedVarId::Mechanic(mechanic);
             if let LocatedMechanic::Local(local) = row
                 && restricted
                     .as_ref()
@@ -311,28 +291,24 @@ pub(crate) fn build_universe_problem<'a>(
             {
                 fuel.note(store, id, &local.mechanic);
             }
-            next_id += 1;
-            problem.flows.insert(id, FlowSpec::variable(flow, cost));
-            var_to_mechanic.insert(id, mechanic);
+            if problem
+                .flows
+                .insert(id, FlowSpec::variable(flow, cost))
+                .is_some()
+            {
+                return Err(crate::RuntimeError::InvalidValue(format!(
+                    "重复的工序编号 #{}",
+                    mechanic.0
+                )));
+            }
             if let Some(rows) = origins.as_deref_mut() {
-                rows.machines.insert(
-                    id,
-                    VarOrigin {
-                        mechanic,
-                        location: row.location().clone(),
-                        cost,
-                    },
-                );
+                rows.machines
+                    .insert(mechanic, (row.location().clone(), cost));
             }
             Ok(())
         },
     )?;
 
-    let allocate = || {
-        let id = UniverseVarId(next_id);
-        next_id += 1;
-        id
-    };
     let freight = restricted
         .filter(|_| matches!(inputs.lifts(), crate::solve::rockets::Lifts::Graded(_)))
         .into_iter()
@@ -344,9 +320,8 @@ pub(crate) fn build_universe_problem<'a>(
         fuel,
         freight,
         origins.map(|o| &mut o.transfers),
-        allocate,
     )?;
-    Ok((problem, var_to_mechanic, next_id, routing))
+    Ok((problem, routing))
 }
 
 /// A probe must keep the original snapshot's effective settings. Adding or
@@ -360,8 +335,8 @@ pub(crate) fn solve_universe_probe(
 
 pub(crate) struct PreparedUniverse {
     pub direct: usize,
-    pub origins: Origins<UniverseVarId, VarOrigin>,
-    pub lp: metatorio_production::PreparedTargets<LocatedDualVar, UniverseVarId>,
+    pub origins: Origins<Location>,
+    pub lp: metatorio_production::PreparedTargets<LocatedDualVar, ExpandedVarId>,
 }
 
 /// Only a fixed, manual solve may publish a reusable numeric template.
@@ -389,7 +364,7 @@ pub(crate) fn solve_universe_inner(
     crate::solve::check_solve_cancelled()?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)?;
     let mut origins = Origins::default();
-    let (problem, mapping, _, routing) = build_universe_problem(
+    let (problem, routing) = build_universe_problem(
         inputs,
         universe,
         universe.budgets.iter().map(|b| &b.metric),
@@ -399,13 +374,8 @@ pub(crate) fn solve_universe_inner(
     )?;
     let conversions = witnesses
         .as_ref()
-        .map(|_| {
-            crate::solve::support::ConversionSupport::collect(&problem, &routing, |id| {
-                mapping.contains_key(id)
-            })
-        })
+        .map(|_| crate::solve::support::ConversionSupport::collect(&problem, &routing))
         .transpose()?;
-    let entries = universe.enabled_by_id()?;
     crate::solve::check_solve_cancelled()?;
     // Explicit fuel outlets can change sign with the target. Keep the
     // entire physical expansion and routing step for those rows.
@@ -420,9 +390,7 @@ pub(crate) fn solve_universe_inner(
     } else {
         crate::analysis::solve_universe_budgets(
             problem,
-            &universe.budgets,
-            &entries,
-            &mapping,
+            universe,
             &routing.exclusive,
             session,
             |_| {},
@@ -430,7 +398,7 @@ pub(crate) fn solve_universe_inner(
     };
     crate::solve::check_solve_cancelled()?;
 
-    let receipts = routing.decode(&mut solution, |id| mapping[&id])?;
+    let receipts = routing.decode(&mut solution)?;
     if witnesses.is_none()
         && let ProductionSolution::NotSolved { description, .. } = &mut solution
     {
@@ -446,7 +414,7 @@ pub(crate) fn solve_universe_inner(
     if let (Some(conversions), Some(witnesses), ProductionSolution::Solved { prim, .. }) =
         (conversions, witnesses, &solution)
     {
-        witnesses.extend(conversions.active(prim).map(|id| mapping[id]));
+        witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));
     }
     let mut result = universe_result(
         solution,
@@ -470,86 +438,28 @@ pub(crate) fn solve_universe_inner(
 }
 
 pub(crate) fn universe_result(
-    solution: ProductionSolution<LocatedDualVar, UniverseVarId>,
-    origins: &Origins<UniverseVarId, VarOrigin>,
+    solution: ProductionSolution<LocatedDualVar, ExpandedVarId>,
+    origins: &Origins<Location>,
     project: ProjectId,
     universe: UniverseId,
     solver: metatorio_solver::LpSolver,
-    mut receipts: crate::solve::combustion::Receipts,
+    receipts: crate::solve::combustion::Receipts,
 ) -> UniverseSolveResult {
-    let (prim, flow_totals, report, cost) = match solution {
-        ProductionSolution::Solved {
-            prim,
-            sum,
-            report,
-            cost,
-            purchases,
-            disposals,
-            open_inputs,
-        } => {
-            let report = origins.diagnostics(report, &prim, purchases, disposals, open_inputs);
-            (prim, sum, report, cost)
+    let (status, report) = origins.result(solution, solver, receipts, |site, load| {
+        LocatedMechanicSolution {
+            location: site.clone(),
+            load,
         }
-        ProductionSolution::NotSolved {
-            reason,
-            no_provider,
-            no_consumer,
-            description,
-        } => {
-            return UniverseSolveResult {
-                revision: 0,
-                project,
-                universe,
-                status: UniverseSolveStatus::NotSolved {
-                    reason,
-                    description,
-                    no_provider,
-                    no_consumer,
-                },
-                report: SolveDiagnostics {
-                    solver,
-                    ..SolveDiagnostics::default()
-                },
-            };
-        }
-    };
-
-    // Preserve first occurrence in the solver's ordered columns. Iterating
-    // a HashMap here reshuffled deliveries on each read of one snapshot.
-    let mut mechanic_amounts: metatorio_core::AIndexMap<MechanicId, (Location, f64, f64)> =
-        Default::default();
-    for (id, value) in &prim {
-        if let Some(origin) = origins.machines.get(id) {
-            let entry = mechanic_amounts
-                .entry(origin.mechanic)
-                .or_insert_with(|| (origin.location.clone(), 0.0, origin.cost));
-            entry.1 += value;
-        }
-    }
-
+    });
     UniverseSolveResult {
         revision: 0,
         project,
         universe,
-        status: UniverseSolveStatus::Solved {
-            cost,
-            flows: flow_totals
-                .into_iter()
-                .map(|(flow, amount)| LocatedFlow { flow, amount })
-                .collect(),
-            mechanics: mechanic_amounts
-                .into_iter()
-                .map(
-                    |(mechanic, (location, amount, cost))| LocatedMechanicSolution {
-                        location,
-                        load: receipts.load(mechanic, amount, cost),
-                    },
-                )
-                .collect(),
-        },
+        status,
         report,
     }
 }
+
 #[cfg(test)]
 pub(crate) mod tests {
     pub(crate) fn mount(

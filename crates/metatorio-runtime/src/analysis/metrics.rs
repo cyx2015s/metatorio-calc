@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
 use super::{BudgetUsage, Measure, PlanColumn, RuntimeError, analysis_error};
-use crate::{ExpandedVarId, FactoryFrame, MechanicId, universe::UniverseVarId};
+use crate::{ExpandedVarId, FactoryFrame, MechanicId, UniverseFrame};
 
 use crate::flow::{FlowKey as Key, Resource};
 
@@ -495,44 +495,39 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-pub(super) struct Columns<'a, R>(pub HashMap<R, (MechanicId, Origin<'a>)>);
+pub(super) struct Columns<'a>(HashMap<MechanicId, Origin<'a>>);
 
-impl<'a> Columns<'a, ExpandedVarId> {
-    pub fn factory(doc: &'a FactoryFrame) -> Self {
+impl<'a> Columns<'a> {
+    fn rows<M>(rows: &'a [crate::MechanicEntry<M>], origin: impl Fn(&'a M) -> Origin<'a>) -> Self {
         Self(
-            doc.mechanics
-                .iter()
-                .filter(|m| m.enabled)
-                .map(|e| {
-                    (
-                        ExpandedVarId::Mechanic(e.id),
-                        (e.id, Origin::Factory(&e.mechanic)),
-                    )
-                })
+            rows.iter()
+                .filter(|row| row.enabled)
+                .map(|row| (row.id, origin(&row.mechanic)))
                 .collect(),
         )
     }
-}
-impl<'a> Columns<'a, UniverseVarId> {
-    pub fn universe(
-        by_id: &HashMap<MechanicId, &'a LocatedMechanic>,
-        ids: &HashMap<UniverseVarId, MechanicId>,
-    ) -> Self {
-        Self(
-            ids.iter()
-                .map(|(&var, &id)| (var, (id, Origin::Universe(by_id[&id]))))
-                .collect(),
-        )
+
+    pub fn factory(doc: &'a FactoryFrame) -> Self {
+        Self::rows(&doc.mechanics, Origin::Factory)
+    }
+
+    pub fn universe(doc: &'a UniverseFrame) -> Self {
+        Self::rows(&doc.mechanics, Origin::Universe)
+    }
+
+    pub fn get(&self, column: &ExpandedVarId) -> Option<(MechanicId, Origin<'a>)> {
+        let id = column.mechanic()?;
+        Some((id, self.0[&id]))
     }
 }
 pub(super) use metatorio_production::analysis::LimitRows as BudgetRows;
 
-type BudgetSolution<K, R> = (ProductionSolution<K, R>, Vec<BudgetUsage>);
+type BudgetSolution<K> = (ProductionSolution<K, ExpandedVarId>, Vec<BudgetUsage>);
 
-impl<R: IndexKey> Columns<'_, R> {
+impl Columns<'_> {
     pub fn metric<K: Key>(
         &self,
-        model: &Model<K, R>,
+        model: &Model<K, ExpandedVarId>,
         kind: &Indicator,
     ) -> Result<Metric, RuntimeError> {
         self.project_metric(model, kind, |id| Some(id))
@@ -542,7 +537,7 @@ impl<R: IndexKey> Columns<'_, R> {
         &self,
         model: &Model<K, C>,
         kind: &Indicator,
-        native: impl Fn(&C) -> Option<&R>,
+        native: impl Fn(&C) -> Option<&ExpandedVarId>,
     ) -> Result<Metric, RuntimeError> {
         if *kind == Indicator::Cost {
             return Ok(model.cost());
@@ -559,8 +554,8 @@ impl<R: IndexKey> Columns<'_, R> {
                 let origin = match native(id) {
                     // Native conversions are internal bookkeeping. A boundary
                     // column, in contrast, has physical flows but no machine.
-                    Some(key) => match self.0.get(key) {
-                        Some(&(_, origin)) => Some(origin),
+                    Some(key) => match self.get(key) {
+                        Some((_, origin)) => Some(origin),
                         None => {
                             // The physical energy has already been charged on
                             // the burner and the item converter. Only their
@@ -599,7 +594,7 @@ impl<R: IndexKey> Columns<'_, R> {
 
     pub fn constrain<K: Key>(
         &self,
-        model: &mut Model<K, R>,
+        model: &mut Model<K, ExpandedVarId>,
         budgets: &[Budget],
     ) -> Result<Vec<BudgetRows>, RuntimeError> {
         self.constrain_projected(model, budgets, |id| Some(id))
@@ -609,7 +604,7 @@ impl<R: IndexKey> Columns<'_, R> {
         &self,
         model: &mut Model<K, C>,
         budgets: &[Budget],
-        native: impl Fn(&C) -> Option<&R>,
+        native: impl Fn(&C) -> Option<&ExpandedVarId>,
     ) -> Result<Vec<BudgetRows>, RuntimeError> {
         Budget::validate_all(budgets)?;
         let mut limits = Vec::with_capacity(budgets.len());
@@ -635,12 +630,12 @@ impl<R: IndexKey> Columns<'_, R> {
 
     fn solve<K: Key>(
         &self,
-        problem: BalanceModel<K, R>,
+        problem: BalanceModel<K, ExpandedVarId>,
         budgets: &[Budget],
-        pairs: &[[R; 2]],
+        pairs: &[[ExpandedVarId; 2]],
         session: Option<&EditSession>,
         mut progress: impl FnMut(ProblemSize),
-    ) -> Result<BudgetSolution<K, R>, RuntimeError> {
+    ) -> Result<BudgetSolution<K>, RuntimeError> {
         let mut model = Model::new(problem).map_err(analysis_error)?;
         let metrics = self.constrain(&mut model, budgets)?;
         progress(model.size());
@@ -675,7 +670,7 @@ pub(crate) fn solve_factory_budgets(
     doc: &FactoryFrame,
     pairs: &[[ExpandedVarId; 2]],
     session: Option<&EditSession>,
-) -> Result<BudgetSolution<DualVar, ExpandedVarId>, RuntimeError> {
+) -> Result<BudgetSolution<DualVar>, RuntimeError> {
     Columns::factory(doc).solve(problem, &doc.budgets, pairs, session, |_| {})
 }
 
@@ -692,7 +687,7 @@ pub(crate) fn solve_candidate_budgets(
             .enumerate()
             .map(|(i, m)| {
                 let id = MechanicId(i as u64);
-                (ExpandedVarId::Mechanic(id), (id, Origin::Factory(m)))
+                (id, Origin::Factory(m))
             })
             .collect(),
     );
@@ -701,13 +696,11 @@ pub(crate) fn solve_candidate_budgets(
 }
 
 pub(crate) fn solve_universe_budgets(
-    problem: BalanceModel<LocatedDualVar, UniverseVarId>,
-    budgets: &[Budget],
-    by_id: &HashMap<MechanicId, &LocatedMechanic>,
-    ids: &HashMap<UniverseVarId, MechanicId>,
-    pairs: &[[UniverseVarId; 2]],
+    problem: BalanceModel<LocatedDualVar, ExpandedVarId>,
+    doc: &UniverseFrame,
+    pairs: &[[ExpandedVarId; 2]],
     session: Option<&EditSession>,
     progress: impl FnMut(ProblemSize),
-) -> Result<BudgetSolution<LocatedDualVar, UniverseVarId>, RuntimeError> {
-    Columns::universe(by_id, ids).solve(problem, budgets, pairs, session, progress)
+) -> Result<BudgetSolution<LocatedDualVar>, RuntimeError> {
+    Columns::universe(doc).solve(problem, &doc.budgets, pairs, session, progress)
 }

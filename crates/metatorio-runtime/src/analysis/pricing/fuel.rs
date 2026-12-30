@@ -41,9 +41,9 @@ impl Bid {
 /// feed it. Test direct impossibility for every idle item in a single pass,
 /// skipped entirely when purchases/exports already witness these sides.
 /// This is a local dual quote, not a reachability proof for whole cycles.
-fn missing_sides<'a, K: Key, R: IndexKey>(
-    problem: &'a BalanceModel<K, R>,
-    converters: &[(&R, f64)],
+fn missing_sides<'a, K: Key>(
+    problem: &'a BalanceModel<K, ExpandedVarId>,
+    converters: &[(&ExpandedVarId, f64)],
 ) -> Result<HashSet<(&'a K, bool)>, RuntimeError> {
     let mut needed = HashSet::new();
     for &(id, amount) in converters {
@@ -77,12 +77,12 @@ fn missing_sides<'a, K: Key, R: IndexKey>(
 
 /// One offer per (location, categories, ash, multiplier), frozen once
 /// rather than rescanned per recipe or page. Keep the original sparse IDs.
-pub(super) fn offers<K: Key, R: IndexKey>(
-    problem: &BalanceModel<K, R>,
-    producers: &[(R, f64)],
-    s: &Sensitivity<K, R>,
+pub(super) fn offers<K: Key>(
+    problem: &BalanceModel<K, ExpandedVarId>,
+    producers: &[(ExpandedVarId, f64)],
+    s: &Sensitivity<K, ExpandedVarId>,
     budgets: &[(f64, Evaluator<'_>)],
-    converters: &[(&R, f64)],
+    converters: &[(&ExpandedVarId, f64)],
 ) -> Result<Vec<FuelPrice>, RuntimeError> {
     let grades: HashMap<_, _> = producers.iter().map(|(r, m)| (r, *m)).collect();
     let mut prices = AIndexMap::default();

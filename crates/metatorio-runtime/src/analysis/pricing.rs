@@ -7,6 +7,7 @@ mod fuel;
 use super::metrics::{Budget, BudgetRows, Columns};
 use super::metrics::{Evaluator, Origin};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
+use crate::ExpandedVarId;
 use crate::flow::{FlowKey as Key, Resource};
 use crate::solve::check_solve_cancelled;
 use crate::solve::combustion::{MW, Routing};
@@ -17,7 +18,7 @@ use crate::{
 use metatorio_core::expand::launch::batch_capacity;
 use metatorio_core::{DualVar, IdWithQuality, Location, ModuleConfig};
 use metatorio_production::analysis::{Model, Sensitivity};
-use metatorio_solver::{CompensatedSum, IndexKey};
+use metatorio_solver::CompensatedSum;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -145,11 +146,11 @@ pub(super) enum Rows<'a> {
     Indexed(&'a mut RecipeValues),
 }
 
-pub(super) fn price<K: Key, R: IndexKey>(
-    model: &Model<K, R>,
-    columns: &Columns<R>,
-    routing: &Routing<K, R>,
-    s: Sensitivity<K, R>,
+pub(super) fn price<K: Key>(
+    model: &Model<K, ExpandedVarId>,
+    columns: &Columns<'_>,
+    routing: &Routing<K>,
+    s: Sensitivity<K, ExpandedVarId>,
     budgets: &[Budget],
     rows: &[BudgetRows],
     mut mode: Rows<'_>,
@@ -190,7 +191,7 @@ pub(super) fn price<K: Key, R: IndexKey>(
             max_dual_violation = max_dual_violation.max(-rc);
             max_complementarity = max_complementarity.max((rc * amount).abs());
         }
-        let Some(&(mechanic, origin)) = columns.0.get(id) else {
+        let Some((mechanic, origin)) = columns.get(id) else {
             continue;
         };
         let Some((activity, _)) = origin.local() else {
@@ -604,10 +605,10 @@ fn value_recipe<K: Key>(
 
 /// Evaluate only *new* columns under the current optimum, never solve the
 /// candidate model or invent prices for flows missing from that optimum.
-pub(super) fn quote_additional<K: Key, R: IndexKey>(
+pub(super) fn quote_additional<K: Key>(
     report: &mut AnalysisReport,
-    candidates: &metatorio_production::BalanceModel<K, R>,
-    columns: &Columns<R>,
+    candidates: &metatorio_production::BalanceModel<K, ExpandedVarId>,
+    columns: &Columns<'_>,
 ) -> Result<(), RuntimeError> {
     let AnalysisResult::RecipeLoss(prices) = &mut report.result else {
         return Err(RuntimeError::InvalidOperation("只有定价结果可以试算候选"));
@@ -625,7 +626,7 @@ pub(super) fn quote_additional<K: Key, R: IndexKey>(
     let mut quoted = Vec::new();
     for (var, spec) in &candidates.flows {
         check_solve_cancelled()?;
-        let Some(&(id, origin)) = columns.0.get(var) else {
+        let Some((id, origin)) = columns.get(var) else {
             continue;
         };
         let Some((row, location)) = origin.local() else {

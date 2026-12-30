@@ -2,11 +2,10 @@
 //! heuristic, never a rule for physically deleting an operation. Both
 //! scopes use the same balance keys. Only a cargo pool adds transfer edges.
 use super::{CargoRoutes, LocationPricing, PricingGroup};
-use crate::{flow::FlowKey, id::MechanicId, solve::ExpandedVarId, universe::UniverseVarId};
+use crate::{flow::FlowKey, id::MechanicId, solve::ExpandedVarId};
 use metatorio_core::{DualVar, LocalActivity, LocatedDualVar, LocatedMechanic, Location};
 use metatorio_production::BalanceModel;
 use metatorio_solver::{AIndexMap, AIndexSet, IndexKey, Sparse};
-use std::collections::HashMap;
 
 // The layering collapses quality and temperature, never site or namespace.
 // No owned prototype name is copied per nonzero or per route.
@@ -124,88 +123,77 @@ fn classifier<'a, I: FlowKey, V: IndexKey>(
     }
 }
 
+// A seed owns the activity column, never a conversion or another seed's
+// witness. Deferring it must leave every other numeric identity unchanged.
+fn defer<I: FlowKey, G>(
+    problem: &mut BalanceModel<I, ExpandedVarId>,
+    links: impl IntoIterator<Item = (MechanicId, G)>,
+    crop: impl Fn(MechanicId) -> bool,
+    cargo: Option<&CargoRoutes>,
+    mut defer_group: impl FnMut(G),
+) {
+    if !problem.strict_source {
+        return;
+    }
+    let back_edge = classifier(problem, |id| id.mechanic().is_some_and(&crop), cargo);
+    let mut deferred = AIndexSet::default();
+    for (id, group) in links {
+        let var = ExpandedVarId::Mechanic(id);
+        if problem
+            .flows
+            .get(&var)
+            .is_some_and(|s| back_edge(&s.coefficients))
+        {
+            defer_group(group);
+            deferred.insert(var);
+        }
+    }
+    drop(back_edge);
+    if !deferred.is_empty() {
+        problem.flows.retain(|id, _| !deferred.contains(id));
+    }
+    trace(
+        if cargo.is_some() { "UNIV" } else { "SINGLE" },
+        deferred.len(),
+        problem.flows.len(),
+    );
+}
+
 pub(super) fn factory(
     problem: &mut BalanceModel<DualVar, ExpandedVarId>,
     groups: &mut Vec<PricingGroup>,
     rows: &[LocalActivity],
     links: &[(usize, usize)],
 ) {
-    if problem.strict_source {
-        let back_edge = classifier(
-            problem,
-            |id| match id {
-                ExpandedVarId::Mechanic(m) => rows.get(m.0 as usize).is_some_and(is_crop),
-                _ => false,
-            },
-            None,
-        );
-        let mut deferred = AIndexSet::default();
-        for &(row, index) in links {
-            let var = ExpandedVarId::Mechanic(MechanicId(row as u64));
-            if problem
-                .flows
-                .get(&var)
-                .is_some_and(|s| back_edge(&s.coefficients))
-            {
-                groups[index].defer_seed();
-                deferred.insert(var);
-            }
-        }
-        drop(back_edge);
-        if !deferred.is_empty() {
-            problem.flows.retain(|id, _| !deferred.contains(id));
-        }
-        trace("SINGLE", deferred.len(), problem.flows.len());
-    }
+    defer(
+        problem,
+        links.iter().map(|&(row, i)| (MechanicId(row as u64), i)),
+        |m| rows.get(m.0 as usize).is_some_and(is_crop),
+        None,
+        |i| groups[i].defer_seed(),
+    );
     groups.retain(|g| g.has_pending());
 }
 
 pub(super) fn universe(
-    problem: &mut BalanceModel<LocatedDualVar, UniverseVarId>,
+    problem: &mut BalanceModel<LocatedDualVar, ExpandedVarId>,
     locations: &mut [LocationPricing],
     rows: &[crate::document::UniverseMechanicEntry],
-    owners: &HashMap<UniverseVarId, MechanicId>,
-    groups: &HashMap<MechanicId, (usize, usize)>,
+    links: Vec<(MechanicId, (usize, usize))>,
     cargo: &CargoRoutes,
 ) {
-    if problem.strict_source {
-        let crops: AIndexSet<_> = rows
-            .iter()
-            .filter_map(|r| match &r.mechanic {
-                LocatedMechanic::Local(local) if is_crop(&local.mechanic) => Some(r.id),
-                _ => None,
-            })
-            .collect();
-        let back_edge = classifier(
-            problem,
-            |id| owners.get(id).is_some_and(|m| crops.contains(m)),
-            Some(cargo),
-        );
-        // A located operation can expand to several columns. Its seed can
-        // only be returned to pricing if every column is a back edge.
-        let mut all_back = AIndexMap::default();
-        for (var, spec) in &problem.flows {
-            let Some(&mid) = owners.get(var) else {
-                continue;
-            };
-            if groups.contains_key(&mid) {
-                *all_back.entry(mid).or_insert(true) &= back_edge(&spec.coefficients);
-            }
-        }
-        drop(back_edge);
-        let before = problem.flows.len();
-        all_back.retain(|_, back| *back);
-        if !all_back.is_empty() {
-            problem
-                .flows
-                .retain(|v, _| !owners.get(v).is_some_and(|m| all_back.contains_key(m)));
-            for mid in all_back.keys() {
-                let (site, i) = groups[mid];
-                locations[site].groups[i].defer_seed();
-            }
-        }
-        trace("UNIV", before - problem.flows.len(), problem.flows.len());
-    }
+    defer(
+        problem,
+        links,
+        |id| {
+            matches!(
+                crate::solve::support::located_candidate(rows, id),
+                Ok(LocatedMechanic::Local(local)) if is_crop(&local.mechanic)
+            )
+        },
+        Some(cargo),
+        |(site, i)| locations[site].groups[i].defer_seed(),
+    );
     for local in locations {
         local.groups.retain(|g| g.has_pending());
     }

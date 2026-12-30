@@ -5,6 +5,7 @@
 use super::*;
 use crate::state::ProductionPlan;
 use metatorio_games::{Capability, Games, Provider, Service};
+use metatorio_solver::IndexKey;
 
 pub use super::publication::PlanSource;
 
@@ -123,35 +124,34 @@ pub struct AutoPlanReport {
 
 /// An explicit candidate matrix never needs a per-editor solution. Keep its
 /// own column order and solver report until the physical support is certified.
-pub(super) struct CandidateModel<K: IndexKey, R: IndexKey> {
-    pub problem: BalanceModel<K, R>,
-    pub routing: routing::Routing<K, R>,
+pub(super) struct CandidateModel<K: IndexKey> {
+    pub problem: BalanceModel<K, ExpandedVarId>,
+    pub routing: routing::Routing<K>,
     pub budgeted: bool,
     pub method: PlanMethod,
-    /// Count expanded production and cargo columns before adding auxiliary
-    /// variables. Retained editor drafts can have an ID and no column.
-    pub physical_columns: usize,
     pub planning_notices: Vec<String>,
 }
 
-impl<K: crate::flow::FlowKey, R: IndexKey + Copy> CandidateModel<K, R> {
+impl<K: crate::flow::FlowKey> CandidateModel<K> {
     pub(super) fn solve<M>(
         self,
         mut progress: impl FnMut(AutoPlanProgress),
         constrain: impl FnOnce(
-            BalanceModel<K, R>,
-            &[[R; 2]],
+            BalanceModel<K, ExpandedVarId>,
+            &[[ExpandedVarId; 2]],
             &mut dyn FnMut(metatorio_production::ProblemSize),
-        ) -> Result<ProductionSolution<K, R>, RuntimeError>,
-        identify: impl Fn(&R) -> Option<MechanicId>,
+        ) -> Result<ProductionSolution<K, ExpandedVarId>, RuntimeError>,
         materialize: impl Fn(MechanicId) -> Result<M, RuntimeError>,
         failure: impl FnOnce(FailureReason, String, Vec<K>, Vec<K>) -> crate::Diagnostic,
         certify: impl FnOnce(&mut Vec<M>, &[M], support::Expected) -> Result<usize, RuntimeError>,
     ) -> Result<(Vec<M>, AutoPlanReport), RuntimeError> {
-        let conversions =
-            support::ConversionSupport::collect(&self.problem, &self.routing, |id| {
-                identify(id).is_some()
-            })?;
+        // Count the physical prefix. A retained draft without a column
+        // is not a candidate and conversions do not inflate coverage.
+        let physical_columns = self
+            .problem
+            .flows
+            .partition_point(|id, _| id.mechanic().is_some());
+        let conversions = support::ConversionSupport::collect(&self.problem, &self.routing)?;
         check_solve_cancelled()?;
         let mut on_size = |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size));
         let mut solution = if self.budgeted || self.routing.ambiguous() {
@@ -162,9 +162,7 @@ impl<K: crate::flow::FlowKey, R: IndexKey + Copy> CandidateModel<K, R> {
         check_solve_cancelled()?;
         // Validate the actual combustion assignment even when no editor will
         // request its fuel receipts. Do not expose private routing balances.
-        self.routing.decode(&mut solution, |id| {
-            identify(&id).expect("physical fuel row")
-        })?;
+        self.routing.decode(&mut solution)?;
         let (prim, model, cost) = match solution {
             ProductionSolution::Solved {
                 prim, report, cost, ..
@@ -185,7 +183,7 @@ impl<K: crate::flow::FlowKey, R: IndexKey + Copy> CandidateModel<K, R> {
                 return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
             }
         };
-        let (mut used, witnesses) = conversions.select(&prim, identify, materialize)?;
+        let (mut used, witnesses) = conversions.select(&prim, materialize)?;
         let expected = support::Expected {
             cost,
             verify_support: self.method == PlanMethod::Selected || prim.values().any(|&x| x < 0.),
@@ -200,7 +198,7 @@ impl<K: crate::flow::FlowKey, R: IndexKey + Copy> CandidateModel<K, R> {
                 method: self.method,
                 objective: cost,
                 model,
-                candidates: self.physical_columns,
+                candidates: physical_columns,
                 candidates_used,
             },
         };
