@@ -187,6 +187,34 @@ fn user_heat_is_a_purchase_in_watts_and_the_internal_grade_is_a_transfer() {
         assert_eq!(edge.to, DualVar::heat_at(550.));
         close(edge.amount, 2.5e6);
     }
+    let f = rt.solve_snapshot_inputs(PROJECT, FACTORY).unwrap();
+    let u = rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
+    let settle = |answer: &_| {
+        u.frame()
+            .settlement(answer, &u.store, u.resolve_accessibility())
+    };
+    let planet_port = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
+    let at = settle(&planet).unwrap();
+    close(
+        at.get(&planet_port(DualVar::HeatSupply))
+            .unwrap()
+            .exchange
+            .purchase,
+        2.5e6,
+    );
+    close(
+        at.get(&planet_port(DualVar::heat_at(550.)))
+            .unwrap()
+            .goal
+            .unwrap(),
+        2.5e6,
+    );
+    let mut swapped = planet.clone();
+    swapped.report.transfers[0].location = Some(Location::Space);
+    assert!(settle(&swapped).is_err());
+    let mut billed = local.clone();
+    billed.report.supplies[0].cost = 1.;
+    assert!(f.delivery(&billed).is_err());
     check(local.status, local.report, DualVar::Heat, None, 2.5e6, 0.);
     check(
         planet.status,

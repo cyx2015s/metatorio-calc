@@ -25,6 +25,9 @@ pub trait FlowKey: IndexKey {
             Cow::Borrowed(self)
         }
     }
+    /// Read a report port in the correct scope. A missing planet is
+    /// never an implicit default for a universe result.
+    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self>;
     fn flow(&self) -> &DualVar;
     fn at_site(&self, flow: DualVar) -> Self;
     fn location(&self) -> Option<&Location>;
@@ -56,6 +59,9 @@ pub trait FlowKey: IndexKey {
     }
 }
 impl FlowKey for DualVar {
+    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self> {
+        location.is_none().then(|| flow.clone())
+    }
     fn at_site(&self, flow: DualVar) -> Self {
         flow
     }
@@ -67,6 +73,9 @@ impl FlowKey for DualVar {
     }
 }
 impl FlowKey for LocatedDualVar {
+    fn from_site(location: Option<&Location>, flow: &DualVar) -> Option<Self> {
+        Some(Self::new(location?.clone(), flow.clone()))
+    }
     fn at_site(&self, flow: DualVar) -> Self {
         LocatedDualVar::new(self.location.clone(), flow)
     }

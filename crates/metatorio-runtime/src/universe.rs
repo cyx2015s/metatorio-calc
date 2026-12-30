@@ -262,6 +262,24 @@ pub(crate) struct RestrictedSites<'a> {
     pub price_emissions: &'a dyn Fn(&Location) -> bool,
 }
 
+impl UniverseFrame {
+    /// Settlement must use the same implicit supplies and explicit price
+    /// overrides as assembly, including sites mentioned only by a budget.
+    pub(crate) fn source_prices<'a>(
+        &self,
+        store: &PrototypeStore,
+        accessibility: &metatorio_core::Accessibility,
+        metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
+        extra_sites: &[Location],
+    ) -> Result<SolverFlow<LocatedDualVar>, crate::RuntimeError> {
+        let mut locations = SourceSites::frame(self, metrics).locations(store, accessibility);
+        locations.extend(extra_sites.iter().cloned());
+        let mut sources: SolverFlow<_> = sites::natural_sources(store, locations).collect();
+        sources.extend(crate::supply::explicit_prices(&self.external_inputs)?);
+        Ok(sources)
+    }
+}
+
 /// Analysis can temporarily replace saved budgets and introduce new axes.
 /// A restricted master can defer all cargo columns but the corresponding
 /// planets still contribute their implicit sources, just as in the full LP.
@@ -275,14 +293,13 @@ pub(crate) fn build_universe_problem<'a>(
 ) -> Result<UniverseProblem, crate::RuntimeError> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
-    let mut locations = SourceSites::frame(universe, metrics).locations(store, accessibility);
-    if let Some(sites) = &restricted {
-        locations.extend(sites.planets.iter().cloned());
-    }
     crate::validate::universe_profile(store, universe, false, &[])?;
-    let mut sources: SolverFlow<LocatedDualVar> =
-        sites::natural_sources(store, locations).collect();
-    sources.extend(crate::supply::explicit_prices(&universe.external_inputs)?);
+    let sources = universe.source_prices(
+        store,
+        accessibility,
+        metrics,
+        restricted.as_ref().map_or(&[], |s| s.planets),
+    )?;
     let mut problem =
         universe.balances(project.settings.solver, universe.direct_targets(), sources)?;
     let mut var_to_mechanic: HashMap<UniverseVarId, MechanicId> = HashMap::new();

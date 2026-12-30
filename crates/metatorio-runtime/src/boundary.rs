@@ -3,11 +3,15 @@
 //! signed physical units per second, independent of internal LP scaling.
 
 use crate::{
-    FactoryFrame, SolveResult, SolveStatus,
+    FactoryFrame, MechanicEntry, SolveResult, SolveStatus, UniverseFrame, UniverseSolveResult,
+    UniverseSolveStatus,
     flow::FlowKey,
-    solve::{conversion, factory_source_prices, inputs::append_expressions, unconstrained_flow},
+    solve::{
+        ProductionFrame, ResourceBalance, SolveDiagnostics, conversion, factory_source_prices,
+        inputs::append_expressions, unconstrained_flow,
+    },
 };
-use metatorio_core::DualVar;
+use metatorio_core::{Accessibility, LocatedDualVar};
 use metatorio_data::store::PrototypeStore;
 use metatorio_production::Delivery;
 use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum};
@@ -29,12 +33,53 @@ impl FactoryFrame {
         let SolveStatus::Solved { flows, .. } = &result.status else {
             return Err("工厂未求解成功。".into());
         };
-        let report = &result.report;
+        let prices = factory_source_prices(store, self).map_err(|e| e.to_string())?;
+        self.settle_flows(flows, &result.report, store, &prices)
+    }
+}
+
+impl UniverseFrame {
+    pub fn settlement(
+        &self,
+        result: &UniverseSolveResult,
+        store: &PrototypeStore,
+        accessibility: &Accessibility,
+    ) -> Result<Settlement<LocatedDualVar>, String> {
+        if self.id != result.universe {
+            return Err("求解结果来自另一座宇宙工厂。".into());
+        }
+        let UniverseSolveStatus::Solved { flows, .. } = &result.status else {
+            return Err("宇宙工厂未求解成功。".into());
+        };
+        let prices = self
+            .source_prices(
+                store,
+                accessibility,
+                self.budgets.iter().map(|b| &b.metric),
+                &[],
+            )
+            .map_err(|e| e.to_string())?;
+        self.settle_flows(flows, &result.report, store, &prices)
+    }
+}
+
+impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
+    fn settle_flows(
+        &self,
+        flows: &[ResourceBalance<F>],
+        report: &SolveDiagnostics,
+        store: &PrototypeStore,
+        prices: &metatorio_solver::Sparse<F>,
+    ) -> Result<Settlement<F>, String> {
+        let port_key = |r: &crate::analysis::Resource| {
+            F::from_site(r.location.as_ref(), &r.flow)
+                .ok_or_else(|| format!("资源位置与工厂范围不符 {r:?}"))
+        };
         let orders = self.direct_targets();
         let mut expressions = Vec::new();
         append_expressions(&mut expressions, &self.target_expressions)
             .map_err(|e| e.to_string())?;
-        let mut ports = AIndexMap::<DualVar, BoundaryPort>::default();
+        let mut ports = AIndexMap::<F, BoundaryPort>::default();
         // Direct orders own a port even at zero RHS. Expression support
         // comes from the actual compiled coefficients in document order.
         for key in orders
@@ -57,25 +102,23 @@ impl FactoryFrame {
             }
         }
         let mut open_inputs = AIndexSet::default();
-        let prices = factory_source_prices(store, self).map_err(|e| e.to_string())?;
         for input in &report.open_inputs {
-            let key = &input.flow;
-            if input.location.is_some()
-                    || self.strict_source
-                    || prices.contains_key(key)
-                    || key.internal()
-                    || unconstrained_flow(key)
+            let key = port_key(input)?;
+            if self.strict_source
+                    || prices.contains_key(&key)
+                    || key.flow().internal()
+                    || unconstrained_flow(key.flow())
                     // Factorio has no standalone disposal columns. A loose
                     // material must appear in the full physical readout.
-                    || ports.get_index_of(key).is_none_or(|i| i < goal_count)
+                    || ports.get_index_of(&key).is_none_or(|i| i < goal_count)
                     || !open_inputs.insert(key)
             {
-                return Err(format!("普通工厂解含无效或重复的开放输入 {key:?}"));
+                return Err(format!("工厂解含无效或重复的开放输入 {input:?}"));
             }
         }
         for (rows, purchase) in [(&report.supplies, true), (&report.disposals, false)] {
             for t in rows {
-                let flow = &t.resource.flow;
+                let flow = port_key(&t.resource)?;
                 // Reports expose the price key. A generic heat purchase
                 // belongs to HeatSupply until its transfer is applied.
                 let key = if purchase {
@@ -83,8 +126,15 @@ impl FactoryFrame {
                 } else {
                     flow.clone()
                 };
-                if purchase && !prices.contains_key(&key) {
-                    return Err(format!("外购 {key:?} 在当前工厂没有对应的供给来源。"));
+                if purchase {
+                    let Some(price) = prices.get(&key) else {
+                        return Err(format!("外购 {key:?} 在当前工厂没有对应的供给来源。"));
+                    };
+                    // The report multiplies the unscaled quantity by this
+                    // same price. Do not apply an LP feasibility tolerance.
+                    if t.amount * price != t.cost {
+                        return Err(format!("外购 {key:?} 的费用与工厂价格不符。"));
+                    }
                 }
                 let exchange = &mut ports.entry(key).or_default().exchange;
                 let slot = if purchase {
@@ -92,18 +142,13 @@ impl FactoryFrame {
                 } else {
                     &mut exchange.disposal
                 };
-                if t.resource.location.is_some()
-                    || !t.amount.is_finite()
-                    || t.amount <= 0.
-                    || !t.cost.is_finite()
-                    || *slot != 0.
-                {
-                    return Err(format!("普通工厂解含无效或重复的 {flow:?} 交易"));
+                if !t.amount.is_finite() || t.amount <= 0. || !t.cost.is_finite() || *slot != 0. {
+                    return Err(format!("工厂解含无效或重复的 {flow:?} 交易"));
                 }
                 *slot = t.amount;
             }
         }
-        conversion::check_factory_transfers(store, flows, &report.transfers, |key| {
+        conversion::check_transfers(store, flows, &report.transfers, |key| {
             ports.get(key).is_some_and(|port| port.solved.is_some())
         })?;
         for (index, (key, port)) in ports.iter_mut().enumerate() {
@@ -122,7 +167,7 @@ impl FactoryFrame {
             if index < goal_count {
                 port.goal = Some(direct.unwrap_or(actual));
             }
-            if direct.is_none() && (port.goal.is_some() || unconstrained_flow(key)) {
+            if direct.is_none() && (port.goal.is_some() || unconstrained_flow(key.flow())) {
                 continue;
             }
             // No purchase price does not imply an open input. Even a producer
@@ -132,7 +177,9 @@ impl FactoryFrame {
             }
             let delivery = Delivery {
                 target: direct.unwrap_or(0.),
-                allow_surplus: direct.is_none() && !self.strict_sink && !key.requires_energy_use(),
+                allow_surplus: direct.is_none()
+                    && !self.strict_sink
+                    && !key.flow().requires_energy_use(),
             };
             let receipt = delivery
                 .settle(actual + e.open_input)
@@ -185,7 +232,7 @@ fn settled(residual: f64, expected: f64, e: &BoundaryExchange) -> bool {
 #[test]
 fn loose_inputs_keep_the_actual_model_boundary_after_serialization() {
     use crate::{FactoryId, ProjectId, Runtime};
-    use metatorio_core::IdWithQuality;
+    use metatorio_core::{DualVar, IdWithQuality};
     use serde_json::json;
 
     let item = |name: &str| DualVar::Item(name.into());

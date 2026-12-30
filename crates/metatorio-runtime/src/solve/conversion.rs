@@ -17,16 +17,16 @@ pub use metatorio_factorio_output::ResourceTransfer;
 /// A real transfer always has a column at both ends, even when the
 /// intermediate grade nets to zero. Use those observed grades to check
 /// adjacency without enumerating the quadratic graph of interval pairs.
-pub(crate) fn check_factory_transfers(
+pub(crate) fn check_transfers<K: Key>(
     prototype: &PrototypeStore,
-    flows: &[super::FlowBalance],
+    flows: &[super::ResourceBalance<K>],
     transfers: &[ResourceTransfer],
-    observed: impl Fn(&DualVar) -> bool,
+    observed: impl Fn(&K) -> bool,
 ) -> Result<(), String> {
-    let mut grades = HashMap::<&str, Vec<Temperature>>::new();
+    let mut grades = SiteGrades::new();
     for edge in transfers {
         if let DualVar::Fluid { name, .. } = &edge.from {
-            grades.entry(name).or_default();
+            grades.entry((edge.location.as_ref(), name)).or_default();
         }
     }
     if !grades.is_empty() {
@@ -34,9 +34,9 @@ pub(crate) fn check_factory_transfers(
             if let DualVar::Fluid {
                 name,
                 temperature: [a, b],
-            } = &row.flow
+            } = row.flow.flow()
                 && a == b
-                && let Some(points) = grades.get_mut(name.as_str())
+                && let Some(points) = grades.get_mut(&(row.flow.location(), name.as_str()))
             {
                 points.push(*a);
             }
@@ -46,27 +46,30 @@ pub(crate) fn check_factory_transfers(
         }
     }
     for edge in transfers {
-        if !observed(&edge.from)
-            || !observed(&edge.to)
-            || !valid_at_factory(edge, prototype, &grades)
-        {
-            return Err(format!("普通工厂的资源转换无效 {edge:?}"));
+        let present = |f: &DualVar| {
+            K::from_site(edge.location.as_ref(), f)
+                .as_ref()
+                .is_some_and(&observed)
+        };
+        if !present(&edge.from) || !present(&edge.to) || !valid_at_site(edge, prototype, &grades) {
+            return Err(format!("工厂的资源转换无效 {edge:?}"));
         }
     }
     Ok(())
 }
 
+type SiteGrades<'a> = HashMap<(Option<&'a Location>, &'a str), Vec<Temperature>>;
+
 /// Check one activated column without rebuilding the site's entire
 /// graph. A mixture of endpoints must carry two independent receipts.
-fn valid_at_factory(
+fn valid_at_site(
     edge: &ResourceTransfer,
     prototype: &PrototypeStore,
-    grades: &HashMap<&str, Vec<Temperature>>,
+    grades: &SiteGrades<'_>,
 ) -> bool {
     use DualVar::*;
     let watts = edge.released_heat_watts;
-    if edge.location.is_some()
-        || edge.from == edge.to
+    if edge.from == edge.to
         || !edge.amount.is_finite()
         || edge.amount <= 0.
         || !watts.is_finite()
@@ -101,7 +104,7 @@ fn valid_at_factory(
                 return false;
             };
             let capacity = fluid.heat_capacity().amount;
-            let fixed = &grades[name.as_str()];
+            let fixed = &grades[&(edge.location.as_ref(), name.as_str())];
             // Origins::diagnostics multiplies this same native yield by
             // the same unscaled activity. No feasibility tolerance or
             // division by a tiny rate belongs in this identity.

@@ -39,23 +39,29 @@ pub struct BoundaryPort {
 }
 
 /// Whole-factory balances, before selecting sites or pairing flows.
-#[derive(Debug, Default)]
-pub struct Settlement(AIndexMap<DualVar, BoundaryPort>);
+#[derive(Debug)]
+pub struct Settlement<K = DualVar>(AIndexMap<K, BoundaryPort>);
 
-impl Settlement {
-    pub fn from_ports(ports: AIndexMap<DualVar, BoundaryPort>) -> Self {
+impl<K> Default for Settlement<K> {
+    fn default() -> Self {
+        Self(AIndexMap::default())
+    }
+}
+
+impl<K: Eq + std::hash::Hash> Settlement<K> {
+    pub fn from_ports(ports: AIndexMap<K, BoundaryPort>) -> Self {
         Self(ports)
     }
 
-    pub fn ports(&self) -> impl Iterator<Item = (&DualVar, &BoundaryPort)> {
+    pub fn ports(&self) -> impl Iterator<Item = (&K, &BoundaryPort)> {
         self.0.iter()
     }
 
-    pub fn get(&self, flow: &DualVar) -> Option<&BoundaryPort> {
+    pub fn get(&self, flow: &K) -> Option<&BoundaryPort> {
         self.0.get(flow)
     }
 
-    pub fn goals(&self) -> impl Iterator<Item = (&DualVar, f64)> {
+    pub fn goals(&self) -> impl Iterator<Item = (&K, f64)> {
         self.ports().filter_map(|(k, p)| Some((k, p.goal?)))
     }
 }
