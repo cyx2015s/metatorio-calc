@@ -442,16 +442,14 @@ fn emission_cost<K: Key>(
     lookup: impl Fn(&K) -> (Option<f64>, bool),
     budgets: &[(f64, Evaluator<'_>)],
 ) -> Result<f64, RuntimeError> {
-    let emissions = metatorio_production::FlowSpec {
-        coefficients: spec
-            .coefficients
+    let emissions = metatorio_production::FlowSpec::variable(
+        spec.coefficients
             .iter()
             .filter(|(k, _)| matches!(k.flow(), DualVar::Pollution { .. }))
             .map(|(k, &v)| (k.clone(), v * m))
             .collect(),
-        cost: 0.,
-        fixed: None,
-    };
+        0.,
+    );
     let mut value = CompensatedSum::default();
     for (k, &v) in &emissions.coefficients {
         value.add(-v * lookup(k).0.unwrap_or_default());
@@ -691,8 +689,8 @@ impl<'a> QuoteValues<'a> {
         Self::new(prices, (!prices.quotes).then_some(index))
     }
 
-    /// A single variable has exactly the coefficients and cost assigned
-    /// by BalanceModel::new_simple. A page adds no balance or conversion rows.
+    /// Quote the same variable used for a physical column. A page adds
+    /// no balance or conversion rows.
     pub(super) fn append<K: Key>(
         &self,
         out: &mut Vec<RecipePrice>,
@@ -702,11 +700,7 @@ impl<'a> QuoteValues<'a> {
         cost: f64,
     ) -> Result<(), RuntimeError> {
         check_solve_cancelled()?;
-        let spec = metatorio_production::FlowSpec {
-            coefficients,
-            cost,
-            fixed: None,
-        };
+        let spec = metatorio_production::FlowSpec::variable(coefficients, cost);
         out.extend(self.price(id, origin, &spec)?);
         Ok(())
     }

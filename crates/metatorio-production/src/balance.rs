@@ -25,6 +25,17 @@ pub struct FlowSpec<I: IndexKey> {
     pub fixed: Option<f64>, // 如果是Some(v)，表示这个原始变量必须是v
 }
 
+impl<I: IndexKey> FlowSpec<I> {
+    /// A nonnegative activity without a fixed throughput.
+    pub fn variable(coefficients: Flow<I>, cost: f64) -> Self {
+        Self {
+            coefficients,
+            cost,
+            fixed: None,
+        }
+    }
+}
+
 /// 完整 LP 的维度（包含外部供需变量）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProblemSize {
@@ -397,6 +408,17 @@ where
     R: IndexKey,
 {
     pub fn new_simple(target: Flow<I>, flows: AIndexMap<R, (Flow<I>, f64)>) -> Self {
+        let mut model = Self::from_targets(target);
+        model.flows = flows
+            .into_iter()
+            .map(|(id, (flow, cost))| (id, FlowSpec::variable(flow, cost)))
+            .collect();
+        model
+    }
+
+    /// Begin with direct orders. Producers can fill the final column map
+    /// in place instead of materializing and rehashing an intermediate one.
+    pub fn from_targets(target: Flow<I>) -> Self {
         Self {
             target: target
                 .into_iter()
@@ -405,19 +427,7 @@ where
                     coefficients: [(item_id, 1.0)].into_iter().collect(),
                 })
                 .collect(),
-            flows: flows
-                .into_iter()
-                .map(|(flow_id, (coefficients, cost))| {
-                    (
-                        flow_id,
-                        FlowSpec {
-                            coefficients,
-                            cost,
-                            fixed: None,
-                        },
-                    )
-                })
-                .collect(),
+            flows: AIndexMap::default(),
             sources: AIndexMap::default(),
             sinks: AIndexMap::default(),
             strict_source: false,

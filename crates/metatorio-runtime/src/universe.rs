@@ -25,7 +25,7 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
 
-use metatorio_production::{BalanceModel, ProductionSolution};
+use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
 use metatorio_solver::Sparse as SolverFlow;
 use serde::{Deserialize, Serialize};
 
@@ -280,8 +280,11 @@ pub(crate) fn build_universe_problem<'a>(
         locations.extend(sites.planets.iter().cloned());
     }
     crate::validate::universe_profile(store, universe, false, &[])?;
-    let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
-        metatorio_core::AIndexMap::default();
+    let mut sources: SolverFlow<LocatedDualVar> =
+        sites::natural_sources(store, locations).collect();
+    sources.extend(crate::supply::explicit_prices(&universe.external_inputs)?);
+    let mut problem =
+        universe.balances(project.settings.solver, universe.direct_targets(), sources)?;
     let mut var_to_mechanic: HashMap<UniverseVarId, MechanicId> = HashMap::new();
     let mut next_id = 0u64;
     let mut fuel = crate::solve::combustion::Inputs::default();
@@ -300,7 +303,7 @@ pub(crate) fn build_universe_problem<'a>(
                 fuel.note(store, id, &local.mechanic);
             }
             next_id += 1;
-            flows.insert(id, (flow, cost));
+            problem.flows.insert(id, FlowSpec::variable(flow, cost));
             var_to_mechanic.insert(id, mechanic);
             if let Some(rows) = origins.as_deref_mut() {
                 rows.machines.insert(
@@ -316,44 +319,23 @@ pub(crate) fn build_universe_problem<'a>(
         },
     )?;
 
-    let mut sources: SolverFlow<LocatedDualVar> =
-        sites::natural_sources(store, locations).collect();
-    let explicit = crate::supply::explicit_prices(&universe.external_inputs)?;
-    sources.extend(explicit);
-    let targets = crate::solve::inputs::Targets::compile(
-        universe.direct_targets(),
-        &universe.target_expressions,
-    )?;
-
+    let mut allocate = || {
+        let id = UniverseVarId(next_id);
+        next_id += 1;
+        id
+    };
     crate::solve::conversion::append(
-        &mut flows,
+        &mut problem,
         store,
-        &targets.conversions,
-        &sources,
         origins.map(|o| &mut o.transfers),
-        || {
-            let id = UniverseVarId(next_id);
-            next_id += 1;
-            id
-        },
+        &mut allocate,
     );
-
-    let mut problem = BalanceModel::new_simple(targets.direct, flows);
-    problem.target.extend(targets.expressions);
-    problem.sources = sources;
-    problem.strict_source = universe.strict_source;
-    problem.strict_sink = universe.strict_sink;
     let freight = restricted
         .filter(|_| matches!(inputs.lifts(), crate::solve::rockets::Lifts::Graded(_)))
         .into_iter()
         .flat_map(|sites| sites.planets.iter())
         .map(|site| LocatedDualVar::new(site.clone(), DualVar::RocketWeightCapacity));
-    let routing = crate::solve::routing::lower(store, &mut problem, fuel, freight, || {
-        let id = UniverseVarId(next_id);
-        next_id += 1;
-        id
-    })?;
-    problem.solver = project.settings.solver;
+    let routing = crate::solve::routing::lower(store, &mut problem, fuel, freight, allocate)?;
     Ok((problem, var_to_mechanic, next_id, routing))
 }
 

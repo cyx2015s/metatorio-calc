@@ -48,8 +48,8 @@ use metatorio_core::{
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{LabComponent, PrototypeBaseComponent};
-use metatorio_production::{BalanceModel, ProductionSolution};
-use metatorio_solver::{AIndexMap, IndexKey};
+use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
+use metatorio_solver::IndexKey;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::metrics::MeasuredGrades;
@@ -1841,8 +1841,7 @@ pub(crate) struct FactoryPlan<'a> {
     pub(crate) snapshot: &'a SolveSnapshot,
     pub(crate) options: crate::auto_plan::EnumerateOptions,
     game: GameState,
-    targets: inputs::Targets<DualVar>,
-    sources: Flow,
+    balances: BalanceModel<DualVar, ExpandedVarId>,
 }
 
 impl<'a> FactoryPlan<'a> {
@@ -1864,19 +1863,22 @@ impl<'a> FactoryPlan<'a> {
         }
         let game = snapshot.game_state();
         let options = factory_options(snapshot, &game);
-        let targets = inputs::Targets::compile(
-            factory_doc.direct_targets(),
-            &factory_doc.target_expressions,
-        )?;
         // Preserve the historical LP column order for auto-planning.
         let (implicit, mut all_sources) = factory_source_parts(store, factory_doc)?;
         all_sources.extend(implicit);
+        let mut balances = factory_doc.balances(
+            effective.settings.solver,
+            factory_doc.direct_targets(),
+            all_sources,
+        )?;
+        // New columns can add providers. Planning cannot grant free
+        // inputs just because they are missing from the current support.
+        balances.strict_source = true;
         Ok(Self {
             snapshot,
             options,
             game,
-            targets,
-            sources: all_sources,
+            balances,
         })
     }
 
@@ -1896,16 +1898,21 @@ impl<'a> FactoryPlan<'a> {
         &self,
         expansion: metatorio_core::Expansion<MechanicId>,
     ) -> BalanceModel<DualVar, ExpandedVarId> {
-        let settings = &self.snapshot.selected.settings;
-        let mut problem = build_autoplan_problem(
-            &self.snapshot.store,
-            self.snapshot.frame(),
-            &settings.orbital_transport_costs,
-            &self.targets,
-            &self.sources,
-            expansion,
-        );
-        problem.solver = settings.solver;
+        let mut problem = self.balances.clone();
+        let costs = &self.snapshot.selected.settings.orbital_transport_costs;
+        problem
+            .flows
+            .extend(expansion.variables.into_iter().map(|variable| {
+                let cost = local_cost(&variable, costs);
+                (
+                    ExpandedVarId::Mechanic(variable.config),
+                    FlowSpec::variable(variable.flow, cost),
+                )
+            }));
+        let mut next = 0..;
+        conversion::append(&mut problem, &self.snapshot.store, None, || {
+            ExpandedVarId::Conversion(next.next().unwrap())
+        });
         problem
     }
 
@@ -2204,35 +2211,6 @@ pub(crate) fn local_cost<C>(
     }
 }
 
-fn build_autoplan_problem(
-    store: &PrototypeStore,
-    factory_doc: &FactoryFrame,
-    costs: &crate::document::OrbitalTransportCosts,
-    targets: &inputs::Targets<DualVar>,
-    all_sources: &Flow,
-    expansion: metatorio_core::Expansion<MechanicId>,
-) -> BalanceModel<DualVar, ExpandedVarId> {
-    let mut flows = expansion
-        .variables
-        .into_iter()
-        .map(|variable| {
-            let cost = local_cost(&variable, costs);
-            (
-                ExpandedVarId::Mechanic(variable.config),
-                (variable.flow, cost),
-            )
-        })
-        .collect();
-    add_conversion_flows(&mut flows, store, &targets.conversions, all_sources);
-    let mut problem = BalanceModel::new_simple(targets.direct.clone(), flows);
-    problem.sources = all_sources.clone();
-    // 自动规划默认严格供给。
-    problem.strict_source = true;
-    problem.strict_sink = factory_doc.strict_sink;
-    problem.target.extend_from_slice(&targets.expressions);
-    problem
-}
-
 /// 一次求解结果里每机制的用量。
 ///
 /// `SolveStatus::Solved.mechanics` 只含真实机制（含取值为 0 的），所以每个
@@ -2376,8 +2354,8 @@ pub(crate) fn build_enumerated_factory_problem(
     mut origins: Option<&mut Origins<ExpandedVarId, f64>>,
 ) -> Result<FactoryProblem, RuntimeError> {
     crate::validate::factory_profile(prototype, factory, false, &[])?;
-    let all_sources = factory_source_prices(prototype, factory)?;
-    let mut flows = AIndexMap::default();
+    let sources = factory_source_prices(prototype, factory)?;
+    let mut problem = factory.balances(project.settings.solver, target, sources)?;
     let mut fuel = combustion::Inputs::default();
     visit_factory_columns(
         &Context::new(prototype, game),
@@ -2390,32 +2368,22 @@ pub(crate) fn build_enumerated_factory_problem(
             if let Some(rows) = origins.as_deref_mut() {
                 rows.machines.insert(flow_id, cost);
             }
-            flows.insert(flow_id, (flow, cost));
+            problem
+                .flows
+                .insert(flow_id, FlowSpec::variable(flow, cost));
             Ok(())
         },
     )?;
 
-    // 零成本转换流（子类型关系，复刻原版 planner.rs:264-316 并扩展）：
-    // 温度区间放宽、燃料子类型提升、filter 归并、定点温度互转（FluidHeat 平衡）。
-    let targets = inputs::Targets::compile(target, &factory.target_expressions)?;
     let mut next = 0..;
+    let mut allocate = || ExpandedVarId::Conversion(next.next().unwrap());
     conversion::append(
-        &mut flows,
+        &mut problem,
         prototype,
-        &targets.conversions,
-        &all_sources,
         origins.map(|o| &mut o.transfers),
-        || ExpandedVarId::Conversion(next.next().unwrap()),
+        &mut allocate,
     );
-    let mut problem = BalanceModel::new_simple(targets.direct, flows);
-    problem.sources = all_sources;
-    problem.strict_source = factory.strict_source;
-    problem.strict_sink = factory.strict_sink;
-    problem.solver = project.settings.solver;
-    problem.target.extend(targets.expressions);
-    let routing = routing::lower(prototype, &mut problem, fuel, std::iter::empty(), || {
-        ExpandedVarId::Conversion(next.next().unwrap())
-    })?;
+    let routing = routing::lower(prototype, &mut problem, fuel, std::iter::empty(), allocate)?;
 
     Ok((problem, routing))
 }
@@ -2672,6 +2640,7 @@ mod tests {
     use crate::{analysis::AnalysisScope, settings::fields, state::read::ReadScope};
     use metatorio_core::IdWithQuality;
     use metatorio_data::store::PrototypeStore;
+    use metatorio_solver::AIndexMap;
     use serde_json::json;
 
     fn first_factory(runtime: &Runtime, project: ProjectId) -> FactoryId {

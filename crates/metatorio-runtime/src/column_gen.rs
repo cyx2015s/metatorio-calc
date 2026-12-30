@@ -408,11 +408,7 @@ pub(crate) fn solve_factory_columns(
                     ExpandedVarId::Mechanic(MechanicId(new_idx)),
                     g_idx,
                     Origin::Factory(&mech),
-                    FlowSpec {
-                        coefficients: flow,
-                        cost,
-                        fixed: None,
-                    },
+                    FlowSpec::variable(flow, cost),
                 )?;
                 active_mechanics.push(mech);
             }
@@ -1019,11 +1015,7 @@ pub(crate) fn plan_universe_selected(
                     var_id,
                     lp.first_group + g_idx,
                     Origin::Universe(&mechanic),
-                    FlowSpec {
-                        coefficients: crate::universe::locate_flow(&lp.location, flow),
-                        cost,
-                        fixed: None,
-                    },
+                    FlowSpec::variable(crate::universe::locate_flow(&lp.location, flow), cost),
                 )?;
                 active_entries.push(UniverseMechanicEntry {
                     id: mech_id,

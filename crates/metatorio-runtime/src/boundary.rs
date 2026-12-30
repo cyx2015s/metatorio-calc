@@ -5,7 +5,7 @@
 use crate::{
     FactoryFrame, SolveResult, SolveStatus,
     flow::FlowKey,
-    solve::{conversion, factory_source_prices, inputs::Targets, unconstrained_flow},
+    solve::{conversion, factory_source_prices, inputs::append_expressions, unconstrained_flow},
 };
 use metatorio_core::DualVar;
 use metatorio_data::store::PrototypeStore;
@@ -30,13 +30,18 @@ impl FactoryFrame {
             return Err("工厂未求解成功。".into());
         };
         let report = &result.report;
-        let targets = Targets::compile(self.direct_targets(), &self.target_expressions)
+        let orders = self.direct_targets();
+        let mut expressions = Vec::new();
+        append_expressions(&mut expressions, &self.target_expressions)
             .map_err(|e| e.to_string())?;
         let mut ports = AIndexMap::<DualVar, BoundaryPort>::default();
-        // Stable document order, including explicit zeros. The numerical
-        // values in conversions are placeholders for reachability only.
-        for flow in targets.conversions.into_keys() {
-            ports.entry(flow).or_default();
+        // Direct orders own a port even at zero RHS. Expression support
+        // comes from the actual compiled coefficients in document order.
+        for key in orders
+            .keys()
+            .chain(expressions.iter().flat_map(|e| e.coefficients.keys()))
+        {
+            ports.entry(key.clone()).or_default();
         }
         let goal_count = ports.len();
         for b in flows {
@@ -102,7 +107,7 @@ impl FactoryFrame {
             ports.get(key).is_some_and(|port| port.solved.is_some())
         })?;
         for (index, (key, port)) in ports.iter_mut().enumerate() {
-            let direct = targets.direct.get(key).copied();
+            let direct = orders.get(key).copied();
             let e = &mut port.exchange;
             let physical = port.solved.unwrap_or_default();
             let actual = [physical, e.purchase, -e.disposal]
@@ -145,7 +150,7 @@ impl FactoryFrame {
                 ));
             }
         }
-        for (row, spec) in self.target_expressions.iter().zip(targets.expressions) {
+        for (row, spec) in self.target_expressions.iter().zip(expressions) {
             let mut sum = CompensatedSum::default();
             let mut scale = spec.constant.abs();
             for (key, coefficient) in spec.coefficients {

@@ -257,14 +257,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
                     }
                 }
                 let id = next();
-                let replaced = problem.flows.insert(
-                    id,
-                    FlowSpec {
-                        coefficients: flow,
-                        cost: 0.,
-                        fixed: None,
-                    },
-                );
+                let replaced = problem.flows.insert(id, FlowSpec::variable(flow, 0.));
                 assert!(replaced.is_none());
                 Ok(id)
             };
@@ -318,14 +311,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
         }
         let mut emit = |flow: Flow<K>| {
             let id = next();
-            let replaced = problem.flows.insert(
-                id,
-                FlowSpec {
-                    coefficients: flow,
-                    cost: 0.,
-                    fixed: None,
-                },
-            );
+            let replaced = problem.flows.insert(id, FlowSpec::variable(flow, 0.));
             assert!(replaced.is_none());
             id
         };

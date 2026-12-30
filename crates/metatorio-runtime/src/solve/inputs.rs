@@ -4,8 +4,8 @@ use crate::{
     ExternalInput, FlowTarget, MechanicEntry, MechanicId, RuntimeError, TargetExpression,
     TargetTerm,
 };
-use metatorio_production::TargetSpec;
-use metatorio_solver::{IndexKey, Sparse as Flow};
+use metatorio_production::{BalanceModel, TargetSpec};
+use metatorio_solver::{IndexKey, LpSolver, Sparse as Flow};
 use std::collections::HashMap;
 
 // File import repairs duplicate IDs, but a caller can supply a table directly.
@@ -57,6 +57,26 @@ impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
         F: IndexKey,
     {
         targets(&self.targets)
+    }
+
+    /// Compile the shared order side once, before adding physical columns.
+    /// Direct RHS slots precede expression slots in both edit caches.
+    pub(crate) fn balances<R: IndexKey>(
+        &self,
+        solver: LpSolver,
+        direct: Flow<F>,
+        sources: Flow<F>,
+    ) -> Result<BalanceModel<F, R>, RuntimeError>
+    where
+        F: IndexKey,
+    {
+        let mut model = BalanceModel::from_targets(direct);
+        append_expressions(&mut model.target, &self.target_expressions)?;
+        model.sources = sources;
+        model.strict_source = self.strict_source;
+        model.strict_sink = self.strict_sink;
+        model.solver = solver;
+        Ok(model)
     }
 
     /// Materialize only enabled physical rows. Multiple active bindings
@@ -186,53 +206,37 @@ fn demand_sum(terms: &mut [f64]) -> f64 {
     sum.value()
 }
 
-/// Inputs shared by direct solve, analysis and column generation. Build each
-/// equation once, before any pricing iteration. Detached Rust snapshots are
-/// editable, so a duplicate must also be rejected at this boundary.
-pub(crate) struct Targets<F: IndexKey> {
-    pub direct: Flow<F>,
-    pub conversions: Flow<F>,
-    pub expressions: Vec<TargetSpec<F>>,
-}
-
-impl<F: IndexKey> Targets<F> {
-    pub fn compile(direct: Flow<F>, rows: &[TargetExpression<F>]) -> Result<Self, RuntimeError> {
-        let mut conversions = direct.clone();
-        let mut expressions = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut coefficients = Flow::default();
-            coefficients.reserve(row.terms.len());
-            for term in &row.terms {
-                if coefficients
-                    .insert(term.flow.clone(), term.coefficient)
-                    .is_some()
-                {
-                    return Err(RuntimeError::DuplicateExpressionFlow);
-                }
+/// Only nonzero terms own a balance. Keep empty equations (even 0 = 1)
+/// and reject duplicates on the original rows before sparsification.
+pub(crate) fn append_expressions<F: IndexKey>(
+    expressions: &mut Vec<TargetSpec<F>>,
+    rows: &[TargetExpression<F>],
+) -> Result<(), RuntimeError> {
+    expressions.reserve(rows.len());
+    for row in rows {
+        let mut coefficients = Flow::default();
+        coefficients.reserve(row.terms.len());
+        for term in &row.terms {
+            if coefficients
+                .insert(term.flow.clone(), term.coefficient)
+                .is_some()
+            {
+                return Err(RuntimeError::DuplicateExpressionFlow);
             }
-            // Check uniqueness on the original list, including inactive terms.
-            // Preserve an empty equation, e.g. 0 = 1 must remain infeasible.
-            coefficients.retain(|_, value| *value != 0.);
-            for key in coefficients.keys() {
-                conversions.entry(key.clone()).or_insert(1.);
-            }
-            expressions.push(TargetSpec {
-                constant: row.constant,
-                coefficients,
-            });
         }
-        Ok(Self {
-            direct,
-            conversions,
-            expressions,
-        })
+        coefficients.retain(|_, value| *value != 0.);
+        expressions.push(TargetSpec {
+            constant: row.constant,
+            coefficients,
+        });
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use metatorio_production::{BalanceModel, FailureReason, ProductionSolution};
+    use metatorio_production::{FailureReason, ProductionSolution};
 
     #[test]
     fn expression_support_is_exact_and_duplicates_are_checked_before_sparsifying() {
@@ -247,13 +251,13 @@ mod tests {
             ..Default::default()
         };
         let compile = |row: &TargetExpression<&'static str>| {
-            Targets::compile(Flow::default(), std::slice::from_ref(row))
+            let mut equations = Vec::new();
+            append_expressions(&mut equations, std::slice::from_ref(row))?;
+            Ok::<_, RuntimeError>(equations)
         };
         let frozen = compile(&row).unwrap();
-        assert_eq!(frozen.expressions[0].coefficients.len(), 1);
-        assert_eq!(frozen.expressions[0].coefficients["small"], 1e-33);
-        assert!(frozen.conversions.contains_key("small"));
-        assert!(!frozen.conversions.contains_key("unused"));
+        assert_eq!(frozen[0].coefficients.len(), 1);
+        assert_eq!(frozen[0].coefficients["small"], 1e-33);
         row.terms[1] = term("unused", 1.);
         assert!(matches!(
             compile(&row),
@@ -261,9 +265,8 @@ mod tests {
         ));
         row.terms.pop();
         let frozen = compile(&row).unwrap();
-        assert!(frozen.conversions.is_empty());
-        assert!(frozen.expressions[0].coefficients.is_empty());
-        assert_eq!(frozen.expressions[0].constant, 1.);
+        assert!(frozen[0].coefficients.is_empty());
+        assert_eq!(frozen[0].constant, 1.);
     }
 
     fn order(flow: &'static str, amount: f64) -> FlowTarget<&'static str> {

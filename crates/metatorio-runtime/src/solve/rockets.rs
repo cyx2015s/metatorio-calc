@@ -152,14 +152,9 @@ pub(super) fn lower<K: Key, R: IndexKey + Copy>(
                 problem.exact_balance.insert(key.clone());
             }
             let id = next();
-            let old = problem.flows.insert(
-                id,
-                FlowSpec {
-                    coefficients,
-                    cost: 0.,
-                    fixed: None,
-                },
-            );
+            let old = problem
+                .flows
+                .insert(id, FlowSpec::variable(coefficients, 0.));
             assert!(old.is_none());
             id
         };

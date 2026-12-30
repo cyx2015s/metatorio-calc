@@ -269,14 +269,9 @@ fn attach(
             check_solve_cancelled()?;
         }
         let key = Column::Activity(i);
-        problem.flows.insert(
-            key,
-            FlowSpec {
-                coefficients: Flow::default(),
-                cost: activity.cost,
-                fixed: None,
-            },
-        );
+        problem
+            .flows
+            .insert(key, FlowSpec::variable(Flow::default(), activity.cost));
         for &(row, rate) in activity.indexed_terms() {
             rows[row].push((key, rate));
         }
@@ -324,11 +319,7 @@ fn attach(
         rows[index].push((key, -sign));
         problem.flows.insert(
             key,
-            FlowSpec {
-                coefficients: Flow::from_iter([(port.flow.clone(), sign)]),
-                cost: 0.,
-                fixed: None,
-            },
+            FlowSpec::variable(Flow::from_iter([(port.flow.clone(), sign)]), 0.),
         );
     }
     Ok(rows)

@@ -8,6 +8,7 @@ use metatorio_data::{
     FluidComponent,
     store::{PrototypeGroup, PrototypeStore},
 };
+use metatorio_production::{BalanceModel, FlowSpec};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse};
 use std::collections::{BTreeMap, HashMap};
 
@@ -203,27 +204,56 @@ pub fn add_conversion_flows(
         })
         .max()
         .unwrap_or(0)..;
-    append(flows, prototype, target, sources, None, || {
-        ExpandedVarId::Conversion(next.next().unwrap())
-    });
+    let columns = infer(
+        prototype,
+        target.keys(),
+        sources,
+        flows.values().map(|(flow, _)| flow),
+        None,
+        || ExpandedVarId::Conversion(next.next().unwrap()),
+    );
+    flows.extend(columns.into_iter().map(|(id, flow)| (id, (flow, 0.))));
 }
 
+/// Production models already have a fresh ID allocator. Read the actual
+/// equations, including zero RHS, without inventing a second target map.
 pub(crate) fn append<K: Key, R: IndexKey>(
-    flows: &mut AIndexMap<R, (Sparse<K>, f64)>,
+    model: &mut BalanceModel<K, R>,
     prototype: &PrototypeStore,
-    target: &Sparse<K>,
-    sources: &Sparse<K>,
+    record: Option<&mut Vec<(R, ResourceTransfer)>>,
+    allocate: impl FnMut() -> R,
+) {
+    let columns = infer(
+        prototype,
+        model.target.iter().flat_map(|row| row.coefficients.keys()),
+        &model.sources,
+        model.flows.values().map(|spec| &spec.coefficients),
+        record,
+        allocate,
+    );
+    model.flows.reserve(columns.len());
+    for (id, flow) in columns {
+        let previous = model.flows.insert(id, FlowSpec::variable(flow, 0.));
+        assert!(previous.is_none(), "conversion column ID reused");
+    }
+}
+
+fn infer<'a, K: Key + 'a, R: IndexKey>(
+    prototype: &PrototypeStore,
+    target: impl Iterator<Item = &'a K>,
+    sources: &'a Sparse<K>,
+    flows: impl Iterator<Item = &'a Sparse<K>>,
     mut record: Option<&mut Vec<(R, ResourceTransfer)>>,
     mut allocate: impl FnMut() -> R,
-) {
+) -> Vec<(R, Sparse<K>)> {
     let mut sites = BTreeMap::<Option<&Location>, (&K, Ports)>::new();
-    for key in target.keys() {
+    for key in target {
         observe(&mut sites, key, Origin::Target);
     }
     for key in sources.keys() {
         observe(&mut sites, key, Origin::Source);
     }
-    for (flow, _) in flows.values() {
+    for flow in flows {
         for (key, &value) in flow {
             observe(&mut sites, key, Origin::Column(value));
         }
@@ -264,11 +294,7 @@ pub(crate) fn append<K: Key, R: IndexKey>(
             columns.push((id, flow));
         });
     }
-    flows.reserve(columns.len());
-    for (id, flow) in columns {
-        let previous = flows.insert(id, (flow, 0.));
-        assert!(previous.is_none(), "conversion column ID reused");
-    }
+    columns
 }
 
 enum Origin {
