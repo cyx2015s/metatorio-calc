@@ -1,5 +1,5 @@
 import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
-import { sourceFlow } from "../../external-input-shortcuts.ts";
+import { sourceFlow } from "../../flow-key.ts";
 import { groupModules, installedModules } from "../../mechanics/inventory.ts";
 import { locationLabel } from "../../mechanics/located.ts";
 import { isCargoKind, mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";

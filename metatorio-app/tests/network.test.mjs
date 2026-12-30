@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { displayIndex, displayRates, mechanicLoads } from '../src/lib/mechanics/rates.ts';
 import { indexProcesses } from '../src/lib/mechanics/processes.ts';
-import { buildNetwork, networkFlowKey, networkCompatible, networkRate, networkIconQualities } from '../src/lib/mechanics/network.ts';
+import { exactFlowKey } from '../src/lib/flow-key.ts';
+import { rateMagnitude } from '../src/lib/flow-rate.ts';
+import { buildNetwork, networkFlowTarget, networkIconQualities } from '../src/lib/mechanics/network.ts';
 
 const item = (id, quality = 'normal') => ({Item: {id, quality}});
 const fluid = (name, ...temperature) => ({Fluid: {name, temperature}});
@@ -34,18 +36,57 @@ test('exact flow nodes preserve quality, temperature, entity and virtual science
     {ItemFuelSupply: {category: ['chemical'], has_burnt_result: false}}];
   const graph = buildNetwork(base({entries: [entry(1)], index: new Map([[1, flows.map(flow => ({flow, amount: 1}))]])}));
   assert.equal(graph.nodes.filter(n => n.kind === 'flow').length, flows.length);
-  assert.equal(new Set(flows.map(networkFlowKey)).size, flows.length);
-  assert.notEqual(networkFlowKey({ItemFuel: {category: ['a', 'b']}}), networkFlowKey({ItemFuel: {category: ['b', 'a']}}));
-  assert.equal(networkFlowKey({ItemFuel: {category: ['a', 'b']}}),
-    networkFlowKey({ItemFuel: {has_burnt_result: false, category: ['a', 'b']}}));
+  assert.equal(new Set(flows.map(exactFlowKey)).size, flows.length);
+  assert.notEqual(exactFlowKey({ItemFuel: {category: ['a', 'b']}}), exactFlowKey({ItemFuel: {category: ['b', 'a']}}));
+  assert.equal(exactFlowKey({ItemFuel: {category: ['a', 'b']}}),
+    exactFlowKey({ItemFuel: {has_burnt_result: false, category: ['a', 'b']}}));
 });
 
-test('temperature compatibility is directional containment, never overlap union or transitive heating', () => {
-  assert.ok(networkCompatible(fluid('steam', 165, 165), fluid('steam', 100, 500)));
-  assert.ok(!networkCompatible(fluid('steam', 100, 500), fluid('steam', 165, 165)));
-  assert.ok(!networkCompatible(fluid('steam', 100, 200), fluid('steam', 150, 500)));
-  assert.ok(!networkCompatible(fluid('steam', 100, 100), fluid('steam', 200, 200)));
-  assert.ok(!networkCompatible(fluid('steam', 100, 100), fluid('water', 0, 500)));
+// Observe physical reachability, independent of the layout and node ids.
+function path(model, source, target) {
+  const visited = new Set([source.id]);
+  for (const id of visited) {
+    for (const e of model.edges) if (e.source === id) visited.add(e.target);
+  }
+  return visited.has(target.id);
+}
+const resource = (flow, location=null) => ({flow,location});
+const order = (flow, amount, location) => ({resource:resource(flow,location),role:'order',amount});
+const byEntry = (model,id) => model.nodes.find(n => n.entries.some(e=>e.id===id));
+
+test('negative steam orders cool without a machine and only the delivered heat reaches its target', () => {
+  const hot = fluid('bio:steam',500,500), cold=fluid('bio:steam',165,165);
+  const named = {FluidHeat:{filter:'bio:steam'}}, heat = {FluidHeat:{filter:''}};
+  const report = {transfers:[
+    {from:hot,to:cold,amount:1,heat:[named,67_000]},
+    {from:named,to:heat,amount:67_000},
+  ],boundary:[order(hot,-1), order(cold,1), order(heat,67_000)]};
+  const build = extra => buildNetwork(base({solved:true,showUtilities:false,report,...extra}));
+  const model = build();
+  const terminal = model.nodes.find(n => n.kind==='external');
+  const outlet = f => model.nodes.find(n => n.target && n.flow===f);
+  assert.ok(path(model,terminal,outlet(cold)));
+  assert.ok(path(model,terminal,outlet(heat)));
+  assert.ok(!path(model,outlet(cold),outlet(heat)));
+  const release = model.nodes.find(n => n.kind==='transfer');
+  assert.deepEqual(model.edges.filter(e=>e.target===release.id).map(e=>e.label), ['1/s']);
+  assert.deepEqual(model.edges.filter(e=>e.source===release.id).map(e=>e.label).sort(), ['1/s','67 kW']);
+  assert.equal(build({visibleIds:[]}).nodes.length, 0);
+  const preview = build({solved:false,targets:[resource(cold),resource(hot)]});
+  assert.equal(preview.edges.length,0);
+});
+
+test('two cooling allocations into the same interval keep distinct heat yields and a single debit each', () => {
+  const hot = fluid('f',0.9,0.9), cold = fluid('f',0.2,0.3), heat = {FluidHeat:{filter:'f'}};
+  const report = {transfers:[{from:hot,to:cold,amount:0.53,heat:[heat,318]},
+    {from:hot,to:cold,amount:0.47,heat:[heat,329]}],
+    boundary:[order(hot,-1), order(cold,1), order(heat,647)]};
+  const model = buildNetwork(base({solved:true,report}));
+  const releases = model.nodes.filter(n=>n.kind==='transfer');
+  assert.equal(releases.length,2);
+  const debits = releases.flatMap(r=>model.edges.filter(e=>e.target===r.id).map(e=>e.label));
+  assert.deepEqual(debits.sort(),['0.47/s','0.53/s']);
+  assert.deepEqual(model.edges.filter(e=>e.flow===heat).map(e=>e.label).sort(),['318 W','329 W']);
 });
 
 test('sub-degree return flows remain separate and zero has one identity', () => {
@@ -55,54 +96,87 @@ test('sub-degree return flows remain separate and zero has one identity', () => 
   ]]])}));
   const grades = graph.nodes.filter(n => n.kind === 'flow').map(n => n.flow.Fluid.temperature[0]);
   assert.deepEqual(grades.sort((a,b) => a-b), [0.125, 0.875]);
-  assert.ok(!networkCompatible(cold, hot));
-  assert.ok(!networkCompatible(fluid('f', 0, 0), fluid('f', 0.01, 10)));
-  assert.ok(networkCompatible(fluid('f', -0.25, -0.25), fluid('f', -0.25, 0)));
-  assert.equal(networkFlowKey(fluid('f', -0, -0)), networkFlowKey(fluid('f', 0, 0)));
+  assert.equal(exactFlowKey(fluid('f', -0, -0)), exactFlowKey(fluid('f', 0, 0)));
 });
 
-test('rated heat can only go down in temperature, while an explicit unrated import covers all grades', () => {
+test('only the unrestricted heat actually billed can reach this graded heater', () => {
   const heat = temperature => ({HeatAt: {temperature}});
-  assert.ok(networkCompatible(heat(10000), heat(5000)));
-  assert.ok(networkCompatible(heat(1000), 'Heat'));
-  assert.ok(!networkCompatible('Heat', heat(500)));
-  assert.ok(!networkCompatible(heat(4999.99), heat(5000)));
-  assert.ok(!networkCompatible(heat(5000), heat(5000)));
-  assert.ok(!networkCompatible(heat(5000), {FluidHeat: {filter: ''}}));
-  assert.equal(networkRate(heat(5000), 560e6, 'minutes'), '560 MW');
-  const graph = buildNetwork(base({entries: [entry(1)],
-    index: new Map([[1, [{flow: heat(5000), amount: -560e6}]]]),
-    externalInputs: [{id: 4, flow: 'Heat', penalty: 1}, {id: 5, flow: heat(1000), penalty: 1}]}));
-  assert.deepEqual(graph.nodes.filter(n => n.kind === 'external').map(n => n.external.id), [4]);
-  assert.equal(graph.edges.filter(e => e.kind === 'compatibility').length, 1);
+  const inputs = [{id:4,flow:'Heat',penalty:1},{id:5,flow:heat(1000),penalty:1}];
+  const index = new Map([[1,[{flow:heat(5000),amount:-560e6}]]]);
+  const report = {supplies:[{resource:resource('Heat'),amount:560e6,cost:560e6}],
+    transfers:[{from:'HeatSupply',to:heat(5000),amount:560e6}]};
+  const graph = buildNetwork(base({entries:[entry(1)], index, timeScale:'minutes',
+    externalInputs:inputs, solved:true,solutions:new Map([[1,{amount:1}]]),report}));
+  const sources = graph.nodes.filter(n => n.kind==='external');
+  assert.deepEqual(sources.map(n=>n.external.id), [4]);
+  assert.ok(path(graph,sources[0],byEntry(graph,1)));
+  assert.equal(graph.edges.length,3);
+  assert.ok(graph.edges.every(edge=>edge.label==='560 MW'));
 });
 
-test('fuel compatibility keeps supply, demand, category overlap and burnt-slot restrictions', () => {
-  const supply = (category, burnt = false) => ({ItemFuelSupply: {category, has_burnt_result: burnt}});
-  const demand = (category, burnt = false) => ({ItemFuel: {category, has_burnt_result: burnt}});
-  assert.ok(networkCompatible(supply(['a', 'b']), demand(['b', 'c'])));
-  assert.ok(!networkCompatible(demand(['a']), supply(['a'])));
-  assert.ok(!networkCompatible(supply(['a'], true), demand(['a'])));
-  assert.ok(networkCompatible(supply(['a']), demand(['a'], true)));
-  assert.ok(!networkCompatible(supply([]), demand(['a'])));
+test('metered groups cannot leak across ordered burner ports or a quoted but idle source', () => {
+  const supply = {ItemFuelSupply:{category:['coal'],has_burnt_result:true}};
+  const demand = {ItemFuel:{category:['coal','wood'],has_burnt_result:true}};
+  const entries = [entry(1),entry(2),entry(3),entry(4)];
+  const index = new Map(entries.map(({id})=>[id,[{flow:id<3?supply:demand,amount:id<3?75_000:-75_000}]]));
+  const solutions = mechanicLoads(entries.map(({id})=>({mechanic:id,amount:1,
+    channels:[[id<3?supply:demand,{fuel:id}]]})));
+  const transfers = [1,2].map(id=>({from:supply, to:demand, from_channel:{fuel:id}, to_channel:{fuel:id+2},amount:75_000}));
+  const build = visibleIds => buildNetwork(base({entries,index,solved:true,solutions,visibleIds,mergeRecipes:true,
+    report:{transfers},externalInputs:[{flow:supply,penalty:1,id:99}]}));
+  const all = build(null);
+  assert.equal(all.nodes.filter(n=>n.kind==='external').length,0);
+  for (const source of [1,2]) for (const sink of [3,4]) {
+    assert.equal(path(all,byEntry(all,source),byEntry(all,sink)),sink===source+2);
+  }
+  const focus = (model, row) => networkFlowTarget(model, demand, undefined, row);
+  assert.equal(focus(all), undefined, 'a total cannot single out either private fuel group');
+  const selected = all.nodes.find(n => n.id === focus(all, 4));
+  assert.ok(path(all, selected, byEntry(all, 4)));
+  assert.ok(!path(all, selected, byEntry(all, 3)));
+  const partial = build([1]);
+  assert.equal(focus(partial, 4), undefined, 'the visible channel must not impersonate a hidden neighbor');
+  assert.deepEqual(partial.nodes.filter(n=>n.kind==='flow').map(n=>n.channel.fuel).sort(),[1,3]);
+  assert.equal(partial.edges.filter(e=>e.kind==='transfer').length,1);
+  assert.deepEqual(build([]).nodes,[]);
 });
 
-test('burner compatibility never merges distinct priced rows or bridges disjoint fuels', () => {
-  const row = (kind, ...category) => ({[kind]: {category, has_burnt_result: false}});
-  const flows = [
-    row('ItemFuelSupply', 'coal'), row('ItemFuelSupply', 'wood'),
-    row('ItemFuel', 'coal', 'wood'), row('ItemFuel', 'wood', 'coal'), row('ItemFuel', 'wood'),
-  ];
-  const graph = buildNetwork(base({
-    entries: [entry(1)],
-    index: new Map([[1, flows.slice(2).map(flow => ({flow, amount: -1}))]]),
-    externalInputs: flows.slice(0, 2).map((flow, id) => ({id, flow, penalty: 1})),
-  }));
-  const ids = flows.map(flow => 'f:' + networkFlowKey(flow));
-  assert.equal(graph.nodes.filter(n => n.kind === 'flow').length, 5);
-  const links = graph.edges.filter(e => e.kind === 'compatibility')
-    .map(e => [ids.indexOf(e.source), ids.indexOf(e.target)]).sort();
-  assert.deepEqual(links, [[0, 2], [0, 3], [1, 2], [1, 3], [1, 4]]);
+test('a spent small rocket cannot start a heavy shipment even at the same port', () => {
+  const lift = 'RocketWeightCapacity';
+  const entries = [entry(7),entry(8),entry(9,'rocket-export',{item:item('pod').Item})];
+  const channels = [{batch:500},{batch:2000},{freight:2000}];
+  const solutions = mechanicLoads(entries.map(({id},i)=>({mechanic:id,amount:1,channels:[[lift,channels[i]]]})));
+  const index = new Map(entries.map(({id},i)=>[id,[{flow:lift,amount:[500,2000,-2000][i]}]]));
+  const transfers = [{from:lift,to:lift,from_channel:channels[0],to_channel:'outlet',amount:500},
+    {from:lift,to:lift,from_channel:channels[1],to_channel:channels[2],amount:2000}];
+  const model = buildNetwork(base({entries,index,solutions,solved:true,report:{transfers,boundary:[order(lift,500)]}}));
+  const loaded = byEntry(model,9), small = byEntry(model,7);
+  assert.ok(path(model,byEntry(model,8),loaded));
+  assert.ok(!path(model,small,loaded));
+  const deliveries = model.nodes.filter(n=>n.target);
+  assert.equal(deliveries.length,1);
+  assert.ok(path(model,small,deliveries[0]));
+  assert.ok(!path(model,loaded,deliveries[0]));
+  assert.equal(networkFlowTarget(model, lift), deliveries[0].id);
+  for (const nodes of [model.nodes, [...model.nodes].reverse()]) {
+    const focus = networkFlowTarget({...model, nodes}, lift, undefined, 9);
+    const selected = nodes.find(n => n.id === focus);
+    assert.ok(path(model, selected, loaded));
+    assert.ok(!path(model, small, selected));
+  }
+});
+
+test('trade-only orders, idle permissions and open draws retain distinct external rates', () => {
+  const ore=item('ore'), copper=item('copper'), sand=item('sand');
+  const report={boundary:[order(ore,3),order(copper,0),
+    {resource:resource(sand),role:'open_input',amount:-1},
+    {resource:resource(item('idle')),role:'open_input',amount:0}],
+    supplies:[{resource:resource(ore),amount:3,cost:6}]};
+  const graph=buildNetwork(base({report,solved:true,externalInputs:[{id:13,flow:ore,penalty:2},{id:14,flow:copper,penalty:3}]}));
+  assert.deepEqual(graph.nodes.filter(n=>n.target).map(n=>n.flow.Item.id).sort(),['copper','ore']);
+  assert.deepEqual(graph.edges.map(e=>e.label).sort(),['1/s','3/s']);
+  assert.deepEqual(graph.nodes.filter(n=>n.kind==='external').map(n=>n.flow.Item.id).sort(),['ore','sand']);
+  assert.notEqual(rateMagnitude(ore, 1e-20, 'seconds'),rateMagnitude(ore,0,'seconds'));
 });
 
 test('solved edges use actual per-mechanism amounts, including explicit zero and disabled rows', () => {
@@ -112,7 +186,10 @@ test('solved edges use actual per-mechanism amounts, including explicit zero and
     solutions: new Map([[1, {amount: 3, cost: 0}], [2, {amount: 0, cost: 0}], [3, {amount: 50, cost: 0}]])}));
   const edge = graph.edges.find(e => e.kind === 'flow');
   assert.equal(edge.label, '6/s');
-  assert.deepEqual(edge.contributions.map(c => c.amount), [6, 0, 0]);
+  assert.deepEqual(edge.contributions.map(c => c.amount), [6]);
+  const split = buildNetwork(base({entries,index,solved:true,solutions:new Map([[1,{amount:3}],[2,{amount:0}],[3,{amount:50}]])}));
+  assert.equal(split.edges.length,1);
+  assert.ok(byEntry(split,2).unused && byEntry(split,3).disabled);
   assert.equal(graph.nodes.find(n => n.kind === 'mechanic').entries.length, 3);
 });
 
@@ -141,6 +218,19 @@ test('collapse preserves quantities on both ends, target nodes and distinct para
   assert.ok(graph.nodes.some(n => n.target));
 });
 
+test('a collapsed view retains the surplus between an active producer and consumer', () => {
+  const ore = item('ore');
+  const entries = [entry(1), entry(2, 'mining')];
+  const graph = buildNetwork(base({entries, solved:true, collapse:true,
+    solutions:mechanicLoads([{mechanic:1,amount:1}, {mechanic:2,amount:1}]),
+    report:{boundary:[{resource:resource(ore),role:'surplus',amount:1}]},
+    index:new Map([[1,[{flow:ore,amount:3}]], [2,[{flow:ore,amount:-2}]]]),
+  }));
+  const port = graph.nodes.find(n => n.id === networkFlowTarget(graph, ore));
+  assert.ok(path(graph, byEntry(graph,1), port) && path(graph, port, byEntry(graph,2)));
+  assert.match(port.detail, /1\/s/);
+});
+
 test('explicit and implicit sources retain identity; explicit overrides only its exact implicit flow', () => {
   const externalInputs = [{id: 7, flow: item('ore'), penalty: 5}];
   const graph = buildNetwork(base({entries: [entry(1)], index: new Map([[1,
@@ -156,8 +246,8 @@ test('utility visibility hides utility sources and links, without hiding mechani
     index: new Map([[1, [{flow: 'Electricity', amount: -100}, {flow: item('iron'), amount: 1}]]]), implicitInputs: [{flow: 'Electricity'}]}));
   assert.equal(graph.nodes.length, 2);
   assert.ok(graph.nodes.every(n => !n.utility));
-  assert.equal(networkRate('Electricity', 24000, 'minutes'), '24 kW');
-  assert.equal(networkRate(item('iron'), 2, 'minutes'), '120/min');
+  assert.equal(rateMagnitude('Electricity', 24000, 'minutes'), '24 kW');
+  assert.equal(rateMagnitude(item('iron'), 2, 'minutes'), '120/min');
 });
 
 test('power and heat goals remain visible main-chain nodes when optional utilities are hidden', () => {
@@ -196,13 +286,13 @@ test('receipts are totals, applied once before grouping and time conversion, wit
     {mechanic: 2, amount: 0.5, cost: 9, fuel_draws: []},
   ]);
   const index = displayIndex(previews, entries, solutions);
-  assert.equal(networkRate(pollution(), displayRates(raw, entries[0], solutions.get(1))[0].amount * 2, 'minutes'), '36/min');
+  assert.equal(rateMagnitude(pollution(), displayRates(raw, entries[0], solutions.get(1))[0].amount * 2, 'minutes'), '36/min');
   assert.strictEqual(index.get(2), raw);
   assert.strictEqual(previews.get(1), raw);
   const graph = buildNetwork(base({entries, index, solutions, solved: true, mergeRecipes: true, timeScale: 'minutes'}));
   const edge = graph.edges.find(e => e.flow.Pollution);
   assert.equal(edge.label, '42/min');
-  assert.deepEqual(edge.contributions.map(c => networkRate(edge.flow, c.amount, 'seconds')), ['0.6/s', '0.1/s']);
+  assert.deepEqual(edge.contributions.map(c => rateMagnitude(edge.flow, c.amount, 'seconds')), ['0.6/s', '0.1/s']);
   assert.equal(graph.edges.find(e => e.flow.Item).label, '3000/min');
 
   for (const none of [undefined, null, {amount: 0, fuel_draws: [burn(1, ['pollution', 1])]},

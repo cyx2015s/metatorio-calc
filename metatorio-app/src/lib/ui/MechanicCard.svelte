@@ -5,6 +5,7 @@
   import type { MechanicEntry } from "$lib/runtime/types";
   import { displayRates, type MechanicLoad } from "$lib/mechanics/rates";
   import { MechanicExpansionError, type ExpandedFlow } from "$lib/mechanic-filter";
+  import { balanceKey } from "$lib/flow-key";
   import { diagnosticFrom } from "$lib/diagnostic";
   import type { MechanicActions } from "$lib/mechanics/actions";
   import type { FlowTraceHandler } from "$lib/mechanics/workspace";
@@ -34,7 +35,7 @@
   let preview = $state.raw<ExpandedFlow[] | null>(null);
   const mechanicFlows = $derived(preview ? displayRates(preview, entry, solution).map(item => ({
     ...item,
-    key: JSON.stringify([item.location, dualVarKey(item.flow)]),
+    key: balanceKey(item.flow, item.location),
   })) : []);
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope, entry));
   $effect(() => {
@@ -44,7 +45,7 @@
     failure = null;
     preview = null;
     let alive = true;
-    untrack(() => actions.loadFlow(row))
+    untrack(() => actions.loadPorts(row))
       .then((flows) => {
         if (!alive) return;
         preview = flows;
@@ -59,13 +60,9 @@
     };
   });
 
-  /** 流 → 渲染键（含品质与完整形状：同物品不同品质、多燃料类别/多温度
-   *  展开出的不同流是不同条目，避免 each key 冲突）。 */
-  function dualVarKey(flow: import("$lib/runtime/types").DualVar): string {
-    const item = flow !== null && typeof flow === "object" ? (flow as { Item?: { id: string; quality?: string } }).Item : undefined;
-    if (item) return `item:${item.id}:${item.quality ?? "normal"}`;
-    return JSON.stringify(flow);
-  }
+  const trace = $derived<FlowTraceHandler | undefined>(
+    onTraceFlow && ((flow, mode, location) => onTraceFlow?.(flow, mode, location, entry.id)),
+  );
   const inputs = $derived(mechanicFlows.filter(item => item.amount < 0));
   const outputs = $derived(mechanicFlows.filter(item => item.amount >= 0));
   const emptyPreview = $derived(loadingFlows || failure ? null :
@@ -93,7 +90,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="flow-strip" tabindex="0" role="region" aria-label={`${lane.label}流量，可横向滚动`}>
           {#each lane.items as item (item.key)}
-            {#if isCargoKind(kind) && item.location}<LocationIcon location={item.location} size={18} />{/if}<FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null} location={item.location ?? entry.location} {onTraceFlow} />
+            {#if isCargoKind(kind) && item.location}<LocationIcon location={item.location} size={18} />{/if}<FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null} location={item.location ?? entry.location} onTraceFlow={trace} />
           {:else}<span class="no-flow">{loadingFlows ? "加载中…" : "—"}</span>{/each}
         </div>
       </div>
@@ -117,9 +114,9 @@
               {#if isCargoKind(kind) && item.location}<LocationIcon location={item.location} size={18} />{/if}
               <FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null}
                 showName location={item.location ?? entry.location}
-                onTraceFlow={onTraceFlow && ((flow, mode, location) => {
+                onTraceFlow={trace && ((flow, mode, location) => {
                   close();
-                  onTraceFlow(flow, mode, location);
+                  trace?.(flow, mode, location);
                 })} />
             {/each}
           {/each}

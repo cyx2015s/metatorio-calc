@@ -7,7 +7,8 @@
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
   import SupplyActions from "./SupplyActions.svelte";
   import FlowRef from "./FlowRef.svelte";
-  import { sourceKey, DISABLED_RESOURCE_PENALTY } from "$lib/external-input-shortcuts";
+  import { sourceKey } from "$lib/flow-key";
+  import { DISABLED_RESOURCE_PENALTY } from "$lib/external-input-shortcuts";
   import type { FlowSelection } from "$lib/mechanics/flow-selection";
   import { presentFlow } from "$lib/dual-var";
   import FlowRangeEditor from "./FlowRangeEditor.svelte";

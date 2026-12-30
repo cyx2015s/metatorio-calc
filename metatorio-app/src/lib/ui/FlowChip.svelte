@@ -1,12 +1,12 @@
 <script lang="ts">
   import QuickMenu from "./QuickMenu.svelte";
   import FlowRef from "./FlowRef.svelte";
-  import { isEnergyFlow, presentFlow } from "$lib/dual-var";
+  import { presentFlow } from "$lib/dual-var";
   // 统一流展示 chip：机制卡/求解结果共用。
   // 图标用正常大小的 HoverIcon（悬停详情 + 品质角标），数量带 +- 号，
   // 能量流用功率文本（W/kW/MW）。
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import { compactNumber } from "$lib/format";
+  import { rateMagnitude } from "$lib/flow-rate";
   import type { DualVar, Location } from "$lib/runtime/types";
   import { factorioSelectable } from "$lib/runtime/games.svelte";
   import { flowTraceActions, type FlowTraceHandler } from "$lib/mechanics/workspace";
@@ -35,48 +35,14 @@
     onTraceFlow?: FlowTraceHandler;
   } = $props();
 
-  const ZERO_EPS = 1e-12;
-
-  /** 项目时间刻度：秒/分/时。能量（W/kW/MW）始终按秒（功率），其它流按刻度缩放。 */
   const timeScale = $derived(runtime.selectedProject?.settings.time_scale ?? "seconds");
-  const timeFactor = $derived(
-    timeScale === "minutes" ? 60 : timeScale === "hours" ? 3600 : 1,
-  );
-  const timeUnit = $derived(
-    timeScale === "minutes" ? "/min" : timeScale === "hours" ? "/h" : "/s",
-  );
-
-  /** 瓦特 → 功率文本（数值为 J/s，统一采用 compactNumber 保留小数量级）。 */
-  function powerValue(watts: number): string {
-    const abs = Math.abs(watts);
-    if (abs >= 1e12) return `${compactNumber(watts / 1e12)} TW`;
-    if (abs >= 1e9) return `${compactNumber(watts / 1e9)} GW`;
-    if (abs >= 1e6) return `${compactNumber(watts / 1e6)} MW`;
-    if (abs >= 1e3) return `${compactNumber(watts / 1e3)} kW`;
-    return `${compactNumber(watts)} W`;
-  }
-
-  /** 数量文本：能量流用功率（带符号，按秒），否则按时间刻度缩放的紧凑数（带 +- 和单位）；零或极微量显示 0。 */
-  function qtyText(flow: DualVar, amount: number, scale: number): string {
-    if (isEnergyFlow(flow)) {
-      const scaled = amount * scale;
-      if (!Number.isFinite(scaled)) return "—";
-      if (Math.abs(scaled) < ZERO_EPS) return "0";
-      const prefix = scaled < 0 ? "-" : "+";
-      return `${prefix}${powerValue(Math.abs(scaled))}`;
-    }
-    const scaled = amount * scale * timeFactor;
-    if (!Number.isFinite(scaled)) return "—";
-    if (Math.abs(scaled) < ZERO_EPS) return "0";
-    const prefix = scaled < 0 ? "-" : "+";
-    return `${prefix}${compactNumber(Math.abs(scaled))}${timeUnit}`;
-  }
-
   const info = $derived(presentFlow(flow, (kind, name) => runtime.localizedName(kind, name)));
-  const isZero = $derived(Math.abs(amount * scale) < ZERO_EPS);
-  const formattedQty = $derived(qtyText(flow, amount, scale));
+  const actual = $derived(amount * scale);
+  const isZero = $derived(actual === 0);
+  const formattedQty = $derived(!Number.isFinite(actual) ? "—" : isZero ? "0" :
+    (actual < 0 ? "-" : "+") + rateMagnitude(flow, actual, timeScale));
   const chipLabel = $derived(
-    `${info.description} ${isZero ? "净零" : amount > 0 ? "产出" : "消耗"} ${formattedQty}`,
+    `${info.description} ${isZero ? "零流量" : amount > 0 ? "产出" : "消耗"} ${formattedQty}`,
   );
 
   const canSuggest = $derived(factorioSelectable("recommend"));

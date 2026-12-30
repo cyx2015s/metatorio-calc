@@ -1,3 +1,4 @@
+import { flowObjectKey } from './flow-key.ts';
 import type { DualVar, LocatedDualVar, Location, ModuleReception, SolarBalance } from './runtime/types';
 import { MECHANIC_FLOW_BATCH_LIMIT as FLOW_PAGE_SIZE, type UnitExpansion_Serialize } from './runtime/bindings.ts';
 import { locationKey } from './mechanics/located.ts';
@@ -15,21 +16,6 @@ export function traceFilter(flow: DualVar, location?: Location): FlowFilter {
     if (t?.length === 2 && t.every(Number.isFinite)) filter.temperature = t;
   }
   return filter;
-}
-
-/** 稳定的流对象身份键；品质与温度作为可选细化条件。 */
-export function flowObjectKey(flow: DualVar): string {
-  if (typeof flow === 'string') return flow;
-  const [kind, value] = Object.entries(flow)[0];
-  if (kind === 'Item' || kind === 'Entity') return JSON.stringify([kind, (value as {id: string}).id]);
-  if (kind === 'Fluid' || kind === 'Pollution' || kind === 'Custom') return JSON.stringify([kind, (value as {name: string}).name]);
-  if (kind === 'VirtualScience') return JSON.stringify([kind, value]);
-  // DualVar 的类别向量参与流身份。类别相交只决定供需之间能否转换。
-  if (kind === 'ItemFuel' || kind === 'ItemFuelSupply') {
-    const fuel = value as {category: string[]; has_burnt_result?: boolean};
-    return JSON.stringify([kind, fuel.category, !!fuel.has_burnt_result]);
-  }
-  return JSON.stringify(flow);
 }
 
 export function matchesFlow(flow: DualVar, filter: FlowFilter, location?: Location): boolean {

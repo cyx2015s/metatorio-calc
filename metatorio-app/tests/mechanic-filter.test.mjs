@@ -1,8 +1,10 @@
 import { sourceRows } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { physicalFlows } from '../src/lib/mechanics/rates.ts';
+import { flowObjectKey } from '../src/lib/flow-key.ts';
 import {
-  flowObjectKey, matchesFlow, matchesMechanic, MechanicFlowCache, MechanicFlowPages, FLOW_PAGE_SIZE,
+  matchesFlow, matchesMechanic, MechanicFlowCache, MechanicFlowPages, FLOW_PAGE_SIZE,
   traceFilter,
 } from '../src/lib/mechanic-filter.ts';
 
@@ -223,7 +225,7 @@ test('same numeric IDs never batch across worlds, catalogs or kinds and every lo
   await assert.rejects(pages.get(base,3,1),/地点/);
 });
 
-test('cached returns survive unrelated edits without changing net filters or the next selection', async () => {
+test('a cached row preserves net arithmetic and filters both physical directions until replaced', async () => {
   const tiny = 5e-13;
   const die = item('die','rare');
   const batches = [];
@@ -243,14 +245,18 @@ test('cached returns survive unrelated edits without changing net filters or the
     assert.equal(draft.flows,null);
     assert.deepEqual(empty.flows,[]);
     assert.deepEqual(empty.returns,[[die,-2,2]]);
-    assert.equal(matchesMechanic(empty.flows,{flow:die},null),false);
+    const site = {kind:'planet', name:'mill:1'};
+    const atSite = {flow:die, location:site};
+    assert.ok(matchesMechanic(physicalFlows(empty,site), atSite, atSite));
+    assert.ok(!matchesMechanic(physicalFlows(empty,site), atSite, {...atSite,location:{kind:'space'}}));
     assert.deepEqual(trace.flows,[{flow:'Heat',amount:tiny}]);
     assert.deepEqual(trace.returns,[['Heat',-1,1+tiny]]);
-    assert.equal(matchesMechanic(trace.flows,{flow:'Heat'},null),false);
-    assert.equal(matchesMechanic(trace.flows,null,{flow:'Heat'}),true);
+    assert.deepEqual(physicalFlows(trace).map(port => port.amount), [-1,1+tiny]);
+    assert.ok(matchesMechanic(physicalFlows(trace), {flow:'Heat'}, {flow:'Heat'}));
   }
   const changed = await read(2,5,'replacement');
   assert.equal(changed.returns,undefined);
-  assert.equal(matchesMechanic(changed.flows,{flow:die},null),true);
+  assert.ok(matchesMechanic(physicalFlows(changed), {flow:die}, null));
+  assert.ok(!matchesMechanic(physicalFlows(changed), null, {flow:die}));
   assert.deepEqual(batches, [[[0,1],[1,2],[2,3]], [[1,2]]]);
 });

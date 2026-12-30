@@ -12,9 +12,10 @@ const flow=(location,amount)=>({flow:item,location,amount});
 const entries=[transport(1,'rocket-export',nauvis),transport(2,'orbital-drop',fulgora),local(3,nauvis),local(4,fulgora)];
 const index=new Map([[1,[flow(nauvis,-1),{location:nauvis,flow:'RocketWeightCapacity',amount:-50000},flow(space,1)]],
   [2,[flow(space,-1),flow(fulgora,1)]],[3,[flow(nauvis,4)]],[4,[flow(fulgora,-4)]]]);
+const loads = new Map([[1,{amount:3}],[2,{amount:2}],[3,{amount:5}],[4,{amount:7}]]);
 function build(extra={}) {
-  return buildNetwork({entries:entries,index,visibleIds:null,isolateLocations:true,
-    solutions:new Map([[1,{amount:3}],[2,{amount:2}],[3,{amount:5}],[4,{amount:7}]]),solved:true,
+  return buildNetwork({entries,index,visibleIds:null,isolateLocations:true,
+    solutions:loads,solved:true,
     targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:false,
     collapse:false,showUtilities:true,onlyEnabled:false,...extra});
 }
@@ -44,6 +45,8 @@ test('a collapsed three-stop route still addresses the original three material p
   const model=build({isolateLocations:false,collapse:true});
   for(const [location,from,to] of [[nauvis,3,1],[space,1,2],[fulgora,2,4]]){
     const found=networkFlowTarget(model,item,{...location});
+    assert.equal(networkFlowTarget(model,item,location,from),found);
+    assert.equal(networkFlowTarget(model,item,location,to),found);
     const edge=model.edges.find(e=>e.id===found);
     assert.equal(edge?.kind,'collapsed');
     assert.deepEqual([edge.source,edge.target,edge.location],[`m:${from}`,`m:${to}`,location]);
@@ -79,20 +82,22 @@ test('a paid source replaces the implicit source only on its own planet',()=>{
     entries:[local(3,nauvis),local(4,fulgora)],
     index:new Map([[3,[flow(nauvis,-1)]],[4,[flow(fulgora,-1)]]]),
     externalInputs:[{...supplies[0],id:9,penalty:5}],implicitInputs:supplies,
+    report:{supplies:[{resource:supplies[0],amount:5,cost:25},{resource:supplies[1],amount:7,cost:0}]},
   });
   const sources=model.nodes.filter(n=>n.kind==='external');
   assert.equal(sources.length,2);
   assert.deepEqual(sources.find(n=>n.external?.id===9)?.location,nauvis);
   assert.deepEqual(sources.find(n=>n.implicit)?.location,fulgora);
-  assert.equal(model.edges.filter(e=>e.kind==='external').length,2);
+  assert.deepEqual(model.edges.filter(e=>e.kind==='external').map(e=>e.label).sort(),['5/s','7/s']);
   assertLocal(model);
 });
 test('space targets and actual local space production/consumption are preserved',()=>{
   const shown=build({entries:[...entries,local(5,space),local(6,space)],
+    solutions:new Map([...loads,[5,{amount:4}],[6,{amount:2}]]),
     index:new Map([...index,[5,[flow(space,1)]],[6,[flow(space,-1)]]]),targets:[{location:space,flow:item}]});
   assertLocal(shown);
   assert.ok(shown.nodes.some(n=>n.target&&n.location.kind==='space'));
-  assert.equal(shown.edges.filter(e=>e.source==='m:5'||e.target==='m:6').length,2);
+  assert.deepEqual(shown.edges.filter(e=>e.source==='m:5'||e.target==='m:6').map(e=>e.label).sort(),['2/s','4/s']);
   const targetOnly=build({targets:[{location:space,flow:item}]});
   assert.ok(targetOnly.nodes.some(n=>n.target&&n.location.kind==='space'));
   assertLocal(targetOnly);

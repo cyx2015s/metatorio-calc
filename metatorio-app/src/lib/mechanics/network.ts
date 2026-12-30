@@ -1,11 +1,13 @@
 import {locationKey, locationLabel, productionGroup, visibleRows} from "./located.ts";
-import type { Location } from "../runtime/types";
+import type { Location, FlowChannel, SolveDiagnostics } from '../runtime/types';
+import { exactFlowKey, balanceKey, purchasePort, sourceKey } from '../flow-key.ts';
+import { physicalRoutes, port, upstreamPorts, visibleRoutes, type Port } from './routes.ts';
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
-import { flowObjectKey, type ExpandedFlow } from '../mechanic-filter.ts';
+import type { ExpandedFlow } from '../mechanic-filter';
 import type { MechanicSolutionMap } from './workspace';
 import type { Localize } from '../display-labels.ts';
-import { presentFlow, isEnergyFlow, isHeatFlow } from '../dual-var.ts';
-import { compactNumber } from '../format.ts';
+import { presentFlow, isEnergyFlow, channelLabel } from '../dual-var.ts';
+import { rateMagnitude } from '../flow-rate.ts';
 import { selected, selectors } from './editor.ts';
 import { mechanicKindLabels, mechanicPrimary } from './presentation.ts';
 import type { ProcessIndex } from './processes.ts';
@@ -13,12 +15,14 @@ import type { ProcessIndex } from './processes.ts';
 export interface NetworkNode {
   location?: Location;
   id: string;
-  kind: 'mechanic' | 'flow' | 'external';
+  kind: 'mechanic' | 'flow' | 'external' | 'transfer';
   label: string;
   search: string;
   utility: boolean;
   entries: MechanicEntry[];
   flow?: DualVar;
+  channel?: FlowChannel;
+  detail?: string;
   external?: ExternalInput;
   implicit?: boolean;
   target?: boolean;
@@ -28,7 +32,7 @@ export interface NetworkNode {
 export interface NetworkContribution { mechanic: number; unitAmount: number; amount: number }
 export interface NetworkEdge {
   id: string; source: string; target: string; label: string;
-  kind: 'flow' | 'collapsed' | 'compatibility' | 'external';
+  kind: 'flow' | 'collapsed' | 'transfer' | 'external';
   flow?: DualVar;
   /** 折叠后也保留流节点的地点，两端的设备都可能在其他星球。 */
   location?: Location;
@@ -37,12 +41,29 @@ export interface NetworkEdge {
 }
 export interface NetworkModel { nodes: NetworkNode[]; edges: NetworkEdge[]; solved: boolean }
 
-export function networkFlowTarget(model: NetworkModel, flow: DualVar, location?: Location) {
-  const key = networkFlowKey(flow), place = locationKey(location);
-  const matches = (port: NetworkNode | NetworkEdge) => port.flow !== undefined &&
-    (!location || locationKey(port.location) === place) && networkFlowKey(port.flow) === key;
-  return model.nodes.find(node => node.kind === 'flow' && matches(node))?.id ??
-    model.edges.find(matches)?.id;
+/** Trace the selected activity's physical port. Never redirect a hidden
+ * or idle load to a sibling burner or to a different launch capacity. */
+export function networkFlowTarget(model: NetworkModel, flow: DualVar, location?: Location, mechanicId?: number) {
+  const key = balanceKey(flow, location);
+  const matches = (element: NetworkNode | NetworkEdge) =>
+    element.flow !== undefined && balanceKey(element.flow, element.location) === key;
+  if (mechanicId !== undefined) {
+    for (const edge of model.edges) {
+      if (!matches(edge)) continue;
+      const part = edge.contributions.find(c => c.mechanic === mechanicId);
+      if (!part) continue;
+      if (edge.kind === 'collapsed') return edge.id;
+      return part.unitAmount < 0 ? edge.source : edge.target;
+    }
+    return;
+  }
+  // Net balance rows represent the public port. There can be several
+  // entirely private channels with no meaningful single selection.
+  const pools = model.nodes.filter(node => node.kind === 'flow' && matches(node));
+  const visible = pools.find(node => node.channel === 'shared') ?? pools.find(node => node.channel === 'outlet');
+  if (visible) return visible.id;
+  const collapsed = model.edges.filter(edge => edge.kind === 'collapsed' && matches(edge));
+  if (pools.length + collapsed.length === 1) return (pools[0] ?? collapsed[0]).id;
 }
 
 /** Qualities of the pictured prototype, not of an unrelated machine or input. */
@@ -61,6 +82,7 @@ type Resource = Pick<ExternalInput, 'flow' | 'location'>;
 export interface NetworkSource {
   entries: MechanicEntry[];
   index: ReadonlyMap<number, ExpandedFlow[]>;
+  report?: SolveDiagnostics;
   visibleIds: number[] | null;
   solutions: MechanicSolutionMap;
   solved: boolean;
@@ -80,114 +102,91 @@ export interface NetworkSource {
   locationFilter?: Location | null;
 }
 
-/** Match Rust DualVar equality, including ordered fuel categories. */
-export function networkFlowKey(flow: DualVar): string {
-  if (typeof flow === 'object' && ('ItemFuel' in flow || 'ItemFuelSupply' in flow)) {
-    return flowObjectKey(flow);
-  }
-  const canonical = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(canonical);
-    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
-      .sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => [key, canonical(child)]));
-    return value;
-  };
-  return JSON.stringify(canonical(flow));
-}
-
-export function networkRate(flow: DualVar, amount: number, timeScale: TimeScale): string {
-  const value = Math.abs(amount);
-  if (isEnergyFlow(flow)) {
-    if (value >= 1e9) return `${compactNumber(value / 1e9)} GW`;
-    if (value >= 1e6) return `${compactNumber(value / 1e6)} MW`;
-    if (value >= 1e3) return `${compactNumber(value / 1e3)} kW`;
-    return `${compactNumber(value)} W`;
-  }
-  const factor = timeScale === 'hours' ? 3600 : timeScale === 'minutes' ? 60 : 1;
-  const unit = flow === 'RocketWeightCapacity' ? ' g' : flow === 'RocketSlotCapacity' ? ' 槽' : '';
-  return `${compactNumber(value * factor)}${unit}${timeScale === 'hours' ? '/h' : timeScale === 'minutes' ? '/min' : '/s'}`;
-}
-
-/** 仅展示来自 runtime `add_conversion_flows` 的零成本兼容关系。
- * 这些边表示潜在可转换关系，而非求解得到的实际转运量；降温和抽热依赖原型数据，此处刻意不重建。 */
-export function networkCompatible(from: DualVar, to: DualVar): boolean {
-  if (from === 'HeatSupply') return to !== 'HeatSupply' && isHeatFlow(to);
-  if (typeof from === 'object' && from.HeatAt) {
-    if (to === 'Heat') return true;
-    const hot = from.HeatAt.temperature;
-    const cold = typeof to === 'object' ? to.HeatAt?.temperature : undefined;
-    return hot != null && cold != null && hot > cold;
-  }
-  if (typeof from === 'string' || typeof to === 'string') return false;
-  if ('Fluid' in from && 'Fluid' in to) {
-    const source = from.Fluid as {name: string; temperature: [number, number]};
-    const target = to.Fluid as typeof source;
-    const a = source.temperature, b = target.temperature;
-    return source.name === target.name && a[0] >= b[0] && a[1] <= b[1]
-      && (a[0] !== b[0] || a[1] !== b[1]);
-  }
-  if ('ItemFuelSupply' in from && 'ItemFuel' in to) {
-    const a = from.ItemFuelSupply as {category: string[]; has_burnt_result?: boolean};
-    const b = to.ItemFuel as typeof a;
-    return a.category.some(category => b.category.includes(category)) && (!a.has_burnt_result || !!b.has_burnt_result);
-  }
-  for (const kind of ['FluidHeat', 'FluidFuel'] as const) {
-    if (kind in from && kind in to) {
-      const a = from[kind]?.filter;
-      const b = to[kind]?.filter;
-      return !!a && !b;
-    }
-  }
-  return false;
-}
-
 function utility(flow: DualVar): boolean {
   return isEnergyFlow(flow) || (typeof flow !== 'string' && 'Pollution' in flow);
 }
 
 export function buildNetwork(source: NetworkSource): NetworkModel {
+  const graph = startGraph(source);
+  addActivities(graph);
+  addTransfers(graph);
+  addBoundary(graph);
+  labelRates(graph);
+  if (source.collapse) collapseIntermediates(graph);
+  return {nodes: [...graph.nodes.values()], edges: [...graph.edges.values()], solved: source.solved};
+}
+
+type Graph = ReturnType<typeof startGraph>;
+
+function startGraph(source: NetworkSource) {
   const nodes = new Map<string, NetworkNode>(), edges = new Map<string, NetworkEdge>();
   const filterLocationKey = source.locationFilter ? locationKey(source.locationFilter) : null;
-  const scopedKey = (flow: DualVar, location?: Location) => location
-    ? JSON.stringify([locationKey(location), networkFlowKey(flow)]) : networkFlowKey(flow);
-  const targetKeys = new Set(source.targets.map(({flow, location}) => scopedKey(flow, location)));
-  // 若电力或热量本身是生产目标，则属于该工厂主生产链，不按可选公共流隐藏。
-  const isUtility = (flow: DualVar, location?: Location) => utility(flow) && !targetKeys.has(scopedKey(flow, location));
-  const flowNode = (flow: DualVar, location?: Location) => {
-    const id = `f:${scopedKey(flow, location)}`;
+  const report = source.solved ? source.report : undefined;
+  const routes = physicalRoutes(report?.transfers, source.locationFilter);
+  const orders = report?.boundary?.filter(b => b.role === 'order');
+  const targetKeys = new Set(orders
+    ? orders.map(({resource: r}) => balanceKey(r.flow, r.location))
+    : source.targets.map(t => balanceKey(t.flow, t.location)));
+  const essential = upstreamPorts(routes, targetKeys);
+  const isTarget = (p: Port) => (p.channel === 'shared' || p.channel === 'outlet') && targetKeys.has(p.key);
+  const isUtility = (p: Port) => utility(p.flow) && !isTarget(p) && !essential.has(p.id);
+  const visible = (p: Port) => source.showUtilities || !isUtility(p);
+  const flowNode = (p: Port) => {
+    const {id, flow, location, channel} = p;
     if (!nodes.has(id)) {
       const info = presentFlow(flow, source.localize);
-      nodes.set(id, {id, kind: 'flow', label: [info.label, ...info.qualifiers].join('\n'),
-        search: `${location ? locationLabel(location,source.localize) : ""} ${info.description} ${networkFlowKey(flow)}`, utility: isUtility(flow, location), entries: [], flow, location,
-        target: targetKeys.has(scopedKey(flow, location))});
+      const tag = channelLabel(flow, channel);
+      const label = [info.label, ...info.qualifiers, tag].filter(Boolean).join('\n');
+      nodes.set(id, {id, kind: 'flow', label,
+        search: `${location ? locationLabel(location, source.localize) : ''} ${info.description} ${tag} ${p.key}`, utility: isUtility(p), entries: [], flow, location, channel,
+        target: isTarget(p), detail: tag});
     }
     return nodes.get(id)!;
   };
-  const edge = (from: string, to: string, flow: DualVar, location: Location | undefined, kind: NetworkEdge['kind'] = 'flow') => {
-    const id = JSON.stringify([kind, from, to, scopedKey(flow, location)]);
+  const edge = (from: string, to: string, flow: DualVar, location: Location | undefined, kind: NetworkEdge['kind'] = 'flow', leg?: number) => {
+    const id = JSON.stringify([kind, from, to, balanceKey(flow, location), leg]);
     if (!edges.has(id)) edges.set(id, {id, source: from, target: to, flow, location, kind,
       contributions: [], label: '', utility: !!(nodes.get(from)?.utility || nodes.get(to)?.utility)});
     return edges.get(id)!;
   };
+  const complete = source.visibleIds === null;
+  const inScope = (p: Port) => filterLocationKey === null || locationKey(p.location) === filterLocationKey;
+  const rate = (p: Port, amount: number) => rateMagnitude(p.flow, amount, source.timeScale);
+  return {source, nodes, edges, visible, flowNode, edge, routes, orders, report, complete, inScope, rate};
+}
+
+function addActivities({source, nodes, visible, flowNode, edge}: Graph) {
   for (const entry of visibleRows(source.entries, source.visibleIds, source.locationFilter)) {
     if (source.onlyEnabled && !entry.enabled) continue;
     const m = entry.mechanic;
+    const load = source.solved ? source.solutions.get(entry.id) : undefined;
+    const qualified = load?.channels;
+    // Distinct physical channels never meet just because two machines
+    // have the same recipe. Unqualified variants can share a display group.
     const group = productionGroup(entry, source.mergeRecipes);
-    const id = `m:${group}`;
+    const id = `m:${source.mergeRecipes && m.recipe && qualified?.length ? JSON.stringify([group, qualified]) : group}`;
     let node = nodes.get(id);
     if (!node) {
       const ref = mechanicPrimary(m, source.processes);
       const name = ref.mode ?? (source.localize(ref.prototypeKind, ref.name) || m.type);
-      node = {id, kind: 'mechanic', label: name, search: '', utility: false, entries: [], location:entry.location};
+      node = {id, kind: 'mechanic', label: name, search: '', utility: false, entries: [], location: entry.location};
       nodes.set(id, node);
     }
     node.entries.push(entry);
-    for (const item of source.index.get(entry.id) ?? []) {
-      // 先按地点隔离过滤，再做中间节点折叠，避免跨地点运输边重新把不同分区连起来。
-      if (source.isolateLocations && locationKey(item.location ?? entry.location) !== locationKey(entry.location)) continue;
-      if (!Number.isFinite(item.amount) || item.amount === 0 || !source.showUtilities && isUtility(item.flow, item.location ?? entry.location)) continue;
-      const flow = flowNode(item.flow, item.location ?? entry.location);
-      const link = item.amount < 0 ? edge(flow.id, id, item.flow, flow.location) : edge(id, flow.id, item.flow, flow.location);
-      const scale = source.solved ? (entry.enabled ? source.solutions.get(entry.id)?.amount ?? 0 : 0) : 1;
+    const scale = source.solved ? (entry.enabled ? load?.amount ?? 0 : 0) : 1;
+    // Idle and disabled rows remain editable. They cannot conduct a solved path.
+    if (!(scale > 0)) continue;
+    const ports = source.index.get(entry.id);
+    if (!ports) continue;
+    const channels = qualified?.length ? new Map(qualified.map(([key, c]) => [exactFlowKey(key), c])) : undefined;
+    for (const item of ports) {
+      const location = item.location ?? entry.location;
+      if (source.isolateLocations && locationKey(location) !== locationKey(entry.location)) continue;
+      if (!Number.isFinite(item.amount) || item.amount === 0) continue;
+      const p = port(item.flow, location, channels?.get(exactFlowKey(item.flow)));
+      if (!visible(p)) continue;
+      const flow = flowNode(p);
+      const link = item.amount < 0 ? edge(flow.id, id, item.flow, location) : edge(id, flow.id, item.flow, location);
       link.contributions.push({mechanic: entry.id, unitAmount: item.amount, amount: item.amount * scale});
     }
   }
@@ -205,61 +204,105 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     const machine = node.entries[0].mechanic.machine;
     if (machine && mechanicPrimary(node.entries[0].mechanic).role !== "machine") node.label += `\n${source.localize('entity', machine.id)}`;
     node.search = node.entries.map(entry => `${JSON.stringify(entry.mechanic)} ${entry.id}`).join(' ') + ' ' + node.label;
-    if (node.location) node.search += ` ${locationLabel(node.location,source.localize)}`;
+    if (node.location) node.search += ` ${locationLabel(node.location, source.localize)}`;
   }
-  // 完整视图保留孤立目标，使缺少供给的生产缺口保持可见。
-  if (source.visibleIds === null) for (const {flow, location} of source.targets) {
-    if (filterLocationKey !== null && locationKey(location) !== filterLocationKey) continue;
-    if (source.showUtilities || !isUtility(flow, location)) flowNode(flow, location);
+}
+
+function addTransfers({routes, visible, complete, nodes, flowNode, edge, rate}: Graph) {
+  // A cooling column has two outputs. Keeping the allocation as a node
+  // accounts for its one input even if another path has identical endpoints.
+  const shown = visibleRoutes(routes, visible, complete ? undefined : nodes.keys());
+  shown.forEach(({from, to, amount, heat}, i) => {
+    const input = flowNode(from);
+    if (!heat) {
+      edge(input.id, flowNode(to).id, from.flow, from.location, 'transfer', i).label = rate(from, amount);
+      return;
+    }
+    const id = `t:${JSON.stringify([from.id, to.id, heat.port.id, i])}`;
+    const detail = `降温 ${rate(from, amount)} · 释放 ${rate(heat.port, heat.watts)}`;
+    nodes.set(id, {id, kind: 'transfer', entries: [], label: '降温', detail, search: detail, utility: false, location: from.location});
+    edge(input.id, id, from.flow, from.location, 'transfer').label = rate(from, amount);
+    if (visible(to)) edge(id, flowNode(to).id, to.flow, to.location,'transfer').label = rate(to, amount);
+    if (visible(heat.port)) edge(id, flowNode(heat.port).id, heat.port.flow, heat.port.location,'transfer').label = rate(heat.port, heat.watts);
+  });
+}
+
+function addBoundary({source, report, orders, complete, inScope, visible, nodes, flowNode, edge, rate}: Graph) {
+  // A boundary is attached once, no matter how many orders or expressions
+  // mention it. A metered outlet already carries its share of the total.
+  const quotes = new Map(source.externalInputs.map(q => [sourceKey(q.flow, q.location), q]));
+  const terminal = (p: Port, key: 'disposal' | 'external' | 'implicit' | 'open_input' | 'order',
+    label: string, amount?: number, external?: ExternalInput, cost?: number) => {
+    if (!inScope(p) || !visible(p) || (!complete && !nodes.has(p.id))) return;
+    const flow = flowNode(p);
+    const id = key + ':' + p.id;
+    const quantity = amount != null ? rate(p, amount) : '';
+    const outbound = key === 'disposal';
+    const money = cost != null ? `费用 ${cost}` : external ? `单价 ${external.penalty}` : '';
+    const detail = [label, quantity, money].filter(Boolean).join(' · ');
+    nodes.set(id,{id, kind: 'external', label, detail, search: `${label} ${flow.search}`, utility: flow.utility,
+      entries: [], flow: p.flow, location: p.location, external, implicit: key === 'implicit'});
+    const [start, end] = outbound ? [flow.id, id] : [id, flow.id];
+    edge(start, end, p.flow, p.location,'external').label = quantity;
+  };
+  const purchase = (flow: DualVar, location?: Location | null, amount?: number, cost?: number) => {
+    const p = port(purchasePort(flow), location);
+    if (!source.solved && !nodes.has(p.id)) return;
+    const quote = quotes.get(sourceKey(flow, p.location));
+    terminal(p, quote ? 'external' : 'implicit', quote ? '外部输入' : '隐式输入', amount, quote, cost);
+  };
+  if (complete && !orders) for (const row of source.targets) {
+    const p = port(row.flow, row.location);
+    if (inScope(p)) flowNode(p);
   }
-  const usedFlows = [...nodes.values()].filter(node => node.flow);
-  const externals = [
-    ...source.externalInputs.map(external => ({flow: external.flow, location: external.location, external, implicit: false})),
-    ...source.implicitInputs
-      .map(({flow, location}) => ({flow, location, external: undefined, implicit: true})),
-  ];
-  for (const input of externals) {
-    if (filterLocationKey !== null && locationKey(input.location) !== filterLocationKey) continue;
-    if (!source.showUtilities && isUtility(input.flow, input.location)) continue;
-    const supplied = input.flow === 'Heat' && !input.implicit ? 'HeatSupply' : input.flow;
-    if (!usedFlows.some(node => locationKey(node.location) === locationKey(input.location) && (networkFlowKey(node.flow!) === networkFlowKey(supplied) || networkCompatible(supplied, node.flow!)))) continue;
-    const flow = flowNode(supplied, input.location), id = input.implicit ? `implicit:${flow.id}` : `external:${input.external!.id}`;
-    const info = presentFlow(input.flow, source.localize);
-    nodes.set(id, {id, kind: 'external', label: input.implicit ? '隐式输入' : '外部输入',
-      search: `${input.location ? locationLabel(input.location,source.localize) : ''} ${info.description} ${input.implicit ? '隐式' : '外部'}`, utility: flow.utility, entries: [], ...input});
-    edge(id, flow.id, input.flow, input.location, 'external');
-  }
-  // 不合并互相重叠的温度区间或燃料类别集合。
-  const flows = [...nodes.values()].filter(node => node.kind === 'flow');
-  const families = new Map<string, NetworkNode[]>();
-  for (const node of flows) {
-    const flow = node.flow!;
-    const family = isHeatFlow(flow) ? 'heat' : typeof flow === 'string' ? undefined
-      : 'Fluid' in flow ? `fluid:${(flow.Fluid as {name: string}).name}`
-      : 'ItemFuelSupply' in flow || 'ItemFuel' in flow ? 'fuel'
-      : 'FluidHeat' in flow ? 'fluid-heat' : 'FluidFuel' in flow ? 'fluid-fuel' : undefined;
-    if (family) {
-      const key = JSON.stringify([locationKey(node.location), family]);
-      const group = families.get(key) ?? [];
-      group.push(node);
-      families.set(key, group);
+  if (source.solved) {
+    for (const {resource: r, role, amount} of report?.boundary ?? []) {
+      if (amount == null) continue;
+      const p = port(r.flow, r.location);
+      if (role === 'open_input' || (role === 'order' && amount < 0)) {
+        if (amount < 0) terminal(p, role, role === 'order' ? '负目标输入' : '开放输入', -amount);
+        continue;
+      }
+      if (!inScope(p)) continue;
+      const outlet = nodes.get(port(r.flow, r.location,'outlet').id);
+      const pool = nodes.get(p.id);
+      const label = role === 'order' ? '目标实交' : '结余';
+      const total = `${label}合计 ${rate(p, amount)}`;
+      if (outlet) outlet.detail = total;
+      if (pool) pool.detail = total;
+      else if (!outlet && complete && visible(p)) flowNode(p).detail = total;
+    }
+    for (const {resource: r, amount, cost} of report?.supplies ?? []) {
+      if (amount != null && amount > 0) purchase(r.flow, r.location, amount, cost ?? undefined);
+    }
+    for (const {resource: r, amount, cost} of report?.disposals ?? []) {
+      if (amount != null && amount > 0) terminal(port(r.flow, r.location),'disposal','处置', amount, undefined, cost ?? undefined);
+    }
+  } else {
+    for (const q of quotes.values()) purchase(q.flow, q.location);
+    for (const r of source.implicitInputs) {
+      if (!quotes.has(sourceKey(r.flow, r.location))) purchase(r.flow, r.location);
     }
   }
-  for (const group of families.values()) for (const from of group) for (const to of group) {
-    if (from.id !== to.id && networkCompatible(from.flow!, to.flow!)) edge(from.id, to.id, from.flow!, from.location, 'compatibility').label = '兼容';
-  }
+}
+
+function labelRates({source, edges}: Graph) {
   for (const link of edges.values()) if (link.kind === 'flow') {
     link.label = source.solved
-      ? networkRate(link.flow!, link.contributions.reduce((sum, c) => sum + Math.abs(c.amount), 0), source.timeScale)
-      : `单位 ${[...new Set(link.contributions.map(c => networkRate(link.flow!, c.unitAmount, source.timeScale)))].join(' / ')}`;
+      ? rateMagnitude(link.flow!, link.contributions.reduce((sum, c) => sum + Math.abs(c.amount), 0), source.timeScale)
+      : `单位 ${[...new Set(link.contributions.map(c => rateMagnitude(link.flow!, c.unitAmount, source.timeScale)))].join(' / ')}`;
   }
+}
+
+function collapseIntermediates({nodes, edges, edge}: Graph) {
   const incomingById = new Map<string, NetworkEdge[]>(), outgoingById = new Map<string, NetworkEdge[]>();
   for (const link of edges.values()) {
     const incoming = incomingById.get(link.target) ?? []; incoming.push(link); incomingById.set(link.target, incoming);
     const outgoing = outgoingById.get(link.source) ?? []; outgoing.push(link); outgoingById.set(link.source, outgoing);
   }
-  if (source.collapse) for (const node of flows) {
-    if (node.target || node.utility) continue;
+  for (const node of nodes.values()) {
+    // A surplus is a real endpoint even with one producer and one consumer.
+    if (node.kind !== 'flow' || node.target || node.utility || node.detail) continue;
     const incoming = incomingById.get(node.id) ?? [];
     const outgoing = outgoingById.get(node.id) ?? [];
     if (incoming.length !== 1 || outgoing.length !== 1) continue;
@@ -270,7 +313,6 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     combined.label = `${node.label.replaceAll('\n', ' · ')}\n产 ${a.label} → 耗 ${b.label}`;
     edges.delete(a.id); edges.delete(b.id); nodes.delete(node.id);
   }
-  return {nodes: [...nodes.values()], edges: [...edges.values()], solved: source.solved};
 }
 
 export interface NetworkViewState {

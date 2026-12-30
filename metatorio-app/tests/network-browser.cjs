@@ -90,7 +90,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
       const rare = cy.nodes().filter(n => n.data('kind') === 'flow' && n.data('label') === '铁板\n稀有').first();
       const merged = cy.nodes().filter(n => n.data('kind') === 'mechanic' && n.data('label').includes('个机制') && n.data('label').startsWith('铁板')).first();
       const layers = n => n.pstyle('background-image').value.length;
-      return {normal: layers(normal), rare: layers(rare), merged: layers(merged), width: merged.width(), fontSize: merged.numericStyle('font-size'), edgeFontSize: cy.edges().filter(e=>e.data('kind')!=='compatibility').first().numericStyle('font-size'),
+      return {normal: layers(normal), rare: layers(rare), merged: layers(merged), width: merged.width(), fontSize: merged.numericStyle('font-size'), edgeFontSize: cy.edges('[kind="flow"]').first().numericStyle('font-size'),
         zoom: cy.zoom(), pan: cy.pan(), positions: cy.nodes().map(n => [n.id(), n.position()])};
     });
     await waitFor(async () => (await nodeIcons()).rare === 2 && (await nodeIcons()).merged === 3);
@@ -110,7 +110,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     const legend = page.getByRole('dialog', {name: '图例与来源', exact: true});
     await legend.waitFor();
     assert.equal(await legend.locator('.network-credit a').getAttribute('href'), 'https://github.com/YoisakiKanade222');
-    assert.match(await legend.textContent(), /未显示求解器的降温与提热辅助变量/);
+    // No transfer was published. Compatible steam grades alone cannot
+    // create a physical connection between two active machines.
+    assert.equal(await graph.locator('.network-canvas').evaluate(node =>
+      node._cyreg.cy.edges('[kind="transfer"]').length), 0);
     const canvasWithLegend = await graph.locator('.network-canvas').boundingBox();
     assert.deepEqual([canvasWithLegend.width, canvasWithLegend.height], [canvasBeforeLegend.width, canvasBeforeLegend.height], 'opening help does not squeeze the canvas');
     await legend.getByRole('button', {name: '关闭', exact: true}).click();

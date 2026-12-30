@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 import type { MechanicEntry } from '../runtime/types';
-import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter, type ReturnedFlows, type RowPreview } from '../mechanic-filter';
+import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } from '../mechanic-filter';
 import { displayIndex } from './rates';
 import type { MechanicSolutionMap } from './workspace';
 import { normalizeSearch } from '../rich-text';
@@ -67,20 +67,15 @@ function entrySearchParts(entry: MechanicEntry, localize: (kind: string, name: s
   return parts;
 }
 
-const emptyIndex = {
-  flows: new Map<number, ExpandedFlow[]>(),
-  returns: new Map<number, ReturnedFlows>(),
-};
+const emptyIndex = new Map<number, ExpandedFlow[]>();
 
 /** Shared query and expansion state; the workspace owns its reactive lifecycle. */
 export class MechanicWorkspaceState {
   private filters = $state<{input: FlowFilter | null; output: FlowFilter | null}>({input: null, output: null});
   textQuery = $state('');
   private previews = $state.raw(emptyIndex);
-  // Gross rates are per unit at the row's own location, independent of its solved load.
-  get returns(): ReadonlyMap<number, ReturnedFlows> { return this.previews.returns; }
   readonly index = $derived.by(() => {
-    const { flows } = this.previews;
+    const flows = this.previews;
     if (!flows.size) return flows;
     const { entries, solutions } = this.source();
     return displayIndex(flows, entries, solutions);
@@ -90,7 +85,7 @@ export class MechanicWorkspaceState {
   completed = $state(0);
   retry = $state(0);
   private source: () => MechanicWorkspaceSource;
-  private loadPreview: (entry: MechanicEntry) => Promise<RowPreview>;
+  private loadPorts: (entry: MechanicEntry) => Promise<ExpandedFlow[] | null>;
   private previousScope = '';
 
   get input() { return this.filters.input; }
@@ -99,9 +94,9 @@ export class MechanicWorkspaceState {
   set output(value: FlowFilter | null) { this.filters.output = value; }
 
   constructor(source: () => MechanicWorkspaceSource,
-    load: (entry: MechanicEntry) => Promise<RowPreview>) {
+    load: (entry: MechanicEntry) => Promise<ExpandedFlow[] | null>) {
     this.source = source;
-    this.loadPreview = load;
+    this.loadPorts = load;
   }
 
   syncScope() {
@@ -131,30 +126,26 @@ export class MechanicWorkspaceState {
     this.resetIndex();
     if (!entries.length) return;
     const flows = new Map<number, ExpandedFlow[]>();
-    let returns: Map<number, ReturnedFlows> | undefined;
     const failures: number[] = [];
     let noColumnCount = 0;
     let alive = true;
     void (async () => {
       for (let offset = 0; offset < entries.length && alive; offset += FLOW_PAGE_SIZE) {
         const batch = await Promise.allSettled(entries.slice(offset, offset + FLOW_PAGE_SIZE).map(
-          entry => untrack(() => this.loadPreview(entry)),
+          entry => untrack(() => this.loadPorts(entry)),
         ));
         if (!alive) return;
         batch.forEach((result, i) => {
           const id = entries[offset + i].id;
           // A successful null has no production column. An empty array
-          // represents a column with zero net flow. Neither needs a retry.
+          // represents a column with no ports. Neither needs a retry.
           if (result.status === 'rejected') failures.push(id);
-          else if (result.value.flows === null) noColumnCount++;
-          else {
-            flows.set(id, result.value.flows);
-            if (result.value.returns) (returns ??= new Map()).set(id, result.value.returns);
-          }
+          else if (result.value === null) noColumnCount++;
+          else flows.set(id, result.value);
         });
         this.completed = offset + batch.length;
       }
-      this.previews = {flows, returns: returns ?? emptyIndex.returns};
+      this.previews = flows;
       this.failures = failures;
       this.noColumnCount = noColumnCount;
     })();

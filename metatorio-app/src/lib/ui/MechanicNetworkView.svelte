@@ -10,7 +10,8 @@
   import { runtime } from '$lib/runtime/store.svelte';
   import {beginNetworkPng,writeNetworkPngTile,finishNetworkPng,abortNetworkPng} from '$lib/runtime/client';
   import type { ActiveClusterZone } from '$lib/cluster';
-  import { buildNetwork, networkFlowTarget, networkRate, networkIconQualities, type NetworkContribution, type NetworkEdge, type NetworkViewState } from '$lib/mechanics/network';
+  import { rateMagnitude } from '$lib/flow-rate';
+  import { buildNetwork, networkFlowTarget, networkIconQualities, type NetworkContribution, type NetworkEdge, type NetworkViewState } from '$lib/mechanics/network';
   import type { MechanicViewProps } from '$lib/mechanics/workspace';
   import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
   import { mechanicPrototype } from '$lib/display-labels';
@@ -98,6 +99,7 @@
   const table = $derived(runtime.productionTable(actions.commands.scope));
   const timeScale = $derived(document?.settings.time_scale ?? 'seconds');
   const model = $derived(buildNetwork({entries, visibleIds, index: workspace.index, solutions, solved,
+    report: solved ? runtime.solve?.report : undefined,
     targets: [...(table?.targets ?? []), ...(table?.target_expressions.flatMap(e => e.terms.filter(t => t.coefficient !== 0)) ?? [])],
     externalInputs: table?.external_inputs ?? [],
     implicitInputs: runtime.implicitSources,
@@ -176,7 +178,8 @@
         'text-background-opacity': 0.9, 'text-background-padding': '2px'}},
       {selector: 'edge[utility]', style: {opacity: 0.3, label: '', 'curve-style': 'straight'}},
       {selector: 'edge[kind="collapsed"]', style: {'font-family': uiFont}},
-      {selector: 'edge[kind="compatibility"]', style: {'line-style': 'dashed', 'line-color': '#9673af', 'target-arrow-color': '#9673af', 'font-size': 9 * iconScale, 'font-family': uiFont}},
+      {selector: 'node[kind="transfer"]', style: {shape:'diamond', 'background-color':'#8761a8'}},
+      {selector: 'edge[kind="transfer"]', style: {'line-style': 'dashed', 'line-color': '#9673af', 'target-arrow-color': '#9673af', 'font-size': 9 * iconScale, 'font-family': uiFont}},
       {selector: '.dimmed', style: {opacity: 0.16}},
       {selector: 'node.chain-highlight', style: {'border-color': p.highlight, 'border-width': 3}},
       {selector: 'edge.chain-highlight', style: {width: 2.5, 'line-color': p.highlight, 'target-arrow-color': p.highlight, opacity: 1}},
@@ -382,14 +385,13 @@
     return true;
   }
   function resolveFocusTarget(req: NonNullable<typeof focusRequest>): { elementId: string; mechanicId?: number | null } | null {
-    if (req.mechanicId !== undefined) {
-      const node = model.nodes.find(n => n.entries.some(e => e.id === req.mechanicId));
-      if (node) return { elementId: node.id, mechanicId: req.mechanicId };
-      return null;
-    }
     if (req.flow !== undefined) {
-      const elementId = networkFlowTarget(model, req.flow, req.location);
+      const elementId = networkFlowTarget(model, req.flow, req.location, req.mechanicId);
       return elementId ? { elementId, mechanicId: null } : null;
+    }
+    if (req.mechanicId !== undefined) {
+      const node = graphNodeByMechanic.get(req.mechanicId);
+      return node ? { elementId: node.id, mechanicId: req.mechanicId } : null;
     }
     if (req.location) {
       const locKey = locationKey(req.location);
@@ -565,7 +567,7 @@
     }
     if (!workspace.pending) {
       handledFocusSeq = req.seq;
-      if (req.flow && req.location) {
+      if (req.flow) {
         selectObject();
         missingPort = true;
       }
@@ -742,7 +744,7 @@
   function contributionInfo(item: NetworkContribution) {
     const entry = entryById.get(item.mechanic);
     const role = item.unitAmount < 0 ? '消耗' : '产出';
-    const rate = selectedEdge?.flow ? networkRate(selectedEdge.flow, solved ? item.amount : item.unitAmount, timeScale) : '';
+    const rate = selectedEdge?.flow ? rateMagnitude(selectedEdge.flow, solved ? item.amount : item.unitAmount, timeScale) : '';
     if (!entry) {
       return { name: '未知机制', kind: '机制', machine: '', quality: 'normal', location: undefined as Location | undefined, role, rate, enabled: true };
     }
@@ -761,9 +763,10 @@
     };
   }
   function edgeDescription(edge: NetworkEdge) {
-    return edge.kind === 'compatibility' ? '可能的兼容转换，未表示实际分配量。'
-      : edge.kind === 'collapsed' ? '中间流的依赖折叠；产出与消耗分别计量，不代表点对点运输分配。'
-      : edge.kind === 'external' ? '可用的外部来源；此边不表示实际导入数量。' : edge.label;
+    if (edge.kind === 'collapsed') return '此处分别计量产出和消耗。折叠的依赖关系无法确定点对点运输量。';
+    if (edge.kind === 'external' && !solved) return '可用的外部来源，求解后显示实际用量。';
+    if (edge.kind === 'transfer') return `实际转换或分配 ${edge.label}`;
+    return edge.label;
   }
 </script>
 
@@ -815,7 +818,7 @@
     {#if !ready}<span>加载绘图库…</span>{:else if busy && !indexing}<span>布局中…</span>{/if}
     {#if indexing}<span>展开 {workspace.completed} / {entries.length}</span>{/if}
     {#if workspace.noColumnCount}<span>{workspace.noColumnCount} 个机制未展开出生产列</span>{/if}
-    {#if missingPort}<span class="warn">当前网络未显示该地点的流。{groupLocations ? '按地点聚类会隐藏跨地点连接。' : '请检查筛选条件。'}</span>{/if}
+    {#if missingPort}<span class="warn">无法唯一定位该流。{groupLocations ? '按地点聚类会隐藏跨地点连接。' : '请检查流量、通道和筛选条件。'}</span>{/if}
     {#if workspace.failures.length}<span class="warn">{workspace.failures.length} 个机制展开失败</span><button class="btn status-btn" onclick={() => workspace.retry++}>重试展开</button>{/if}
   </div>
   {#if error}<div class="network-error" role="alert">{error}<button class="btn" onclick={relayout}>重试布局</button></div>{/if}
@@ -856,9 +859,15 @@
           <dt>圆形</dt><dd>流</dd>
           <dt>金边</dt><dd>目标</dd>
           <dt>虚线来源</dt><dd>隐式输入</dd>
-          <dt>紫色虚线</dt><dd>兼容关系，不表示实际分配量</dd>
+          {#if solved}
+            <dt>紫色虚线</dt><dd>实际分配或转换</dd>
+            <dt>菱形</dt><dd>降温时的流体和热量去向</dd>
+          {/if}
         </dl>
-        <p class="network-note">未显示求解器的降温与提热辅助变量。</p>
+        <p class="network-note">{solved
+          ? '工序按实际负荷显示投入和产出，同一物品的返还分开计量。未运行的工序保留编辑入口。'
+          : '只显示已配置工序的单位端口和同资源外供。求解后显示实际的燃料分配、温度转换和火箭运力。'}</p>
+        {#if mergeRecipes}<p class="network-note">合并节点汇总多个变体。查看各品质的独立路径时请取消合并。</p>{/if}
         <p class="network-credit">参考 <a href="https://github.com/YoisakiKanade222" target="_blank" rel="noopener noreferrer">stduuzurl / yoisaki kanade（YoisakiKanade222）</a> 的网络可视化器</p>
       </SecondaryMenu>
     </div>
@@ -906,7 +915,7 @@
         </div>
       </div>
       {#if selectedNode}
-        {#if selectedNode.kind === 'external'}<p class="details-meta">{selectedNode.implicit ? '隐式外部输入 · 成本 0' : `手动外部输入 · 成本 ${selectedNode.external?.penalty}`}</p>{/if}
+        {#if selectedNode.detail}<p class="details-meta">{selectedNode.detail}</p>{/if}
         {#if selectedNode.entries.length > 1}
           <div class="variant-options" role="group" aria-label="合并机制变体">
             {#each selectedNode.entries as entry (entry.id)}

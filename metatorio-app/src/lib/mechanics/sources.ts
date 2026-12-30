@@ -1,7 +1,7 @@
 import type { AnalysisScope, Resource_Serialize } from '../runtime/bindings';
 import type { ExternalInput, ProjectDocument } from '../runtime/types';
 import { scopeDocument } from '../runtime/project-settings.ts';
-import { sourceKey } from '../external-input-shortcuts.ts';
+import { sourceKey } from '../flow-key.ts';
 
 export type Source = Pick<ExternalInput, 'flow' | 'location'>;
 

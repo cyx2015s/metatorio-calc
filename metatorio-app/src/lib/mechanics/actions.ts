@@ -1,3 +1,4 @@
+import { physicalFlows } from './rates.ts';
 import { isSelectedScope, type ScopeAddress } from '../runtime/scope.ts';
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
 import { selectors, isCargoKind, mechanicKindLabels, placementIssue, type PrototypeField, type Selector } from './editor';
@@ -352,14 +353,14 @@ export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddre
     if (options?.kind !== "launch-silo") throw Error("机制类型已改变，请刷新后重试");
     return { names: options.names, choose: (silo: string) => guarded.setLaunch(mechanic, { silo }) };
   }
-  async function loadFlow(entry: MechanicEntry) {
-    return (await runtime.loadMechanicPreview(scope, entry)).flows;
+  async function loadPorts(entry: MechanicEntry) {
+    return physicalFlows(await runtime.loadMechanicPreview(scope, entry), entry.location);
   }
   const setLocation = async (id: MechanicId, location: Location, expected: EditGuard) => {
     const { universe } = scope.target;
     if (universe == null) throw Error('只有宇宙工厂的生产行可以单独设置地点');
     return runtime.dispatchUniverse(scope.project, universe, {'set-mechanic-location': {mechanic: id, location}}, expected);
   };
-  return {commands, pick, create, beginProcess, pickFuel, launchSilos, loadFlow, setLocation, cancelPending};
+  return {commands, pick, create, beginProcess, pickFuel, launchSilos, loadPorts, setLocation, cancelPending};
 }
 export type MechanicActions = ReturnType<typeof createMechanicActions>;

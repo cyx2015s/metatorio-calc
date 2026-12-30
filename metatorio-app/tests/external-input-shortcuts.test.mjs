@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tableMessage } from '../src/lib/runtime/table-message.ts';
-import { createExternalInputShortcuts, DISABLED_RESOURCE_PENALTY, displayedCost, internalCost, sourceKey } from '../src/lib/external-input-shortcuts.ts';
+import { createExternalInputShortcuts, DISABLED_RESOURCE_PENALTY, displayedCost, internalCost } from '../src/lib/external-input-shortcuts.ts';
+import { sourceKey } from '../src/lib/flow-key.ts';
 
 const free = [{flow: 'Electricity', penalty: 0}, {flow: 'Heat', penalty: 0}];
 

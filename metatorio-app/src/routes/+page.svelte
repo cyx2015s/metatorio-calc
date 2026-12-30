@@ -56,6 +56,7 @@
   import type { FlowSelection } from "$lib/mechanics/flow-selection";
   import {
     DEFAULT_MECHANIC_VIEW,
+    type FlowTraceMode,
     type FlowTraceRequest,
     type MechanicFocusRequest,
     type MechanicViewMode,
@@ -625,8 +626,9 @@
 
   function handleTraceFlow(
     flow: DualVar,
-    mode: "producers" | "consumers" | "network" | "suggest",
+    mode: FlowTraceMode,
     location?: Location,
+    mechanicId?: number,
   ) {
     if (mode === "suggest") {
       void openSuggestions(flow, location);
@@ -637,7 +639,7 @@
     if (universe && location) selectUniverseScope(null);
     if (mode === "network") {
       mechanicView = "network";
-      workspaceFocusRequest = { flow, location, targetView: "network", seq: ++linkageSeq };
+      workspaceFocusRequest = { flow, location, mechanicId, targetView: "network", seq: ++linkageSeq };
       return;
     }
     mechanicView = "list";

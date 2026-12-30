@@ -3,7 +3,8 @@
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { presentFlow } from "$lib/dual-var";
   import { normalizeSearch } from "$lib/rich-text";
-  import { flowObjectKey, type FlowFilter } from "$lib/mechanic-filter";
+  import { flowObjectKey } from "$lib/flow-key";
+  import type { FlowFilter } from "$lib/mechanic-filter";
   import { locationLabel } from "$lib/mechanics/located";
   import type { DualVar, MechanicEntry } from "$lib/runtime/types";
   import type { MechanicWorkspaceState } from "$lib/mechanics/workspace.svelte";

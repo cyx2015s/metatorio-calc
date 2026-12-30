@@ -4,7 +4,7 @@
   import { onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { diagnosticFrom } from "../../diagnostic";
-  import { sourceKey } from "../../external-input-shortcuts";
+  import { sourceKey } from "../../flow-key";
   import { richTextPlain } from "../../rich-text";
   import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";

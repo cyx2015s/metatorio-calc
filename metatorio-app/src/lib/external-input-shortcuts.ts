@@ -1,5 +1,5 @@
 import { isEnergyFlow } from './dual-var.ts';
-import { locationKey } from './mechanics/located.ts';
+import { sourceKey } from './flow-key.ts';
 import { rateFactor, rateUnit } from './target-rate.ts';
 import { tableMessage } from './runtime/table-message.ts';
 import {captureScope, type ScopeAddress} from './runtime/scope.ts';
@@ -13,15 +13,6 @@ export const FREE_ENERGY_FLOWS = ['Electricity', 'Heat'] as const;
 interface Host {
   getFactory(scope: ScopeAddress): ProductionTable | null;
   send(message: AppMessage, expected?: EditGuard): Promise<unknown>;
-}
-
-// The two spellings refer to one purchase, but remain distinct heat balances.
-export function sourceFlow(flow: DualVar): DualVar {
-  return flow === 'HeatSupply' ? 'Heat' : flow;
-}
-
-export function sourceKey(flow: DualVar, location?: Location) {
-  return JSON.stringify([locationKey(location), sourceFlow(flow)]);
 }
 
 export function displayedCost(flow: DualVar, penalty: number, scale: TimeScale) {

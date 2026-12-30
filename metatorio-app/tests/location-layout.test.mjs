@@ -10,7 +10,7 @@ test('explicit transport nodes replace all hidden space delivery links',()=>{
  const entries=universe.mechanics;
  assert.deepEqual(entries.map(e=>e.mechanic.type),['rocket-export','orbital-drop']);
  const model=buildNetwork({entries,index:new Map([[1,[{location:planet,flow,amount:-1},{location:space,flow,amount:1}]],[2,[{location:space,flow,amount:-1},{location:planet,flow,amount:1}]]]),visibleIds:null,solutions:new Map(),solved:false,targets:[],externalInputs:[],implicitInputs:[],localize:(_k,n)=>n,timeScale:'seconds',mergeRecipes:true,collapse:false,showUtilities:true,onlyEnabled:false});
- assert.equal(model.edges.length,4);assert.ok(model.edges.every(e=>e.kind!=='compatibility'));
+ assert.equal(model.edges.length,4);assert.ok(model.edges.every(e=>e.kind==='flow'));
  for(const [i,title] of ['火箭发运','轨道投送'].entries()){
    const node=model.nodes.find(n=>n.id===`m:${i+1}`);
    assert.ok(node.label.includes(title));
