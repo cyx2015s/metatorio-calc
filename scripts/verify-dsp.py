@@ -366,6 +366,23 @@ def check_outlets(client, iron):
             else:
                 assert "first_span" not in outlet and site["notes"]
 
+        # At 159/s rated speed, (120/159)*159 is one floating point step
+        # over 120. These two different orders even have the same rounded
+        # duty. Use each order's equality, never a tolerance around the belt.
+        for rate, lanes in [(math.nextafter(120., 0.), 1), (120., 1), (math.nextafter(120., math.inf), 2)]:
+            order = {"targets": goals({1001: rate}), "sites": iron["sites"],
+                     "rules": {"mining_speed": 53, "machines": [2301]}}
+            request = {"solve": {"method": method, "automatic": True}, "transport": {"belt": 2003, "stack": 4}}
+            result = client.run(order, request, "transport")
+            site, = result["sites"]
+            outlet = site["machines"][0]["outlet"]
+            assert balance(result["plan"], 1001)["product"] == rate == outlet["output_per_second"]
+            assert site["minimum"] == lanes == outlet["first_span"]["minimum_devices"]
+            for section in ("cuts", "trunks", "boundary"):
+                row, = result[section]
+                assert (row["per_second"], row["minimum_lanes"]) == (rate, lanes), (method, section, row)
+            client.run(order, {**request, "require_site_capacity": True}, "transport", ok=lanes == 1)
+
         # Each row fixes the same six nodes. The feeder's native discharge
         # depends on rated mining speed, even when running part time. The
         # optional uninterrupted first span is not a hard site constraint.

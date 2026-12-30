@@ -76,13 +76,15 @@ pub struct Delivery {
     pub scope: String,
 }
 
-/// A partition of the ordered physical cuts. The reference belt has
-/// already been validated when a strategy is called.
+/// A strategy partitions the ordered physical cuts. Cut::line points
+/// into this exact read-only answer, including site, machine and material
+/// evidence. The reference belt is already validated. The host checks
+/// the partition before publishing it or proposing any edits.
 pub struct DeliveryAnalysis;
 impl Capability for DeliveryAnalysis {
     const GAME: &'static str = GAME;
     const ID: &'static str = "transport";
-    type Provider = dyn Fn(&[Cut], f64) -> Result<Vec<Vec<usize>>, String> + Send + Sync;
+    type Provider = dyn Fn(&Answer, &[Cut], f64) -> Result<Vec<Vec<usize>>, String> + Send + Sync;
 }
 
 impl Operation for DeliveryAnalysis {
@@ -251,7 +253,7 @@ pub fn requirements(
     let mut cuts = Vec::new();
     for (line, running) in plan.lines.iter().enumerate() {
         let process = &running.candidate.process;
-        for (port, (p, per_second)) in process.port_rates(running.activity_per_second).enumerate() {
+        for (port, (p, per_second)) in running.port_rates().enumerate() {
             let independent = process
                 .ports
                 .iter()
@@ -284,7 +286,7 @@ pub fn requirements(
             }
         }
     }
-    let trunks = verify(&cuts, capacity, route(&cuts, capacity)?)?;
+    let trunks = verify(&cuts, capacity, route(&plan, &cuts, capacity)?)?;
     Ok(Delivery {
         plan,
         reference: input.transport,
@@ -303,7 +305,7 @@ pub fn requirements(
     })
 }
 
-fn shared(cuts: &[Cut], _: f64) -> Result<Vec<Vec<usize>>, String> {
+fn shared(cuts: &[Cut]) -> Result<Vec<Vec<usize>>, String> {
     let mut groups = BTreeMap::<_, Vec<usize>>::new();
     for (i, c) in cuts.iter().enumerate() {
         groups
@@ -327,7 +329,7 @@ pub fn install(app: &mut App) {
             "belts",
             "独立传送带",
             "每个端口单独折算最低带数",
-            Arc::new(|cuts, _| Ok((0..cuts.len()).map(|i| vec![i]).collect())),
+            Arc::new(|_, cuts, _| Ok((0..cuts.len()).map(|i| vec![i]).collect())),
         )
         .preferred(),
     );
@@ -335,7 +337,7 @@ pub fn install(app: &mut App) {
         "trunks",
         "共享干线",
         "按物品和方向合并独立回路以外的端口",
-        Arc::new(shared),
+        Arc::new(|_, cuts, _| shared(cuts)),
     ));
 }
 
@@ -376,12 +378,12 @@ mod tests {
             assert!(verify(&cuts, 10., proposal).is_err());
         }
         let normal = [cut(Direction::Feed, false), cut(Direction::Feed, false)];
-        let plan = verify(&normal, 10., shared(&normal, 10.).unwrap()).unwrap();
+        let plan = verify(&normal, 10., shared(&normal).unwrap()).unwrap();
         assert_eq!(plan[0].minimum_lanes, 2);
 
         let mut distinct = normal;
         distinct[1].material.points = 4;
-        assert_eq!(shared(&distinct, 10.).unwrap().len(), 2);
+        assert_eq!(shared(&distinct).unwrap().len(), 2);
         assert!(verify(&distinct, 10., vec![vec![0, 1]]).is_err());
     }
 }

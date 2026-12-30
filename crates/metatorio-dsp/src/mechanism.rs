@@ -199,14 +199,6 @@ pub struct Process {
 }
 
 impl Process {
-    /// Gross items per second in the original port order. Returns remain
-    /// separate from feeds even when the net LP coefficient is zero.
-    pub fn port_rates(&self, activity_per_second: f64) -> impl Iterator<Item = (&Port, f64)> {
-        self.ports
-            .iter()
-            .map(move |port| (port, port.units * activity_per_second))
-    }
-
     /// LP aggregation is deliberately downstream of the physical record.
     /// A 100-in, 99-return, 1-out loop contributes -1 and +1. Reducing
     /// the ports first would lose the transport and startup obligations.

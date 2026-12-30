@@ -11,14 +11,20 @@ fn order() -> Session {
 #[path = "spray/basis.rs"]
 mod basis;
 
+#[cfg(any(feature = "highs", feature = "microlp"))]
+#[path = "spray/transport.rs"]
+mod transport;
+
 fn order_with(app: App) -> Session {
     configured(app, json!({}))
 }
 
+fn item(id: i32) -> Value {
+    json!({"id":id,"name":format!("item {id}"),"stack":20,"fluid":false,"productive":id == 1})
+}
+
 fn catalog() -> Vec<u8> {
-    let items = (1..=7)
-        .map(|id| json!({"id":id,"name":format!("item {id}"),"stack":20,"fluid":false,"productive":id == 1}))
-        .collect::<Vec<_>>();
+    let items = (1..=7).map(item).collect::<Vec<_>>();
     serde_json::to_vec(&json!({
         "format":metatorio_dsp::catalog::FORMAT,"items":items,"technologies":[],"veins":[],
         "equipment":[{"item":3,"belt":{"cargo_per_second":10}},
@@ -181,11 +187,10 @@ fn settings_preserve_unchanged_physics_and_reject_invalid_combinations() {
 #[test]
 fn selecting_all_agents_uses_the_new_coater_even_if_the_old_one_used_all() {
     let mut data: Value = serde_json::from_slice(&catalog()).unwrap();
-    for id in [8, 9] {
-        data["items"].as_array_mut().unwrap().push(json!({
-            "id":id,"name":format!("item {id}"),"stack":20,"fluid":false,"productive":false
-        }));
-    }
+    data["items"]
+        .as_array_mut()
+        .unwrap()
+        .extend([8, 9].map(item));
     data["equipment"].as_array_mut().unwrap().push(json!({
         "item":8,"power":{"work_j_per_tick":100,"idle_j_per_tick":0},
         "coater":{"buffer":120,"agents":[5,7,9]}

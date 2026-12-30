@@ -43,7 +43,7 @@ impl DirectOutlet {
         let mut cargo = Some(CompensatedSum::default());
         for &i in &group.lines {
             let run = &plan.lines[i];
-            for (p, rate) in run.candidate.process.port_rates(run.activity_per_second) {
+            for (p, rate) in run.port_rates() {
                 if p.direction == Direction::Feed {
                     continue;
                 }

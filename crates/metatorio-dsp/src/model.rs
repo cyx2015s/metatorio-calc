@@ -4,7 +4,7 @@
 use crate::{
     Document,
     catalog::Catalog,
-    mechanism::{Candidate, Capacity, Choices, Direction, Material},
+    mechanism::{Candidate, Capacity, Choices, Direction, Material, Port},
     order::{Project, RecordedLine, Site, Supply, Target},
 };
 use metatorio_production::Delivery;
@@ -216,6 +216,22 @@ pub struct Running {
     pub machine_name: String,
     pub activity_per_second: f64,
     pub machines: f64,
+    /// Gross throughput in the same order as the recorded process ports.
+    /// Only active lines own these values. Use [Self::port_rates] to pair them.
+    port_rates: Box<[f64]>,
+}
+
+impl Running {
+    /// Physical items per second. The native unit quantities remain in
+    /// the candidate record. Do not reconstruct these rates from net flow
+    /// or by round-tripping an exact order through the machine duty.
+    pub fn port_rates(&self) -> impl ExactSizeIterator<Item = (&Port, f64)> {
+        self.candidate
+            .process
+            .ports
+            .iter()
+            .zip(self.port_rates.iter().copied())
+    }
 }
 
 /// Direct unmet prerequisites of a line in this answer. The line index
@@ -318,13 +334,35 @@ pub struct CapacityLoad {
     pub used: f64,
 }
 
+/// A published answer carries the project identity used to offer edits.
+/// Plugins may inspect any value, but cannot rewrite the selected lines
+/// and keep the same publication ticket.
+///
+/// ```compile_fail
+/// fn replace(mut answer: metatorio_dsp::model::Answer) {
+///     answer.lines.clear();
+/// }
+/// ```
 #[derive(Debug, Serialize)]
+#[serde(transparent)]
 pub struct Answer {
     /// Only the solving snapshot can provide the editor context. Holding
     /// this report does not keep its World alive. Detached edits carry
     /// portable physical records instead of a process-local identifier.
     #[serde(skip)]
     pub(crate) origin: std::sync::Weak<Project>,
+    values: AnswerValues,
+}
+
+impl std::ops::Deref for Answer {
+    type Target = AnswerValues;
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnswerValues {
     pub solver: LpSolver,
     pub automatic: bool,
     pub column_generation: bool,
@@ -360,6 +398,7 @@ pub struct Answer {
 struct Flows {
     feed: Sum,
     product: Sum,
+    sole_product: Option<(usize, usize)>,
     returned: Sum,
     purchase: f64,
 }
@@ -406,16 +445,23 @@ fn summarize(
         if let Some(message) = &candidate.process.approximation {
             approximation.insert(message.clone());
         }
-        for (port, amount) in candidate.process.port_rates(activity_per_second) {
+        let mut rates = Vec::with_capacity(candidate.process.ports.len());
+        for port in &candidate.process.ports {
+            let amount = port.units * activity_per_second;
             let flow = flows.entry(port.material).or_default();
             if !amount.is_finite() || amount <= 0. {
                 return Err(format!("产线 {} 无法表示端口通量", i + 1));
             }
             match port.direction {
                 Direction::Feed => flow.feed.add(amount),
-                Direction::Product => flow.product.add(amount),
+                Direction::Product => {
+                    flow.sole_product =
+                        (flow.product.value() == 0.).then_some((lines.len(), rates.len()));
+                    flow.product.add(amount);
+                }
                 Direction::Return => flow.returned.add(amount),
             }
+            rates.push(amount);
         }
         let machine_name = catalog.item(candidate.process.machine)?.name.clone();
         lines.push(Running {
@@ -423,6 +469,7 @@ fn summarize(
             machine_name,
             activity_per_second,
             machines,
+            port_rates: rates.into_boxed_slice(),
         });
     }
     let capacities = capacities
@@ -441,9 +488,28 @@ fn summarize(
         let receipt = delivery
             .settle(plan.totals[&key])
             .map_err(|e| e.to_string())?;
-        let amounts = [f.feed.value(), f.product.value(), f.returned.value()];
+        let mut amounts = [f.feed.value(), f.product.value(), f.returned.value()];
         if amounts.iter().any(|x| !x.is_finite()) {
             return Err(format!("物品 {material:?} 总流量溢出"));
+        }
+        // A single gross product with no other active terms has an
+        // independent measurement: its equality RHS. Keep it only when
+        // it implies this exact selected duty. Two adjacent orders can
+        // round to identical machine loads (e.g. 120 / 159). No tolerance,
+        // no redistribution among co-producers, no snapping inequalities.
+        if !delivery.allow_surplus
+            && delivery.target > 0.
+            && f.purchase == 0.
+            && amounts[0] == 0.
+            && amounts[2] == 0.
+            && let Some((line, port)) = f.sole_product
+        {
+            let run = &mut lines[line];
+            if delivery.target / run.candidate.process.ports[port].units == run.activity_per_second
+            {
+                run.port_rates[port] = delivery.target;
+                amounts[1] = delivery.target;
+            }
         }
         balances.push(Balance {
             material,
@@ -480,27 +546,29 @@ fn summarize(
     }
     Ok(Answer {
         origin: std::sync::Arc::downgrade(&doc.project),
-        sites,
-        capacities,
-        installation_warnings,
-        solver: plan.solver,
-        automatic,
-        column_generation: plan.column_generation,
-        pricing,
-        candidates: count,
-        retained_activities: program.activities().len(),
-        submitted: plan.submitted,
-        pricing_passes: plan.pricing_passes,
-        max_violation: plan.max_violation,
-        objective: plan.cost,
-        active_machines: active.value(),
-        rated_kw: power.value(),
-        lines,
-        balances,
-        approximation: approximation.into_iter().collect(),
-        excluded_approximations,
-        recirculated,
-        startup_blocked,
+        values: AnswerValues {
+            sites,
+            capacities,
+            installation_warnings,
+            solver: plan.solver,
+            automatic,
+            column_generation: plan.column_generation,
+            pricing,
+            candidates: count,
+            retained_activities: program.activities().len(),
+            submitted: plan.submitted,
+            pricing_passes: plan.pricing_passes,
+            max_violation: plan.max_violation,
+            objective: plan.cost,
+            active_machines: active.value(),
+            rated_kw: power.value(),
+            lines,
+            balances,
+            approximation: approximation.into_iter().collect(),
+            excluded_approximations,
+            recirculated,
+            startup_blocked,
+        },
     })
 }
 
