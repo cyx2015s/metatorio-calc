@@ -1003,7 +1003,7 @@ impl UniverseSnapshot {
     ///     let _ = u.solve_with(f.resolve_accessibility());
     /// }
     /// ```
-    pub fn solve(&self) -> Result<crate::universe::UniverseSolveResult, String> {
+    pub fn solve(&self) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
         calculation::solve_universe_document(self)
     }
 }
@@ -1272,6 +1272,19 @@ pub(crate) fn check_universe_plan(snapshot: &UniverseSnapshot) -> Result<(), Run
     Ok(())
 }
 
+pub(crate) fn universe_failure(
+    reason: FailureReason,
+    description: String,
+    no_provider: Vec<metatorio_core::LocatedDualVar>,
+    no_consumer: Vec<metatorio_core::LocatedDualVar>,
+) -> crate::Diagnostic {
+    let mut diagnostic =
+        crate::Diagnostic::failed_plan(reason, format!("宇宙自动规划未求解：{description}"));
+    diagnostic.located_no_provider = no_provider;
+    diagnostic.located_no_consumer = no_consumer;
+    diagnostic
+}
+
 fn plan_universe(
     snapshot: &UniverseSnapshot,
     mut progress: impl FnMut(AutoPlanProgress),
@@ -1286,13 +1299,7 @@ fn plan_universe(
     check_universe_plan(snapshot)?;
     let universe_doc = snapshot.frame();
     let inputs = snapshot.universe_inputs();
-    let failure = |reason, description: String, no_provider, no_consumer| {
-        let mut diagnostic =
-            crate::Diagnostic::failed_plan(reason, format!("宇宙自动规划未求解：{description}"));
-        diagnostic.located_no_provider = no_provider;
-        diagnostic.located_no_consumer = no_consumer;
-        diagnostic
-    };
+    let failure = universe_failure;
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
         && let Some(pricing) =
@@ -1354,8 +1361,7 @@ fn plan_universe(
         &enumeration,
         None,
         None,
-    )
-    .map_err(RuntimeError::InvalidValue)?;
+    )?;
     planning::CandidateModel {
         problem,
         routing,
@@ -1575,8 +1581,7 @@ pub fn ordered_milestones(snapshot: &ProjectSnapshot) -> Vec<crate::document::Mi
 }
 
 pub(crate) fn check_solve_cancelled() -> Result<(), RuntimeError> {
-    metatorio_tasks::check_cancelled()
-        .map_err(|_| RuntimeError::InvalidOperation("求解已取消，计算未完成"))
+    metatorio_tasks::check_cancelled().map_err(|_| RuntimeError::SolveCancelled)
 }
 
 /// 纯函数求解：只依赖快照，不碰 `Runtime`、不持锁。可达性按需现算。
@@ -1915,6 +1920,27 @@ impl<'a> FactoryPlan<'a> {
     }
 }
 
+pub(crate) fn factory_failure(
+    snapshot: &SolveSnapshot,
+) -> impl Fn(FailureReason, String, Vec<DualVar>, Vec<DualVar>) -> crate::Diagnostic + '_ {
+    move |reason, description, no_provider, no_consumer| {
+        let planning = &snapshot.selected.planning;
+        let environment_note =
+            if planning.preserve_existing_mechanics || planning.ignore_surface_conditions {
+                String::new()
+            } else {
+                existing_recipe_surface_note(&snapshot.store, snapshot.frame())
+            };
+        let mut diagnostic = crate::Diagnostic::failed_plan(
+            reason,
+            format!("自动规划未求解：{description}{environment_note}"),
+        );
+        diagnostic.no_provider = no_provider;
+        diagnostic.no_consumer = no_consumer;
+        diagnostic
+    }
+}
+
 fn plan_factory(
     snapshot: &SolveSnapshot,
     mut progress: impl FnMut(AutoPlanProgress),
@@ -1942,22 +1968,7 @@ fn plan_factory(
     let plan = FactoryPlan::new(snapshot)?;
     let context = plan.context();
     phase("environment-ready", 0);
-    let failure = |reason, description: String, no_provider, no_consumer| {
-        let environment_note = if effective.planning.preserve_existing_mechanics
-            || effective.planning.ignore_surface_conditions
-        {
-            String::new()
-        } else {
-            existing_recipe_surface_note(store, factory_doc)
-        };
-        let mut diagnostic = crate::Diagnostic::failed_plan(
-            reason,
-            format!("自动规划未求解：{description}{environment_note}"),
-        );
-        diagnostic.no_provider = no_provider;
-        diagnostic.no_consumer = no_consumer;
-        diagnostic
-    };
+    let failure = factory_failure(snapshot);
     #[cfg(feature = "highs")]
     if matches!(search, planning::Search::Optimized)
         && let Some(pricing) =
@@ -4222,11 +4233,11 @@ mod tests {
         token.scope(|| {
             assert!(matches!(
                 solve_snapshot(&snapshot),
-                Err(RuntimeError::InvalidOperation("求解已取消，计算未完成"))
+                Err(RuntimeError::SolveCancelled)
             ));
             assert!(matches!(
                 snapshot.plan(|_| panic!("cancelled planning must not start")),
-                Err(RuntimeError::InvalidOperation("求解已取消，计算未完成"))
+                Err(RuntimeError::SolveCancelled)
             ));
         });
         assert!(

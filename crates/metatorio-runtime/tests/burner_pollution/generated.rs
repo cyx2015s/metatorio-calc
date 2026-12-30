@@ -168,16 +168,14 @@ fn check_direction(mut f: FactoryDocument, pollution: f64, expected: f64, mixed_
     let columns = solve_universe_autoplan_column_gen(&snapshot, |_, _| {});
     let master_columns = columns.as_ref().ok().map(|(_, _, stats)| stats.final_cols);
     if mixed_goal {
-        let (message, missing) = ordinary.unwrap_err();
-        assert!(
-            missing.is_empty() && message.contains("完整定向模型"),
-            "{message}"
-        );
-        let (message, missing) = columns.unwrap_err();
-        assert!(
-            missing.is_empty() && message.contains("完整定向模型"),
-            "{message}"
-        );
+        for error in [ordinary.unwrap_err(), columns.unwrap_err()] {
+            let diagnostic = metatorio_runtime::Diagnostic::from(error);
+            assert_eq!(
+                diagnostic.reason,
+                Some(metatorio_runtime::solve::FailureReason::UnsupportedModel)
+            );
+            assert!(diagnostic.no_provider.is_empty() && diagnostic.located_no_provider.is_empty());
+        }
     } else {
         near(ordinary.unwrap().1, expected);
         near(columns.unwrap().1, expected);

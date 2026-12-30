@@ -18,7 +18,7 @@ fn located(size: usize) -> Arc<dyn Host> {
         "asteroid-chunk":{"flake":{"minable":{"result":"chunk","mining_time":1}}}
     });
     let at = |loc| LocatedDualVar::new(Location::planet(loc), DualVar::Electricity);
-    let mut doc: AppDocument = serde_json::from_value(json!({"projects":[{
+    let mut doc = AppDocument::from_projects(serde_json::from_value(json!([{
         "id":1,"context_id":"demo","factories":[{"id":2}],
         "universes":[{"id":3,
             "overrides":[{"field":"all_accessible","value":true}],
@@ -28,11 +28,14 @@ fn located(size: usize) -> Arc<dyn Host> {
                 {"id":11,"mechanic":{"type":"orbital-drop","location":Location::Space,
                  "item":IdWithQuality::from("ore")}}],
             "external_inputs":[{"id":20,"flow":at("price"),"penalty":5}],
-            "targets":[{"id":21,"flow":at("goal"),"amount":1}],
-            "target_expressions":[{"id":22,"constant":1,"terms":[{"id":23,"flow":at("term"),"coefficient":1}]}],
+            "targets":[{"id":21,"flow":at("goal"),"amount":0}],
+            "target_expressions":[{"id":22,"constant":1,"terms":[
+                {"id":23,"flow":at("term"),"coefficient":1},
+                {"id":24,"flow":at("other"),"coefficient":0}
+            ]}],
             "budgets":[{"metric":{"supply":at("axis")},"max":2}]
         }]
-    }]})).unwrap();
+    }])).unwrap());
     let entries = &mut doc.projects[0].universes[0].mechanics;
     for index in entries.len()..size {
         let mut row = entries[0].clone();
@@ -80,6 +83,45 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
             .any(|v| v.location == Location::planet("other"))
     );
     assert!(sites.iter().any(|v| v.location == Location::Space));
+    // A zero direct order is a balance. An expression term gives its
+    // planet a source only while its coefficient is nonzero.
+    use metatorio_runtime::{
+        TargetExpressionId, TargetTermId,
+        message::{TableAction, TargetExpressionAction, UniverseAction},
+    };
+    for coefficient in [1., 0.] {
+        let revision = {
+            let mut rt = host.state().runtime.lock().unwrap();
+            rt.dispatch(AppMessage::Universe {
+                project: PROJECT,
+                universe: U,
+                action: UniverseAction::Table(TableAction::TargetExpression(
+                    TargetExpressionAction::SetTermCoefficient {
+                        expression: TargetExpressionId(22),
+                        term: TargetTermId(24),
+                        coefficient,
+                    },
+                )),
+            })
+            .unwrap();
+            rt.state().revision()
+        };
+        let sources = universe_sources(&host, at(&host, U, revision))
+            .await
+            .unwrap();
+        assert_eq!(sources, full(&host).sources);
+        assert_eq!(
+            sources
+                .iter()
+                .any(|v| v.location == Location::planet("other")),
+            coefficient != 0.
+        );
+        assert!(
+            sources
+                .iter()
+                .any(|v| v.location == Location::planet("goal"))
+        );
+    }
     let state = host.state().runtime.lock().unwrap();
     assert!(
         state

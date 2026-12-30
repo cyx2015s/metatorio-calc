@@ -66,6 +66,7 @@ impl From<crate::RuntimeError> for Diagnostic {
     fn from(error: crate::RuntimeError) -> Self {
         match error {
             crate::RuntimeError::Diagnostic(diagnostic) => *diagnostic,
+            crate::RuntimeError::SolveCancelled => Self::new("solve-cancelled", error.to_string()),
             crate::RuntimeError::DuplicateExpressionFlow => {
                 Self::new("duplicate-expression-flow", error.to_string())
             }

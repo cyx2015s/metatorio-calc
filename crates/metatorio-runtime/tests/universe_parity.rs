@@ -341,8 +341,10 @@ fn cancelled_universe_planning_never_mutates_document() {
     let cancellation = metatorio_tasks::CancellationToken::default();
     cancellation.cancel();
     let result = cancellation.scope(|| snapshot.plan(|_| panic!("cancelled work must not start")));
-    assert!(result.is_err());
-    assert!(result.unwrap_err().to_string().contains("取消"));
+    assert!(matches!(
+        result,
+        Err(metatorio_runtime::RuntimeError::SolveCancelled)
+    ));
     assert!(!runtime.state().history_status().can_undo);
 }
 

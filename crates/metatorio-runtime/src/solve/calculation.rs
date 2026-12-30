@@ -362,9 +362,7 @@ fn solve_cold(
     {
         witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));
     }
-    let receipts = routing.decode(&mut solution, |id| {
-        id.mechanic().expect("physical fuel row")
-    })?;
+    let receipts = routing.decode_local(&mut solution)?;
     let mut result = finish(solution, &origins, receipts);
     result.report.budgets = budgets;
     if let (Some(slot), Some(lp)) = (templates, prepared) {
@@ -383,8 +381,8 @@ fn solve_cold(
 
 pub(super) fn solve_universe_document(
     snapshot: &UniverseSnapshot,
-) -> Result<UniverseSolveResult, String> {
-    check_solve_cancelled().map_err(|e| e.to_string())?;
+) -> Result<UniverseSolveResult, RuntimeError> {
+    check_solve_cancelled()?;
     let draft = snapshot.frame();
     let table = Input::bind(
         snapshot,
@@ -392,8 +390,8 @@ pub(super) fn solve_universe_document(
         |base| base.draft_values(draft),
     )
     .unwrap_or(Input::Full(Cow::Borrowed(draft)));
-    snapshot.prepare_solve().map_err(|e| e.to_string())?;
-    table.solve(snapshot, draft.id).map_err(|e| e.to_string())
+    snapshot.prepare_solve()?;
+    table.solve(snapshot, draft.id)
 }
 
 impl UniverseInput<'_> {
@@ -434,8 +432,7 @@ impl UniverseInput<'_> {
             }
         };
         let current = UniverseInputs::new(inputs, doc);
-        let (result, prepared) = universe::solve_for_calculation(&current, session)
-            .map_err(RuntimeError::InvalidValue)?;
+        let (result, prepared) = universe::solve_for_calculation(&current, session)?;
         if let Some(model) = prepared {
             Template::install(
                 &inputs.edit_sessions.universe_prepared,

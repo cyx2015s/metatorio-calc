@@ -85,12 +85,6 @@ pub(crate) fn locate_flow(location: &Location, flow: Flow) -> SolverFlow<Located
         .collect()
 }
 
-pub(crate) use metatorio_core::planet::space_source_flows;
-
-pub(crate) fn planet_source_flows(store: &PrototypeStore, planet: &str) -> Flow {
-    crate::planet::implicit_source_flows(store, planet, None)
-}
-
 /// 只读预览与 LP 求解复用完全相同的逐机制展开实现。
 pub fn expand_located_mechanic(
     store: &PrototypeStore,
@@ -278,14 +272,14 @@ pub(crate) fn build_universe_problem<'a>(
     enumeration: &crate::auto_plan::Enumeration,
     restricted: Option<RestrictedSites<'_>>,
     mut origins: Option<&mut Origins<UniverseVarId, VarOrigin>>,
-) -> Result<UniverseProblem, String> {
+) -> Result<UniverseProblem, crate::RuntimeError> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
     let mut locations = SourceSites::frame(universe, metrics).locations(store, accessibility);
     if let Some(sites) = &restricted {
         locations.extend(sites.planets.iter().cloned());
     }
-    crate::validate::universe_profile(store, universe, false, &[]).map_err(|e| e.to_string())?;
+    crate::validate::universe_profile(store, universe, false, &[])?;
     let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
         metatorio_core::AIndexMap::default();
     let mut var_to_mechanic: HashMap<UniverseVarId, MechanicId> = HashMap::new();
@@ -320,27 +314,16 @@ pub(crate) fn build_universe_problem<'a>(
             }
             Ok(())
         },
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
 
-    let mut sources: SolverFlow<LocatedDualVar> = SolverFlow::default();
-    for location in &locations {
-        let source_flow = match location {
-            Location::Planet(name) => planet_source_flows(store, name),
-            Location::Space => space_source_flows(store),
-        };
-        for (flow, penalty) in locate_flow(location, source_flow) {
-            sources.insert(flow, penalty);
-        }
-    }
-    let explicit =
-        crate::supply::explicit_prices(&universe.external_inputs).map_err(|e| e.to_string())?;
+    let mut sources: SolverFlow<LocatedDualVar> =
+        sites::natural_sources(store, locations).collect();
+    let explicit = crate::supply::explicit_prices(&universe.external_inputs)?;
     sources.extend(explicit);
     let targets = crate::solve::inputs::Targets::compile(
         universe.direct_targets(),
         &universe.target_expressions,
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
 
     crate::solve::conversion::append(
         &mut flows,
@@ -369,8 +352,7 @@ pub(crate) fn build_universe_problem<'a>(
         let id = UniverseVarId(next_id);
         next_id += 1;
         id
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
     problem.solver = project.settings.solver;
     Ok((problem, var_to_mechanic, next_id, routing))
 }
@@ -380,7 +362,7 @@ pub(crate) fn build_universe_problem<'a>(
 pub(crate) fn solve_universe_probe(
     inputs: &UniverseInputs<'_>,
     universe: &UniverseFrame,
-) -> Result<UniverseSolveResult, String> {
+) -> Result<UniverseSolveResult, crate::RuntimeError> {
     solve_universe_inner(inputs, universe, None, None, None)
 }
 
@@ -395,7 +377,7 @@ pub(crate) struct PreparedUniverse {
 pub(crate) fn solve_for_calculation(
     inputs: &UniverseInputs<'_>,
     session: &metatorio_solver::EditSession,
-) -> Result<(UniverseSolveResult, Option<PreparedUniverse>), String> {
+) -> Result<(UniverseSolveResult, Option<PreparedUniverse>), crate::RuntimeError> {
     let mut model = None;
     let universe = inputs.parts().2;
     let result = solve_universe_inner(inputs, universe, Some(session), None, Some(&mut model))?;
@@ -410,11 +392,10 @@ pub(crate) fn solve_universe_inner(
     session: Option<&metatorio_solver::EditSession>,
     witnesses: Option<&mut Vec<MechanicId>>,
     output: Option<&mut Option<PreparedUniverse>>,
-) -> Result<UniverseSolveResult, String> {
+) -> Result<UniverseSolveResult, crate::RuntimeError> {
     let (store, project, _, _) = inputs.parts();
-    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-    crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)
-        .map_err(|e| e.to_string())?;
+    crate::solve::check_solve_cancelled()?;
+    crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)?;
     let mut origins = Origins::default();
     let (problem, mapping, _, routing) = build_universe_problem(
         inputs,
@@ -431,10 +412,9 @@ pub(crate) fn solve_universe_inner(
                 mapping.contains_key(id)
             })
         })
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    let entries = universe.enabled_by_id().map_err(|e| e.to_string())?;
-    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+        .transpose()?;
+    let entries = universe.enabled_by_id()?;
+    crate::solve::check_solve_cancelled()?;
     // Explicit fuel outlets can change sign with the target. Keep the
     // entire physical expansion and routing step for those rows.
     let output = output.filter(|_| witnesses.is_none() && !routing.active());
@@ -454,14 +434,11 @@ pub(crate) fn solve_universe_inner(
             &routing.exclusive,
             session,
             |_| {},
-        )
-        .map_err(|e| e.to_string())?
+        )?
     };
-    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+    crate::solve::check_solve_cancelled()?;
 
-    let receipts = routing
-        .decode(&mut solution, |id| mapping[&id])
-        .map_err(|e| e.to_string())?;
+    let receipts = routing.decode(&mut solution, |id| mapping[&id])?;
     if witnesses.is_none()
         && let ProductionSolution::NotSolved { description, .. } = &mut solution
     {

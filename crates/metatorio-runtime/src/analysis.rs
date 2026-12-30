@@ -488,7 +488,6 @@ impl AnalysisSnapshot {
                         None,
                         None,
                     )
-                    .map_err(RuntimeError::InvalidValue)
                 };
                 let (problem, ids, _, routing) = build(doc)?;
                 let mut report = analyze(

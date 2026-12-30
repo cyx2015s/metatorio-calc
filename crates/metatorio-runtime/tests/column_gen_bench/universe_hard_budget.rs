@@ -482,7 +482,12 @@ fn a_soft_cap_keeps_pricing_but_tiny_deferred_prices_require_the_full_objective(
                     panic!("must reject before solving")
                 })
                 .unwrap_err();
-                assert!(rejected.0.contains("缩放"), "{rejected:?}");
+                let diagnostic = metatorio_runtime::Diagnostic::from(rejected);
+                assert_eq!(
+                    diagnostic.reason,
+                    Some(metatorio_runtime::solve::FailureReason::UnsupportedModel),
+                    "{diagnostic:?}"
+                );
                 None
             };
 
@@ -553,11 +558,13 @@ fn located_pricing_requires_explicit_valid_origins_and_keeps_expression_only_tar
     let malformed = installed(&store, &doc)
         .universe_snapshot_inputs(P, U)
         .unwrap();
-    let (message, _) = solve_universe_autoplan_column_gen(&malformed, |_, _| {
+    let error = solve_universe_autoplan_column_gen(&malformed, |_, _| {
         panic!("an invalid origin cannot enter pricing")
     })
     .unwrap_err();
-    assert!(message.contains("missing"), "{message}");
+    let invalid = metatorio_runtime::Diagnostic::from(error);
+    assert!(invalid.reason.is_none(), "{invalid:?}");
+    assert!(invalid.message.contains("missing"), "{invalid:?}");
     let Indicator::Linear(metric) = &mut doc.projects[0].universes[0].budgets[0].metric else {
         unreachable!()
     };

@@ -406,15 +406,13 @@ fn a_signed_meter_can_mix_actual_draw_with_equipment_and_drains() {
 fn rejected_before_master(rt: &Runtime, expected: &str) {
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
     let u = rt.universe_snapshot_inputs(P, U).unwrap();
-    for message in [
-        solve_autoplan_column_gen(&f, |_, _| panic!("unsupported model"))
-            .unwrap_err()
-            .0,
-        solve_universe_autoplan_column_gen(&u, |_, _| panic!("unsupported model"))
-            .unwrap_err()
-            .0,
+    for error in [
+        solve_autoplan_column_gen(&f, |_, _| panic!("unsupported model")).unwrap_err(),
+        solve_universe_autoplan_column_gen(&u, |_, _| panic!("unsupported model")).unwrap_err(),
     ] {
-        assert!(message.contains(expected), "{message}");
+        let diagnostic = metatorio_runtime::Diagnostic::from(error);
+        assert!(diagnostic.message.contains(expected), "{diagnostic:?}");
+        assert!(diagnostic.no_provider.is_empty() && diagnostic.located_no_provider.is_empty());
     }
 }
 

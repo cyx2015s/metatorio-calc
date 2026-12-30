@@ -43,15 +43,7 @@ impl SourceSites {
             .iter()
             .map(|e| e.mechanic.location())
             .chain(&universe.environment.retained)
-            .chain(universe.external_inputs.iter().map(|e| &e.flow.location))
-            .chain(universe.targets.iter().map(|e| &e.flow.location))
-            .chain(
-                universe
-                    .target_expressions
-                    .iter()
-                    .flat_map(|e| e.active_terms())
-                    .map(|t| &t.flow.location),
-            );
+            .chain(universe.balance_keys().map(|f| &f.location));
         Self::collect(locations, metrics)
     }
 
@@ -79,15 +71,25 @@ impl SourceSites {
         store: &PrototypeStore,
         accessibility: &Accessibility,
     ) -> Vec<LocatedDualVar> {
-        self.locations(store, accessibility)
-            .iter()
-            .flat_map(|location| {
-                let flow = match location {
-                    Location::Planet(name) => planet_source_flows(store, name),
-                    Location::Space => space_source_flows(store),
-                };
-                locate_flow(location, flow).into_keys()
-            })
+        natural_sources(store, self.locations(store, accessibility))
+            .map(|(key, _)| key)
             .collect()
     }
+}
+
+/// The picker and the LP use the same physical sources. Preserve duplicate
+/// keys at distinct sites without constructing an extra map per location.
+pub(super) fn natural_sources(
+    store: &PrototypeStore,
+    locations: BTreeSet<Location>,
+) -> impl Iterator<Item = (LocatedDualVar, f64)> {
+    locations.into_iter().flat_map(move |location| {
+        let flows = match &location {
+            Location::Planet(name) => crate::planet::implicit_source_flows(store, name, None),
+            Location::Space => metatorio_core::planet::space_source_flows(store),
+        };
+        flows
+            .into_iter()
+            .map(move |(key, price)| (LocatedDualVar::new(location.clone(), key), price))
+    })
 }

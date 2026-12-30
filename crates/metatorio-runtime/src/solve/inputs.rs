@@ -1,6 +1,9 @@
 //! Project activity and target rows into their actual solver representation.
 use super::ProductionFrame;
-use crate::{FlowTarget, MechanicEntry, MechanicId, RuntimeError, TargetExpression};
+use crate::{
+    ExternalInput, FlowTarget, MechanicEntry, MechanicId, RuntimeError, TargetExpression,
+    TargetTerm,
+};
 use metatorio_production::TargetSpec;
 use metatorio_solver::{IndexKey, Sparse as Flow};
 use std::collections::HashMap;
@@ -24,20 +27,27 @@ pub(crate) fn enabled_by_id<M>(
     Ok(index)
 }
 
-/// All balances visible to candidate discovery. A signed target can be
-/// a source. An expression term with a zero coefficient introduces neither
-/// a conversion grade nor a source. A direct target of zero is an equality.
+/// Borrow the exact same balance support from a World table or a detached
+/// solve frame. A zero direct order is an equality. A zero coefficient is
+/// editable but cannot introduce a location, quality or conversion grade.
+pub(crate) fn balance_keys<'a, F: 'a>(
+    inputs: impl Iterator<Item = &'a ExternalInput<F>>,
+    orders: impl Iterator<Item = &'a FlowTarget<F>>,
+    terms: impl Iterator<Item = &'a TargetTerm<F>>,
+) -> impl Iterator<Item = &'a F> {
+    inputs
+        .map(|p| &p.flow)
+        .chain(orders.map(|t| &t.flow))
+        .chain(terms.filter_map(TargetTerm::active_flow))
+}
+
 impl<I, S, M, F> ProductionFrame<I, S, MechanicEntry<M>, F> {
     pub(crate) fn balance_keys(&self) -> impl Iterator<Item = &F> {
-        self.external_inputs
-            .iter()
-            .map(|p| &p.flow)
-            .chain(self.targets.iter().map(|t| &t.flow))
-            .chain(
-                self.target_expressions
-                    .iter()
-                    .flat_map(|e| e.active_terms().map(|t| &t.flow)),
-            )
+        balance_keys(
+            self.external_inputs.iter(),
+            self.targets.iter(),
+            self.target_expressions.iter().flat_map(|e| &e.terms),
+        )
     }
 
     /// Direct orders in the exact coordinates used by a solve. Multiple

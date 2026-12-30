@@ -124,23 +124,10 @@ impl QualityRefs {
 
 fn flow_counts<F: FlowKey>(w: &World, scope: Entity) -> Counts {
     let mut counts = Counts::default();
-    let mut add = |flow: &F| {
+    for flow in flows::balance_keys::<F>(w, scope) {
         if let Some(name) = consistency::flow_quality(flow.flow()) {
             counts.add(name);
         }
-    };
-    for target in nodes::<TargetId>(w, scope) {
-        add(&part::<FlowTarget<F>>(w, target).flow);
-    }
-    for expr in nodes::<TargetExpressionId>(w, scope) {
-        for term in nodes::<TargetTermId>(w, expr) {
-            if let Some(flow) = part::<TargetTerm<F>>(w, term).active_flow() {
-                add(flow);
-            }
-        }
-    }
-    for input in nodes::<ExternalInputId>(w, scope) {
-        add(&part::<ExternalInput<F>>(w, input).flow);
     }
     counts
 }

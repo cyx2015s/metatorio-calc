@@ -119,8 +119,7 @@ impl AnalysisSnapshot {
                     Some(&snapshot.edit_sessions.universe),
                     removing.then_some(&mut hints),
                     None,
-                )
-                .map_err(RuntimeError::InvalidValue)?;
+                )?;
                 let UniverseSolveStatus::Solved {
                     mechanics, cost, ..
                 } = result.status
@@ -142,10 +141,7 @@ impl AnalysisSnapshot {
                         let probe = trial.get_or_insert_with(|| doc.clone());
                         probe.mechanics = doc.mechanics.clone();
                         probe.mechanics.retain(|e| ids.contains(&e.id));
-                        match solve_universe_probe(&inputs, probe)
-                            .map_err(RuntimeError::InvalidValue)?
-                            .status
-                        {
+                        match solve_universe_probe(&inputs, probe)?.status {
                             UniverseSolveStatus::Solved { cost, .. } => Ok(cost),
                             UniverseSolveStatus::NotSolved { description, .. } => {
                                 Err(invalid_cleanup(description))

@@ -140,9 +140,9 @@ fn price_all<I: IndexKey, F: IndexKey>(
     })
 }
 
-/// A selected support, its objective and search coverage, or an explanation
-/// with the unsupplied resources in the same location domain.
-pub type ColumnPlan<M, I> = Result<(Vec<M>, f64, ColumnGenStats), (String, Vec<I>)>;
+/// Selected support and its objective. Explicit and automatic searches
+/// publish the same structured input errors and both directions of a gap.
+pub type ColumnPlan<M> = Result<(Vec<M>, f64, ColumnGenStats), crate::RuntimeError>;
 
 const DIRECTIONAL_MODEL: &str = "燃料或火箭运力的净出口方向取决于混合目标，需使用完整定向模型";
 
@@ -185,14 +185,14 @@ pub(crate) fn selected<'a>(
 
 /// An explicit request is all-or-error. It never substitutes a backend,
 /// revives disabled services, picks a built-in provider or switches models.
-fn required<I>(source: PlanSource<'_>) -> Result<&dyn Algorithm, (String, Vec<I>)> {
-    crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
-    let games = pricing_host(source).map_err(|e| (e.to_string(), Vec::new()))?;
-    crate::solve::planning::check_available(games).map_err(|e| (e, Vec::new()))?;
+fn required(source: PlanSource<'_>) -> Result<&dyn Algorithm, crate::RuntimeError> {
+    crate::solve::check_solve_cancelled()?;
+    let games = pricing_host(source)?;
+    crate::solve::planning::check_available(games).map_err(crate::RuntimeError::InvalidValue)?;
     games
         .select::<Pricing>(None)
         .map(|selected| selected.provider)
-        .map_err(|e| (e, Vec::new()))
+        .map_err(crate::RuntimeError::InvalidValue)
 }
 
 /// None requests the exact directional model. An unresolved export direction
@@ -211,59 +211,31 @@ pub(crate) fn automatic<M, I>(
     match attempt {
         Ok(Some(solution)) => return Ok(Some(solution)),
         Ok(None) => notices.push(format!("列生成不适用，{DIRECTIONAL_MODEL}。")),
-        Err(Failure::Pricing(e)) => return Err(crate::RuntimeError::InvalidValue(e)),
         Err(Failure::Unresolved { description, .. }) if !budgets.is_empty() => {
             let detail = description.lines().next().unwrap_or_default();
             notices.push(format!(
                 "列生成阶段报告「{detail}」，改用完整候选模型复核预算。"
             ));
         }
-        Err(Failure::Unresolved {
-            reason,
-            description,
-        }) => {
-            return Err(crate::RuntimeError::Diagnostic(Box::new(diagnostic(
-                reason,
-                description,
-                Vec::new(),
-                Vec::new(),
-            ))));
-        }
-        Err(Failure::Model {
-            reason,
-            description,
-            no_provider,
-            no_consumer,
-        }) => {
-            return Err(crate::RuntimeError::Diagnostic(Box::new(diagnostic(
-                reason,
-                description,
-                no_provider,
-                no_consumer,
-            ))));
-        }
+        Err(error) => return Err(error.into_error(diagnostic)),
     }
     Ok(None)
 }
 
 fn columns_only<M, I>(
     result: ColumnAttempt<M, I>,
+    diagnostic: impl FnOnce(FailureReason, String, Vec<I>, Vec<I>) -> crate::Diagnostic,
     notices: impl FnOnce(&[M]) -> Vec<String>,
-) -> ColumnPlan<M, I> {
+) -> ColumnPlan<M> {
+    crate::solve::check_solve_cancelled()?;
     let (rows, cost, mut stats) = result
-        .map_err(|error| match error {
-            Failure::Model {
-                description,
-                no_provider,
-                ..
-            } => (description, no_provider),
-            Failure::Pricing(description) | Failure::Unresolved { description, .. } => {
-                (description, Vec::new())
-            }
-        })?
-        .ok_or_else(|| (DIRECTIONAL_MODEL.into(), Vec::new()))?;
+        .and_then(|selected| {
+            selected
+                .ok_or_else(|| Failure::model(FailureReason::UnsupportedModel, DIRECTIONAL_MODEL))
+        })
+        .map_err(|error| error.into_error(diagnostic))?;
     stats.planning_notices.extend(notices(&rows));
-    crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+    crate::solve::check_solve_cancelled()?;
     Ok((rows, cost, stats))
 }
 
@@ -294,12 +266,14 @@ fn columns_only<M, I>(
 pub fn solve_autoplan_column_gen(
     snapshot: &crate::solve::SolveSnapshot,
     on_solving: impl FnMut(usize, usize),
-) -> ColumnPlan<LocalActivity, DualVar> {
+) -> ColumnPlan<LocalActivity> {
     let pricing = required(PlanSource::Factory(snapshot))?;
-    let plan = crate::solve::FactoryPlan::new(snapshot).map_err(|e| (e.to_string(), Vec::new()))?;
-    columns_only(solve_factory_columns(&plan, pricing, on_solving), |rows| {
-        snapshot.planning_notices(rows)
-    })
+    let plan = crate::solve::FactoryPlan::new(snapshot)?;
+    columns_only(
+        solve_factory_columns(&plan, pricing, on_solving),
+        crate::solve::factory_failure(snapshot),
+        |rows| snapshot.planning_notices(rows),
+    )
 }
 
 pub(crate) fn solve_factory_columns(
@@ -316,8 +290,7 @@ pub(crate) fn solve_factory_columns(
     let source = crate::auto_plan::candidates::Source::factory(
         snapshot,
         crate::analysis::metrics::MeasuredGrades::saved(budgets),
-    )
-    .map_err(|e| Failure::Pricing(e.to_string()))?;
+    )?;
     let price_emissions =
         crate::solve::combustion::emission_sites(budgets, &doc.targets, &doc.target_expressions)(
             None,
@@ -341,11 +314,11 @@ pub(crate) fn solve_factory_columns(
         &mut pricing::EffectCache::default(),
         price_emissions,
     )
-    .map_err(Failure::Pricing)?;
+    .map_err(Failure::pricing)?;
     if let Some(reason) = unavailable {
         return Err(Failure::unsupported(reason));
     }
-    crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+    crate::solve::check_solve_cancelled()?;
     let missing =
         crate::auto_plan::existing::additions(ctx, retained.iter().copied(), &active_mechanics);
     active_mechanics.extend(missing.into_iter().cloned());
@@ -353,8 +326,8 @@ pub(crate) fn solve_factory_columns(
 
     let columns = |rows: &[LocalActivity]| {
         let mut problem = plan.problem(rows);
-        let routing = crate::solve::routing::candidates(store, rows, price_emissions, &mut problem)
-            .map_err(Failure::invalid)?;
+        let routing =
+            crate::solve::routing::candidates(store, rows, price_emissions, &mut problem)?;
         Ok::<_, Failure<DualVar>>((problem, routing))
     };
     let (mut seed_problem, routing) = columns(&active_mechanics)?;
@@ -400,7 +373,7 @@ pub(crate) fn solve_factory_columns(
     }
     .map_err(|e| Failure::assembly("初始化列生成主问题失败", e))?;
     drop(side_rows);
-    crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+    crate::solve::check_solve_cancelled()?;
     reserve_pricing_slots(groups.iter_mut());
     drop(seed_problem);
     master.use_primal_reoptimization();
@@ -443,7 +416,7 @@ pub(crate) fn solve_factory_columns(
                     },
                 )
                 .map_err(Failure::unsupported)?
-                .map_err(Failure::Pricing)?;
+                .map_err(Failure::pricing)?;
             stats.pricing_ms += start.elapsed().as_secs_f64() * 1000.;
             if winners.is_empty() {
                 return Ok(Coverage::NoImprovement);
@@ -456,7 +429,7 @@ pub(crate) fn solve_factory_columns(
             for (g_idx, c_idx, _rc) in winners {
                 let (mech, flow, cost) = groups[g_idx]
                     .admit(c_idx, ctx, costs)
-                    .map_err(Failure::Pricing)?;
+                    .map_err(Failure::pricing)?;
                 let new_idx = active_mechanics.len() as u64;
                 group_rows.append(
                     master,
@@ -641,7 +614,7 @@ fn verify_universe_support(
     mut selected: HashSet<MechanicId>,
     alternatives: impl Iterator<Item = MechanicId>,
     accept_cost: impl Fn(f64) -> bool,
-) -> Result<Vec<metatorio_core::LocatedMechanic>, String> {
+) -> Result<Vec<metatorio_core::LocatedMechanic>, crate::RuntimeError> {
     use crate::universe::UniverseSolveStatus;
     let mut probe = inputs.plan_frame(Default::default());
     let mut solve_subset = |ids: &HashSet<MechanicId>| {
@@ -657,16 +630,20 @@ fn verify_universe_support(
             } if cost.is_finite() && accept_cost(cost) => Ok(mechanics),
             // A gap in a replay subset is not a gap in the full catalogue.
             UniverseSolveStatus::NotSolved { description, .. } => {
-                Err(format!("宇宙自动规划回写验证失败：{description}"))
+                Err(crate::RuntimeError::InvalidValue(format!(
+                    "宇宙自动规划回写验证失败：{description}"
+                )))
             }
-            _ => Err("宇宙自动规划回写成本偏离主问题".to_owned()),
+            _ => Err(crate::RuntimeError::InvalidValue(
+                "宇宙自动规划回写成本偏离主问题".to_owned(),
+            )),
         }
     };
     let mut repaired = false;
     let solution = match solve_subset(&selected) {
         Ok(solution) => solution,
         Err(initial_error) => {
-            crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+            crate::solve::check_solve_cancelled()?;
             let initial_count = selected.len();
             selected.extend(alternatives);
             if selected.len() == initial_count {
@@ -685,7 +662,7 @@ fn verify_universe_support(
         .collect();
     if compact.len() < selected.len() {
         if let Err(error) = solve_subset(&compact) {
-            crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+            crate::solve::check_solve_cancelled()?;
             if repaired {
                 return Err(error);
             }
@@ -706,12 +683,13 @@ fn verify_universe_support(
 pub fn solve_universe_autoplan_column_gen(
     snapshot: &crate::solve::UniverseSnapshot,
     on_solving: impl FnMut(usize, usize),
-) -> ColumnPlan<metatorio_core::LocatedMechanic, metatorio_core::LocatedDualVar> {
+) -> ColumnPlan<metatorio_core::LocatedMechanic> {
     let pricing = required(PlanSource::Universe(snapshot))?;
-    crate::solve::check_universe_plan(snapshot).map_err(|e| (e.to_string(), Vec::new()))?;
+    crate::solve::check_universe_plan(snapshot)?;
     let inputs = snapshot.universe_inputs();
     columns_only(
         plan_universe_selected(&inputs, pricing, on_solving),
+        crate::solve::universe_failure,
         |rows| snapshot.planning_notices(rows),
     )
 }
@@ -727,7 +705,7 @@ pub(crate) fn plan_universe_selected(
 
     let (store, effective, universe_doc, accessibility) = inputs.parts();
     let budgets = &universe_doc.budgets;
-    crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+    crate::solve::check_solve_cancelled()?;
     let t_enum = Instant::now();
     let emission_sites = crate::solve::combustion::emission_sites(
         budgets,
@@ -735,9 +713,7 @@ pub(crate) fn plan_universe_selected(
         &universe_doc.target_expressions,
     );
     let price_emissions = |site: &Location| emission_sites(Some(site));
-    let mut sites = inputs
-        .sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))
-        .map_err(|e| Failure::Pricing(e.to_string()))?;
+    let mut sites = inputs.sites(crate::analysis::metrics::MeasuredGrades::saved(budgets))?;
     let locations = sites.locations();
     let lifts = inputs.lifts();
     let mut transport_pool = CargoRoutes::for_sites(inputs, &locations);
@@ -761,7 +737,7 @@ pub(crate) fn plan_universe_selected(
     let mut coverage = crate::auto_plan::CandidateCoverage::default();
 
     for location in &locations {
-        crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+        crate::solve::check_solve_cancelled()?;
         let (game, options, local) = sites.at(location);
 
         // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价；
@@ -785,9 +761,9 @@ pub(crate) fn plan_universe_selected(
                 &mut cache,
                 price_emissions(location),
             )
-            .map_err(Failure::Pricing)?
+            .map_err(Failure::pricing)?
         };
-        crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+        crate::solve::check_solve_cancelled()?;
         if let Some(reason) = unavailable {
             return Err(Failure::unsupported(reason));
         }
@@ -862,7 +838,7 @@ pub(crate) fn plan_universe_selected(
             }),
             None,
         )
-        .map_err(Failure::invalid)
+        .map_err(Failure::from)
     };
     let (mut seed_problem, mut var_to_mechanic, mut next_var_id, routing) =
         columns(&temp, &transport_pool)?;
@@ -907,7 +883,7 @@ pub(crate) fn plan_universe_selected(
         }
         None
     };
-    crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+    crate::solve::check_solve_cancelled()?;
     reserve_pricing_slots(loc_pricings.iter_mut().flat_map(|lp| lp.groups.iter_mut()));
     if std::env::var_os("METATORIO_CG_TRACE").is_some() {
         let after_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
@@ -1029,7 +1005,7 @@ pub(crate) fn plan_universe_selected(
                         },
                     )
                     .map_err(Failure::unsupported)?
-                    .map_err(Failure::Pricing)?;
+                    .map_err(Failure::pricing)?;
                 for (g_idx, c_idx, rc) in offers {
                     winners.push((loc_idx, g_idx, c_idx, rc));
                 }
@@ -1109,7 +1085,7 @@ pub(crate) fn plan_universe_selected(
                 let ctx = lifts.context(store, &lp.game);
                 let (mech, flow, cost) = group
                     .admit(c_idx, &ctx, &effective.settings.orbital_transport_costs)
-                    .map_err(Failure::Pricing)?;
+                    .map_err(Failure::pricing)?;
                 let mech_id = MechanicId(next_mechanic);
                 next_mechanic += 1;
                 let mechanic = LocatedMechanic::Local(LocalLocatedMechanic {
@@ -1138,7 +1114,7 @@ pub(crate) fn plan_universe_selected(
                 var_to_mechanic.insert(var_id, mech_id);
             }
             for (cargo, _) in routes {
-                crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+                crate::solve::check_solve_cancelled()?;
                 let (flow, cost) = crate::universe::expand_model_cargo(
                     store,
                     &cargo,
@@ -1147,7 +1123,7 @@ pub(crate) fn plan_universe_selected(
                 )
                 .map_err(Failure::invalid)?;
                 if !transport_pool.remove(&cargo) {
-                    return Err(Failure::Pricing(
+                    return Err(Failure::pricing(
                         "定价未完成：重复提交已进入主问题的航线".into(),
                     ));
                 }
@@ -1260,7 +1236,7 @@ pub(crate) fn plan_universe_selected(
                 Err(e) if !universe_doc.strict_sink => {
                     return Err(Failure::backend(e));
                 }
-                Err(_) => crate::solve::check_solve_cancelled().map_err(Failure::backend)?,
+                Err(_) => crate::solve::check_solve_cancelled()?,
             }
         }
         let alternatives = master

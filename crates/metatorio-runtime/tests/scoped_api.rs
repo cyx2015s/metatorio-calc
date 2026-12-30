@@ -224,11 +224,15 @@ fn cancelled_cold_jobs_never_build_a_reachability_graph() {
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
     token.scope(|| {
-        assert!(metatorio_runtime::solve_snapshot(&factory).is_err());
-        assert!(factory.solve_with_environment().is_err());
-        assert!(universe.solve().unwrap_err().contains("取消"));
-        assert!(local.solve().is_err());
-        assert!(remote.solve().unwrap_err().to_string().contains("取消"));
+        for error in [
+            metatorio_runtime::solve_snapshot(&factory).unwrap_err(),
+            factory.solve_with_environment().unwrap_err(),
+            universe.solve().unwrap_err(),
+            local.solve().unwrap_err(),
+            remote.solve().unwrap_err(),
+        ] {
+            assert_eq!(error, metatorio_runtime::RuntimeError::SolveCancelled);
+        }
     });
     assert!(!factory.graph().is_initialized());
     assert!(!factory.has_cached_accessibility() && !universe.has_cached_accessibility());

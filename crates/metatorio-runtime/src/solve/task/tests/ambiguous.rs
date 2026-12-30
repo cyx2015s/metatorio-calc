@@ -20,14 +20,19 @@ fn snapshots() -> (SolveSnapshot, UniverseSnapshot) {
     )
 }
 
-fn reject(f: SolveSnapshot, u: UniverseSnapshot, reason: &str) {
+fn reject(f: SolveSnapshot, u: UniverseSnapshot, code: &str) {
     for error in [
-        crate::solve_snapshot(&f).unwrap_err().to_string(),
-        f.plan(|_| {}).unwrap_err().to_string(),
+        crate::solve_snapshot(&f).unwrap_err(),
+        f.plan(|_| {}).unwrap_err(),
         u.solve().unwrap_err(),
-        u.plan(|_| {}).unwrap_err().to_string(),
+        u.plan(|_| {}).unwrap_err(),
+        #[cfg(feature = "highs")]
+        crate::column_gen::solve_autoplan_column_gen(&f, |_, _| {}).unwrap_err(),
+        #[cfg(feature = "highs")]
+        crate::column_gen::solve_universe_autoplan_column_gen(&u, |_, _| {}).unwrap_err(),
     ] {
-        assert!(error.contains(reason), "{error}");
+        let diagnostic = crate::Diagnostic::from(error);
+        assert_eq!(diagnostic.code, code, "{diagnostic:?}");
     }
 }
 
@@ -46,7 +51,7 @@ fn forged_snapshots_cannot_bypass_the_unique_price_rule() {
             penalty,
         });
     }
-    reject(f, u, "重复定价");
+    reject(f, u, "duplicate-external-price");
 }
 
 #[test]
@@ -73,7 +78,10 @@ fn a_bad_price_fails_before_either_book_is_exposed() {
             }
             .err()
             .expect("duplicate price");
-            assert!(err.to_string().contains("重复"), "{err}");
+            assert_eq!(
+                crate::Diagnostic::from(err).code,
+                "duplicate-external-price"
+            );
         }
     }
 }
@@ -104,5 +112,5 @@ fn solver_and_planning_reject_duplicate_expression_flows() {
             })
             .into(),
     });
-    reject(f, u, "重复");
+    reject(f, u, "duplicate-expression-flow");
 }

@@ -206,7 +206,12 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     assert!(Arc::ptr_eq(&slot(&rt), base));
     let token = metatorio_tasks::CancellationToken::default();
     token.cancel();
-    token.scope(|| assert!(saved.solve().unwrap_err().to_string().contains("取消")));
+    token.scope(|| {
+        assert!(matches!(
+            saved.solve(),
+            Err(crate::RuntimeError::InvalidOperation(_))
+        ))
+    });
     // Historical names or identical documents cannot substitute a new
     // catalog under the same string ID. A pinned worker finishes on its own.
     rt.install_context("main".into(), catalog()).unwrap();

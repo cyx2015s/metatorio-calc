@@ -313,14 +313,12 @@ fn rejected_before_master(rt: &Runtime, reason: &str) {
     let f = rt.solve_snapshot_inputs(P, F).unwrap();
     let u = rt.universe_snapshot_inputs(P, U).unwrap();
     for error in [
-        solve_autoplan_column_gen(&f, |_, _| panic!("unexpected master"))
-            .unwrap_err()
-            .0,
-        solve_universe_autoplan_column_gen(&u, |_, _| panic!("unexpected master"))
-            .unwrap_err()
-            .0,
+        solve_autoplan_column_gen(&f, |_, _| panic!("unexpected master")).unwrap_err(),
+        solve_universe_autoplan_column_gen(&u, |_, _| panic!("unexpected master")).unwrap_err(),
     ] {
-        assert!(error.contains(reason), "{error}");
+        let refusal = metatorio_runtime::Diagnostic::from(error);
+        assert!(refusal.reason.is_none(), "provider checks precede the LP");
+        assert!(refusal.message.contains(reason), "{refusal:?}");
     }
     assert_eq!(rt.state().revision(), version);
 }

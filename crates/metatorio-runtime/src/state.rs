@@ -1065,6 +1065,7 @@ pub enum RuntimeError {
     ExternalInputNotFound(ExternalInputId),
     DuplicateId(&'static str),
     DuplicateExpressionFlow,
+    SolveCancelled,
     UnsupportedMechanic,
     InvalidOperation(&'static str),
     InvalidValue(String),
@@ -1107,6 +1108,7 @@ impl fmt::Display for RuntimeError {
             Self::TargetTermNotFound(id) => write!(f, "找不到目标项 {}", id.0),
             Self::ExternalInputNotFound(id) => write!(f, "找不到外部输入 {}", id.0),
             Self::DuplicateId(kind) => write!(f, "重复的{kind} id"),
+            Self::SolveCancelled => f.write_str("求解已取消，计算未完成"),
             Self::DuplicateExpressionFlow => {
                 f.write_str("同一目标表达式内不能重复使用同一种资源，请修改已有项的系数。")
             }

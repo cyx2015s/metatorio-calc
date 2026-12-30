@@ -8,7 +8,9 @@ use metatorio_solver::{AIndexSet, Error, IndexKey, Sparse};
 /// silently replaced by the budget verification fallback.
 #[derive(Debug)]
 pub(crate) enum Failure<I> {
-    Pricing(String),
+    /// Input and extension errors carry their original code across both
+    /// planning policies. They cannot become a budget retry or a missing flow.
+    Input(crate::RuntimeError),
     /// A restricted matrix was not built or not verified. Only this
     /// variant may trigger a full budget replay. Backend status alone
     /// never certifies that every pending loadout and route was priced.
@@ -24,7 +26,42 @@ pub(crate) enum Failure<I> {
     },
 }
 
+impl<I> From<crate::RuntimeError> for Failure<I> {
+    fn from(error: crate::RuntimeError) -> Self {
+        Self::Input(error)
+    }
+}
+
 impl<I> Failure<I> {
+    pub(super) fn pricing(message: String) -> Self {
+        Self::Input(crate::RuntimeError::InvalidValue(message))
+    }
+
+    pub(super) fn into_error(
+        self,
+        diagnostic: impl FnOnce(FailureReason, String, Vec<I>, Vec<I>) -> crate::Diagnostic,
+    ) -> crate::RuntimeError {
+        let (reason, description, no_provider, no_consumer) = match self {
+            Self::Input(error) => return error,
+            Self::Unresolved {
+                reason,
+                description,
+            } => (reason, description, Vec::new(), Vec::new()),
+            Self::Model {
+                reason,
+                description,
+                no_provider,
+                no_consumer,
+            } => (reason, description, no_provider, no_consumer),
+        };
+        crate::RuntimeError::Diagnostic(Box::new(diagnostic(
+            reason,
+            description,
+            no_provider,
+            no_consumer,
+        )))
+    }
+
     pub(super) fn model(reason: FailureReason, description: impl Into<String>) -> Self {
         Self::Model {
             reason,
@@ -99,7 +136,7 @@ impl<I: Key> Gaps<I> {
                 break;
             }
             if i.is_multiple_of(256) {
-                crate::solve::check_solve_cancelled().map_err(Failure::backend)?;
+                crate::solve::check_solve_cancelled()?;
             }
             let (inputs, outputs) = pricing_group_io(group, ctx);
             for key in inputs {

@@ -374,10 +374,11 @@ fn low_level_universe_pricing_cannot_drop_independent_rows() {
     let (running, cost, _) = solve(Some(2.), None, false).unwrap();
     assert!(!running.is_empty());
     assert!((cost - 2.).abs() < 1e-8, "{cost}");
-    let (message, _) = solve(Some(2.), None, true).unwrap_err();
-    assert!(
-        message.contains("不可行") || message.contains("可行解"),
-        "{message}"
+    let failure = metatorio_runtime::Diagnostic::from(solve(Some(2.), None, true).unwrap_err());
+    assert_eq!(
+        failure.reason,
+        Some(metatorio_runtime::solve::FailureReason::Infeasible),
+        "{failure:?}"
     );
 }
 

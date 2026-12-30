@@ -65,6 +65,14 @@ fn leaves<T: rows::Leaf>(w: &World, parent: Entity) -> impl Iterator<Item = &T> 
     nodes::<T::Key>(w, parent).map(move |e| read(e).expect("missing flow row"))
 }
 
+pub(super) fn balance_keys<F: FlowKey>(w: &World, scope: Entity) -> impl Iterator<Item = &F> {
+    let term = w.reader::<TargetTerm<F>>();
+    let terms = nodes::<TargetExpressionId>(w, scope)
+        .flat_map(move |e| nodes::<TargetTermId>(w, e))
+        .map(move |id| term(id).expect("committed term"));
+    crate::solve::inputs::balance_keys(leaves(w, scope), leaves(w, scope), terms)
+}
+
 impl<S: TableId<Flow = F>, F: FlowKey> Tables<'_, '_, S> {
     fn apply(mut self, action: TableAction<F>) -> Applied {
         let (table, outcome) = match action {

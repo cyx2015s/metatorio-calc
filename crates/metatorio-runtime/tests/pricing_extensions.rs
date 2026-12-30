@@ -334,10 +334,7 @@ fn cancelling_single_column_pages_cannot_publish_or_trigger_a_budget_fallback() 
                 rt.auto_plan(P, F).unwrap_err()
             }
         });
-        assert!(matches!(
-            error,
-            RuntimeError::InvalidOperation("求解已取消，计算未完成")
-        ));
+        assert!(matches!(error, RuntimeError::SolveCancelled));
         assert_eq!(pricer.first.feasibility.load(Ordering::SeqCst), 4);
         assert_eq!(rt.state().revision(), version);
     }

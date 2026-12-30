@@ -13,12 +13,19 @@ pub(crate) fn find<'a, F: FlowKey>(
     rows.find(|row| row.flow.purchase_port() == key)
 }
 
+fn duplicate_price(message: String) -> RuntimeError {
+    RuntimeError::Diagnostic(Box::new(crate::Diagnostic::new(
+        "duplicate-external-price",
+        message,
+    )))
+}
+
 pub(crate) fn check_move<'a, F: FlowKey>(
     other_rows: impl Iterator<Item = &'a ExternalInput<F>>,
     flow: &F,
 ) -> Result<(), RuntimeError> {
     if let Some(row) = find(other_rows, flow) {
-        return Err(RuntimeError::InvalidValue(format!(
+        return Err(duplicate_price(format!(
             "该资源已有外供 #{}，价格为 {}。请编辑已有价格或先删除重复行。",
             row.id.0, row.penalty
         )));
@@ -47,7 +54,7 @@ fn price_keys<'a, F: FlowKey>(
         }
         let (first, previous) = *seen.entry(flow.purchase_port()).or_insert((i + 1, price));
         if previous != price {
-            return Err(RuntimeError::InvalidValue(format!(
+            return Err(duplicate_price(format!(
                 "第 {first} 和第 {} 项外供是同一资源，价格 {previous} 与 {price} 冲突。请只指定一个价格。",
                 i + 1
             )));
@@ -76,7 +83,7 @@ pub(crate) fn explicit_prices<'a, F: FlowKey>(
             .insert(row.flow.purchase_port().into_owned(), row.penalty)
             .is_some()
         {
-            return Err(RuntimeError::InvalidValue(format!(
+            return Err(duplicate_price(format!(
                 "外供 #{} 对同一资源重复定价，请先合并。",
                 row.id.0
             )));

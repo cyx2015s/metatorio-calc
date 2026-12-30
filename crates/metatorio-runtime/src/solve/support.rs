@@ -313,7 +313,7 @@ pub(crate) fn factory<'a>(
         |entries| {
             let mut probe = build(entries);
             let routing = super::routing::candidates(store, entries, true, &mut probe)?;
-            let result = if budgets.is_empty() && !routing.ambiguous() {
+            let mut result = if budgets.is_empty() && !routing.ambiguous() {
                 probe.solve()
             } else {
                 crate::analysis::solve_candidate_budgets(
@@ -324,6 +324,9 @@ pub(crate) fn factory<'a>(
                     |_| {},
                 )?
             };
+            // A replay can have the right cost and still fail to assign
+            // physical fuel. Verify it as strictly as the initial solve.
+            routing.decode_local(&mut result)?;
             match result {
                 ProductionSolution::Solved { cost, .. } => check_cost(cost, expected.cost),
                 ProductionSolution::NotSolved { description, .. } => Err(
@@ -364,8 +367,7 @@ pub(crate) fn universe<'a>(
                     })
                     .collect(),
             );
-            let solved = crate::universe::solve_universe_probe(inputs, &probe)
-                .map_err(RuntimeError::InvalidValue)?;
+            let solved = crate::universe::solve_universe_probe(inputs, &probe)?;
             match solved.status {
                 UniverseSolveStatus::Solved { cost, .. } => check_cost(cost, expected.cost),
                 UniverseSolveStatus::NotSolved { description, .. } => {

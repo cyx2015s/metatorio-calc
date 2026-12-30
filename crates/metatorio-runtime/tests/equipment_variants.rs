@@ -558,13 +558,7 @@ fn cancellation_between_contributors_stops_the_bundle_and_keeps_the_world() {
         mode.install(&mut rt);
         let revision = rt.state().revision();
         let error = token.scope(|| rt.auto_plan(P, F).unwrap_err());
-        assert!(
-            matches!(
-                error,
-                RuntimeError::InvalidOperation("求解已取消，计算未完成")
-            ),
-            "{error:?}"
-        );
+        assert!(matches!(error, RuntimeError::SolveCancelled), "{error:?}");
         assert_eq!(rt.state().revision(), revision);
     }
 }

@@ -132,6 +132,15 @@ impl<K: Key, R: IndexKey + Copy> Routing<K, R> {
 }
 
 /// All physical solvers, including reduced support replay, finish here.
+impl Routing<DualVar, super::ExpandedVarId> {
+    pub(super) fn decode_local(
+        &self,
+        result: &mut ProductionSolution<DualVar, super::ExpandedVarId>,
+    ) -> Result<combustion::Receipts, RuntimeError> {
+        self.decode(result, |id| id.mechanic().expect("physical fuel row"))
+    }
+}
+
 /// Prospective freight sites need a balance before any route has been priced.
 pub(crate) fn lower<K: Key, R: IndexKey + Copy>(
     store: &PrototypeStore,
