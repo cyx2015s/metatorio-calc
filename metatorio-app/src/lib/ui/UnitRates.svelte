@@ -11,7 +11,7 @@
 </script>
 
 {#if site}
-  <p>地点 · {site.surface ?? site.planet ?? "未指定"}</p>
+  <p>地点 · {[site.planet, site.surface].filter(Boolean).join(" / ") || "未指定"}</p>
   {#if site.missing_tile || !site.machine_allowed}
     <p role="status">
       {#if site.missing_tile}此地点缺少地格 {site.missing_tile}。{/if}

@@ -32,9 +32,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
         solve_generations: window.__scopeVersions(doc),
         update: { kind: 'full', document: structuredClone(doc) },
       };
+      if (command === 'catalog_index') {
+        const index = structuredClone(await invoke(command, args));
+        index.process_menu.axes.push(
+          {source:0,key:'__proto__',label:'工况',catalog:null,choices:[
+            {value:'quiet',text:'自定义',rows:[0,2]}, {value:'fast',text:'自定义',rows:[1,3]}]},
+          {source:0,key:'feed',label:'供料',catalog:null,choices:[
+            {value:'dry',text:'无水',rows:[0,2]}, {value:'wet',text:'注水',rows:[1,3]}]},
+        );
+        return index;
+      }
       const setting = window.__projectSetting(args?.message);
       const direct = setting?.['set-value'];
-      const action = setting?.planning ?? (direct?.field === 'ignore_surface_conditions' ? direct : null);
+      const action = setting?.planning ?? (['process_filters','ignore_surface_conditions'].includes(direct?.field) ? direct : null);
       if (command !== 'dispatch' || !action) return invoke(command, args);
       const guard = args.expected;
       if (guard?.project !== 1 || guard.revision !== revision || guard.context_generation !== 6) {
@@ -48,6 +58,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
         throw Error(message);
       }
       window.probe.writes.push(action);
+      if (action.field === 'process_filters') doc.projects[0].planning.process_filters = structuredClone(action.value);
       const edit = action['enumerated-beacon-module'];
       const config = edit?.action['replace-config']?.config;
       if (config) plans[edit.beacon].module_config = structuredClone(config);
@@ -62,7 +73,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
   const rows = prefs.locator('.prefs-item.column');
   const quantities = rows.first().locator('.chip-num');
   const first = quantities.first();
-  const commands = () => page.evaluate(() => window.probe.writes);
+  // Assert the JSON sent over IPC. Playwright's object bridge can drop an
+  // own "__proto__" while assigning keys to a new object in the runner.
+  const commands = async () => JSON.parse(await page.evaluate(() => JSON.stringify(window.probe.writes)));
   const towers = () => page.evaluate(() => window.probe.plans[0].module_config.beacons);
   const original = await towers();
   const idle = () => page.waitForFunction(() => !window.probe.runtime.busy);
@@ -154,11 +167,37 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
     assert.equal(await layout.inputValue(), mode);
     assert.equal(await layout.evaluate(input => input === document.activeElement), true);
   }
+  // Use real catalog memberships, including repeated labels and a property name
+  // which must not be interpreted as the prototype of a JavaScript object.
+  assert.equal((await commands()).length, 6);
+  const limits = prefs.getByRole('region', { name: '工作点限制' });
+  const mode = limits.getByLabel('工况'), feed = limits.getByLabel('供料');
+  const apply = limits.getByRole('button', { name: '应用工作点限制' });
+  await mode.selectOption({label: '自定义（quiet）'});
+  await feed.selectOption({label: '注水'});
+  await limits.getByRole('alert').filter({hasText: '没有同时符合'}).waitFor();
+  assert.equal(await apply.isDisabled(), true);
+  await feed.selectOption({label: '无水'});
+  await limits.getByText('符合 2 / 4 个工作点').waitFor();
+  await apply.click();
+  await idle();
+  assert.deepEqual((await commands()).at(-1), {field:'process_filters', value:[
+    {provider:'field/test',revision:3,facets:{['__proto__']:'quiet',feed:'dry'}},
+  ]});
+  await apply.waitFor({state:'hidden'});
+  await mode.selectOption({label:'不限'});
+  await page.evaluate(async () => {
+    window.probe.advance();
+    await window.probe.runtime.refresh();
+  });
+  assert.equal(await apply.isDisabled(), true);
+  await limits.getByRole('button', {name:'重新读取'}).click();
+  assert.equal(await mode.inputValue(), '0');
   await swap.click();
   await page.evaluate(() => window.probe.runtime.selectProject(50));
   await chooseTower();
   await prefs.waitFor({ state: 'hidden' });
-  assert.equal((await commands()).length, 6);
+  assert.equal((await commands()).length, 7);
   assert.equal(await page.evaluate(() => window.probe.stale), 2, 'no callback redirected to another project');
   assert.deepEqual(errors, []);
   console.log('Planning preferences passed: versioned drafts, quality, multi-tower edits and rollback.');

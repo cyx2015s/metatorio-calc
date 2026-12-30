@@ -12,6 +12,35 @@ type Axis = {
   choices: Choice[];
 };
 
+// Both the picker and the planner use the same sparse set intersection.
+// All memberships come from the pinned catalog, in ascending row order.
+export function* intersectRows(members: readonly number[][], all: Iterable<number>) {
+  const lists = members.map(positions => ({ positions, cursor: 0 }));
+  lists.sort((a, b) => a.positions.length - b.positions.length);
+  const first = lists.shift();
+  next: for (const i of first?.positions ?? all) {
+    for (const list of lists) {
+      while (list.positions[list.cursor] < i) list.cursor++;
+      if (list.positions[list.cursor] !== i) continue next;
+    }
+    yield i;
+  }
+}
+
+export function menuChoices(axis: ProcessMenu["axes"][number], label: (id: string) => string) {
+  const counts = new Map<string, number>();
+  // A null choice is a real option, distinct from "all" and the string "null".
+  const nullable = axis.choices.some(c => c.value === null);
+  const choices = axis.choices.map(({value, text, rows}) => {
+    const id = nullable ? JSON.stringify(value) : value!;
+    const title = text ?? label(value!);
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+    return {id, text:title, rows};
+  });
+  for (const c of choices) if (counts.get(c.text)! > 1) c.text += "（" + c.id + "）";
+  return choices;
+}
+
 /** The catalog supplies sparse memberships in the same order as its
  * options. Only the captions and search terms depend on this locale.
  * A provider's own attribute names are never used as object paths. */
@@ -42,16 +71,7 @@ export function processMenu(index: ProcessIndex, menu: ProcessMenu | undefined, 
     if (constant(axis)) return; // retained for planning preferences only
     const ambiguous = scope !== null && axes.some(other => other !== axis && !constant(other) &&
       other.label === axis.label && (other.source === null || other.source === scope));
-    const counts = new Map<string, number>();
-    // A null choice is a real option, distinct from "all" and the string "null".
-    const nullable = axis.choices.some(c => c.value === null);
-    const choices = axis.choices.map(({value, text, rows}) => {
-      const id = nullable ? JSON.stringify(value) : value!;
-      const title = text ?? localize(axis.catalog!, value!);
-      counts.set(title, (counts.get(title) ?? 0) + 1);
-      return {id, text:title, rows};
-    });
-    for (const c of choices) if (counts.get(c.text)! > 1) c.text += "（" + c.id + "）";
+    const choices = menuChoices(axis, value => localize(axis.catalog!, value));
     fields.push({
       id:"axis/" + i, source:scope === null ? undefined : String(scope),
       label:ambiguous ? axis.label + "（" + axis.key + "）" : axis.label, choices,
@@ -81,19 +101,10 @@ export function processMenu(index: ProcessIndex, menu: ProcessMenu | undefined, 
       if (!value) continue;
       const match = field.choices.find(c => c.id === value);
       if (!match) return [];
-      tests.push({positions: match.rows, cursor: 0});
+      tests.push(match.rows);
     }
-    // Each list is sorted. Walk the shortest one, advancing the others
-    // monotonically. No dense matrix of options times possible settings.
-    tests.sort((a,b) => a.positions.length - b.positions.length);
-    const first = tests.shift();
-    const candidates = first ? first.positions : rows.keys();
     const result = [];
-    next: for (const i of candidates) {
-      for (const t of tests) {
-        while (t.positions[t.cursor] < i) t.cursor++;
-        if (t.positions[t.cursor] !== i) continue next;
-      }
+    for (const i of intersectRows(tests, rows.keys())) {
       const row = rows[i];
       if (terms.every(token => row.text.includes(token))) result.push(row);
     }

@@ -13,6 +13,7 @@
   import Icon from "$lib/ui/Icon.svelte";
   import RichText from "$lib/ui/RichText.svelte";
   import SettingsScope from "./SettingsScope.svelte";
+  import ProcessFilters from "./ProcessFilters.svelte";
   import { createBackdropClose } from "$lib/ui/modal-backdrop";
 
   let {
@@ -169,6 +170,9 @@
           {#if !projectDefaults}清空会将本厂设为不限。要跟随项目，请在「管理继承」中恢复。{/if}
         </p>
       </div>
+
+      <ProcessFilters saved={planning.process_filters ?? []}
+        commit={(value, expected) => submit({ field: "process_filters", value }, expected)} />
 
       <div class="prefs-section">
         <div class="prefs-title">机器偏好（同机型不同品质各自参选，只占一个名额）</div>
