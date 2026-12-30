@@ -209,7 +209,7 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
     token.scope(|| {
         assert!(matches!(
             saved.solve(),
-            Err(crate::RuntimeError::InvalidOperation(_))
+            Err(crate::RuntimeError::SolveCancelled)
         ))
     });
     // Historical names or identical documents cannot substitute a new
