@@ -31,6 +31,8 @@ use metatorio_data::{
 use crate::dual_var::DualVar;
 use crate::id::NORMAL_QUALITY;
 
+mod research;
+
 /// 保序哈希集合（与 core 其余部分一致）。
 pub use metatorio_reachability::Nodes as AIndexSet;
 
@@ -101,12 +103,17 @@ impl Accessible {
     }
 }
 
-/// A surface override can discharge only the placement clause. The
-/// machine, its grade and initial material are independent prerequisites.
-#[derive(Clone, Copy, Debug)]
-pub struct RelaxPlacement;
-pub type Requirement = metatorio_reachability::Requirement<Accessible, RelaxPlacement>;
-type Program = metatorio_reachability::Program<Accessible, RelaxPlacement>;
+/// Conditions evaluated per query, independently of the shared catalog.
+#[derive(Clone, Debug)]
+pub enum AccessFact {
+    /// The machine, its grade and initial material remain prerequisites.
+    RelaxPlacement,
+    /// An incomplete catalog or an unmodelled script cannot establish
+    /// the trigger's production route. An explicit ban still applies.
+    UnknownTrigger(Accessible),
+}
+pub type Requirement = metatorio_reachability::Requirement<Accessible, AccessFact>;
+type Program = metatorio_reachability::Program<Accessible, AccessFact>;
 
 /// 用户层可达性选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -263,7 +270,10 @@ impl GraphData<'_> {
         let index = self.index();
         let accessible = index.rules.resolve(
             &options.forced_inaccessible,
-            |_| options.ignore_surface_conditions,
+            |fact| match fact {
+                AccessFact::RelaxPlacement => options.ignore_surface_conditions,
+                AccessFact::UnknownTrigger(target) => !options.forced_inaccessible.contains(target),
+            },
             |seed| {
                 initial_inputs(store, options, seed);
             },
@@ -512,7 +522,7 @@ impl<'s> Sites<'s> {
                 .iter()
                 .filter(|(_, surface)| orbit || surface.as_ref().is_some_and(supports))
                 .map(|(location, _)| Requirement::Node(location.clone()))
-                .chain([Requirement::Fact(RelaxPlacement)])
+                .chain([Requirement::Fact(AccessFact::RelaxPlacement)])
                 .collect(),
         )
     }
@@ -640,6 +650,20 @@ fn minable_sources(
         )
 }
 
+fn mining_route(source: &str, mine: &metatorio_data::MinableProperties) -> Requirement {
+    let entity = Requirement::Node(Accessible::Entity(source.to_owned()));
+    if mine.fluid_amount > 0.
+        && let Some(fluid) = &mine.required_fluid
+    {
+        Requirement::All(vec![
+            entity,
+            Requirement::Node(Accessible::Fluid(fluid.clone())),
+        ])
+    } else {
+        entity
+    }
+}
+
 fn sources(store: &PrototypeStore) -> Sources<'_> {
     let mut recipes_by_product: HashMap<Accessible, Vec<_>> = HashMap::new();
     let mut mined_outputs = HashMap::<Accessible, Vec<Requirement>>::new();
@@ -702,18 +726,10 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
             .filter(|p| p.has_output())
             .map(product_node)
         {
-            let entity = Requirement::Node(Accessible::Entity(source.to_owned()));
-            let route = if mine.fluid_amount > 0.
-                && let Some(fluid) = &mine.required_fluid
-            {
-                Requirement::All(vec![
-                    entity,
-                    Requirement::Node(Accessible::Fluid(fluid.clone())),
-                ])
-            } else {
-                entity
-            };
-            mined_outputs.entry(product).or_default().push(route);
+            mined_outputs
+                .entry(product)
+                .or_default()
+                .push(mining_route(source, mine));
         }
     }
     for record in store.group(PrototypeGroup::Technology) {
@@ -974,13 +990,18 @@ fn ordered(milestones: &[Accessible], rules: &Program) -> Vec<Accessible> {
 }
 
 impl Sources<'_> {
-    // Recipe grants control unlocks. A route to a material additionally
-    // requires all of its ingredients, including a returned catalyst.
     fn material_routes(&self, node: &Accessible) -> Vec<Requirement> {
         let mut any = self.devices.routes(node);
         if let Some(mined) = self.mined_outputs.get(node) {
             any.extend_from_slice(mined);
         }
+        self.append_recipe_routes(node, &mut any);
+        any
+    }
+
+    // Recipe grants control unlocks. A route to a material additionally
+    // requires all of its ingredients, including a returned catalyst.
+    fn append_recipe_routes(&self, node: &Accessible, any: &mut Vec<Requirement>) {
         for &(name, recipe) in self.recipes_by_product.get(node).into_iter().flatten() {
             let inputs = &recipe.ingredients;
             let mut needs = Vec::with_capacity(inputs.len() + 1);
@@ -993,7 +1014,6 @@ impl Sources<'_> {
             }));
             any.push(Requirement::All(needs));
         }
-        any
     }
 }
 
@@ -1006,10 +1026,8 @@ fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) 
                 .and_then(|record| record.component::<TechnologyComponent>());
 
             match tech {
-                // 科技可达 = 所有前置科技 + 所有科技原料物品（unit.ingredients 中
-                // 非 hidden 的物品）同时可达。原版 schema 中 enabled 表示"科技是否
-                // 出现在科技树"（默认 true），并非"已解锁"——科技仍需研究，故不豁免
-                // enabled：禁用科技瓶（物品里程碑）即可阻断依赖它的科技。
+                // 科技的初始 enabled 不代表已研究。自动进度需要前置科技、
+                // 非隐藏研究原料和可推断的触发条件。显式科技授权直接入队。
                 Some(tech) => {
                     let mut all: Vec<Requirement> = Vec::new();
                     for prereq in &tech.prerequisites {
@@ -1020,7 +1038,9 @@ fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) 
                             all.push(Requirement::Node(Accessible::Item(item.clone())));
                         }
                     }
-                    // 无任何依赖（无前置且无科技原料物品）→ All() 空 → 根。
+                    if let Some(trigger) = &tech.research_trigger {
+                        all.extend(graph.trigger_requirement(store, trigger));
+                    }
                     Requirement::All(all)
                 }
                 // 缺失科技（不会作为节点，也不会被 seed）。

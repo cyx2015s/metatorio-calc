@@ -10,14 +10,21 @@ use serde_json::{Value, json};
 fn sorter(speeds: u32, extra_tools: usize) -> PrototypeStore {
     let mut data: Value =
         serde_json::from_str(include_str!("../../../example/extensions/sorter/dump.json")).unwrap();
-    for name in ["scrap", "stencil", "washed", "polished"] {
+    for name in ["scrap", "stencil", "washed", "polished", "soap"] {
         data["item"][name] = json!({"stack_size":20});
     }
     let tools: Vec<_> = (0..extra_tools).map(|i| format!("tool-{i}")).collect();
     for name in &tools {
         data["item"][name] = json!({"stack_size": 1});
     }
-    data["technology"] = json!({"polishing":{}});
+    data["technology"] = json!({
+        "polishing":{},
+        "rinsing":{"research_trigger":{"type":"craft-item","item":{"name":"washed","quality":"normal"}}}
+    });
+    data["recipe"]["wash"] = json!({"enabled":true,
+        "ingredients":[{"type":"item","name":"soap","amount":1}],
+        "results":[{"type":"item","name":"washed","amount":1}]
+    });
     data["tile"] = json!({"lake":{}});
     data["planet"]["remote"] = json!({
         "surface_properties":{"pressure":1},
@@ -83,6 +90,28 @@ fn sorter(speeds: u32, extra_tools: usize) -> PrototypeStore {
             .publish(builder)
     })
     .unwrap()
+}
+
+#[test]
+fn a_recipe_or_a_declared_device_can_start_research_with_its_own_inputs() {
+    let store = sorter(1, 0);
+    let graph = build_graph(&store);
+    let mut options = AccessibilityOptions::default();
+    options.forced_accessible.extend([
+        Accessible::Entity("sorter".into()),
+        Accessible::Planet("remote".into()),
+        Accessible::Item("ore".into()),
+        Accessible::Item("washed".into()),
+    ]);
+    let rinse = Accessible::Tech("rinsing".into());
+    assert!(!graph.compute(&options).is_accessible(&rinse));
+    for input in ["soap", "die"] {
+        let mut supplied = options.clone();
+        supplied
+            .forced_accessible
+            .insert(Accessible::Item(input.into()));
+        assert!(graph.compute(&supplied).is_accessible(&rinse), "{input}");
+    }
 }
 
 #[test]

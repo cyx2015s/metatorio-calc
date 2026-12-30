@@ -919,9 +919,24 @@ pub struct MineEntityTechnologyTrigger {
     #[serde(deserialize_with = "crate::lenient::de_vec_lenient", default)]
     entities: Vec<String>,
 }
+
+impl MineEntityTechnologyTrigger {
+    /// Mining any one of these entities satisfies the trigger.
+    pub fn entities(&self) -> &[String] {
+        &self.entities
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct CraftItemTechnologyTrigger {
     item: IDFilter,
+}
+
+impl CraftItemTechnologyTrigger {
+    /// Prototype identity shared by the short and quality-filtered forms.
+    pub fn item_name(&self) -> &str {
+        &self.item.name
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, Default)]
