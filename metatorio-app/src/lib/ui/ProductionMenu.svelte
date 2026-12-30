@@ -16,7 +16,7 @@
   const groups = $derived(mechKindGroups.map(({label, items}) => ({
     label, items: items.filter(option =>
       (!option.cargo || located) && (!blank || option.required_selection == null) &&
-      (option.selectors[0].role !== "process" || runtime.processes.size > 0))
+      (option.selectors[0].role !== "process" || (runtime.catalogIndex?.process_menu?.count ?? 0) > 0))
   })).filter(group => group.items.length));
   let process = $state.raw<ReturnType<MechanicActions["beginProcess"]>>();
 
@@ -50,7 +50,7 @@
             {@const expanded = process?.kind === option.kind}
             <button aria-expanded={expanded}
               onclick={() => process = expanded ? undefined : actions.beginProcess(option.kind, replacing)}>
-              {option.label} · {runtime.processes.size} 项 {expanded ? "▴" : "▾"}
+              {option.label} · {(runtime.catalogIndex?.process_menu?.count ?? 0)} 项 {expanded ? "▴" : "▾"}
             </button>
           {:else}
             <button disabled={!!placementIssue(option.kind, located, site)}

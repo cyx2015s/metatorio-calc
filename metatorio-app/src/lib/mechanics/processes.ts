@@ -1,10 +1,13 @@
 import type { Localize } from "../display-labels";
-import type { CatalogIndex, IdWithQuality } from "../runtime/types";
+import type { IdWithQuality } from "../runtime/types";
+import type { ProcessOption_Serialize as Option } from "../runtime/bindings";
 
-type Option = NonNullable<CatalogIndex["processes"]>[number];
 type Key = Option["process"];
 export type ProcessOption = Option & { caption: string };
-export type ProcessIndex = ReadonlyMap<string, ProcessOption>;
+/** null while loading. Only a resolved miss means the mode is unavailable. */
+export type ProcessIndex = {
+  lookup(key: Key): ProcessOption | undefined | null;
+};
 
 // The id may itself be JSON containing numbers outside JS's safe range.
 // Treat it as one opaque string, including when comparing recommendations.
@@ -37,7 +40,7 @@ export function addProcessTerms(parts: string[], option: ProcessOption, localize
 }
 
 /** Keep labels out of identity. Only the installed catalog supplies roles. */
-export function indexProcesses(options: readonly Option[], localize: Localize): ProcessIndex {
+export function indexProcesses(options: readonly Option[], localize: Localize) {
   const result = new Map<string, ProcessOption>();
   const counts = new Map<string, number>();
   for (const option of options) {
@@ -71,12 +74,13 @@ export function indexProcesses(options: readonly Option[], localize: Localize): 
       if (showId) option.caption += " · " + id;
     }
   }
-  return result;
+  return { entries: [...result.values()], lookup: (key: Key) => result.get(processKey(key)) };
 }
 
 export function processCaption(key: Key, machine?: IdWithQuality, index?: ProcessIndex) {
   if (!index) return processLabel(key);
-  const option = index.get(processKey(key));
+  const option = index.lookup(key);
+  if (option === null) return processLabel(key);
   if (!option) return "生产方式不可用 · " + processLabel(key);
   if (!matchesProcess(option, machine)) {
     return "设备或品质不匹配 · " + processLabel(key);

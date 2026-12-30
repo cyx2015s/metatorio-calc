@@ -302,9 +302,23 @@ async function checkProcessEdits(browser, url) {
     project.universes = [{id:7,name:'外星',external_inputs:[],targets:[],target_expressions:[],
       strict_source:true,strict_sink:false,mechanics:[placed]}];
     const game = window.game = {revision:3, writes:[], reads:[], row, placed};
+    const [water,brine,boiler,high,closed] = window.__testProcesses;
+    const reply = window.__testProcessReply;
+    reply(0,[],[water,brine,boiler],{matched:4});
+    reply(0,[],[high],{matched:4,offset:3});
+    reply(0,[[0,'water'],[1,'boiler'],[2,'rare']],[boiler]);
+    reply(0,[[0,'brine'],[1,'boiler'],[2,'rare']],[]);
+    reply(0,[[0,'brine'],[1,'assembling-machine-2'],[2,'rare']],[brine]);
+    reply(0,[[0,'water'],[1,'assembling-machine-2'],[2,'legendary']],[high],{focus:true});
+    reply(null,[],[closed],{search:'external 回收'});
     const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
     ipc.invoke = async (command,args) => {
       if (command === 'sync_document') return {...await invoke(command,args), revision:game.revision, context_generations:[[1,20]]};
+      if (command === 'process_page' && args.query.search === game.delaySearch) {
+        const result = await invoke(command,args);
+        await new Promise(resolve => { game.releasePage = resolve; });
+        return result;
+      }
       if (command === 'preview_template') {
         game.trial = structuredClone(args);
         return {configuration:{type:'process',machine:{id:'sorter',quality:'normal'}},controls:null,
@@ -313,8 +327,7 @@ async function checkProcessEdits(browser, url) {
       if (command === 'process_preview') {
         game.reads.push(structuredClone(args));
         const key = args.process;
-        const mode = game.runtime.catalogIndex.processes.find(({process:p}) =>
-          p.provider === key.provider && p.revision === key.revision && p.id === key.id);
+        const mode = window.__testProcess(key);
         if (!mode) throw Error('no such operating point');
         const plate = {Item:{id:'iron-plate',quality:'rare'}};
         const water = {Fluid:{name:'water',temperature:[15,15]}};
@@ -342,8 +355,7 @@ async function checkProcessEdits(browser, url) {
       if (message.scope !== 'edit' || message.action.project !== project.id || choice?.role !== 'process')
         throw Error('unexpected process action');
       const key = choice.value;
-      const mode = game.runtime.catalogIndex.processes.find(({process:p}) =>
-        p.provider === key.provider && p.revision === key.revision && p.id === key.id);
+      const mode = window.__testProcess(key);
       if (!mode) throw Error('not a complete catalog choice');
       const mechanic = {type:'process',process:{...key},machine:{...mode.machine}};
       const owner = 'factory' in target ? project.factories.find(f => f.id === target.factory)
@@ -359,17 +371,27 @@ async function checkProcessEdits(browser, url) {
   });
   await page.goto(url);
   const card = id => page.locator('[data-mechanic-id="'+id+'"]');
-  const open = id => card(id).getByRole('button',{name:'更换生产方式'}).click();
+  const caption = (id, text) => waitFor(async () => (await card(id).getAttribute('aria-label'))?.includes(text));
   const dialog = page.getByRole('dialog',{name:'选择生产方式'});
+  const open = async (id, bound = true) => {
+    await card(id).getByRole('button',{name:'更换生产方式'}).click();
+    if (bound) await dialog.getByRole('button',{name:'同一来源'}).waitFor();
+  };
+  const choices = page.locator('.picker .choice');
+  const shown = n => waitFor(async () => await choices.count() === n);
   const writes = () => page.evaluate(() => window.game.writes);
   const committed = n => page.waitForFunction(n => game.writes.length >= n && !game.runtime.busy,n);
   const guard = revision => ({session:'browser',project:1,revision,context_generation:20});
   await card(15).waitFor();
   await page.evaluate(async () => { game.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime; });
-  assert.match(await card(15).getAttribute('aria-label'), /循环抽取 · 湖面/);
+  await caption(15,'循环抽取 · 湖面');
   assert.equal(await card(15).locator('.machine-button').count(), 0);
   await open(15);
   assert.equal(await dialog.getByLabel('品质').inputValue(),'rare');
+  const initial = await page.evaluate(() => window.__layoutCalls.find(c => c.command === 'process_page').args);
+  assert.deepEqual(initial.pin, {context_id:'test',session:'browser',stamp:{installation:1,locale:0}});
+  assert.deepEqual(initial.query.focus, {machine:{id:'assembling-machine-2',quality:'rare'},
+    process:{provider:'field/test',revision:3,id:'{"serial":9007199254740992}'}});
   const point = page.getByRole('region',{name:'单台额定工作点'});
   const inspect = page.locator('.picker').getByRole('button',{name:'查看',exact:true});
   const reads = () => page.evaluate(() => game.reads);
@@ -382,33 +404,36 @@ async function checkProcessEdits(browser, url) {
     process:{provider:'field/test',revision:3,id:'{"serial":9007199254740992}'}}]);
   await dialog.getByLabel('设备').selectOption('boiler');
   await point.waitFor({state:'detached'});
-  assert.match(await dialog.locator('.choice').textContent(),/锅炉 · 稀有/);
+  await choices.filter({hasText:'锅炉 · 稀有'}).waitFor();
   await dialog.getByLabel('地格').selectOption({label:'盐湖'});
-  assert.equal(await dialog.locator('.choice').count(),0,'incompatible sets have no submission button');
+  await dialog.getByRole('button',{name:'保留地格并清除其他条件'}).waitFor();
+  assert.equal(await choices.count(),0,'incompatible sets have no submission button');
   await dialog.getByLabel('设备').selectOption('assembling-machine-2');
   assert.equal((await writes()).length,0,'filtering never creates a partially valid process');
-  await dialog.locator('.choice').click();
+  await choices.filter({hasText:'盐湖'}).click();
   await committed(1);
   assert.deepEqual((await writes())[0],{expected:guard(3),message:{scope:'edit',action:{
     project:1,target:{factory:2},action:{mechanic:{mechanic:15,action:{
       select:{role:'process',value:{provider:'field/test',revision:3,id:'{"serial":9007199254740993}'}},
     }}},
   }}});
-  assert.match(await card(15).getAttribute('aria-label'), /循环抽取 · 盐湖/);
+  await caption(15,'循环抽取 · 盐湖');
   await page.evaluate(async () => {
     game.row.mechanic.machine.quality = 'normal';
     game.revision++;
     await game.runtime.refresh();
   });
-  await open(15);
-  assert.match(await dialog.getByRole('alert').textContent(), /不匹配.*9007199254740993/);
+  await open(15,false);
+  await dialog.getByRole('alert').filter({hasText:/不匹配.*9007199254740993/}).waitFor();
   await page.keyboard.press('Escape');
   await page.evaluate(() => {
     game.catalog = game.runtime.catalogIndex;
-    game.runtime.catalogIndex = {...game.catalog,processes:[],process_menu:{sources:[],axes:[]}};
+    game.modes = window.__testProcesses;
+    window.__testProcesses = [];
+    game.runtime.catalogIndex = {...game.catalog,process_menu:{count:0,machines:[],sources:[],axes:[]}};
   });
-  await open(15);
-  assert.match(await dialog.getByRole('alert').textContent(), /不提供.*9007199254740993/);
+  await open(15,false);
+  await dialog.getByRole('alert').filter({hasText:/不提供.*9007199254740993/}).waitFor();
   assert.equal(await dialog.locator('.choice').count(),0);
   await page.keyboard.press('Escape');
   const add = page.locator('[data-guide="manual"]');
@@ -440,6 +465,7 @@ async function checkProcessEdits(browser, url) {
   await replacement.waitFor({state:'detached'});
   assert.equal((await writes()).length,1);
   await page.evaluate(async () => {
+    window.__testProcesses = game.modes;
     game.runtime.catalogIndex = {...game.catalog, entries: [...game.catalog.entries,
       ...['nauvis', 'fulgora'].map(name => ({kind:'planet', name, localized_name:name, categories:[]}))
     ]};
@@ -456,7 +482,7 @@ async function checkProcessEdits(browser, url) {
   await page.keyboard.press('Escape');
   await open(101);
   await dialog.getByLabel('品质').selectOption('legendary');
-  await dialog.locator('.choice').click();
+  await choices.filter({hasText:'传说'}).click();
   await committed(2);
   assert.deepEqual((await writes())[1],{expected:guard(5),message:{scope:'edit',action:{
     project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{
@@ -466,6 +492,8 @@ async function checkProcessEdits(browser, url) {
   await add.click();
   await chooseProcess.click();
   await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
+  await choices.filter({hasText:'循环回收'}).waitFor();
+  await shown(1);
   await inspect.click();
   await point.getByText('-1/s',{exact:true}).waitFor();
   assert.match(await point.textContent(), /fulgora.*缺少地格 deepwater.*已放宽地表条件/s);
@@ -481,7 +509,8 @@ async function checkProcessEdits(browser, url) {
   await add.click();
   await chooseProcess.click();
   await page.getByRole('searchbox',{name:'搜索生产方式'}).fill('external 回收');
-  await page.locator('.picker .choice').click();
+  await shown(1);
+  await choices.filter({hasText:'循环回收'}).click();
   await committed(3);
   assert.deepEqual(await page.evaluate(() => game.runtime.selectedUniverse.mechanics.map(row => row.mechanic.process.id)),
     ['high', 'closed']);
@@ -495,6 +524,7 @@ async function checkProcessEdits(browser, url) {
   await page.evaluate(() => game.runtime.selectUniverseLocation({entries:{kind:'space'}}));
   await open(101);
   await dialog.getByLabel('品质').selectOption('rare');
+  await choices.filter({hasText:'稀有'}).waitFor();
   await inspect.click();
   await point.getByText('-25 W',{exact:true}).waitFor();
   assert.deepEqual((await reads()).at(-1).location, {kind:'planet',name:'fulgora'},
@@ -515,43 +545,69 @@ async function checkProcessEdits(browser, url) {
         {key:'__proto__',label:'筛网',value:screen,text:screen === 'fine' ? '细筛' : '粗筛'},
       ],
     });
+    const fast = option('fast','fast','coarse'), quiet = option('quiet','quiet','coarse');
+    const fine = option('quiet-fine','quiet','fine');
+    window.__testProcesses.push(fast,quiet,fine);
+    const reply = window.__testProcessReply;
+    reply(2,[],[fast,quiet,fine]);
+    reply(2,[[3,'fast']],[fast]);
+    reply(2,[[3,'fast'],[4,'fine']],[]);
+    reply(2,[[4,'fine']],[fine]);
+    reply(null,[],[fine],{search:'静音 fine'});
+    reply(2,[[0,null],[1,'sorter'],[2,'normal'],[3,'quiet'],[4,'fine']],[fine],{focus:true});
+
     const catalog = game.runtime.catalogIndex;
     const process_menu = structuredClone(catalog.process_menu);
-    process_menu.sources.push({provider:'script/sorter',revision:3,rows:[5,6,7]});
-    process_menu.axes[0].choices[2].rows.push(5,6,7);
-    process_menu.axes[1].choices.push({value:'sorter',text:null,rows:[5,6,7]});
-    process_menu.axes[2].choices.push({value:'normal',text:null,rows:[5,6,7]});
+    const axis = window.__testProcessAxis;
+    game.extendAxis = ({values},value) => {
+      values.entries.push({value,text:null});
+      values.matched = values.entries.length;
+    };
+    process_menu.count += 3;
+    process_menu.machines.push(fast.machine);
+    process_menu.sources.push({provider:'script/sorter',revision:3,count:3});
+    game.extendAxis(process_menu.axes[1],'sorter');
+    game.extendAxis(process_menu.axes[2],'normal');
     process_menu.axes.push(
-      {source:2,key:'quality',label:'驱动',catalog:null,choices:[
-        {value:'fast',text:'高速',rows:[5]},{value:'quiet',text:'静音',rows:[6,7]}]},
-      {source:2,key:'__proto__',label:'筛网',catalog:null,choices:[
-        {value:'coarse',text:'粗筛',rows:[5,6]},{value:'fine',text:'细筛',rows:[7]}]},
+      axis(2,'quality','驱动',null,[['fast','高速'],['quiet','静音']]),
+      axis(2,'__proto__','筛网',null,[['coarse','粗筛'],['fine','细筛']]),
     );
-    game.runtime.catalogIndex = {...catalog, process_menu, processes: [...catalog.processes,
-      option('fast','fast','coarse'), option('quiet','quiet','coarse'), option('quiet-fine','quiet','fine'),
-    ]};
+    game.runtime.catalogIndex = {...catalog, process_menu};
   });
   await open(101);
   await dialog.getByLabel('来源').selectOption({label:'script/sorter @3'});
-  assert.equal(await dialog.locator('.choice').count(), 3);
+  await shown(3);
   await dialog.getByLabel('驱动').selectOption('fast');
+  await shown(1);
+  await choices.filter({hasText:'高速'}).waitFor();
   await dialog.getByLabel('筛网').selectOption('fine');
-  assert.equal(await dialog.locator('.choice').count(), 0);
+  const keepScreen = dialog.getByRole('button',{name:'保留筛网并清除其他条件'});
+  await keepScreen.waitFor();
+  assert.equal(await choices.count(), 0);
   assert.equal((await writes()).length, 4);
-  await dialog.getByRole('button',{name:'保留筛网并清除其他条件'}).click();
-  assert.match(await dialog.locator('.choice').textContent(), /驱动 静音 · 筛网 细筛/);
+  await keepScreen.click();
+  await choices.filter({hasText:'驱动 静音 · 筛网 细筛'}).waitFor();
   await dialog.getByLabel('来源').selectOption({label:'field/test @3'});
   assert.equal(await dialog.getByLabel('筛网').count(), 0);
+  const pages = dialog.getByRole('group',{name:'生产方式分页'});
+  await pages.getByRole('button',{name:'下一页'}).click();
+  await pages.getByText('4–4 / 4').waitFor();
+  await shown(1);
+  assert.equal(await choices.isDisabled(),true,'the saved row remains selected on a short final page');
+  await pages.getByRole('button',{name:'上一页'}).click();
+  await shown(3);
+  await choices.filter({hasText:'锅炉'}).waitFor();
   await dialog.getByRole('button',{name:'全部组合'}).click();
   await dialog.getByRole('searchbox').fill('静音 fine');
-  await dialog.locator('.choice').click();
+  await shown(1);
+  await choices.filter({hasText:'驱动 静音 · 筛网 细筛'}).click();
   await committed(5);
   assert.deepEqual((await writes())[4],{expected:guard(8),message:{scope:'edit',action:{
     project:1,target:{universe:7},action:{mechanic:{mechanic:101,action:{
       select:{role:'process',value:{provider:'script/sorter',revision:3,id:'quiet-fine'}},
     }}},
   }}});
-  assert.match(await card(101).getAttribute('aria-label'), /驱动 静音 · 筛网 细筛/);
+  await caption(101,'驱动 静音 · 筛网 细筛');
 
   // Same coastal site, caption, equipment, grade, facet text and net rates.
   // Only one needs the 15°C water loop, whose net rate is zero.
@@ -567,19 +623,24 @@ async function checkProcessEdits(browser, url) {
     const shore = {...catalog.entries.find(e => e.kind === 'tile' && e.name === 'water'),
       name:'coast',localized_name:'海岸'};
     const process_menu = structuredClone(catalog.process_menu);
-    process_menu.sources.push({provider:'press',revision:3,rows:[8,9]});
-    process_menu.axes[0].choices.push({value:'coast',text:null,rows:[8,9]});
-    process_menu.axes[1].choices.push({value:'press',text:null,rows:[8,9]});
-    process_menu.axes[2].choices[2].rows.push(8,9);
-    process_menu.axes.push({source:3,key:'profile',label:'档位',catalog:null,choices:[
-      {value:'eco-a',text:'节能',rows:[8]},{value:'eco-b',text:'节能',rows:[9]}]});
-    game.runtime.catalogIndex = {...catalog, process_menu, entries:[...catalog.entries,shore], processes:[...catalog.processes,
-      mode('single','eco-a'), mode('cycle','eco-b')]};
+    const single = mode('single','eco-a'), cycle = mode('cycle','eco-b');
+    window.__testProcesses.push(single,cycle);
+    const reply = window.__testProcessReply;
+    reply(3,[],[single,cycle]);
+    reply(3,[],[single,cycle],{search:'海岸 iron-plate 铁板 rare 稀有'});
+    for (const search of ['precision','coast water 水','profile eco-b']) reply(3,[],[cycle],{search});
+    process_menu.count += 2;
+    process_menu.machines.push(single.machine);
+    process_menu.sources.push({provider:'press',revision:3,count:2});
+    game.extendAxis(process_menu.axes[0],'coast');
+    game.extendAxis(process_menu.axes[1],'press');
+    process_menu.axes.push(window.__testProcessAxis(3,'profile','档位',null,[['eco-a','节能'],['eco-b','节能']]));
+    game.runtime.catalogIndex = {...catalog, process_menu, entries:[...catalog.entries,shore]};
   });
   const press = async () => {
     await open(101);
     await dialog.getByLabel('来源').selectOption({label:'press @3'});
-    assert.equal(await dialog.locator('.choice').count(), 2);
+    await shown(2);
     assert.deepEqual(await dialog.locator('.choice strong').allTextContents(),
       ['冲压 · 档位 节能 · 海岸 · single', '冲压 · 档位 节能 · 海岸 · cycle']);
   };
@@ -588,8 +649,8 @@ async function checkProcessEdits(browser, url) {
   await press();
   const techSearch = dialog.getByLabel('搜索生产方式');
   await techSearch.fill('precision');
-  assert.equal(await dialog.locator('.choice').count(),1);
-  assert.match(await dialog.locator('.choice').innerText(),/自动发现需要科技 precision/);
+  await shown(1);
+  assert.match(await choices.innerText(),/自动发现需要科技 precision/);
   await techSearch.fill('');
   await page.evaluate(() => { game.hold = new Promise(resolve => game.release = resolve); });
   await inspectStamp('single');
@@ -607,19 +668,22 @@ async function checkProcessEdits(browser, url) {
   assert.match(await point.textContent(), /15℃/);
   assert.equal((await writes()).length,5, 'a stale reply cannot change the preview or commit a mode');
   const previewCount = (await reads()).length;
-  await dialog.getByRole('searchbox').fill('海岸 iron-plate 铁板 rare 稀有');
-  assert.equal(await dialog.locator('.choice').count(),2);
-  await dialog.getByRole('searchbox').fill('coast water 水');
-  assert.equal(await dialog.locator('.choice').count(),1);
-  assert.equal(await dialog.locator('.choice').getAttribute('title'),'press/cycle@3');
+  // A late page from the previous search cannot replace the current result.
+  await page.evaluate(() => { game.delaySearch = '海岸 iron-plate 铁板 rare 稀有'; });
+  await techSearch.fill('海岸 iron-plate 铁板 rare 稀有');
+  await page.waitForFunction(() => !!game.releasePage);
+  await techSearch.fill('coast water 水');
+  await shown(1);
+  await page.evaluate(async () => { game.releasePage(); await new Promise(resolve => requestAnimationFrame(resolve)); });
+  assert.equal(await choices.getAttribute('title'),'press/cycle@3');
   assert.equal((await reads()).length,previewCount, 'search never expands the candidate list');
-  await dialog.getByRole('searchbox').fill('profile eco-b');
-  assert.equal(await dialog.locator('.choice').count(),1);
-  await dialog.locator('.choice').click();
+  await techSearch.fill('profile eco-b');
+  await shown(1);
+  await choices.click();
   await committed(6);
   assert.deepEqual((await writes()).at(-1).message.action.action.mechanic.action,
     {select:{role:'process',value:{provider:'press',revision:3,id:'cycle'}}});
-  assert.match(await card(101).getAttribute('aria-label'), /冲压 · 档位 节能 · 海岸 · cycle/);
+  await caption(101,'冲压 · 档位 节能 · 海岸');
   await page.getByRole('button',{name:'筛选',exact:true}).click();
   const filter = page.getByRole('region',{name:'机制流筛选'});
   async function rowMatches(term,count) {
@@ -649,9 +713,10 @@ async function checkProcessEdits(browser, url) {
   assert.equal(await replacement.getByRole('button',{name:'轨道投送'}).isEnabled(),true);
   await chooseProcess.click();
   await replacement.getByRole('searchbox').fill('静音 fine');
+  await shown(1);
   await replacement.locator('.choice').click();
   const confirm = page.getByRole('dialog',{name:'确认替换机制'});
-  assert.match(await confirm.innerText(),/驱动 静音 · 筛网 细筛/);
+  await confirm.getByText(/驱动 静音 · 筛网 细筛/).first().waitFor();
   await confirm.getByText('-500000 W',{exact:true}).waitFor();
   const trial = await page.evaluate(() => game.trial);
   assert.deepEqual(trial.request,{...captured,scope:{universe:7}});

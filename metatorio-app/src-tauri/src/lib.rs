@@ -17,9 +17,7 @@ use metatorio_runtime::state::DispatchResult;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-use metatorio_shell::app::{
-    AppState, ContextInfo, ContextList, PrototypeDetail, PublishedCatalog, Suggestion,
-};
+use metatorio_shell::app::{AppState, ContextInfo, ContextList, PrototypeDetail, PublishedCatalog};
 use metatorio_shell::host::Host;
 
 pub use metatorio_shell::Options;
@@ -163,15 +161,19 @@ async fn implicit_sources(
 #[specta::specta]
 async fn suggest(
     host: HostState<'_>,
-    context_id: String,
+    pin: metatorio_shell::app::CatalogPin,
     flow: DualVar,
     provider: Option<String>,
-) -> Result<Vec<Suggestion>, String> {
-    metatorio_shell::app::suggest(
+    search: String,
+    offset: usize,
+) -> Result<metatorio_shell::app::SuggestionPage, String> {
+    metatorio_shell::app::suggest_page(
         host_of(&host).state(),
-        &context_id,
+        pin,
         flow,
         provider.as_deref(),
+        search,
+        offset,
     )
     .await
 }
@@ -195,6 +197,48 @@ async fn preview_template(
     location: Option<metatorio_core::Location>,
 ) -> Result<metatorio_shell::app::ProductionPreview, String> {
     metatorio_shell::app::preview_template(&host_of(&host), request, template, location).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn process_page(
+    host: HostState<'_>,
+    pin: metatorio_shell::app::CatalogPin,
+    query: metatorio_shell::app::ProcessQuery,
+) -> Result<metatorio_shell::app::ProcessPage, String> {
+    metatorio_shell::app::process_page(host_of(&host).state(), pin, query).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn process_lookup(
+    host: HostState<'_>,
+    pin: metatorio_shell::app::CatalogPin,
+    keys: Vec<metatorio_core::ProcessKey>,
+) -> Result<Vec<metatorio_core::process::ProcessOption>, String> {
+    metatorio_shell::app::process_lookup(host_of(&host).state(), pin, keys).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn process_values(
+    host: HostState<'_>,
+    pin: metatorio_shell::app::CatalogPin,
+    axis: usize,
+    search: String,
+    offset: usize,
+) -> Result<metatorio_shell::app::ProcessValues, String> {
+    metatorio_shell::app::process_values(host_of(&host).state(), pin, axis, search, offset).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn process_coverage(
+    host: HostState<'_>,
+    pin: metatorio_shell::app::CatalogPin,
+    rules: Vec<metatorio_runtime::ProcessFilter>,
+) -> Result<Vec<Option<metatorio_shell::app::ProcessCoverage>>, String> {
+    metatorio_shell::app::process_coverage(host_of(&host).state(), pin, rules).await
 }
 
 #[tauri::command]

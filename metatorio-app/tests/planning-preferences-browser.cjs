@@ -22,6 +22,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
       { strategy: 'custom', module_config: { modules: [], beacons: [] } },
     );
     doc.projects.push({ ...structuredClone(doc.projects[0]), id: 50, name: '乙', factories: [] });
+    doc.projects[0].planning.process_filters = [{provider:'field/test',revision:2,facets:{feed:'old'}}];
+    const axis = window.__testProcessAxis;
+    const mode = axis(0,'__proto__','工况',null,[['quiet','自定义'],['fast','自定义']]);
+    const feed = axis(0,'feed','供料',null,[['wet','注水'],['dry','无水']]);
+    const [quiet] = mode.values.entries;
+    const dry = feed.values.entries.pop(); // Offered only on page two.
+    const [wet] = feed.values.entries;
+    const coverage = new Map([
+      ['quiet|',    {count:2, selected:[[3,quiet]]}],
+      ['quiet|wet', {count:0, selected:[[3,quiet],[4,wet]]}],
+      ['quiet|dry', {count:2, selected:[[3,quiet],[4,dry]]}],
+      ['|dry',      {count:2, selected:[[4,dry]]}],
+    ]);
     let revision = 1;
     const history = { can_undo: false, can_redo: false };
     window.probe = { plans, writes: [], stale: 0, advance() { revision++; } };
@@ -34,13 +47,25 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
       };
       if (command === 'catalog_index') {
         const index = structuredClone(await invoke(command, args));
-        index.process_menu.axes.push(
-          {source:0,key:'__proto__',label:'工况',catalog:null,choices:[
-            {value:'quiet',text:'自定义',rows:[0,2]}, {value:'fast',text:'自定义',rows:[1,3]}]},
-          {source:0,key:'feed',label:'供料',catalog:null,choices:[
-            {value:'dry',text:'无水',rows:[0,2]}, {value:'wet',text:'注水',rows:[1,3]}]},
-        );
+        index.process_menu.axes.push(mode,feed);
         return index;
+      }
+      if (command === 'process_values') {
+        window.probe.values = args;
+        if (args.axis !== 4 || args.offset !== 1 || args.search !== '') throw Error('Unexpected feed page');
+        return {matched:2,entries:[dry]};
+      }
+      if (command === 'process_coverage') {
+        const rows = args.rules.map(({provider,revision,facets}) => {
+          if (provider !== 'field/test' || revision !== 3) return null;
+          const profile = Object.hasOwn(facets,'__proto__') ? facets.__proto__ : '';
+          return coverage.get(profile+'|'+(facets.feed ?? '')) ?? null;
+        });
+        if (window.probe.holdCoverage) {
+          window.probe.holdCoverage = false;
+          await new Promise(resolve => { window.probe.releaseCoverage = resolve; });
+        }
+        return rows;
       }
       const setting = window.__projectSetting(args?.message);
       const direct = setting?.['set-value'];
@@ -181,17 +206,28 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
     assert.equal(await page.evaluate(() => window.probe.runtime.selectedProject.planning.enumerate_beacons[1].strategy), mode);
     assert.equal(await layout.evaluate(input => input === document.activeElement), true);
   }
-  // Use real catalog memberships, including repeated labels and a property name
-  // which must not be interpreted as the prototype of a JavaScript object.
+  // An unavailable source revision and a valid but empty intersection
+  // require different actions. Repeated labels must preserve the raw values.
   assert.equal((await commands()).length, 6);
   const limits = prefs.getByRole('region', { name: '工作点限制' });
-  const mode = limits.getByLabel('工况'), feed = limits.getByLabel('供料');
+  const mode = limits.getByLabel('工况',{exact:true}), feed = limits.getByLabel('供料',{exact:true});
   const apply = limits.getByRole('button', { name: '应用工作点限制' });
+  await limits.getByRole('alert').filter({hasText:'当前目录无法使用 field/test @2'}).waitFor();
+  await limits.getByRole('button',{name:'清除此限制'}).click();
   await mode.selectOption({label: '自定义（quiet）'});
+  await limits.getByText('符合 2 / 4 个工作点').waitFor();
   await feed.selectOption({label: '注水'});
   await limits.getByRole('alert').filter({hasText: '没有同时符合'}).waitFor();
   assert.equal(await apply.isDisabled(), true);
+  await limits.getByRole('group',{name:'供料选项分页'}).getByRole('button',{name:'下一页'}).click();
+  await page.evaluate(() => { window.probe.holdCoverage = true; });
   await feed.selectOption({label: '无水'});
+  await page.waitForFunction(() => !!window.probe.releaseCoverage);
+  assert.equal(await apply.isDisabled(),true,'await a count for the new combination');
+  assert.deepEqual(await page.evaluate(() => window.probe.values), {
+    pin:{session:'browser',context_id:'test',stamp:{installation:6,locale:0}},axis:4,search:'',offset:1,
+  });
+  await page.evaluate(() => window.probe.releaseCoverage());
   await limits.getByText('符合 2 / 4 个工作点').waitFor();
   await apply.click();
   await idle();
@@ -206,7 +242,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5366) }, async (browser, 
   });
   assert.equal(await apply.isDisabled(), true);
   await limits.getByRole('button', {name:'重新读取'}).click();
-  assert.equal(await mode.inputValue(), '0');
+  await limits.getByText('符合 2 / 4 个工作点').waitFor();
+  assert.equal(await mode.inputValue(),'quiet');
+  assert.equal(await feed.inputValue(),'dry','saved values outside page one remain selectable');
   await swap.click();
   await page.evaluate(() => window.probe.runtime.selectProject(50));
   await chooseTower();

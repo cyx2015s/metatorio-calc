@@ -191,7 +191,7 @@
       const { machine } = m;
       if (machine) add("工厂设备", { machine });
     }
-    for (const { machine } of index?.processes ?? []) add("单种设备", { machine });
+    for (const machine of index?.process_menu?.machines ?? []) add("单种设备", { machine });
     for (const entry of index?.entries ?? []) {
       if (!deviceCatalogs.has(entry.kind)) continue;
       for (const quality of index?.qualities ?? ["normal"]) {

@@ -4,7 +4,7 @@ import { desktopCommands } from "./desktop-commands.ts";
 import type {
   AutoPlanProgressNotification_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,
 } from "./bindings";
-import type { ContextList, DualVar, RuntimeDiagnostic } from "./types";
+import type { ContextList, RuntimeDiagnostic } from "./types";
 export type { ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
 
 const commands = desktopCommands(generatedCommands);
@@ -52,6 +52,10 @@ export const catalogIndex = commands.catalogIndex;
 export const implicitSources = commands.implicitSources;
 export const mechanicPreviewBatch = commands.mechanicPreviewBatch;
 export const processPreview = commands.processPreview;
+export const processPage = commands.processPage;
+export const processValues = commands.processValues;
+export const processLookup = commands.processLookup;
+export const processCoverage = commands.processCoverage;
 export const previewTemplate = commands.previewTemplate;
 export const openProjectFile = commands.openProjectFile;
 export const takeProjectOpenRequests = commands.takeProjectOpenRequests;
@@ -63,7 +67,7 @@ export const loadIcon = commands.icon;
 // 适配器保留现有界面的参数顺序与可选 mod 目录参数。
 export const loadGameContext = (executablePath: string, modDir?: string | null) => commands.loadGameContext(executablePath, modDir ?? null);
 export const prototypeDetail = (contextId: string, kind: string, name: string, provider: string) => commands.prototypeDetail(contextId, kind, name, provider);
-export const suggest = (flow: DualVar, contextId: string, provider: string) => commands.suggest(contextId, flow, provider);
+export const suggest = commands.suggest;
 export const mechanicOptions = commands.mechanicOptions;
 export const previewLocalEdit = commands.previewLocalEdit;
 

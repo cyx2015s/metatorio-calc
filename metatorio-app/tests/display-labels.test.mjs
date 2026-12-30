@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existingSelections, mechanicPrimary, mechanicUnit, suggestionView } from '../src/lib/mechanics/presentation.ts';
-import { indexProcesses, processKey, processLabel } from '../src/lib/mechanics/processes.ts';
+import { indexProcesses, processLabel } from '../src/lib/mechanics/processes.ts';
 import { lookupName, flowName, mechanicPrototype } from '../src/lib/display-labels.ts';
 
 const names = new Map(Object.entries({
@@ -226,7 +226,7 @@ test('process identity uses the opaque key and physical machine, even when both 
   const keys = [key, alias, large, small];
   const modes = indexProcesses(keys.map(process => ({process, machine, title:'循环', tile:'sea'})),
     (kind, name) => kind === 'tile' && name === 'sea' ? '海面' : name);
-  assert.equal(modes.size, 4);
+  assert.equal(modes.entries.length, 4);
   const row = {type:'process',process:key,machine};
   const changed = {...row, machine:{...machine,quality:'normal'}};
   const captions = keys.map(process => mechanicPrimary({...row,process},modes).mode);
@@ -235,9 +235,9 @@ test('process identity uses the opaque key and physical machine, even when both 
     assert.match(caption, /^循环 · 海面 · /);
     assert.ok(caption.endsWith(' · ' + keys[i].id));
   }
-  assert.match(mechanicPrimary(row,new Map()).mode, /不可用.*a\/b\/c@7/);
+  assert.match(mechanicPrimary(row,indexProcesses([],localize)).mode, /不可用.*a\/b\/c@7/);
   assert.match(mechanicPrimary(changed,modes).mode, /不匹配.*a\/b\/c@7/);
-  for (const process of keys) assert.equal(modes.get(processKey(process)).process.id,process.id);
+  for (const process of keys) assert.equal(modes.lookup(process).process.id,process.id);
   const choices = keys.map(process => suggestionSelection({preset:{kind:'process',fields:[{select:{role:'process',value:process}}]}}, modes));
   assert.deepEqual(choices.map(choice => choice.mode),captions);
   assert.deepEqual([...existingSelections([{mechanic:row}], choices)], [choices[0].key]);
@@ -266,7 +266,7 @@ test('process captions distinguish sources and revisions without truncating name
   assert.deepEqual(captions([...options].reverse()), captions(options));
   // Distinct equipment names can themselves have the same translation.
   const aliases = indexProcesses([options[0],options[4]], () => '同名');
-  assert.deepEqual([...aliases.values()].map(o => o.caption), ['press · press · press @1','press · press · pump @1']);
+  assert.deepEqual(aliases.entries.map(o => o.caption), ['press · press · press @1','press · press · pump @1']);
 });
 
 test('a device with different operating settings is not the suggested configuration', () => {

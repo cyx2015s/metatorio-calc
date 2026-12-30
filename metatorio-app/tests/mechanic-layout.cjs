@@ -34,7 +34,8 @@ async function seed(page, count, withHeat = false) {
   const mode=(id,tile,fluids,device='assembling-machine-2',quality='rare')=>({
     process:{provider:'field/test',revision:3,id},title:'循环抽取',tile,machine:q(device,quality),fluids,
   });
-  const processes=[
+  // The private installation is never part of the published catalog.
+  const processes=window.__testProcesses=[
     mode('{"serial":9007199254740992}', 'water', ['water']),
     mode('{"serial":9007199254740993}', 'brine', ['brine']),
     mode('alt', 'water', ['water'], 'boiler'),
@@ -64,19 +65,48 @@ async function seed(page, count, withHeat = false) {
   const doc={projects:[project]};
   const ctx={id:'test',name:'vanilla-2.1',created_at:0,game_version:'2.1.22',mods:[],loaded:true,groups:[],icon_root:null,active:true};
   let callbacks=new Map(),callbackId=1; const calls=[]; window.__layoutCalls=calls; window.__layoutDocument=doc;
-  // The IPC payload ties each option to original catalog row numbers.
+  const axis=window.__testProcessAxis=(source,key,label,catalog,values)=>({
+    source,key,label,catalog,distinguishes:true,
+    values:{matched:values.length,entries:values.map(([value,text=null])=>({value,text}))},
+  });
   const process_menu = {
-    sources:[{provider:'field/test',revision:3,rows:[0,1,2,3]},{provider:'external',revision:4,rows:[4]}],
+    count:5,machines:[processes[0].machine,processes[2].machine,processes[3].machine],
+    sources:[{provider:'field/test',revision:3,count:4},{provider:'external',revision:4,count:1}],
     axes:[
-      {source:null,key:'tile',label:'地格',catalog:'tile',choices:[
-        {value:'water',text:null,rows:[0,2,3]},{value:'brine',text:null,rows:[1]},{value:null,text:'无地格',rows:[4]}]},
-      {source:null,key:'machine',label:'设备',catalog:'entity',choices:[
-        {value:'assembling-machine-2',text:null,rows:[0,1,3,4]},{value:'boiler',text:null,rows:[2]}]},
-      {source:null,key:'quality',label:'品质',catalog:'quality',choices:[
-        {value:'rare',text:null,rows:[0,1,2,4]},{value:'legendary',text:null,rows:[3]}]},
+      axis(null,'tile','地格','tile',[['water'],['brine'],[null,'无地格']]),
+      axis(null,'machine','设备','entity',[['assembling-machine-2'],['boiler']]),
+      axis(null,'quality','品质','quality',[['rare'],['legendary']]),
     ],
   };
-  const index={context_id:'test',qualities:['normal','rare','legendary'],names:{},entries:[],processes,process_menu};
+  const index={context_id:'test',qualities:['normal','rare','legendary'],names:{},entries:[],process_menu};
+  window.__testProcess=key=>window.__testProcesses.find(({process:p})=>
+    p.provider===key.provider && p.revision===key.revision && p.id===key.id);
+  // Use provider positions, including repeated presets. Named variants
+  // supply recorded responses for searches beyond an exact name.
+  window.__suggestions=(items,search='',variants={})=>{
+    const entries=items.map((suggestion,ordinal)=>({ordinal,suggestion}))
+      .filter(({ordinal,suggestion})=>!search || search===suggestion.name ||
+        (Object.hasOwn(variants,search) && variants[search].includes(ordinal)));
+    const modes=new Set();
+    for(const {suggestion} of entries) for(const {select} of suggestion.preset.fields) {
+      if(select?.role==='process') {
+        const mode=window.__testProcess(select.value);
+        if(mode) modes.add(mode);
+      }
+    }
+    return structuredClone({total:items.length,matched:entries.length,entries,processes:[...modes]});
+  };
+  // Replay only the exact requests exercised by a scenario. The Rust host
+  // owns search, matching and deriving the initial selection from a row.
+  const pages=new Map(), focused=new Map();
+  const pageKey=(source,picks,search,offset)=>JSON.stringify([source,[...picks].sort(([a],[b])=>a-b),search,offset]);
+  const reply=window.__testProcessReply=(source,picks,entries,{search='',focus=false,offset=0,matched=entries.length}={})=>{
+    pages.set(pageKey(source,picks,search,offset),{entries,matched});
+    if(focus) focused.set(entries[0],{source,picks});
+  };
+  reply(0,[[0,'water'],[1,'assembling-machine-2'],[2,'rare']],[processes[0]],{focus:true});
+  reply(null,[],[processes[0],processes[2],processes[3]],{search:'水'});
+  reply(null,[],[],{search:'土地'});
   for(const [name,localized_name] of Object.entries(names)) for(const kind of ['item','entity','recipe','machine','module','fluid','quality','beacon','mining-machine','generator','boiler','reactor','solar-panel','accumulator','tile','resource']) index.entries.push({kind,name,localized_name,group:'test',subgroup:'test',icon_type:kind==='fluid'?'fluid':'item',module_slots:3,categories:['crafting','basic-solid'],fuel_categories:[],fuel_value_j:null,technology_base_level:0,technology_max_level:null});
   for(const entry of index.entries) if(entry.kind==='tile') {entry.tile={fluid:entry.name==='water'?'water':null,destroys_dropped_items:entry.name==='lava'}; if(entry.name==='water') entry.localized_name='湖面';}
   // Both sides of the desktop catalog contract read the same installation.
@@ -145,6 +175,21 @@ async function seed(page, count, withHeat = false) {
      if(!stamp) throw Error('未载入目录 '+args.contextId);
      return {...index,session,stamp,context_id:args.contextId};
     }
+    if(command==='process_lookup') return args.keys.map(window.__testProcess).filter(Boolean);
+    if(command==='process_page') {
+      const {focus,search,offset}=args.query;
+      let {selection}=args.query;
+      const mode=focus && window.__testProcess(focus.process);
+      if(mode && mode.machine.id===focus.machine.id && mode.machine.quality===focus.machine.quality) {
+        selection=focused.get(mode);
+      }
+      const page=selection && (selection.source==null && !selection.picks.length && !search && offset===0
+        ? {entries:window.__testProcesses,matched:window.__testProcesses.length}
+        : pages.get(pageKey(selection.source,selection.picks,search,offset)));
+      if(!page) throw Error('Unexpected process page: '+JSON.stringify(args.query));
+      return structuredClone({selection,...page});
+    }
+    if(command==='process_coverage' && !args.rules.length) return [];
     if(command==='icon') return null;
     if(command==='project_save_path') return null;
     if(command==='milestones_ordered' || command==='implicit_sources' || command==='accessibility') return [];
@@ -457,12 +502,14 @@ async function run() {
       await row.scrollIntoViewIfNeeded();
       await row.getByRole('button',{name:'更换生产方式'}).click();
       const selector=page.getByRole('dialog',{name:'选择生产方式'});
+      await selector.getByRole('button',{name:'同一来源'}).waitFor();
       await selector.getByRole('button',{name:'全部组合'}).click();
       const calls=await page.evaluate(()=>window.__layoutCalls.filter(call=>call.command==='prototype_detail').length);
       await selector.getByRole('searchbox').fill('水');
-      assert.equal(await selector.locator('.choice').count(),3,'search includes the localized fluid of each operating point');
+      await waitFor(async()=>await selector.locator('.choice').count()===3);
       assert.ok((await selector.locator('.choice').allTextContents()).every(text=>text.includes('湖面')));
       await selector.getByRole('searchbox').fill('土地');
+      await selector.getByText(/没有符合条件/).waitFor();
       assert.equal(await selector.locator('.choice').count(),0);
       assert.equal(await page.evaluate(()=>window.__layoutCalls.filter(call=>call.command==='prototype_detail').length),calls);
       await page.keyboard.press('Escape');

@@ -34,9 +34,13 @@ export const commands = {
 	catalogIndex: (contextId: string) => __TAURI_INVOKE<PublishedCatalog_Serialize>("catalog_index", { contextId }),
 	editorFacts: (contextId: string, kind: EditorTarget_Deserialize, name: string) => __TAURI_INVOKE<EditorFacts_Serialize | null>("editor_facts", { contextId, kind, name }),
 	prototypeDetail: (contextId: string, kind: string, name: string, provider: string | null) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name, provider }),
-	suggest: (contextId: string, flow: DualVar_Deserialize, provider: string | null) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow, provider }),
+	suggest: (pin: CatalogPin_Deserialize, flow: DualVar_Deserialize, provider: string | null, search: string, offset: number) => __TAURI_INVOKE<SuggestionPage_Serialize>("suggest", { pin, flow, provider, search, offset }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
 	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
+	processPage: (pin: CatalogPin_Deserialize, query: ProcessQuery_Deserialize) => __TAURI_INVOKE<ProcessPage_Serialize>("process_page", { pin, query }),
+	processLookup: (pin: CatalogPin_Deserialize, keys: ProcessKey_Deserialize[]) => __TAURI_INVOKE<ProcessOption_Serialize[]>("process_lookup", { pin, keys }),
+	processValues: (pin: CatalogPin_Deserialize, axis: number, search: string, offset: number) => __TAURI_INVOKE<ProcessValues_Serialize>("process_values", { pin, axis, search, offset }),
+	processCoverage: (pin: CatalogPin_Deserialize, rules: ProcessFilter_Deserialize[]) => __TAURI_INVOKE<(ProcessCoverage_Serialize | null)[]>("process_coverage", { pin, rules }),
 	processPreview: (request: PreviewRequest_Deserialize, process: ProcessKey_Deserialize, location: Location | null) => __TAURI_INVOKE<ProcessPreview_Serialize>("process_preview", { request, process, location }),
 	previewTemplate: (request: PreviewRequest_Deserialize, template: NewMechanic_Deserialize, location: Location | null) => __TAURI_INVOKE<ProductionPreview_Serialize>("preview_template", { request, template, location }),
 	mechanicOptions: (request: PreviewRequest_Deserialize, mechanic: PickerTarget_Deserialize, field: MechanicPicker_Deserialize) => __TAURI_INVOKE<MechanicOptions_Serialize | null>("mechanic_options", { request, mechanic, field }),
@@ -855,8 +859,6 @@ export type CatalogIndex_Deserialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Deserialize[],
-	/**  仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。 */
-	processes: ProcessOption_Deserialize[],
 };
 
 export type CatalogIndex_Serialize = {
@@ -869,8 +871,20 @@ export type CatalogIndex_Serialize = {
 	 */
 	names: { [key in string]: string },
 	entries: IndexEntry_Serialize[],
-	/**  仅包含已安装且适用于当前目录的脚本设备。系数保留在后端目录中。 */
-	processes?: ProcessOption_Serialize[],
+};
+
+export type CatalogPin = CatalogPin_Serialize | CatalogPin_Deserialize;
+
+export type CatalogPin_Deserialize = {
+	session: string,
+	context_id: string,
+	stamp: CatalogStamp_Deserialize,
+};
+
+export type CatalogPin_Serialize = {
+	session: string,
+	context_id: string,
+	stamp: CatalogStamp_Serialize,
 };
 
 /**
@@ -3450,6 +3464,56 @@ export type PriceReport_Serialize = {
 	max_dual_violation: number | null,
 };
 
+export type ProcessAxis = ProcessAxis_Serialize | ProcessAxis_Deserialize;
+
+export type ProcessAxis_Deserialize = {
+	source?: number | null,
+	key: string,
+	label: string,
+	catalog?: string | null,
+	distinguishes: boolean,
+	values: ProcessValues_Deserialize,
+};
+
+export type ProcessAxis_Serialize = {
+	source: number | null,
+	key: string,
+	label: string,
+	catalog: string | null,
+	distinguishes: boolean,
+	values: ProcessValues_Serialize,
+};
+
+export type ProcessCoverage = ProcessCoverage_Serialize | ProcessCoverage_Deserialize;
+
+export type ProcessCoverage_Deserialize = {
+	count: number,
+	/**  Actual installed values also cover saved choices beyond page one. */
+	selected: ([number, ProcessValue_Deserialize])[],
+};
+
+export type ProcessCoverage_Serialize = {
+	count: number,
+	/**  Actual installed values also cover saved choices beyond page one. */
+	selected: ([number, ProcessValue_Serialize])[],
+};
+
+export type ProcessDirectory = ProcessDirectory_Serialize | ProcessDirectory_Deserialize;
+
+export type ProcessDirectory_Deserialize = {
+	count: number,
+	machines: IdWithQuality[],
+	sources: ProcessSource[],
+	axes: ProcessAxis_Deserialize[],
+};
+
+export type ProcessDirectory_Serialize = {
+	count: number,
+	machines: IdWithQuality[],
+	sources: ProcessSource[],
+	axes: ProcessAxis_Serialize[],
+};
+
 /**  同一工作点必须满足该来源的全部维度。来源版本、键和值均按原文匹配。 */
 export type ProcessFilter = ProcessFilter_Serialize | ProcessFilter_Deserialize;
 
@@ -3493,78 +3557,28 @@ export type ProcessKey_Serialize = {
 	revision: number,
 };
 
-export type ProcessMenu = ProcessMenu_Serialize | ProcessMenu_Deserialize;
+/**
+ *  The machine is a normal World role. On replay, require the same
+ *  equipment the author associated with this mode.
+ */
+export type ProcessMechanic = ProcessMechanic_Serialize | ProcessMechanic_Deserialize;
 
-export type ProcessMenuAxis = ProcessMenuAxis_Serialize | ProcessMenuAxis_Deserialize;
-
-export type ProcessMenuAxis_Deserialize = {
-	/**
-	 *  An author key is scoped to one source, even if it spells "machine".
-	 *  Unscoped axes are common to all sources.
-	 */
-	source?: number | null,
-	key: string,
-	label: string,
-	/**
-	 *  Resolve prototype names against the same installation's locale.
-	 *  Author labels are literal, never names in a prototype catalog.
-	 */
-	catalog?: string | null,
-	choices: ProcessMenuChoice_Deserialize[],
+/**
+ *  The machine is a normal World role. On replay, require the same
+ *  equipment the author associated with this mode.
+ */
+export type ProcessMechanic_Deserialize = {
+	process: ProcessKey_Deserialize,
+	machine: IdWithQuality,
 };
 
-export type ProcessMenuAxis_Serialize = {
-	/**
-	 *  An author key is scoped to one source, even if it spells "machine".
-	 *  Unscoped axes are common to all sources.
-	 */
-	source: number | null,
-	key: string,
-	label: string,
-	/**
-	 *  Resolve prototype names against the same installation's locale.
-	 *  Author labels are literal, never names in a prototype catalog.
-	 */
-	catalog: string | null,
-	choices: ProcessMenuChoice_Serialize[],
-};
-
-export type ProcessMenuChoice = ProcessMenuChoice_Serialize | ProcessMenuChoice_Deserialize;
-
-export type ProcessMenuChoice_Deserialize = {
-	/**
-	 *  No terrain requirement is a real choice. An absent author attribute
-	 *  instead contributes no row to any choice of that attribute.
-	 */
-	value?: string | null,
-	text?: string | null,
-	rows: number[],
-};
-
-export type ProcessMenuChoice_Serialize = {
-	/**
-	 *  No terrain requirement is a real choice. An absent author attribute
-	 *  instead contributes no row to any choice of that attribute.
-	 */
-	value: string | null,
-	text: string | null,
-	rows: number[],
-};
-
-export type ProcessMenuSource = {
-	provider: string,
-	revision: number,
-	rows: number[],
-};
-
-export type ProcessMenu_Deserialize = {
-	sources: ProcessMenuSource[],
-	axes: ProcessMenuAxis_Deserialize[],
-};
-
-export type ProcessMenu_Serialize = {
-	sources: ProcessMenuSource[],
-	axes: ProcessMenuAxis_Serialize[],
+/**
+ *  The machine is a normal World role. On replay, require the same
+ *  equipment the author associated with this mode.
+ */
+export type ProcessMechanic_Serialize = {
+	process: ProcessKey_Serialize,
+	machine: IdWithQuality,
 };
 
 export type ProcessOption = ProcessOption_Serialize | ProcessOption_Deserialize;
@@ -3605,6 +3619,20 @@ export type ProcessOption_Serialize = {
 	facets?: Facet[],
 };
 
+export type ProcessPage = ProcessPage_Serialize | ProcessPage_Deserialize;
+
+export type ProcessPage_Deserialize = {
+	selection: ProcessSelection_Deserialize,
+	matched: number,
+	entries: ProcessOption_Deserialize[],
+};
+
+export type ProcessPage_Serialize = {
+	selection: ProcessSelection_Serialize,
+	matched: number,
+	entries: ProcessOption_Serialize[],
+};
+
 /**
  *  A single installed operating point at rated load. Keep ambient heating
  *  separate from the rated column, and gross returns even at zero net.
@@ -3631,6 +3659,50 @@ export type ProcessPreview_Serialize = {
 	machine: IdWithQuality,
 	net: ([DualVar_Serialize, number | null])[],
 	returns: ([DualVar_Serialize, number | null, number | null])[],
+};
+
+export type ProcessQuery = ProcessQuery_Serialize | ProcessQuery_Deserialize;
+
+export type ProcessQuery_Deserialize = {
+	selection: ProcessSelection_Deserialize,
+	search: string,
+	offset: number,
+	/**
+	 *  Used only when opening an existing row. Derive the filters from
+	 *  the actual installation and show the saved choice on page one.
+	 */
+	focus?: ProcessMechanic_Deserialize | null,
+};
+
+export type ProcessQuery_Serialize = {
+	selection: ProcessSelection_Serialize,
+	search: string,
+	offset: number,
+	/**
+	 *  Used only when opening an existing row. Derive the filters from
+	 *  the actual installation and show the saved choice on page one.
+	 */
+	focus: ProcessMechanic_Serialize | null,
+};
+
+export type ProcessSelection = ProcessSelection_Serialize | ProcessSelection_Deserialize;
+
+export type ProcessSelection_Deserialize = {
+	source?: number | null,
+	/**
+	 *  Axis number only within this pin. Null is the explicit "no tile"
+	 *  option. An absent pair imposes no restriction.
+	 */
+	picks: ([number, string | null])[],
+};
+
+export type ProcessSelection_Serialize = {
+	source: number | null,
+	/**
+	 *  Axis number only within this pin. Null is the explicit "no tile"
+	 *  option. An absent pair imposes no restriction.
+	 */
+	picks: ([number, string | null])[],
 };
 
 /**
@@ -3663,6 +3735,36 @@ export type ProcessSite_Serialize = {
 	missing_tile: string | null,
 	machine_allowed: boolean,
 	ignore_surface_conditions: boolean,
+};
+
+export type ProcessSource = {
+	provider: string,
+	revision: number,
+	count: number,
+};
+
+export type ProcessValue = ProcessValue_Serialize | ProcessValue_Deserialize;
+
+export type ProcessValue_Deserialize = {
+	value?: string | null,
+	text?: string | null,
+};
+
+export type ProcessValue_Serialize = {
+	value: string | null,
+	text: string | null,
+};
+
+export type ProcessValues = ProcessValues_Serialize | ProcessValues_Deserialize;
+
+export type ProcessValues_Deserialize = {
+	matched: number,
+	entries: ProcessValue_Deserialize[],
+};
+
+export type ProcessValues_Serialize = {
+	matched: number,
+	entries: ProcessValue_Serialize[],
 };
 
 /**
@@ -4173,21 +4275,13 @@ export type PublishedCatalog = PublishedCatalog_Serialize | PublishedCatalog_Des
 export type PublishedCatalog_Deserialize = {
 	session: string,
 	stamp: CatalogStamp_Deserialize,
-	/**
-	 *  Row numbers belong exclusively to this response's process list.
-	 *  Paged searches use keyed, self-contained choices instead.
-	 */
-	process_menu: ProcessMenu_Deserialize,
+	process_menu: ProcessDirectory_Deserialize,
 } & CatalogIndex_Deserialize;
 
 export type PublishedCatalog_Serialize = {
 	session: string,
 	stamp: CatalogStamp_Serialize,
-	/**
-	 *  Row numbers belong exclusively to this response's process list.
-	 *  Paged searches use keyed, self-contained choices instead.
-	 */
-	process_menu: ProcessMenu_Serialize,
+	process_menu: ProcessDirectory_Serialize,
 } & CatalogIndex_Serialize;
 
 export type QualityCalculation = {
@@ -4884,6 +4978,38 @@ export type StatUnit = "number" | "seconds" | "watts" | "joules" | "joules-per-d
 /**  目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。 */
 export type Suggestion = Suggestion_Serialize | Suggestion_Deserialize;
 
+export type SuggestionEntry = SuggestionEntry_Serialize | SuggestionEntry_Deserialize;
+
+export type SuggestionEntry_Deserialize = {
+	/**  Ordinal in the unfiltered provider output, independent of the page. */
+	ordinal: number,
+	suggestion: Suggestion_Deserialize,
+};
+
+export type SuggestionEntry_Serialize = {
+	/**  Ordinal in the unfiltered provider output, independent of the page. */
+	ordinal: number,
+	suggestion: Suggestion_Serialize,
+};
+
+export type SuggestionPage = SuggestionPage_Serialize | SuggestionPage_Deserialize;
+
+export type SuggestionPage_Deserialize = {
+	total: number,
+	matched: number,
+	entries: SuggestionEntry_Deserialize[],
+	/**  Only the operating points actually referenced by this page. */
+	processes: ProcessOption_Deserialize[],
+};
+
+export type SuggestionPage_Serialize = {
+	total: number,
+	matched: number,
+	entries: SuggestionEntry_Serialize[],
+	/**  Only the operating points actually referenced by this page. */
+	processes: ProcessOption_Serialize[],
+};
+
 /**  目录中的候选机制。仅按名称匹配或需要额外编辑、降温时在 note 中说明。 */
 export type Suggestion_Deserialize = {
 	/**
@@ -4892,7 +5018,7 @@ export type Suggestion_Deserialize = {
 	 */
 	preset: NewMechanic_Deserialize,
 	name: string,
-	/**  "producer" = 产出该流；"consumer" = 消耗该流（作为原料）。 */
+	/**  目录中 producer 产出该流，consumer 消耗该流，return 仅表示内部回流。 */
 	role: string,
 	note?: string | null,
 };
@@ -4905,7 +5031,7 @@ export type Suggestion_Serialize = {
 	 */
 	preset: NewMechanic_Serialize,
 	name: string,
-	/**  "producer" = 产出该流；"consumer" = 消耗该流（作为原料）。 */
+	/**  目录中 producer 产出该流，consumer 消耗该流，return 仅表示内部回流。 */
 	role: string,
 	note?: string,
 };

@@ -27,6 +27,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
     const gen = (quality, role, note, t = 165) => ({
       name:'steam-engine', preset:preset('generator', {select:{role:'machine',value:q('steam-engine', quality)}}, {select:{role:'fluid',value:'steam'}}, {'set-temperature':{input:t}}), role, note,
     });
+    window.__testProcesses.push(...press);
     const items = [
       {name:'外部运送', role:'producer', preset:preset('orbital-drop',{select:{role:'item',value:q('belt')}})},
       gen('normal','producer','基础方案'), gen('normal','producer','高温方案',500), gen('rare','producer','第一推荐'),
@@ -52,7 +53,9 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
     window.picks = [];
     window.trials = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {
-      if (cmd === 'suggest') return structuredClone(items);
+      if (cmd === 'suggest') return window.__suggestions(items, args.search, {
+        '500 ℃':[2], '盐湖':[12], 'industrial-silo':[20],
+      });
       if (cmd === 'preview_template') {
         window.trials.push(structuredClone(args));
         const t=args.template.fields[2]['set-temperature'].input;
@@ -74,7 +77,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
         return {revision:++revision, changed:true, created:{mechanics:[id]}, commands:[], history:{can_undo:true,can_redo:false}};
       }
       const result = await invoke(cmd,args);
-      if (cmd === 'catalog_index') return {...result, processes:[...result.processes, ...press]};
+
       if (cmd === 'game_capabilities') {
         const recommend = result.find(g => g.id === 'factorio').capabilities.find(c => c.id === 'recommend');
         recommend.providers.push({id:'other', label:'Other', description:'Other recommendations'});
@@ -109,10 +112,10 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   for (const text of ['基础方案','物品品质 · 普通','配方品质 · 普通','自选机型']) assert.equal(await existing(text),1,text);
   for (const text of ['高温方案','第一推荐','物品品质 · 稀有','配方品质 · 稀有','另一角色']) assert.equal(await existing(text),0,text);
   await search.fill('500 ℃');
-  assert.equal(await rows.count(),1);
+  await waitFor(async () => await rows.count() === 1);
   assert.match(await rows.textContent(), /高温方案/);
   await search.fill('steam-engine');
-  assert.equal(await rows.count(),5);
+  await waitFor(async () => await rows.count() === 5);
   assert.equal(await rows.getByText('设备品质 · 稀有',{exact:true}).count(),3);
   const trial = text => row(text).getByRole('button',{name:'试配'});
   await trial('高温方案').click();
@@ -136,7 +139,7 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   assert.equal(await modal.getByText('添加中…',{exact:true}).count(),1);
   assert.ok(await add('另一角色').isDisabled());
   await search.fill('coal');
-  assert.equal(await rows.count(),2);
+  await waitFor(async () => await rows.count() === 2);
   await page.evaluate(() => window.finishPick());
   await search.fill('steam-engine');
   await row('第一推荐').getByText('✓ 已添加',{exact:true}).waitFor();
@@ -145,22 +148,22 @@ withBrowser({ port:Number(process.env.UI_TEST_PORT || 5381) }, async (browser, u
   assert.ok(await add('另一角色').isEnabled());
   assert.equal(await existing('另一角色'),1);
   await search.fill('nuclear-reactor');
-  assert.equal(await rows.count(),2);
+  await waitFor(async () => await rows.count() === 2);
   await add('相邻数 0').click();
   await row('相邻数 0').getByText('✓ 已添加',{exact:true}).waitFor();
   assert.ok(await add('相邻数 2').isEnabled());
   await search.fill('盐湖');
-  assert.equal(await rows.count(),1);
+  await waitFor(async () => await rows.count() === 1);
   assert.doesNotMatch(await rows.textContent(),/9007199254740993/);
   await add('循环抽取 · 盐湖').click();
   await row('循环抽取 · 盐湖').getByText('✓ 已添加',{exact:true}).waitFor();
   await search.fill('satellite');
-  assert.equal(await rows.count(),3);
+  await waitFor(async () => await rows.count() === 3);
   assert.equal(await existing('按重量'),1);
   assert.equal(await existing('按堆叠槽位'),0);
   assert.equal(await existing('指定发射井 industrial-silo'),0);
   await search.fill('industrial-silo');
-  assert.equal(await rows.count(),1);
+  await waitFor(async () => await rows.count() === 1);
   await add('指定发射井 industrial-silo').click();
   await row('指定发射井 industrial-silo').getByText('✓ 已添加',{exact:true}).waitFor();
   const expected = [

@@ -14,7 +14,7 @@
   import RichText from "$lib/ui/RichText.svelte";
   import SettingsScope from "./SettingsScope.svelte";
   import ProcessFilters from "./ProcessFilters.svelte";
-  import { createBackdropClose } from "$lib/ui/modal-backdrop";
+  import { createBackdropClose, focusDialog } from "$lib/ui/modal-backdrop";
 
   let {
     prefsOpen = $bindable(false),
@@ -131,7 +131,7 @@
 {#if prefsOpen && planning}
   <!-- z-index 低于选择器（40），从弹窗内打开选择器时选择器叠在上层 -->
   <div class="backdrop low" role="button" tabindex="0" {...prefsBackdrop}>
-    <div class="prefs-modal">
+    <div class="prefs-modal" role="dialog" aria-modal="true" aria-label="规划偏好" use:focusDialog>
       <div class="mini-title">规划偏好</div>
       <SettingsScope compact />
       {#key runtime.settingsOwner}

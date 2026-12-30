@@ -21,7 +21,8 @@
   import { existingSelections, mechanicKindLabels, suggestionView } from "$lib/mechanics/presentation";
   import TemplatePreview from "./TemplatePreview.svelte";
   import { placementIssue } from "$lib/mechanics/editor";
-  import { processLabel } from "$lib/mechanics/processes";
+  import { indexProcesses, processLabel } from "$lib/mechanics/processes";
+  import CatalogPages, { type Position } from "./CatalogPages.svelte";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
@@ -43,33 +44,28 @@
   const provider = $derived(factorioService("recommend").selected);
   const flow = $derived(suggestions?.flow);
   const contextId = $derived(suggestions?.contextId);
-  let items = $state.raw<Suggestion[]>([]);
+  let page = $state.raw<Awaited<ReturnType<typeof suggest>>>();
+  let position = $state.raw<Position>({ offset: 0 });
   let loading = $state(false);
   let error = $state<string>();
-  const rows = $derived(items.map(candidate => {
-    const {selection, details, unavailable} = suggestionView(candidate, runtime.processes, (kind, id) => runtime.localizedName(kind, id));
+  const names = $derived(indexProcesses(page?.processes ?? [], (kind, id) => runtime.localizedName(kind, id)));
+  const rows = $derived((page?.entries ?? []).map(({ordinal, suggestion: candidate}) => {
+    const {selection, details, unavailable} = suggestionView(candidate, names, (kind, id) => runtime.localizedName(kind, id));
     const label = selection
       ? [selection.mode, runtime.localizedName(selection.catalog, selection.name)].filter(Boolean).join(" · ")
       : candidate.name;
     const choice = candidate.preset.fields.find(f => f.select?.role === "process")?.select;
     const process = choice?.role === "process" ? choice.value : undefined;
     const named = candidate.name !== selection?.name && (!process || candidate.name !== processLabel(process));
-    return { candidate, selection, label, named, details, unavailable };
+    return { ordinal, candidate, selection, label, named, details, unavailable };
   }));
   const existing = $derived(existingSelections(existingMechanics, rows.map(row => row.selection), suggestions?.location));
-  const searchable = $derived(rows.length > 10);
-  const matches = $derived.by(() => {
-    const text = query.trim().toLowerCase();
-    if (!text) return rows;
-    return rows.filter(({candidate, selection, label, details}) =>
-      candidate.name.toLowerCase().includes(text) || label.toLowerCase().includes(text)
-      || selection?.name.toLowerCase().includes(text) || details.toLowerCase().includes(text));
-  });
+  const searchable = $derived(!!query || (page?.total ?? 0) > 10);
 
-  // The IPC list is immutable for one request. Keep each occurrence distinct,
-  // including opposite roles and different presets with the same display name.
-  let addedItems = $state.raw(new Set<Suggestion>());
-  let pendingItem = $state.raw<Suggestion | null>(null);
+  // The ordinal identifies one occurrence even when roles, names or
+  // entire presets repeat. A different provider starts a new sequence.
+  let addedItems = $state.raw(new Set<number>());
+  let pendingItem = $state<number | null>(null);
   let trial = $state.raw<Suggestion | null>(null);
   function sameCatalog(request: SuggestionsState, now: EditGuard) {
     return runtime.settingsOwner === request.owner
@@ -80,21 +76,36 @@
   // Advancing the edit guard after an insertion keeps this list intact.
   // Replacing the query or provider discards even late replies from A → B → A.
   $effect(() => {
+    void flow;
+    void contextId;
+    void provider;
+    void runtime.catalogPin;
     query = "";
+    position = { offset: 0 };
     addedItems = new Set();
     pendingItem = null;
+  });
+
+  $effect(() => {
     trial = null;
-    items = [];
     error = undefined;
     loading = false;
-    if (!flow || contextId == null || !provider) return;
+    const pin = runtime.catalogPin;
+    const source = provider?.id, requested = flow;
+    if (!requested || !contextId || !source || !pin || pin.context_id !== contextId) {
+      page = undefined;
+      return;
+    }
+    const text = query.trim(), { offset } = position;
     loading = true;
     let live = true;
-    suggest(flow, contextId, provider.id).then(
-      rows => { if (live) { items = rows; loading = false; } },
-      reason => { if (live) { error = String(reason); loading = false; } },
-    );
-    return () => { live = false; };
+    const timer = setTimeout(() => {
+      suggest(pin, requested, source, text, offset).then(
+        rows => { if (live) { page = rows; loading = false; } },
+        reason => { if (live) { error = String(reason); loading = false; } },
+      );
+    }, text && !offset ? 120 : 0);
+    return () => { live = false; clearTimeout(timer); };
   });
 
   $effect(() => {
@@ -102,15 +113,16 @@
     // The same catalog ID can be rebound without a document edit.
     void runtime.publicationVersion;
     const now = runtime.captureEdit(suggestions.scope.project);
-    if (!sameCatalog(suggestions, now) || (!pendingItem && now.revision !== suggestions.expected.revision)) {
+    if (!sameCatalog(suggestions, now) || (pendingItem == null && now.revision !== suggestions.expected.revision)) {
       suggestions = null;
     }
   });
 
-  async function addCandidate(candidate: Suggestion) {
+  async function addCandidate(ordinal: number, candidate: Suggestion) {
     const request = suggestions;
-    if (!request || !items.includes(candidate) || pendingItem || addedItems.has(candidate)) return;
-    pendingItem = candidate;
+    if (!request || loading || !page?.entries.some(e => e.suggestion === candidate)
+        || pendingItem != null || addedItems.has(ordinal)) return;
+    pendingItem = ordinal;
     try {
       const commands = runtime.mechanicCommands(request.scope, request.expected);
       const id = await commands.addMechanic(candidate.preset, request.location);
@@ -122,7 +134,7 @@
       }
       trial = null;
       suggestions = { ...request, expected: now };
-      addedItems = new Set([...addedItems, candidate]);
+      addedItems = new Set([...addedItems, ordinal]);
       pendingItem = null;
     } catch {
       if (suggestions === request) pendingItem = null;
@@ -141,11 +153,15 @@
         <FlowRef flow={suggestions.flow} grow nested />
         <button class="btn ghost" onclick={() => (suggestions = null)}>关闭</button>
       </div>
-      <ReferenceProvider capability="recommend" label="推荐来源" disabled={!!pendingItem} />
+      <ReferenceProvider capability="recommend" label="推荐来源" disabled={pendingItem != null} />
       {#if searchable}
-        <input class="search" type="search" bind:value={query} placeholder="搜索名称或内部 ID" aria-label="搜索建议" />
+        <input class="search" type="search" bind:value={query} oninput={() => position = { offset: 0 }} placeholder="搜索名称或内部 ID" aria-label="搜索建议" />
       {/if}
       <span class="muted catalog-note">按原型目录推荐，未核对工厂的科技、地表和品质上限。</span>
+      {#if page && !loading && !error}
+        <CatalogPages label="供需建议分页" {position} count={rows.length} matched={page.matched}
+          turn={next => position = next} />
+      {/if}
       <div class="suggestion-list">
         {#if !provider}
           <span class="muted">请选择推荐来源。</span>
@@ -153,24 +169,26 @@
           <span class="muted">生成中…</span>
         {:else if error}
           <span role="alert">读取建议失败 · {error}</span>
-        {:else if items.length === 0}
+        {:else if !page}
+          <span class="muted">当前没有可用的游戏目录。</span>
+        {:else if !page.total}
           <span class="muted">没有找到与该流相关的候选机制</span>
-        {:else if !matches.length}
+        {:else if !rows.length}
           <span class="muted">没有匹配的机制</span>
         {:else}
           {@const sections = [
-            { title: "产出该流", items: matches.filter(({candidate}) => candidate.role === "producer") },
-            { title: "消耗该流", items: matches.filter(({candidate}) => candidate.role === "consumer") },
-            { title: "其他建议", items: matches.filter(({candidate}) => !["producer", "consumer"].includes(candidate.role)) },
+            { title: "产出该流", items: rows.filter(({candidate}) => candidate.role === "producer") },
+            { title: "消耗该流", items: rows.filter(({candidate}) => candidate.role === "consumer") },
+            { title: "其他建议", items: rows.filter(({candidate}) => !["producer", "consumer"].includes(candidate.role)) },
           ]}
           {#each sections as section (section.title)}
             {#if section.items.length > 0}
               <div class="prefs-title">{section.title}</div>
               <div class="prefs-list">
                 {#each section.items as row (row.candidate)}
-                  {@const { candidate, selection, label, named, details, unavailable } = row}
-                  {@const added = addedItems.has(candidate)}
-                  {@const pending = pendingItem === candidate}
+                  {@const { ordinal, candidate, selection, label, named, details, unavailable } = row}
+                  {@const added = addedItems.has(ordinal)}
+                  {@const pending = pendingItem === ordinal}
                   {@const issue = placementIssue(candidate.preset.kind, suggestions.scope.kind === "universe", suggestions.location)}
                   <div class="prefs-item">
                     {#if selection}
@@ -211,9 +229,9 @@
                     <button
                       class="btn"
                       class:on={added}
-                      disabled={!!issue || unavailable || added || !!pendingItem}
+                      disabled={!!issue || unavailable || added || pendingItem != null}
                       title={issue || (added ? "已添加到当前工厂" : "添加该机制")}
-                      onclick={() => addCandidate(candidate)}
+                      onclick={() => addCandidate(ordinal, candidate)}
                     >{pending ? "添加中…" : added ? "✓ 已添加" : "添加"}</button>
                   </div>
                   {#if trial === candidate}

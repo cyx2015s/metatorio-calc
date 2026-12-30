@@ -2,7 +2,7 @@ import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
 import { groupModules, installedModules } from "../../mechanics/inventory.ts";
 import { locationLabel } from "../../mechanics/located.ts";
 import { isCargoKind, mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
-import { processCaption, processKey, type ProcessIndex } from "../../mechanics/processes.ts";
+import { processCaption, type ProcessIndex } from "../../mechanics/processes.ts";
 import type { Localize } from "../../display-labels.ts";
 import type { IdWithQuality, Location, ModuleConfig } from "../../runtime/types";
 import type {
@@ -113,7 +113,7 @@ export function termLabel({ measure: m, factor, location }: LinearTerm, name: Lo
     return weight + place(location, name) + equipment + " · " + recipe + " · 台";
   }
   if (m.mode) {
-    const option = processes?.get(processKey(m.mode));
+    const option = processes?.lookup(m.mode);
     const label = option
       ? option.caption + " · " + qualityName("entity", option.machine, name)
       : processCaption(m.mode, undefined, processes);

@@ -10,7 +10,7 @@ import { effectiveProject, scopeDocument, type DirectSetting } from './project-s
 import { locationKey, universeView } from "$lib/mechanics/located";
 import { chooseLocation, initialLocations, planetChoices, type LocationChange } from "$lib/mechanics/universe-locations";
 import { isCargoKind } from "$lib/mechanics/presentation";
-import { indexProcesses } from "$lib/mechanics/processes";
+import { InstalledProcesses, catalogPin } from "./process-index.svelte";
 import { MechanicCommands, scopeMessage, scopeTarget, type MechanicScope } from "./mechanic-commands";
 import { tableMessage } from "./table-message";
 import { IconCache } from "./icon-cache";
@@ -357,8 +357,12 @@ class RuntimeStore {
 
   /** 匹配本地化缓存的生命周期。整份替换，避免为每个目录与工序选项建立深层代理。 */
   catalogIndex = $state.raw<PublishedCatalog | null>(null);
-  readonly processes = $derived(indexProcesses(this.catalogIndex?.processes ?? [],
-    (kind, name) => this.localizedName(kind, name)));
+  readonly catalogPin = $derived(this.catalogIndex && catalogPin(this.catalogIndex));
+  readonly processes = $derived.by(() => {
+    const pin = this.catalogPin;
+    return new InstalledProcesses(pin, (kind, name) => this.localizedName(kind, name),
+      () => this.catalogPin === pin, error => this.setOperationError(error));
+  });
 
   /**
    * 当前选中项目的可达性快照（选择器过滤用）。

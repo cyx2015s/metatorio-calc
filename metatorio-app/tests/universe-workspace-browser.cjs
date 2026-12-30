@@ -207,7 +207,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      ctx.fillRect(0,0,64,64);ctx.fillStyle='#fff';ctx.font='bold 14px sans-serif';ctx.fillText(args.name.slice(0,3),6,35);
      return Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
     }
-    if(command==='suggest')return [{name:'iron-plate',role:'producer',preset:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}];
+    if(command==='suggest')return window.__suggestions([{name:'iron-plate',role:'producer',preset:{kind:'recipe',fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}]}}]);
     const plan=command==='dispatch' && args.message.scope==='edit' && args.message.action.action.solve==='auto-plan';
     if((command==='solve_scope' && 'universe' in args.target) || plan) {
      window.__universeSolves++;

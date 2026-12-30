@@ -117,7 +117,7 @@ export function suggestionView({preset: {kind, fields}}: Suggestion, processes: 
       }
       remember(choice.role, choice.value);
       if (choice.role === "process") {
-        const mode = processes?.get(processKey(choice.value));
+        const mode = processes?.lookup(choice.value);
         if (!mode) unavailable = true;
         else {
           remember("machine", mode.machine);

@@ -5,10 +5,9 @@ import { controls, selected, machineKind, mechanicUnit, mechKindGroups, isCargoK
 import { mechanicPrimary } from '../src/lib/mechanics/presentation.ts';
 import { acceptsQuality, catalogLabels, deviceCatalogs, prototypeGroup } from '../src/lib/catalog.ts';
 import { accessibleKindFor } from '../src/lib/runtime/types.ts';
-import { CatalogNameIndex } from '../src/lib/runtime/catalog-names.ts';
 import { productionGroup } from '../src/lib/mechanics/located.ts';
 import { indexProcesses } from '../src/lib/mechanics/processes.ts';
-import { processMenu } from '../src/lib/mechanics/process-picker.ts';
+import { menuChoices, processFields } from '../src/lib/mechanics/process-picker.ts';
 import { buildNetwork } from '../src/lib/mechanics/network.ts';
 
 const rated = (id, quality = 'normal') => ({ id, quality });
@@ -146,91 +145,29 @@ test('merged recipes have opaque site, recipe and machine names in both views', 
   assert.notEqual(key(a), key(b));
 });
 
-test('script parameters are per source, distinct from equipment roles and never crossed', () => {
-  const localize = (_, id) => id;
-  const option = (revision, id, name, screen, quality) => ({
-    title: '分拣', machine: rated('sorter', quality), tile: null,
-    process: {provider: 'demo', revision, id},
-    facets: [
-      {key:'quality', label:'品质', value:name, text:'同名'},
-      ...(screen ? [{key:'__proto__', label:'筛网', value:screen, text:screen}] : []),
-    ],
-  });
-  const modes = [
-    option(3, 'A', 'quick', undefined, 'normal'),
-    option(3, 'B', 'slow', 'fine', 'rare'),
-    option(3, 'C', 'slow', 'fine', 'rare'),
-    option(4, 'A', 'v4', 'normal', 'rare'),
-  ];
-  const index = indexProcesses(modes, localize);
+test('anonymous and colliding author parameters stay distinct from native selectors', () => {
   const menu = {
-    sources: [{provider:'demo',revision:3,rows:[0,1,2]}, {provider:'demo',revision:4,rows:[3]}],
+    sources: [{provider:'demo',revision:3}, {provider:'demo',revision:4}],
     axes: [
-      {source:null,key:'quality',label:'品质',catalog:'quality',choices:[
-        {value:'normal',text:null,rows:[0]}, {value:'rare',text:null,rows:[1,2,3]}]},
-      {source:0,key:'quality',label:'品质',catalog:null,choices:[
-        {value:'quick',text:'同名',rows:[0]}, {value:'slow',text:'同名',rows:[1,2]}]},
-      {source:0,key:'__proto__',label:'筛网',catalog:null,choices:[
-        {value:'fine',text:'fine',rows:[1,2]}]},
+      {source:null,key:'quality',label:'品质',distinguishes:true},
+      {source:0,key:'quality',label:'品质',distinguishes:true},
+      {source:0,key:'__proto__',label:'筛网',distinguishes:true},
+      {source:1,key:'fixed',label:'出厂设置',distinguishes:false},
     ],
   };
-  const picker = processMenu(index, menu, localize);
-  assert.deepEqual(picker.visible({}).map(f => f.label), ['来源', '品质']);
-  const selected = picker.initial(modes[1]);
-  const fields = picker.visible(selected);
-  assert.deepEqual(fields.map(f => f.label), ['来源','品质','品质（quality）','筛网']);
-  assert.equal(fields[2].choices.find(c=>c.id==='quick').text, '同名（quick）');
-  assert.equal(selected[fields[1].id], 'rare');
-  assert.equal(selected[fields[2].id], 'slow');
-  assert.equal(selected[fields[3].id], 'fine');
-  assert.deepEqual(picker.matching(selected, '').map(r=>r.option.process.id), ['B','C']);
-  assert.deepEqual(picker.matching(selected, '').map(r => r.option.caption),
+  assert.deepEqual(processFields(menu, null).map(f => f.label), ['品质']);
+  assert.deepEqual(processFields(menu, 0).map(f => f.label), ['品质','品质（quality）','筛网']);
+  assert.deepEqual(processFields(menu, 1).map(f => f.label), ['品质']);
+  assert.deepEqual(processFields(menu, 1, true).map(f => f.label), ['出厂设置']);
+  const options = menuChoices([{value:'quick',text:'同名'},{value:'slow',text:'同名'}], id => id);
+  assert.equal(options.find(c => c.text === '同名（quick）').choice.value, 'quick');
+  const modes = ['B','C'].map(id => ({
+    title:'分拣',machine:rated('sorter','rare'),tile:null,process:{provider:'demo',revision:3,id},
+    facets:[{key:'quality',label:'品质',value:'slow',text:'同名'},{key:'__proto__',label:'筛网',value:'fine',text:'fine'}],
+  }));
+  const index = indexProcesses(modes, (_, id) => id);
+  assert.deepEqual(modes.map(m => mechanicPrimary({type:'process',...m},index).mode),
     ['分拣 · 品质 同名 · 筛网 fine · B', '分拣 · 品质 同名 · 筛网 fine · C']);
-  assert.deepEqual(picker.matching({...selected, [fields[2].id]:'quick'}, ''), []);
-  assert.deepEqual(picker.visible(picker.initial(modes[3])).map(f=>f.label), ['来源','品质']);
-  assert.deepEqual(picker.matching({}, 'demo __proto__ v4').map(r=>r.option.process.revision), [4]);
-});
-
-test('material search follows each declared mode, including a shore fishery that never handles water', () => {
-  const names = new CatalogNameIndex();
-  names.sync({names:{'airborne-pollutant/mist':'酸[color=red]雾[/color]'},entries: [
-    {kind:'tile',name:'lake',localized_name:'湖面',tile:{fluid:'brine'}},
-    {kind:'quality',name:'rare',localized_name:'稀有'},
-    {kind:'item',name:'mist',localized_name:'雾瓶'},
-    {kind:'item',name:'catch',localized_name:'鲜鱼'},
-    {kind:'item',name:'brine',localized_name:'盐晶'},
-    {kind:'fluid',name:'brine',localized_name:'卤水'},
-  ]});
-  const localize = (kind, id) => names.localizedName(kind, id);
-  const mode = (id, materials) => ({
-    process:{provider:'coastal',revision:1,id},title:'收集',machine:rated('platform'),tile:'lake',...materials,
-  });
-  const modes = [
-    mode('A',{items:[rated('catch'),rated('unlisted-bait','rare')]}),
-    mode('B',{fluids:['brine']}),
-    mode('C',{items:[rated('brine')],fluids:['unlisted-coolant']}),
-    mode('D',{pollutants:['mist']}),
-  ];
-  const picker = processMenu(indexProcesses(modes,localize),{sources:[{provider:'coastal',revision:1,rows:[0,1,2,3]}],axes:[]},localize);
-  const matches = query => picker.matching({},query).map(row => row.option.process.id);
-  assert.deepEqual(picker.visible({}), [], 'material references are search terms, not selection axes');
-  assert.deepEqual(matches('lake 湖面'), ['A','B','C','D']);
-  assert.deepEqual(matches('鲜鱼 catch unlisted-bait'), ['A']);
-  assert.deepEqual(matches('rare 稀有'), ['A']);
-  assert.deepEqual(matches('mist 酸雾'), ['D']);
-  assert.deepEqual(matches('雾瓶'), []);
-  assert.deepEqual(matches('湖面 鲜鱼 卤水'), []);
-  assert.deepEqual(matches('lake brine 卤水'), ['B']);
-  assert.deepEqual(matches('brine 盐晶 unlisted-coolant'), ['C']);
-  assert.deepEqual(matches('brine'), ['B','C']);
-});
-
-test('opening a process index does not eagerly localize material references', () => {
-  const mode = {process:{provider:'demo',revision:1,id:'X'},title:'循环',machine:rated('press'),
-    tile:null,items:[rated('ore','rare')],fluids:['coolant'],pollutants:['mist']};
-  const index = indexProcesses([mode], () => { throw Error('unexpected material lookup'); });
-  const picker = processMenu(index, {sources:[{provider:'demo',revision:1,rows:[0]}],axes:[]}, (kind, name) => name);
-  assert.equal(picker.matching({},'ore coolant rare mist').length,1);
 });
 
 test('a fixed working fluid is displayed as inherited without updating the persisted reference', () => {
@@ -259,29 +196,9 @@ test('a missing prototype does not turn a dedicated burner into a fluid port', (
   }
 });
 
-test('one provider can publish a sparse dimension unknown to the host, independent of machine and quality', () => {
-  const choices = [null,'null','coast'].map((tile,i) => ({
-    process:{provider:'survey',revision:2,id:String(i)},title:'采样',machine:rated('tool'),tile,
-  }));
-  const menu = {
-    sources:[{provider:'survey',revision:2,rows:[0,1,2]}],
-    axes:[
-      {source:null, key:'tile', label:'地格', catalog:'tile', choices:[
-        {value:null,text:'无地格',rows:[0]}, {value:'null',text:null,rows:[1]}, {value:'coast',text:null,rows:[2]}]},
-      {source:0,key:'source',label:'取样口',catalog:null,choices:[
-        {value:'bottom',text:'海床',rows:[0,2]}]},
-    ],
-  };
-  const localize=(_,id)=>id;
-  const picker=processMenu(indexProcesses(choices,localize),menu,localize);
-  const [tile,water]=picker.visible({});
-  assert.equal(water.label,'取样口');
-  const ids=filters=>picker.matching(filters,'').map(row=>row.option.process.id);
-  const selected=i=>picker.initial(choices[i]);
-  assert.notEqual(selected(0)[tile.id],selected(1)[tile.id]);
-  assert.equal(selected(1)[water.id],undefined);
-  assert.deepEqual(ids(selected(1)),['1']);
-  assert.deepEqual(ids({[water.id]:'bottom'}),['0','2']);
-  assert.deepEqual(ids({...selected(1),[water.id]:'bottom'}),[]);
-  assert.deepEqual(ids({[tile.id]:'removed'}),[]);
+test('no terrain and the literal "null" can both be selected, independent of the empty filter', () => {
+  const choices = menuChoices([{value:null,text:'无地格'}, {value:'null',text:null}], id => id);
+  assert.equal(new Set(['', ...choices.map(c => c.id)]).size, 3);
+  assert.equal(choices.find(c => c.text === '无地格').choice.value, null);
+  assert.equal(choices.find(c => c.text === 'null').choice.value, 'null');
 });
