@@ -54,6 +54,9 @@ struct First {
 // the best column, but an empty answer requires a complete scan.
 impl Algorithm for First {
     fn price<'a>(&self, round: &'a Round<'_>) -> Result<Decision<'a>, String> {
+        if round.family_count() == 0 {
+            return Err("this equipment policy requires a machine family".into());
+        }
         for i in 0..round.family_count() {
             let mut first = None;
             round.scan(i, Scan::Expanded, |offer| {
@@ -415,6 +418,43 @@ fn candidate_service_is_optional_and_captured_per_snapshot() {
         );
         snap.analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
             .unwrap();
+    }
+}
+
+#[test]
+fn purchasing_an_entire_order_needs_no_equipment_pricing_in_either_scope() {
+    let store = PrototypeStore::load(&json!({
+        "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}}
+    }))
+    .unwrap();
+    let flow = DualVar::Custom {
+        name: "credit".into(),
+    };
+    let located = LocatedDualVar::new(Location::planet("nauvis"), flow.clone());
+    let project = serde_json::from_value(json!({
+        "id":P, "context_id":"trade", "settings":{"solver":LpSolver::Highs, "all_accessible":true},
+        "factories":[{"id":F, "settings":{"planet":"nauvis"}, "strict_source":true,
+            "targets":[{"id":4,"flow":flow,"amount":3}],
+            "external_inputs":[{"id":5,"flow":flow,"penalty":2}]}],
+        "universes":[{"id":U, "strict_source":true,
+            "targets":[{"id":6,"flow":located,"amount":3}],
+            "external_inputs":[{"id":7,"flow":located,"penalty":2}]}],
+    }))
+    .unwrap();
+    let mut rt = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
+    rt.install_context("trade".into(), store).unwrap();
+    rt.install_games(custom(Arc::new(First::default())))
+        .unwrap();
+    let one = rt.auto_plan(P, F);
+    let many = rt.auto_plan_universe(P, U);
+    assert!(one.is_ok() && many.is_ok(), "{one:?} {many:?}");
+    for receipt in [one.unwrap().report, many.unwrap().report] {
+        let plan = receipt.plan.unwrap();
+        assert_eq!(plan.objective, 6.);
+        assert_eq!(plan.candidates_used, 0);
+        assert_eq!(receipt.supplies.len(), 1);
+        assert_eq!(receipt.supplies[0].amount, 3.);
+        assert_eq!(receipt.supplies[0].cost, 6.);
     }
 }
 

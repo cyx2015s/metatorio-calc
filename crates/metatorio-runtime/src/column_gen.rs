@@ -41,7 +41,7 @@ mod seeds;
 mod transport;
 use crate::universe::cargo::CargoRoutes;
 use cone::{prune_single_factory_backward_cone, prune_universe_backward_cone};
-use pricing::{PricingGroup, price_using, reserve_pricing_slots};
+use pricing::{PricingGroup, reserve_pricing_slots};
 
 /// A unit-independent stopping test for the nonnegative Factorio objective.
 /// With an exact restricted dual, omitted prices r_j >= -eps*c_j imply
@@ -391,47 +391,19 @@ pub(crate) fn solve_factory_columns(
     loop {
         let result = price_all(&mut master, &mut stats, |master, round, stats| {
             let start = Instant::now();
-            let phase = round.phase();
-            let objective = group_rows
-                .objective(phase, &round.side)
-                .map_err(Failure::unsupported)?;
-            let adjustments = group_rows
-                .adjustments(&round.side)
-                .map_err(Failure::backend)?;
-            let winners = group_rows
-                .with_local_prices(
-                    None,
-                    Cow::Borrowed(&round.material),
-                    &round.side,
-                    |prices| {
-                        price_using(
-                            pricing,
-                            &groups,
-                            ctx,
-                            costs,
-                            prices,
-                            objective,
-                            &adjustments,
-                        )
-                    },
-                )
-                .map_err(Failure::unsupported)?
-                .map_err(Failure::pricing)?;
+            let quote = group_rows.quote(round, pricing, costs)?;
+            let winners =
+                quote.price_site(None, Cow::Borrowed(&round.material), 0, &groups, ctx)?;
             stats.pricing_ms += start.elapsed().as_secs_f64() * 1000.;
             if winners.is_empty() {
                 return Ok(Coverage::NoImprovement);
             }
-            let quote = limits::Quote {
-                material: &round.material,
-                side: &round.side,
-                phase,
-            };
             for (g_idx, c_idx, _rc) in winners {
                 let (mech, flow, cost) = groups[g_idx]
                     .admit(c_idx, ctx, costs)
                     .map_err(Failure::pricing)?;
                 let new_idx = active_mechanics.len() as u64;
-                group_rows.append(
+                quote.append(
                     master,
                     ExpandedVarId::Mechanic(MechanicId(new_idx)),
                     g_idx,
@@ -441,7 +413,6 @@ pub(crate) fn solve_factory_columns(
                         cost,
                         fixed: None,
                     },
-                    &quote,
                 )?;
                 active_mechanics.push(mech);
             }
@@ -959,60 +930,6 @@ pub(crate) fn plan_universe_selected(
         by_loc
     };
 
-    let price_universe_local =
-        |loc_pricings: &[LocationPricing],
-         duals: &AIndexMap<LocatedDualVar, f64>,
-         side_duals: &[f64],
-         objective: limits::Objective|
-         -> Result<Vec<(usize, usize, usize, f64)>, Failure<LocatedDualVar>> {
-            let mut by_loc = partition_duals(duals);
-            let adjustments = group_rows
-                .adjustments(side_duals)
-                .map_err(Failure::backend)?;
-            let mut winners = Vec::new();
-            for (loc_idx, lp) in loc_pricings.iter().enumerate() {
-                let local_prices = if adjustments.is_empty() {
-                    &[][..]
-                } else {
-                    &adjustments[lp.first_group..lp.first_group + lp.groups.len()]
-                };
-                // One pricing group list per site. Move the local scratch
-                // map so even a metered site can fold its prices in place.
-                let local_duals = by_loc.remove(&lp.location).unwrap_or_default();
-                let offers = group_rows
-                    .with_local_prices(
-                        Some(&lp.location),
-                        Cow::Owned(local_duals),
-                        side_duals,
-                        |prices| {
-                            // A load tariff or a machine minimum can pay for a
-                            // site whose material rows have zero marginal value.
-                            if objective.factor >= 0.
-                                && prices.is_empty()
-                                && local_prices.iter().all(|v| *v == 0.)
-                            {
-                                return Ok(Vec::new());
-                            }
-                            price_using(
-                                pricing,
-                                &lp.groups,
-                                &lifts.context(store, &lp.game),
-                                &effective.settings.orbital_transport_costs,
-                                prices,
-                                objective,
-                                local_prices,
-                            )
-                        },
-                    )
-                    .map_err(Failure::unsupported)?
-                    .map_err(Failure::pricing)?;
-                for (g_idx, c_idx, rc) in offers {
-                    winners.push((loc_idx, g_idx, c_idx, rc));
-                }
-            }
-            Ok(winners)
-        };
-
     // Cargo exchanges items and rocket capacity only. Electricity to
     // create that capacity is on the local silo, never a second route charge.
     // The master projects any cost ceilings from the route's true cost.
@@ -1021,7 +938,6 @@ pub(crate) fn plan_universe_selected(
     let mut stagnant_rounds: usize = 0;
     loop {
         let result = price_all(&mut master, &mut stats, |master, round, stats| {
-            let phase = round.phase();
             if let PricingState::Cost { cost, .. } = &round.state {
                 let cost = *cost;
                 if let Some(prev) = prev_cost {
@@ -1035,13 +951,22 @@ pub(crate) fn plan_universe_selected(
                 prev_cost = Some(cost);
             }
             let t_price = Instant::now();
-            let objective = group_rows
-                .objective(phase, &round.side)
-                .map_err(Failure::unsupported)?;
-            let mut local_w =
-                price_universe_local(&loc_pricings, &round.material, &round.side, objective)?;
+            let quote =
+                group_rows.quote(round, pricing, &effective.settings.orbital_transport_costs)?;
+            let mut by_loc = partition_duals(&round.material);
+            let mut local_w = Vec::new();
+            for (index, site) in loc_pricings.iter().enumerate() {
+                let offers = quote.price_site(
+                    Some(&site.location),
+                    Cow::Owned(by_loc.remove(&site.location).unwrap_or_default()),
+                    site.first_group,
+                    &site.groups,
+                    &lifts.context(store, &site.game),
+                )?;
+                local_w.extend(offers.into_iter().map(|(g, c, rc)| (index, g, c, rc)));
+            }
             let mut routes = transport_pool
-                .price_candidates(&round.material, objective)
+                .price_candidates(&round.material, quote.objective)
                 .map_err(Failure::backend)?;
             match &round.state {
                 PricingState::Feasibility { .. }
@@ -1073,11 +998,6 @@ pub(crate) fn plan_universe_selected(
             if local_w.is_empty() && routes.is_empty() {
                 return Ok(Coverage::NoImprovement);
             }
-            let quote = limits::Quote {
-                material: &round.material,
-                side: &round.side,
-                phase,
-            };
             let (a1, a2) = (local_w.len(), routes.len());
             for (loc_idx, g_idx, c_idx, _rc) in local_w {
                 let lp = &mut loc_pricings[loc_idx];
@@ -1094,7 +1014,7 @@ pub(crate) fn plan_universe_selected(
                 });
                 let var_id = UniverseVarId(next_var_id);
                 next_var_id += 1;
-                group_rows.append(
+                quote.append(
                     master,
                     var_id,
                     lp.first_group + g_idx,
@@ -1104,7 +1024,6 @@ pub(crate) fn plan_universe_selected(
                         cost,
                         fixed: None,
                     },
-                    &quote,
                 )?;
                 active_entries.push(UniverseMechanicEntry {
                     id: mech_id,

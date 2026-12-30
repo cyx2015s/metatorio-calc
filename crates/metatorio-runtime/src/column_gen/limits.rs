@@ -2,13 +2,17 @@
 //! operation, machine and qualities. Purchases and generators are seed
 //! columns. Charge signed flow measurements at each site.
 
-use super::{BalanceModel, Failure, HighsColumnGenMaster, PricingGroup};
+use super::{
+    Algorithm, BalanceModel, Failure, HighsColumnGenMaster, PriceRound, PricingGroup,
+    pricing::price_using,
+};
 use crate::analysis::{
     Budget, Indicator,
     metrics::{Evaluator, Origin},
 };
+use crate::document::OrbitalTransportCosts;
 use crate::flow::FlowKey as Key;
-use metatorio_core::{DualVar, Location};
+use metatorio_core::{Context, DualVar, Location};
 use metatorio_production::{FlowSpec, column_gen::SideRow};
 use metatorio_solver::study::{metric_penalty, metric_scale};
 use metatorio_solver::{AIndexMap, CompensatedSum, IndexKey, Sparse as Flow, matrix::Phase};
@@ -50,11 +54,16 @@ struct Meter<'a> {
     evaluator: Evaluator<'a>,
 }
 
-/// Original master prices, without the substitution made for pricing.
+/// A single dual solution and its prices for all sites. Keep the original
+/// shadow prices for verifying the columns selected under folded prices.
 pub(super) struct Quote<'a, K> {
-    pub material: &'a Flow<K>,
-    pub side: &'a [f64],
-    pub phase: Phase,
+    rows: &'a GroupRows<'a>,
+    material: &'a Flow<K>,
+    side: &'a [f64],
+    pub objective: Objective,
+    adjustments: Vec<f64>,
+    algorithm: &'a dyn Algorithm,
+    costs: &'a OrbitalTransportCosts,
 }
 
 /// In Phase I only the direct cost vanishes. The complete original
@@ -88,10 +97,30 @@ impl Objective {
 }
 
 impl<'b> GroupRows<'b> {
-    pub fn objective(&self, phase: Phase, duals: &[f64]) -> Result<Objective, String> {
-        if self.width != duals.len() {
-            return Err("预算对偶价格不完整".into());
+    pub fn quote<'a, K: Key, V: IndexKey>(
+        &'a self,
+        round: &'a PriceRound<K, V>,
+        algorithm: &'a dyn Algorithm,
+        costs: &'a OrbitalTransportCosts,
+    ) -> Result<Quote<'a, K>, Failure<K>> {
+        let side = &round.side;
+        if self.width != side.len() {
+            return Err(Failure::invalid("预算对偶价格不完整"));
         }
+        Ok(Quote {
+            rows: self,
+            material: &round.material,
+            side,
+            objective: self
+                .objective(round.phase(), side)
+                .map_err(Failure::unsupported)?,
+            adjustments: self.adjustments(side).map_err(Failure::backend)?,
+            algorithm,
+            costs,
+        })
+    }
+
+    fn objective(&self, phase: Phase, duals: &[f64]) -> Result<Objective, String> {
         let mut sum = CompensatedSum::default();
         if phase == Phase::Cost {
             sum.add(1.);
@@ -276,106 +305,8 @@ impl<'b> GroupRows<'b> {
         ))
     }
 
-    /// The delayed rate r is priced with π' = π + Σλ*s*w, where λ
-    /// is the signed row dual, s its scale and w its coefficient of r.
-    /// Leave the original solution intact for checking actual admissions.
-    /// The ordinary unmetered path borrows it. Site partitions are already
-    /// scratch maps. Never copy a price table per family or candidate.
-    pub fn with_local_prices<R>(
-        &self,
-        site: Option<&Location>,
-        mut prices: Cow<'_, Flow<DualVar>>,
-        side: &[f64],
-        run: impl FnOnce(&Flow<DualVar>) -> R,
-    ) -> Result<R, String> {
-        if self.rates.is_empty() {
-            return Ok(run(&prices));
-        }
-        let Some(rates) = self.rates.get(&site.cloned()) else {
-            return Ok(run(&prices));
-        };
-        for (key, terms) in rates {
-            let original = prices.get(key).copied().unwrap_or_default();
-            let mut sum = CompensatedSum::default();
-            sum.add(original);
-            for &(row, weight) in terms {
-                let dual = side[row];
-                let price = dual * weight;
-                if !price.is_finite() || (price == 0. && dual != 0.) {
-                    return Err(format!("{key:?} 预算的边际价格超出浮点范围"));
-                }
-                sum.add(price);
-            }
-            let price = sum.value();
-            if !price.is_finite() {
-                return Err(format!("{key:?} 预算的合计边际价格超出浮点范围"));
-            }
-            if price != original {
-                prices.to_mut().insert(key.clone(), price);
-            }
-        }
-        Ok(run(&prices))
-    }
-
-    /// Re-evaluate only the metered rows of admitted columns, in the
-    /// original physical model. This is also an independent check of the
-    /// folded price against the unfolded dual in either phase.
-    pub fn append<K: Key, V: IndexKey>(
-        &self,
-        master: &mut HighsColumnGenMaster<K, V>,
-        id: V,
-        group: usize,
-        origin: Origin<'_>,
-        spec: FlowSpec<K>,
-        quote: &Quote<'_, K>,
-    ) -> Result<(), Failure<K>> {
-        let mut side =
-            Cow::Borrowed(&self.coefficients[group * self.width..(group + 1) * self.width]);
-        if !self.meters.is_empty() || !self.cost_rows.is_empty() {
-            for meter in &self.meters {
-                side.to_mut()[meter.row] = meter.scale
-                    * meter
-                        .evaluator
-                        .coefficient(origin, &spec)
-                        .map_err(Failure::invalid)?;
-            }
-            let cost = if quote.phase == Phase::Cost {
-                spec.cost
-            } else {
-                0.
-            };
-            let mut rc = CompensatedSum::default();
-            rc.add(cost);
-            for &i in &self.cost_rows {
-                rc.add(-quote.side[i] * spec.cost);
-            }
-            for (key, &value) in &spec.coefficients {
-                if let Some(&price) = quote.material.get(key) {
-                    rc.add(-value * price);
-                }
-            }
-            for (&value, &price) in side.iter().zip(quote.side) {
-                rc.add(-value * price);
-            }
-            // Admission has already passed its stopping threshold. The
-            // scalar scan uses a cost lower bound, so a new threshold from
-            // the *full* cost could incorrectly reject a real improvement.
-            if !rc.value().is_finite() || rc.value() >= 0. {
-                return Err(Failure::unsupported(
-                    "预算检验数在实际生产列上未通过复核".into(),
-                ));
-            }
-        }
-        master
-            .add_flow_with_side_rows(id, spec.coefficients, spec.cost, &side)
-            .map_err(|e| Failure::assembly("追加生产列失败", e))
-    }
-
     /// Contribution to c - A'π. Only c vanishes in Phase I.
-    pub fn adjustments(&self, duals: &[f64]) -> Result<Vec<f64>, String> {
-        if self.width != duals.len() {
-            return Err("预算对偶价格不完整".into());
-        }
+    fn adjustments(&self, duals: &[f64]) -> Result<Vec<f64>, String> {
         if self.width == 0 {
             return Ok(vec![]);
         }
@@ -392,5 +323,139 @@ impl<'b> GroupRows<'b> {
                 Ok(sum.value())
             })
             .collect()
+    }
+}
+
+impl<K: Key> Quote<'_, K> {
+    /// A factory is one site without a location tag. Universes pass one
+    /// disjoint group range per site, with the same dual and objective.
+    pub fn price_site(
+        &self,
+        site: Option<&Location>,
+        mut prices: Cow<'_, Flow<DualVar>>,
+        first: usize,
+        groups: &[PricingGroup],
+        ctx: &Context,
+    ) -> Result<Vec<(usize, usize, f64)>, Failure<K>> {
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let offsets = if self.rows.width == 0 {
+            &[][..]
+        } else {
+            self.adjustments
+                .get(first..first + groups.len())
+                .ok_or_else(|| Failure::invalid("预算价格与候选组不匹配"))?
+        };
+        self.fold_rates(site, &mut prices)
+            .map_err(Failure::unsupported)?;
+        // With nonnegative costs there is no improving local column at
+        // zero prices. A load tariff, a machine minimum or a negative
+        // effective cost factor can each invalidate that certificate.
+        if self.objective.factor >= 0.
+            && prices.values().all(|v| *v == 0.)
+            && offsets.iter().all(|v| *v == 0.)
+        {
+            return Ok(Vec::new());
+        }
+        price_using(
+            self.algorithm,
+            groups,
+            ctx,
+            self.costs,
+            &prices,
+            self.objective,
+            offsets,
+        )
+        .map_err(Failure::pricing)
+    }
+
+    /// The delayed rate r is priced with π' = π + Σλ*s*w, where λ
+    /// is the signed row dual, s its scale and w its coefficient of r.
+    /// Leave the original solution intact for checking actual admissions.
+    /// The ordinary unmetered path borrows it. Site partitions are already
+    /// scratch maps. Never copy a price table per family or candidate.
+    fn fold_rates(
+        &self,
+        site: Option<&Location>,
+        prices: &mut Cow<'_, Flow<DualVar>>,
+    ) -> Result<(), String> {
+        if self.rows.rates.is_empty() {
+            return Ok(());
+        }
+        let Some(rates) = self.rows.rates.get(&site.cloned()) else {
+            return Ok(());
+        };
+        for (key, terms) in rates {
+            let original = prices.get(key).copied().unwrap_or_default();
+            let mut sum = CompensatedSum::default();
+            sum.add(original);
+            for &(row, weight) in terms {
+                let dual = self.side[row];
+                let price = dual * weight;
+                if !price.is_finite() || (price == 0. && dual != 0.) {
+                    return Err(format!("{key:?} 预算的边际价格超出浮点范围"));
+                }
+                sum.add(price);
+            }
+            let price = sum.value();
+            if !price.is_finite() {
+                return Err(format!("{key:?} 预算的合计边际价格超出浮点范围"));
+            }
+            if price != original {
+                prices.to_mut().insert(key.clone(), price);
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-evaluate only the metered rows of admitted columns, in the
+    /// original physical model. This is also an independent check of the
+    /// folded price against the unfolded dual in either phase.
+    pub fn append<V: IndexKey>(
+        &self,
+        master: &mut HighsColumnGenMaster<K, V>,
+        id: V,
+        group: usize,
+        origin: Origin<'_>,
+        spec: FlowSpec<K>,
+    ) -> Result<(), Failure<K>> {
+        let mut side = Cow::Borrowed(
+            &self.rows.coefficients[group * self.rows.width..(group + 1) * self.rows.width],
+        );
+        if !self.rows.meters.is_empty() || !self.rows.cost_rows.is_empty() {
+            for meter in &self.rows.meters {
+                side.to_mut()[meter.row] = meter.scale
+                    * meter
+                        .evaluator
+                        .coefficient(origin, &spec)
+                        .map_err(Failure::invalid)?;
+            }
+            let cost = self.objective.direct(spec.cost);
+            let mut rc = CompensatedSum::default();
+            rc.add(cost);
+            for &i in &self.rows.cost_rows {
+                rc.add(-self.side[i] * spec.cost);
+            }
+            for (key, &value) in &spec.coefficients {
+                if let Some(&price) = self.material.get(key) {
+                    rc.add(-value * price);
+                }
+            }
+            for (&value, &price) in side.iter().zip(self.side) {
+                rc.add(-value * price);
+            }
+            // Admission has already passed its stopping threshold. The
+            // scalar scan uses a cost lower bound, so a new threshold from
+            // the *full* cost could incorrectly reject a real improvement.
+            if !rc.value().is_finite() || rc.value() >= 0. {
+                return Err(Failure::unsupported(
+                    "预算检验数在实际生产列上未通过复核".into(),
+                ));
+            }
+        }
+        master
+            .add_flow_with_side_rows(id, spec.coefficients, spec.cost, &side)
+            .map_err(|e| Failure::assembly("追加生产列失败", e))
     }
 }
