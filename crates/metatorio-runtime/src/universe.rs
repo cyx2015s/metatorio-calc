@@ -327,23 +327,24 @@ pub(crate) fn build_universe_problem<'a>(
         },
     )?;
 
-    let mut allocate = || {
+    let allocate = || {
         let id = UniverseVarId(next_id);
         next_id += 1;
         id
     };
-    crate::solve::conversion::append(
-        &mut problem,
-        store,
-        origins.map(|o| &mut o.transfers),
-        &mut allocate,
-    );
     let freight = restricted
         .filter(|_| matches!(inputs.lifts(), crate::solve::rockets::Lifts::Graded(_)))
         .into_iter()
         .flat_map(|sites| sites.planets.iter())
         .map(|site| LocatedDualVar::new(site.clone(), DualVar::RocketWeightCapacity));
-    let routing = crate::solve::routing::lower(store, &mut problem, fuel, freight, allocate)?;
+    let routing = crate::solve::routing::with_conversions(
+        store,
+        &mut problem,
+        fuel,
+        freight,
+        origins.map(|o| &mut o.transfers),
+        allocate,
+    )?;
     Ok((problem, var_to_mechanic, next_id, routing))
 }
 

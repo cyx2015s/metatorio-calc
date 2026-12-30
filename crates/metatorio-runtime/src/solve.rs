@@ -139,8 +139,9 @@ pub struct SolveDiagnostics {
     pub columns: Option<metatorio_solver::ColumnCounts>,
     /// 仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。
     pub plan: Option<PlanSummary>,
-    /// Activated balance transfers, distinct from any document row or
-    /// private fuel accounting variable. No LP column numbers cross the wire.
+    /// Actual inter-port movements, including metered fuel power. A
+    /// FuelDraw identifies who used that power and its emissions correction.
+    /// It must not be counted as a second movement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transfers: Vec<ResourceTransfer>,
     /// Actual purchases in this solution. Includes free environment inputs.
@@ -2376,14 +2377,14 @@ pub(crate) fn build_enumerated_factory_problem(
     )?;
 
     let mut next = 0..;
-    let mut allocate = || ExpandedVarId::Conversion(next.next().unwrap());
-    conversion::append(
-        &mut problem,
+    let routing = routing::with_conversions(
         prototype,
+        &mut problem,
+        fuel,
+        std::iter::empty(),
         origins.map(|o| &mut o.transfers),
-        &mut allocate,
-    );
-    let routing = routing::lower(prototype, &mut problem, fuel, std::iter::empty(), allocate)?;
+        || ExpandedVarId::Conversion(next.next().unwrap()),
+    )?;
 
     Ok((problem, routing))
 }

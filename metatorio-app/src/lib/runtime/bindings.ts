@@ -4855,8 +4855,9 @@ export type SolveDiagnostics_Deserialize = {
 	/**  仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。 */
 	plan?: PlanSummary | null,
 	/**
-	 *  Activated balance transfers, distinct from any document row or
-	 *  private fuel accounting variable. No LP column numbers cross the wire.
+	 *  Actual inter-port movements, including metered fuel power. A
+	 *  FuelDraw identifies who used that power and its emissions correction.
+	 *  It must not be counted as a second movement.
 	 */
 	transfers?: ResourceTransfer_Deserialize[],
 	/**  Actual purchases in this solution. Includes free environment inputs. */
@@ -4889,8 +4890,9 @@ export type SolveDiagnostics_Serialize = {
 	/**  仅随覆盖同一次规划发布的复算返回。普通求解没有规划记录。 */
 	plan: PlanSummary | null,
 	/**
-	 *  Activated balance transfers, distinct from any document row or
-	 *  private fuel accounting variable. No LP column numbers cross the wire.
+	 *  Actual inter-port movements, including metered fuel power. A
+	 *  FuelDraw identifies who used that power and its emissions correction.
+	 *  It must not be counted as a second movement.
 	 */
 	transfers?: ResourceTransfer_Serialize[],
 	/**  Actual purchases in this solution. Includes free environment inputs. */

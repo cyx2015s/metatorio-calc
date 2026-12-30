@@ -15,6 +15,8 @@ use metatorio_factorio_output::{
 };
 use std::collections::{HashMap, HashSet};
 
+mod replay;
+
 impl<T> ScopeSnapshot<T> {
     fn check_delivery(
         &self,
@@ -61,6 +63,7 @@ impl SolveSnapshot {
             |_| None,
             |local, rate| local_ports(local, &ctx, rate, std::convert::identity),
         )?;
+        replay::check(&activities, &settlement)?;
         Ok(Solution {
             factory: frame.id,
             label: self.name(),
@@ -69,7 +72,6 @@ impl SolveSnapshot {
             game,
             activities,
             enabled,
-            transfers: &result.report.transfers,
             settlement,
         })
     }
@@ -122,13 +124,13 @@ impl UniverseSnapshot {
                 }
             },
         )?;
+        replay::check(&activities, &settlement)?;
         Ok(UniverseSolution {
             universe: frame.id,
             label: self.name(),
             store: &self.store,
             activities,
             enabled,
-            transfers: &result.report.transfers,
             settlement,
         })
     }

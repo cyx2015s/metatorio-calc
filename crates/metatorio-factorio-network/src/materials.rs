@@ -71,7 +71,7 @@ pub fn extract_factory_graph(
         )?;
     }
 
-    for transfer in solved.transfers {
+    for transfer in &solved.settlement.transfers {
         if material(&transfer.from) {
             routes.transfer(transfer.from.clone(), transfer.to.clone(), transfer.amount)?;
         }

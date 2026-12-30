@@ -38,27 +38,42 @@ pub struct BoundaryPort {
     pub exchange: BoundaryExchange,
 }
 
-/// Whole-factory balances, before selecting sites or pairing flows.
+/// A site-specific physical movement. Heat released by cooling is an
+/// additional output at the same site, with its own resource identity.
 #[derive(Debug)]
-pub struct Settlement<K = DualVar>(AIndexMap<K, BoundaryPort>);
+pub struct BalanceTransfer<K> {
+    pub from: K,
+    pub to: K,
+    pub amount: f64,
+    pub heat: Option<(K, f64)>,
+}
 
-impl<K> Default for Settlement<K> {
-    fn default() -> Self {
-        Self(AIndexMap::default())
+impl<K> BalanceTransfer<K> {
+    pub fn ports(&self) -> impl Iterator<Item = (&K, f64)> {
+        [(&self.from, -self.amount), (&self.to, self.amount)]
+            .into_iter()
+            .chain(self.heat.iter().map(|(k, w)| (k, *w)))
     }
 }
 
+/// Whole-factory balances, before selecting sites or pairing flows.
+#[derive(Debug)]
+pub struct Settlement<K = DualVar> {
+    ports: AIndexMap<K, BoundaryPort>,
+    pub transfers: Vec<BalanceTransfer<K>>,
+}
+
 impl<K: Eq + std::hash::Hash> Settlement<K> {
-    pub fn from_ports(ports: AIndexMap<K, BoundaryPort>) -> Self {
-        Self(ports)
+    pub fn new(ports: AIndexMap<K, BoundaryPort>, transfers: Vec<BalanceTransfer<K>>) -> Self {
+        Self { ports, transfers }
     }
 
     pub fn ports(&self) -> impl Iterator<Item = (&K, &BoundaryPort)> {
-        self.0.iter()
+        self.ports.iter()
     }
 
     pub fn get(&self, flow: &K) -> Option<&BoundaryPort> {
-        self.0.get(flow)
+        self.ports.get(flow)
     }
 
     pub fn goals(&self) -> impl Iterator<Item = (&K, f64)> {
@@ -77,7 +92,6 @@ pub struct Solution<'a> {
     pub game: GameState,
     pub activities: Vec<SolvedActivity<'a>>,
     pub enabled: std::collections::HashMap<MechanicId, &'a metatorio_core::LocalActivity>,
-    pub transfers: &'a [ResourceTransfer],
     pub settlement: Settlement,
 }
 
@@ -90,6 +104,5 @@ pub struct UniverseSolution<'a> {
     pub store: &'a PrototypeStore,
     pub activities: Vec<SolvedActivity<'a, LocatedMechanic, LocatedDualVar>>,
     pub enabled: std::collections::HashMap<MechanicId, &'a LocatedMechanic>,
-    pub transfers: &'a [ResourceTransfer],
     pub settlement: Settlement<LocatedDualVar>,
 }

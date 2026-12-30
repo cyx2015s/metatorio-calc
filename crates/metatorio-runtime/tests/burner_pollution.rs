@@ -663,6 +663,28 @@ fn free_non_spent_surplus_can_cross_a_zero_target_without_losing_its_meter() {
     );
     let result = rt.solve_factory(P, FactoryId(2)).unwrap();
     near(check(&result, &[0.7, 0.]), 9.);
+    let snapshot = rt.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let delivery = snapshot.delivery(&result).unwrap();
+    // The converter supplied 150 kW. Only half was burned by a machine.
+    near(
+        delivery
+            .settlement
+            .transfers
+            .iter()
+            .filter(|t| t.from == supply())
+            .map(|t| t.amount)
+            .sum(),
+        150_000.,
+    );
+    near(
+        delivery
+            .activities
+            .iter()
+            .flat_map(|a| a.row.fuel_draws.iter().flatten())
+            .map(|d| d.watts)
+            .sum(),
+        75_000.,
+    );
     let SolveStatus::Solved { flows, .. } = result.status else {
         unreachable!()
     };

@@ -117,11 +117,29 @@ impl<R: IndexKey + Copy> Inputs<R> {
         problem: &mut BalanceModel<K, R>,
         mut next: impl FnMut() -> R,
         routing: &mut super::routing::Routing<K, R>,
+        mut record: Option<&mut Vec<(R, super::conversion::ResourceTransfer)>>,
     ) -> Result<Routing<K, R>, RuntimeError> {
         let mut result = Routing::default();
         if self.suppliers.is_empty() {
             return Ok(result);
         }
+        // These private columns also move public power between compatible
+        // ports. A burn, a direct export and a vent use the same physical
+        // conversion. Only the burn creates a per-machine FuelDraw.
+        let mut transfer = |id, supply: &K, demand: &K| {
+            if let Some(rows) = &mut record {
+                rows.push((
+                    id,
+                    super::conversion::ResourceTransfer {
+                        location: supply.location().cloned(),
+                        from: supply.flow().clone(),
+                        to: demand.flow().clone(),
+                        amount: MW,
+                        released_heat_watts: 0.,
+                    },
+                ));
+            }
+        };
         struct Burner;
         let mut serial = 0;
         let mut internal = |site: &K| {
@@ -265,6 +283,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
             for (source, grade) in grades.iter().enumerate() {
                 if accepts(&grade.0, &load.demand) {
                     let assignment = make(Some(grade))?;
+                    transfer(assignment, &grade.0, &load.demand);
                     result.draws.push((assignment, source, result.loads.len()));
                 }
             }
@@ -316,8 +335,10 @@ impl<R: IndexKey + Copy> Inputs<R> {
             id
         };
         for (s, private, d) in surplus {
-            let flow = [(s, -MW), (private, -1.)].into_iter().collect();
-            routing.vent.push((emit(flow), d, MW));
+            let flow = [(s.clone(), -MW), (private, -1.)].into_iter().collect();
+            let id = emit(flow);
+            transfer(id, &s, &d);
+            routing.vent.push((id, d, MW));
         }
         // A target can also consume energy directly without burning it.
         // Such terminals have no emissions. Their shared capacity is the
@@ -357,7 +378,10 @@ impl<R: IndexKey + Copy> Inputs<R> {
                         flow.insert(s.clone(), -MW);
                         flow.insert(dest.clone(), MW);
                     }
-                    emit(flow);
+                    let id = emit(flow);
+                    if s != &dest {
+                        transfer(id, s, &dest);
+                    }
                 } else {
                     // A regular non-spent surplus can be discarded. Consume
                     // both the physical MW and its meter, never the meter alone.

@@ -148,7 +148,7 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
                 *slot = t.amount;
             }
         }
-        conversion::check_transfers(store, flows, &report.transfers, |key| {
+        let transfers = conversion::bind_transfers(store, flows, &report.transfers, |key| {
             ports.get(key).is_some_and(|port| port.solved.is_some())
         })?;
         for (index, (key, port)) in ports.iter_mut().enumerate() {
@@ -217,7 +217,7 @@ impl<I, E, M, F: FlowKey> ProductionFrame<I, E, MechanicEntry<M>, F> {
                 ));
             }
         }
-        Ok(Settlement::from_ports(ports))
+        Ok(Settlement::new(ports, transfers))
     }
 }
 

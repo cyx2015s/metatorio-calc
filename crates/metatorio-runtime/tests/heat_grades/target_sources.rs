@@ -54,6 +54,16 @@ fn a_signed_heat_target_needs_no_idle_reactor_or_external_input() {
         }
         let joint = rt.solve_universe(P, U).unwrap();
         let local = rt.solve_factory(P, F).unwrap();
+        let f = rt.solve_snapshot_inputs(P, F).unwrap();
+        let u = rt.universe_snapshot_inputs(P, U).unwrap();
+        assert!(f.delivery(&local).unwrap().activities.is_empty());
+        assert!(u.delivery(&joint).unwrap().activities.is_empty());
+        let mut missing = local.clone();
+        missing.report.transfers.clear();
+        assert!(f.delivery(&missing).is_err());
+        let mut partial = joint.clone();
+        partial.report.transfers[0].amount *= 0.5;
+        assert!(u.delivery(&partial).is_err());
         close(joint_cost(joint.status), 0.);
         let SolveStatus::Solved {
             mechanics, cost, ..

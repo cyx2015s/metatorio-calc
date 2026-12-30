@@ -141,16 +141,32 @@ impl Routing<DualVar, super::ExpandedVarId> {
     }
 }
 
-/// Prospective freight sites need a balance before any route has been priced.
-pub(crate) fn lower<K: Key, R: IndexKey + Copy>(
+/// Both physical scopes assemble and publish the same kinds of transfers,
+/// using one sequence of column IDs. Pricing can omit the receipt table.
+pub(crate) fn with_conversions<K: Key, R: IndexKey + Copy>(
     store: &PrototypeStore,
     problem: &mut BalanceModel<K, R>,
     fuel: combustion::Inputs<R>,
     pending: impl IntoIterator<Item = K>,
+    mut record: Option<&mut Vec<(R, super::conversion::ResourceTransfer)>>,
+    mut next: impl FnMut() -> R,
+) -> Result<Routing<K, R>, RuntimeError> {
+    super::conversion::append(problem, store, record.as_deref_mut(), &mut next);
+    lower(store, problem, fuel, pending, record, next)
+}
+
+/// Candidate matrices already contain their conversion closure. Prospective
+/// freight sites need a balance before any route has been priced.
+fn lower<K: Key, R: IndexKey + Copy>(
+    store: &PrototypeStore,
+    problem: &mut BalanceModel<K, R>,
+    fuel: combustion::Inputs<R>,
+    pending: impl IntoIterator<Item = K>,
+    record: Option<&mut Vec<(R, super::conversion::ResourceTransfer)>>,
     mut next: impl FnMut() -> R,
 ) -> Result<Routing<K, R>, RuntimeError> {
     let mut routing = Routing::default();
-    routing.fuel = fuel.lower(problem, &mut next, &mut routing)?;
+    routing.fuel = fuel.lower(problem, &mut next, &mut routing, record)?;
     let mut sites = super::classify_balances(problem);
     sites.extend(pending);
     routing.private_rockets = if !sites.is_empty() {
@@ -180,7 +196,7 @@ pub(crate) fn candidates(
         }
     }
     let mut next = problem.flows.len()..;
-    lower(store, problem, fuel, std::iter::empty(), || {
+    lower(store, problem, fuel, std::iter::empty(), None, || {
         ExpandedVarId::Conversion(next.next().unwrap())
     })
 }

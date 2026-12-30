@@ -12,17 +12,18 @@ use metatorio_production::{BalanceModel, FlowSpec};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse};
 use std::collections::{BTreeMap, HashMap};
 
+use metatorio_factorio_output::BalanceTransfer;
 pub use metatorio_factorio_output::ResourceTransfer;
 
 /// A real transfer always has a column at both ends, even when the
 /// intermediate grade nets to zero. Use those observed grades to check
 /// adjacency without enumerating the quadratic graph of interval pairs.
-pub(crate) fn check_transfers<K: Key>(
+pub(crate) fn bind_transfers<K: Key>(
     prototype: &PrototypeStore,
     flows: &[super::ResourceBalance<K>],
     transfers: &[ResourceTransfer],
     observed: impl Fn(&K) -> bool,
-) -> Result<(), String> {
+) -> Result<Vec<BalanceTransfer<K>>, String> {
     let mut grades = SiteGrades::new();
     for edge in transfers {
         if let DualVar::Fluid { name, .. } = &edge.from {
@@ -45,17 +46,35 @@ pub(crate) fn check_transfers<K: Key>(
             points.sort_unstable();
         }
     }
-    for edge in transfers {
-        let present = |f: &DualVar| {
-            K::from_site(edge.location.as_ref(), f)
-                .as_ref()
-                .is_some_and(&observed)
-        };
-        if !present(&edge.from) || !present(&edge.to) || !valid_at_site(edge, prototype, &grades) {
-            return Err(format!("工厂的资源转换无效 {edge:?}"));
-        }
-    }
-    Ok(())
+    transfers
+        .iter()
+        .map(|edge| {
+            let invalid = || format!("工厂的资源转换无效 {edge:?}");
+            let from = K::from_site(edge.location.as_ref(), &edge.from).ok_or_else(invalid)?;
+            let to = from.at_site(edge.to.clone());
+            if !observed(&from) || !observed(&to) || !valid_at_site(edge, prototype, &grades) {
+                return Err(invalid());
+            }
+            let heat = match &edge.from {
+                DualVar::Fluid { name, .. } if edge.released_heat_watts > 0. => {
+                    let port = from.at_site(DualVar::FluidHeat {
+                        filter: name.clone(),
+                    });
+                    if !observed(&port) {
+                        return Err(invalid());
+                    }
+                    Some((port, edge.released_heat_watts))
+                }
+                _ => None,
+            };
+            Ok(BalanceTransfer {
+                from,
+                to,
+                amount: edge.amount,
+                heat,
+            })
+        })
+        .collect()
 }
 
 type SiteGrades<'a> = HashMap<(Option<&'a Location>, &'a str), Vec<Temperature>>;
