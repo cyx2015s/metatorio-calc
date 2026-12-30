@@ -5,7 +5,7 @@ use metatorio_core::{
     mechanic::MechanicKind,
 };
 use metatorio_data::{ContainerComponent, ItemComponent, types::InventoryType};
-use metatorio_runtime::id::MechanicId;
+use metatorio_factorio_output::MechanicId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -120,7 +120,7 @@ impl BlueprintActivity {
         self.devices.push(DeviceLoad {
             entity: entity.clone(),
             equivalents,
-            footprint: entity_footprint_from_store(demand.store, &entity.id),
+            footprint: entity_footprint_from_store(demand.delivery.store, &entity.id),
             placements: Vec::new(),
         });
         Ok(())
@@ -160,7 +160,7 @@ impl ProductionDemand<'_> {
         }
         let mut plan = FactoryPlan {
             name: self.label().to_owned(),
-            profile_id: self.store.profile_id(),
+            profile_id: self.delivery.store.profile_id(),
             inferred_fuels: self.inferred_fuels.clone(),
             ..Default::default()
         };
@@ -175,7 +175,8 @@ impl ProductionDemand<'_> {
             match (row.mechanic.kind, row.mechanic.item) {
                 (MechanicKind::Spoil, Some(item)) => {
                     inventory = true;
-                    check_quality(self.store, &item.quality).map_err(ExtractError::Mechanic)?;
+                    check_quality(self.delivery.store, &item.quality)
+                        .map_err(ExtractError::Mechanic)?;
                     let name = container.ok_or_else(|| {
                         ExtractError::Mechanic(
                             "没有可用于存放待腐物品的容器，请检查物流科技与设备。".into(),
@@ -185,7 +186,11 @@ impl ProductionDemand<'_> {
                         .registry
                         .storage_slots(name)
                         .and_then(|slots| {
-                            let c = self.store.entity(name)?.component::<ContainerComponent>()?;
+                            let c = self
+                                .delivery
+                                .store
+                                .entity(name)?
+                                .component::<ContainerComponent>()?;
                             (usize::from(c.inventory_size) == slots
                                 && !matches!(
                                     c.inventory_type,
@@ -202,6 +207,7 @@ impl ProductionDemand<'_> {
                             ))
                         })?;
                     let stack = self
+                        .delivery
                         .store
                         .item(&item.id)
                         .and_then(|r| r.component::<ItemComponent>())
@@ -232,7 +238,7 @@ impl ProductionDemand<'_> {
                 _ => {}
             }
             if let Some(contract) = activity
-                .required_check(self.store)
+                .required_check(self.delivery.store)
                 .map_err(ExtractError::Mechanic)?
             {
                 let original = row.mechanic;
@@ -256,7 +262,7 @@ impl ProductionDemand<'_> {
                 activity.contract = Some(contract.id.to_owned());
             }
             for device in &activity.devices {
-                check_quality(self.store, &device.entity.quality)
+                check_quality(self.delivery.store, &device.entity.quality)
                     .map_err(ExtractError::Mechanic)?;
                 if device.footprint.is_none() {
                     return Err(ExtractError::Mechanic(format!(

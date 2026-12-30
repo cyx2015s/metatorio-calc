@@ -4,30 +4,26 @@
 //! Preserve the original row, gross ports and balances before a planner
 //! chooses devices, shared pipes, lot sizes, or an off-site boundary.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use metatorio_core::{
-    AIndexMap, Context, DualVar, GameState, expand::PhysicalFlows, mechanic::MechanicComponents,
+    AIndexMap, Context, DualVar, expand::PhysicalFlows, mechanic::MechanicComponents,
 };
-use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{
-    FactoryId, MechanicId,
-    boundary::{BoundaryExchange, FactoryBoundary},
-    solve::{
-        FactoryFrame, FlowBalance, MechanicSolution, ResourceTransfer, SolveResult, SolveSnapshot,
-        SolveStatus,
-    },
+use metatorio_factorio_output::{
+    BoundaryExchange, Factory, FactoryId, FlowBalance, MechanicId, MechanicSolution,
+    ResourceTransfer, Settlement, Solution,
 };
+#[cfg(test)]
+use metatorio_runtime::FactoryFrame;
+#[cfg(test)]
+mod fixtures;
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
 
 use crate::{
     ExtractError, FluidFuelGroup, FluidPortRegistry,
     extract::{
-        check_profile_recipes, expanded_rows,
+        expanded_rows,
         fuel::{FluidDraws, absorbed_transfers, within},
         physical_rows,
     },
@@ -179,15 +175,10 @@ impl ProductionRow<'_> {
 /// Borrow the same solve, prototypes and surface throughout planning.
 /// No belt, machine rounding, storage or shared-network decisions here.
 pub struct ProductionDemand<'a> {
-    label: &'a str,
-    pub(crate) factory: &'a FactoryFrame,
-    pub(crate) status: &'a SolveStatus,
-    pub(crate) store: &'a PrototypeStore,
+    pub(crate) delivery: Arc<Solution<'a>>,
     pub(crate) registry: &'a FluidPortRegistry,
-    pub(crate) game: &'a GameState,
-    pub(crate) balances: &'a [FlowBalance],
-    transfers: Option<&'a [ResourceTransfer]>,
-    settlement: Arc<FactoryBoundary>,
+    #[cfg(test)]
+    fixture: Option<&'a FactoryFrame>,
     fluid_groups: Vec<FluidFuelGroup>,
     rows: Vec<ProductionRow<'a>>,
     pub(crate) inferred_fuels: Vec<(String, f64)>,
@@ -238,112 +229,51 @@ pub struct BoundaryFlow {
 }
 
 impl<'a> ProductionDemand<'a> {
-    /// Keep installed prototypes, the immutable input frame and the game label
-    /// together. The label belongs to the snapshot, outside the numeric model.
-    pub fn from_snapshot(
-        snapshot: &'a SolveSnapshot,
-        result: &'a SolveResult,
+    /// Consume a complete solve with its own world-independent operating
+    /// point. The same settlement and workload audit serve every proposal.
+    pub fn from_solution(
+        solution: Solution<'a>,
         registry: &'a FluidPortRegistry,
-        game: &'a GameState,
     ) -> Result<Self, ExtractError> {
-        if result.project != snapshot.project
-            || result.revision != snapshot.revision
-            || result.report.context_generation != Some(snapshot.context_generation)
-            || result.report.accessibility_epoch != snapshot.accessibility_epoch
-        {
-            return Err(ExtractError::TargetBalance(
-                "求解结果与工厂快照的项目、版本或数据目录不符。".into(),
-            ));
-        }
-        let mut demand =
-            Self::from_result(snapshot.frame(), result, &snapshot.store, registry, game)?;
-        demand.label = snapshot.name();
-        Ok(demand)
-    }
-
-    /// For a standalone numerical frame, keep the exact transfer witness for
-    /// every candidate site, including steps with zero net intermediate flow.
-    pub fn from_result(
-        factory: &'a FactoryFrame,
-        result: &'a SolveResult,
-        store: &'a PrototypeStore,
-        registry: &'a FluidPortRegistry,
-        game: &'a GameState,
-    ) -> Result<Self, ExtractError> {
-        Self::read(factory, &result.status, Some(result), store, registry, game)
-    }
-
-    /// Only for hand-written test fixtures, which lack a solve report.
-    #[cfg(test)]
-    pub(crate) fn extract(
-        factory: &'a FactoryFrame,
-        status: &'a SolveStatus,
-        store: &'a PrototypeStore,
-        registry: &'a FluidPortRegistry,
-        game: &'a GameState,
-    ) -> Result<Self, ExtractError> {
-        Self::read(factory, status, None, store, registry, game)
+        Self::read(
+            solution,
+            registry,
+            #[cfg(test)]
+            None,
+        )
     }
 
     fn read(
-        factory: &'a FactoryFrame,
-        status: &'a SolveStatus,
-        result: Option<&'a SolveResult>,
-        store: &'a PrototypeStore,
+        delivery: Solution<'a>,
         registry: &'a FluidPortRegistry,
-        game: &'a GameState,
+        #[cfg(test)] fixture: Option<&'a FactoryFrame>,
     ) -> Result<Self, ExtractError> {
-        check_profile_recipes(factory, store, registry)?;
-        let SolveStatus::Solved {
-            mechanics, flows, ..
-        } = status
-        else {
-            return Err(ExtractError::NotSolved(format!("{status:?}")));
-        };
-        let settlement = result
-            .map(|solved| FactoryBoundary::from_result(factory, solved, store))
-            .transpose()
-            .map_err(ExtractError::TargetBalance)?;
-        let transfers = result.map(|r| r.report.transfers.as_slice());
-        let ctx = Context::new(store, game);
-        let rows = expanded_rows(factory, mechanics, &ctx)?;
-        let unplaced_heat = Self::cooling_watts(&rows, flows, transfers)?;
-        let mut active = physical_rows(
-            rows,
-            factory,
-            flows,
-            settlement.as_ref().zip(transfers),
-            &ctx,
-        )?;
+        registry
+            .check_profile(Some(delivery.store))
+            .map_err(ExtractError::Mechanic)?;
+        let ctx = Context::new(delivery.store, delivery.game);
+        let rows = expanded_rows(&delivery, &ctx)?;
+        let witness = Some((&delivery.settlement, delivery.transfers));
+        #[cfg(test)]
+        let witness = witness.filter(|_| fixture.is_none());
+        let unplaced_heat = Self::cooling_watts(&rows, delivery.balances, witness.map(|(_, t)| t))?;
+        let mut active = physical_rows(rows, &delivery.factory, delivery.balances, witness, &ctx)?;
         for row in &mut active.rows {
             row.finish()?;
         }
-        let settlement = if let Some(complete) = settlement {
-            complete
-        } else {
-            // A hand-written witness may omit the physical balance of an
-            // expression member. Never substitute a port for a missing trade.
-            let mut net = HashMap::<&DualVar, CompensatedSum>::new();
-            if !factory.target_expressions.is_empty() {
-                for row in active.rows.iter().filter(|row| !row.allocated()) {
-                    for (flow, rate) in row.ports() {
-                        net.entry(flow).or_default().add(rate);
-                    }
-                }
-            }
-            FactoryBoundary::from_status(factory, flows, |flow| net.get(flow).map(|s| s.value()))
-                .map_err(ExtractError::TargetBalance)?
+        #[cfg(test)]
+        let delivery = match fixture {
+            Some(frame) => Solution {
+                settlement: fixtures::incomplete(frame, delivery.balances, &active.rows)?,
+                ..delivery
+            },
+            None => delivery,
         };
         let demand = Self {
-            label: "Unnamed factory",
-            factory,
-            status,
-            store,
+            delivery: Arc::new(delivery),
             registry,
-            game,
-            balances: flows,
-            transfers,
-            settlement: Arc::new(settlement),
+            #[cfg(test)]
+            fixture,
             fluid_groups: active.fluid_groups,
             rows: active.rows,
             inferred_fuels: active.inferred_fuels,
@@ -367,11 +297,11 @@ impl<'a> ProductionDemand<'a> {
     /// Signed physical rates, including non-material targets and the net
     /// values selected for expression terms, in document order.
     pub fn goals(&self) -> impl Iterator<Item = (&DualVar, f64)> {
-        self.settlement.goals()
+        self.delivery.settlement.goals()
     }
 
-    pub fn settlement(&self) -> &FactoryBoundary {
-        &self.settlement
+    pub fn settlement(&self) -> &Settlement {
+        &self.delivery.settlement
     }
 
     pub fn fuel_assignments(&self) -> &[FuelAssignment] {
@@ -399,7 +329,7 @@ impl<'a> ProductionDemand<'a> {
             {
                 continue;
             }
-            if self.transfers.is_none()
+            if self.transfers().is_none()
                 && group.inlets.values().any(|inlet| inlet.sources.len() > 1)
             {
                 return Err(ExtractError::Fuel(
@@ -438,15 +368,10 @@ impl<'a> ProductionDemand<'a> {
         // Only a checked alternative needs its own mutable port data.
         // The frame, solutions and settlement remain shared with the root.
         let mut resolved = Self {
-            label: self.label,
-            factory: self.factory,
-            status: self.status,
-            store: self.store,
+            delivery: Arc::clone(&self.delivery),
             registry: self.registry,
-            game: self.game,
-            balances: self.balances,
-            transfers: self.transfers,
-            settlement: Arc::clone(&self.settlement),
+            #[cfg(test)]
+            fixture: self.fixture,
             rows: self
                 .rows
                 .iter()
@@ -479,23 +404,27 @@ impl<'a> ProductionDemand<'a> {
     }
 
     pub fn transfers(&self) -> Option<&[ResourceTransfer]> {
-        self.transfers
+        #[cfg(test)]
+        if self.fixture.is_some() {
+            return None;
+        }
+        Some(self.delivery.transfers)
     }
 
     pub fn balances(&self) -> &[FlowBalance] {
-        self.balances
+        self.delivery.balances
     }
 
     pub fn label(&self) -> &str {
-        self.label
+        self.delivery.label
     }
 
-    pub fn factory(&self) -> &FactoryFrame {
-        self.factory
+    pub fn factory(&self) -> &Factory<'a> {
+        &self.delivery.factory
     }
 
     pub fn context(&self) -> Context<'a> {
-        Context::new(self.store, self.game)
+        Context::new(self.delivery.store, self.delivery.game)
     }
 
     pub fn prototypes(&self) -> &FluidPortRegistry {
@@ -515,14 +444,14 @@ impl<'a> ProductionDemand<'a> {
             }
         }
         let mut cut = ProductionBoundary {
-            factory: self.factory.id,
-            planet: self.factory.environment.planet.clone(),
-            surface: self.factory.environment.surface.clone(),
+            factory: self.factory().id,
+            planet: self.factory().environment.planet.clone(),
+            surface: self.factory().environment.surface.clone(),
             onsite: Vec::new(),
             offsite: Vec::new(),
             allocated: Vec::new(),
             fuel_assignments: self.fuel_assignments.clone(),
-            transfers: self.transfers.map(<[_]>::to_vec),
+            transfers: self.transfers().map(<[_]>::to_vec),
             flows: Vec::new(),
         };
         #[derive(Default)]
@@ -561,7 +490,7 @@ impl<'a> ProductionDemand<'a> {
                 id.0
             )));
         }
-        for (flow, port) in self.settlement.ports() {
+        for (flow, port) in self.delivery.settlement.ports() {
             // Include pure purchases, disposals and conversion-only ports
             // even when there is no corresponding physical machine.
             if port.goal.is_some()
@@ -580,7 +509,7 @@ impl<'a> ProductionDemand<'a> {
                     "物理边界速率溢出 {flow:?}"
                 )));
             }
-            let port = self.settlement.get(flow);
+            let port = self.delivery.settlement.get(flow);
             cut.flows.push(BoundaryFlow {
                 flow: flow.clone(),
                 input,
@@ -589,7 +518,7 @@ impl<'a> ProductionDemand<'a> {
                 goal: port.and_then(|p| p.goal),
                 solved: port.and_then(|p| p.solved),
                 exchange: self
-                    .transfers
+                    .transfers()
                     .map(|_| port.and_then(|p| p.exchange).unwrap_or_default()),
             });
         }
@@ -646,7 +575,7 @@ impl ProductionDemand<'_> {
         }
         let mut cooling = CompensatedSum::default();
         for edge in transfers.unwrap_or_default() {
-            // FactoryBoundary has verified direction and the native yield
+            // The settlement has verified direction and the native yield
             // of each column. Never coalesce two endpoint columns first.
             match (&edge.from, &edge.to) {
                 (DualVar::Fluid { name, .. }, _) if edge.released_heat_watts > 0. => {
@@ -711,7 +640,7 @@ impl ProductionDemand<'_> {
     fn reconcile(&self) -> Result<(), ExtractError> {
         use ExtractError::TargetBalance as invalid;
         let mut rates = AIndexMap::<&DualVar, PortBalance>::default();
-        for (flow, port) in self.settlement.ports() {
+        for (flow, port) in self.delivery.settlement.ports() {
             rates.entry(flow).or_default().solved = port.solved;
         }
         for (flow, rate) in self.activities().flat_map(ProductionRow::ports) {
@@ -737,7 +666,7 @@ impl ProductionDemand<'_> {
             )
         };
         let mut absorbed = absorbed_transfers(&self.rows, &self.fuel_assignments);
-        for edge in self.transfers.unwrap_or_default() {
+        for edge in self.transfers().unwrap_or_default() {
             if thermal(&edge.from) || thermal(&edge.to) {
                 let mut amount = edge.amount;
                 if edge.released_heat_watts == 0.
@@ -766,13 +695,13 @@ impl ProductionDemand<'_> {
             }
             match flow {
                 DualVar::Item(_) | DualVar::Electricity => {}
-                _ if self.transfers.is_some() && thermal(flow) => {}
+                _ if self.transfers().is_some() && thermal(flow) => {}
                 _ => continue,
             }
             // Full results already settled the signed order against the
             // actual purchases and disposals. Here only verify that the
             // proposed physical ports reproduce the solver's machine net.
-            if let Some(solved) = b.solved.or(self.transfers.map(|_| 0.))
+            if let Some(solved) = b.solved.or(self.transfers().map(|_| 0.))
                 && !b.agrees(physical, solved)
             {
                 return Err(invalid(format!(
@@ -780,11 +709,10 @@ impl ProductionDemand<'_> {
                 )));
             }
             #[cfg(test)]
-            if self.transfers.is_none() {
+            if let Some(f) = self.fixture {
                 // Geometry-only fixtures can state a purchase price but
                 // lack a receipt. Never use this inference in production.
-                let f = self.factory;
-                let goal = self.settlement.get(flow).and_then(|p| p.goal);
+                let goal = self.delivery.settlement.get(flow).and_then(|p| p.goal);
                 let direct = goal.is_some() && f.targets.iter().any(|t| &t.flow == flow);
                 if b.solved.is_none() && !direct {
                     continue;
@@ -800,7 +728,7 @@ impl ProductionDemand<'_> {
                 if shortfall > eps && (direct || f.strict_source && goal.is_none()) {
                     let prices = sources
                         .get_or_insert_with(|| {
-                            metatorio_runtime::solve::factory_source_prices(self.store, f)
+                            metatorio_runtime::solve::factory_source_prices(self.delivery.store, f)
                         })
                         .as_ref()
                         .map_err(|e| invalid(e.to_string()))?;

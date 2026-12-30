@@ -3,7 +3,7 @@
 //! gross flow, including their individual allocations to each belt.
 use super::*;
 use crate::extract::{Extracted, capacity::Curve};
-use metatorio_runtime::{beacon_strategy::BeaconRow, document::BeaconLayoutStrategy};
+use metatorio_core::beacon::{BeaconLayoutStrategy, BeaconRow};
 
 /// A stacked bank feeds several receivers in bursts. Keep the same
 /// pickup margin used to size its inserters instead of spending every
@@ -24,7 +24,7 @@ fn adjust(b: &mut BranchSpec, curve: &Curve, parts: &Parts<'_>, grow: bool) -> O
     let template = BeaconRow::new(h, g.machine_pitch, g.beacon_size, g.radius, g.dual_sided);
     // Include endpoints in the estimate. Actual bank placement also
     // evaluates the sharing of complete columns with neighbouring banks.
-    let size = |m: usize, geo: metatorio_runtime::beacon_strategy::ResolvedBeaconGeometry| {
+    let size = |m: usize, geo: metatorio_core::beacon::ResolvedBeaconGeometry| {
         let rows = geo.tower_rows(h, m);
         let cols = 1 + i32::from(geo.dual_sided);
         let bottom = ((m as i32 - 1) * geo.machine_pitch + h)

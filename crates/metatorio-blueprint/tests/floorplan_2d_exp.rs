@@ -77,7 +77,7 @@ fn load_store_and_ports() -> (PrototypeStore, FluidPortRegistry) {
     let raw = std::fs::read(&dump_path).expect("读取 data-raw-dump.json 失败");
     let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 JSON 失败");
     let store = PrototypeStore::load(&dump).expect("加载 PrototypeStore 失败");
-    let ports = FluidPortRegistry::from_raw_dump(&dump);
+    let ports = FluidPortRegistry::for_store(&store);
     (store, ports)
 }
 
@@ -224,7 +224,7 @@ fn six_sciences_keep_the_solved_recipe_mix_and_minimal_boundary() {
     let game = snapshot.game_state();
     let options = LayoutOptions::default();
     let render = || {
-        ProductionDemand::from_snapshot(&snapshot, &solve_res, &ports, &game)
+        ProductionDemand::from_solution(snapshot.delivery(&solve_res, &game).unwrap(), &ports)
             .unwrap()
             .build(&options)
             .unwrap()

@@ -143,7 +143,7 @@ pub(crate) struct CraftingEntity {
     result_offset: Option<(f64, f64)>,
 }
 
-pub(crate) use metatorio_runtime::beacon_strategy::layout_footprint as footprint;
+pub(crate) use metatorio_core::beacon::layout_footprint as footprint;
 
 fn flags(r: PrototypeRecord<'_>) -> PlacementFlags {
     r.component::<PlacementFlags>().copied().unwrap_or_default()

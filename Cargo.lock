@@ -3486,10 +3486,28 @@ dependencies = [
  "flate2",
  "metatorio-core",
  "metatorio-data",
+ "metatorio-factorio-output",
  "metatorio-games",
  "metatorio-runtime",
  "metatorio-solver",
  "rayon",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "specta",
+]
+
+[[package]]
+name = "metatorio-blueprint-plugin"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-blueprint",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-runtime",
+ "metatorio-solver",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3514,18 +3532,18 @@ version = "0.1.0"
 dependencies = [
  "ecs-app",
  "metatorio-activity-io",
- "metatorio-blueprint",
+ "metatorio-blueprint-plugin",
  "metatorio-browser",
  "metatorio-dsp",
  "metatorio-dsp-logistics",
  "metatorio-extensions",
  "metatorio-factorio-lua",
+ "metatorio-factorio-network",
  "metatorio-foundry",
  "metatorio-foundry-layout",
  "metatorio-games",
  "metatorio-insights",
  "metatorio-lua",
- "metatorio-network",
  "metatorio-recommend",
  "metatorio-runtime",
 ]
@@ -3577,6 +3595,7 @@ dependencies = [
  "metatorio-ecs",
  "metatorio-games",
  "metatorio-json",
+ "metatorio-network",
  "metatorio-production",
  "metatorio-solver",
  "metatorio-tasks",
@@ -3650,6 +3669,32 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "metatorio-factorio-network"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-network",
+ "metatorio-production",
+ "metatorio-runtime",
+ "metatorio-solver",
+ "serde_json",
+]
+
+[[package]]
+name = "metatorio-factorio-output"
+version = "0.1.0"
+dependencies = [
+ "metatorio-core",
+ "metatorio-data",
+ "schemars 1.2.3",
+ "serde",
+ "specta",
 ]
 
 [[package]]
@@ -3830,14 +3875,8 @@ dependencies = [
 name = "metatorio-network"
 version = "0.1.0"
 dependencies = [
- "ecs-app",
- "metatorio-core",
- "metatorio-data",
- "metatorio-games",
- "metatorio-production",
- "metatorio-runtime",
  "metatorio-solver",
- "serde_json",
+ "metatorio-tasks",
 ]
 
 [[package]]
@@ -3871,6 +3910,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-ecs",
+ "metatorio-factorio-output",
  "metatorio-games",
  "metatorio-json",
  "metatorio-production",
@@ -3896,18 +3936,19 @@ dependencies = [
  "ecs-app",
  "metatorio-activity-io",
  "metatorio-blueprint",
+ "metatorio-blueprint-plugin",
  "metatorio-browser",
  "metatorio-bundle",
  "metatorio-core",
  "metatorio-data",
  "metatorio-extensions",
+ "metatorio-factorio-network",
  "metatorio-foundry",
  "metatorio-game-mcp",
  "metatorio-games",
  "metatorio-icons",
  "metatorio-insights",
  "metatorio-json",
- "metatorio-network",
  "metatorio-recommend",
  "metatorio-runtime",
  "metatorio-solver",

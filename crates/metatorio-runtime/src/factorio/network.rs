@@ -2,8 +2,9 @@
 //! Providers may use the standard material graph or inspect the original
 //! mechanics, qualities, temperatures and prototypes themselves.
 
-use crate::{MechanicId, SolveResult, SolveSnapshot, SolveStatus};
-use metatorio_core::{DualVar, GameState};
+use crate::{MechanicId, SolveSnapshot, SolveStatus};
+use metatorio_core::DualVar;
+pub use metatorio_factorio_output::Solution;
 use metatorio_games::Capability;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -13,14 +14,7 @@ pub struct Network;
 impl Capability for Network {
     const GAME: &'static str = crate::factorio::ID;
     const ID: &'static str = "network";
-    type Provider = dyn Fn(NetworkInput<'_>) -> Result<FactoryClusterReport, String> + Send + Sync;
-}
-
-#[derive(Clone, Copy)]
-pub struct NetworkInput<'a> {
-    pub snapshot: &'a SolveSnapshot,
-    pub solution: &'a SolveResult,
-    pub game: &'a GameState,
+    type Provider = dyn Fn(&Solution<'_>) -> Result<FactoryClusterReport, String> + Send + Sync;
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -95,18 +89,12 @@ impl Network {
         let (solution, game) = snapshot
             .solve_with_environment()
             .map_err(|e| format!("工厂求解失败: {e}"))?;
-        let mechanics = match &solution.status {
-            SolveStatus::Solved { mechanics, .. } => mechanics,
-            SolveStatus::NotSolved { description, .. } => {
-                return Err(format!("工厂未求解成功: {description}"));
-            }
-        };
-        let report = provider(NetworkInput {
-            snapshot,
-            solution: &solution,
-            game: &game,
-        })?;
-        report.validate(mechanics)?;
+        if let SolveStatus::NotSolved { description, .. } = &solution.status {
+            return Err(format!("工厂未求解成功: {description}"));
+        }
+        let solved = snapshot.delivery(&solution, &game)?;
+        let report = provider(&solved)?;
+        report.validate(solved.mechanics())?;
         Ok(report)
     }
 }

@@ -195,40 +195,7 @@ pub enum ProductionStatus<M, F> {
 
 pub type SolveStatus = ProductionStatus<MechanicSolution, DualVar>;
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FuelDraw {
-    /// Enabled item conversion row, including the exact fuel quality.
-    pub source: MechanicId,
-    pub watts: f64,
-    /// Add these totals per second to the nominal preview times activity.
-    /// They belong to the consuming row at its own location, including
-    /// pollutants with a zero nominal balance.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub emission_delta: Vec<(String, f64)>,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MechanicSolution {
-    /// None for a plain compatibility group. In a metered group only these
-    /// draws may have a non-unit multiplier. The remainder burns at 1x.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fuel_draws: Option<Vec<FuelDraw>>,
-    pub mechanic: MechanicId,
-    pub amount: f64,
-    /// 单台实例成本（按设备占地格数计算，尺寸缺失时估算每台 16 格）。
-    pub cost: f64,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ResourceBalance<F> {
-    pub flow: F,
-    pub amount: f64,
-}
-
-pub type FlowBalance = ResourceBalance<DualVar>;
+pub use metatorio_factorio_output::{FlowBalance, FuelDraw, MechanicSolution, ResourceBalance};
 
 /// The result carries its table kind even if both tables use the same ID.
 /// Preserve each model's native flow keys and row details.

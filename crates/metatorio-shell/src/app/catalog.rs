@@ -255,7 +255,7 @@ pub(super) fn blueprint_ports(
     id: &str,
     store: &Arc<PrototypeStore>,
 ) -> Result<metatorio_blueprint::FluidPortRegistry, String> {
-    use metatorio_blueprint::plugin::{Layout, PortSource, resolve_ports};
+    use metatorio_blueprint_plugin::{Layout, PortSource, resolve_ports};
     // Resolve the service before opening a file or building a physical index.
     state.games()?.alternatives::<Layout>()?;
     let slot = Slot::for_store(state, id, store)?;

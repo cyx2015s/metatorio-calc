@@ -1,6 +1,6 @@
 //! The catalog owns immutable port geometry. A workspace backed by a file
 //! must also check the file's current identity, even on a warm cache hit.
-use crate::FluidPortRegistry;
+use metatorio_blueprint::FluidPortRegistry;
 use metatorio_data::{dump, profile, store::PrototypeStore};
 /// An optional disk binding captured with the exact catalog instance.
 /// `installed` must be absent if the host has replaced the store under

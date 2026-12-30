@@ -7,7 +7,7 @@ use metatorio_data::{
     EntityComponent, RecipeComponent,
     store::{PrototypeGroup, PrototypeStore},
 };
-use metatorio_runtime::FactoryEnvironment;
+use metatorio_factorio_output::FactoryEnvironment;
 
 use crate::{Blueprint, FactoryPlan};
 

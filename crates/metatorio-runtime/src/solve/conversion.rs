@@ -11,18 +11,7 @@ use metatorio_data::{
 use metatorio_solver::{AIndexMap, IndexKey, Sparse};
 use std::collections::{BTreeMap, HashMap};
 
-/// A nonzero transfer of one resource into another at the same site.
-/// Amounts use the native per-second balance units, independent of the
-/// scaling chosen for LP columns. Cooling can additionally release heat.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ResourceTransfer {
-    pub location: Option<Location>,
-    pub from: DualVar,
-    pub to: DualVar,
-    pub amount: f64,
-    pub released_heat_watts: f64,
-}
+pub use metatorio_factorio_output::ResourceTransfer;
 
 /// A real transfer always has a column at both ends, even when the
 /// intermediate grade nets to zero. Use those observed grades to check
@@ -58,7 +47,7 @@ pub(crate) fn check_factory_transfers(
     for edge in transfers {
         if !observed(&edge.from)
             || !observed(&edge.to)
-            || !edge.valid_at_factory(prototype, &grades)
+            || !valid_at_factory(edge, prototype, &grades)
         {
             return Err(format!("普通工厂的资源转换无效 {edge:?}"));
         }
@@ -66,75 +55,73 @@ pub(crate) fn check_factory_transfers(
     Ok(())
 }
 
-impl ResourceTransfer {
-    /// Check one activated column without rebuilding the site's entire
-    /// graph. A mixture of endpoints must carry two independent receipts.
-    fn valid_at_factory(
-        &self,
-        prototype: &PrototypeStore,
-        grades: &HashMap<&str, Vec<Temperature>>,
-    ) -> bool {
-        use DualVar::*;
-        let watts = self.released_heat_watts;
-        if self.location.is_some()
-            || self.from == self.to
-            || !self.amount.is_finite()
-            || self.amount <= 0.
-            || !watts.is_finite()
-            || watts < 0.
-        {
-            return false;
-        }
-        match (&self.from, &self.to) {
-            (
-                Fluid {
-                    name,
-                    temperature: a,
-                },
-                Fluid {
-                    name: other,
-                    temperature: b,
-                },
-            ) => {
-                if name != other || a[0] > a[1] || b[0] > b[1] {
-                    return false;
-                }
-                if watts == 0. && b[0] <= a[0] && a[1] <= b[1] {
-                    return true;
-                }
-                if a[0] != a[1] {
-                    return false;
-                }
-                let Some(fluid) = prototype
-                    .get(PrototypeGroup::Fluid, name)
-                    .and_then(|r| r.component::<FluidComponent>())
-                else {
-                    return false;
-                };
-                let capacity = fluid.heat_capacity().amount;
-                let fixed = &grades[name.as_str()];
-                // Origins::diagnostics multiplies this same native yield by
-                // the same unscaled activity. No feasibility tolerance or
-                // division by a tiny rate belongs in this identity.
-                let matches = |delta: f64| capacity * delta * self.amount == watts;
-                if b[0] == b[1] {
-                    let index = fixed.partition_point(|&t| t <= b[0]);
-                    fixed.get(index) == Some(&a[0]) && matches(a[0].degrees() - b[0].degrees())
-                } else {
-                    let mut found = false;
-                    cooling_steps(fixed, *b, Some(fluid), capacity, |point, delta| {
-                        found |= point == a[0] && matches(delta);
-                    });
-                    found
-                }
+/// Check one activated column without rebuilding the site's entire
+/// graph. A mixture of endpoints must carry two independent receipts.
+fn valid_at_factory(
+    edge: &ResourceTransfer,
+    prototype: &PrototypeStore,
+    grades: &HashMap<&str, Vec<Temperature>>,
+) -> bool {
+    use DualVar::*;
+    let watts = edge.released_heat_watts;
+    if edge.location.is_some()
+        || edge.from == edge.to
+        || !edge.amount.is_finite()
+        || edge.amount <= 0.
+        || !watts.is_finite()
+        || watts < 0.
+    {
+        return false;
+    }
+    match (&edge.from, &edge.to) {
+        (
+            Fluid {
+                name,
+                temperature: a,
+            },
+            Fluid {
+                name: other,
+                temperature: b,
+            },
+        ) => {
+            if name != other || a[0] > a[1] || b[0] > b[1] {
+                return false;
             }
-            _ if watts != 0. => false,
-            (HeatSupply, Heat | HeatAt { .. }) | (HeatAt { .. }, Heat) => true,
-            (HeatAt { temperature: a }, HeatAt { temperature: b }) => a.0 > b.0,
-            (FluidHeat { filter: a }, FluidHeat { filter: b })
-            | (FluidFuel { filter: a }, FluidFuel { filter: b }) => !a.is_empty() && b.is_empty(),
-            _ => self.from.supplies_burner(&self.to),
+            if watts == 0. && b[0] <= a[0] && a[1] <= b[1] {
+                return true;
+            }
+            if a[0] != a[1] {
+                return false;
+            }
+            let Some(fluid) = prototype
+                .get(PrototypeGroup::Fluid, name)
+                .and_then(|r| r.component::<FluidComponent>())
+            else {
+                return false;
+            };
+            let capacity = fluid.heat_capacity().amount;
+            let fixed = &grades[name.as_str()];
+            // Origins::diagnostics multiplies this same native yield by
+            // the same unscaled activity. No feasibility tolerance or
+            // division by a tiny rate belongs in this identity.
+            let matches = |delta: f64| capacity * delta * edge.amount == watts;
+            if b[0] == b[1] {
+                let index = fixed.partition_point(|&t| t <= b[0]);
+                fixed.get(index) == Some(&a[0]) && matches(a[0].degrees() - b[0].degrees())
+            } else {
+                let mut found = false;
+                cooling_steps(fixed, *b, Some(fluid), capacity, |point, delta| {
+                    found |= point == a[0] && matches(delta);
+                });
+                found
+            }
         }
+        _ if watts != 0. => false,
+        (HeatSupply, Heat | HeatAt { .. }) | (HeatAt { .. }, Heat) => true,
+        (HeatAt { temperature: a }, HeatAt { temperature: b }) => a.0 > b.0,
+        (FluidHeat { filter: a }, FluidHeat { filter: b })
+        | (FluidFuel { filter: a }, FluidFuel { filter: b }) => !a.is_empty() && b.is_empty(),
+        _ => edge.from.supplies_burner(&edge.to),
     }
 }
 

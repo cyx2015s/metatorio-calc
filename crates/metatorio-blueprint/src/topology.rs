@@ -103,7 +103,7 @@ impl<'a> Geometry<'a> {
         ports: &FluidPortRegistry,
         catalog: Option<&metatorio_data::store::PrototypeStore>,
     ) -> (Self, Vec<String>) {
-        use metatorio_runtime::beacon_strategy::supported_layout_size;
+        use metatorio_core::beacon::supported_layout_size;
         let mut geometry = Self::new_opt(plan, options);
         let mut issues = Vec::new();
         let spec = options.effective_belt_spec();

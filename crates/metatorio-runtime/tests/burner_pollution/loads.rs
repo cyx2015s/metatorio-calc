@@ -2,8 +2,7 @@
 //! what a non-strict LP bought. Metered activity must match the LP before that
 //! substitution, including the split into positive and negative columns.
 use super::*;
-use metatorio_core::{Context, FusionReactorMechanic};
-use metatorio_runtime::analysis::SolvedLoads;
+use metatorio_core::FusionReactorMechanic;
 
 fn joint(min: f64, other: impl IntoIterator<Item = Measure>) -> Budget {
     let mut metric = linear(Measure::Supply(item(CARBON)), 1.);
@@ -55,12 +54,8 @@ fn audit(
         }
     }
 
-    SolvedLoads::new(
-        snap.frame(),
-        &result.status,
-        Context::new(&snap.store, &game),
-    )
-    .check(&[], |flow| {
+    let answer = snap.delivery(&result, &game)?;
+    answer.factory.loads.check(&[], &mut |flow| {
         if flow == &item(CARBON) {
             Some(carbon)
         } else if flow == &item("wood") {

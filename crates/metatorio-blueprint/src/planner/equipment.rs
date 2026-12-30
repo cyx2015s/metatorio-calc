@@ -1,7 +1,7 @@
 //! Two replaceable layouts for non-recipe installations. These policies
 //! choose rows and whole-device counts; the solve specifies neither.
 
-use metatorio_runtime::MechanicId;
+use metatorio_factorio_output::MechanicId;
 use std::collections::{HashMap, HashSet};
 
 use metatorio_core::{NORMAL_QUALITY, mechanic::MechanicKind};
@@ -224,7 +224,7 @@ fn strip(
     let mut blueprint = Blueprint::new(&plan.name, None, vec![]);
     blueprint.entities = grid.entities;
     if electric {
-        wire(&mut blueprint, plan, options, source.store, vec![])?;
+        wire(&mut blueprint, plan, options, source.delivery.store, vec![])?;
     }
     Ok((blueprint, placements))
 }
@@ -433,7 +433,7 @@ pub(super) fn assess(demand: &ProductionDemand<'_>, c: &mut Proposal<'_>) -> Res
     for a in &c.plan.installations {
         let row = rows.get(&a.mechanic).ok_or("缺少原始活动")?;
         let name = &a.devices.first().ok_or("缺少主体设备")?.entity.id;
-        let rec = demand.store.entity(name).ok_or("缺少设备原型")?;
+        let rec = demand.delivery.store.entity(name).ok_or("缺少设备原型")?;
         let drain = |s: &metatorio_data::types::ElectricEnergySource| {
             s.drain.is_some_and(|d| d.amount != 0.)
         };
@@ -465,6 +465,7 @@ pub(super) fn assess(demand: &ProductionDemand<'_>, c: &mut Proposal<'_>) -> Res
                 }
                 if let Some(battery) = a.devices.get(1) {
                     let storage = demand
+                        .delivery
                         .store
                         .entity(&battery.entity.id)
                         .and_then(|r| r.component::<AccumulatorComponent>())

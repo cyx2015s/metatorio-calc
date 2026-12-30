@@ -7,7 +7,8 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["logistics"]
+default = ["logistics", "tools"]
+tools = ["metatorio-dsp/tools", "metatorio-dsp-logistics?/tools"]
 logistics = ["dep:metatorio-dsp-logistics"]
 custom-protocol = ["tauri/custom-protocol"]
 
@@ -16,8 +17,8 @@ tauri-build = "2"
 
 [dependencies]
 ecs-app.workspace = true
-metatorio-dsp = { path = "../../crates/metatorio-dsp" }
-metatorio-dsp-logistics = { path = "../../crates/metatorio-dsp-logistics", optional = true }
+metatorio-dsp = { path = "../../crates/metatorio-dsp", default-features = false, features = ["highs", "installation"] }
+metatorio-dsp-logistics = { path = "../../crates/metatorio-dsp-logistics", default-features = false, optional = true }
 metatorio-games.workspace = true
 metatorio-game-tauri = { path = "../../crates/metatorio-game-tauri" }
 tauri = "2"

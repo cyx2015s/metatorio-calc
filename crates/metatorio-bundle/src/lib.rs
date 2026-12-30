@@ -54,7 +54,7 @@ pub fn bundled_games(app: &mut App) {
     #[cfg(feature = "factorio")]
     metatorio_runtime::factorio::install(app);
     #[cfg(feature = "network")]
-    metatorio_network::install(app);
+    metatorio_factorio_network::install(app);
     #[cfg(feature = "browser")]
     metatorio_browser::install(app);
     #[cfg(feature = "recommend")]
@@ -62,7 +62,7 @@ pub fn bundled_games(app: &mut App) {
     #[cfg(feature = "insights")]
     metatorio_insights::review::install(app);
     #[cfg(feature = "blueprint")]
-    metatorio_blueprint::plugin::install(app);
+    metatorio_blueprint_plugin::install(app);
     #[cfg(feature = "foundry")]
     metatorio_foundry::install(app);
     #[cfg(feature = "foundry-layout")]

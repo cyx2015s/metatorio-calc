@@ -1065,9 +1065,10 @@ const DEFAULT_DUMP: &str = concat!(
 #[cfg(test)]
 fn load_store_and_ports() -> (PrototypeStore, FluidPortRegistry) {
     let raw = std::fs::read(DEFAULT_DUMP).expect("failed to read assets/data-raw-dump.json");
-    let dump: serde_json::Value = serde_json::from_slice(&raw).expect("failed to parse dump JSON");
-    let ports = FluidPortRegistry::from_raw_dump(&dump);
-    let store = PrototypeStore::load(&dump).expect("failed to load PrototypeStore");
+    let store = metatorio_data::dump::parse(&raw)
+        .expect("failed to load PrototypeStore")
+        .store;
+    let ports = FluidPortRegistry::for_store(&store);
     (store, ports)
 }
 
@@ -2826,10 +2827,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
     if baseline.as_ref().is_some_and(|b| b.matrix != matrix) {
         return Err("cannot compare different matrices or prototype dumps".into());
     }
-    let dump = serde_json::from_str(&raw)?;
+    let metatorio_data::dump::Parsed { dump, store, .. } =
+        metatorio_data::dump::parse(raw.as_bytes())?;
     drop(raw);
-    let store = PrototypeStore::load(&dump)?;
-    let fluid_ports = FluidPortRegistry::from_raw_dump(&dump);
+    let fluid_ports = FluidPortRegistry::for_store(&store);
     let catalog = LogisticsCatalog::from_store(&store, &fluid_ports, None);
     let roboport = suite_options
         .roboport

@@ -51,10 +51,10 @@ impl Temperatures {
                 None => {
                     port.solved.is_some_and(|rate| rate < 0.)
                         && demand
-                            .factory
-                            .external_inputs
+                            .factory()
+                            .sources
                             .iter()
-                            .any(|s| s.flow == *flow)
+                            .any(|(source, _)| *source == flow)
                 }
                 #[cfg(not(test))]
                 None => {

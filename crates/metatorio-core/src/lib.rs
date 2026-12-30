@@ -9,6 +9,7 @@
 //! - **纯数据与确定性**：无全局状态、无 I/O 副作用，所有逻辑均基于不可变的 [`Context`] 原型上下文计算。
 
 pub mod accessibility;
+pub mod beacon;
 pub mod context;
 pub mod dual_var;
 pub mod energy;

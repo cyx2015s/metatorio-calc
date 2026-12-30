@@ -174,34 +174,22 @@ pub struct LogisticsCatalog {
 }
 
 impl LogisticsCatalog {
-    /// Bind a fresh registry and the equipment menu to the very same factory.
-    /// A manual selection can bypass equipment filters, never research bonuses.
-    pub fn for_factory(
-        snapshot: &metatorio_runtime::SolveSnapshot,
+    /// Bind equipment and bonuses to one captured installation. A manual
+    /// choice bypasses equipment filters, never the research bonuses.
+    /// Omit the site only when the caller allows all surface conditions.
+    pub fn for_site(
+        store: &PrototypeStore,
+        access: &Accessibility,
+        site: Option<&metatorio_factorio_output::FactoryEnvironment>,
         ports: &mut FluidPortRegistry,
         manual: bool,
     ) -> Self {
-        Self::for_settings(snapshot, &snapshot.frame().environment, ports, manual)
-    }
-
-    /// The equipment menu needs the factory environment and effective research,
-    /// not its production rows. Both inputs must come from the same read frame.
-    pub fn for_settings(
-        snapshot: &metatorio_runtime::ProjectSnapshot,
-        settings: &metatorio_runtime::FactoryEnvironment,
-        ports: &mut FluidPortRegistry,
-        manual: bool,
-    ) -> Self {
-        let access = snapshot.resolve_accessibility();
-        let store = &snapshot.store;
         if manual {
             ports.restrict_logistics(store, access, true);
             return Self::from_store_with_equipment(store, ports, Some(access), true);
         }
         let mut placeable = placeable_entities(store, Some(access));
-        if !snapshot.selected.planning.ignore_surface_conditions
-            && let Some(surface) = crate::surface::Surface::of(store, settings)
-        {
+        if let Some(surface) = site.and_then(|s| crate::surface::Surface::of(store, s)) {
             placeable.retain(|name| surface.allows(name));
         }
         ports.restrict_placements(store, access, false, &placeable);

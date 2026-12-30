@@ -66,6 +66,44 @@ fn activate(s: &Session) -> Session {
     edit(s, json!({"mode":"extra","agent":"5","belt":"3"})).unwrap()
 }
 
+#[cfg(all(feature = "highs", feature = "tools"))]
+#[test]
+fn network_preserves_coating_between_the_sprayer_and_the_assembler() {
+    let report = activate(&order())
+        .run(
+            Some("network"),
+            Some("louvain"),
+            r#"{"automatic":true,"method":"columns"}"#,
+        )
+        .unwrap()
+        .result;
+    let lines = report["plan"]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    let line = |machine: i32| {
+        let index = lines
+            .iter()
+            .position(|row| row["candidate"]["process"]["machine"] == machine)
+            .unwrap();
+        json!({"line": index})
+    };
+    let (sprayer, assembler) = (line(4), line(6));
+    assert_eq!(report["line_zones"], json!([0, 0]));
+    let routes = report["shipments"].as_array().unwrap();
+    assert_eq!(routes.len(), 4); // raw feed, agent, coated feed and delivered product
+    for (from, to, points) in [
+        (json!("purchase"), sprayer.clone(), 0),
+        (sprayer, assembler, 4),
+    ] {
+        let route = routes
+            .iter()
+            .find(|r| r["material"] == json!({"item":1, "points":points}))
+            .unwrap();
+        assert_eq!(route["from"], from);
+        assert_eq!(route["to"], to);
+        assert!((route["per_second"].as_f64().unwrap() - 4.).abs() < 1e-8);
+    }
+}
+
 #[cfg(feature = "highs")]
 #[test]
 fn delivery_reuses_the_same_optional_editor_and_keeps_the_plan_without_it() {

@@ -13,7 +13,7 @@ mod quotes;
 use crate::flow::FlowKey as Key;
 pub use crate::flow::Resource;
 pub use linear::{LinearIndicator, LinearTerm, Measure};
-pub use loads::{EquipmentDelta, SolvedLoads};
+pub(crate) use loads::SolvedLoads;
 pub use metrics::{Budget, Indicator};
 pub(crate) use metrics::{solve_candidate_budgets, solve_factory_budgets, solve_universe_budgets};
 pub use pricing::{

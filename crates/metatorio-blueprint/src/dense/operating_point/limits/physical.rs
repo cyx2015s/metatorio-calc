@@ -334,7 +334,11 @@ fn snapshot_carries_the_label_separately_and_rejects_a_mismatched_solve() {
     );
     let (game, solved, snapshot) = solve(&input);
     let demand = ProductionDemand::from_snapshot(&snapshot, &solved, ports, &game).unwrap();
-    assert!(std::ptr::eq(demand.factory(), snapshot.frame()));
+    assert!(std::ptr::eq(
+        demand.factory().environment,
+        &snapshot.frame().environment
+    ));
+    assert_eq!(demand.factory().id, snapshot.frame().id);
     let [inactive, solar] = snapshot.frame().mechanics.as_slice() else {
         panic!()
     };
@@ -357,6 +361,7 @@ fn snapshot_carries_the_label_separately_and_rejects_a_mismatched_solve() {
             .name,
         input.name
     );
+    drop(demand);
     let reject = |mismatch: SolveResult| {
         assert!(ProductionDemand::from_snapshot(&snapshot, &mismatch, ports, &game).is_err());
     };
@@ -388,6 +393,7 @@ fn every_placement_has_one_real_active_origin() {
     assert!(d.boundary([MechanicId(5), MechanicId(5)]).is_err());
     assert!(d.boundary([MechanicId(3)]).is_err());
     assert_eq!(d.boundary([]).unwrap().offsite, [MechanicId(5)]);
+    drop(d);
     let mut status = solved.status.clone();
     let SolveStatus::Solved { mechanics, .. } = &mut status else {
         panic!()
@@ -590,6 +596,7 @@ fn a_grade_with_zero_net_flow_keeps_both_transfers_and_neither_is_a_pipe() {
         .unwrap();
     assert!((inlet.exchange.unwrap().purchase - 30.).abs() < 1e-8);
     assert_eq!(demand.boundary([]).unwrap().transfers, cut.transfers);
+    drop((demand, original));
 
     // Do not let the aggregate heat difference mask an incorrect quantity
     // at an intermediate grade or an edge borrowed from another location.
@@ -747,6 +754,7 @@ fn physical_steam_and_a_heat_goal_share_one_conversion_without_a_phantom_inlet()
     assert!((plan.offsite[0].amount - 1.).abs() < 1e-9);
     assert_eq!(plan.external_fluids.len(), 1);
     assert!((plan.external_fluids[0].1 - 4.).abs() < 1e-9);
+    drop((d, full));
     let mut stale = solved.status;
     let SolveStatus::Solved { mechanics, .. } = &mut stale else {
         panic!()
@@ -1051,10 +1059,9 @@ fn closed_electric_balance_keeps_offsite_solar_and_storage_obligations() {
         recipe: id("iron-gear-wheel"),
         amount: 0.2,
     };
-    let original = super::super::SolvedLoads::new(snapshot.frame(), &solved.status, site.context());
     assert!(
         material
-            .check_loads(&site, &original, &[delta])
+            .check_loads(&site, &[delta])
             .unwrap_err()
             .contains("电力")
     );

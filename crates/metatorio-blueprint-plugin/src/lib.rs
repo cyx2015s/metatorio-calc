@@ -6,8 +6,8 @@ pub use report::*;
 mod ports;
 pub use ports::{PortSource, resolve_ports};
 
-use crate::{Planner, PlannerInfo};
 use ecs_app::App;
+use metatorio_blueprint::{Planner, PlannerInfo};
 use metatorio_games::{Capability, Games, Operation, Provider, Selected, Service};
 use metatorio_runtime::{analysis::AnalysisScope, factorio::Project};
 use std::sync::Arc;
@@ -86,7 +86,7 @@ pub fn install_automatic(app: &mut App) {
 pub fn install(app: &mut App) {
     install_service(app);
     install_automatic(app);
-    for planner in crate::standard_planners() {
+    for planner in metatorio_blueprint::standard_planners() {
         register(app, planner);
     }
 }

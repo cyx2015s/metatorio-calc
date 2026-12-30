@@ -136,7 +136,7 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
         "booster"
     );
     let store = PrototypeStore::load(&dump).unwrap();
-    let mut ports = FluidPortRegistry::from_raw_dump(&dump);
+    let mut ports = FluidPortRegistry::for_store(&store);
     drop(dump);
     let reactor = "advanced-bio-reactor-mk01-turd1";
     assert!(store.entity("bio-reactor-mk01").is_none());
@@ -252,7 +252,9 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
         near(balance(&item(line.input.0)), -line.input.1);
         near(balance(&line.utility.0), -line.utility.1);
         near(balance(&item(line.product.0)), line.product.1);
-        let demand = ProductionDemand::from_snapshot(&snapshot, &result, &ports, &game).unwrap();
+        let demand =
+            ProductionDemand::from_solution(snapshot.delivery(&result, &game).unwrap(), &ports)
+                .unwrap();
         let plan = demand.production_plan(&options).unwrap();
         line.check_plan(&plan, store);
         let built = demand.build(&options).unwrap();

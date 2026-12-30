@@ -14,7 +14,7 @@ mod utility;
 use crate::extract::fuel::FluidDraws;
 use std::sync::Arc;
 
-use metatorio_runtime::{MechanicId, analysis::SolvedLoads};
+use metatorio_factorio_output::MechanicId;
 use serde::Serialize;
 
 use crate::{Blueprint, FactoryPlan, LayoutOptions, LayoutReport, ProductionDemand, dense};
@@ -147,7 +147,7 @@ impl<'a> Proposal<'a> {
             return Err("外部物料布局须保留原始覆盖，不能声明未核对的信标倍率。".into());
         }
         let plan = source.material_plan(options).map_err(|e| e.to_string())?;
-        Ok(Self::placed(source, blueprint, plan, layout))
+        Ok(Self::capture(source, blueprint, plan, layout))
     }
 
     /// Place independent equipment using a different arrangement and, for
@@ -193,17 +193,7 @@ impl<'a> Proposal<'a> {
             routed_candidates: 1,
             ..Default::default()
         };
-        Self::placed(source, blueprint, plan, layout)
-    }
-
-    fn placed(
-        source: &'a ProductionDemand<'_>,
-        blueprint: Blueprint,
-        plan: FactoryPlan,
-        layout: LayoutReport,
-    ) -> Self {
-        let loads = SolvedLoads::new(source.factory, source.status, source.context());
-        Self::capture(source, blueprint, plan, layout, &loads)
+        Self::capture(source, blueprint, plan, layout)
     }
 
     pub(crate) fn capture(
@@ -211,12 +201,11 @@ impl<'a> Proposal<'a> {
         blueprint: Blueprint,
         mut plan: FactoryPlan,
         layout: LayoutReport,
-        loads: &SolvedLoads<'_>,
     ) -> Self {
         let result = if layout.beacon_adjustments.is_empty() {
-            plan.check_loads(source, loads, &[])
+            plan.check_loads(source, &[])
         } else {
-            dense::operating_point::check(source, loads, &plan, &layout)
+            dense::operating_point::check(source, &plan, &layout)
         };
         if let Err(reason) = result {
             plan.unverified_production

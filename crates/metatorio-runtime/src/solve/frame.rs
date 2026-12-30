@@ -64,13 +64,7 @@ impl<I: Default, S: Default, M, F> Default for ProductionFrame<I, S, M, F> {
     }
 }
 
-/// Physical inputs of an ordinary factory. File-only legacy preferences
-/// are neither ECS environment data nor part of a numerical cache key.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FactoryEnvironment {
-    pub planet: Option<String>,
-    pub surface: Option<String>,
-}
+pub use metatorio_factorio_output::FactoryEnvironment;
 
 /// Physical sites that still exist at replay even though their establishing
 /// rows need not appear among the columns being priced (e.g. disabled rows).

@@ -13,7 +13,7 @@ use metatorio_core::{
     Context, DualVar, Fuel, IdWithQuality,
     mechanic::{MechanicComponents, MechanicKind},
 };
-use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
+use metatorio_factorio_output::{Factory, FlowBalance};
 
 use super::ExtractError;
 
@@ -179,7 +179,7 @@ pub(super) fn check_recipe(
 
 pub(super) fn assign(
     rows: &mut [ActiveRow<'_>],
-    factory: &FactoryFrame,
+    factory: &Factory<'_>,
     balances: &[FlowBalance],
     ctx: &Context<'_>,
     assignments: &mut Vec<FuelAssignment>,

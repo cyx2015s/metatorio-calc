@@ -1,7 +1,7 @@
 //! 真实生产场景下的工厂流图聚类与节点分裂实测。
 //!
 //! 运行命令：
-//! `cargo test --release -p metatorio-network --no-default-features --features highs --test cluster_exp -- --nocapture`
+//! `cargo test --release -p metatorio-factorio-network --no-default-features --features highs --test cluster_exp -- --nocapture`
 
 #![cfg(feature = "highs")]
 
@@ -10,8 +10,9 @@ use std::time::Instant;
 
 use metatorio_core::{Accessible, DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_factorio_network::extract_factory_graph;
 use metatorio_network::{
-    NodePlacement, SplitCostConfig, extract_factory_graph, fafp_ns_partition, louvain_baseline,
+    NodePlacement, Role, SplitCostConfig, fafp_ns_partition, louvain_baseline,
 };
 use metatorio_runtime::document::{
     AppDocument, ExternalInput, FactoryDocument, FactorySettings, FlowTarget, PlanningPreferences,
@@ -236,12 +237,9 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         .resolve()
         .unwrap();
     let game = snapshot.game_state();
-    let g = extract_factory_graph(&snapshot, &res, &game, 45.0).expect("流图抽取失败");
-    let internal_count = g
-        .nodes
-        .iter()
-        .filter(|n| !n.is_external_source && !n.is_target_sink)
-        .count();
+    let solved = snapshot.delivery(&res, &game).expect("求解回执校验失败");
+    let g = extract_factory_graph(&solved, 45.0).expect("流图抽取失败");
+    let internal_count = g.nodes.iter().filter(|n| n.role == Role::Activity).count();
 
     println!("\n======================================================================");
     println!(
@@ -251,14 +249,14 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
     );
 
     // 1. Louvain baseline
-    let lv = louvain_baseline(&g, 1.0);
+    let lv = louvain_baseline(&g, 1.0).unwrap();
     let mut lv_groups: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (u, &c) in lv.iter().enumerate() {
-        if !g.nodes[u].is_external_source && !g.nodes[u].is_target_sink {
+        if g.nodes[u].role == Role::Activity {
             lv_groups
                 .entry(c)
                 .or_default()
-                .push(g.nodes[u].name.clone());
+                .push(g.nodes[u].data.name.clone());
         }
     }
     println!("  [Louvain 无分裂] 社区数: {}", lv_groups.len());
@@ -269,11 +267,11 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
     // 2. Hard partition (no split) vs FAFP-NS (with split)
     let cfg = SplitCostConfig::default();
     let t_hard = Instant::now();
-    let hard = fafp_ns_partition(&g, &cfg, false);
+    let hard = fafp_ns_partition(&g, &cfg, false).unwrap();
     let _hard_us = t_hard.elapsed().as_micros();
 
     let t_split = Instant::now();
-    let split = fafp_ns_partition(&g, &cfg, true);
+    let split = fafp_ns_partition(&g, &cfg, true).unwrap();
     let split_us = t_split.elapsed().as_micros();
     for (placement, attribution) in split.placements.iter().zip(&split.attribution) {
         let shares = placement.zone_shares(attribution);
@@ -287,34 +285,34 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
     println!(
         "  [硬划分 (禁止分裂)] 分区数: {} | 跨区蓝带流: {:.2} | 跨区接口: {} | 闭环SCC: {}",
         hard.zone_seeds.len(),
-        hard.inter_zone_belt_flow,
+        hard.inter_zone_transport,
         hard.inter_zone_distinct_links,
         hard.cyclic_scc_count
     );
-    let reduction = if hard.inter_zone_belt_flow > 1e-6 {
-        (1.0 - split.inter_zone_belt_flow / hard.inter_zone_belt_flow) * 100.0
+    let reduction = if hard.inter_zone_transport > 1e-6 {
+        (1.0 - split.inter_zone_transport / hard.inter_zone_transport) * 100.0
     } else {
         0.0
     };
     println!(
         "  [FAFP-NS (允许分裂)] 分区数: {} | 跨区蓝带流: {:.2} (降幅 {:.1}%) | 跨区接口: {} | 分裂节点: {} | 取整多耗: {:.0} 台 | 聚类耗时: {} us",
         split.zone_seeds.len(),
-        split.inter_zone_belt_flow,
+        split.inter_zone_transport,
         reduction,
         split.inter_zone_distinct_links,
         split.split_node_count,
-        split.extra_rounded_machines,
+        split.extra_rounded_units,
         split_us
     );
 
     for (z, &seed) in split.zone_seeds.iter().enumerate() {
-        let zn = &g.nodes[seed].name;
+        let zn = &g.nodes[seed].data.name;
         let mut excl = Vec::new();
         let mut cloned = Vec::new();
         for (u, pl) in split.placements.iter().enumerate() {
             match pl {
                 NodePlacement::SingleZone(zu) if *zu == z => {
-                    excl.push(format!("{}({:.1})", g.nodes[u].name, g.nodes[u].machines));
+                    excl.push(format!("{}({:.1})", g.nodes[u].data.name, g.nodes[u].units));
                 }
                 NodePlacement::SplitAcrossZones { primary, zones } if zones.contains(&z) => {
                     let shares = pl.zone_shares(&split.attribution[u]);
@@ -323,20 +321,20 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
                         .find(|(zo, _)| *zo == Some(z))
                         .map(|(_, f)| *f)
                         .unwrap_or(0.0);
-                    let total_active = split.attribution[u].iter().filter(|&&v| v > 1e-4).count();
+                    let total_active = split.attribution[u].len();
                     let tag = if *primary == z && zones.len() < total_active {
                         format!(
                             "*{}[主+兜底]({:.0}%,{:.1})",
-                            g.nodes[u].name,
+                            g.nodes[u].data.name,
                             frac * 100.0,
-                            g.nodes[u].machines * frac
+                            g.nodes[u].units * frac
                         )
                     } else {
                         format!(
                             "*{}({:.0}%,{:.1})",
-                            g.nodes[u].name,
+                            g.nodes[u].data.name,
                             frac * 100.0,
-                            g.nodes[u].machines * frac
+                            g.nodes[u].units * frac
                         )
                     };
                     cloned.push(tag);
@@ -356,7 +354,7 @@ fn run_scenario(store: &PrototypeStore, doc: AppDocument) {
         .iter()
         .enumerate()
         .filter(|(_, pl)| matches!(pl, NodePlacement::SharedUtility))
-        .map(|(u, _)| format!("{}({:.1})", g.nodes[u].name, g.nodes[u].machines))
+        .map(|(u, _)| format!("{}({:.1})", g.nodes[u].data.name, g.nodes[u].units))
         .collect();
     if !shared.is_empty() {
         println!("    [公共上游区]: {}", shared.join(", "));

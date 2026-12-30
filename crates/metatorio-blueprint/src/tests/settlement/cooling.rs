@@ -224,6 +224,7 @@ fn cooling_a_zero_capacity_fluid_has_no_recoverable_heat() {
         ProductionDemand::from_snapshot(&order.snapshot, &order.result, &order.ports, &order.game)
             .unwrap();
     assert!(demand.unplaced_heat.is_none());
+    drop(demand);
     let [edge] = &mut order.result.report.transfers[..] else {
         panic!()
     };

@@ -472,7 +472,7 @@ mod tests {
         let dump =
             super::super::environment::read_json(Path::new(super::super::DEFAULT_DUMP)).unwrap();
         let store = PrototypeStore::load(&dump).unwrap();
-        let ports = super::super::FluidPortRegistry::from_raw_dump(&dump);
+        let ports = super::super::FluidPortRegistry::for_store(&store);
         let catalog = LogisticsCatalog::from_store(&store, &ports, None);
         for (recipe, location) in [
             ("cryogenic-plant", "aquilo"),
@@ -529,7 +529,7 @@ mod tests {
         let dump =
             super::super::environment::read_json(Path::new(super::super::DEFAULT_DUMP)).unwrap();
         let store = PrototypeStore::load(&dump).unwrap();
-        let ports = super::super::FluidPortRegistry::from_raw_dump(&dump);
+        let ports = super::super::FluidPortRegistry::for_store(&store);
         let catalog = LogisticsCatalog::from_store(&store, &ports, None);
         for (recipe, machine, wet, fuel) in [
             ("hazard-concrete", "assembling-machine-1", false, None),

@@ -2,7 +2,7 @@
 use super::*;
 use crate::extract::BranchBeaconSpec;
 use crate::{FluidPortRegistry, LayoutOptions};
-use metatorio_runtime::beacon_strategy::ResolvedBeaconGeometry;
+use metatorio_core::beacon::ResolvedBeaconGeometry;
 
 fn branch(i: usize, height: i32) -> BranchSpec {
     BranchSpec {

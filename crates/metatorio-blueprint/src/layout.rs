@@ -1030,7 +1030,9 @@ impl GridBuilder {
     }
 }
 
-pub(crate) fn parse_item_signal(item_key: &str) -> SignalId {
+/// Decode a compact item key after the material router has checked the
+/// identifier. Raw prototype IDs and fluid names need no such decoding.
+pub fn parse_item_signal(item_key: &str) -> SignalId {
     let (name, quality) = crate::extract::item_parts(item_key);
     SignalId {
         signal_type: Some("item".to_string()),

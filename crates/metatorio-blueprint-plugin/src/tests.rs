@@ -121,7 +121,8 @@ fn detached_commands_select_different_cuts_of_one_solved_non_recipe_plant() {
     assert_eq!(result["covers_all_activities"], false);
     assert!(!result["assumptions"].as_array().unwrap().is_empty());
     let blueprint =
-        crate::decode_blueprint_string(result["blueprint_string"].as_str().unwrap()).unwrap();
+        metatorio_blueprint::decode_blueprint_string(result["blueprint_string"].as_str().unwrap())
+            .unwrap();
     assert_eq!(blueprint.label.as_deref(), Some("菌株转化与太阳能"));
     let devices = blueprint.entities;
     assert!(devices.iter().any(|e| e.name == "solar-panel"));
@@ -257,7 +258,7 @@ fn layout_follows_service_and_universe_is_not_an_implicit_local_factory() {
     let document = mixed();
     let source = Source {
         document: &document,
-        data: Some(include_bytes!("../../../../assets/demo_dump.json")),
+        data: Some(include_bytes!("../../../assets/demo_dump.json")),
     };
     let installed = |games: &Games| {
         games

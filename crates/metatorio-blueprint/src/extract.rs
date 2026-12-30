@@ -17,15 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 use metatorio_core::GameState;
+use metatorio_core::beacon::{BeaconRow, ResolvedBeaconGeometry, effective_beacon_module_slots};
 use metatorio_core::{Context, DualVar, IdWithQuality, ModuleConfig, NORMAL_QUALITY, Temperature};
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::analysis::{EquipmentDelta, SolvedLoads};
-use metatorio_runtime::beacon_strategy::{
-    BeaconRow, ResolvedBeaconGeometry, effective_beacon_module_slots,
+use metatorio_factorio_output::{
+    EquipmentDelta, Factory, FlowBalance, ResourceTransfer, Settlement, Solution,
 };
-use metatorio_runtime::solve::FactoryFrame;
 #[cfg(test)]
-use metatorio_runtime::solve::SolveStatus;
+use metatorio_runtime::solve::{FactoryFrame, SolveStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::{ProductionDemand, fluid_ports::FluidPortRegistry};
@@ -36,7 +35,7 @@ use crate::{ProductionDemand, fluid_ports::FluidPortRegistry};
 pub struct FurnaceMode {
     /// Solver identity, independent of the sort order during packing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity: Option<metatorio_runtime::MechanicId>,
+    pub activity: Option<metatorio_factorio_output::MechanicId>,
     pub source: usize,
     pub recipe: String,
     pub exact_machines: f64,
@@ -52,7 +51,7 @@ pub struct BranchSpec {
     /// and retuning. Shared furnaces have one source per mode instead.
     /// Older, standalone layout fixtures may have no attributed origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity: Option<metatorio_runtime::MechanicId>,
+    pub activity: Option<metatorio_factorio_output::MechanicId>,
     pub index: usize,
     pub recipe: String,
     pub recipe_quality: String,
@@ -271,20 +270,6 @@ pub(crate) fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) ->
     part
 }
 
-/// Check the frame before choosing a layout engine. A sparse solution
-/// omits idle rows, and a failed packing strategy can trigger a fallback.
-pub(crate) fn check_profile_recipes(
-    factory: &FactoryFrame,
-    store: &PrototypeStore,
-    ports: &FluidPortRegistry,
-) -> Result<(), ExtractError> {
-    ports
-        .check_profile(Some(store))
-        .map_err(ExtractError::Mechanic)?;
-    metatorio_runtime::validate::check_profile_factory(store, factory)
-        .map_err(|error| ExtractError::Mechanic(error.to_string()))
-}
-
 /// Hand-written status fixtures do not carry trade and transfer witnesses.
 #[cfg(test)]
 pub(crate) fn production_plan(
@@ -315,8 +300,7 @@ impl ProductionDemand<'_> {
             demand.equipment_plan(demand.registry.output_container())?
         };
         plan.record_utilities(demand, None);
-        let loads = SolvedLoads::new(demand.factory, demand.status, demand.context());
-        if let Err(reason) = plan.check_loads(demand, &loads, &[]) {
+        if let Err(reason) = plan.check_loads(demand, &[]) {
             plan.unverified_production.push(reason);
         }
         Ok(plan)
@@ -409,10 +393,10 @@ pub(crate) fn material_plan(
     demand: &ProductionDemand<'_>,
     options: &crate::LayoutOptions,
 ) -> Result<Extracted, ExtractError> {
-    let factory = demand.factory;
-    let store = demand.store;
+    let factory = demand.factory();
+    let store = demand.delivery.store;
     let proto_meta = demand.registry;
-    let game = demand.game;
+    let game = demand.delivery.game;
     handoff::check_names(demand)?;
     let belt_speed = options.effective_belt_spec().items_per_sec;
     if !belt_speed.is_finite() || belt_speed <= 0.0 {
@@ -685,11 +669,10 @@ impl FactoryPlan {
     pub(crate) fn check_loads(
         &self,
         demand: &ProductionDemand<'_>,
-        loads: &SolvedLoads<'_>,
         changes: &[EquipmentDelta],
     ) -> Result<(), String> {
         let mut rates = None;
-        loads.check(changes, |flow| {
+        demand.factory().loads.check(changes, &mut |flow| {
             let key = |flow: &DualVar| match flow {
                 DualVar::Item(id) => Some(("item", item_key(id))),
                 DualVar::Fluid { name, .. } => Some(("fluid", name.clone())),
@@ -697,7 +680,7 @@ impl FactoryPlan {
             };
             let rates = rates.get_or_insert_with(|| {
                 // Physical supply for the entire scope, before any credit
-                // for a negative target (handled by SolvedLoads). A shipment
+                // for a negative target (handled by the load check). A shipment
                 // through the site cancels its corresponding obligation.
                 let mut inputs = BTreeMap::<_, metatorio_solver::CompensatedSum>::new();
                 for (flow, goal) in demand.goals() {
@@ -775,8 +758,8 @@ impl FactoryPlan {
                 "求解与设备的流体热量相差 {watts:+} W。蓝图尚未实现虚拟降温及显热转移，须另行核对实际供液温度与热量去向。"
             ));
         }
-        let store = demand.store;
-        if !demand.game.entities_require_heating {
+        let store = demand.delivery.store;
+        if !demand.delivery.game.entities_require_heating {
             return;
         }
         let heated = |name: &str| {
@@ -1091,50 +1074,17 @@ pub(crate) fn check_module_requests<'a>(
 /// Reconstruct gross recipe ports before assigning physical fuel. At
 /// this point even the abstract heat ports still match the LP exactly.
 pub(crate) fn expanded_rows<'a>(
-    factory: &'a FactoryFrame,
-    mechanics: &'a [metatorio_runtime::solve::MechanicSolution],
+    delivery: &Solution<'a>,
     ctx: &Context<'_>,
 ) -> Result<Vec<crate::ProductionRow<'a>>, ExtractError> {
-    // Resolve identities like the LP and its workload audit. Walk the
-    // solution, not the lookup table, to preserve attribution order.
-    let entry_by_id = factory
-        .enabled_by_id()
-        .map_err(|error| ExtractError::Fuel(error.to_string()))?;
-
-    // The solution lists real rows. Restore material fuel inputs and
-    // spent items without creating equipment for transfer edges.
     let mut active = Vec::new();
-    let mut solved = BTreeSet::new();
-    for sol in mechanics {
-        // No positive duty threshold: a tiny fraction of a high-power
-        // device or a high-energy fuel may carry a material obligation.
+    // Keep solver order and skip exactly zero: a tiny fraction of a
+    // high-power device may still carry a material fuel obligation.
+    for (sol, activity) in delivery.activities() {
         if sol.amount == 0. {
-            if sol.fuel_draws.as_ref().is_some_and(|v| !v.is_empty()) {
-                return Err(ExtractError::Fuel(format!(
-                    "机制 #{} 没有实际用量，不能分配燃料",
-                    sol.mechanic.0
-                )));
-            }
             continue;
         }
-        if !solved.insert(sol.mechanic) {
-            return Err(ExtractError::Fuel(format!(
-                "已求解的机制 #{} 重复，无法确定对应的物理负载",
-                sol.mechanic.0
-            )));
-        }
-        if !sol.amount.is_finite() || sol.amount < 0.0 {
-            return Err(ExtractError::Mechanic(format!(
-                "invalid machine quantity for {:?}",
-                sol.mechanic
-            )));
-        }
-        let mechanic = entry_by_id
-            .get(&sol.mechanic)
-            .ok_or_else(|| {
-                ExtractError::Mechanic(format!("missing solved mechanic {:?}", sol.mechanic))
-            })?
-            .components();
+        let mechanic = activity.components();
         if let (Some(recipe), Some(machine), Some(config)) =
             (mechanic.recipe, mechanic.machine, mechanic.modules)
         {
@@ -1193,12 +1143,9 @@ pub(crate) fn expanded_rows<'a>(
 
 pub(crate) fn physical_rows<'a>(
     mut active: Vec<crate::ProductionRow<'a>>,
-    factory: &FactoryFrame,
-    balances: &[metatorio_runtime::solve::FlowBalance],
-    witness: Option<(
-        &metatorio_runtime::boundary::FactoryBoundary,
-        &[metatorio_runtime::solve::ResourceTransfer],
-    )>,
+    factory: &Factory<'_>,
+    balances: &[FlowBalance],
+    witness: Option<(&Settlement, &[ResourceTransfer])>,
     ctx: &Context<'_>,
 ) -> Result<PhysicalRows<'a>, ExtractError> {
     let mut fuel_assignments = Vec::new();

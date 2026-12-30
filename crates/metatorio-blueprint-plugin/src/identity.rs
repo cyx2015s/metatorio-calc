@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Dense, SolarArray};
+use metatorio_blueprint::{Dense, SolarArray};
 use metatorio_games::Preference;
 use metatorio_runtime::factorio;
 
@@ -142,7 +142,7 @@ fn workspace_and_game_report_the_invoked_registration_on_the_same_solve() {
         .runtime()
         .solve_snapshot_inputs(project.id(), factory)
         .unwrap();
-    let ports = crate::FluidPortRegistry::for_store(project.store());
+    let ports = metatorio_blueprint::FluidPortRegistry::for_store(project.store());
     let workspace = |requested: Option<&str>| {
         BlueprintGenerateOptions {
             planner: requested.map(str::to_owned),

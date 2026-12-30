@@ -1,0 +1,16 @@
+[package]
+name = "metatorio-factorio-output"
+version = "0.1.0"
+edition = "2024"
+description = "Read-only physical handoff for solved Factorio factories"
+license = "MIT"
+
+[features]
+specta = ["dep:specta", "metatorio-core/specta"]
+
+[dependencies]
+metatorio-core = { path = "../metatorio-core" }
+metatorio-data = { path = "../metatorio-data" }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }

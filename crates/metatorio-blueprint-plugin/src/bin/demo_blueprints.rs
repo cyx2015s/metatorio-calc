@@ -39,9 +39,10 @@ fn load_store_and_ports() -> (PrototypeStore, FluidPortRegistry) {
         "/../../assets/data-raw-dump.json"
     );
     let raw = std::fs::read(dump_path).expect("failed to read assets/data-raw-dump.json");
-    let dump: serde_json::Value = serde_json::from_slice(&raw).expect("failed to parse dump JSON");
-    let ports = FluidPortRegistry::from_raw_dump(&dump);
-    let store = PrototypeStore::load(&dump).expect("failed to load PrototypeStore");
+    let store = metatorio_data::dump::parse(&raw)
+        .expect("failed to load PrototypeStore")
+        .store;
+    let ports = FluidPortRegistry::for_store(&store);
     (store, ports)
 }
 

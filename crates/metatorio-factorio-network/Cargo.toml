@@ -1,0 +1,24 @@
+[package]
+name = "metatorio-factorio-network"
+version = "0.1.0"
+edition = "2024"
+description = "Factorio material boundary and partition providers for Metatorio"
+license = "MIT"
+
+[features]
+default = ["highs"]
+highs = ["metatorio-runtime/highs"]
+microlp = ["metatorio-runtime/microlp"]
+
+[dependencies]
+ecs-app.workspace = true
+metatorio-games.workspace = true
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+metatorio-core = { path = "../metatorio-core" }
+metatorio-network = { path = "../metatorio-network" }
+
+[dev-dependencies]
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-production = { path = "../metatorio-production", default-features = false }
+serde_json.workspace = true

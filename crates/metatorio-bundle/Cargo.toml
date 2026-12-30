@@ -19,8 +19,8 @@ lua-adapters = ["catalog", "dep:metatorio-lua"]
 lua = ["workspace", "lua-adapters", "factorio-lua", "metatorio-extensions/lua"]
 factorio-lua = ["factorio", "dep:metatorio-factorio-lua"]
 factorio = ["dep:metatorio-runtime"]
-blueprint = ["factorio", "dep:metatorio-blueprint"]
-network = ["factorio", "dep:metatorio-network"]
+blueprint = ["factorio", "dep:metatorio-blueprint-plugin"]
+network = ["factorio", "dep:metatorio-factorio-network"]
 browser = ["factorio", "dep:metatorio-browser"]
 recommend = ["factorio", "dep:metatorio-recommend"]
 insights = ["factorio", "dep:metatorio-insights"]
@@ -31,7 +31,7 @@ dsp-tools = ["dsp", "metatorio-dsp/tools"]
 # Desktop and CLI preset. The logistics crate itself needs no stock editor.
 dsp-logistics = ["dsp-tools", "dep:metatorio-dsp-logistics"]
 
-highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-runtime?/highs", "metatorio-blueprint?/highs", "metatorio-activity-io?/highs"]
+highs = ["metatorio-dsp?/highs", "metatorio-foundry?/highs", "metatorio-runtime?/highs", "metatorio-blueprint-plugin?/highs", "metatorio-activity-io?/highs"]
 microlp = ["metatorio-dsp?/microlp", "metatorio-foundry?/microlp", "metatorio-runtime?/microlp", "metatorio-activity-io?/microlp"]
 clarabel = ["metatorio-dsp?/clarabel", "metatorio-foundry?/clarabel", "metatorio-runtime?/clarabel", "metatorio-activity-io?/clarabel"]
 soplex = ["metatorio-dsp?/soplex", "metatorio-foundry?/soplex", "metatorio-runtime?/soplex", "metatorio-activity-io?/soplex"]
@@ -46,8 +46,8 @@ metatorio-browser = { workspace = true, optional = true }
 metatorio-recommend = { workspace = true, optional = true }
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false, optional = true }
-metatorio-blueprint = { path = "../metatorio-blueprint", default-features = false, optional = true }
-metatorio-network = { path = "../metatorio-network", default-features = false, optional = true }
+metatorio-blueprint-plugin = { path = "../metatorio-blueprint-plugin", default-features = false, optional = true }
+metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false, optional = true }
 metatorio-insights = { path = "../metatorio-insights", default-features = false, optional = true }
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false, optional = true }
 metatorio-foundry-layout = { path = "../metatorio-foundry-layout", default-features = false, optional = true }

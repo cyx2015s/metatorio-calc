@@ -1,6 +1,6 @@
 //! Resolve cached ports and schedule the plugin outside the workspace lock.
 use super::{FactoryId, Host, ProjectId, factory_snapshot};
-pub use metatorio_blueprint::plugin::{
+pub use metatorio_blueprint_plugin::{
     BlueprintExportResult, BlueprintGenerateOptions, BlueprintLogisticsCatalog,
 };
 use metatorio_runtime::{FactoryEnvironment, ProjectSnapshot};
@@ -22,7 +22,7 @@ pub async fn get_blueprint_logistics_catalog(
             &snapshot.store,
         )?;
 
-        metatorio_blueprint::plugin::logistics_catalog(
+        metatorio_blueprint_plugin::logistics_catalog(
             snapshot,
             settings,
             ports,

@@ -6,21 +6,24 @@ description = "Compact Factorio 2.1 production blueprints from solved Metatorio 
 license = "MIT"
 
 [features]
-specta = ["dep:specta", "metatorio-runtime/specta"]
+specta = ["dep:specta", "metatorio-factorio-output/specta"]
 default = ["highs"]
 highs = ["metatorio-runtime/highs", "metatorio-solver/highs"]
 
 [dependencies]
-ecs-app.workspace = true
-metatorio-games.workspace = true
 base64 = "0.22"
 flate2 = "1"
-rayon = "1"
 metatorio-core = { path = "../metatorio-core" }
 metatorio-data = { path = "../metatorio-data", features = ["placement"] }
-metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+metatorio-factorio-output = { path = "../metatorio-factorio-output" }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 specta = { workspace = true, optional = true }
 serde_json.workspace = true
+
+[dev-dependencies]
+ecs-app.workspace = true
+metatorio-games.workspace = true
+rayon = "1"
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }

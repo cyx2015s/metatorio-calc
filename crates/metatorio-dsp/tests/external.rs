@@ -141,6 +141,8 @@ fn discovery_tracks_the_host_and_compiled_tool_set() {
         |g: &Games, id: &str| g.descriptors()[0].capabilities.iter().any(|c| c.id == id);
     assert_eq!(installed(&shipped, "catalog"), cfg!(feature = "browser"));
     assert!(!installed(&core, "catalog"));
+    assert_eq!(installed(&shipped, "network"), cfg!(feature = "network"));
+    assert!(!installed(&core, "network"));
     for id in ["trade", "parameters", "adopt"] {
         assert_eq!(installed(&shipped, id), cfg!(feature = "editors"));
         assert!(!installed(&core, id));
@@ -300,6 +302,47 @@ fn manual_run_respects_machine_seconds_and_keeps_the_return_loop() {
     assert_eq!(a["balances"][0]["purchase"], 1.);
     assert_eq!(a["capacities"][0]["used"], 1.);
     assert_eq!(a["recirculated"], json!([{"item":1,"points":0}]));
+}
+
+#[cfg(all(feature = "highs", feature = "network"))]
+#[test]
+fn network_keeps_independent_lines_and_routes_only_the_unreturned_feed() {
+    use metatorio_dsp::tools::network::{Network, install};
+    use std::sync::Arc;
+
+    let mut app = application(Jet::default())
+        .add(metatorio_dsp::pricing::install)
+        .add(install);
+    app.provide::<Provider>(Provider::new::<Network>(
+        "incomplete",
+        "Incomplete",
+        "Drops the second Jet",
+        Arc::new(|_, _| Ok(vec![Some(0)])),
+    ));
+    let session = open(&app.try_finish(Games::assemble).unwrap(), project()).unwrap();
+    let input = r#"{"automatic":true,"method":"columns"}"#;
+    let run = |id| session.run(Some("network"), Some(id), input);
+    let report = run("attribution").unwrap().result;
+    let plan = &report["plan"];
+    assert_eq!(plan["objective"], 10.5);
+    assert_eq!(plan["balances"][0]["feed"], 9.);
+    assert_eq!(plan["balances"][0]["returned"], 6.);
+    assert_eq!(report["line_zones"], json!([0, 1]));
+    // Both lines are called "Jet". The configured one runs once, the
+    // other twice. Incoming quantities are 1 + 2, never their gross 3 + 6.
+    let routes = report["shipments"].as_array().unwrap();
+    assert_eq!(routes.len(), 5);
+    for (line, amount) in [(0, 1.), (1, 2.)] {
+        assert!(routes.iter().any(|edge| edge["from"] == "purchase"
+            && edge["to"] == json!({"line":line})
+            && edge["per_second"] == amount
+            && edge["material"] == json!({"item":1,"points":0})));
+    }
+    assert!(routes.iter().any(|edge| edge["from"] == "purchase"
+        && edge["to"] == "delivery"
+        && edge["per_second"] == 1.
+        && edge["material"] == json!({"item":2,"points":0})));
+    assert!(run("incomplete").unwrap_err().contains("实际产线"));
 }
 
 #[cfg(feature = "highs")]

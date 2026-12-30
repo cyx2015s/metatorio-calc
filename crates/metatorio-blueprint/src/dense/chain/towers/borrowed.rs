@@ -159,7 +159,7 @@ pub(in super::super) fn borrow(
         return None;
     };
     bc.count_per_machine = hits;
-    bc.geometry = Some(metatorio_runtime::beacon_strategy::ResolvedBeaconGeometry {
+    bc.geometry = Some(metatorio_core::beacon::ResolvedBeaconGeometry {
         count: hits,
         machine_pitch: h,
         dual_sided: false,

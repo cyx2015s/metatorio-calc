@@ -454,8 +454,8 @@ pub(super) fn search(
     {
         return;
     }
-    let store = source.store;
-    let environment = &source.factory().environment;
+    let store = source.delivery.store;
+    let environment = source.factory().environment;
     let surface = surface_properties_of(
         store,
         environment.planet.as_deref(),

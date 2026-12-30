@@ -191,7 +191,7 @@ impl Routing {
                 flows.outgoing.insert(name.into(), outgoing);
             }
             if spill > 1e-8 * net.abs() {
-                if demand.factory.strict_sink {
+                if demand.factory().strict_sink {
                     return Err(ExtractError::TargetBalance(format!(
                         "严格消纳下，{key} 仍有 {spill}/s 未找到出口。"
                     )));

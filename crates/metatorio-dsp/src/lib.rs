@@ -11,7 +11,7 @@ pub mod order;
 #[cfg(feature = "highs")]
 pub mod pricing;
 pub mod report;
-#[cfg(any(feature = "browser", feature = "editors"))]
+#[cfg(any(feature = "browser", feature = "editors", feature = "network"))]
 pub mod tools;
 pub mod vanilla;
 
@@ -51,7 +51,7 @@ pub fn install_core(app: &mut App) {
 
 pub fn install(app: &mut App) {
     install_core(app);
-    #[cfg(any(feature = "browser", feature = "editors"))]
+    #[cfg(any(feature = "browser", feature = "editors", feature = "network"))]
     tools::install(app);
 }
 

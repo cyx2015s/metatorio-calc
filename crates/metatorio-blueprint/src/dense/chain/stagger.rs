@@ -437,7 +437,7 @@ mod tests {
     use super::*;
     use crate::dense::demand::tests::DATA;
     use crate::extract::BranchBeaconSpec;
-    use metatorio_runtime::beacon_strategy::ResolvedBeaconGeometry;
+    use metatorio_core::beacon::ResolvedBeaconGeometry;
 
     fn example(radius: i32, tower: (i32, i32), coverage: usize) -> FactoryPlan {
         let mut base = crate::tests::many_plan(1, 8);

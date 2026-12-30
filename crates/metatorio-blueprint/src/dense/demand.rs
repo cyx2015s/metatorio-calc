@@ -36,7 +36,7 @@ pub(super) struct Demand {
 
 #[derive(Debug, Clone)]
 pub(super) struct Node {
-    pub activity: Option<metatorio_runtime::MechanicId>,
+    pub activity: Option<metatorio_factorio_output::MechanicId>,
     pub recipe: String,
     pub recipe_quality: String,
     pub machine: String,

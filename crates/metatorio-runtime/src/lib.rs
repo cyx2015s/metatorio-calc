@@ -16,6 +16,7 @@ pub mod beacon_strategy;
 pub mod boundary;
 #[cfg(feature = "highs")]
 pub mod column_gen;
+mod delivery;
 pub mod diagnostic;
 pub mod document;
 pub mod editor;

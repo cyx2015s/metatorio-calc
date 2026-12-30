@@ -7,7 +7,7 @@ use metatorio_core::{
     expand::{PhysicalFlows, physical_flows_components},
     mechanic::{MechanicComponents, MechanicKind},
 };
-use metatorio_runtime::{boundary::FactoryBoundary, id::MechanicId, solve::ResourceTransfer};
+use metatorio_factorio_output::{MechanicId, ResourceTransfer, Settlement};
 use metatorio_solver::CompensatedSum;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -102,7 +102,7 @@ struct Shares {
 
 fn shares(
     sources: &[FluidSupply],
-    boundary: &FactoryBoundary,
+    boundary: &Settlement,
     edges: &[ResourceTransfer],
 ) -> (HashMap<DualVar, Shares>, HashSet<DualVar>) {
     let mut power = HashMap::<DualVar, Shares>::new();
@@ -295,7 +295,7 @@ fn supplies(rows: &[ActiveRow<'_>]) -> Result<Vec<FluidSupply>, ExtractError> {
 
 pub(crate) fn restore_fluid_inputs(
     rows: &mut [ActiveRow<'_>],
-    witness: Option<(&FactoryBoundary, &[ResourceTransfer])>,
+    witness: Option<(&Settlement, &[ResourceTransfer])>,
     ctx: &Context<'_>,
     assignments: &mut Vec<FuelAssignment>,
 ) -> Result<Vec<FluidFuelGroup>, ExtractError> {

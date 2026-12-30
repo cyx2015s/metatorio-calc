@@ -3,7 +3,7 @@
 //! inferred from rounding a burner count or a failed allocation.
 use metatorio_core::{Context, DualVar, IdWithQuality, NORMAL_QUALITY};
 use metatorio_data::{ItemComponent, PrototypeBaseComponent, store::PrototypeGroup};
-use metatorio_runtime::solve::{FactoryFrame, FlowBalance};
+use metatorio_factorio_output::{Factory, FlowBalance};
 
 use super::{ActiveRow, Port, Source};
 
@@ -15,7 +15,7 @@ pub(super) struct Import {
 
 pub(super) fn resolve<'a>(
     balance: &'a FlowBalance,
-    factory: &FactoryFrame,
+    factory: &Factory<'_>,
     rows: &[ActiveRow<'_>],
     ctx: &Context<'_>,
     demands: &[Port<'_>],
@@ -56,17 +56,16 @@ pub(super) fn resolve<'a>(
     // Like the LP, allow an implicit import only on a genuinely unprovided
     // demand. Even an enabled provider solved at zero rules out free makeup.
     let explicit = factory
-        .external_inputs
+        .sources
         .iter()
-        .any(|i| i.flow == balance.flow);
+        .any(|(flow, _)| *flow == &balance.flow);
     if !explicit
         && (factory.strict_source
             || !exact
-            || factory.mechanics.iter().any(|m| {
-                m.enabled
-                    && super::converter_item(m.mechanic.components())
-                        .and_then(|item| prototype(&item.id))
-                        .is_some_and(compatible)
+            || factory.activities.enabled().any(|m| {
+                super::converter_item(m.components())
+                    .and_then(|item| prototype(&item.id))
+                    .is_some_and(compatible)
             }))
     {
         return None;
@@ -92,12 +91,7 @@ pub(super) fn resolve<'a>(
             .iter()
             .flat_map(|r| r.ports())
             .any(|(k, v)| k == &key && v > 0.)
-            || factory.targets.iter().any(|t| t.flow == key)
-            || factory
-                .target_expressions
-                .iter()
-                .flat_map(|e| e.active_terms())
-                .any(|t| t.flow == key)
+            || factory.targets.contains(&key)
         {
             return None;
         }
@@ -107,14 +101,14 @@ pub(super) fn resolve<'a>(
         })
     };
     let selected = factory
-        .external_inputs
+        .sources
         .iter()
-        .filter_map(|input| {
-            let DualVar::Item(id) = &input.flow else {
+        .filter_map(|&(flow, price)| {
+            let DualVar::Item(id) = flow else {
                 return None;
             };
             let fuel = candidate(id)?;
-            Some((input.penalty / fuel.joules, fuel))
+            Some((price / fuel.joules, fuel))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, f)| f)

@@ -439,15 +439,16 @@ fn small_final_limit_cannot_be_hidden_by_an_unrelated_large_initial_value() {
     // An operating point at twice the speed still needs 3 plates/s.
     // Original 12e9 - 3*2e9 = 6e9, revised 6e9 - 3*2e9 = 0.
     let game = GameState::default();
-    let loads = super::SolvedLoads::new(&f, &solved, metatorio_core::Context::new(store, &game));
+    let inputs = f.physical_inputs(&solved, store, &game).unwrap();
     let change = super::EquipmentDelta {
         machine: id(machine),
         recipe: id("iron-gear-wheel"),
         amount: -0.5,
     };
     assert!(
-        loads
-            .check(&[change], |_| None)
+        inputs
+            .loads
+            .check(&[change], &mut |_| None)
             .unwrap_err()
             .contains("超限")
     );

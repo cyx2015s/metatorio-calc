@@ -1,0 +1,24 @@
+[package]
+name = "metatorio-blueprint-plugin"
+version = "0.1.0"
+edition = "2024"
+description = "Factorio workspace bridge and tools for blueprint planners"
+license = "MIT"
+
+[features]
+specta = ["dep:specta", "metatorio-blueprint/specta", "metatorio-runtime/specta"]
+default = ["highs"]
+highs = ["metatorio-blueprint/highs", "metatorio-runtime/highs", "metatorio-solver/highs"]
+
+[dependencies]
+ecs-app.workspace = true
+metatorio-games.workspace = true
+metatorio-blueprint = { path = "../metatorio-blueprint", default-features = false }
+metatorio-core = { path = "../metatorio-core" }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }
+serde_json.workspace = true

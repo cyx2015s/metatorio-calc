@@ -318,7 +318,7 @@ fn blueprint_local_workspace_without_a_cache_uses_its_own_catalog() {
 #[cfg(feature = "blueprint")]
 #[tokio::test]
 async fn blueprint_disabled_service_never_attempts_to_read_a_backing_file() {
-    use metatorio_blueprint::plugin::Layout;
+    use metatorio_blueprint_plugin::Layout;
     use metatorio_games::{Capability, Preference};
     let mut games = AppState::default().games().unwrap();
     games

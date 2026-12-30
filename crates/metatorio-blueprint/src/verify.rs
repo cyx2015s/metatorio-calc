@@ -663,7 +663,7 @@ fn verify_layout(
             .or_else(|| radii.get(&(e.name.as_str(), quality)).copied())
             .or_else(|| {
                 let catalog = catalog?;
-                metatorio_runtime::beacon_strategy::effective_supply_area_distance(
+                metatorio_core::beacon::effective_supply_area_distance(
                     catalog,
                     catalog.entity(&e.name)?,
                     quality,

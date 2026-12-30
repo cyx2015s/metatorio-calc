@@ -459,7 +459,14 @@ mod tests {
                 );
                 for manual in [false, true] {
                     let mut ports = template.clone();
-                    let menu = crate::LogisticsCatalog::for_factory(&snapshot, &mut ports, manual);
+                    let menu = crate::LogisticsCatalog::for_site(
+                        &snapshot.store,
+                        snapshot.resolve_accessibility(),
+                        (!snapshot.selected.planning.ignore_surface_conditions)
+                            .then_some(&snapshot.frame().environment),
+                        &mut ports,
+                        manual,
+                    );
                     assert_eq!(
                         menu.inserters.iter().any(|a| a.name == "arm"),
                         has_arm && manual

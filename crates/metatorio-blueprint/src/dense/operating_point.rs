@@ -2,12 +2,11 @@
 //! duty. Receiver counts alone would round away the constraints being checked.
 use crate::{FactoryPlan, LayoutReport};
 use metatorio_core::IdWithQuality;
-use metatorio_runtime::analysis::{EquipmentDelta, SolvedLoads};
+use metatorio_factorio_output::EquipmentDelta;
 use metatorio_solver::CompensatedSum;
 
 pub(crate) fn check(
     demand: &crate::ProductionDemand<'_>,
-    loads: &SolvedLoads<'_>,
     plan: &FactoryPlan,
     layout: &LayoutReport,
 ) -> Result<(), String> {
@@ -42,7 +41,7 @@ pub(crate) fn check(
             amount: revised.value() - change.required,
         });
     }
-    plan.check_loads(demand, loads, &changes)
+    plan.check_loads(demand, &changes)
 }
 
 #[cfg(all(test, feature = "highs"))]

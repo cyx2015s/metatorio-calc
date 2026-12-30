@@ -82,7 +82,7 @@ fn run(
 ) -> Result<GeneratedBlueprint, String> {
     let resolved = options.with_pipes(&demand.registry.pipes);
     let options = resolved.as_ref();
-    options.check_qualities(demand.store)?;
+    options.check_qualities(demand.delivery.store)?;
     if let Some(r) = &options.roboport
         && !demand.registry.roboports.contains(r)
     {
@@ -127,7 +127,7 @@ fn accept(
     planner: PlannerInfo,
     mut c: Proposal<'_>,
 ) -> Result<GeneratedBlueprint, String> {
-    let store = demand.store;
+    let store = demand.delivery.store;
     let ports = demand.registry;
     if c.blueprint.entities.is_empty() {
         return Err("蓝图没有实体。".into());
@@ -187,7 +187,7 @@ fn accept(
         return Err(format!("蓝图布局 {w} × {h} 超过场地或额外设备限制。"));
     }
     c.plan.record_utilities(demand, Some(&c.blueprint));
-    if let Some(surface) = crate::surface::Surface::of(store, &demand.factory.environment) {
+    if let Some(surface) = crate::surface::Surface::of(store, demand.factory().environment) {
         surface.check(&c.blueprint, &mut c.plan);
     }
     let installed = LayoutOptions {
@@ -210,7 +210,7 @@ fn export(
     mut verification: crate::VerificationReport,
     options: &LayoutOptions,
 ) -> Result<GeneratedBlueprint, String> {
-    let store = c.source.store;
+    let store = c.source.delivery.store;
     let ports = c.source.registry;
     let Proposal {
         mut blueprint,

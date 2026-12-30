@@ -92,14 +92,17 @@ fn solve(with_contract: bool) -> (SolveSnapshot, FluidPortRegistry) {
     let f = FactoryId(2);
     rt.auto_plan(p, f).unwrap();
     let snapshot = rt.solve_snapshot_inputs(p, f).unwrap();
-    (snapshot, FluidPortRegistry::from_raw_dump(&raw))
+    let ports = FluidPortRegistry::for_store(&snapshot.store);
+    (snapshot, ports)
 }
 
 #[test]
 fn gross_ports_and_duty_survive_as_offsite_work_until_a_placement_contract_is_installed() {
     let (snapshot, registry) = solve(false);
     let (solution, game) = snapshot.solve_with_environment().unwrap();
-    let demand = ProductionDemand::from_snapshot(&snapshot, &solution, &registry, &game).unwrap();
+    let demand =
+        ProductionDemand::from_solution(snapshot.delivery(&solution, &game).unwrap(), &registry)
+            .unwrap();
     let row = demand
         .activities()
         .find(|r| r.mechanic.process.is_some())
@@ -218,7 +221,9 @@ impl Planner for Pair {
 fn separate_checker_survives_provider_composition_and_rechecks_decoded_positions() {
     let (snapshot, registry) = solve(true);
     let (solution, game) = snapshot.solve_with_environment().unwrap();
-    let d = ProductionDemand::from_snapshot(&snapshot, &solution, &registry, &game).unwrap();
+    let d =
+        ProductionDemand::from_solution(snapshot.delivery(&solution, &game).unwrap(), &registry)
+            .unwrap();
     let options = LayoutOptions::default();
     let out = build_with_planner(&d, &options, &Pair).unwrap();
     let [job] = out.plan.installations.as_slice() else {

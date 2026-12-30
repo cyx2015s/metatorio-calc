@@ -5,21 +5,15 @@
 use super::metrics::{Evaluator, Origin};
 use super::{Budget, Indicator, Measure};
 use crate::solve::combustion::{MW, adjusted_emissions, electric_emissions, emission_rates};
-use crate::{FactoryFrame, MechanicId, MechanicSolution, SolveStatus};
-use metatorio_core::{Context, DualVar, Flow, IdWithQuality, LocalActivity, expand::expand};
+use crate::{FactoryFrame, FlowBalance, MechanicSolution};
+use metatorio_core::{Context, DualVar, Flow, LocalActivity, expand::expand};
 use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_production::FlowSpec;
 use metatorio_solver::CompensatedSum;
-use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
-/// Difference of continuous machine equivalents at the same recipe throughput.
-/// A negative amount denotes a reduction in required machine time.
-pub struct EquipmentDelta {
-    pub machine: IdWithQuality,
-    pub recipe: IdWithQuality,
-    pub amount: f64,
-}
+use metatorio_factorio_output::{Activities, EquipmentDelta, LoadCheck};
 
 fn material(flow: &DualVar) -> bool {
     matches!(flow, DualVar::Item(_) | DualVar::Fluid { .. })
@@ -36,7 +30,7 @@ struct Activity<'a> {
 /// NetOutput and NetInput take the positive/negative parts *before* summing.
 fn split_emissions(
     store: &PrototypeStore,
-    entries: &HashMap<MechanicId, &LocalActivity>,
+    entries: &Activities<'_>,
     mechanic: &LocalActivity,
     row: &MechanicSolution,
     flow: &mut Flow,
@@ -90,7 +84,7 @@ fn split_emissions(
     remaining.add(capacity);
     for draw in draws {
         let Some(fuel) = entries
-            .get(&draw.source)
+            .configured(draw.source)
             .filter(|m| m.kind() == crate::MechanicKind::ItemFuel)
             .and_then(|m| m.references().item)
         else {
@@ -124,8 +118,8 @@ struct Check<'a> {
     evaluator: Evaluator<'a>,
     uses_supply: bool,
     can_adjust: bool,
-    base: OnceCell<Result<CompensatedSum, String>>,
-    supplies: OnceCell<Vec<(usize, f64)>>,
+    base: OnceLock<Result<CompensatedSum, String>>,
+    supplies: OnceLock<Vec<(usize, f64)>>,
 }
 
 impl<'a> Check<'a> {
@@ -152,8 +146,8 @@ impl<'a> Check<'a> {
             evaluator: Evaluator::new(&budget.metric),
             uses_supply,
             can_adjust,
-            base: OnceCell::new(),
-            supplies: OnceCell::new(),
+            base: OnceLock::new(),
+            supplies: OnceLock::new(),
         }
     }
 
@@ -187,43 +181,47 @@ struct Import {
 /// Per-search view. Re-expand the original LP activities at most once, using
 /// net columns (never the split gross ports, installed counts or inferred
 /// fuels of a physical layout). Cache the invariant part of each budget.
-pub struct SolvedLoads<'a> {
+pub(crate) struct SolvedLoads<'a> {
     factory: &'a FactoryFrame,
-    status: &'a SolveStatus,
+    rows: Activities<'a>,
+    flows: &'a [FlowBalance],
     context: Context<'a>,
-    checks: Vec<Check<'a>>,
-    activities: OnceCell<Result<Vec<Activity<'a>>, String>>,
-    imports: OnceCell<Result<Vec<Import>, String>>,
+    checks: OnceLock<Vec<Check<'a>>>,
+    activities: OnceLock<Result<Vec<Activity<'a>>, String>>,
+    imports: OnceLock<Result<Vec<Import>, String>>,
 }
 
 impl<'a> SolvedLoads<'a> {
-    pub fn new(factory: &'a FactoryFrame, status: &'a SolveStatus, context: Context<'a>) -> Self {
+    pub(crate) fn new(
+        factory: &'a FactoryFrame,
+        rows: Activities<'a>,
+        flows: &'a [FlowBalance],
+        context: Context<'a>,
+    ) -> Self {
         Self {
             factory,
-            status,
+            rows,
+            flows,
             context,
-            checks: factory.budgets.iter().map(Check::new).collect(),
-            activities: OnceCell::new(),
-            imports: OnceCell::new(),
+            checks: OnceLock::new(),
+            activities: OnceLock::new(),
+            imports: OnceLock::new(),
         }
     }
 
     fn activities(&self) -> Result<&[Activity<'a>], String> {
         self.activities
             .get_or_init(|| {
-                let SolveStatus::Solved { mechanics, .. } = self.status else {
-                    return Err("缺少原始负载".into());
-                };
-                let entries = self.factory.enabled_by_id().map_err(|e| e.to_string())?;
-                let active = mechanics.iter().filter(|r| r.amount != 0.);
+                let mut count = 0;
+                let active = self.rows.iter().filter(|(row, _)| row.amount != 0.);
                 let columns = expand(
-                    active.clone().filter_map(|row| {
-                        let &m = entries.get(&row.mechanic)?;
-                        Some(((row, m), m))
+                    active.map(|(row, activity)| {
+                        count += 1;
+                        ((row, activity), activity)
                     }),
                     &self.context,
                 );
-                if columns.len() != active.count() {
+                if columns.len() != count {
                     return Err("无法还原求解时的活动列".into());
                 }
                 let mut activities = Vec::with_capacity(columns.len());
@@ -232,7 +230,7 @@ impl<'a> SolvedLoads<'a> {
                     let (row, mechanic) = v.config;
                     split_emissions(
                         self.context.prototype,
-                        &entries,
+                        &self.rows,
                         mechanic,
                         row,
                         &mut v.flow,
@@ -256,9 +254,7 @@ impl<'a> SolvedLoads<'a> {
     }
 
     fn reconstruct_imports(&self) -> Result<Vec<Import>, String> {
-        let SolveStatus::Solved { flows, .. } = self.status else {
-            return Err("缺少原始流量".into());
-        };
+        let flows = self.flows;
         let f = self.factory;
         let prices = crate::solve::factory_source_prices(self.context.prototype, f)
             .map_err(|e| e.to_string())?;
@@ -310,71 +306,12 @@ impl<'a> SolvedLoads<'a> {
         Ok(imports)
     }
 
-    /// The caller has proved unchanged gross material rates. Return the
-    /// reason to retain the original duty or mark an unproved production
-    /// plan. The callback reports physical imports EXCLUDING material made
-    /// by off-site activities already counted in the solved factory.
-    pub fn check(
-        &self,
-        changes: &[EquipmentDelta],
-        mut imported: impl FnMut(&DualVar) -> Option<f64>,
-    ) -> Result<(), String> {
-        let f = self.factory;
-        if !changes.is_empty() {
-            if f.targets.iter().any(|t| !material(&t.flow))
-                || f.target_expressions
-                    .iter()
-                    .flat_map(|e| e.active_terms())
-                    .any(|t| !material(&t.flow))
-            {
-                return Err("物料比例相同不能证明非物料目标仍满足".into());
-            }
-            let grid = f
-                .external_inputs
-                .iter()
-                .any(|i| i.flow == DualVar::Electricity);
-            if !grid && f.strict_source
-                || (f.strict_sink || !grid)
-                    && self.activities()?.iter().any(|a| {
-                        a.spec
-                            .coefficients
-                            .get(&DualVar::Electricity)
-                            .is_some_and(|v| *v > 0.)
-                    })
-            {
-                return Err("用电负载可能变化，无法证明原发电方案仍满足电力平衡".into());
-            }
-        }
-        let imports = if self.checks.iter().any(|check| check.uses_supply) {
-            self.imports
-                .get_or_init(|| self.reconstruct_imports())
-                .as_deref()
-                .map_err(Clone::clone)?
-        } else {
-            &[]
-        };
-        for (index, check) in self.checks.iter().enumerate() {
-            if !changes.is_empty() && !check.can_adjust {
-                return Err(format!(
-                    "预算 {} 涉及成本、能耗或非物料流，需要重新核算",
-                    index + 1
-                ));
-            }
-            if changes.is_empty() && !check.uses_supply {
-                continue;
-            }
-            self.check_budget(check, changes, imports, &mut imported)
-                .map_err(|reason| format!("预算 {} {reason}", index + 1))?;
-        }
-        Ok(())
-    }
-
     fn check_budget(
         &self,
         check: &Check<'_>,
         changes: &[EquipmentDelta],
         imports: &[Import],
-        imported: &mut impl FnMut(&DualVar) -> Option<f64>,
+        imported: &mut dyn FnMut(&DualVar) -> Option<f64>,
     ) -> Result<(), String> {
         let b = check.budget;
         let eval = &check.evaluator;
@@ -478,4 +415,70 @@ impl<'a> SolvedLoads<'a> {
 // An unrelated large original load cannot dilute a small final limit.
 fn tolerance(value: f64) -> f64 {
     1e-8 * value.abs().min(1.) + 32. * f64::EPSILON * value.abs()
+}
+
+impl LoadCheck for SolvedLoads<'_> {
+    /// The caller has proved unchanged gross material rates. Return the
+    /// reason to retain the original duty or mark an unproved production
+    /// plan. The callback reports physical imports EXCLUDING material made
+    /// by off-site activities already counted in the solved factory.
+    fn check(
+        &self,
+        changes: &[EquipmentDelta],
+        imported: &mut dyn FnMut(&DualVar) -> Option<f64>,
+    ) -> Result<(), String> {
+        let f = self.factory;
+        if !changes.is_empty() {
+            if f.targets.iter().any(|t| !material(&t.flow))
+                || f.target_expressions
+                    .iter()
+                    .flat_map(|e| e.active_terms())
+                    .any(|t| !material(&t.flow))
+            {
+                return Err("物料比例相同不能证明非物料目标仍满足".into());
+            }
+            let grid = f
+                .external_inputs
+                .iter()
+                .any(|i| i.flow == DualVar::Electricity);
+            if !grid && f.strict_source
+                || (f.strict_sink || !grid)
+                    && self.activities()?.iter().any(|a| {
+                        a.spec
+                            .coefficients
+                            .get(&DualVar::Electricity)
+                            .is_some_and(|v| *v > 0.)
+                    })
+            {
+                return Err("用电负载可能变化，无法证明原发电方案仍满足电力平衡".into());
+            }
+        }
+        // Consumers that only need the material network never compile
+        // budget evaluators or reconstruct any activity columns.
+        let checks = self
+            .checks
+            .get_or_init(|| f.budgets.iter().map(Check::new).collect());
+        let imports = if checks.iter().any(|check| check.uses_supply) {
+            self.imports
+                .get_or_init(|| self.reconstruct_imports())
+                .as_deref()
+                .map_err(Clone::clone)?
+        } else {
+            &[]
+        };
+        for (index, check) in checks.iter().enumerate() {
+            if !changes.is_empty() && !check.can_adjust {
+                return Err(format!(
+                    "预算 {} 涉及成本、能耗或非物料流，需要重新核算",
+                    index + 1
+                ));
+            }
+            if changes.is_empty() && !check.uses_supply {
+                continue;
+            }
+            self.check_budget(check, changes, imports, imported)
+                .map_err(|reason| format!("预算 {} {reason}", index + 1))?;
+        }
+        Ok(())
+    }
 }

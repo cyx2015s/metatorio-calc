@@ -1,5 +1,5 @@
 //! Physical generation and reports shared by live and detached documents.
-use crate::schema::Direction;
+use metatorio_blueprint::schema::Direction;
 use metatorio_runtime::{FactoryEnvironment, ProjectSnapshot, SolveSnapshot};
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +68,7 @@ pub struct BlueprintLogisticsCatalog {
     pub splitters: Vec<BlueprintSplitterOption>,
     pub poles: Vec<BlueprintPoleOption>,
     pub output_container: Option<String>,
-    pub roboports: Vec<crate::RoboportSpec>,
+    pub roboports: Vec<metatorio_blueprint::RoboportSpec>,
     pub inserters: Vec<BlueprintInserterOption>,
     pub max_achievable_belt_stack_size: u32,
     pub tech_max_belt_stack_size: u32,
@@ -90,9 +90,9 @@ pub struct BlueprintGenerateOptions {
     #[schemars(skip)] // The game command selects the provider before reading these options.
     pub planner: Option<String>,
     pub manual_logistics: Option<bool>,
-    pub output_side: Option<crate::InputSide>,
+    pub output_side: Option<metatorio_blueprint::InputSide>,
     pub boxed_outputs: Option<Vec<metatorio_core::IdWithQuality>>,
-    pub input_side: Option<crate::InputSide>,
+    pub input_side: Option<metatorio_blueprint::InputSide>,
     pub roboport_name: Option<String>,
     pub belt_name: Option<String>,
     pub underground_name: Option<String>,
@@ -212,9 +212,9 @@ pub struct BlueprintGlyph {
 }
 
 fn preview(
-    result: &crate::GeneratedBlueprint,
-    options: &crate::LayoutOptions,
-    catalog: &crate::LogisticsCatalog,
+    result: &metatorio_blueprint::GeneratedBlueprint,
+    options: &metatorio_blueprint::LayoutOptions,
+    catalog: &metatorio_blueprint::LogisticsCatalog,
     store: &metatorio_data::store::PrototypeStore,
 ) -> Vec<BlueprintGlyph> {
     use BlueprintEntityKind::*;
@@ -412,10 +412,10 @@ pub struct BlueprintVerificationDetail {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintEffectiveOptions {
-    pub output_side: crate::InputSide,
+    pub output_side: metatorio_blueprint::InputSide,
     pub boxed_outputs: Vec<metatorio_core::IdWithQuality>,
-    pub input_side: crate::InputSide,
-    pub roboport: Option<crate::RoboportSpec>,
+    pub input_side: metatorio_blueprint::InputSide,
+    pub roboport: Option<metatorio_blueprint::RoboportSpec>,
     pub belt_name: Option<String>,
     pub underground_name: Option<String>,
     pub splitter_name: Option<String>,
@@ -486,12 +486,12 @@ pub struct BlueprintExportResult {
     pub total_wires: usize,
     pub bounding_box: BlueprintBounds,
     pub cold_start_loops: Vec<BlueprintColdStartLoop>,
-    pub planner: crate::PlannerInfo,
-    pub boundary: crate::ProductionBoundary,
-    pub effects: crate::LayoutEffects,
-    pub offsite: Vec<crate::BlueprintActivity>,
-    pub installations: Vec<crate::BlueprintActivity>,
-    pub circuits: Vec<crate::FluidCircuit>,
+    pub planner: metatorio_blueprint::PlannerInfo,
+    pub boundary: metatorio_blueprint::ProductionBoundary,
+    pub effects: metatorio_blueprint::LayoutEffects,
+    pub offsite: Vec<metatorio_blueprint::BlueprintActivity>,
+    pub installations: Vec<metatorio_blueprint::BlueprintActivity>,
+    pub circuits: Vec<metatorio_blueprint::FluidCircuit>,
     pub ports: BlueprintPortSummary,
     pub verification: BlueprintVerificationDetail,
     pub effective_options: BlueprintEffectiveOptions,
@@ -517,7 +517,7 @@ fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRe
             quality: None,
         };
     }
-    let signal = crate::layout::parse_item_signal(raw);
+    let signal = metatorio_blueprint::layout::parse_item_signal(raw);
     BlueprintResourceRef {
         kind: "item".into(),
         name: signal.name,
@@ -542,11 +542,20 @@ fn resource_labels_preserve_prototype_names_and_item_grade() {
 fn logistics(
     snapshot: &ProjectSnapshot,
     settings: &FactoryEnvironment,
-    mut fluid_ports: crate::FluidPortRegistry,
+    mut fluid_ports: metatorio_blueprint::FluidPortRegistry,
     manual: bool,
-) -> (crate::FluidPortRegistry, crate::LogisticsCatalog) {
-    let catalog =
-        crate::LogisticsCatalog::for_settings(snapshot, settings, &mut fluid_ports, manual);
+) -> (
+    metatorio_blueprint::FluidPortRegistry,
+    metatorio_blueprint::LogisticsCatalog,
+) {
+    let site = (!snapshot.selected.planning.ignore_surface_conditions).then_some(settings);
+    let catalog = metatorio_blueprint::LogisticsCatalog::for_site(
+        &snapshot.store,
+        snapshot.resolve_accessibility(),
+        site,
+        &mut fluid_ports,
+        manual,
+    );
     (fluid_ports, catalog)
 }
 
@@ -554,14 +563,15 @@ fn logistics(
 pub fn logistics_catalog(
     snapshot: &ProjectSnapshot,
     settings: FactoryEnvironment,
-    ports: crate::FluidPortRegistry,
+    ports: metatorio_blueprint::FluidPortRegistry,
     manual: bool,
 ) -> Result<BlueprintLogisticsCatalog, String> {
     super::available(&snapshot.games)?;
     ports.check_profile(Some(&snapshot.store))?;
     let (fluid_ports, catalog) = logistics(snapshot, &settings, ports, manual);
     let max_stack = catalog.max_achievable_belt_stack_size();
-    let (default_opts, _) = crate::LayoutOptions::from_catalog(&catalog, None, 1, None);
+    let (default_opts, _) =
+        metatorio_blueprint::LayoutOptions::from_catalog(&catalog, None, 1, None);
     let default_output_inserter_name = if max_stack > 1 {
         catalog
             .pick_inserter(1, 10.0, max_stack, None)
@@ -659,7 +669,7 @@ impl BlueprintGenerateOptions {
     pub fn generate_for(
         self,
         snapshot: &SolveSnapshot,
-        ports: crate::FluidPortRegistry,
+        ports: metatorio_blueprint::FluidPortRegistry,
     ) -> Result<BlueprintExportResult, String> {
         let providers = super::choose(&snapshot.games, self.planner.as_deref())?;
         self.generate(snapshot, ports, &providers)
@@ -667,7 +677,7 @@ impl BlueprintGenerateOptions {
     pub(super) fn generate(
         self,
         snapshot: &SolveSnapshot,
-        ports: crate::FluidPortRegistry,
+        ports: metatorio_blueprint::FluidPortRegistry,
         planners: &[super::Binding<'_>],
     ) -> Result<BlueprintExportResult, String> {
         let opts = self;
@@ -698,7 +708,7 @@ impl BlueprintGenerateOptions {
             return Err(format!("当前没有可用的电线杆「{name}」。"));
         }
         let requested_stack = opts.stack_size.unwrap_or(1).max(1);
-        let (mut options, mut catalog_warnings) = crate::LayoutOptions::from_catalog(
+        let (mut options, mut catalog_warnings) = metatorio_blueprint::LayoutOptions::from_catalog(
             &catalog,
             belt_proto_name,
             requested_stack,
@@ -706,7 +716,10 @@ impl BlueprintGenerateOptions {
         );
         options.output_side = opts.output_side.unwrap_or_default();
         let boxed_outputs = opts.boxed_outputs.unwrap_or_default();
-        options.boxed_outputs = boxed_outputs.iter().map(crate::extract::item_key).collect();
+        options.boxed_outputs = boxed_outputs
+            .iter()
+            .map(metatorio_blueprint::extract::item_key)
+            .collect();
         options.input_side = opts.input_side.unwrap_or_default();
         options.roboport = match opts.roboport_name.as_deref() {
             None | Some("") => None,
@@ -764,7 +777,7 @@ impl BlueprintGenerateOptions {
         if opts.max_width == Some(0) || opts.max_height == Some(0) {
             return Err("场地宽高必须大于 0，留空表示不限制。".into());
         }
-        options.search = crate::SearchLimits {
+        options.search = metatorio_blueprint::SearchLimits {
             fixed_beacons: opts.fixed_beacons.unwrap_or(options.search.fixed_beacons),
             placement_trials: opts
                 .placement_trials
@@ -778,9 +791,11 @@ impl BlueprintGenerateOptions {
         options.include_port_labels = opts.include_port_labels.unwrap_or(false);
         options.include_sandbox_io = opts.include_sandbox_io.unwrap_or(false);
 
-        let demand =
-            crate::ProductionDemand::from_snapshot(snapshot, &solve_res, &fluid_ports, &game)
-                .map_err(|e| format!("无法还原蓝图生产需求。{e}"))?;
+        let delivery = snapshot
+            .delivery(&solve_res, &game)
+            .map_err(|e| format!("无法交接工厂求解结果。{e}"))?;
+        let demand = metatorio_blueprint::ProductionDemand::from_solution(delivery, &fluid_ports)
+            .map_err(|e| format!("无法还原蓝图生产需求。{e}"))?;
         let generated = demand
             .build_with_providers(&options, planners)
             .map_err(|e| format!("蓝图生成失败。{e}"))?;
@@ -811,7 +826,11 @@ impl BlueprintGenerateOptions {
                 "工程中有未指定物品的燃料需求。蓝图按 {item} 每秒 {rate:.6} 个安排进料。要改用其他燃料，请在机器上指定后重新求解。"
             ));
         }
-        let budget = crate::boundary::measure(&generated.plan, &generated.layout_report, &options);
+        let budget = metatorio_blueprint::boundary::measure(
+            &generated.plan,
+            &generated.layout_report,
+            &options,
+        );
         if manual {
             warnings.push("物流设备按原型目录手动选取。请确认这些设备在目标表面可用，堆叠与抓取容量仍按工程科技计算。".into());
         }

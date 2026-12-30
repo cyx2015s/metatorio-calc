@@ -4,6 +4,8 @@
 pub mod adopt;
 #[cfg(feature = "browser")]
 pub mod browser;
+#[cfg(feature = "network")]
+pub mod network;
 #[cfg(feature = "editors")]
 pub mod parameters;
 #[cfg(feature = "editors")]
@@ -17,6 +19,8 @@ pub fn install(app: &mut ecs_app::App) {
     }
     #[cfg(feature = "browser")]
     browser::install(app);
+    #[cfg(feature = "network")]
+    network::install(app);
     #[cfg(feature = "editors")]
     trade::install(app);
 }

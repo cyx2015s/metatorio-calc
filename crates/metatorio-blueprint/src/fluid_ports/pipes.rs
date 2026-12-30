@@ -66,13 +66,13 @@ impl PipeFamily {
     pub(crate) fn is_pipe(&self, name: &str) -> bool {
         self.pipe_name() == Some(name)
     }
-    pub(crate) fn is_pump(&self, name: &str) -> bool {
+    pub fn is_pump(&self, name: &str) -> bool {
         self.pump_name() == Some(name)
     }
     pub(crate) fn is_underground(&self, name: &str) -> bool {
         self.underground_pipe_name() == Some(name)
     }
-    pub(crate) fn is_conduit(&self, name: &str) -> bool {
+    pub fn is_conduit(&self, name: &str) -> bool {
         self.is_pipe(name) || self.is_underground(name)
     }
     pub(crate) fn contains(&self, name: &str) -> bool {

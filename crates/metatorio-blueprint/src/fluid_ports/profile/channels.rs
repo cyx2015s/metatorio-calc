@@ -1,11 +1,11 @@
 //! A neighbouring tower need not appear on any planned branch. Keep the
 //! physical inputs for channel checks even on bare blueprint imports.
+use metatorio_core::beacon::beacon_tile_radius;
 use metatorio_data::{
     AgriculturalTowerComponent, BeaconComponent, CraftingMachineComponent, LabComponent,
     MiningDrillComponent, QualityComponent,
     store::{ForceRules, PrototypeGroup, PrototypeStore},
 };
-use metatorio_runtime::beacon_strategy::beacon_tile_radius;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]

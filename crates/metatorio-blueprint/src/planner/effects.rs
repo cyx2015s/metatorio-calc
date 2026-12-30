@@ -13,11 +13,7 @@ use metatorio_core::{
     mechanic::MechanicComponents,
 };
 use metatorio_data::{BeaconComponent, CraftingMachineComponent, types::EnergySource};
-use metatorio_runtime::{
-    MechanicId,
-    analysis::{Indicator, Measure},
-    solve::FactoryFrame,
-};
+use metatorio_factorio_output::MechanicId;
 use metatorio_solver::CompensatedSum;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -197,7 +193,7 @@ impl Energy {
         let mut towers = BTreeMap::new();
         let mut auxiliary = false;
         for e in &bp.entities {
-            let Some(p) = demand.store.entity(&e.name) else {
+            let Some(p) = demand.delivery.store.entity(&e.name) else {
                 continue;
             };
             if let Some(b) = p.component::<BeaconComponent>() {
@@ -264,8 +260,7 @@ impl Energy {
                 });
             }
         }
-        let f = demand.factory;
-        if grid_matters(f) && (auxiliary || power.abs() > 1e-7) {
+        if demand.factory().grid_matters && (auxiliary || power.abs() > 1e-7) {
             let scope = if auxiliary {
                 "，未计机械臂、泵或控制设备的运行耗电"
             } else {
@@ -275,23 +270,4 @@ impl Energy {
         }
         Ok(report)
     }
-}
-
-fn grid_matters(f: &FactoryFrame) -> bool {
-    let electricity = |flow: &DualVar| *flow == DualVar::Electricity;
-    (f.strict_source && !f.external_inputs.iter().any(|e| electricity(&e.flow)))
-        || f.targets.iter().any(|t| electricity(&t.flow))
-        || f.target_expressions
-            .iter()
-            .flat_map(|e| e.active_terms())
-            .any(|t| electricity(&t.flow))
-        || f.budgets.iter().any(|b| match &b.metric {
-            Indicator::Power | Indicator::Cost | Indicator::ExternalCost => true,
-            Indicator::Supply(source) => electricity(&source.flow),
-            Indicator::Linear(def) => def.terms.iter().any(|t| match &t.measure {
-                Measure::NetInput(x) | Measure::NetOutput(x) | Measure::Supply(x) => electricity(x),
-                _ => false,
-            }),
-            _ => false,
-        })
 }

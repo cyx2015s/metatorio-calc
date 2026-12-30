@@ -14,33 +14,17 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_production::Delivery;
 use metatorio_solver::{AIndexMap, AIndexSet, CompensatedSum};
 
-/// Four distinct nonnegative magnitudes at the boundary of the *whole*
-/// factory. Surplus carries no disposal contract. An open input is not a
-/// purchase, even a free one. A negative order is a separate source.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
-pub struct BoundaryExchange {
-    pub purchase: f64,
-    pub disposal: f64,
-    pub open_input: f64,
-    pub surplus: f64,
-}
+pub use metatorio_factorio_output::{BoundaryExchange, BoundaryPort, Settlement};
 
 #[derive(Debug, Default)]
-pub struct BoundaryPort {
-    /// Physical production minus consumption, including activated
-    /// conversions. No physical column need exist for a trade-only port.
-    pub solved: Option<f64>,
-    /// Signed direct order, or one realized amount for a member of any
-    /// number of target equations. Some(0) is still a constrained port.
-    pub goal: Option<f64>,
-    /// Absent only for an explicitly incomplete, status-only witness.
-    pub exchange: Option<BoundaryExchange>,
-}
+pub struct FactoryBoundary(Settlement);
 
-#[derive(Debug, Default)]
-pub struct FactoryBoundary {
-    ports: AIndexMap<DualVar, BoundaryPort>,
+impl std::ops::Deref for FactoryBoundary {
+    type Target = Settlement;
+
+    fn deref(&self) -> &Settlement {
+        &self.0
+    }
 }
 
 impl FactoryBoundary {
@@ -76,16 +60,8 @@ impl FactoryBoundary {
         Self::read(factory, flows, None, fallback)
     }
 
-    pub fn ports(&self) -> impl Iterator<Item = (&DualVar, &BoundaryPort)> {
-        self.ports.iter()
-    }
-
-    pub fn get(&self, flow: &DualVar) -> Option<&BoundaryPort> {
-        self.ports.get(flow)
-    }
-
-    pub fn goals(&self) -> impl Iterator<Item = (&DualVar, f64)> {
-        self.ports().filter_map(|(k, p)| Some((k, p.goal?)))
+    pub fn into_settlement(self) -> Settlement {
+        self.0
     }
 
     fn read(
@@ -238,7 +214,7 @@ impl FactoryBoundary {
                 ));
             }
         }
-        Ok(Self { ports })
+        Ok(Self(Settlement::from_ports(ports)))
     }
 }
 

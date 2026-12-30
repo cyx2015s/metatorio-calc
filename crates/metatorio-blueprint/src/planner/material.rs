@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
-use metatorio_runtime::MechanicId;
+use metatorio_factorio_output::MechanicId;
 use metatorio_solver::CompensatedSum;
 
 use super::effects::Energy;
@@ -86,7 +86,7 @@ pub(crate) fn audit(
                     machine,
                     modules,
                     drain: energy.reference(&ctx, row.mechanic, row.remaining())?,
-                    field: recipe_beacon(recipe, machine, modules, demand.store)
+                    field: recipe_beacon(recipe, machine, modules, demand.delivery.store)
                         .map_err(|e| e.to_string())?
                         .map(|(_, field)| field),
                     groups: 0,
@@ -152,7 +152,7 @@ pub(crate) fn audit(
                 || duty <= 0.
                 || task
                     .modules
-                    .placed_modules(demand.store, &b.machine)
+                    .placed_modules(demand.delivery.store, &b.machine)
                     .iter()
                     .map(|m| (&m.id, &m.quality))
                     .ne(b.machine_modules.iter().map(|(k, q)| (k, q)))

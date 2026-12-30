@@ -4,10 +4,10 @@ use crate::extensions::Extensions;
 use ecs_app::App;
 use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{
-    MechanicId, RuntimeState, SolveStatus,
+    MechanicId, RuntimeState,
     factorio::network::{
         FactoryClusterAnchor, FactoryClusterMember, FactoryClusterReport, FactoryClusterZone,
-        Network, NetworkInput,
+        Network, Solution,
     },
 };
 
@@ -18,7 +18,7 @@ fn setup() -> MetatorioMcp {
             App::new()
                 .add(crate::activities::loaders::install)
                 .add(metatorio_runtime::factorio::install)
-                .add(metatorio_network::install),
+                .add(metatorio_factorio_network::install),
         )
         .unwrap(),
     );
@@ -46,7 +46,7 @@ fn setup() -> MetatorioMcp {
             "type":"recipe","recipe":IdWithQuality::from(recipe),"machine":IdWithQuality::from("mill")
         }})
     };
-    let doc = serde_json::from_value(json!({"projects":[{
+    let doc = serde_json::from_value(json!({"schema_version":{"game":"factorio","requires":["scoped-settings"]},"projects":[{
         "id":1,"context_id":"test","factories":[{"id":2,"strict_source":true,
             "overrides":[{"field":"recipe_productivity","value":[{"recipe":"plate","productivity":1.0}]}],
             "mechanics":[row(3,"plate"),row(4,"gear"),row(5,"cable")],
@@ -139,11 +139,9 @@ async fn split_and_whole_networks_are_real_alternatives_on_one_scoped_solution()
 }
 
 // Third-party code needs no FAFP matrices, host handles or serialization.
-fn by_machine(input: NetworkInput<'_>) -> Result<FactoryClusterReport, String> {
-    let SolveStatus::Solved { mechanics, .. } = &input.solution.status else {
-        unreachable!()
-    };
-    let members = mechanics
+fn by_machine(input: &Solution<'_>) -> Result<FactoryClusterReport, String> {
+    let members = input
+        .mechanics()
         .iter()
         .filter(|m| m.amount > 0.)
         .map(|m| FactoryClusterMember {
@@ -165,7 +163,7 @@ fn by_machine(input: NetworkInput<'_>) -> Result<FactoryClusterReport, String> {
 
 fn install(
     mcp: &MetatorioMcp,
-    f: impl Fn(NetworkInput<'_>) -> Result<FactoryClusterReport, String> + Send + Sync + 'static,
+    f: impl Fn(&Solution<'_>) -> Result<FactoryClusterReport, String> + Send + Sync + 'static,
 ) {
     let mut app = App::new()
         .add(metatorio_runtime::factorio::install_game)

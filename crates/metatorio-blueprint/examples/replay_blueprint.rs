@@ -5,7 +5,6 @@
 //! a specific data-raw-dump.json can also be supplied directly. In both
 //! cases a content-addressed project must match the exact dump bytes.
 use metatorio_blueprint::{FluidPortRegistry, LayoutOptions, LogisticsCatalog, ProductionDemand};
-use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppMessage, FactoryId, ProjectId, ProjectImport, ScopeAction,
     solve::{Runtime, SolveStatus},
@@ -77,13 +76,16 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         path = path.join(context).join("data-raw-dump.json");
     }
     let raw = fs::read(path)?;
-    if let Some(expected) = p.context_id() {
+    let source = metatorio_data::dump::Source::new(&raw);
+    if let Some(expected) = p.context_id()
+        && expected != source.id()
+    {
         metatorio_data::profile::check_binding(expected, &raw)?;
     }
-    let data: serde_json::Value = serde_json::from_slice(&raw)?;
+    let store = source
+        .parse_with(|builder| runtime.catalog_passes().attach(builder))?
+        .store;
     drop(raw);
-    let store = PrototypeStore::load(&data)?;
-    let mut ports = FluidPortRegistry::from_raw_dump(&data);
     let p_context = context.to_owned();
     runtime.install_context(p_context.clone(), store)?;
     if follows_default {
@@ -92,7 +94,15 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         runtime.set_active_context(Some(p_context.clone()));
     }
     let snapshot = runtime.solve_snapshot_inputs(pid, fid)?;
-    let catalog = LogisticsCatalog::for_factory(&snapshot, &mut ports, false);
+    let mut ports = FluidPortRegistry::for_store(&snapshot.store);
+    let catalog = LogisticsCatalog::for_site(
+        &snapshot.store,
+        snapshot.resolve_accessibility(),
+        (!snapshot.selected.planning.ignore_surface_conditions)
+            .then_some(&snapshot.frame().environment),
+        &mut ports,
+        false,
+    );
     let (mut options, warnings) = LayoutOptions::from_catalog(&catalog, None, stack, None);
     options.include_port_labels = true;
     let f = snapshot.frame();
@@ -102,9 +112,9 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     };
     let mut report = json!({"targets":f.targets,"mechanics":f.mechanics.len(),"solution":mechanics,
                           "belt":options.effective_belt_spec(),"stack":options.belt_stack_size,
-                          "pole":options.pole_name,"warnings":warnings,"context":p_context});
+                          "pole":options.pole.as_ref().map(|p| &p.name),"warnings":warnings,"context":p_context});
     report["strict_sink"] = json!(f.strict_sink);
-    let demand = ProductionDemand::from_snapshot(&snapshot, &solved, &ports, &game);
+    let demand = ProductionDemand::from_solution(snapshot.delivery(&solved, &game)?, &ports);
     if let Ok(source) = &demand
         && let Ok(plan) = source.production_plan(&options)
     {

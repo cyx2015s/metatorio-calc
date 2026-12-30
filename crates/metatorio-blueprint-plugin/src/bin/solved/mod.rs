@@ -38,7 +38,7 @@ impl SolvedFactory {
         ports: &FluidPortRegistry,
         options: &LayoutOptions,
     ) -> Result<GeneratedBlueprint, String> {
-        ProductionDemand::from_snapshot(&self.snapshot, &self.result, ports, &self.game)
+        ProductionDemand::from_solution(self.snapshot.delivery(&self.result, &self.game)?, ports)
             .map_err(|e| e.to_string())?
             .build(options)
     }

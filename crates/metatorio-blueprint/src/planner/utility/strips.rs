@@ -119,7 +119,7 @@ pub(super) fn pack<'a>(
     }
     let mut bp = Blueprint::new(&plan.name, None, vec![]);
     bp.entities = grid.entities;
-    equipment::wire(&mut bp, &plan, opt, d.store, reserve)?;
+    equipment::wire(&mut bp, &plan, opt, d.delivery.store, reserve)?;
     equipment::bind(&mut plan, &bp, placements)?;
     Ok(Proposal::installation(d, bp, plan))
 }

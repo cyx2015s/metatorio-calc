@@ -385,19 +385,11 @@ pub(crate) fn search<'a>(
     source: &'a crate::ProductionDemand<'_>,
     options: &LayoutOptions,
 ) -> Result<crate::Proposal<'a>, String> {
-    let factory = source.factory;
-    let store = source.store;
+    let store = source.delivery.store;
     let ports = source.registry;
-    let game = source.game;
-    let status = source.status;
     let placement_trials = options.search.placement_trials;
     let registry = ports.at_inserter_speed(options.inserter_multiplier());
     let ports = registry.as_ref();
-    let loads = metatorio_runtime::analysis::SolvedLoads::new(
-        factory,
-        status,
-        metatorio_core::Context::new(store, game),
-    );
     // All packers implement the same physical cut. In particular they
     // cannot relabel an external purchase as an internal production target.
     // Bound both the structured and the free-placement search before
@@ -614,7 +606,7 @@ pub(crate) fn search<'a>(
                 reason = format!("紧凑布局未通过校验 {v:?}");
                 return;
             }
-            if operating_point::check(source, &loads, &c.plan, &c.layout).is_err() {
+            if operating_point::check(source, &c.plan, &c.layout).is_err() {
                 if !outside
                     && partial.as_ref().is_none_or(|(old, _)| {
                         c.layout.compact_score() < old.layout.compact_score()
@@ -869,7 +861,6 @@ pub(crate) fn search<'a>(
         c.blueprint,
         c.plan,
         c.layout,
-        &loads,
     ))
 }
 
