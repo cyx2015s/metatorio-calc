@@ -5,7 +5,11 @@
   import { DocumentTabs } from "./tabs.svelte";
   import GameDocument from "./GameDocument.svelte";
 
-  let { children, workspace }: { children?: Snippet; workspace?: () => Promise<boolean> } = $props();
+  let { children, workspace, workspaceNotice }: {
+    children?: Snippet;
+    workspace?: () => Promise<boolean>;
+    workspaceNotice?: Snippet<[DocumentTabs]>;
+  } = $props();
   const exit = new WindowExit();
   const tabs = new DocumentTabs();
   let mode = $state<"loading" | "workspace" | "independent" | "error">("loading");
@@ -79,6 +83,7 @@
   {/if}
 
   {#if mode === "workspace" && children}
+    {@render workspaceNotice?.(tabs)}
     <div class="page" hidden={!!tabs.current} inert={!!tabs.current}>
       {@render children()}
     </div>

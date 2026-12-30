@@ -31,6 +31,10 @@ export class DocumentTabs {
     setContext(key, this);
   }
 
+  get acceptsWorkspaceFiles() {
+    return !this.current && !this.exit.busy && !this.exit.question;
+  }
+
   add(initial: InitialGame | null = null) {
     const tab = new DocumentTab(++this.#serial, initial);
     this.items = [...this.items, tab];

@@ -115,7 +115,7 @@
   }
 
   async function initialize() {
-    await runtime.init();
+    await runtime.init(() => tabs.acceptsWorkspaceFiles);
     let status = null;
     try { status = localStorage.getItem(guideKey); } catch { /* 依据工作区判断 */ }
     if (status === null) setGuide(!runtime.contexts.length && !runtime.document?.projects.length);

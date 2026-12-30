@@ -138,6 +138,7 @@ async function protectedImports(browser, url) {
     await fs.writeFile(prices, file(11, '重复价格', {external_inputs}));
     await fs.writeFile(clean, file(31, '正常'));
     await fs.writeFile(damaged, original);
+    await hiddenProjectRequests(browser, url, clean);
     await editSession(page, [{id: 1, name: '起始', factories: [{id: 2}]}], {projectFiles});
     await page.addInitScript(fileDialogs, [prices, clean]);
     await page.goto(url);
@@ -207,6 +208,58 @@ async function protectedImports(browser, url) {
   } finally {
     await page.close();
     await fs.rm(dir, {recursive: true, force: true});
+  }
+}
+
+// The project and its redo branch still exist when a native game is on top.
+async function hiddenProjectRequests(browser, url, clean) {
+  const page = await browser.newPage({viewport:{width:1340, height:920}});
+  page.setDefaultTimeout(10000);
+  try {
+    await editSession(page, [{id:1, name:'原项目', factories:[{id:2, name:'起点'}]}], {projectFiles:[clean]});
+    const {games} = JSON.parse(require('node:child_process').execFileSync(
+      require('./rust-hosts.cjs').product(), ['games'], {windowsHide:true, maxBuffer:8*1024*1024}));
+    await page.addInitScript(games => {
+      const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+      api.invoke = (cmd, args) => cmd === 'game_capabilities' ? games : invoke(cmd, args);
+    }, games);
+    await page.addInitScript(fileDialogs, []);
+    await page.goto(url);
+    const button = name => page.getByRole('button',{name,exact:true});
+    const open = button('打开游戏文档');
+    await open.waitFor();
+    await page.evaluate(async () => {
+      const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+      window.editor = runtime;
+      await runtime.setFactoryName('恢复后的名称',{project:1,target:{factory:2}});
+      await runtime.undo();
+    });
+    const workspace = () => page.evaluate(() => {
+      const {document, selectedProject, selectedScope, history} = window.editor;
+      return [document.projects.length, selectedProject.name, selectedScope.name, history.can_redo];
+    });
+    assert.deepEqual(await workspace(), [1,'原项目','起点',true]);
+    await open.click();
+    const game = page.getByRole('navigation',{name:'已打开的文档'}).getByRole('button').nth(1);
+    const draft = page.getByLabel('或粘贴游戏文档');
+    await draft.fill('另一份待处理的文档');
+    await page.evaluate(file => window.__queueFiles([file]), clean);
+    await button('忽略打开请求').waitFor();
+    assert.deepEqual(await workspace(), [1,'原项目','起点',true]);
+    await button('忽略打开请求').click();
+    await button('项目工作区').click();
+    await button('重做').click();
+    await page.waitForFunction(() => window.editor.selectedScope.name === '恢复后的名称');
+    await game.click();
+    assert.equal(await draft.inputValue(),'另一份待处理的文档');
+    await page.evaluate(file => window.__queueFiles([file]), clean);
+    await button('在项目工作区打开').click();
+    await page.waitForFunction(() => !window.editor.busy && window.editor.selectedProject.name === '正常');
+    assert.equal((await workspace())[0],2);
+    await game.click();
+    assert.equal(await draft.inputValue(),'另一份待处理的文档');
+  } finally {
+    await page.close();
   }
 }
 
