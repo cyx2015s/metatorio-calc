@@ -1,14 +1,11 @@
 //! Physical choices for one manual production row. The caller pins the
 //! World and the prototype store together. Picking never expands a row,
 //! enumerates loadouts or relaxes a constraint in the eventual edit.
-use super::{ModuleSite, RuntimeError, allowed_machines, category, module_edit};
-use crate::prototype::{AllowedFuels, allowed_fuels, conversion_input};
+use super::{ModuleSite, RuntimeError, allowed_machines, module_edit};
+use crate::prototype::{AllowedFuels, allowed_fuels};
 use crate::state::read::ReadContent;
 use crate::{PrototypeRole as Role, prototype::Inlet};
-use metatorio_core::{
-    mechanic::{MechanicComponents, MechanicKind},
-    modules::ModuleHost,
-};
+use metatorio_core::{mechanic::MechanicComponents, modules::ModuleHost};
 use metatorio_data::{
     MiningDrillComponent, ModuleComponent, ResourceEntityComponent,
     store::{PrototypeGroup, PrototypeStore},
@@ -220,26 +217,17 @@ impl MechanicPicker {
             inherited_name: role.inherited_name(store, row).map(str::to_owned),
         };
         let machine = || row.machine.map(|m| m.id.as_str()).ok_or_else(missing);
-        let inputs = |group| {
+        let inputs = |input: metatorio_core::mechanic::ConversionInput| {
             let mut names: Vec<_> = store
-                .group(group)
-                .filter(|r| conversion_input(row.kind, *r).is_ok())
+                .group(input.group)
+                .filter(|r| input.check(*r).is_ok())
                 .map(|r| r.name.clone())
                 .collect();
             names.sort_unstable();
             names
         };
         Ok(Some(match self {
-            Self::Prototype(Role::Machine) => {
-                let work = row
-                    .recipe
-                    .map(|r| r.id.as_str())
-                    .or(row.resource.map(String::as_str));
-                list(
-                    Role::Machine,
-                    allowed_machines(store, row.kind, work.unwrap_or(""))?,
-                )
-            }
+            Self::Prototype(Role::Machine) => list(Role::Machine, allowed_machines(store, row)?),
             Self::Prototype(Role::Resource) => {
                 let Some(drill) = store
                     .entity(machine()?)
@@ -294,10 +282,10 @@ impl MechanicPicker {
                 }
             }
             Self::Prototype(Role::Item) => {
-                if row.kind == MechanicKind::TileDispose {
+                let Some(input) = row.kind.conversion() else {
                     return Ok(None);
-                }
-                let mut names = inputs(PrototypeGroup::Item);
+                };
+                let mut names = inputs(input);
                 if let Some(name) = row.launch.and_then(metatorio_core::LaunchChoice::silo) {
                     let silo = super::launch_silo(store, name)?;
                     names.retain(|item| {
@@ -322,7 +310,7 @@ impl MechanicPicker {
                 names.sort_unstable();
                 Choices::LaunchSilo { names }
             }
-            Self::Prototype(Role::Tile) if row.kind == MechanicKind::TileDispose => {
+            Self::Prototype(Role::Tile) if row.item.is_some() => {
                 let mut names: Vec<_> = store
                     .group(PrototypeGroup::Tile)
                     .filter(|r| super::can_dispose(store, &r.name))
@@ -338,19 +326,19 @@ impl MechanicPicker {
                 return Ok(None);
             }
             Self::Prototype(Role::Fluid) => {
-                if matches!(row.kind, MechanicKind::FluidFuel | MechanicKind::FluidHeat) {
-                    let mut names = inputs(PrototypeGroup::Fluid);
-                    if row.kind == MechanicKind::FluidHeat
-                        && let Some(t) = row.input.copied().flatten()
-                    {
+                if let Some(input) = row.kind.conversion() {
+                    let mut names = inputs(input);
+                    if let Some(t) = row.input.copied().flatten() {
                         names.retain(|name| super::heat_grade(store, name, t).is_ok());
                     }
                     return Ok(Some(list(Role::Fluid, names)));
                 }
-                let name = machine()?;
-                if row.kind == MechanicKind::Generator
-                    && category::generator(store, name)?.is_some()
+                if let Some(record) = store.entity(machine()?)
+                    && let Some(family) = crate::prototype::equipment(row.kind)
                 {
+                    family.check(record).map_err(RuntimeError::InvalidValue)?;
+                }
+                if !row.has_working_fluid(Some(store)) {
                     return Err(missing());
                 }
                 return Ok(row.working_fluids(store).map(|carriers| {

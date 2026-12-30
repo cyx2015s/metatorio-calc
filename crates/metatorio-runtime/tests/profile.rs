@@ -246,8 +246,11 @@ fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
         assert_eq!(
             validate::allowed_machines(
                 rt.context_store(P).unwrap(),
-                MechanicKind::Recipe,
-                selection
+                metatorio_core::LocalActivity::recipe(metatorio_core::RecipeMechanic {
+                    recipe: selection.into(),
+                    ..Default::default()
+                })
+                .components()
             )
             .unwrap(),
             ["oil-refinery"]

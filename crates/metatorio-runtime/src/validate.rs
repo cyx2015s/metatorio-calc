@@ -340,11 +340,10 @@ pub fn configured_machine(
 fn conversion_selection(
     row: metatorio_core::mechanic::MechanicComponents<'_>,
 ) -> Option<(PrototypeGroup, &'static str, &str)> {
-    use crate::MechanicKind as Kind;
     if let Some(item) = row.item.filter(|item| !item.id.is_empty()) {
         return Some((PrototypeGroup::Item, "物品", &item.id));
     }
-    if matches!(row.kind, Kind::FluidHeat | Kind::FluidFuel)
+    if row.kind.conversion().is_some()
         && let Some(name) = row.fluid.filter(|s| !s.is_empty())
     {
         return Some((PrototypeGroup::Fluid, "流体", name));
@@ -431,7 +430,8 @@ fn bindings(
     }
     if let Some((group, label, name)) = conversion_selection(row)
         && let Some(record) = store.get(group, name)
-        && let Err(reason) = crate::prototype::conversion_input(row.kind, record)
+        && let Some(input) = row.kind.conversion()
+        && let Err(reason) = input.check(record)
     {
         return Err(RuntimeError::InvalidValue(format!(
             "机制 {} 的{label} {name} {reason}",
@@ -462,10 +462,7 @@ fn bindings(
     {
         return Ok(());
     }
-    if row.kind == metatorio_core::mechanic::MechanicKind::Boiler
-        && row.fluid.is_some_and(String::is_empty)
-        && row.inlet_filter(store).is_none()
-    {
+    if row.fluid.is_some_and(String::is_empty) && row.inlet_filter(store).is_none() {
         return Ok(());
     }
     fuel_choice(store, id, row, fuel)
@@ -569,7 +566,7 @@ pub(crate) fn check_inlet(
     row: metatorio_core::mechanic::MechanicComponents<'_>,
     fluid: &str,
 ) -> Result<(), RuntimeError> {
-    if row.kind == crate::MechanicKind::FluidHeat {
+    if row.kind.conversion().is_some() && row.input.is_some() {
         return check_heat_grade(store, id, fluid, row.input.copied().flatten());
     }
     if !fluid.is_empty()
@@ -1123,21 +1120,24 @@ pub(crate) fn validate_mechanic(
 
 pub(crate) fn validate_mechanic_site(
     store: &PrototypeStore,
-    kind: metatorio_core::mechanic::MechanicKind,
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
     action: &MechanicAction,
 ) -> Result<(), RuntimeError> {
     use MechanicAction::*;
-    use metatorio_core::mechanic::MechanicKind as Kind;
     let conversion = |group, label, name: &str| {
         let record = store.get(group, name).ok_or_else(|| missing(label, name))?;
-        crate::prototype::conversion_input(kind, record)
-            .map_err(|e| RuntimeError::InvalidValue(format!("{label} {name} {e}")))
+        if let Some(input) = row.kind.conversion() {
+            input
+                .check(record)
+                .map_err(|e| RuntimeError::InvalidValue(format!("{label} {name} {e}")))?;
+        }
+        Ok(())
     };
-    match (kind, action) {
-        (kind, Select(SelectionEdit::Machine(m))) => {
-            let family = crate::prototype::equipment(kind)
+    match action {
+        Select(SelectionEdit::Machine(m)) => {
+            let family = crate::prototype::equipment(row.kind)
                 .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
-            if kind == Kind::Recipe
+            if row.recipe.is_some()
                 && let Some(issue) = profile::retired_fixed_recipe(store, &m.id)
             {
                 return Err(RuntimeError::InvalidValue(issue));
@@ -1147,18 +1147,14 @@ pub(crate) fn validate_mechanic_site(
                 .ok_or_else(|| missing(family.label, &m.id))?;
             family.check(record).map_err(RuntimeError::InvalidValue)
         }
-        (Kind::Solar, Select(SelectionEdit::Accumulator(m))) => {
+        Select(SelectionEdit::Accumulator(m)) => {
             require_component::<metatorio_data::AccumulatorComponent>(store, m, "蓄电器")
         }
-        (_, Select(SelectionEdit::Item(item))) => {
-            conversion(PrototypeGroup::Item, "物品", &item.id)
-        }
-        (Kind::FluidFuel | Kind::FluidHeat, Select(SelectionEdit::Fluid(fluid))) => {
+        Select(SelectionEdit::Item(item)) => conversion(PrototypeGroup::Item, "物品", &item.id),
+        Select(SelectionEdit::Fluid(fluid)) if row.kind.conversion().is_some() => {
             conversion(PrototypeGroup::Fluid, "流体", fluid)
         }
-        (Kind::TileDispose, Select(SelectionEdit::Tile(tile))) => {
-            require_disposal_tile(store, tile)
-        }
+        Select(SelectionEdit::Tile(tile)) => require_disposal_tile(store, tile),
         _ => Ok(()),
     }
 }
@@ -1813,20 +1809,21 @@ mod tests {
             let select = |name| {
                 MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::new(name, "normal")))
             };
-            validate_mechanic_site(&store, kind, &select(name)).unwrap();
+            validate_mechanic_site(&store, kind.defaults().unwrap(), &select(name)).unwrap();
             let other = if kind == Kind::Reactor {
                 "panel"
             } else {
                 "nuclear-reactor"
             };
             assert!(
-                validate_mechanic_site(&store, kind, &select(other)).is_err(),
+                validate_mechanic_site(&store, kind.defaults().unwrap(), &select(other)).is_err(),
                 "{kind:?} accepted {other}"
             );
         }
         let inactive = IdWithQuality::from("script-only");
         let action = MechanicAction::Select(SelectionEdit::Machine(inactive.clone()));
-        let reason = validate_mechanic_site(&store, Kind::Reactor, &action).unwrap_err();
+        let reason =
+            validate_mechanic_site(&store, Kind::Reactor.defaults().unwrap(), &action).unwrap_err();
         assert!(reason.to_string().contains("无法向热网供热"));
         let saved: LocalActivity = serde_json::from_value(serde_json::json!({
             "type":"reactor","reactor":inactive,
@@ -1843,8 +1840,15 @@ mod tests {
                 name, "normal",
             )))
         };
-        validate_mechanic_site(&store, Kind::Solar, &cell("cell")).unwrap();
-        assert!(validate_mechanic_site(&store, Kind::Solar, &cell("nuclear-reactor")).is_err());
+        validate_mechanic_site(&store, Kind::Solar.defaults().unwrap(), &cell("cell")).unwrap();
+        assert!(
+            validate_mechanic_site(
+                &store,
+                Kind::Solar.defaults().unwrap(),
+                &cell("nuclear-reactor")
+            )
+            .is_err()
+        );
     }
 
     #[test]

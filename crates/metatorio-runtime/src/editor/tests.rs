@@ -214,7 +214,7 @@ fn device_picker_and_edit_accept_exactly_the_physical_family() {
             let name = entity.name.as_str();
             let action = MechanicAction::Select(SelectionEdit::Machine(IdWithQuality::from(name)));
             assert_eq!(
-                validate_mechanic_site(&store, kind, &action).is_ok(),
+                validate_mechanic_site(&store, kind.defaults().unwrap(), &action).is_ok(),
                 accepted.contains(&name),
                 "{kind:?} {name}"
             );

@@ -1100,7 +1100,6 @@ fn enumerate_simple(
     out: &mut Vec<LocalActivity>,
 ) {
     use crate::MechanicKind as Kind;
-    use crate::prototype::{conversion_input, fluid_conversion_input, item_conversion_input};
 
     let quality_range = options.quality_limit + 1;
     let ground = environment.site.allows_ground();
@@ -1115,13 +1114,17 @@ fn enumerate_simple(
         // Natural expiry without a product is a real sink. A trigger can
         // create entities or run scripts. Keep the old manual material-only
         // row available, but never select such disposal automatically.
-        let has_spoil = item_conversion_input(Kind::Spoil, item).is_ok()
+        let admits = |kind: Kind| {
+            kind.conversion()
+                .is_some_and(|input| input.check(record).is_ok())
+        };
+        let has_spoil = admits(Kind::Spoil)
             && item.spoil_to_trigger_result.is_none()
             && item.spoil_result.as_deref() != Some("");
-        let has_plant = item_conversion_input(Kind::Plant, item).is_ok();
-        let has_fuel = item_conversion_input(Kind::ItemFuel, item).is_ok();
-        let has_launch = item_conversion_input(Kind::ItemLaunch, item).is_ok();
-        let has_science = conversion_input(Kind::VirtualScience, record).is_ok();
+        let has_plant = admits(Kind::Plant);
+        let has_fuel = admits(Kind::ItemFuel);
+        let has_launch = admits(Kind::ItemLaunch);
+        let has_science = admits(Kind::VirtualScience);
         if !has_spoil && !has_plant && !has_fuel && !has_launch && !has_science {
             continue;
         }
@@ -1169,7 +1172,7 @@ fn enumerate_simple(
     }
     // 流体燃料 / 流体热
     for (name, fluid) in store.matching_fluids(None) {
-        if fluid_conversion_input(Kind::FluidFuel, fluid).is_ok() {
+        if metatorio_core::energy::fluid_fuel_grades(fluid).is_ok() {
             // 燃料只看热值、与温度无关 → 每个热值流体只需**一个**候选
             // （展开时用覆盖整个可行温度区间的变量，温度交给温度转换去挑）。
             out.push(LocalActivity::fluid_fuel(

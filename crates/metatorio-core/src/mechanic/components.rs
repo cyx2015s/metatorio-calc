@@ -5,13 +5,11 @@
 
 use super::*;
 use crate::ProcessMechanic;
+use metatorio_data::BoilerComponent;
 use metatorio_data::store::PrototypeRecord;
 use metatorio_data::store::PrototypeStore;
 use metatorio_data::types::BoilerMode;
 use metatorio_data::types::{BurnerEnergySource, FluidEnergySource};
-use metatorio_data::{
-    BoilerComponent, CraftingMachineComponent, MiningDrillComponent, ReactorComponent,
-};
 use metatorio_data::{BurnerGeneratorComponent, FusionReactorComponent};
 use std::sync::Arc;
 
@@ -68,6 +66,22 @@ macro_rules! define_mechanics {
 
         impl MechanicKind {
             pub const ALL: [Self; [$(Self::$kind),+].len()] = [$(Self::$kind),+];
+
+            #[inline]
+            pub fn conversion(self) -> Option<ConversionInput> {
+                match self {
+                    $( Self::$kind => operands::$kind::INPUT, )+
+                    Self::Unsupported => None,
+                }
+            }
+
+            #[inline]
+            fn source(self, entity: PrototypeRecord<'_>) -> Option<&EnergySource> {
+                match self {
+                    $( Self::$kind => operands::$kind::source(entity), )+
+                    Self::Unsupported => None,
+                }
+            }
 
             /// Defaults for a new row. Bind each concrete role once, without
             /// materializing a tagged file record on the editor path.
@@ -160,18 +174,68 @@ macro_rules! define_mechanics {
             )+
         }
 
+
+        // The native operations receive *only* their named inputs. The
+        // borrowed structs are stack views, never a second source of data.
+        // In particular a handler cannot silently read an unrelated role
+        // or supply a default for a missing column.
+        pub(crate) mod operands {
+            use super::*;
+            #[allow(non_camel_case_types)]
+            mod role {
+                use super::*;
+                $( pub(super) type $slot = $ty; )+
+            }
+            $(
+                #[derive(Clone, Copy)]
+                pub(crate) struct $kind<'a> {
+                    $( pub $role: &'a role::$role, )+
+                }
+                impl<'a> $kind<'a> {
+                    #[inline]
+                    pub(crate) fn bind(mut row: MechanicComponents<'a>) -> Option<Self> {
+                        if row.kind != MechanicKind::$kind { return None; }
+                        let inputs = Self { $( $role: row.$role.take()?, )+ };
+                        row.empty().then_some(inputs)
+                    }
+                }
+            )+
+        }
+
         impl MechanicComponents<'_> {
+            #[inline]
+            fn empty(self) -> bool {
+                $( self.$slot.is_none() )&&+
+            }
+
             /// Presence is checked even for an explicit null (automatic)
             /// or zero. Neither is the same as an absent component.
             #[inline]
-            pub fn valid_shape(mut self) -> bool {
+            pub fn valid_shape(self) -> bool {
                 match self.kind {
-                    $( MechanicKind::$kind => {
-                        $( if self.$role.take().is_none() { return false; } )+
-                    }, )+
-                    MechanicKind::Unsupported => return false,
+                    $( MechanicKind::$kind => operands::$kind::bind(self).is_some(), )+
+                    MechanicKind::Unsupported => false,
                 }
-                $( self.$slot.is_none() )&&+
+            }
+
+            /// One lowering for the net LP column and the gross port ledger.
+            /// Adding a native shape requires its typed operation to exist.
+            #[inline]
+            pub(crate) fn operate<A: crate::temp_flow::ActivityFlow>(
+                self, ctx: &crate::Context,
+            ) -> Option<crate::expand::Output<A>> {
+                match self.kind {
+                    $( MechanicKind::$kind => operands::$kind::bind(self)?.expand(ctx), )+
+                    MechanicKind::Unsupported => None,
+                }
+            }
+
+            #[inline]
+            pub(crate) fn handling_area(self, store: &PrototypeStore) -> f64 {
+                match self.kind {
+                    $( MechanicKind::$kind => operands::$kind::bind(self).expect("validated operation").handling_area(store), )+
+                    MechanicKind::Unsupported => unreachable!("unsupported operation"),
+                }
             }
 
             /// Refuse a missing role or a stale component from a previous
@@ -438,13 +502,11 @@ impl<'a> MechanicComponents<'a> {
     /// Some machines draw category energy from a separate fuel conversion.
     /// This is independent of both the working medium and a direct fuel slot.
     pub fn converted_fuel<'s>(self, store: &'s PrototypeStore) -> Option<&'s [String]> {
-        Some(
-            &self
-                .device(Some(store))
-                .burner_generator()?
-                .burner
-                .fuel_categories,
-        )
+        Some(&self.burner_generator(store)?.burner.fuel_categories)
+    }
+
+    pub fn burner_generator(self, store: &PrototypeStore) -> Option<&BurnerGeneratorComponent> {
+        self.device(Some(store)).burner_generator()
     }
 
     /// Positive evidence that this equipment cannot take a direct fuel.
@@ -548,18 +610,7 @@ impl<'a> Device<'a> {
     }
 
     fn source(&self) -> Option<&'a EnergySource> {
-        let record = self.record?;
-        Some(match self.kind {
-            MechanicKind::Recipe => {
-                &record
-                    .component::<CraftingMachineComponent>()?
-                    .energy_source
-            }
-            MechanicKind::Mining => &record.component::<MiningDrillComponent>()?.energy_source,
-            MechanicKind::Reactor => &record.component::<ReactorComponent>()?.energy_source,
-            MechanicKind::Boiler => &record.component::<BoilerComponent>()?.energy_source,
-            _ => return None,
-        })
+        self.kind.source(self.record?)
     }
 
     fn temperatures<I, H>(

@@ -1,10 +1,7 @@
 //! A partial row is editable. Once both prototypes are known, an impossible
 //! machine/recipe or drill/resource pair must not yield a production column.
 use crate::{MechanicId, RuntimeError};
-use metatorio_core::{
-    mechanic::{MechanicComponents, MechanicKind},
-    modules::ModuleHost,
-};
+use metatorio_core::{mechanic::MechanicComponents, modules::ModuleHost};
 use metatorio_data::crafting::RecipeMismatch;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{
@@ -50,42 +47,38 @@ fn recipe<'a>(
 /// prove a mismatch, unlike automatic planning which requires a positive match.
 pub fn allowed_machines(
     store: &PrototypeStore,
-    kind: MechanicKind,
-    selection: &str,
+    row: MechanicComponents<'_>,
 ) -> Result<Vec<String>, RuntimeError> {
-    let mut choices: Vec<_> = match kind {
-        MechanicKind::Recipe => {
-            let recipe = recipe(store, selection)?;
-            store
-                .query::<CraftingMachineComponent>()
-                .filter(|(machine, _)| {
-                    machine.group == PrototypeGroup::Entity
-                        && recipe.is_none_or(|r| machine.recipe_machine(selection, r).is_ok())
-                        && super::profile::retired_fixed_recipe(store, &machine.name).is_none()
-                })
-                .map(|(machine, _)| machine.name.clone())
-                .collect()
-        }
-        MechanicKind::Mining => {
-            let resource = resource(store, selection)?;
-            store
-                .query::<MiningDrillComponent>()
-                .filter(|(machine, drill)| {
-                    machine.group == PrototypeGroup::Entity
-                        && resource.is_none_or(|r| drill.supports_resource(r) != Some(false))
-                })
-                .map(|(machine, _)| machine.name.clone())
-                .collect()
-        }
-        _ => {
-            let family = crate::prototype::equipment(kind)
-                .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
-            store
-                .group(PrototypeGroup::Entity)
-                .filter(|record| family.accepts(*record))
-                .map(|record| record.name.clone())
-                .collect()
-        }
+    let family = crate::prototype::equipment(row.kind)
+        .ok_or(RuntimeError::InvalidOperation("该机制没有可单独更改的设备"))?;
+    let mut choices: Vec<_> = if let Some(work) = row.recipe {
+        let selection = work.id.as_str();
+        let recipe = recipe(store, selection)?;
+        store
+            .query::<CraftingMachineComponent>()
+            .filter(|(machine, _)| {
+                machine.group == PrototypeGroup::Entity
+                    && recipe.is_none_or(|r| machine.recipe_machine(selection, r).is_ok())
+                    && super::profile::retired_fixed_recipe(store, &machine.name).is_none()
+            })
+            .map(|(machine, _)| machine.name.clone())
+            .collect()
+    } else if let Some(selection) = row.resource {
+        let resource = resource(store, selection)?;
+        store
+            .query::<MiningDrillComponent>()
+            .filter(|(machine, drill)| {
+                machine.group == PrototypeGroup::Entity
+                    && resource.is_none_or(|r| drill.supports_resource(r) != Some(false))
+            })
+            .map(|(machine, _)| machine.name.clone())
+            .collect()
+    } else {
+        store
+            .group(PrototypeGroup::Entity)
+            .filter(|record| family.accepts(*record))
+            .map(|record| record.name.clone())
+            .collect()
     };
     choices.sort_unstable();
     Ok(choices)
@@ -100,50 +93,44 @@ pub(crate) fn machine_pair<'s>(
     row: MechanicComponents<'_>,
     machine: &str,
 ) -> Result<Option<ModuleHost<'s>>, RuntimeError> {
-    match row.kind {
-        MechanicKind::Recipe => {
-            let selected = row.recipe.expect("recipe role");
-            if let Some(recipe) = recipe(store, &selected.id)?
-                && let Some(record) = store.entity(machine)
-            {
-                let host = record
-                    .recipe_machine(&selected.id, recipe)
-                    .map_err(|reason| {
-                        let reason = match reason {
-                            RecipeMismatch::Category => "制造类别不匹配".to_string(),
-                            RecipeMismatch::Fixed(name) => format!("设备固定使用配方 {name}"),
-                            RecipeMismatch::InputSlots(error) => fluid_slot_error("输入", error),
-                            RecipeMismatch::OutputSlots(error) => fluid_slot_error("输出", error),
-                            RecipeMismatch::NotCrafter => "设备没有制造能力".to_string(),
-                        };
-                        RuntimeError::InvalidValue(format!(
-                            "机制 {}：设备 {} 无法制造配方 {}（{reason}），请更换机器或配方",
-                            id.0, machine, selected.id
-                        ))
-                    })?;
-                return Ok(Some(ModuleHost::Crafting(host, Some(recipe))));
-            }
+    if let Some(selected) = row.recipe {
+        if let Some(recipe) = recipe(store, &selected.id)?
+            && let Some(record) = store.entity(machine)
+        {
+            let host = record
+                .recipe_machine(&selected.id, recipe)
+                .map_err(|reason| {
+                    let reason = match reason {
+                        RecipeMismatch::Category => "制造类别不匹配".to_string(),
+                        RecipeMismatch::Fixed(name) => format!("设备固定使用配方 {name}"),
+                        RecipeMismatch::InputSlots(error) => fluid_slot_error("输入", error),
+                        RecipeMismatch::OutputSlots(error) => fluid_slot_error("输出", error),
+                        RecipeMismatch::NotCrafter => "设备没有制造能力".to_string(),
+                    };
+                    RuntimeError::InvalidValue(format!(
+                        "机制 {}：设备 {} 无法制造配方 {}（{reason}），请更换机器或配方",
+                        id.0, machine, selected.id
+                    ))
+                })?;
+            return Ok(Some(ModuleHost::Crafting(host, Some(recipe))));
         }
-        MechanicKind::Mining => {
-            let selected = row.resource.expect("resource role");
-            if let Some(resource) = resource(store, selected)?
-                && let Some(drill) = store
-                    .entity(machine)
-                    .and_then(|r| r.component::<MiningDrillComponent>())
-            {
-                if drill.supports_resource(resource) == Some(false) {
-                    return Err(RuntimeError::InvalidValue(format!(
-                        "机制 {}：采矿机 {} 无法开采资源 {}（需要 {} 类别），请更换采矿机或资源",
-                        id.0,
-                        machine,
-                        selected,
-                        resource.effective_category()
-                    )));
-                }
-                return Ok(Some(ModuleHost::Drill(drill)));
+    } else if let Some(selected) = row.resource {
+        if let Some(resource) = resource(store, selected)?
+            && let Some(drill) = store
+                .entity(machine)
+                .and_then(|r| r.component::<MiningDrillComponent>())
+        {
+            if drill.supports_resource(resource) == Some(false) {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "机制 {}：采矿机 {} 无法开采资源 {}（需要 {} 类别），请更换采矿机或资源",
+                    id.0,
+                    machine,
+                    selected,
+                    resource.effective_category()
+                )));
             }
+            return Ok(Some(ModuleHost::Drill(drill)));
         }
-        _ => {}
     }
     Ok(None)
 }
@@ -176,64 +163,32 @@ pub(super) fn check(
             .check(record)
             .map_err(|reason| RuntimeError::InvalidValue(format!("机制 {}：{reason}", id.0)))?;
     }
-    match row.kind {
-        MechanicKind::Recipe | MechanicKind::Mining => {
-            let host = row.machine.expect("machine role");
-            if let Some(site) = machine_pair(store, id, row, &host.id)? {
-                site.check_installed(store, host, row.modules.expect("module role"))
-                    .map_err(|reason| {
-                        RuntimeError::InvalidValue(format!(
-                            "机制 {}（{}）：{reason}",
-                            id.0,
-                            row.recipe.map_or(host.id.as_str(), |r| r.id.as_str())
-                        ))
-                    })?;
-            }
+    if let (Some(host), Some(modules)) = (row.machine, row.modules)
+        && let Some(site) = machine_pair(store, id, row, &host.id)?
+    {
+        site.check_installed(store, host, modules)
+            .map_err(|reason| {
+                RuntimeError::InvalidValue(format!(
+                    "机制 {}（{}）：{reason}",
+                    id.0,
+                    row.recipe.map_or(host.id.as_str(), |r| r.id.as_str())
+                ))
+            })?;
+    }
+    // An archived solid-fuel generator may carry stale fluid choices.
+    // Reject them before expansion instead of deleting them.
+    if let (Some(host), Some(burner)) = (row.machine, row.burner_generator(store)) {
+        let error = |reason: &str| {
+            RuntimeError::InvalidValue(format!("机制 {}：燃烧发电机 {}，{reason}", id.0, host.id))
+        };
+        if row.fluid.is_some_and(|value| !value.is_empty())
+            || row.input.is_some_and(Option::is_some)
+        {
+            return Err(error(
+                "使用固体燃料，不能指定流体或温度，请重选发电机以清空残留值",
+            ));
         }
-        // Legacy generators could carry fluid fields even on a solid-fuel
-        // device. Discarding them would silently change the model.
-        MechanicKind::Generator => {
-            let host = row.machine.expect("generator role");
-            if let Some(burner) = generator(store, &host.id)? {
-                let error = |reason: &str| {
-                    RuntimeError::InvalidValue(format!(
-                        "机制 {}：燃烧发电机 {}，{reason}",
-                        id.0, host.id
-                    ))
-                };
-                if row.fluid.is_some_and(|value| !value.is_empty())
-                    || row.input.is_some_and(Option::is_some)
-                {
-                    return Err(error(
-                        "使用固体燃料，不能指定流体或温度，请重选发电机以清空残留值",
-                    ));
-                }
-                metatorio_core::energy::validate_burner_generator(burner).map_err(error)?;
-            }
-        }
-        _ => {}
+        metatorio_core::energy::validate_burner_generator(burner).map_err(error)?;
     }
     Ok(())
-}
-
-/// A known entity in a generator row must have a matching expansion.
-/// Missing prototypes are handled by the normal reference checks.
-pub(super) fn generator<'a>(
-    store: &'a PrototypeStore,
-    name: &str,
-) -> Result<Option<&'a metatorio_data::BurnerGeneratorComponent>, RuntimeError> {
-    let Some(entity) = store.entity(name) else {
-        return Ok(None);
-    };
-    let burner = entity.component::<metatorio_data::BurnerGeneratorComponent>();
-    if burner.is_none()
-        && entity
-            .component::<metatorio_data::GeneratorComponent>()
-            .is_none()
-    {
-        return Err(RuntimeError::InvalidValue(format!(
-            "实体 {name} 不支持流体或固体燃料发电"
-        )));
-    }
-    Ok(burner)
 }

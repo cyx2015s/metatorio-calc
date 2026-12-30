@@ -183,7 +183,7 @@ pub(crate) fn same_at(
     a: MechanicComponents<'_>,
     b: MechanicComponents<'_>,
 ) -> bool {
-    if a.kind == MechanicKind::Solar && a.accumulator != b.accumulator {
+    if a.accumulator.is_some() && a.accumulator != b.accumulator {
         let (planet, surface) = crate::universe::environment_for(location);
         let mut game = GameState::default();
         crate::solve::apply_environment_to_game_state(ctx.prototype, &mut game, planet, surface);

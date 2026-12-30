@@ -45,20 +45,17 @@ pub enum RecipeProduct<'a> {
 
 impl<'a> RecipeTerms<'a> {
     pub fn new(mechanic: &'a RecipeMechanic, ctx: &'a Context<'a>) -> Option<Self> {
-        Self::from_roles(&MechanicComponents::recipe(mechanic), ctx)
+        Self::from_components(MechanicComponents::recipe(mechanic), ctx)
     }
 
     pub fn from_components(fields: MechanicComponents<'a>, ctx: &'a Context<'a>) -> Option<Self> {
-        if fields.kind != MechanicKind::Recipe || !fields.valid_shape() {
-            return None;
-        }
-        Self::from_roles(&fields, ctx)
+        Self::from_roles(&operands::Recipe::bind(fields)?, ctx)
     }
 
-    fn from_roles(fields: &MechanicComponents<'a>, ctx: &'a Context<'a>) -> Option<Self> {
-        let selection = fields.recipe?;
-        let device = fields.machine?;
-        let modules = fields.modules?;
+    fn from_roles(fields: &operands::Recipe<'a>, ctx: &'a Context<'a>) -> Option<Self> {
+        let selection = fields.recipe;
+        let device = fields.machine;
+        let modules = fields.modules;
         let record = ctx.prototype.get(PrototypeGroup::Recipe, &selection.id)?;
         let recipe = record.component::<RecipeComponent>()?;
         let inlets = record.recipe_inlets().ok()?;
@@ -84,7 +81,7 @@ impl<'a> RecipeTerms<'a> {
             recipe,
             inlets,
             machine,
-            fuel: explicit_fuel(fields.fuel?.as_ref()),
+            fuel: explicit_fuel(fields.fuel.as_ref()),
             silo: crafter.component::<RocketSiloComponent>(),
             quality: quality_level(ctx, &selection.quality),
             base_rate: speed / recipe_time,
@@ -199,7 +196,7 @@ impl<'a> RecipeTerms<'a> {
 }
 
 pub(super) fn expand_recipe_into(
-    fields: &MechanicComponents<'_>,
+    fields: &operands::Recipe<'_>,
     ctx: &Context,
     temp: &mut impl FlowSink,
 ) -> Option<()> {
@@ -209,12 +206,12 @@ pub(super) fn expand_recipe_into(
         terms.recipe,
         ctx.game
             .recipe_productivity
-            .get(&fields.recipe?.id)
+            .get(&fields.recipe.id)
             .copied()
             .unwrap_or_default(),
-        fields.modules?.combined_effect(
+        fields.modules.combined_effect(
             ctx,
-            Some(&fields.machine?.id),
+            Some(&fields.machine.id),
             terms.machine.effect_receiver.as_ref(),
         ),
     );

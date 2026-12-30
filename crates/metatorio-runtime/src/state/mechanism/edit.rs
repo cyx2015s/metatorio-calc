@@ -68,7 +68,7 @@ impl Production<'_> {
                     .ok_or(RuntimeError::InvalidOperation("该机制不支持输入温度"))?;
                 if let Some(store) = self.store {
                     let row = self.local()?;
-                    if row.kind == metatorio_core::mechanic::MechanicKind::FluidHeat
+                    if row.kind.conversion().is_some()
                         && let Some(fluid) = row.fluid
                     {
                         crate::validate::check_heat_grade(store, self.id, fluid, t)?;
@@ -173,7 +173,6 @@ impl Production<'_> {
     }
 
     fn fluid(&mut self, fluid: String) -> Result<bool, RuntimeError> {
-        use metatorio_core::mechanic::MechanicKind as Kind;
         let row = self.local()?;
         if let Some(store) = self.store {
             crate::validate::check_inlet(store, self.id, row, &fluid)?;
@@ -184,24 +183,22 @@ impl Production<'_> {
                 )));
             }
         }
-        match row.kind {
-            Kind::Generator if !row.has_working_fluid(self.store) => Err(
-                RuntimeError::InvalidOperation("固体燃料发电机没有流体入口，不能编辑流体或温度"),
-            ),
-            Kind::FluidFuel | Kind::FluidHeat if fluid.is_empty() => {
-                Err(RuntimeError::InvalidValue("流体未选择".to_string()))
-            }
-            _ => self.set(Fluid(fluid)),
+        if row.fluid.is_some() && !row.has_working_fluid(self.store) {
+            return Err(RuntimeError::InvalidOperation(
+                "固体燃料发电机没有流体入口，不能编辑流体或温度",
+            ));
         }
+        if row.kind.conversion().is_some() && fluid.is_empty() {
+            return Err(RuntimeError::InvalidValue("流体未选择".to_string()));
+        }
+        self.set(Fluid(fluid))
     }
 
     fn apply(mut self, action: MechanicAction) -> Result<bool, RuntimeError> {
-        if let (Some(store), Some(kind)) = (
-            self.store,
-            self.world
-                .get::<metatorio_core::mechanic::MechanicKind>(self.entity),
-        ) {
-            crate::validate::validate_mechanic_site(store, *kind, &action)?;
+        if let Some(store) = self.store
+            && let Some(row) = super::query(self.world, self.entity)
+        {
+            crate::validate::validate_mechanic_site(store, row, &action)?;
         }
         match action {
             MechanicAction::Inherit(role @ crate::PrototypeRole::Fluid) => {

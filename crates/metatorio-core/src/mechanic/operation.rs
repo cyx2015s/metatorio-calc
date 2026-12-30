@@ -1,16 +1,58 @@
 //! Candidate identity at one site under its current settings. Never use
 //! this to decide whether a document changed. Inherited choices stay
 //! inherited and dormant selections remain available after a move.
-use super::{MechanicComponents, MechanicKind};
+use super::{MechanicComponents, operands};
 use crate::{
     Context,
     energy::{GeneratorWindow, WorkingWindow},
 };
 use metatorio_data::{
     BoilerComponent, FluidComponent, FusionGeneratorComponent, GeneratorComponent, Temperature,
-    store::{PrototypeGroup, PrototypeStore},
+    store::{PrototypeGroup, PrototypeRecord, PrototypeStore},
     types::BoilerMode,
 };
+
+/// Intrinsic restrictions on a stand-alone transformation. A valid input
+/// need not be available on this surface, at this temperature or technology.
+/// Catalogues, planners and editors consume the same physical predicate.
+#[derive(Clone, Copy)]
+pub struct ConversionInput {
+    pub group: PrototypeGroup,
+    pub tag: &'static str,
+    pub(crate) check: fn(PrototypeRecord<'_>) -> Result<(), &'static str>,
+}
+
+impl ConversionInput {
+    pub fn check(self, record: PrototypeRecord<'_>) -> Result<(), &'static str> {
+        if record.group != self.group {
+            return Err("原型类别与转换入口不符");
+        }
+        (self.check)(record)
+    }
+}
+
+/// The codec binds typed inputs, then calls the same native operation with
+/// either a sparse net accumulator or a physical ledger. Compiled processes
+/// implement this contract once for *all* third-party definitions.
+pub(crate) trait Operation: Sized {
+    const INPUT: Option<ConversionInput> = None;
+
+    fn expand<A: crate::temp_flow::ActivityFlow>(
+        self,
+        ctx: &Context,
+    ) -> Option<crate::expand::Output<A>>;
+
+    /// Area estimate only when no physical equipment slot exists.
+    fn handling_area(self, _store: &PrototypeStore) -> f64 {
+        crate::expand::ESTIMATED_EQUIPMENT_AREA
+    }
+
+    /// Direct configurable fuel source, independent of working fluid
+    /// and of dedicated secondary burners.
+    fn source(_entity: PrototypeRecord<'_>) -> Option<&metatorio_data::types::EnergySource> {
+        None
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Inlet<'s> {
@@ -84,11 +126,11 @@ pub struct WorkingConflict {
 impl MechanicComponents<'_> {
     fn working_inlet<'s>(self, store: &'s PrototypeStore) -> Option<Inlet<'s>> {
         let machine = store.entity(&self.machine?.id)?;
-        match self.kind {
-            MechanicKind::Generator => Some(Inlet::Generator(machine.component()?)),
-            MechanicKind::Boiler => Some(Inlet::Boiler(machine.component()?)),
-            _ => None,
-        }
+        self.fluid?;
+        machine
+            .component()
+            .map(Inlet::Boiler)
+            .or_else(|| machine.component().map(Inlet::Generator))
     }
 
     pub fn inlet_filter<'s>(self, store: &'s PrototypeStore) -> Option<&'s str> {
@@ -145,7 +187,7 @@ impl MechanicComponents<'_> {
                 unpinned: burns && self.input == Some(&None),
             })
         };
-        if self.kind == MechanicKind::FusionGenerator {
+        if operands::FusionGenerator::bind(self).is_some() {
             let Some(g) = self
                 .machine
                 .and_then(|id| store.entity(&id.id))
@@ -202,60 +244,56 @@ impl MechanicComponents<'_> {
         }
         let store = ctx.prototype;
         let (mut a, mut b) = (self, other);
-        match self.kind {
-            MechanicKind::Reactor | MechanicKind::FusionReactor => {
-                let Some(machine) = self.machine else {
-                    return false;
-                };
-                let Some(device) = store.entity(&machine.id) else {
-                    return false;
-                };
-                let compatible = match self.kind {
-                    MechanicKind::Reactor => device
-                        .component::<metatorio_data::ReactorComponent>()
-                        .is_some(),
-                    _ => device
+        if self.neighbours.is_some() {
+            let Some(machine) = self.machine else {
+                return false;
+            };
+            let Some(device) = store.entity(&machine.id) else {
+                return false;
+            };
+            if !((operands::Reactor::bind(self).is_some()
+                && device
+                    .component::<metatorio_data::ReactorComponent>()
+                    .is_some())
+                || (operands::FusionReactor::bind(self).is_some()
+                    && device
                         .component::<metatorio_data::FusionReactorComponent>()
-                        .is_some(),
-                };
-                if !compatible {
-                    return false;
-                }
-                let default = Some(metatorio_data::fusion::reactor_neighbours(
-                    &ctx.game.reactor_neighbours,
-                    &machine.id,
-                ));
-                for row in [&mut a, &mut b] {
-                    if row.neighbours == Some(&default) {
-                        row.neighbours = Some(&None);
-                    }
-                }
-                return a == b;
+                        .is_some()))
+            {
+                return false;
             }
-            MechanicKind::Solar => {
-                // Different cells with identical capacity are still different
-                // equipment. Only a panel with no storage load at this site
-                // can ignore the cell slot entirely.
-                if crate::expand::solar_balance_components(ctx, self)
-                    .is_some_and(|p| p.average_power > 0. && p.surplus_per_cycle == 0.)
-                {
-                    a.accumulator = b.accumulator;
+            let default = Some(metatorio_data::fusion::reactor_neighbours(
+                &ctx.game.reactor_neighbours,
+                &machine.id,
+            ));
+            for row in [&mut a, &mut b] {
+                if row.neighbours == Some(&default) {
+                    row.neighbours = Some(&None);
                 }
-                return a == b;
             }
-            MechanicKind::FusionGenerator => {
-                let Some(default) = self.fusion_inlet_default(store) else {
-                    return false;
-                };
-                for row in [&mut a, &mut b] {
-                    if row.input == Some(&Some(default)) {
-                        row.input = Some(&None);
-                    }
+            return a == b;
+        }
+        if self.accumulator.is_some() {
+            // Different cells with identical capacity are still different
+            // equipment. Only a panel with no storage load at this site
+            // can ignore the cell slot entirely.
+            if crate::expand::solar_balance_components(ctx, self)
+                .is_some_and(|p| p.average_power > 0. && p.surplus_per_cycle == 0.)
+            {
+                a.accumulator = b.accumulator;
+            }
+            return a == b;
+        }
+        if operands::FusionGenerator::bind(self).is_some() {
+            let Some(default) = self.fusion_inlet_default(store) else {
+                return false;
+            };
+            for row in [&mut a, &mut b] {
+                if row.input == Some(&Some(default)) {
+                    row.input = Some(&None);
                 }
-                return a == b;
             }
-            MechanicKind::Generator | MechanicKind::Boiler => {}
-            _ => return false,
+            return a == b;
         }
         let Some(inlet) = self.working_inlet(store) else {
             return false;

@@ -66,10 +66,9 @@ fn an_impossible_catalog_inlet_invalidates_the_operation_not_just_the_fluid_leg(
     d["recipe"]["cycle"]["ingredients"][0]["temperature"] = json!(1.0001);
     let rt = make_runtime(&d, fluid("f", 1.), &[(product(), 1.)]);
     let store = rt.context_store(P).unwrap();
-    let problem =
-        metatorio_runtime::validate::allowed_machines(store, MechanicKind::Recipe, "cycle")
-            .unwrap_err()
-            .to_string();
+    let problem = metatorio_runtime::validate::allowed_machines(store, press().components())
+        .unwrap_err()
+        .to_string();
     assert!(
         problem.contains("cycle") && problem.contains("温区"),
         "{problem}"

@@ -360,8 +360,6 @@ impl Default for BeaconConfig {
 }
 
 // ── 生产活动与选择 ────────────────────────────────────────────────
-// 工厂的一个组件（单例配置）。每个变体持有 1 个 struct（不内联）。
-// #[non_exhaustive]：机制集合会继续扩展，禁止外部穷尽匹配。
 
 /// 明确燃料：语义上直接区分**物品燃料**（带品质）与**流体燃料**（名称 + 温度）。
 ///
@@ -386,11 +384,13 @@ pub enum Fuel {
 
 mod components;
 mod operation;
+pub(crate) use components::operands;
 pub use components::{
     ComponentValues, FuelSource, LocalActivity, MechanicComponents, MechanicComponentsMut,
     MechanicKind, MechanicRefs, TemperatureFields, TemperatureView,
 };
-pub use operation::WorkingConflict;
+pub(crate) use operation::Operation;
+pub use operation::{ConversionInput, WorkingConflict};
 
 /// 将带品质的科研包兑换为同名、不带品质的科研价值。
 #[cfg_attr(feature = "specta", derive(specta::Type))]

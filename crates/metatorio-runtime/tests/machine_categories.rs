@@ -161,8 +161,13 @@ fn explicit_machine_choices_and_manual_picker_share_the_same_physical_pairs() {
         };
         for (target, mechanic) in [(Factory(F), MechanicId(4)), (Universe(U), MechanicId(5))] {
             let mut rt = runtime(row.clone(), true);
-            let mut offered =
-                validate::allowed_machines(rt.context_store(P).unwrap(), role, work).unwrap();
+            let mut offered = validate::allowed_machines(
+                rt.context_store(P).unwrap(),
+                serde_json::from_value::<metatorio_core::LocalActivity>(row.clone())
+                    .unwrap()
+                    .components(),
+            )
+            .unwrap();
             offered.sort();
             assert_eq!(offered, expected, "{role:?} {work}");
             for machine in ["assembler", "legacy", "oven", "preset", "drill"] {

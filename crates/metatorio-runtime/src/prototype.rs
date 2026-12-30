@@ -4,69 +4,32 @@
 //! 复用——Rust 侧 GUI 直接读这些方法取原型信息，无需二次转换。
 
 use metatorio_core::mechanic::MechanicKind as Kind;
-use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore, SciencePack};
+use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::{FluidComponent, ItemComponent, RecipeComponent, ResourceEntityComponent};
 
-/// Intrinsic requirements of a conversion input. Keep these independent of
-/// progress, temperature drafts, installed silos and the availability of
-/// the resulting products. Those are separate expansion/planning questions.
-pub(crate) fn conversion_input(
-    kind: Kind,
-    record: PrototypeRecord<'_>,
-) -> Result<(), &'static str> {
-    match kind {
-        Kind::VirtualScience => record
-            .component::<SciencePack>()
-            .map(|_| ())
-            .ok_or("不是实验室或科技使用的科研包"),
-        Kind::FluidFuel | Kind::FluidHeat => {
-            fluid_conversion_input(kind, record.component().ok_or("缺少流体原型")?)
-        }
-        _ => item_conversion_input(kind, record.component().ok_or("缺少物品原型")?),
-    }
+/// Catalog tags and manual choices use each operation's input predicate.
+/// Tile disposal is a pair, not an intrinsic property of the item.
+fn conversion_tags(record: PrototypeRecord<'_>) -> Vec<String> {
+    Kind::ALL
+        .into_iter()
+        .filter_map(Kind::conversion)
+        .filter(|input| input.group == record.group && input.check(record).is_ok())
+        .map(|input| input.tag.to_owned())
+        .collect()
 }
 
-pub(crate) fn item_conversion_input(kind: Kind, item: &ItemComponent) -> Result<(), &'static str> {
-    match kind {
-        Kind::Spoil if item.spoil_ticks.unwrap_or(0) == 0 => Err("没有有效的变质时间"),
-        Kind::Plant if item.plant_result.as_deref().is_none_or(str::is_empty) => {
-            Err("不是可种植的种子")
-        }
-        Kind::ItemFuel if item.fuel_value().amount <= 0. || item.fuel_categories.is_empty() => {
-            Err("需要正热值和燃料类别")
-        }
-        Kind::ItemLaunch if item.rocket_launch_products.is_empty() => Err("没有火箭发射产物"),
-        _ => Ok(()),
-    }
-}
-
-pub(crate) fn fluid_conversion_input(
-    kind: Kind,
-    fluid: &FluidComponent,
-) -> Result<(), &'static str> {
-    match kind {
-        Kind::FluidFuel => metatorio_core::energy::fluid_fuel_grades(fluid).map(drop),
-        Kind::FluidHeat => metatorio_core::energy::fluid_heat_grades(fluid).map(drop),
-        _ => Ok(()),
-    }
-}
-
-/// Catalogue tags describe the same inputs as a manual row picker.
 pub fn item_tags(store: &PrototypeStore, name: &str) -> Vec<String> {
-    let Some(record) = store.get(PrototypeGroup::Item, name) else {
-        return Vec::new();
-    };
-    [
-        (Kind::Spoil, "spoilable"),
-        (Kind::Plant, "plantable"),
-        (Kind::ItemFuel, "fuel"),
-        (Kind::ItemLaunch, "launchable"),
-        (Kind::VirtualScience, "science-pack"),
-    ]
-    .into_iter()
-    .filter(|(kind, _)| conversion_input(*kind, record).is_ok())
-    .map(|(_, name)| name.to_owned())
-    .collect()
+    store
+        .get(PrototypeGroup::Item, name)
+        .map(conversion_tags)
+        .unwrap_or_default()
+}
+
+pub fn fluid_tags(store: &PrototypeStore, name: &str) -> Vec<String> {
+    store
+        .get(PrototypeGroup::Fluid, name)
+        .map(conversion_tags)
+        .unwrap_or_default()
 }
 
 /// 物品燃料信息（燃料类别 + 热值；非燃料 → 空/None）。
@@ -93,21 +56,6 @@ pub fn fluid_fuel_info(store: &PrototypeStore, name: &str) -> (Vec<String>, Opti
     };
     let value = fluid.fuel_value().amount;
     (Vec::new(), if value > 0.0 { Some(value) } else { None })
-}
-
-/// 流体的机制标签：fluid-fuel（有热值可燃烧）/ fluid-heat（有比热容可提热）。
-pub fn fluid_tags(store: &PrototypeStore, name: &str) -> Vec<String> {
-    let Some(record) = store.get(PrototypeGroup::Fluid, name) else {
-        return Vec::new();
-    };
-    [
-        (Kind::FluidFuel, "fluid-fuel"),
-        (Kind::FluidHeat, "fluid-heat"),
-    ]
-    .into_iter()
-    .filter(|(kind, _)| conversion_input(*kind, record).is_ok())
-    .map(|(_, name)| name.to_owned())
-    .collect()
 }
 
 /// 配方有效类别：空数组 = 默认 `["crafting"]`，不是"任意机器都能造"。
