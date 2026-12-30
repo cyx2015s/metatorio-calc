@@ -113,14 +113,14 @@ impl<D, F: IndexKey, Site> Template<D, F, Site> {
     fn resolve(
         &self,
         game: &GameState,
-        values: &[f64],
+        rhs: &[f64],
         session: &EditSession,
     ) -> Result<Option<ProductionSolution<F, ExpandedVarId>>, RuntimeError> {
         if self.game != *game {
             return Ok(None);
         }
         check_solve_cancelled()?;
-        let result = self.lp.resolve(&self.rhs(values), session);
+        let result = self.lp.resolve(rhs, session);
         // Never convert cancellation into a second solve for diagnostics.
         check_solve_cancelled()?;
         Ok(result)
@@ -222,10 +222,12 @@ impl FactoryInput<'_> {
         let doc = match self {
             Self::Full(doc) => &**doc,
             Self::Targets { base, values } => {
-                if let Some(solution) = base.resolve(&game, values, session)? {
+                let rhs = base.rhs(values);
+                if let Some(solution) = base.resolve(&game, &rhs, session)? {
                     return Ok(factory_result(
                         solution,
                         &base.origins,
+                        base.table.boundary(rhs.iter().copied()),
                         inputs.project,
                         factory,
                         base.solver,
@@ -301,10 +303,11 @@ fn solve_cold(
     // Planning checks the eligible prototypes as a set, including candidates
     // that could not be enumerated. A failed replay only checks active rows.
     let replay = witnesses.is_none();
-    let finish = |solution, costs: &Origins<_>, receipts| {
+    let finish = |solution, costs: &Origins<_>, boundary, receipts| {
         let mut result = factory_result(
             solution,
             costs,
+            boundary,
             snapshot.project,
             factory_id,
             project.settings.solver,
@@ -342,6 +345,7 @@ fn solve_cold(
     let mut prepared = None;
     // Explicit energy outlets have RHS-dependent direction and capacity.
     let templates = templates.filter(|_| !routing.active());
+    let boundary = factory.boundary(problem.target.iter().map(|t| t.constant));
     let (mut solution, budgets) = if factory.budgets.is_empty() && !routing.ambiguous() {
         (
             problem.solve_and_prepare(session, |_| {}, templates.map(|_| &mut prepared)),
@@ -357,7 +361,7 @@ fn solve_cold(
         witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));
     }
     let receipts = routing.decode(&mut solution)?;
-    let mut result = finish(solution, &origins, receipts);
+    let mut result = finish(solution, &origins, boundary, receipts);
     result.report.budgets = budgets;
     if let (Some(slot), Some(lp)) = (templates, prepared) {
         Template::install(
@@ -405,10 +409,12 @@ impl UniverseInput<'_> {
             Self::Full(doc) => &**doc,
             Self::Targets { base, values } => {
                 let game = inputs.base_game_state();
-                if let Some(solution) = base.resolve(&game, values, session)? {
+                let rhs = base.rhs(values);
+                if let Some(solution) = base.resolve(&game, &rhs, session)? {
                     return Ok(stamp(universe::universe_result(
                         solution,
                         &base.origins,
+                        base.table.boundary(rhs.iter().copied()),
                         inputs.project,
                         universe,
                         base.solver,
@@ -513,6 +519,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(updated.status, cold.status);
+        assert_eq!(updated.report.boundary, cold.report.boundary);
         assert_eq!(updated.revision, rt.state.revision());
         assert_eq!(
             updated.report.context_generation,
@@ -592,6 +599,13 @@ mod tests {
             panic!("wrong scope")
         };
         assert_eq!(pinned.revision, saved.revision);
+        let [electricity, ore] = pinned.report.boundary.as_slice() else {
+            panic!("three duplicate orders and one expression must yield two ports")
+        };
+        assert_eq!(electricity.resource.flow, DualVar::Electricity);
+        assert_eq!(electricity.direct_target, Some(7.));
+        assert_eq!(ore.direct_target, None);
+        assert_eq!(ore.amount, 3.);
         assert!((cost(pinned.into_result()) - 56.).abs() < 1e-7);
     }
 

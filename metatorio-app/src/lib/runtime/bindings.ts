@@ -768,6 +768,11 @@ export type BoundaryFlow_Deserialize = {
 	 *  inputs exist even at zero. Outlet transfers are part of this total.
 	 */
 	amount: number | null,
+	/**
+	 *  Signed, merged RHS of the direct orders on this port, including
+	 *  zero. An expression alone specifies no individual target.
+	 */
+	direct_target?: number | null,
 };
 
 export type BoundaryFlow_Serialize = {
@@ -778,6 +783,11 @@ export type BoundaryFlow_Serialize = {
 	 *  inputs exist even at zero. Outlet transfers are part of this total.
 	 */
 	amount: number | null,
+	/**
+	 *  Signed, merged RHS of the direct orders on this port, including
+	 *  zero. An expression alone specifies no individual target.
+	 */
+	direct_target?: number | null,
 };
 
 /**

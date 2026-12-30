@@ -2260,12 +2260,13 @@ pub(crate) fn build_enumerated_factory_problem(
 fn factory_result(
     solution: ProductionSolution<DualVar, ExpandedVarId>,
     origins: &Origins<()>,
+    boundary: crate::boundary::Boundary<'_, DualVar>,
     project_id: ProjectId,
     factory_id: FactoryId,
     solver: metatorio_solver::LpSolver,
     receipts: combustion::Receipts,
 ) -> SolveResult {
-    let (status, report) = origins.result(solution, solver, receipts, |_, load| load);
+    let (status, report) = origins.result(solution, boundary, solver, receipts, |_, load| load);
     SolveResult {
         revision: 0,
         project: project_id,

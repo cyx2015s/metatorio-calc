@@ -143,6 +143,7 @@ fn a_missing_consumer_grade_is_not_a_supply_and_rhs_edits_reuse_the_same_edges()
                     let order = matches.next().unwrap();
                     assert!(matches.next().is_none());
                     assert_eq!(order.role, BoundaryRole::Order);
+                    assert_eq!(order.direct_target, Some(rate));
                     close(order.amount, rate);
                 }
             }

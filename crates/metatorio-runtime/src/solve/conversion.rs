@@ -165,7 +165,6 @@ fn valid_at_site(
 /// solve. A quote or pricing iteration needs the equations alone.
 #[derive(Debug, Default)]
 pub(crate) struct Connections {
-    pub(super) boundary: crate::boundary::Boundary,
     pub(super) transfers: Vec<(ExpandedVarId, ResourceTransfer)>,
     pub(super) channels: HashMap<MechanicId, Vec<(DualVar, FlowChannel)>>,
 }
@@ -193,6 +192,7 @@ impl<Site> Origins<Site> {
     pub fn result<K: Key, M>(
         &self,
         solution: ProductionSolution<K, ExpandedVarId>,
+        boundary: crate::boundary::Boundary<'_, K>,
         solver: metatorio_solver::LpSolver,
         mut receipts: super::combustion::Receipts,
         wrap: impl Fn(&Site, MechanicSolution) -> M,
@@ -207,10 +207,7 @@ impl<Site> Origins<Site> {
                 disposals,
                 open_inputs,
             } => {
-                let boundary =
-                    self.connections
-                        .boundary
-                        .read(&sum, &purchases, &disposals, open_inputs);
+                let boundary = boundary.read(&sum, &purchases, &disposals, &open_inputs);
                 let report = self.diagnostics(report, &prim, purchases, disposals, boundary);
                 let mechanics = prim
                     .into_iter()

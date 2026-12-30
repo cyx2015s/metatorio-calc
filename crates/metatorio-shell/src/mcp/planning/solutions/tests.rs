@@ -115,6 +115,7 @@ fn factory(n: u64) -> SolveResult {
                     },
                     amount: -(i as f64),
                     role: BoundaryRole::OpenInput,
+                    direct_target: None,
                 })
                 .collect(),
             transfers: (0..n)

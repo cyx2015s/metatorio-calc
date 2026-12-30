@@ -139,9 +139,6 @@ pub(crate) fn with_conversions<K: Key>(
     pending: impl IntoIterator<Item = K>,
     mut record: Option<&mut super::conversion::Connections>,
 ) -> Result<Routing<K>, RuntimeError> {
-    if let Some(record) = &mut record {
-        record.boundary = crate::boundary::Boundary::capture(problem);
-    }
     let mut conversions = (0..).map(ExpandedVarId::Conversion);
     let mut next = || conversions.next().unwrap();
     super::conversion::append(

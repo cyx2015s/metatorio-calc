@@ -202,6 +202,14 @@ fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
         panic!("wrong scope")
     };
     compare(&rt, &answer, 44.);
+    let [space, planet, ore] = answer.report.boundary.as_slice() else {
+        panic!("expected two site-specific orders and one expression port")
+    };
+    assert_eq!(space.resource.location, Some(Location::Space));
+    assert_eq!(space.direct_target, Some(3.));
+    assert_eq!(planet.resource.location, Some(Location::planet("nauvis")));
+    assert_eq!(planet.direct_target, Some(1.));
+    assert_eq!(ore.direct_target, None);
     assert!(
         rt.universe_snapshot_inputs(P, U)
             .unwrap()

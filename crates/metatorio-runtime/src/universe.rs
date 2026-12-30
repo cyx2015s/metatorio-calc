@@ -382,6 +382,7 @@ pub(crate) fn solve_universe_inner(
     let output = output.filter(|_| witnesses.is_none() && !routing.active());
     let mut prepared = None;
     let direct = problem.target.len() - universe.target_expressions.len();
+    let boundary = universe.boundary(problem.target.iter().map(|t| t.constant));
     let (mut solution, budgets) = if universe.budgets.is_empty() && !routing.ambiguous() {
         (
             problem.solve_and_prepare(session, |_| {}, output.as_ref().map(|_| &mut prepared)),
@@ -419,6 +420,7 @@ pub(crate) fn solve_universe_inner(
     let mut result = universe_result(
         solution,
         &origins,
+        boundary,
         inputs.snapshot.project,
         universe.id,
         project.settings.solver,
@@ -440,12 +442,13 @@ pub(crate) fn solve_universe_inner(
 pub(crate) fn universe_result(
     solution: ProductionSolution<LocatedDualVar, ExpandedVarId>,
     origins: &Origins<Location>,
+    boundary: crate::boundary::Boundary<'_, LocatedDualVar>,
     project: ProjectId,
     universe: UniverseId,
     solver: metatorio_solver::LpSolver,
     receipts: crate::solve::combustion::Receipts,
 ) -> UniverseSolveResult {
-    let (status, report) = origins.result(solution, solver, receipts, |site, load| {
+    let (status, report) = origins.result(solution, boundary, solver, receipts, |site, load| {
         LocatedMechanicSolution {
             location: site.clone(),
             load,
