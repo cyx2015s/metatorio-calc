@@ -8,6 +8,7 @@ pub use catalog::{CatalogPass, CatalogPasses};
 mod loader;
 pub use loader::ProjectLoader;
 pub mod browse;
+pub mod labels;
 pub mod network;
 mod parameters;
 pub mod processes;

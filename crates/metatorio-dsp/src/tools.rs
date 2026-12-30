@@ -8,6 +8,8 @@ pub mod browser;
 pub mod network;
 #[cfg(feature = "editors")]
 pub mod parameters;
+#[cfg(feature = "marginals")]
+pub mod prices;
 #[cfg(feature = "editors")]
 pub mod trade;
 
@@ -21,6 +23,8 @@ pub fn install(app: &mut ecs_app::App) {
     browser::install(app);
     #[cfg(feature = "network")]
     network::install(app);
+    #[cfg(feature = "marginals")]
+    prices::install(app);
     #[cfg(feature = "editors")]
     trade::install(app);
 }

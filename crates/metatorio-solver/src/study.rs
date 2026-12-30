@@ -304,6 +304,30 @@ impl Study {
         ))
     }
 
+    fn observe(&self, i: usize, solution: &LpSolution) -> Measure {
+        let row = self.reduction.original(i).unwrap_or(&self.base.rows[i]);
+        let mut net = Measure::default();
+        for &(j, c) in &row.terms {
+            net.add(c * solution.values[j]);
+        }
+        net
+    }
+
+    /// Signed activity of a submitted constraint, with the original
+    /// coefficients even after exact presolve. A free row has no image.
+    pub fn net(&self, row: RowId, solution: &LpSolution) -> Option<f64> {
+        use crate::matrix::Image;
+        if row.space() != self.base.space || self.base.space != solution.space {
+            return None;
+        }
+        let value = match *self.base.images.get(row.index())? {
+            Image::Free => return None,
+            Image::Same(i) | Image::Band(i) => self.observe(i, solution).value(),
+            Image::Negated(i) => -self.observe(i, solution).value(),
+        };
+        value.is_finite().then_some(value)
+    }
+
     /// Test whether an original row is both binding and active at the point.
     pub fn binding(&self, row: RowId, solution: &LpSolution) -> Option<bool> {
         if row.space() != self.base.space || self.base.space != solution.space {
@@ -311,10 +335,7 @@ impl Study {
         }
         let active = |i: usize| {
             let row = self.reduction.original(i).unwrap_or(&self.base.rows[i]);
-            let mut net = Measure::default();
-            for &(j, c) in &row.terms {
-                net.add(c * solution.values[j]);
-            }
+            let net = self.observe(i, solution);
             net.volume > 0. && Row::Equal(row.rhs).accepts(net.value(), net.volume)
         };
         use crate::matrix::Image;

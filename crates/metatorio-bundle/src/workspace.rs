@@ -15,9 +15,9 @@ fn bundled_inspectors() -> Result<App, String> {
     return Ok(App::new());
     #[cfg(feature = "insights")]
     Ok(App::new()
-        .add(metatorio_insights::equipment)
-        .add(metatorio_insights::profile_trace)
-        .add(metatorio_insights::space_exploration()?))
+        .add(metatorio_factorio_insights::equipment)
+        .add(metatorio_factorio_insights::profile_trace)
+        .add(metatorio_factorio_insights::space_exploration()?))
 }
 
 #[cfg(test)]

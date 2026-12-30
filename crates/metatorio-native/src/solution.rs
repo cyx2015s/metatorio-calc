@@ -1,6 +1,8 @@
 //! Format published solver results once on the worker, not on every frame.
 use crate::project::Scope;
+#[cfg(test)]
 use metatorio_core::{DualVar, IdWithQuality};
+pub(crate) use metatorio_runtime::factorio::labels::{flow as label, unit};
 use metatorio_runtime::{
     MechanicId, ScopedSolution,
     solve::{ProductionStatus, SolveDiagnostics, WorkspaceId},
@@ -103,38 +105,6 @@ pub(crate) struct ResultView {
     pub scope: Scope,
     pub readings: Result<Readings, String>,
     pub notices: Vec<String>,
-}
-
-fn qualified(id: &IdWithQuality) -> String {
-    if id.quality == "normal" {
-        id.id.clone()
-    } else {
-        format!("{} · {}", id.id, id.quality)
-    }
-}
-
-pub(crate) fn label(flow: &DualVar) -> String {
-    match flow {
-        DualVar::Item(id) => qualified(id),
-        DualVar::Entity(id) => format!("实体 · {}", qualified(id)),
-        DualVar::Fluid {
-            name,
-            temperature: [lo, hi],
-        } if lo == hi => format!("{name} · {lo} °C"),
-        DualVar::Fluid {
-            name,
-            temperature: [lo, hi],
-        } => format!("{name} · {lo}–{hi} °C"),
-        DualVar::Electricity => "电力".into(),
-        DualVar::Heat => "热量".into(),
-        DualVar::HeatAt { temperature } => format!("热量 · {} °C", temperature.0),
-        DualVar::Pollution { name } => format!("排放 · {name}"),
-        // Preserve filters, fuel categories and any future identities.
-        other => format!("{other:?}"),
-    }
-}
-pub(crate) fn unit(flow: &DualVar) -> &'static str {
-    if flow.is_energy() { "W" } else { "/s" }
 }
 
 fn readings<M, F>(

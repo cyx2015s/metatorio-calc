@@ -3442,6 +3442,7 @@ dependencies = [
  "ecs-app",
  "metatorio-forms",
  "metatorio-games",
+ "metatorio-insights",
  "metatorio-json",
  "metatorio-solver",
  "metatorio-tasks",
@@ -3537,12 +3538,12 @@ dependencies = [
  "metatorio-dsp",
  "metatorio-dsp-logistics",
  "metatorio-extensions",
+ "metatorio-factorio-insights",
  "metatorio-factorio-lua",
  "metatorio-factorio-network",
  "metatorio-foundry",
  "metatorio-foundry-layout",
  "metatorio-games",
- "metatorio-insights",
  "metatorio-lua",
  "metatorio-recommend",
  "metatorio-runtime",
@@ -3594,6 +3595,7 @@ dependencies = [
  "ecs-app",
  "metatorio-ecs",
  "metatorio-games",
+ "metatorio-insights",
  "metatorio-json",
  "metatorio-network",
  "metatorio-production",
@@ -3657,6 +3659,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-factorio-insights"
+version = "0.1.0"
+dependencies = [
+ "ecs-app",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-games",
+ "metatorio-insights",
+ "metatorio-runtime",
+ "metatorio-solver",
+ "metatorio-tasks",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "metatorio-factorio-lua"
 version = "0.1.0"
 dependencies = [
@@ -3717,6 +3736,7 @@ dependencies = [
  "metatorio-activity-io",
  "metatorio-forms",
  "metatorio-games",
+ "metatorio-insights",
  "metatorio-lua",
  "metatorio-solver",
  "metatorio-tasks",
@@ -3811,14 +3831,11 @@ name = "metatorio-insights"
 version = "0.1.0"
 dependencies = [
  "ecs-app",
- "metatorio-core",
- "metatorio-data",
  "metatorio-games",
- "metatorio-runtime",
  "metatorio-solver",
  "metatorio-tasks",
+ "schemars 1.2.3",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3942,12 +3959,12 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-extensions",
+ "metatorio-factorio-insights",
  "metatorio-factorio-network",
  "metatorio-foundry",
  "metatorio-game-mcp",
  "metatorio-games",
  "metatorio-icons",
- "metatorio-insights",
  "metatorio-json",
  "metatorio-recommend",
  "metatorio-runtime",

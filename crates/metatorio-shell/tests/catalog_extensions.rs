@@ -95,8 +95,8 @@ fn open(root: &Path) -> Arc<dyn Host> {
         .add(loaders::install)
         .add(metatorio_runtime::factorio::install_game)
         .add(metatorio_browser::install)
-        .add(metatorio_insights::equipment)
-        .add(metatorio_insights::profile_trace);
+        .add(metatorio_factorio_insights::equipment)
+        .add(metatorio_factorio_insights::profile_trace);
     // Intentionally reversed. A dependency orders columns, not UI panels.
     a.provide::<dyn CatalogPass>(
         Node::new(

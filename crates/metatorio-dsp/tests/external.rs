@@ -143,6 +143,11 @@ fn discovery_tracks_the_host_and_compiled_tool_set() {
     assert!(!installed(&core, "catalog"));
     assert_eq!(installed(&shipped, "network"), cfg!(feature = "network"));
     assert!(!installed(&core, "network"));
+    assert_eq!(
+        installed(&shipped, "marginals"),
+        cfg!(feature = "marginals")
+    );
+    assert!(!installed(&core, "marginals"));
     for id in ["trade", "parameters", "adopt"] {
         assert_eq!(installed(&shipped, id), cfg!(feature = "editors"));
         assert!(!installed(&core, id));
@@ -302,6 +307,53 @@ fn manual_run_respects_machine_seconds_and_keeps_the_return_loop() {
     assert_eq!(a["balances"][0]["purchase"], 1.);
     assert_eq!(a["capacities"][0]["used"], 1.);
     assert_eq!(a["recirculated"], json!([{"item":1,"points":0}]));
+}
+
+#[cfg(all(feature = "highs", feature = "marginals"))]
+#[test]
+fn shared_air_is_priced_in_its_declared_unit() {
+    let games = application(Jet::default())
+        .add(metatorio_dsp::tools::prices::install)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let mut order = project();
+    order["rules"]["allow_surplus"] = json!([2]);
+    let input = r#"{"automatic":true}"#;
+    let report = open(&games, order.clone())
+        .unwrap()
+        .run(Some("marginals"), None, input)
+        .unwrap()
+        .result;
+    assert_eq!(report["objective"], 10.5);
+    assert_eq!(report["dual_objective"], 10.5);
+    let constraint = |key: Value| {
+        report["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["key"] == key)
+            .unwrap()
+    };
+    let air = constraint(json!({"capacity":"compressed"}));
+    assert_eq!(air["unit"], "L/s");
+    assert_eq!(air["net"], 3.);
+    assert_eq!(air["price"], -3.);
+    let product = constraint(json!({"material":{"item":2,"points":0}}));
+    assert_eq!(product["net"], 4.);
+    assert_eq!(product["lower"], 4.);
+    assert!(product["upper"].is_null());
+    assert_eq!(product["price"], 5.);
+    // Another 0.25 L/s replaces a purchase by the second machine.
+    order["rules"]["parameters"]["jet"]["air"] = json!(3.25);
+    let next = open(&games, order)
+        .unwrap()
+        .run(None, None, input)
+        .unwrap()
+        .result;
+    assert_eq!(
+        next["objective"],
+        10.5 + 0.25 * air["price"].as_f64().unwrap()
+    );
 }
 
 #[cfg(all(feature = "highs", feature = "network"))]

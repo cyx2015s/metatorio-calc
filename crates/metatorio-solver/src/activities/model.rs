@@ -17,6 +17,25 @@ pub struct StudyKeys<I, A> {
 }
 
 impl<I: IndexKey, A: IndexKey> StudyKeys<I, A> {
+    /// Move the original keys into a report without building a reverse map.
+    /// The handles do not include artificial columns or extra study limits.
+    pub fn into_bindings(
+        self,
+    ) -> (
+        impl ExactSizeIterator<Item = (I, Row, RowId)>,
+        impl ExactSizeIterator<Item = (A, ColumnId)>,
+    ) {
+        let Self { rows, keys, space } = self;
+        (
+            rows.into_iter()
+                .enumerate()
+                .map(move |(i, (key, bound))| (key, bound, space.row(i))),
+            keys.into_iter()
+                .enumerate()
+                .map(move |(i, key)| (key, space.column(i))),
+        )
+    }
+
     pub fn row<Q: ?Sized + Hash + Eq>(&self, key: &Q) -> Option<RowId>
     where
         I: Borrow<Q>,

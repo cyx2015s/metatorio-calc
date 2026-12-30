@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [features]
+marginals = ["dep:metatorio-insights"]
 default = ["microlp"]
 microlp = ["metatorio-solver/microlp"]
 highs = ["metatorio-solver/highs", "metatorio-activity-io/highs"]
@@ -15,6 +16,7 @@ soplex = ["metatorio-solver/soplex"]
 workshop-lua = ["dep:metatorio-lua"]
 
 [dependencies]
+metatorio-insights = { path = "../metatorio-insights", optional = true }
 metatorio-forms.workspace = true
 metatorio-tasks.workspace = true
 ecs-app.workspace = true

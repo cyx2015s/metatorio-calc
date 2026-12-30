@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+#[cfg(feature = "marginals")]
+pub mod prices;
 #[cfg(test)]
 mod tests;
 
@@ -57,6 +59,8 @@ pub fn install(app: &mut App, example: Option<&'static str>) {
         game = game.with_example(text);
     }
     app.provide::<Game>(game.with_adapters(bind));
+    #[cfg(feature = "marginals")]
+    prices::install(app);
     app.provide::<Service>(Service::new::<Readers>(
         "活动加载器",
         "读取作者定义的原生工程",

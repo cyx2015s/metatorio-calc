@@ -20,6 +20,12 @@ pub(crate) struct Data {
 }
 
 impl Data {
+    /// Unit arrays follow the frozen program's insertion order.
+    #[cfg(feature = "marginals")]
+    pub(crate) fn into_parts(self) -> (Program<String, String>, Vec<String>, Vec<String>) {
+        (self.program, self.row_units, self.activity_units)
+    }
+
     pub fn catalog(
         program: Program<String, String>,
         rows: Vec<Constraint>,

@@ -57,4 +57,4 @@ metatorio-bundle = { workspace = true, features = ["product"] }
 metatorio-browser.workspace = true
 metatorio-recommend.workspace = true
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false }
-metatorio-insights = { path = "../metatorio-insights" }
+metatorio-factorio-insights = { path = "../metatorio-factorio-insights" }

@@ -60,7 +60,9 @@ pub fn bundled_games(app: &mut App) {
     #[cfg(feature = "recommend")]
     metatorio_recommend::install(app);
     #[cfg(feature = "insights")]
-    metatorio_insights::review::install(app);
+    metatorio_factorio_insights::review::install(app);
+    #[cfg(feature = "factorio-marginals")]
+    metatorio_factorio_insights::prices::install(app);
     #[cfg(feature = "blueprint")]
     metatorio_blueprint_plugin::install(app);
     #[cfg(feature = "foundry")]

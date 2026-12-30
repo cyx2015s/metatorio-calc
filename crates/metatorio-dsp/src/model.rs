@@ -15,7 +15,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Resource {
     Material(Material),
     Site(String),
@@ -25,9 +26,10 @@ pub enum Resource {
     Capacity(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Activity {
-    Run(usize),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity<L = usize> {
+    Run(L),
     Purchase(i32),
 }
 
@@ -483,7 +485,60 @@ fn summarize(
     })
 }
 
+pub(crate) struct Problem {
+    pub choices: Choices,
+    pub excluded: Vec<ExcludedApproximation>,
+    pub model: Program<Resource, Activity>,
+}
+
+pub(crate) fn describe(error: Error, excluded: &[ExcludedApproximation]) -> String {
+    let mut message = error.to_string();
+    if matches!(error, Error::Infeasible) {
+        for group in excluded {
+            message.push('\n');
+            message.push_str(&group.note());
+        }
+    }
+    message
+}
+
 impl Document {
+    /// The unpruned LP is also the finite universe for marginal analysis.
+    /// Approximation consent and candidate identity are shared by all paths.
+    pub(crate) fn problem(
+        &self,
+        automatic: bool,
+        allow_approximate: bool,
+        reduce: bool,
+    ) -> Result<Problem, String> {
+        let mut choices = self.candidates(automatic)?;
+        let excluded = if allow_approximate {
+            Vec::new()
+        } else {
+            retain_exact(&mut choices)?
+        };
+        let solver_error = |error| describe(error, &excluded);
+        // Orders always have a positive delivery. An empty model cannot
+        // supply it, and the full LP builder requires at least one activity.
+        if choices.candidates.is_empty() && self.project.world().iter::<Supply>().next().is_none() {
+            return Err(solver_error(Error::Infeasible));
+        }
+        // Full is the independent unpruned reference. A reduced program
+        // retains original activity keys, so it can borrow the same ports.
+        let builder = compile(&self.project, &choices)?;
+        let model = if reduce {
+            builder.finish_relevant()
+        } else {
+            builder.finish().map_err(Error::Str)
+        }
+        .map_err(solver_error)?;
+        Ok(Problem {
+            choices,
+            excluded,
+            model,
+        })
+    }
+
     /// Optional analyses and exporters consume the same validated physical
     /// decisions as a headless or GUI solve.
     pub fn evaluate(&self, input: Solve) -> Result<Answer, String> {
@@ -509,36 +564,12 @@ impl Document {
         if !generate && input.pricing.is_some() {
             return Err("全量 LP 不接受定价提供者".into());
         }
-        let mut choices = self.candidates(input.automatic)?;
-        let excluded = if input.allow_approximate {
-            Vec::new()
-        } else {
-            retain_exact(&mut choices)?
-        };
-        let solver_error = |error: Error| {
-            let mut message = error.to_string();
-            if matches!(error, Error::Infeasible) {
-                for group in &excluded {
-                    message.push('\n');
-                    message.push_str(&group.note());
-                }
-            }
-            message
-        };
-        // Orders always have a positive delivery. An empty model cannot
-        // supply it, and the full LP builder requires at least one activity.
-        if choices.candidates.is_empty() && self.project.world().iter::<Supply>().next().is_none() {
-            return Err(solver_error(Error::Infeasible));
-        }
-        // Full is the independent unpruned reference. A reduced program
-        // retains original activity keys, so it can borrow the same ports.
-        let builder = compile(&self.project, &choices)?;
-        let model = if generate {
-            builder.finish_relevant()
-        } else {
-            builder.finish().map_err(Error::Str)
-        }
-        .map_err(solver_error)?;
+        let Problem {
+            choices,
+            excluded,
+            model,
+        } = self.problem(input.automatic, input.allow_approximate, generate)?;
+        let solver_error = |error| describe(error, &excluded);
         let (plan, pricing) = if generate {
             #[cfg(feature = "highs")]
             {

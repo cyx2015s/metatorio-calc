@@ -2,17 +2,14 @@
 name = "metatorio-insights"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
-description = "Optional analysis and review plugins for Factorio plans"
+description = "Optional marginal analysis for frozen activity models in their native units"
 
 [dependencies]
-metatorio-tasks.workspace = true
-ecs-app.workspace = true
-metatorio-data = { path = "../metatorio-data" }
-metatorio-core = { path = "../metatorio-core" }
-metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
-metatorio-solver = { path = "../metatorio-solver", default-features = false }
-
 metatorio-games.workspace = true
+metatorio-tasks.workspace = true
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+ecs-app.workspace = true
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json.workspace = true

@@ -11,7 +11,7 @@ publish = false
 # selection separate from the capability graph of each game's SDK.
 product = [
     "workspace", "lua", "network", "browser", "recommend", "insights",
-    "foundry-layout", "dsp-logistics",
+    "foundry-layout", "dsp-logistics", "marginals", "factorio-marginals",
 ]
 workspace = ["factorio", "dep:metatorio-extensions", "catalog"]
 catalog = ["dep:metatorio-activity-io", "metatorio-activity-io/game"]
@@ -23,7 +23,14 @@ blueprint = ["factorio", "dep:metatorio-blueprint-plugin"]
 network = ["factorio", "dep:metatorio-factorio-network"]
 browser = ["factorio", "dep:metatorio-browser"]
 recommend = ["factorio", "dep:metatorio-recommend"]
-insights = ["factorio", "dep:metatorio-insights"]
+insights = ["factorio", "dep:metatorio-factorio-insights"]
+# The optional Factorio price provider can run without the equipment
+# review editor. The remaining games ship the service alongside their SDK.
+factorio-marginals = ["factorio", "metatorio-factorio-insights/marginals"]
+marginals = [
+    "metatorio-foundry?/marginals", "metatorio-dsp?/marginals",
+    "metatorio-activity-io?/marginals",
+]
 foundry = ["dep:metatorio-foundry"]
 foundry-layout = ["foundry", "dep:metatorio-foundry-layout"]
 dsp = ["dep:metatorio-dsp", "metatorio-dsp/installation"]
@@ -48,7 +55,7 @@ metatorio-activity-io = { path = "../metatorio-activity-io", default-features = 
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false, optional = true }
 metatorio-blueprint-plugin = { path = "../metatorio-blueprint-plugin", default-features = false, optional = true }
 metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false, optional = true }
-metatorio-insights = { path = "../metatorio-insights", default-features = false, optional = true }
+metatorio-factorio-insights = { path = "../metatorio-factorio-insights", default-features = false, optional = true }
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false, optional = true }
 metatorio-foundry-layout = { path = "../metatorio-foundry-layout", default-features = false, optional = true }
 metatorio-dsp = { path = "../metatorio-dsp", default-features = false, optional = true }

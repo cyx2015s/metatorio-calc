@@ -23,6 +23,7 @@ members = [
     "crates/metatorio-core",
     "crates/metatorio-factorio-output",
     "crates/metatorio-runtime",
+    "crates/metatorio-factorio-insights",
     "crates/metatorio-insights",
     "crates/metatorio-browser",
     "crates/metatorio-recommend",

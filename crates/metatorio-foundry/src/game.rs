@@ -12,6 +12,8 @@ pub mod candidates;
 #[cfg(feature = "highs")]
 pub mod dispatch;
 mod editor;
+#[cfg(feature = "marginals")]
+pub mod prices;
 pub use editor::Parameters;
 #[cfg(feature = "highs")]
 pub mod pricing;
@@ -255,6 +257,8 @@ pub fn install(app: &mut App) {
         )
         .preferred(),
     );
+    #[cfg(feature = "marginals")]
+    prices::install(app);
     editor::install(app);
     candidates::install(app);
     #[cfg(feature = "highs")]

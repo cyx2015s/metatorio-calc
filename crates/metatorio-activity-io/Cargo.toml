@@ -8,6 +8,7 @@ license = "MIT"
 [features]
 default = ["microlp"]
 game = ["dep:metatorio-games", "dep:schemars"]
+marginals = ["game", "dep:metatorio-insights"]
 specta = ["dep:specta", "metatorio-forms/specta", "metatorio-solver/specta"]
 clarabel = ["metatorio-solver/clarabel"]
 highs = ["metatorio-solver/highs"]
@@ -15,6 +16,7 @@ microlp = ["metatorio-solver/microlp"]
 soplex = ["metatorio-solver/soplex"]
 
 [dependencies]
+metatorio-insights = { path = "../metatorio-insights", optional = true }
 metatorio-games = { workspace = true, optional = true }
 schemars = { version = "1", optional = true }
 metatorio-forms.workspace = true

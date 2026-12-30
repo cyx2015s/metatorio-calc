@@ -7,9 +7,10 @@ license = "MIT"
 publish = false
 
 [features]
+marginals = ["dep:metatorio-insights"]
 default = ["highs", "installation", "tools"]
 installation = []
-tools = ["browser", "editors", "network"]
+tools = ["browser", "editors", "network", "marginals"]
 network = ["dep:metatorio-network"]
 browser = []
 editors = []
@@ -20,6 +21,7 @@ clarabel = ["metatorio-solver/clarabel"]
 cli = ["metatorio-games/cli"]
 
 [dependencies]
+metatorio-insights = { path = "../metatorio-insights", optional = true }
 metatorio-games.workspace = true
 metatorio-network = { path = "../metatorio-network", optional = true }
 metatorio-production = { path = "../metatorio-production", default-features = false }

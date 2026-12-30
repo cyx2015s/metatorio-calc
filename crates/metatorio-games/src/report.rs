@@ -175,6 +175,19 @@ impl ReportView {
         title: impl Into<String>,
         columns: [&str; N],
         items: &[T],
+        row: impl FnMut(&T) -> [String; N],
+    ) {
+        self.table_first(title, columns, items, |_| true, row)
+    }
+
+    /// Show the most relevant rows of a bounded preview first, preserving
+    /// order within either group. No sort or full set of temporary indexes.
+    pub fn table_first<const N: usize, T>(
+        &mut self,
+        title: impl Into<String>,
+        columns: [&str; N],
+        items: &[T],
+        prefer: impl Fn(&T) -> bool,
         mut row: impl FnMut(&T) -> [String; N],
     ) {
         if items.is_empty() {
@@ -185,6 +198,8 @@ impl ReportView {
             columns: columns.into_iter().map(String::from).collect(),
             rows: items
                 .iter()
+                .filter(|item| prefer(item))
+                .chain(items.iter().filter(|item| !prefer(item)))
                 .take(20)
                 .map(|item| Vec::from(row(item)))
                 .collect(),
