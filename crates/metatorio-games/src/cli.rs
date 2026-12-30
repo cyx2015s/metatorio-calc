@@ -73,13 +73,13 @@ pub enum Command {
     GameEdit {
         #[command(flatten)]
         source: DocumentArgs,
-        /// games 中 write 为 editor 或 proposal 的功能。
+        /// games 中 write 为 editor、worksheet 或 proposal 的功能。
         #[arg(long)]
         capability: String,
         /// 此次调用的实现 ID。省略时使用宿主选择。
         #[arg(long)]
         provider: Option<String>,
-        /// 原始 JSON 文本。editor 用 game --capability 查询表单，proposal 直接用 input_schema。
+        /// 原始 JSON 文本。editor 和 worksheet 用 game --capability 查询表单或工作表。worksheet 提交一行 set 或 remove。proposal 按 input_schema 提交。
         #[arg(long)]
         input: String,
     },

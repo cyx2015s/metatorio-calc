@@ -211,7 +211,7 @@ pub struct EditRequest {
     pub selection: Option<String>,
     pub capability: String,
     pub provider: Option<String>,
-    /// JSON text matching the editor form or the proposal's input_schema.
+    /// JSON text for an editor form, a worksheet row edit or a proposal's input_schema.
     pub input: String,
 }
 
