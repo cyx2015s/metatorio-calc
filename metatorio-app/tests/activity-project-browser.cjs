@@ -10,8 +10,7 @@ const {withBrowser} = require('./browser-harness.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
 const root = path.resolve(__dirname, '../..');
-const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
-  process.platform === 'win32' ? 'metatorio-headless.exe' : 'metatorio-headless');
+const cli = require('./rust-hosts.cjs').product();
 const mill = name => path.join(root, 'example/extensions/twin-mill', name);
 const text = name => fs.readFileSync(mill(name), 'utf8');
 const input = '\uFEFF \r\n' + text('order.json').replace(/\r?\n/g, '\r\n')

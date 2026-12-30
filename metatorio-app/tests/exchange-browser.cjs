@@ -12,8 +12,7 @@ const {seed} = require('./mechanic-layout.cjs');
 const root = path.resolve(__dirname, '../..');
 const file = name => path.join(root, 'example/extensions/line-exchange', name);
 const read = name => readFileSync(file(name), 'utf8');
-const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
-  process.platform === 'win32' ? 'metatorio-headless.exe' : 'metatorio-headless');
+const cli = require('./rust-hosts.cjs').product();
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => key.toUpperCase() !== 'METATORIO_LUA_ADAPTERS'));
 env.METATORIO_LUA_ADAPTERS = file('adapter.json');

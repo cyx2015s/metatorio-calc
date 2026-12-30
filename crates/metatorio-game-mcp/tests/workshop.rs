@@ -1,11 +1,11 @@
 //! A standalone kiln game. No project workspace, LP backend, HTTP listener,
 //! filesystem or built-in game is involved in this MCP installation.
-use ecs_app::App;
+#[path = "support/kiln.rs"]
+mod kiln;
+
+use kiln::{Order, Resize};
 use metatorio_game_mcp::{GameServer, GameTools};
-use metatorio_games::{
-    Capability, Document, Editable, Editor, Empty, Game, Games, Preference, Provider, Selected,
-    Service, Slots, Source, Writable,
-};
+use metatorio_games::{Capability, Document, Games, Preference};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{CallToolRequestParams, CallToolResponse, NumberOrString},
@@ -17,97 +17,8 @@ use std::{
     time::Duration,
 };
 
-struct Order {
-    pieces: u64,
-    capacity: u64,
-    migrated: bool,
-}
-
-impl Document for Order {
-    const GAME: &'static str = "kiln";
-    const DATA: Option<&'static str> = Some("Tray size");
-    type Selection = Empty;
-    type Solve = Empty;
-
-    fn open(_: &Games, _: &mut Slots<'_>, source: Source<'_>, _: Empty) -> Result<Self, String> {
-        // Binary companion. A UTF-8 round trip would destroy the signature.
-        let Some(&[0xff, size @ 1..=255]) = source.data else {
-            return Err("bad tray".into());
-        };
-        let pieces = source.document.parse::<u64>().map_err(|e| e.to_string())?;
-        Ok(Self {
-            pieces,
-            capacity: u64::from(size),
-            migrated: pieces.to_string() != source.document,
-        })
-    }
-
-    fn solve(&self, _: Empty) -> Result<impl metatorio_games::Response, String> {
-        Ok(json!({"loads":self.pieces.div_ceil(self.capacity)}))
-    }
-
-    fn warnings(&self) -> Vec<String> {
-        if self.migrated {
-            vec!["normalized order".into()]
-        } else {
-            vec![]
-        }
-    }
-}
-
-impl Writable for Order {
-    fn save(&self) -> Result<String, String> {
-        Ok(self.pieces.to_string())
-    }
-    fn selection(&self) -> Empty {
-        Empty {}
-    }
-}
-
-impl Editable for Order {
-    type Draft<'a> = u64;
-    fn propose(
-        &self,
-        edit: impl FnOnce(&mut u64) -> Result<(), String>,
-    ) -> Result<Option<Self>, String> {
-        let mut pieces = self.pieces;
-        edit(&mut pieces)?;
-        Ok((pieces != self.pieces).then_some(Self {
-            pieces,
-            capacity: self.capacity,
-            migrated: false,
-        }))
-    }
-}
-
-struct Resize;
-impl Capability for Resize {
-    const GAME: &'static str = Order::GAME;
-    const ID: &'static str = "resize";
-    type Provider = dyn Fn(u64) -> u64 + Send + Sync;
-}
-impl Editor for Resize {
-    type Document = Order;
-    type Change = u64;
-    fn edit(
-        _: &Order,
-        draft: &mut u64,
-        selected: Selected<'_, Self>,
-        pieces: u64,
-    ) -> Result<(), String> {
-        *draft = (selected.provider)(pieces);
-        Ok(())
-    }
-}
-
 fn workshop(resize: impl Fn(u64) -> u64 + Send + Sync + 'static) -> Games {
-    let mut app = App::new();
-    app.provide::<Game>(Game::writable::<Order>("Kiln", "Fire whole trays"));
-    app.provide::<Service>(Service::editor::<Resize>("Resize", "Change the order"));
-    app.provide::<Provider>(
-        Provider::new::<Resize>("exact", "Exact", "Set pieces", Arc::new(resize)).preferred(),
-    );
-    app.try_finish(Games::assemble).unwrap()
+    metatorio_games::finish(kiln::app(resize), Games::assemble).unwrap()
 }
 
 // Exercise rmcp's actual route lookup and argument decoding, not direct

@@ -1,5 +1,4 @@
-// Build metatorio-headless first or point METATORIO_HEADLESS at an existing
-// executable. Only the asynchronous Tauri transport is simulated here.
+// Only the asynchronous Tauri transport is simulated here.
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -9,8 +8,7 @@ const { seed } = require('./mechanic-layout.cjs');
 const { displayedCost, numericValue } = require('./activity-result.cjs');
 
 const root = path.resolve(__dirname, '../..');
-const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
-  process.platform === 'win32' ? 'metatorio-headless.exe' : 'metatorio-headless');
+const cli = require('./rust-hosts.cjs').product();
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 const washing = '\uFEFF \r\n' + read('example/extensions/ore-washing/washing.json');
 const brass = read('crates/metatorio-foundry/fixtures/brass.activities.json');

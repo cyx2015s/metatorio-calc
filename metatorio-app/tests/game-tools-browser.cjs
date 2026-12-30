@@ -9,13 +9,12 @@ const { seed } = require('./mechanic-layout.cjs');
 const { mockGameWindow } = require('./game-window.cjs');
 
 const root = path.resolve(__dirname, '../..');
-const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
-  process.platform === 'win32' ? 'metatorio-headless.exe' : 'metatorio-headless');
+const {product} = require('./rust-hosts.cjs');
 function run(args, input, adapter) {
   const env = {...process.env};
   delete env.METATORIO_PROVIDERS;
   if (adapter) env.METATORIO_LUA_ADAPTERS = adapter;
-  const proc = spawnSync(cli, args, { input, env, encoding: 'utf8', windowsHide: true, timeout: 20000 });
+  const proc = spawnSync(product(), args, { input, env, encoding: 'utf8', windowsHide: true, timeout: 20000 });
   if (proc.error) throw proc.error;
   if (proc.status) throw new Error(proc.stderr);
   return proc.stdout;

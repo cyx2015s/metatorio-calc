@@ -15,5 +15,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 ecs-app.workspace = true
+metatorio-games = { workspace = true, features = ["cli"] }
 metatorio-tasks.workspace = true
+rmcp = { version = "3.2", default-features = false, features = ["transport-io"] }
 tokio = { version = "1", features = ["rt", "macros", "io-util", "sync", "time"] }

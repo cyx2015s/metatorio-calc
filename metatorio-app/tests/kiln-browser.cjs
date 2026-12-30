@@ -1,0 +1,139 @@
+// The standalone UI has no prior knowledge of the game. Only native window
+// events and the tray picker are simulated. Rust owns the document and history.
+const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const {withBrowser} = require('./browser-harness.cjs');
+const {mockGameWindow} = require('./game-window.cjs');
+const {lineSession} = require('./line-session.cjs');
+
+const binary = require('./rust-hosts.cjs').kiln();
+const env = {...process.env};
+delete env.METATORIO_PROVIDERS;
+const timeout = 15000;
+const tray = Buffer.from([0xff, 4]);
+
+async function connectMcp(page) {
+  const {write, read} = lineSession(page, binary, ['game-stdio'], {env, timeout});
+  let id = 0;
+  async function request(method, params) {
+    write(JSON.stringify({jsonrpc:'2.0', id:++id, method, params}));
+    let response;
+    do { response = await read(); } while (response.id === undefined);
+    assert.equal(response.id, id);
+    assert.equal(response.error, undefined);
+    return response.result;
+  }
+  await request('initialize', {
+    protocolVersion:'2025-06-18', capabilities:{}, clientInfo:{name:'kiln', version:'1'},
+  });
+  write(JSON.stringify({jsonrpc:'2.0', method:'notifications/initialized', params:{}}));
+  return async document => {
+    const reply = await request('tools/call', {name:'evaluate_game', arguments:{
+      run_id:'order', request:{game:'kiln'}, document, data:{base64:tray.toString('base64')},
+    }});
+    assert.notEqual(reply.isError, true, JSON.stringify(reply.content));
+    return reply.structuredContent;
+  };
+}
+
+async function verify(page, url, file) {
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  let downloads = 0;
+  page.on('download', () => { downloads++; });
+  const evaluate = await connectMcp(page);
+  const {invoke} = lineSession(page, binary, ['session', file], {env, timeout});
+  await page.exposeFunction('kilnInvoke', invoke);
+  await page.addInitScript(() => {
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args = {}) {
+        if (command === 'take_initial_game') return null;
+        const reply = await window.kilnInvoke(JSON.stringify([command, args]));
+        if ('Err' in reply) throw reply.Err;
+        return reply.Ok;
+      },
+    };
+  });
+  await mockGameWindow(page);
+  await page.goto(url);
+  const panel = page.getByRole('region', {name:'游戏文档'});
+  const button = name => panel.getByRole('button', {name, exact:true});
+  const warning = panel.getByRole('alert').filter({hasText:'normalized order'});
+  async function solve() {
+    await button('运行基础求解').click();
+    return JSON.parse(await panel.getByLabel('原始运行结果').inputValue());
+  }
+  async function compare(document, loads, warnings) {
+    const cli = JSON.parse(execFileSync(binary, ['game', 'kiln', '-', '--data', file],
+      {input:document, encoding:'utf8', windowsHide:true, env, timeout}));
+    assert.equal(cli.result.loads, loads);
+    assert.deepEqual(cli.warnings ?? [], warnings);
+    assert.deepEqual(await evaluate(document), cli);
+    assert.deepEqual(await solve(), cli);
+  }
+  async function download(name) {
+    const [copy] = await Promise.all([
+      page.waitForEvent('download'),
+      button(name).click(),
+    ]);
+    return fs.readFile(await copy.path(), 'utf8');
+  }
+
+  const original = '0009';
+  assert.equal(await panel.getByLabel('游戏加载器').inputValue(), 'kiln');
+  await panel.getByLabel('或粘贴游戏文档').fill(original);
+  await button('选择配套数据并打开…').click();
+  await warning.waitFor();
+  await compare(original, 3, ['normalized order']);
+
+  const operation = panel.getByLabel('运行功能');
+  await operation.selectOption('resize');
+  const pieces = panel.getByLabel('Resize JSON');
+  await pieces.fill('9');
+  await button('应用修改').click();
+  await panel.getByText('参数没有变化', {exact:true}).waitFor();
+  await warning.waitFor();
+  await button('下载文档副本').click();
+  await button('了解变更并下载副本').waitFor();
+  assert.equal(downloads, 0);
+  assert.equal(await download('了解变更并下载副本'), '9');
+  assert.ok(await button('撤销').isDisabled());
+
+  // Rounding the input through Number would lose one piece and one whole tray.
+  const large = '9007199254740993';
+  await pieces.fill(large);
+  await button('应用修改').click();
+  await panel.getByText('已应用修改', {exact:true}).waitFor();
+  await warning.waitFor({state:'detached'});
+  await operation.selectOption('');
+  await button('撤销').click();
+  await warning.waitFor();
+  assert.equal((await solve()).result.loads, 3);
+  await button('重做').click();
+  await warning.waitFor({state:'detached'});
+  const saved = await download('下载文档副本');
+  assert.equal(saved, large);
+  await compare(saved, 2_251_799_813_685_249, []);
+  assert.equal(downloads, 2);
+  assert.deepEqual(errors, []);
+}
+
+withBrowser({
+  port:Number(process.env.UI_TEST_PORT || 5498), preview:true, config:'vite.games.config.js',
+}, async (browser, url) => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(timeout);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'metatorio-kiln-'));
+  try {
+    const file = path.join(dir, 'tray.bin');
+    await fs.writeFile(file, tray);
+    await verify(page, url, file);
+    console.log('Kiln document, history and downloaded copy passed across Rust UI, CLI and MCP stdio.');
+  } finally {
+    await page.close();
+    await fs.rm(dir, {recursive:true, force:true});
+  }
+}).catch(error => { console.error(error); process.exitCode = 1; });

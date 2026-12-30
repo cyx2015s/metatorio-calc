@@ -7,10 +7,8 @@ const {withBrowser, waitFor} = require('./browser-harness.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
 function replay() {
-  const program = process.env.METATORIO_DOCUMENT_REPLAY;
-  const args = program ? [] : ['run', '--quiet', '--locked', '-p', 'metatorio-native',
-    '--no-default-features', '--features', 'workspace,highs', '--example', 'document_replay', '--'];
-  return JSON.parse(execFileSync(program || 'cargo', [...args, 'planning-actions'], {
+  const program = require('./rust-hosts.cjs').replay();
+  return JSON.parse(execFileSync(program, ['planning-actions'], {
     cwd: path.resolve(__dirname, '../..'), encoding:'utf8', windowsHide:true, stdio:['ignore','pipe','inherit'],
   }));
 }

@@ -1,5 +1,4 @@
-// Build metatorio-headless first or set METATORIO_HEADLESS. Optionally point
-// METATORIO_TURD_OUTPUT at a matching Factorio script-output/ directory.
+// METATORIO_TURD_OUTPUT may point to a matching Factorio script-output/ directory.
 const assert = require('node:assert/strict');
 const {spawnSync} = require('node:child_process');
 const fs = require('node:fs');
@@ -9,8 +8,7 @@ const {withBrowser} = require('./browser-harness.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
 const root = path.resolve(__dirname, '../..');
-const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
-  process.platform === 'win32' ? 'metatorio-headless.exe' : 'metatorio-headless');
+const cli = require('./rust-hosts.cjs').product();
 const read = file => fs.readFileSync(file, 'utf8');
 // Distinct formatting makes an accidental JS parse/stringify cycle observable.
 const savedRules = rules => JSON.stringify(rules, null, 2) + '\r\n';

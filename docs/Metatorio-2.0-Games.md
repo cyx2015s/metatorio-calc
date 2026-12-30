@@ -163,6 +163,12 @@ cargo run --locked -p metatorio-runtime --no-default-features --features microlp
 
 `python scripts/check-architecture.py --standalone` 仅复制这组库和测试，校验脱离产品源码仍能运行。需要 Python 3.11 或以上版本。游戏使用自有算法时无须引入 LP。要复用稀疏线性代数或延迟定价，可单独引入 `metatorio-solver`，再按游戏含义选择是否采用 `metatorio-production` 的进出口政策。
 
+### 从独立文档窗口重开同一份文件
+
+[第三方窑炉](../crates/metatorio-game-mcp/tests/support/kiln.rs)同一份注册用于命令行、MCP stdio、交互文档和进程内测试。它只知道订单件数与托盘容量。原文 `0009` 搭配两个字节 `ff 04`，每炉装四个，求解为三炉。规范化保存前须知晓前导零会消失。将数量改为 `9007199254740993`，经过撤销、重做、下载，再把下载的文本分别交给 CLI 与 MCP 重开，三个入口都得到 `2251799813685249` 炉。若经 JavaScript Number 回写，会少一件并少算一炉。
+
+在装有浏览器测试依赖的机器上运行 `pnpm --dir metatorio-app test:kiln-browser`。[示例进程](../crates/metatorio-game-mcp/examples/kiln.rs)处理真实文档、修订和编辑。浏览器用测试管道替代 Tauri 传输，模拟窗口和文件选择。未启动原生 WebView。其它两个入口使用实际命令和 stdio。`pnpm --dir metatorio-app test:games-browser` 还会把[文档界面](../metatorio-app/src/lib/documents)与必要的共享资源单独复制到临时项目，对照两个构建的产物，再验证独立窗口。独立项目没有 SvelteKit 的 tsconfig，构建配置显式指定了类字段初始化语义。
+
 ### 组装不同的 Factorio 产品
 
 例如基础 LP 加一个推荐器，无须安装网络分区或布局算法。Factorio 的候选生成属于游戏自身的规划能力。选定 LP 后端的 Cargo 特性由宿主开启。

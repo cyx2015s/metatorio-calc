@@ -1,8 +1,6 @@
 // Document deltas, edits, implicit sources and history come from one Rust host.
 // Plating sessions also read the installed catalog, previews and suggestions there.
-const {spawn} = require('node:child_process');
-const {createInterface} = require('node:readline');
-const path = require('node:path');
+const {lineSession} = require('./line-session.cjs');
 const {seed} = require('./mechanic-layout.cjs');
 
 async function editSession(page, projects, {platingRacks} = {}) {
@@ -10,32 +8,9 @@ async function editSession(page, projects, {platingRacks} = {}) {
   if (plating && (!Number.isInteger(platingRacks) || platingRacks < 1 || platingRacks > 65535)) {
     throw new RangeError('platingRacks must be a positive u16');
   }
-  const binary = process.env.METATORIO_EDIT_SESSION;
-  const args = binary ? [] : [
-    'run', '--quiet', '--locked', '-p', 'metatorio-shell', '--no-default-features',
-    '--features', 'highs', '--example', 'edit_session',
-  ];
-  if (plating) {
-    if (!binary) args.push('--');
-    args.push(String(platingRacks));
-  }
-  const child = spawn(binary || 'cargo', args,
-    {cwd: path.resolve(__dirname, '../..'), windowsHide:true, stdio:['pipe','pipe','inherit']});
-  page.once('close', () => child.stdin.end());
-  let failure;
-  child.on('error', error => { failure = error; });
-  child.stdin.on('error', error => { failure = error; });
-  const responses = createInterface({input:child.stdout, crlfDelay:Infinity})[Symbol.asyncIterator]();
-  child.stdin.write(JSON.stringify(projects) + '\n');
-  async function invoke(payload) {
-    if (failure) throw failure;
-    // FIFO writes and async iterator reads are paired before yielding. The UI
-    // can submit a second edit with its original guard before the first returns.
-    child.stdin.write(payload + '\n');
-    const line = await responses.next();
-    if (line.done) throw failure || Error('edit_session exited during ' + payload);
-    return JSON.parse(line.value);
-  }
+  const binary = require('./rust-hosts.cjs').editSession();
+  const {write, invoke} = lineSession(page, binary, plating ? [String(platingRacks)] : []);
+  write(JSON.stringify(projects));
   const first = await invoke(JSON.stringify({command:'sync_document', args:{base:null}}));
   if ('Err' in first) throw Error(JSON.stringify(first.Err));
   await seed(page, 1);
