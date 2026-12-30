@@ -7,6 +7,42 @@ const MODDED: &str = "data-raw-dump-heavily-modded.json";
 
 #[test]
 #[ignore = "loads the repository's heavy mod pack"]
+fn k2_receivers_cannot_return_energy_to_a_solar_grid() {
+    use metatorio_core::{Context, GameState, SolarMechanic, solar_balance};
+    let store = factorio::load(MODDED).store;
+    let game = GameState::default();
+    let ctx = Context::new(&store, &game);
+    let balance = |panel: &str, cell: &str| {
+        solar_balance(
+            &ctx,
+            &SolarMechanic {
+                solar_panel: panel.into(),
+                accumulator: cell.into(),
+            },
+        )
+    };
+    // The K2 100 kW panel needs 7.056 MJ on a 420 s cycle.
+    let valid = balance("solar-panel", "accumulator").unwrap();
+    close(valid.average_power, 70_000.);
+    close(valid.recommended_accumulators, 0.7056);
+    for cell in ["kr-intergalactic-transceiver", "kr-planetary-teleporter"] {
+        let source = &store
+            .entity(cell)
+            .unwrap()
+            .component::<metatorio_data::AccumulatorComponent>()
+            .unwrap()
+            .energy_source;
+        assert!(source.buffer_capacity.unwrap().amount > 0.);
+        assert_eq!(source.output_flow_limit.unwrap().amount, 0.);
+        assert!(balance("solar-panel", cell).is_none());
+        let steady = balance("kr-wind-turbine", cell).unwrap();
+        close(steady.average_power, 20_000.);
+        close(steady.recommended_accumulators, 0.);
+    }
+}
+
+#[test]
+#[ignore = "loads the repository's heavy mod pack"]
 fn se_transmitter_candidates_pay_for_the_filtered_fuel_directly() {
     use metatorio_core::{Context, GameState, expand::expand};
     let name = "se-energy-transmitter-fluid";

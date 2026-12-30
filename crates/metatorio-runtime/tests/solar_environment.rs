@@ -26,9 +26,14 @@ fn fixture() -> PrototypeStore {
         "surface-property":{"solar-power":{"default_value":50},"day-night-cycle":{"default_value":3600},"glow":{"default_value":10}},
         "solar-panel":{
             "panel":{"production":"60kW","collision_box":[[-1.5,-1.5],[1.5,1.5]]},
+            "steady":{"production":"20kW","performance_at_day":1,"performance_at_night":1},
             "custom":{"production":"60kW","solar_coefficient_property":"glow"}
         },
-        "accumulator":{"storage":{"energy_source":{"type":"electric","buffer_capacity":"5MJ"},"collision_box":[[-1,-1],[1,1]]}},
+        "accumulator":{
+            "storage":{"energy_source":{"type":"electric","buffer_capacity":"5MJ"},"collision_box":[[-1,-1],[1,1]]},
+            "sink":{"energy_source":{"type":"electric","buffer_capacity":"5MJ","output_flow_limit":"0W"}},
+            "source":{"energy_source":{"type":"electric","buffer_capacity":"5MJ","input_flow_limit":"0W"}}
+        },
         "quality":{"normal":{"level":0},"rare":{"level":2,"accumulator_capacity_multiplier":3}}
     })).unwrap()
 }
@@ -60,7 +65,7 @@ fn orbit_uses_location_percentage_and_does_not_require_storage() {
     ] {
         let state = game(&store, location, Some("custom-orbit"));
         let ctx = Context::new(&store, &state);
-        for storage in ["", "missing", "storage"] {
+        for storage in ["", "missing", "storage", "sink", "source"] {
             let mechanic = panel(storage);
             let balance = solar_balance(&ctx, &mechanic).unwrap();
             assert!(balance.continuous_daylight);
@@ -73,6 +78,24 @@ fn orbit_uses_location_percentage_and_does_not_require_storage() {
             near(expansion.variables[0].flow[&DualVar::Electricity], power);
             near(expansion.variables[0].cost, 9.0);
         }
+    }
+}
+
+#[test]
+fn a_one_way_buffer_cannot_balance_a_cycle_but_is_inert_under_steady_output() {
+    let store = fixture();
+    let state = game(&store, "home", None);
+    let ctx = Context::new(&store, &state);
+    for storage in ["sink", "source"] {
+        let mut machine = panel(storage);
+        assert!(solar_balance(&ctx, &machine).is_none());
+        machine.solar_panel = "steady".into();
+        let balance = solar_balance(&ctx, &machine).unwrap();
+        assert!(!balance.continuous_daylight);
+        near(balance.average_power, 20_000.);
+        near(balance.recommended_accumulators, 0.);
+        let expansion = expand([(0u32, &LocalActivity::solar(machine))], &ctx);
+        near(expansion.variables[0].flow[&DualVar::Electricity], 20_000.);
     }
 }
 

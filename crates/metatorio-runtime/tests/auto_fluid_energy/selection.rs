@@ -157,6 +157,69 @@ fn a_solar_cell_is_dormant_only_on_the_actual_site() {
 }
 
 #[test]
+fn solar_storage_needs_both_ports_before_ranking_or_expanding_a_saved_row() {
+    let data = json!({
+        "planet":{"nauvis":{"surface_properties":{"solar-power":100,"day-night-cycle":25200}}},
+        "quality":{"normal":{"level":0}},
+        "solar-panel":{"panel":{"production":"100W","collision_box":[[0,0],[1,1]]}},
+        "accumulator":{
+            "receiver":{"energy_source":{"type":"electric","buffer_capacity":"30TJ",
+                "input_flow_limit":"60GW","output_flow_limit":"0W"}},
+            "source":{"energy_source":{"type":"electric","buffer_capacity":"10TJ",
+                "input_flow_limit":"0W","output_flow_limit":"1MW"}},
+            "cell":{"energy_source":{"type":"electric","buffer_capacity":"7056J"},
+                "collision_box":[[0,0],[1,1]]}
+        }
+    });
+    let pair = |id: &str| {
+        LocalActivity::solar(metatorio_core::SolarMechanic {
+            solar_panel: "panel".into(),
+            accumulator: id.into(),
+        })
+    };
+    let mut p = order::project(
+        "energy",
+        [([TargetId(10), TargetId(20)], DualVar::Electricity, 70.)],
+        [],
+    );
+    p.planning.alternative_count = Some(1);
+    for blocked in ["receiver", "source"] {
+        let mut saved = p.clone();
+        retained(&mut saved, &pair(blocked), true);
+        let rt = install(&data, saved);
+        let factory = rt.solve_snapshot_inputs(P, F).unwrap();
+        let local = editor::PreviewRows::new(
+            &factory.store,
+            &factory.game_state(),
+            &factory.selected.settings.orbital_transport_costs,
+        )
+        .row(factory_scope(&rt).row(0));
+        let located = rt.universe_snapshot_inputs(P, U).unwrap().preview();
+        for row in [&local, &located.mechanics[0]] {
+            assert!(row.expansion.solar_balance.is_none(), "{blocked}");
+            assert!(row.expansion.flows.is_none(), "{blocked}");
+        }
+        assert!(matches!(
+            rt.solve_factory(P, F).unwrap().status,
+            SolveStatus::NotSolved {
+                reason: solve::FailureReason::Infeasible,
+                ..
+            }
+        ));
+        assert!(matches!(
+            rt.solve_universe(P, U).unwrap().status,
+            UniverseSolveStatus::NotSolved {
+                reason: solve::FailureReason::Infeasible,
+                ..
+            }
+        ));
+    }
+    // 70 W continuous from one 100 W panel. Its 420 s cycle needs
+    // 0.168 × 420 × 100 = 7056 J, exactly one working one-tile cell.
+    check_column(&data, p, pair("cell"), 2.);
+}
+
+#[test]
 fn fixed_turbine_inlet_is_the_same_choice_when_implicit() {
     let mut d = json!({"planet":{"nauvis":{}},"quality":{"normal":{"level":0}},
         "fluid":{"steam":{"default_temperature":15,"max_temperature":165,"heat_capacity":"1J"}},

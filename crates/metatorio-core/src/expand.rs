@@ -1242,19 +1242,30 @@ fn solar_balance_for(
     })
 }
 
-/// Usable joules of storage. Enumeration must reject an unusable cell
-/// before ranking, even if another device in the catalogue is valid.
+/// Usable joules for a complete charge/discharge cycle. Check both
+/// connections before ranking cells, just as for a saved solar row.
 pub fn accumulator_capacity(
     ctx: &Context,
     cell: &AccumulatorComponent,
     quality: &str,
 ) -> Option<f64> {
+    let source = &cell.energy_source;
+    // ElectricEnergySource defaults an omitted limit to max double. An
+    // explicit zero closes the port, even on a device with a large buffer.
+    for limit in [source.input_flow_limit, source.output_flow_limit]
+        .into_iter()
+        .flatten()
+    {
+        if !limit.amount.is_finite() || limit.amount <= 0. {
+            return None;
+        }
+    }
     let multiplier = ctx
         .prototype
         .get(PrototypeGroup::Quality, quality)
         .and_then(|r| r.component::<metatorio_data::QualityComponent>())
         .map_or(1., |q| q.accumulator_capacity_multiplier());
-    let capacity = cell.energy_source.buffer_capacity?.amount * multiplier;
+    let capacity = source.buffer_capacity?.amount * multiplier;
     (capacity.is_finite() && capacity > 0.).then_some(capacity)
 }
 
