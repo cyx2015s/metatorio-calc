@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scopeKey, solveVersions } from '../src/lib/runtime/solve-versions.ts';
-import { sameImplicitSources } from '../src/lib/mechanics/factory-signature.ts';
+import { inventoryKey, unpricedSources } from '../src/lib/mechanics/sources.ts';
+
+const site = project => inventoryKey(project, {factory:2}, 'original');
 
 const fixture = () => ({projects:[{id:1,context_id:'test',settings:{time_scale:'seconds',reactor_neighbours:{}},factories:[{
   id:2,name:'factory',settings:{planet:'nauvis',surface:null},strict_source:true,strict_sink:false,
@@ -34,19 +36,22 @@ test('building stamps never serializes mechanisms, flows or solver inputs', () =
   assert.equal(read(doc, 4).get(scopeKey(1,{factory:2})).since, 4);
 });
 
-test('implicit sources do not reload for target, mechanic or penalty-only edits', () => {
-  const before = fixture().projects[0], next = structuredClone(before), factory = next.factories[0];
-  factory.targets[0].amount++;
-  factory.mechanics[0].enabled=false;
-  assert.equal(sameImplicitSources(before,next,2),true);
-  factory.external_inputs.push({id:6,flow:'Electricity',penalty:0});
-  const withInput = structuredClone(next);
-  assert.equal(sameImplicitSources(before,withInput,2),false);
-  factory.external_inputs[0].penalty=100;
-  assert.equal(sameImplicitSources(withInput,next,2),true);
+test('the ambient inventory survives numeric edits while quotes hide only exact resources', () => {
+  const before = fixture().projects[0], next = structuredClone(before), table = next.factories[0];
+  const stock = ['normal','rare'].map(quality=>({flow:{Entity:{id:'ore',quality}}}));
+  table.targets[0].amount++;
+  table.mechanics[0].enabled=false;
+  table.external_inputs.push({id:6,...stock[0],penalty:0});
+  for (const penalty of [0,100]) {
+    table.external_inputs[0].penalty = penalty;
+    assert.equal(site(before),inventoryKey(next,{factory:2},'newer'));
+    assert.deepEqual(unpricedSources(stock, table.external_inputs),[stock[1]]);
+  }
+  table.external_inputs.pop();
+  assert.deepEqual(unpricedSources(stock, table.external_inputs),stock);
 });
 
-test('the catalog binding, planet, arbitrary surfaces and exact external flows belong to the selected factory', () => {
+test('the catalog binding, planet, arbitrary surfaces belong to the selected factory', () => {
   const project = fixture().projects[0], owner = project.factories[0];
   owner.settings.surface = 'mod:terra-1';
   owner.external_inputs = [
@@ -58,15 +63,15 @@ test('the catalog binding, planet, arbitrary surfaces and exact external flows b
   const same = change => {
     const copy = structuredClone(project);
     change(copy.factories[0],copy);
-    return sameImplicitSources(project,copy,2);
+    return site(project) === site(copy);
   };
   assert.equal(same((_,p) => p.id++),false);
   assert.equal(same((_,p) => p.context_id = 'other'),false);
   assert.equal(same(f => f.settings.planet = 'other'),false);
   assert.equal(same(f => f.settings.surface = 'mod:terra-2'),false);
   assert.equal(same(f => f.settings.surface = 'space-platform'),false);
-  assert.equal(same(f => f.external_inputs[0].flow.Entity.quality = 'rare'),false);
-  assert.equal(same(f => f.external_inputs[1].flow.Fluid.temperature[1] = 0.125),false);
+  assert.equal(same(f => f.external_inputs[0].flow.Entity.quality = 'rare'),true);
+  assert.equal(same(f => f.external_inputs[1].flow.Fluid.temperature[1] = 0.125),true);
   assert.equal(same(f => f.external_inputs.reverse()),true);
   assert.equal(same((f,p) => {
     f.settings = {...f.settings};
@@ -84,5 +89,5 @@ test('unchanged source lists and unrelated project settings need no serializatio
     get planning() { throw Error('read planning'); },
     factories:[{ ...owner, name:'renamed', get overrides() { throw Error('read local preferences'); } }],
   };
-  assert.equal(sameImplicitSources(project,next,2),true);
+  assert.equal(site(project) === site(next),true);
 });

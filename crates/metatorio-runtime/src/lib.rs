@@ -25,7 +25,6 @@ pub mod flow;
 pub mod id;
 pub mod message;
 pub mod migrate;
-pub mod planet;
 pub mod prototype;
 pub mod settings;
 pub mod solve;

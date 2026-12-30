@@ -12,7 +12,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     p.factories.push({ ...structuredClone(p.factories[0]), id: 3, name: 'empty', mechanics: [] });
     p.universes = [{ id: 9, name: 'universe', mechanics: [], targets: [], external_inputs: [], target_expressions: [], strict_source: true, strict_sink: false }];
     const invoke = window.__TAURI_INTERNALS__.invoke;
-    window.__previewRequests = [];
+    window.__sourceCalls = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
       if (command === 'sync_document') {
         const publication = await invoke(command, args);
@@ -21,7 +21,12 @@ withBrowser({ port: 5224 }, async (browser, url) => {
         window.__delayDocument = null;
         return new Promise(resolve => signal(() => resolve(publication)));
       }
-      if (command === 'universe_sources') return new Promise((resolve, reject) => window.__previewRequests.push({ resolve, reject }));
+      if (command === 'natural_sources') {
+        window.__sourceCalls.push(args.request);
+        if (!window.__pendingSources) return [];
+        return new Promise((resolve, reject) => window.__pendingSources.push({request:args.request, resolve, reject}));
+      }
+      if (command === 'solve_scope') throw Error('The source picker must work without a solution');
       return invoke(command, args);
     };
   });
@@ -34,6 +39,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     const flows = () => window.__layoutCalls.filter(c => c.command === 'fixture:expand').length;
     const before = runtime.document, factories = runtime.selectedProject.factories, mechanics = runtime.selectedFactory.mechanics;
     const solve = runtime.solve;
+    const reads = window.__sourceCalls.length;
     let count = flows();
     await runtime.setProjectName('renamed'); await paint();
     const name = { same: factories === runtime.selectedProject.factories, solve: solve === runtime.solve, flows: flows() - count };
@@ -73,7 +79,8 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     const skipped = runtime.selectedProject.name === original;
     finish();
     await Promise.all([first, second]);
-    return { name, display, numeric, reload, oldValue, changed, skipped, latest: runtime.selectedProject.name };
+    return { name, display, numeric, reload, oldValue, changed, skipped, latest: runtime.selectedProject.name,
+      sourceReads:window.__sourceCalls.length - reads };
   });
   assert.deepEqual(result.name, { same: true, solve: true, flows: 0 });
   assert.deepEqual(result.display, { same: true, flows: 0 });
@@ -85,23 +92,71 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   assert.deepEqual(result.changed, { array: true, entry: true, sibling: true, factory: true });
   assert.ok(result.skipped, 'the first response was never visible');
   assert.equal(result.latest, 'latest');
-  const cache = await page.evaluate(async () => {
-    const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
-    const old = runtime.loadUniverseSources(1, 9).catch(() => 'old failure');
-    const project = window.__layoutDocument.projects[0];
-    project.settings.mining_productivity = 1;
-    window.__layoutEdits.publishChange(project, [...project.factories, ...project.universes]);
-    await runtime.refresh();
-    const current = runtime.loadUniverseSources(1, 9);
-    const reused = runtime.loadUniverseSources(1, 9) === current;
-    window.__previewRequests[0].reject('old failure');
-    await old;
-    const afterFailure = runtime.loadUniverseSources(1, 9) === current;
-    window.__previewRequests[1].resolve([]);
-    await current;
-    return { reused, afterFailure, requests: window.__previewRequests.length };
+  assert.equal(result.sourceReads, 1, 'only the explicit context reload needs fresh ordinary sources');
+
+  const sources = await page.evaluate(async () => {
+    const {runtime:r} = await import('/src/lib/runtime/store.svelte.ts');
+    const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const pending = window.__pendingSources = [];
+    const state = () => [pending.length, r.sourcesPending, !!r.sourceError,
+      r.implicitSources.map(row => [row.location ?? null, row.flow.Entity.id])];
+    const ore = id => ({Entity:{id,quality:'normal'}});
+    const project = window.__layoutDocument.projects[0], factory = project.factories[0];
+
+    // While an ordinary read is in flight, another editor changes the planet
+    // and undoes it before the UI sees either publication. The final document
+    // is identical but a read made against the intermediate site is obsolete.
+    r.clearMechanicFlowCache();
+    await paint();
+    const original = factory.settings.planet;
+    for (const site of ['vulcanus',original]) {
+      factory.settings.planet = site;
+      window.__layoutEdits.publishChange(project, [factory]);
+    }
+    await r.refresh();
+    await paint();
+    if (pending.length !== 2) throw Error('expected a new read after the two site edits');
+    pending[0].resolve([{location:null, flow:ore('old-site')}]);
+    await paint();
+    const afterLateSite = state();
+    pending[1].resolve([{location:null, flow:ore('iron-ore')}]);
+    await paint();
+    const active = state();
+    const added = await r.addExternalInputFlow(ore('iron-ore'), 0);
+    await paint();
+    const priced = state();
+    await r.removeExternalInput(added.created.external_inputs[0]);
+    await paint();
+    const restored = state();
+
+    // An old failure must not end the new read or suppress a successful
+    // empty result. A display-only refresh must keep that empty result.
+    await r.selectUniverse(9);
+    await paint();
+    await r.setValue({field:'mining_productivity',value:1});
+    await paint();
+    if (pending.length !== 4) throw Error('expected a new universe read after changing productivity');
+    pending[2].reject('old failure');
+    await paint();
+    const afterLateFailure = state();
+    pending[3].resolve([]);
+    await paint();
+    await r.refresh();
+    await paint();
+    return {afterLateSite, active, priced, restored, afterLateFailure, empty:state(),
+      requests:pending.map(({request}) => request)};
   });
-  assert.deepEqual(cache, { reused: true, afterFailure: true, requests: 2 });
+  assert.deepEqual(sources.afterLateSite, [2,true,false,[]]);
+  assert.deepEqual(sources.active, [2,false,false,[[null,'iron-ore']]]);
+  assert.deepEqual(sources.priced, [2,false,false,[]]);
+  assert.deepEqual(sources.restored, sources.active);
+  assert.deepEqual(sources.afterLateFailure, [4,true,false,[]]);
+  assert.deepEqual(sources.empty, [4,false,false,[]]);
+  const base = sources.requests[0].revision;
+  assert.deepEqual(sources.requests, [0,2,4,5].map((offset, i) => ({
+    session:'browser', project:1, scope:i < 2 ? {factory:2} : {universe:9},
+    revision:base+offset, context_generation:null,
+  })));
   assert.deepEqual(errors, []);
   console.log('Project edit regression passed: shared identities, display-only reuse, physical invalidation, context reload, immutable old snapshots, stale refresh isolation and preview failure ownership.');
 }).catch(error => { console.error(error); process.exitCode = 1; });

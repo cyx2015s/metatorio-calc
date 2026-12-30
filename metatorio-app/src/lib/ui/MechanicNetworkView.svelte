@@ -96,23 +96,11 @@
   let unfilterAttemptSeq = 0;
   const document = $derived(runtime.projectFor(actions.commands.scope));
   const table = $derived(runtime.productionTable(actions.commands.scope));
-  const universe = $derived(actions.commands.scope.target.universe);
-  let locatedSources = $state<import('$lib/runtime/types').LocatedDualVar[]>([]);
-  const sourceKey = $derived(universe != null ? runtime.universeSourceKey(project, universe) : '');
-  $effect(() => {
-    locatedSources = [];
-    if (!sourceKey) return;
-    let alive = true;
-    untrack(() => runtime.loadUniverseSources(project, factory))
-      .then(values => { if (alive) locatedSources = values; })
-      .catch(() => { if (alive) locatedSources = []; });
-    return () => {alive = false;};
-  });
   const timeScale = $derived(document?.settings.time_scale ?? 'seconds');
   const model = $derived(buildNetwork({entries, visibleIds, index: workspace.index, solutions, solved,
     targets: [...(table?.targets ?? []), ...(table?.target_expressions.flatMap(e => e.terms.filter(t => t.coefficient !== 0)) ?? [])],
     externalInputs: table?.external_inputs ?? [],
-    implicitInputs: universe != null ? locatedSources : runtime.implicitSourcesCache.map(flow => ({flow})),
+    implicitInputs: runtime.implicitSources,
     localize: (kind, name) => runtime.localizedName(kind, name), processes: runtime.processes, timeScale,
     mergeRecipes, collapse, showUtilities, onlyEnabled, isolateLocations: groupLocations, locationFilter}));
   const entryById = $derived(new Map(entries.map(entry => [entry.id, entry])));

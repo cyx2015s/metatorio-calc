@@ -64,7 +64,7 @@ impl<I: Default, S: Default, M, F> Default for ProductionFrame<I, S, M, F> {
     }
 }
 
-pub use metatorio_factorio_output::FactoryEnvironment;
+pub use metatorio_core::planet::FactoryEnvironment;
 
 /// Physical sites that still exist at replay even though their establishing
 /// rows need not appear among the columns being priced (e.g. disabled rows).

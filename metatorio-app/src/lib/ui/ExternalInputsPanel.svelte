@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { untrack } from "svelte";
   import { dndzone } from "svelte-dnd-action";
   import { dragOrigin } from "./drag";
   import { runtime, type EditGuard } from "$lib/runtime/store.svelte";
   import { scopeKey } from "$lib/runtime/solve-versions";
-  import type { DualVar, LocatedDualVar, ProductionTable } from "$lib/runtime/types";
+  import type { DualVar, ProductionTable } from "$lib/runtime/types";
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
   import SupplyActions from "./SupplyActions.svelte";
   import FlowRef from "./FlowRef.svelte";
@@ -36,39 +35,12 @@
   const owner = $derived(scopeKey(project, inputs.scope.target));
   const externalInputs = $derived(table.external_inputs);
 
-  // 普通工厂随选择刷新缓存。宇宙的环境来源取决于整张表涉及的地点，按求解版本读取。
-  const environment = $derived(universe == null ? undefined : runtime.universeSourceKey(project, universe));
-  let locatedSources = $state.raw<LocatedDualVar[]>([]);
-  let loading = $state(false);
-  let error = $state("");
-  $effect(() => {
-    const id = universe;
-    if (id == null) return;
-    void environment;
-    void runtime.flowRevision;
-    let alive = true;
-    loading = true;
-    error = "";
-    locatedSources = [];
-    untrack(() => runtime.loadUniverseSources(project, id))
-      .then(values => { if (alive) locatedSources = values; })
-      .catch(reason => { if (alive) error = String(reason); })
-      .finally(() => { if (alive) loading = false; });
-    return () => { alive = false; };
-  });
-
   const keyOf = ({ flow, location }: Source) => sourceKey(flow, location);
-  const inputKeys = $derived(new Set(externalInputs.map(keyOf)));
-  const implicitInputs = $derived.by(() => {
-    const sources: Source[] = universe == null
-      ? runtime.implicitSourcesCache.map(flow => ({ flow }))
-      : locatedSources;
-    return sources.filter(source => !inputKeys.has(keyOf(source)));
-  });
+  const implicitInputs = $derived(runtime.implicitSources);
   const pending = $state<Record<string, boolean>>({});
   async function promote(source: Source, penalty: number, expected?: EditGuard) {
     const key = keyOf(source);
-    if (pending[key] || inputKeys.has(key)) return;
+    if (pending[key] || !implicitInputs.includes(source)) return;
     pending[key] = true;
     try {
       await inputs.setCost(source.flow, penalty, source.location, expected);
@@ -171,8 +143,8 @@
         </div>
       {/each}
     </div>
-    {#if loading}<div class="empty-hint">读取环境来源…</div>{/if}
-    {#if error}<div class="error" role="status">{error}</div>{/if}
+    {#if runtime.sourcesPending}<div class="empty-hint">读取环境来源…</div>{/if}
+    {#if runtime.sourceError}<div class="error" role="status">{runtime.sourceError}</div>{/if}
     {#if implicitInputs.length > 0}
       <details open={implicitInputs.length <= 6}>
         <summary class="implicit-hint">环境免费提供（{implicitInputs.length}）</summary>

@@ -149,12 +149,11 @@ async fn catalog_index(
 
 #[tauri::command]
 #[specta::specta]
-async fn implicit_sources(
+async fn natural_sources(
     host: HostState<'_>,
-    project: ProjectId,
-    factory: FactoryId,
-) -> Result<Vec<DualVar>, String> {
-    metatorio_shell::app::implicit_sources(&host_of(&host), project, factory).await
+    request: metatorio_shell::app::PreviewRequest,
+) -> Result<Vec<metatorio_runtime::flow::Resource>, String> {
+    metatorio_shell::app::natural_sources(&host_of(&host), request).await
 }
 
 #[tauri::command]
@@ -474,15 +473,6 @@ async fn solve_scope(
 ) -> Result<metatorio_shell::events::SolutionEvent<metatorio_runtime::ScopedSolution>, String> {
     let host = host_of(&host);
     metatorio_shell::app::solve_offlock(&host, host.state(), project, target).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn universe_sources(
-    host: HostState<'_>,
-    request: metatorio_shell::app::PreviewRequest,
-) -> Result<Vec<metatorio_core::LocatedDualVar>, String> {
-    metatorio_shell::app::universe_sources(&host_of(&host), request).await
 }
 
 #[tauri::command]

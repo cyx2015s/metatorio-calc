@@ -195,7 +195,7 @@ async function seed(page, count, withHeat = false) {
     if(command==='process_coverage' && !args.rules.length) return [];
     if(command==='icon') return null;
     if(command==='project_save_path') return null;
-    if(command==='milestones_ordered' || command==='implicit_sources' || command==='accessibility') return [];
+    if(command==='milestones_ordered' || command==='natural_sources' || command==='accessibility') return [];
     if(command==='productivity') return {recipes:[],mining:0,auto_mining:0,infinite_levels:[],ignore:false};
     if(command==='editor_facts') {
      const device=args.kind?.device?.kind;
@@ -251,7 +251,6 @@ async function seed(page, count, withHeat = false) {
      if(args.field?.prototype==='resource'||args.field?.prototype==='fluid') return null;
      throw Error('unexpected fixture picker '+JSON.stringify(args));
     }
-    if(command==='universe_sources')return [];
     if(command==='mechanic_preview_batch') {
      const {project,scope}=args.request;
      const current=doc.projects.find(p=>p.id===project);

@@ -14,6 +14,10 @@ withBrowser({ port: 5223 }, async (browser, url) => {
    const p=window.__layoutDocument.projects[0];p.factories.push({...structuredClone(p.factories[0]),id:9,name:'second'});
    window.__layoutDocument.projects.push({...structuredClone(p),id:10,name:'other project',factories:[{...structuredClone(p.factories[0]),id:11}]});
    const invoke=async(command,args)=>{
+    if(command==='natural_sources' && args.request.project===1) {
+     const id=args.request.scope.factory===9?'coal':'iron-ore';
+     return [{flow:{Entity:{id,quality:'normal'}},location:null}];
+    }
     const edit=command==='dispatch' && args.message.action?.action?.['mechanic-list']?.['set-enabled'];
     if(edit && (args.message.scope!=='edit' || args.message.action.project!==1 || args.message.action.target?.factory!==2))
      throw Error('Unexpected owner for the numerical edit');
@@ -22,7 +26,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
    internals.invoke=async(command,args={})=>{
     if(command==='plugin:event|listen')events.set(args.event,args.handler);
     if(window.__updateDeferred.has(command)) {
-     const value=command==='implicit_sources'&&args.factory===9?['Heat']:command==='accessibility'?[{Item:'iron-plate'}]:command==='milestones_ordered'?[{node:{Item:'iron-plate'},unlocked:true}]:await invoke(command,args);
+     const value=command==='accessibility'?[{Item:'iron-plate'}]:command==='milestones_ordered'?[{node:{Item:'iron-plate'},unlocked:true}]:await invoke(command,args);
      return new Promise(resolve=>window.__updatePending.push({command,args,revision:value?.revision,resolve:()=>resolve(value)}));
     }
     if(command==='productivity'&&args.project===10)return {recipes:[],mining:10,auto_mining:0,infinite_levels:[],ignore:false};
@@ -67,11 +71,28 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   await run(()=>window.__updateEmit('solve-error',{session:'browser',project:1,target:{factory:2},revision:1,diagnostic:{code:'operation-failed',message:'late error',no_provider:[],no_consumer:[],flows:[]}}));
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solveError}),null);
 
-  // A late implicit-source request for the previous factory cannot populate this one.
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateDeferred.add('implicit_sources');window.__implicitOld=r.refreshImplicitSources();});
-  await waitFor(async()=>await run(()=>window.__updatePending.some(p=>p.command==='implicit_sources')));
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateDeferred.delete('implicit_sources');await r.selectFactory(2);window.__updatePending.find(p=>p.command==='implicit_sources').resolve();await window.__implicitOld;});
-  assert.deepEqual(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.implicitSourcesCache}),[]);
+  // A previous factory's late coal supply must not replace the displayed iron ore.
+  await run(async()=>{
+    const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
+    window.__updateDeferred.add('natural_sources');
+    r.clearMechanicFlowCache();
+  });
+  await waitFor(()=>run(()=>window.__updatePending.some(p=>p.command==='natural_sources' && p.args.request.scope.factory===9)));
+  await run(async()=>{
+    const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
+    window.__updateDeferred.delete('natural_sources');
+    await r.selectFactory(2);
+  });
+  const sources=()=>run(async()=>{
+    const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
+    return {pending:r.sourcesPending,error:!!r.sourceError,ids:r.implicitSources.map(s=>s.flow.Entity.id)};
+  });
+  await waitFor(async()=>(await sources()).ids[0]==='iron-ore');
+  await run(async()=>{
+    window.__updatePending.find(p=>p.command==='natural_sources').resolve();
+    await new Promise(requestAnimationFrame);
+  });
+  assert.deepEqual(await sources(),{pending:false,error:false,ids:['iron-ore']});
 
   // A slow dispatch should not hide the already committed edit, and overlapping
   // dispatches must keep busy set until both have completed.

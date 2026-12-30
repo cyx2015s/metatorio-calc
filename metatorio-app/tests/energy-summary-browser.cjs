@@ -23,7 +23,6 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const original = window.__TAURI_INTERNALS__.invoke;
     const net = (location, flow, amount) => ({flow:{location,flow},amount});
     window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
-      if (cmd === 'universe_sources') return [];
       if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:1,universe:7,revision:0,
         status:{status:'solved',cost:42,mechanics:u.mechanics.map(row=>({
           mechanic:row.id,location:row.location,amount:0.5,cost:4,

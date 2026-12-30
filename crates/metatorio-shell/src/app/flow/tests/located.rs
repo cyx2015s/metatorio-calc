@@ -66,23 +66,30 @@ fn full(host: &Arc<dyn Host>) -> universe::UniversePreview {
 async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_budget_only_planets()
 {
     let host = located(4);
-    let sites = universe_sources(&host, at(&host, U, 0)).await.unwrap();
-    assert_eq!(sites, full(&host).sources);
+    let sites = natural_sources(&host, at(&host, U, 0)).await.unwrap();
+    assert_eq!(
+        sites,
+        full(&host)
+            .sources
+            .into_iter()
+            .map(Resource::from)
+            .collect::<Vec<_>>()
+    );
     for planet in ["panel", "price", "goal", "term", "axis"] {
         assert!(
-            sites.contains(&LocatedDualVar::new(
-                Location::planet(planet),
-                DualVar::Entity(IdWithQuality::from("patch"))
-            )),
+            sites.contains(&Resource {
+                location: Some(Location::planet(planet)),
+                flow: DualVar::Entity(IdWithQuality::from("patch"))
+            }),
             "{planet} missing in {sites:?}"
         );
     }
     assert!(
         !sites
             .iter()
-            .any(|v| v.location == Location::planet("other"))
+            .any(|v| v.location == Some(Location::planet("other")))
     );
-    assert!(sites.iter().any(|v| v.location == Location::Space));
+    assert!(sites.iter().any(|v| v.location == Some(Location::Space)));
     // A zero direct order is a balance. An expression term gives its
     // planet a source only while its coefficient is nonzero.
     use metatorio_runtime::{
@@ -106,20 +113,27 @@ async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_bu
             .unwrap();
             rt.state().revision()
         };
-        let sources = universe_sources(&host, at(&host, U, revision))
+        let sources = natural_sources(&host, at(&host, U, revision))
             .await
             .unwrap();
-        assert_eq!(sources, full(&host).sources);
+        assert_eq!(
+            sources,
+            full(&host)
+                .sources
+                .into_iter()
+                .map(Resource::from)
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             sources
                 .iter()
-                .any(|v| v.location == Location::planet("other")),
+                .any(|v| v.location == Some(Location::planet("other"))),
             coefficient != 0.
         );
         assert!(
             sources
                 .iter()
-                .any(|v| v.location == Location::planet("goal"))
+                .any(|v| v.location == Some(Location::planet("goal")))
         );
     }
     let state = host.state().runtime.lock().unwrap();
@@ -181,7 +195,7 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
                 .await
                 .is_err()
         );
-        assert!(universe_sources(&host, at(&host, U, stale)).await.is_err());
+        assert!(natural_sources(&host, at(&host, U, stale)).await.is_err());
     }
 }
 
@@ -276,14 +290,21 @@ async fn universe_preview_10k() {
                 .collect(),
         )
     };
-    let sources = || universe_sources(&host, at(&host, U, 0));
+    let sources = || natural_sources(&host, at(&host, U, 0));
     let reference = full(&host);
     let entries = page().await.unwrap();
     assert_eq!(entries.len(), 48);
     for (actual, expected) in entries.iter().zip(&reference.mechanics) {
         assert_eq!(actual.as_ref().unwrap(), expected);
     }
-    assert_eq!(sources().await.unwrap(), reference.sources);
+    assert_eq!(
+        sources().await.unwrap(),
+        reference
+            .sources
+            .into_iter()
+            .map(Resource::from)
+            .collect::<Vec<_>>()
+    );
     let mut samples = [vec![], vec![], vec![]];
     let mut bytes = [0; 3];
     for i in 0..9 {

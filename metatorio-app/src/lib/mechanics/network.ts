@@ -1,6 +1,5 @@
 import {locationKey, locationLabel, productionGroup, visibleRows} from "./located.ts";
 import type { Location } from "../runtime/types";
-import { sourceKey } from '../external-input-shortcuts.ts';
 import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtime/types';
 import { flowObjectKey, type ExpandedFlow } from '../mechanic-filter.ts';
 import type { MechanicSolutionMap } from './workspace';
@@ -213,10 +212,9 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
     if (source.showUtilities || !isUtility(flow, location)) flowNode(flow, location);
   }
   const usedFlows = [...nodes.values()].filter(node => node.flow);
-  const prices = new Set(source.externalInputs.map(({flow, location}) => sourceKey(flow, location)));
   const externals = [
     ...source.externalInputs.map(external => ({flow: external.flow, location: external.location, external, implicit: false})),
-    ...source.implicitInputs.filter(({flow, location}) => !prices.has(sourceKey(flow, location)))
+    ...source.implicitInputs
       .map(({flow, location}) => ({flow, location, external: undefined, implicit: true})),
   ];
   for (const input of externals) {

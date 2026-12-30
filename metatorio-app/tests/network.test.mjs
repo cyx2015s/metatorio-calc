@@ -1,3 +1,4 @@
+import { unpricedSources } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { displayIndex, displayRates, mechanicLoads } from '../src/lib/mechanics/rates.ts';
@@ -141,9 +142,10 @@ test('collapse preserves quantities on both ends, target nodes and distinct para
 });
 
 test('explicit and implicit sources retain identity; explicit overrides only its exact implicit flow', () => {
+  const externalInputs = [{id: 7, flow: item('ore'), penalty: 5}];
   const graph = buildNetwork(base({entries: [entry(1)], index: new Map([[1,
     [{flow: item('ore'), amount: -1}, {flow: item('ore', 'rare'), amount: -1}]]]),
-    externalInputs: [{id: 7, flow: item('ore'), penalty: 5}], implicitInputs: [{flow: item('ore')}, {flow: item('ore', 'rare')}]}));
+    externalInputs, implicitInputs: unpricedSources([{flow: item('ore')}, {flow: item('ore', 'rare')}],externalInputs)}));
   assert.equal(graph.nodes.filter(n => n.kind === 'external').length, 2);
   assert.equal(graph.nodes.filter(n => n.implicit).length, 1);
   assert.deepEqual(graph.edges.filter(e => e.kind === 'external').map(e => e.label), ['', '']);

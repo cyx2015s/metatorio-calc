@@ -1,5 +1,6 @@
 //! The shell pins the installation and locale around an off-lock query.
 use super::*;
+use metatorio_core::DualVar;
 use metatorio_runtime::suggestion::{RecommendationQuery, Recommendations};
 pub use metatorio_runtime::suggestion::{SuggestionEntry, SuggestionPage};
 

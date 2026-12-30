@@ -92,6 +92,20 @@ pub(crate) fn explicit_prices<'a, F: FlowKey>(
     Ok(prices)
 }
 
+/// The same purchase schedule applies to manual solves, candidate
+/// pricing, analysis and replay. A listed natural resource remains free
+/// under strict supply unless this exact resource was explicitly priced.
+pub(crate) fn source_prices<F: FlowKey>(
+    quotes: &[ExternalInput<F>],
+    natural: impl IntoIterator<Item = F>,
+) -> Result<metatorio_solver::Sparse<F>, RuntimeError> {
+    let mut prices = explicit_prices(quotes)?;
+    for key in natural {
+        prices.entry(key).or_insert(0.);
+    }
+    Ok(prices)
+}
+
 /// Unlike Add, an explicit price edit may update an existing row. Keep its
 /// document ID, flow spelling, and position. New rows follow request order.
 pub(crate) fn price_edits<'a, F: FlowKey, K>(

@@ -9,9 +9,8 @@ pub mod support;
 
 use metatorio_core::{DualVar, Location, ProcessKey};
 use metatorio_runtime::{
-    AppMessage, ApplicationAction, EditGuard, FactoryId, MechanicId, NewMechanic, ProcessFilter,
-    ProjectId, ScopeAction, analysis::AnalysisScope, prototype::EditorTarget,
-    validate::MechanicPicker,
+    AppMessage, ApplicationAction, EditGuard, MechanicId, NewMechanic, ProcessFilter, ProjectId,
+    ScopeAction, analysis::AnalysisScope, prototype::EditorTarget, validate::MechanicPicker,
 };
 use metatorio_shell::{
     Host,
@@ -42,12 +41,8 @@ enum Request {
         project: ProjectId,
         target: AnalysisScope,
     },
-    UniverseSources {
+    NaturalSources {
         request: app::PreviewRequest,
-    },
-    ImplicitSources {
-        project: ProjectId,
-        factory: FactoryId,
     },
     GameCapabilities {},
     ListContexts {},
@@ -154,11 +149,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Request::MachineReview { project, target } => {
                 reply(app::machine_review(state, project, target).await)?
             }
-            Request::UniverseSources { request } => {
-                reply(app::universe_sources(&host, request).await)?
-            }
-            Request::ImplicitSources { project, factory } => {
-                reply(app::implicit_sources(&host, project, factory).await)?
+            Request::NaturalSources { request } => {
+                reply(app::natural_sources(&host, request).await)?
             }
             Request::GameCapabilities {} => reply(state.games().map(|games| games.descriptors()))?,
             Request::ListContexts {} => reply(Ok::<_, String>(app::list_contexts(state)))?,

@@ -66,7 +66,7 @@ pub(crate) struct VarOrigin {
 pub(crate) fn environment_for(location: &Location) -> (Option<&str>, Option<&str>) {
     match location {
         Location::Planet(name) => (Some(name.as_str()), None),
-        Location::Space => (None, Some(crate::planet::DEFAULT_PLATFORM)),
+        Location::Space => (None, Some(metatorio_core::planet::DEFAULT_PLATFORM)),
     }
 }
 
@@ -265,9 +265,10 @@ impl UniverseFrame {
     ) -> Result<SolverFlow<LocatedDualVar>, crate::RuntimeError> {
         let mut locations = SourceSites::frame(self, metrics).locations(store, accessibility);
         locations.extend(extra_sites.iter().cloned());
-        let mut sources: SolverFlow<_> = sites::natural_sources(store, locations).collect();
-        sources.extend(crate::supply::explicit_prices(&self.external_inputs)?);
-        Ok(sources)
+        crate::supply::source_prices(
+            &self.external_inputs,
+            sites::natural_sources(store, locations),
+        )
     }
 }
 

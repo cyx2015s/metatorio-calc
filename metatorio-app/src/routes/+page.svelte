@@ -120,6 +120,8 @@
     else guiding = status === "active";
   }
 
+  $effect(() => runtime.watchSources());
+
   onMount(() => {
     leftWidth = loadStoredRailWidth(LEFT_WIDTH_KEY, LEFT_RAIL_DEFAULT);
     rightWidth = loadStoredRailWidth(RIGHT_WIDTH_KEY, RIGHT_RAIL_DEFAULT);

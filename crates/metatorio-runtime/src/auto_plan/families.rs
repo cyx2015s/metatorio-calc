@@ -252,7 +252,7 @@ pub(crate) fn visit_families<'a>(
             continue;
         }
         if let Some(properties) = &environment.site.properties
-            && !crate::planet::surface_condition_satisfied(
+            && !metatorio_core::planet::surface_condition_satisfied(
                 store,
                 &recipe.surface_conditions,
                 properties,

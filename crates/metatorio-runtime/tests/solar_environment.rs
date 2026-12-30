@@ -130,7 +130,7 @@ fn a_surface_override_is_not_a_platform_and_a_platform_need_not_use_the_builtin_
         assert_eq!(site.allows_ground(), !platform);
         assert_eq!(site.permits_tile("plating"), platform);
         assert_eq!(
-            implicit_source_flows(&store, "ice", Some(name)).contains_key(&ore),
+            implicit_source_flows(&store, "ice", Some(name)).contains(&ore),
             !platform
         );
     }

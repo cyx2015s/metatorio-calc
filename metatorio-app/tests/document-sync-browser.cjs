@@ -95,7 +95,7 @@ function installServer({fixture, games}) {
   }
   const universeVersions = new Map(), transports = [];
   if (fixture?.secondFactory) project.factories.push({
-    ...factory, id:7, name:'另一个地面工厂', mechanics:[], targets:[],
+    ...factory, id:7, name:'另一个地面工厂', mechanics:[], targets:[], external_inputs:[],
   });
   if (games) project.universes = [7, 9].map(id => ({
     id, name:'外星' + id, strict_source:true, strict_sink:false,
@@ -104,6 +104,10 @@ function installServer({fixture, games}) {
     })),
     mechanics:[], targets:[], target_expressions:[],
   }));
+  const coal = {Entity:{id:'coal', quality:'normal'}};
+  if (fixture?.natural) project.universes[0].external_inputs = [
+    {id:70, location:{kind:'planet', name:'nauvis'}, flow:coal, penalty:4},
+  ];
   const listeners = new Map();
   let session = fixture?.session ?? 'sync-browser';
   let versions = fixture?.context_generations ?? [[project.id, 1]];
@@ -290,12 +294,21 @@ function installServer({fixture, games}) {
       stats.push({ kind:update.kind, base, encode:sent-start, decode:received-sent });
       return reply(command, copy);
     }
-    if (fixture?.natural && command === 'implicit_sources') {
-      const selected = project.factories.find(f => f.id === args.factory);
-      if (!selected || args.project !== project.id) throw Error('wrong natural source owner');
-      const {planet, surface} = selected.settings;
-      const call = window.__server.naturalReads.push([args.factory, planet, surface, versions[0]?.[1]]);
-      return reply(command, [{Entity:{id:'source-' + call, quality:'normal'}}]);
+    if (fixture?.natural && command === 'natural_sources') {
+      const {request} = args;
+      if (request.session !== session || request.project !== project.id || request.revision !== revision ||
+          request.context_generation !== new Map(versions).get(project.id)) throw Error('incorrect natural source frame');
+      const {scope} = request;
+      const local = 'factory' in scope;
+      const owner = local ? project.factories.find(f => f.id === scope.factory)
+        : project.universes.find(u => u.id === scope.universe);
+      if (!owner) throw Error('wrong natural source owner');
+      const call = window.__server.naturalReads.push([{...scope}, revision, request.context_generation]);
+      // Natural resources are returned even when a manual price covers one.
+      return reply(command, local ? [
+        {flow:{Entity:{id:'source-' + call, quality:'normal'}}, location:null},
+        {flow:coal, location:null},
+      ] : ['nauvis','vulcanus'].map(name => ({flow:coal, location:{kind:'planet', name}})));
     }
     if (command === 'solve_scope') {
       const local = 'factory' in args.target;
@@ -624,15 +637,6 @@ async function regressions(browser, url) {
     added:['Electricity','Heat'], revision:2, history:'add Heat',
   });
   assert.deepEqual(restarted, {replies:['current','full'], changed:true, session:true, sameRevision:true, reset:true});
-  // Unlike demands, an explicit source still refreshes the natural-source list.
-  assert.deepEqual(await page.evaluate(async () => {
-    const r = window.__syncProbe.runtime, s = window.__server;
-    const before = window.__layoutCalls.length;
-    s.addSupply('Electricity');
-    await r.refresh();
-    return [s.stats.at(-1).kind, r.selectedFactory.external_inputs.at(-1).flow,
-      window.__layoutCalls.slice(before).some(c => c.command === 'implicit_sources')];
-  }), ['table', 'Electricity', true]);
   await close();
   console.log(mode, 'document sync, races, history, identity, filtering and drag passed');
 }
@@ -767,12 +771,13 @@ async function factoryRaces(browser, url) {
 }
 
 async function naturalSources(browser, url) {
-  const {page, close} = await open(browser, url, 4, {natural:true, secondFactory:true});
+  const {page, close} = await open(browser, url, 4, {natural:true, secondFactory:true}, true);
   const result = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const reads = s.naturalReads;
-    const initial = r.implicitSourcesCache, mark = reads.length;
-    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    const reads = s.naturalReads, mark = reads.length;
+    const settle = () => new Promise(requestAnimationFrame);
+    const includes = id => r.implicitSources.some(({flow}) => flow.Entity.id === id);
+    const current = () => !r.sourcesPending && !r.sourceError && includes('source-' + reads.length);
     async function publish(change) {
       if (change) s.changeScope(change);
       await r.refresh();
@@ -783,29 +788,75 @@ async function naturalSources(browser, url) {
       f.overrides = [{field:'ignore_surface_conditions',value:true}];
       p.factories[1].settings = {...f.settings, surface:'mod:other-site'};
     });
-    const retained = initial.length === 1 && r.implicitSourcesCache === initial;
+    const retained = current() && includes('coal');
 
-    const delayed = s.delay('implicit_sources');
+    // A direct table reply hides coal immediately without fetching another list.
+    s.addSupply({Entity:{id:'coal', quality:'normal'}});
+    await publish();
+    const overlay = [s.stats.at(-1).kind, r.selectedFactory.external_inputs.at(-1).flow.Entity.id,
+      r.implicitSources.length, current(), reads.length - mark];
+    const delayed = s.delay('natural_sources');
     await publish((_, f) => f.settings.surface = 'mod:custom');
     if (reads.length === mark) throw Error('a custom surface must refresh the selected source list');
-    const loading = !r.implicitSourcesCache.length;
+    const loading = r.sourcesPending && !r.implicitSources.length;
     // A simultaneous site and catalog replacement needs just one read.
     s.install(2);
     await publish((_, f) => f.settings.surface = 'space-platform');
     delayed.release();
     await settle();
-    const current = () => r.implicitSourcesCache[0]?.Entity.id === 'source-' + reads.length;
-    const lateIgnored = current();
+    const lateIgnored = current() && r.implicitSources.length === 1;
     s.install(3);
     await publish(); // same site, same catalog ID and document revision
     const reinstalled = current();
     s.restart(false, false);
     await publish(); // same IDs in a new workspace
-    return {retained, loading, lateIgnored, reinstalled, restarted:current(), calls:reads.slice(mark)};
+    return {retained, overlay, loading, lateIgnored, reinstalled, restarted:current(), calls:reads.slice(mark)};
   });
-  assert.deepEqual(result, {retained:true, loading:true, lateIgnored:true, reinstalled:true, restarted:true,
-    calls:[[2,'nauvis','mod:custom',1],[2,'nauvis','space-platform',2],
-      [2,'nauvis','space-platform',3],[2,'nauvis','space-platform',3]]});
+  assert.deepEqual(result, {retained:true, overlay:['table','coal',1,true,0],
+    loading:true, lateIgnored:true, reinstalled:true, restarted:true,
+    calls:[[{factory:2},3,1],[{factory:2},4,2],[{factory:2},4,3],[{factory:2},4,3]]});
+
+  // The host edits and undoes before the next publication. Even though the
+  // client sees the same environment and rows, its in-flight stamp has expired.
+  const merged = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const mark = s.naturalReads.length, start = s.stats.length, base = s.revision;
+    const stale = s.delay('natural_sources');
+    r.clearMechanicFlowCache();
+    await new Promise(requestAnimationFrame);
+    if (!r.sourcesPending || s.naturalReads.length !== mark + 1) throw Error('missing delayed source request');
+    const enabled = s.rows[0].enabled;
+    s.edit(0, !enabled);
+    await window.__TAURI_INTERNALS__.invoke('dispatch', {
+      expected:{revision:s.revision, session:s.session}, message:{scope:'history', action:'undo'},
+    });
+    await r.refresh();
+    stale.fail();
+    await new Promise(requestAnimationFrame);
+    return {frames:s.stats.slice(start).map(x => x.kind), stamps:s.naturalReads.slice(mark).map(([,v]) => v - base),
+      restored:r.selectedFactory.mechanics[0].enabled === enabled, pending:r.sourcesPending,
+      error:!!r.sourceError, current:r.implicitSources[0]?.flow.Entity.id === 'source-' + s.naturalReads.length};
+  });
+  assert.deepEqual(merged, {frames:['full'], stamps:[0,2],
+    restored:true, pending:false, error:false, current:true});
+
+  // Matching IDs do not make factory and universe responses interchangeable.
+  // Pricing coal on Nauvis leaves the same flow on Vulcanus available for free.
+  const switched = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const mark = s.naturalReads.length;
+    const old = s.delay('natural_sources');
+    await r.selectFactory(7);
+    await new Promise(requestAnimationFrame);
+    await r.selectUniverse(7);
+    await new Promise(requestAnimationFrame);
+    old.release();
+    await new Promise(requestAnimationFrame);
+    return {owners:s.naturalReads.slice(mark).map(([scope]) => scope), sources:r.implicitSources,
+      pending:r.sourcesPending, error:!!r.sourceError};
+  });
+  assert.deepEqual(switched, {owners:[{factory:7},{universe:7}], pending:false, error:false,
+    sources:[{flow:{Entity:{id:'coal',quality:'normal'}}, location:{kind:'planet', name:'vulcanus'}}]});
   await close();
 }
 

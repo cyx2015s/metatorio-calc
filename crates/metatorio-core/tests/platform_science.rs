@@ -45,9 +45,9 @@ fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
             "disabled": {"minable": {"mining_time": 1, "result": "disabled-chunk"}}
         }
     })).unwrap();
-    let expected: metatorio_core::Flow = ["iron-chunk", "ice-chunk"]
+    let expected: metatorio_core::planet::NaturalSources = ["iron-chunk", "ice-chunk"]
         .into_iter()
-        .map(|name| (DualVar::Item(IdWithQuality::new(name, "normal")), 0.0))
+        .map(|name| DualVar::Item(IdWithQuality::new(name, "normal")))
         .collect();
     assert_eq!(orbit_asteroid_flows(&store, "home"), expected);
     assert_eq!(
@@ -58,13 +58,13 @@ fn orbit_sources_follow_fragment_chains_and_do_not_leak_between_locations() {
     assert!(implicit_source_flows(&store, "home", Some("custom-surface")).is_empty());
     let other = orbit_asteroid_flows(&store, "other");
     assert_eq!(other.len(), 1);
-    assert!(other.contains_key(&DualVar::Item(IdWithQuality::new("other-chunk", "normal"))));
+    assert!(other.contains(&DualVar::Item(IdWithQuality::new("other-chunk", "normal"))));
     assert!(orbit_asteroid_flows(&store, "missing").is_empty());
     // A joint project merges locations. It also sees a chunk absent from
     // this orbit, but cannot conjure the discarded or zero-yield products.
     let mut global = expected;
     global.extend(other);
-    global.insert(DualVar::Item("disabled-chunk".into()), 0.);
+    global.insert(DualVar::Item("disabled-chunk".into()));
     assert_eq!(metatorio_core::planet::space_source_flows(&store), global);
 }
 
@@ -78,17 +78,14 @@ fn vanilla_platform_gets_normal_chunk_items_instead_of_ground_resource_entities(
         "carbonic-asteroid-chunk",
         "oxide-asteroid-chunk",
     ] {
-        assert_eq!(
-            orbit[&DualVar::Item(IdWithQuality::new(name, "normal"))],
-            0.0
-        );
+        assert!(orbit.contains(&DualVar::Item(IdWithQuality::new(name, "normal"))));
     }
     assert!(
         implicit_source_flows(store, "nauvis", None)
-            .keys()
+            .iter()
             .any(|flow| matches!(flow, DualVar::Entity(_)))
     );
-    assert!(!orbit.keys().any(|flow| matches!(flow, DualVar::Entity(_))));
+    assert!(!orbit.iter().any(|flow| matches!(flow, DualVar::Entity(_))));
 }
 
 #[test]

@@ -1758,9 +1758,7 @@ impl<'a> FactoryPlan<'a> {
         let factory_doc = snapshot.frame();
         let game = snapshot.game_state();
         let options = factory_options(snapshot, &game);
-        // Preserve the historical LP column order for auto-planning.
-        let (implicit, mut all_sources) = factory_source_parts(store, factory_doc)?;
-        all_sources.extend(implicit);
+        let all_sources = factory_source_prices(store, factory_doc)?;
         let mut balances = factory_doc.balances(
             effective.settings.solver,
             factory_doc.direct_targets(),
@@ -2035,7 +2033,7 @@ pub(crate) fn include_existing_candidates(
 
 /// 手动工厂求解允许地表条件例外，而自动枚举严格遵守条件；失败时向调用方说明差异而不误拒合法候选。
 fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) -> String {
-    let Some(properties) = crate::planet::surface_properties_of(
+    let Some(properties) = metatorio_core::planet::surface_properties_of(
         store,
         factory.environment.planet.as_deref(),
         factory.environment.surface.as_deref(),
@@ -2053,7 +2051,7 @@ fn existing_recipe_surface_note(store: &PrototypeStore, factory: &FactoryFrame) 
         else {
             continue;
         };
-        if !crate::planet::surface_condition_satisfied(
+        if !metatorio_core::planet::surface_condition_satisfied(
             store,
             &recipe.surface_conditions,
             &properties,
@@ -2153,27 +2151,6 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
     }
 }
 
-/// Natural sources are free even under strict supply. Explicit prices take
-/// precedence and use the same energy keys in solves, planning and audits.
-fn factory_source_parts(
-    prototype: &PrototypeStore,
-    factory: &FactoryFrame,
-) -> Result<(Flow, Flow), RuntimeError> {
-    let explicit = crate::supply::explicit_prices(&factory.external_inputs)?;
-    let mut implicit = Flow::default();
-    if let Some(planet) = factory.environment.planet.as_deref() {
-        implicit = crate::planet::implicit_source_flows(
-            prototype,
-            planet,
-            factory.environment.surface.as_deref(),
-        );
-        for key in explicit.keys() {
-            implicit.shift_remove(key);
-        }
-    }
-    Ok((implicit, explicit))
-}
-
 /// Unit prices of implicit and explicit sources in this factory. Explicit
 /// entries override natural supplies, including an explicit price of zero.
 /// Consumers must use the same catalog and factory as the solved snapshot.
@@ -2181,9 +2158,10 @@ pub fn factory_source_prices(
     prototype: &PrototypeStore,
     factory: &FactoryFrame,
 ) -> Result<Flow, RuntimeError> {
-    let (mut sources, explicit) = factory_source_parts(prototype, factory)?;
-    sources.extend(explicit);
-    Ok(sources)
+    crate::supply::source_prices(
+        &factory.external_inputs,
+        factory.environment.natural_sources(prototype),
+    )
 }
 
 type FactoryProblem = (
@@ -2494,11 +2472,12 @@ pub fn apply_environment_to_game_state(
     use metatorio_data::store::PrototypeGroup;
     use metatorio_data::{SpaceLocationComponent, SurfacePropertyComponent};
     crate::auto_plan::launch::apply_site(store, game, planet, surface);
-    let platform = crate::planet::is_space_platform(store, surface);
+    let platform = metatorio_core::planet::is_space_platform(store, surface);
     game.solar_continuous_daylight = platform;
-    game.entities_require_heating = crate::planet::requires_heating(store, planet, surface);
+    game.entities_require_heating =
+        metatorio_core::planet::requires_heating(store, planet, surface);
     game.surface_properties =
-        crate::planet::surface_properties_of(store, planet, surface).unwrap_or_default();
+        metatorio_core::planet::surface_properties_of(store, planet, surface).unwrap_or_default();
     let property = |name: &str| {
         game.surface_properties.get(name).copied().or_else(|| {
             store
@@ -4986,7 +4965,7 @@ mod tests {
         eprintln!("[py] solve_factory (empty): {:?}", t.elapsed());
         let store = runtime.context_store(project).unwrap();
         let t = now();
-        let sources = crate::planet::planet_autoplaced_flows(store, "nauvis");
+        let sources = metatorio_core::planet::planet_autoplaced_flows(store, "nauvis");
         eprintln!("[py] planet_autoplaced_flows(nauvis): {:?}", t.elapsed());
         assert!(!sources.is_empty());
         let t = now();

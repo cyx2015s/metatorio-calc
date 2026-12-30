@@ -16,9 +16,9 @@ use std::{
 };
 
 use crate::host::Host;
-use metatorio_core::{Accessible, DualVar};
+use metatorio_core::Accessible;
 #[cfg(test)]
-use metatorio_core::{IdWithQuality, LocalActivity};
+use metatorio_core::{DualVar, IdWithQuality, LocalActivity};
 use metatorio_data::locale::{self as rich_text, localized_name, normalize_for_match};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
@@ -1816,7 +1816,7 @@ pub(crate) use flow::request as preview_request;
 pub use flow::{
     MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PickerTarget, PreviewRequest,
     ProcessPreview, ProductionPreview, mechanic_options, mechanic_preview, mechanic_preview_batch,
-    preview_local_edit, preview_template, process_preview, universe_sources,
+    natural_sources, preview_local_edit, preview_template, process_preview,
 };
 pub(crate) use flow::{focus_row, focus_template, read_options};
 
@@ -2738,31 +2738,6 @@ pub async fn catalog_index(
     context_id: String,
 ) -> Result<PublishedCatalog, String> {
     catalog::desktop(host.state(), &context_id).await
-}
-
-pub async fn implicit_sources(
-    host: &Arc<dyn Host>,
-    project: ProjectId,
-    factory: FactoryId,
-) -> Result<Vec<DualVar>, String> {
-    flow::read_factory_environment(host.state(), project, factory, |store, settings, scope| {
-        let Some(planet) = settings.planet.as_deref() else {
-            return Ok(Vec::new());
-        };
-        let mut implicit = metatorio_runtime::planet::implicit_source_flows(
-            store,
-            planet,
-            settings.surface.as_deref(),
-        );
-        for index in 0..scope.external_input_count() {
-            let (_, flow, _) = scope.external_input(index);
-            implicit.shift_remove(flow);
-        }
-        let mut keys: Vec<_> = implicit.into_keys().collect();
-        keys.sort_by_cached_key(|flow| format!("{flow:?}"));
-        Ok(keys)
-    })
-    .await
 }
 
 pub use metatorio_runtime::prototype::EditorFacts;

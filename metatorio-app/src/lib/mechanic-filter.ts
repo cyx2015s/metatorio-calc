@@ -100,12 +100,6 @@ function located(flow: LocatedDualVar) {
   return flow;
 }
 
-export function checkedSources(sources: LocatedDualVar[]) {
-  if (!Array.isArray(sources)) throw Error('宇宙来源响应格式错误');
-  sources.forEach(located);
-  return sources;
-}
-
 /** Collect cache misses from the current microtask by scope and version. */
 export class MechanicFlowPages {
   private collecting = new Map<string, Page>();

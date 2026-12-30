@@ -19,7 +19,7 @@ async function editSession(page, projects, {platingRacks, projectFiles = []} = {
   await page.exposeFunction('editSessionInvoke', invoke);
   await page.addInitScript(({initial, plating}) => {
     const api = window.__TAURI_INTERNALS__, fallback = api.invoke;
-    const commands = new Set(['dispatch','sync_document','open_project_file','implicit_sources','universe_sources','effective_quality_limit','machine_review']);
+    const commands = new Set(['dispatch','sync_document','open_project_file','natural_sources','effective_quality_limit','machine_review']);
     if (plating) for (const command of [
       'game_capabilities','list_contexts','catalog_index','process_page','process_coverage',
       'process_lookup','process_values','process_preview','suggest','mechanic_preview_batch',

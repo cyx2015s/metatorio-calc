@@ -17,7 +17,27 @@ use metatorio_data::{
 
 use crate::dual_var::DualVar;
 use crate::id::{IdWithQuality, NORMAL_QUALITY};
-use crate::prim_var::Flow;
+/// Membership in the environment carries neither a quantity nor a price.
+/// Keep catalogue order for deterministic iteration.
+pub type NaturalSources = metatorio_sparse::AIndexSet<DualVar>;
+
+/// Physical inputs of an ordinary factory. File-only legacy preferences
+/// are neither ECS environment data nor part of a numerical cache key.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct FactoryEnvironment {
+    pub planet: Option<String>,
+    pub surface: Option<String>,
+}
+
+impl FactoryEnvironment {
+    pub fn natural_sources(&self, store: &PrototypeStore) -> NaturalSources {
+        self.planet
+            .as_deref()
+            .map(|name| implicit_source_flows(store, name, self.surface.as_deref()))
+            .unwrap_or_default()
+    }
+}
 
 /// The built-in platform can be selected even in a partial catalog. Mods
 /// can declare further platform surfaces in their starter packs. A surface
@@ -61,7 +81,11 @@ pub fn requires_heating(
 }
 
 /// 地面使用资源实体；太空平台仅使用当前地点轨道可采集的星块物品。
-pub fn implicit_source_flows(store: &PrototypeStore, planet: &str, surface: Option<&str>) -> Flow {
+pub fn implicit_source_flows(
+    store: &PrototypeStore,
+    planet: &str,
+    surface: Option<&str>,
+) -> NaturalSources {
     if is_space_platform(store, surface) {
         orbit_asteroid_flows(store, planet)
     } else {
@@ -71,8 +95,8 @@ pub fn implicit_source_flows(store: &PrototypeStore, planet: &str, surface: Opti
 
 /// Joint projects use one abstract Space location, so they include every
 /// asteroid chunk. A local platform restricts this same rule to one orbit.
-pub fn space_source_flows(store: &PrototypeStore) -> Flow {
-    let mut flow = Flow::default();
+pub fn space_source_flows(store: &PrototypeStore) -> NaturalSources {
+    let mut flow = NaturalSources::default();
     for (_, chunk) in store.query::<metatorio_data::AsteroidChunkComponent>() {
         add_chunk_products(store, chunk, &mut flow);
     }
@@ -82,7 +106,7 @@ pub fn space_source_flows(store: &PrototypeStore) -> Flow {
 fn add_chunk_products(
     store: &PrototypeStore,
     chunk: &metatorio_data::AsteroidChunkComponent,
-    flow: &mut Flow,
+    flow: &mut NaturalSources,
 ) {
     let Some(mine) = &chunk.minable else { return };
     for product in &mine.results {
@@ -90,22 +114,22 @@ fn add_chunk_products(
             && product.has_output()
             && store.item(&item.name).is_some()
         {
-            flow.insert(
-                DualVar::Item(IdWithQuality::new(&item.name, NORMAL_QUALITY)),
-                0.,
-            );
+            flow.insert(DualVar::Item(IdWithQuality::new(
+                &item.name,
+                NORMAL_QUALITY,
+            )));
         }
     }
 }
 
 /// 从轨道生成表追踪死亡碎裂链，只将 asteroid-chunk 的物品产物视为免费来源。
 /// 不采用空间连接生成表，也不将可攻击的星岩实体直接交给采矿机制。
-pub fn orbit_asteroid_flows(store: &PrototypeStore, location: &str) -> Flow {
+pub fn orbit_asteroid_flows(store: &PrototypeStore, location: &str) -> NaturalSources {
     use metatorio_data::types::TriggerEffect;
     use metatorio_data::{
         AsteroidChunkComponent, EntityWithHealthComponent, SpaceLocationComponent,
     };
-    let mut flow = Flow::default();
+    let mut flow = NaturalSources::default();
     let Some(location) = store
         .get(PrototypeGroup::Planet, location)
         .or_else(|| store.get(PrototypeGroup::SpaceLocation, location))
@@ -503,8 +527,8 @@ fn tile_closures(
 /// 资源实体改为供给 `DualVar::Entity`（而非直接给 minable 产物物品）：
 /// 这样自动规划会选中采矿机制（消耗实体、产出物品），而不是绕过采矿
 /// 直接免费取物品。外部输入显式覆盖同名流时仍以外部输入为准。
-pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> Flow {
-    let mut flow = Flow::default();
+pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> NaturalSources {
+    let mut flow = NaturalSources::default();
     let Some(map_gen) = planet_map_gen(store, planet) else {
         return flow;
     };
@@ -552,10 +576,10 @@ pub fn planet_autoplaced_flows(store: &PrototypeStore, planet: &str) -> Flow {
         if !minable.results.iter().any(|p| p.has_output()) {
             continue;
         }
-        flow.insert(
-            DualVar::Entity(IdWithQuality::new(&record.name, NORMAL_QUALITY)),
-            0.,
-        );
+        flow.insert(DualVar::Entity(IdWithQuality::new(
+            &record.name,
+            NORMAL_QUALITY,
+        )));
     }
     // **地格流体不再是隐式免费流。**
     //
@@ -757,9 +781,9 @@ mod tests {
         let store = test_store();
         let flows = planet_autoplaced_flows(&store, "aquilo");
         assert!(
-            !flows.keys().any(|key| matches!(key, DualVar::Fluid { .. })),
+            !flows.iter().any(|key| matches!(key, DualVar::Fluid { .. })),
             "地格流体不应再走隐式来源: {:?}",
-            flows.keys().collect::<Vec<_>>()
+            flows.iter().collect::<Vec<_>>()
         );
         assert!(
             planet_generated_tiles(&store, "aquilo").contains("shallow-water"),
@@ -772,11 +796,11 @@ mod tests {
         let store = test_store();
         let flows = planet_autoplaced_flows(&store, "nauvis");
         // resource 类（iron-ore）→ 免费**实体**流（由采矿机制消耗并产出物品）
-        assert!(flows.contains_key(&DualVar::Entity(IdWithQuality::new("iron-ore", "normal"))));
+        assert!(flows.contains(&DualVar::Entity(IdWithQuality::new("iron-ore", "normal"))));
         // 不应直接给物品流（否则绕过采矿机制）
-        assert!(!flows.contains_key(&DualVar::Item(IdWithQuality::new("iron-ore", "normal"))));
+        assert!(!flows.contains(&DualVar::Item(IdWithQuality::new("iron-ore", "normal"))));
         // 非 resource 的自动放置实体（rock，可挖掘）→ 不入免费列表
-        assert!(!flows.contains_key(&DualVar::Entity(IdWithQuality::new("rock", "normal"))));
+        assert!(!flows.contains(&DualVar::Entity(IdWithQuality::new("rock", "normal"))));
     }
 }
 

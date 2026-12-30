@@ -2,7 +2,8 @@ import { discoverGames, factorioService } from "./games.svelte";
 import { editorFacts } from "./client";
 import { reorderIds } from '../reorder.ts';
 import { SvelteMap } from 'svelte/reactivity';
-import {sameImplicitSources} from '$lib/mechanics/factory-signature';
+import { untrack } from 'svelte';
+import { inventoryKey, sourceRows, unpricedSources, type Source } from '$lib/mechanics/sources';
 import {scopeKey, solveVersions, type ScopeVersions} from './solve-versions';
 import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
@@ -26,7 +27,7 @@ import {
   persistFontPreference,
 } from "./theme-fonts.ts";
 import {
-  MechanicFlowCache, MechanicFlowPages, checkedSources, type RowPreview,
+  MechanicFlowCache, MechanicFlowPages, type RowPreview,
 } from "$lib/mechanic-filter";
 import { diagnosticFrom } from "$lib/diagnostic";
 import type { AnalysisScope, Budget_Deserialize, InspectionControl, SettingKey } from "./bindings";
@@ -63,9 +64,8 @@ import {
   prototypeDetail,
   milestonesOrdered,
   productivity,
-  implicitSources,
+  naturalSources,
   mechanicPreviewBatch,
-  universeSources,
   solveScope,
 } from "./client";
 import type {
@@ -89,7 +89,6 @@ import type {
   InfiniteTechLevel,
   MechanicId,
   MechanicEntry,
-  LocatedDualVar,
   Milestone,
   PlanningAction,
   ProductivityView,
@@ -227,7 +226,6 @@ class RuntimeStore {
   private refreshTask: Promise<void> | null = null;
   private progressProbe?: { session: string; task: Promise<void> };
   private pendingSends = 0;
-  private implicitGeneration = 0;
   private milestonesGeneration = 0;
   private productivityGeneration = 0;
   private accessibilityGeneration = $state(0);
@@ -350,7 +348,6 @@ class RuntimeStore {
   // One cache per kind of result. Pages collect only misses and never mix
   // factory and universe positions, even when the saved IDs are identical.
   private rowPreviews = new MechanicFlowCache<RowPreview>();
-  private sourceLists = new MechanicFlowCache<LocatedDualVar[]>(8);
   private pages = new MechanicFlowPages(mechanicPreviewBatch);
   private lastEnvironments = new Map<string, string>();
   private flowPositions = new WeakMap<ProductionTable['mechanics'], Map<number, number>>();
@@ -441,10 +438,7 @@ class RuntimeStore {
     }
     this.ready = true;
     this.refreshOrderedMilestones().catch(() => {});
-    // 首屏也要拉取与项目/工厂相关、但只在 dispatch 后刷新的派生数据；
-    // 否则重新打开应用后「环境自带」外部输入与产能视图会直到第一次编辑才出现。
     this.refreshProductivity().catch(() => {});
-    this.refreshImplicitSources().catch(() => {});
     await this.consumeProjectOpenRequests();
   }
 
@@ -574,7 +568,6 @@ class RuntimeStore {
     // Partial replies keep the same fields, even when a row lifts an implicit
     // quality floor. Those floors and catalog generations were refreshed above.
     const beforeReads = update.kind === 'full' ? this.settingsReadKeys() : undefined;
-    const previousDefaults = this.projectDefaults;
     const previousKey = this.selectedPlanKey;
     this.document = shared;
     for (const key of this.requests.keys()) {
@@ -601,12 +594,6 @@ class RuntimeStore {
       }
     }
     if (selectionChanged) this.restoreSolveForSelection();
-    // A scalar patch can change a price but never a flow. Other updates
-    // preserve the explicit list by reference unless it actually changed.
-    if (selectionChanged || (update.kind !== "scalar"
-        && !sameImplicitSources(previousDefaults, this.projectDefaults, this.selectedFactoryId))) {
-      this.refreshImplicitSources().catch(() => {});
-    }
     this.updateCatalog(previousCatalog);
   }
 
@@ -742,23 +729,42 @@ class RuntimeStore {
     return this.selectedProject?.settings.all_accessible ?? false;
   }
 
-  // ── 星球隐式可用输入（外部输入面板的虚线行） ────────────────────
+  private sourceVersion = $derived(this.selectedAddress && this.analysisVersion(this.selectedAddress));
+  private sourceKey = $derived.by(() => {
+    const project = this.projectDefaults, target = this.selectedTarget;
+    if (!project || !target || !this.sourceVersion) return null;
+    return JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(project.id),
+      this.effectiveContextId, inventoryKey(project, target, this.sourceVersion.key)]);
+  });
+  private inventory = $state.raw<{key: string; rows?: Source[]; error?: string}>();
+  private activeInventory = $derived(this.inventory?.key === this.sourceKey ? this.inventory : undefined);
+  readonly sourcesPending = $derived(!!this.sourceKey && !this.activeInventory?.rows && !this.activeInventory?.error);
+  readonly sourceError = $derived(this.activeInventory?.error ?? "");
+  private quotes = $derived(this.selectedScope?.external_inputs);
+  readonly implicitSources = $derived(unpricedSources(this.activeInventory?.rows ?? [], this.quotes ?? []));
 
-  /** 当前工厂的星球隐式输入（被外部输入覆盖的已剔除）。 */
-  implicitSourcesCache = $state<import("./types").DualVar[]>([]);
-
-  async refreshImplicitSources(): Promise<void> {
-    const generation = ++this.implicitGeneration;
-    this.implicitSourcesCache = [];
-    const project = this.selectedProjectId;
-    const factory = this.selectedFactoryId;
-    if (project == null || factory == null) return;
-    try {
-      const sources = await implicitSources(project, factory);
-      if (generation === this.implicitGeneration && project === this.selectedProjectId && factory === this.selectedFactoryId) this.implicitSourcesCache = sources;
-    } catch {
-      if (generation === this.implicitGeneration && project === this.selectedProjectId && factory === this.selectedFactoryId) this.implicitSourcesCache = [];
+  /** One page subscription for the input editor, network and analysis.
+   * Restart an outstanding read across a newer solve stamp, even when undo
+   * restored the original site. Completed local reads survive unrelated edits. */
+  watchSources() {
+    const key = this.sourceKey;
+    if (!key || !this.sourceVersion) {
+      this.inventory = undefined;
+      return;
     }
+    return untrack(() => {
+      if (this.inventory?.key === key && this.inventory.rows) return;
+      const scope = this.requireScope();
+      const request = this.previewRequest(scope);
+      let active = true;
+      this.inventory = {key};
+      naturalSources(request).then(values => {
+        if (active && this.sourceKey === key) this.inventory = {key, rows:sourceRows(values, scope.target)};
+      }).catch(error => {
+        if (active && this.sourceKey === key) this.inventory = {key, error:String(error)};
+      });
+      return () => {active = false;};
+    });
   }
 
   // ── 游戏上下文 ──────────────────────────────────────────────────
@@ -817,16 +823,13 @@ class RuntimeStore {
       // A's installation. Retire open pickers, keep the large index.
       this.detailGeneration++;
       this.orderedMilestones = this.productivityInfo = null;
-      this.implicitSourcesCache = [];
       this.milestonesGeneration++;
       this.productivityGeneration++;
-      const implicit = ++this.implicitGeneration;
       // Use the newly published selection if the document also changed.
       if (next.has(project)) queueMicrotask(() => {
         if (project !== this.selectedProjectId) return;
         void this.refreshOrderedMilestones();
         void this.refreshProductivity();
-        if (implicit === this.implicitGeneration) void this.refreshImplicitSources();
       });
     }
   }
@@ -1222,29 +1225,11 @@ class RuntimeStore {
     return this.loadMechanicPreview(scope, entry).then(preview => preview.solar);
   }
 
-  // Sources also depend on locations of targets, expressions, external inputs,
-  // budget metrics and disabled rows. Let Rust resolve the complete set.
-  universeSourceKey(project: number, universe: number) {
-    const scope = {project, target:{universe}} as const;
-    return JSON.stringify([project, universe, this.analysisVersion(scope)?.key]) + this.mechanicEnvironmentKey(scope);
-  }
-
-  loadUniverseSources(project: number, universe: number) {
-    const signature = this.universeSourceKey(project, universe);
-    const request = this.previewRequest({project, target:{universe}});
-    return this.sourceLists.get(JSON.stringify([project, universe]), signature, async () => {
-      const values = await universeSources(request);
-      if (this.universeSourceKey(project, universe) !== signature) throw Error('宇宙来源已改变');
-      return checkedSources(values);
-    }, request.revision);
-  }
-
   clearMechanicFlowCache(): void {
     this.flowRevision++;
     this.pages = new MechanicFlowPages(mechanicPreviewBatch);
     this.lastEnvironments.clear();
     this.rowPreviews.clear();
-    this.sourceLists.clear();
   }
 
   /** 本地化显示名（无翻译/未加载索引时回退内部 id）。O(1) Map 查找与纯文本记忆化，
@@ -1392,7 +1377,6 @@ class RuntimeStore {
     if (changed) this.updateCatalog(previousCatalog);
     this.selectionChanged(changed);
     if (restore) this.restoreSolveForSelection();
-    this.refreshImplicitSources().catch(() => {});
   }
 
   get isSolvingCurrent(): boolean {

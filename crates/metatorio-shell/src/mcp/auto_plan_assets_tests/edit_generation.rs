@@ -347,8 +347,11 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         assert_eq!(actual.as_ref(), Some(expected));
     }
     assert_eq!(
-        universe_sources(&mcp.host, request).await.unwrap(),
+        natural_sources(&mcp.host, request).await.unwrap(),
         full.sources
+            .into_iter()
+            .map(metatorio_runtime::flow::Resource::from)
+            .collect::<Vec<_>>()
     );
     let guard = state.runtime.lock().unwrap().edit_guard(project).unwrap();
     assert_eq!(full.mechanics.len(), 4);

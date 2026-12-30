@@ -71,9 +71,7 @@ impl SourceSites {
         store: &PrototypeStore,
         accessibility: &Accessibility,
     ) -> Vec<LocatedDualVar> {
-        natural_sources(store, self.locations(store, accessibility))
-            .map(|(key, _)| key)
-            .collect()
+        natural_sources(store, self.locations(store, accessibility)).collect()
     }
 }
 
@@ -82,14 +80,16 @@ impl SourceSites {
 pub(super) fn natural_sources(
     store: &PrototypeStore,
     locations: BTreeSet<Location>,
-) -> impl Iterator<Item = (LocatedDualVar, f64)> {
+) -> impl Iterator<Item = LocatedDualVar> {
     locations.into_iter().flat_map(move |location| {
         let flows = match &location {
-            Location::Planet(name) => crate::planet::implicit_source_flows(store, name, None),
+            Location::Planet(name) => {
+                metatorio_core::planet::implicit_source_flows(store, name, None)
+            }
             Location::Space => metatorio_core::planet::space_source_flows(store),
         };
         flows
             .into_iter()
-            .map(move |(key, price)| (LocatedDualVar::new(location.clone(), key), price))
+            .map(move |key| LocatedDualVar::new(location.clone(), key))
     })
 }

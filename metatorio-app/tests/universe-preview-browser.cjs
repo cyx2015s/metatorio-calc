@@ -47,9 +47,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
           implicit_quality:s.level ? [[1,{universe:u.id},s.level]] : [],
           solve_generations:window.__scopeVersions(sync.update.document,s.revision)};
       }
-      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:'browser',scope:'universe',result:{project:p.id,universe:u.id,revision:s.revision,
+      if (cmd === 'solve_scope' && 'universe' in args.target) return {session:s.session,scope:'universe',result:{project:p.id,universe:u.id,revision:s.revision,
         status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}}};
-      if (cmd !== 'universe_sources' && (cmd !== 'mechanic_preview_batch' || !('universe' in args.request.scope))) return original(cmd,args);
+      if (cmd === 'natural_sources' && 'factory' in args.request.scope) {
+        return [{location:null, flow:{Entity:item('ground')}}];
+      }
+      if (cmd !== 'natural_sources' && (cmd !== 'mechanic_preview_batch' || !('universe' in args.request.scope))) return original(cmd,args);
       const request = args.request;
       if (request.project !== p.id || request.scope.universe !== u.id || request.revision !== s.revision ||
           request.session !== s.session || request.context_generation !== s.game ||
@@ -59,9 +62,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
       }
       const stamp = (s.session==='browser' ? s.game : 20) + s.level;
       let reply;
-      if (cmd === 'universe_sources') {
+      if (cmd === 'natural_sources') {
         s.sources++;
-        reply = [{...located,flow:{Custom:{name:'source-'+stamp}}}];
+        reply = [located, {location:at('vulcanus'),flow:{Entity:item('source-'+s.session)}}];
       } else {
         s.calls.push(args.rows);
         reply = args.rows.map(([i,id]) => {
@@ -186,20 +189,16 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     const replaced=(await first(4)).amount;
 
     // Same IDs, revision, document, settings and catalog stamp in another
-    // workspace. Never let either reply revive the old workspace's results.
+    // workspace. Never let a late row revive the old workspace's results.
     r.clearMechanicFlowCache();
     calls();
     const pageGate=s.hold('mechanic_preview_batch'), oldPage=failed(read(4));
     await pageGate.started;
-    const sourceGate=s.hold('universe_sources'), oldSources=failed(r.loadUniverseSources(1,2));
-    await sourceGate.started;
     s.session='next';
     await r.refresh();
-    const newPage=await first(4), fresh=await r.loadUniverseSources(1,2);
+    const newPage=await first(4);
     pageGate.release();
-    sourceGate.release();
-    const late=[await oldPage,await oldSources,newPage.amount,(await first(4)).amount,
-      fresh[0].flow.Custom.name,fresh===await r.loadUniverseSources(1,2),calls()];
+    const late=[await oldPage,newPage.amount,(await first(4)).amount,calls()];
     return {mixed,unchanged,prices,localInstead,direction,relocated,movement,localSetting,masked,inherited,grade,replaced,late,invalid:s.invalid};
   });
   assert.deepEqual(result,{
@@ -207,8 +206,35 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     relocated:[['row'],true,true,true,true,'gleba'],
     localInstead:true, direction:[true,1,[[2,3]]], movement:[true,true,'fulgora','fulgora',[[0,1],[4,1]]],
     localSetting:[[4,1]], masked:[], inherited:[[4,1]], grade:3,replaced:4,
-    late:[true,true,22,22,'source-22',true,[[4,1],[4,1]]], invalid:0,
+    late:[true,22,22,[[4,1],[4,1]]], invalid:0,
   });
+
+  // The panel reads the active scope. Its request can still be outstanding
+  // when an identical document is opened in a different workspace.
+  await page.evaluate(() => window.__pages.runtime.selectUniverse(2));
+  const implicit = page.locator('.inputs-panel .implicit');
+  await implicit.filter({hasText:'source-next'}).waitFor();
+  await page.evaluate(() => {
+    const s = window.__pages;
+    s.delayed = s.hold('natural_sources');
+    s.runtime.clearMechanicFlowCache();
+  });
+  await waitFor(() => page.evaluate(() => !window.__pages.block && window.__pages.runtime.sourcesPending));
+  await page.evaluate(async () => {
+    const s = window.__pages;
+    s.session = 'reopened';
+    await s.runtime.refresh();
+  });
+  await implicit.filter({hasText:'source-reopened'}).waitFor();
+  const published = await page.evaluate(async () => {
+    const s = window.__pages, r = s.runtime, count = s.sources;
+    s.delayed.release();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return [s.invalid, r.sourcesPending, !!r.sourceError, s.sources === count,
+      r.implicitSources.map(({flow, location}) => [location.name, flow.Entity.id])];
+  });
+  assert.deepEqual(published, [0, false, false, true, [['vulcanus','source-reopened']]]);
+  assert.equal(await implicit.count(), 1);
   assert.deepEqual(errors, []);
   console.log('Universe previews passed: sparse pages, source isolation, moved contents, shared ceilings and late sessions.');
 }).catch(error => {console.error(error); process.exitCode=1;});

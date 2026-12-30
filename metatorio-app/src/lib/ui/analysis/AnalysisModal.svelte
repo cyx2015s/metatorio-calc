@@ -12,7 +12,6 @@
   import type {
     AnalysisProgress, AnalysisReport_Serialize as Report, AnalysisRequest_Deserialize as Request,
     Budget_Serialize as Budget, Indicator_Serialize as Indicator, LinearIndicator_Serialize as Definition,
-    Resource_Serialize as Resource,
   } from "../../runtime/bindings";
   import { createBackdropClose } from "../modal-backdrop";
   import { underflowed } from "../input";
@@ -79,7 +78,6 @@
   }
   let budget = $state(48);
   let tolerance = $state(1e-6);
-  let sources = $state.raw<Resource[]>([]);
   let running = $state(false);
   let commit = $state<"budgets" | "frontier">();
   const saving = $derived(commit != null);
@@ -178,11 +176,8 @@
       if (entry.kind === "airborne-pollutant") add("工厂", { pollution: entry.name });
     }
     for (const i of factory.external_inputs) add("手动外供", { supply: { location: i.location ?? null, flow: i.flow } });
-    if (universe) {
-      for (const supply of sources) add("隐式外供", { supply });
-    } else {
-      for (const flow of runtime.implicitSourcesCache) add("隐式外供", { supply: { location: null, flow } });
-    }
+    for (const {flow, location} of runtime.implicitSources)
+      add("隐式外供", { supply: { location: location ?? null, flow } });
     for (const { mechanic: m } of factory.mechanics) {
       const { machine } = m;
       if (machine) add("工厂设备", { machine });
@@ -263,17 +258,6 @@
     // Success closes the dialog. On failure, save() refreshes the document
     // and handles all pending changes before displaying the original error.
     untrack(() => { if (!saving) syncInputs(current); });
-  });
-
-  const sourceKey = $derived(universe ? runtime.universeSourceKey(project.id, universe.id) : "");
-  $effect(() => {
-    sources = [];
-    if (!sourceKey) return;
-    let valid = true;
-    untrack(() => runtime.loadUniverseSources(project.id, universe!.id))
-      .then(values => { if (valid) sources = values; })
-      .catch(() => { if (valid) sources = []; });
-    return () => { valid = false; };
   });
 
   async function analyze() {

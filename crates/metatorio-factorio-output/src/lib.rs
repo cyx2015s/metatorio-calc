@@ -7,14 +7,7 @@ use metatorio_core::{AIndexMap, DualVar, GameState, LocatedDualVar, LocatedMecha
 use metatorio_data::store::PrototypeStore;
 pub use rows::*;
 
-/// Physical inputs of an ordinary factory. File-only legacy preferences
-/// are neither ECS environment data nor part of a numerical cache key.
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub struct FactoryEnvironment {
-    pub planet: Option<String>,
-    pub surface: Option<String>,
-}
+use metatorio_core::planet::FactoryEnvironment;
 
 /// Four distinct nonnegative magnitudes at the boundary of the *whole*
 /// factory. Surplus carries no disposal contract. An open input is not a

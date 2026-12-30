@@ -492,7 +492,7 @@ fn enumerate_tiles<'a>(
     }
     let processes = metatorio_core::Processes::active(store);
     let preferred = allowed_qualities(store, options, Accessibility::allows_preferred_quality);
-    use crate::planet::TileDisposal;
+    use metatorio_core::planet::TileDisposal;
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
         metatorio_tasks::check_cancelled()?;
@@ -504,7 +504,7 @@ fn enumerate_tiles<'a>(
         };
         // 放宽地形闭包不会让地面工厂获得平台边缘。
         let name = record.identity().name.as_str();
-        match crate::planet::tile_disposal(name, tile) {
+        match metatorio_core::planet::tile_disposal(name, tile) {
             Some(TileDisposal::PlatformEdge) if environment.site.is_platform => {
                 disposals.shift_insert(0, name);
             }
@@ -682,7 +682,7 @@ pub(crate) struct SurfaceEnvironment<'a> {
     pub(crate) fixed_search: CandidateCoverage,
     /// Equivalent physical columns represented by another tile or silo.
     pub(crate) fixed_aliases: usize,
-    pub(crate) site: crate::planet::BuildSite<'a>,
+    pub(crate) site: metatorio_core::planet::BuildSite<'a>,
 }
 
 fn allowed_qualities(
@@ -750,7 +750,7 @@ impl<'a> SurfaceEnvironment<'a> {
             machine_preferences: Vec::new(),
             fixed_search: Default::default(),
             fixed_aliases: 0,
-            site: crate::planet::BuildSite::new(store, planet, surface, ignore),
+            site: metatorio_core::planet::BuildSite::new(store, planet, surface, ignore),
         }
     }
 }
@@ -1172,7 +1172,7 @@ fn enumerate_simple(
                     .entity(plant)
                     .is_some_and(|r| entity_available(r, options, environment))
                     && (options.ignore_surface_conditions
-                        || crate::planet::seed_available_on_planet(
+                        || metatorio_core::planet::seed_available_on_planet(
                             store,
                             item,
                             plant,

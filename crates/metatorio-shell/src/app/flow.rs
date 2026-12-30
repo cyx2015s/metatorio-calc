@@ -9,9 +9,9 @@ pub use metatorio_runtime::editor::{MechanicColumn, MechanicPreview};
 #[cfg(test)]
 use metatorio_runtime::universe;
 use metatorio_runtime::{
-    AppMessage, Diagnostic, EditGuard, FactoryEnvironment, FactoryId, MechanicId, ProjectId,
-    ProjectSnapshot, ScopeAction,
+    AppMessage, Diagnostic, EditGuard, MechanicId, ProjectId, ProjectSnapshot, ScopeAction,
     editor::{ProcessSite, UnitExpansion},
+    flow::Resource,
     solve::SnapshotTask,
     state::read::{ReadContent, ReadRow, ReadScope},
 };
@@ -59,15 +59,13 @@ pub async fn mechanic_preview_batch(
     .await
 }
 
-/// A source picker needs the referenced sites, not a simulation of every
-/// machine. Release the World before resolving which sites are accessible.
-pub async fn universe_sources(
+/// A physical inventory, including resources whose prices have been
+/// overridden. A price edit never changes what the surface can supply.
+/// Cold reads and both table kinds use the same publication guard.
+pub async fn natural_sources(
     host: &Arc<dyn Host>,
     request: PreviewRequest,
-) -> Result<Vec<metatorio_core::LocatedDualVar>, String> {
-    if !matches!(request.scope, AnalysisScope::Universe(_)) {
-        return Err("请选择宇宙工厂".into());
-    }
+) -> Result<Vec<Resource>, String> {
     let task = request.pin(host.state()).await?;
     if task
         .scope()
@@ -75,16 +73,24 @@ pub async fn universe_sources(
     {
         return Err(STALE_VIEW.into());
     }
-    preview(
-        host.state(),
-        task,
-        |scope| {
-            scope
-                .universe_sites()
-                .ok_or_else(|| "宇宙工厂不存在".into())
-        },
-        |sites, inputs| sites.sources(&inputs.store, inputs.resolve_accessibility()),
-    )
+    run_preview(host.state(), move || {
+        let scope = task.scope().ok_or(STALE_VIEW)?;
+        if let Some(site) = scope.factory_environment() {
+            // No row scan, settings resolution, or research graph for
+            // an ordinary factory, regardless of its number of machines.
+            let keys = site.natural_sources(task.store());
+            return Ok((None, keys.into_iter().map(Resource::from).collect()));
+        }
+        let sites = scope.universe_sites().ok_or(STALE_VIEW)?;
+        let inputs = task.resolve().map_err(|e| e.to_string())?;
+        Ok(render(inputs, |inputs| {
+            sites
+                .sources(&inputs.store, inputs.resolve_accessibility())
+                .into_iter()
+                .map(Resource::from)
+                .collect()
+        }))
+    })
     .await
 }
 
@@ -290,44 +296,6 @@ fn select_page<'a, R>(
         .collect()
 }
 
-pub(super) async fn flow_task(
-    state: &AppState,
-    project: ProjectId,
-    factory: FactoryId,
-) -> Result<SnapshotTask<ProjectSnapshot>, String> {
-    ensure_context_for_project_offlock(state, project).await?;
-    with_runtime(state, |runtime| {
-        runtime
-            .settings_task(project, Some(factory.into()))
-            .map_err(|e| e.to_string())
-    })
-}
-
-/// Pin the table and prototypes together, including for a cold project.
-/// These queries need only the environment. Resolving the task would
-/// initialize a production graph and project settings for no benefit.
-pub(super) async fn read_factory_environment<T: Send + 'static>(
-    state: &AppState,
-    project: ProjectId,
-    factory: FactoryId,
-    read: impl FnOnce(
-        &metatorio_data::store::PrototypeStore,
-        &FactoryEnvironment,
-        ReadScope<'_>,
-    ) -> Result<T, String>
-    + Send
-    + 'static,
-) -> Result<T, String> {
-    let task = flow_task(state, project, factory).await?;
-    tokio::task::spawn_blocking(move || {
-        let scope = task.scope().ok_or("工厂不存在")?;
-        let settings = scope.factory_environment().ok_or("工厂不存在")?;
-        read(task.store(), settings, scope)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
 /// One inspected row, saved or prospective. A visible page only requests
 /// expansion coefficients. This richer view is computed on demand.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -489,21 +457,6 @@ async fn preview_rows<T: Send + 'static>(
         .map_err(|e| e.to_string())?
     })
     .await?
-}
-
-/// A detached selector releases the World before inspecting the catalog.
-pub(super) async fn preview<S, T: Send + 'static>(
-    state: &AppState,
-    task: SnapshotTask<ProjectSnapshot>,
-    select: impl FnOnce(ReadScope<'_>) -> Result<S, String> + Send + 'static,
-    expand: impl FnOnce(S, &ProjectSnapshot) -> T + Send + 'static,
-) -> Result<T, String> {
-    run_preview(state, move || {
-        let selected = select(task.scope().ok_or("工厂不存在")?)?;
-        let inputs = task.resolve().map_err(|e| e.to_string())?;
-        Ok(render(inputs, |inputs| expand(selected, inputs)))
-    })
-    .await
 }
 
 fn render<T>(

@@ -4,8 +4,8 @@ use crate::host::testing::NoEffects as MemoryHost;
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    AppDocument, AppMessage, HistoryAction, MechanicAction, Runtime, ScopeAction, TemperatureEdit,
-    UniverseId,
+    AppDocument, AppMessage, FactoryId, HistoryAction, MechanicAction, Runtime, ScopeAction,
+    TemperatureEdit, UniverseId,
 };
 use serde_json::{Value, json};
 
@@ -48,7 +48,9 @@ fn host(size: usize) -> Arc<dyn Host> {
 
 fn with_heat_input(size: usize, temperature: Option<i32>) -> Arc<dyn Host> {
     let mut dump: Value = serde_json::from_str(DEMO_DUMP).unwrap();
-    dump["planet"] = json!({"home":{"solar_power_in_space":300}});
+    dump["planet"] = json!({"home":{"solar_power_in_space":300, "map_gen_settings":{"autoplace_controls":{"patches":{}}}}});
+    dump["resource"]["patch"] =
+        json!({"autoplace":{"control":"patches"},"minable":{"mining_time":1,"result":"iron-ore"}});
     dump["solar-panel"] = json!({"panel":{"production":"60kW"}});
     dump["quality"] = json!({"normal":{"level":0,"next":"rare"},"rare":{"level":2}});
     dump["fluid"]["water"] =
@@ -467,7 +469,10 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
             .revision
     };
     let old = read(0).await.unwrap();
-    let pinned = flow_task(host.state(), PROJECT, FACTORY).await.unwrap();
+    let pinned = request(host.state(), PROJECT, FACTORY)
+        .pin(host.state())
+        .await
+        .unwrap();
     let changed = edit(AppMessage::edit(
         PROJECT,
         FACTORY,
@@ -571,12 +576,11 @@ async fn benchmark_mechanic_flow_pages() {
 #[tokio::test]
 #[ignore = "manual timing"]
 async fn time_environment_reads() {
-    use crate::app::implicit_sources;
     for rows in [4, 10_004] {
         let host = host(rows);
         let query = || async {
             assert!(
-                implicit_sources(&host, PROJECT, FACTORY)
+                natural_sources(&host, request(host.state(), PROJECT, FACTORY))
                     .await
                     .unwrap()
                     .is_empty()
@@ -597,7 +601,7 @@ async fn time_environment_reads() {
         }
         times.sort_unstable();
         eprintln!(
-            "{rows} rows, implicit_sources + solar_balance, warm: median={:?} p95={:?}",
+            "{rows} rows, natural_sources + solar_balance, warm: median={:?} p95={:?}",
             (times[15] + times[16]) / 2,
             times[30]
         );
@@ -628,7 +632,7 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
         },
     ));
     assert_eq!(read(page.clone()).await.unwrap(), old);
-    assert!(universe_sources(&host, sources.clone()).await.is_ok());
+    assert!(natural_sources(&host, sources.clone()).await.is_ok());
     // Yet a different row in the same factory may have changed meanwhile.
     edit(AppMessage::edit(
         PROJECT,
@@ -643,7 +647,7 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
         .await
         .unwrap();
     assert!(other[0].is_some());
-    assert!(universe_sources(&host, sources.clone()).await.is_ok());
+    assert!(natural_sources(&host, sources.clone()).await.is_ok());
 
     let latest = request(host.state(), PROJECT, FACTORY);
     host.state()
@@ -656,7 +660,7 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
         )
         .unwrap();
     assert!(read(latest).await.is_err());
-    assert!(universe_sources(&host, sources.clone()).await.is_err());
+    assert!(natural_sources(&host, sources.clone()).await.is_err());
     // Restore a different workspace with exactly the same numerical IDs
     // and catalog counter. A late request belongs to the old workspace.
     let replacement = self::host(4);
@@ -668,6 +672,6 @@ async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revis
     assert_eq!(fresh.context_generation, page.context_generation);
     assert_eq!(fresh.revision, page.revision);
     assert!(read(page).await.is_err());
-    assert!(universe_sources(&host, sources).await.is_err());
+    assert!(natural_sources(&host, sources).await.is_err());
     assert_eq!(read(fresh).await.unwrap(), old);
 }

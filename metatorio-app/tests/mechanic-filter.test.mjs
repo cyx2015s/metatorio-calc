@@ -1,8 +1,9 @@
+import { sourceRows } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   flowObjectKey, matchesFlow, matchesMechanic, MechanicFlowCache, MechanicFlowPages, FLOW_PAGE_SIZE,
-  checkedSources, traceFilter,
+  traceFilter,
 } from '../src/lib/mechanic-filter.ts';
 
 const item = (id, quality = 'normal') => ({Item: {id, quality}});
@@ -175,8 +176,10 @@ test('located pages keep solar and locations; a bad or missing row fails indepen
   const planet = {kind:'planet', name:'vulcanus'}, space = {kind:'space'};
   const solar = {average_power:24000};
   const transfer = [{location:planet,flow:item('ore','rare')}, {location:space,flow:item('ore','rare')}];
-  assert.equal(checkedSources(transfer), transfer);
-  assert.throws(() => checkedSources([{flow:'Heat'}]));
+  assert.deepEqual(sourceRows(transfer,{universe:2}), transfer);
+  assert.throws(() => sourceRows([{flow:'Heat',location:null}],{universe:2}));
+  assert.throws(() => sourceRows(transfer,{factory:2}));
+  assert.deepEqual(sourceRows([{flow:'Heat',location:null}],{factory:2}),[{flow:'Heat'}]);
   const flows = transfer.map(({location, flow},i) => [location,flow,i ? 1 : -1]);
   const good = id => ({id,flows,solar_balance:solar,error:null});
   const calls = [];

@@ -78,7 +78,7 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
       const original=await raw(command,args),id=doc.projects[0].context_id||'test';
       return {active:id,contexts:[{...original.contexts[0],id,name:id}]};
      }
-     if(command==='universe_sources')return entry.preview.sources;
+     if(command==='natural_sources')return args.request.scope.universe == null ? [] : entry.preview.sources;
      if(command==='mechanic_preview_batch' && 'universe' in args.request.scope)return args.rows.map(([index,id])=>{
       if(args.request.project!==entry.project || args.request.scope.universe!==entry.universe)throw Error('wrong preview owner');
       const row=entry.preview.mechanics[index];

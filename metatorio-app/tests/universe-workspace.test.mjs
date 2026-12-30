@@ -1,3 +1,4 @@
+import { unpricedSources } from '../src/lib/mechanics/sources.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chooseLocation, initialLocations, planetChoices} from '../src/lib/mechanics/universe-locations.ts';
@@ -91,7 +92,7 @@ test('located external inputs preserve location and replace only matching implic
   const table=publish({...universe,external_inputs:[{id:88,...flow,penalty:9}],
     targets:[...universe.targets,{id:8,...flow,amount:2}]}).projects[0].universes[0];
   const model=buildNetwork(source({targets:table.targets,externalInputs:table.external_inputs,
-    implicitInputs:[flow,{location:space,flow:item}]}));
+    implicitInputs:unpricedSources([flow,{location:space,flow:item}],table.external_inputs)}));
   const inputs=model.nodes.filter(n=>n.kind==='external');
   assert.equal(inputs.length,2);
   assert.equal(inputs.find(n=>n.location.kind==='planet').implicit,false);

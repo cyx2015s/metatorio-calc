@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SETTINGS_CATALOG } from '../src/lib/runtime/bindings.ts';
 import { DEFAULT_ORBITAL_TRANSPORT_COSTS, effectiveProject, scopeDocument, settingLabels, planningToggles, toggleSetting } from '../src/lib/runtime/project-settings.ts';
-import { sameImplicitSources } from '../src/lib/mechanics/factory-signature.ts';
+import { inventoryKey } from '../src/lib/mechanics/sources.ts';
 import { scopeKey, solveVersions } from '../src/lib/runtime/solve-versions.ts';
 
 test('the registered toggles retain their typed messages and project projections', () => {
@@ -111,7 +111,8 @@ test('a local unlimited candidate set masks later project limits in both factory
 
 test('inherited productivity and local surface-condition policy change production, not natural source identities', () => {
   const project = fixture(local);
-  const unchanged = next => [2,3].map(id => sameImplicitSources(project,next,id));
+  const unchanged = next => [2,3].map(factory =>
+    inventoryKey(project,{factory},'old') === inventoryKey(next,{factory},'new'));
   const display = structuredClone(project);
   display.inspection_settings = { 'demo.layout@1': 'null' };
   display.factories[0].inspection_settings = { 'demo.layout@1': 'false' };
