@@ -319,8 +319,8 @@ impl GraphData<'_> {
 /// 依赖图构建的辅助反向表（一次遍历缓存，避免每次查询全量扫描）。
 #[derive(Debug)]
 struct Sources<'a> {
-    /// Extraction and other installed devices can produce the same material.
-    physical_outputs: HashMap<Accessible, Vec<Requirement>>,
+    devices: DeviceOutputs,
+    mined_outputs: HashMap<Accessible, Vec<Requirement>>,
     /// Borrow the resolved recipe entity while compiling. Identical names in
     /// two material groups are different products, even in a single recipe.
     recipes_by_product: HashMap<Accessible, Vec<(&'a str, &'a RecipeComponent)>>,
@@ -518,53 +518,104 @@ impl<'s> Sites<'s> {
     }
 }
 
-/// Bootstrap uses actual ingredients, including a first charge of a catalyst,
-/// just as for a native recipe. A circulating intermediate is not a source.
-/// Only net products unlock downstream technology or placement items.
-/// The steady-state LP still charges only net flows. Accessibility is at
-/// prototype granularity, so one rule can serve multiple outlet grades.
-fn device_outputs(store: &PrototypeStore) -> HashMap<Accessible, Vec<Requirement>> {
-    let mut rules = HashMap::<Accessible, Vec<Requirement>>::new();
-    let sites = std::cell::OnceCell::new();
-    for (_, mode) in crate::Processes::modes(store) {
-        let mut needs = AIndexSet::default();
-        needs.insert(Accessible::Entity(mode.machine.id.clone()));
-        needs.extend(mode.research_node().cloned());
-        if !store.quality_order().is_empty() {
-            needs.extend(mode.grades().map(|q| Accessible::Quality(q.to_owned())));
-        }
-        let mut outputs = AIndexSet::default();
-        for (flow, &rate) in &mode.net {
-            if let Some(node) = Accessible::from_flow(flow) {
-                if rate > 0. {
-                    outputs.insert(node);
-                } else {
-                    needs.insert(node);
-                }
+/// Several products can share a startup rule. Keep the first occurrence of
+/// each alternative per product, even when later modes list ports in a
+/// different order. These indices never replace the physical process keys.
+#[derive(Debug, Default)]
+struct DeviceOutputs {
+    placement: Vec<Requirement>,
+    inputs: Vec<Accessible>,
+    startup: Vec<(usize, Vec<usize>)>,
+    producers: HashMap<Accessible, AIndexSet<usize>>,
+}
+
+impl DeviceOutputs {
+    fn routes(&self, node: &Accessible) -> Vec<Requirement> {
+        let mut any = Vec::new();
+        if let Some(routes) = self.producers.get(node) {
+            for &id in routes {
+                let (machine, inputs) = &self.startup[id];
+                let mut needs = Vec::with_capacity(1 + inputs.len());
+                needs.push(self.placement[*machine].clone());
+                needs.extend(
+                    inputs
+                        .iter()
+                        .map(|&i| Requirement::Node(self.inputs[i].clone())),
+                );
+                any.push(Requirement::All(needs));
             }
         }
-        needs.extend(
-            mode.returns
-                .iter()
-                .filter_map(|(flow, ..)| Accessible::from_flow(flow)),
-        );
-        let mut needs: Vec<_> = needs.into_iter().map(Requirement::Node).collect();
-        let tile = mode.required_tile();
-        if let Some(machine) = store.entity(&mode.machine.id)
-            && (tile.is_some() || crate::planet::BuildSite::constrained(machine))
-        {
-            needs.push(
-                sites
-                    .get_or_init(|| Sites::new(store))
-                    .for_device(machine, tile),
-            );
-        }
-        let route = Requirement::All(needs);
-        for output in outputs {
-            rules.entry(output).or_default().push(route.clone());
-        }
+        any
     }
-    rules
+
+    fn compile(store: &PrototypeStore) -> Self {
+        let mut devices = DeviceOutputs::default();
+        let mut nodes = AIndexSet::default();
+        let mut devices_at_sites = AIndexSet::default();
+        let mut routes = AIndexSet::default();
+        let mut products = Vec::new();
+        for (_, mode) in crate::Processes::modes(store) {
+            // Compare typed prototype identities, independent of port order,
+            // throughput and outlet temperature. Qualities are separate unlocks.
+            let mut needs = Vec::new();
+            let mut index = |node| nodes.insert_full(node).0;
+            needs.extend(mode.research_node().cloned().map(&mut index));
+            if !store.quality_order().is_empty() {
+                needs.extend(
+                    mode.grades()
+                        .map(|q| index(Accessible::Quality(q.to_owned()))),
+                );
+            }
+            for (flow, &rate) in &mode.net {
+                if let Some(node) = Accessible::from_flow(flow) {
+                    if rate > 0. {
+                        products.push(node);
+                    } else {
+                        needs.push(index(node));
+                    }
+                }
+            }
+            if products.is_empty() {
+                continue;
+            }
+            // Even a net producer needs its first charge. A balanced return
+            // requires the same seed but supplies no downstream product.
+            needs.extend(
+                mode.returns
+                    .iter()
+                    .filter_map(|(flow, ..)| Accessible::from_flow(flow))
+                    .map(index),
+            );
+            needs.sort_unstable();
+            needs.dedup();
+            let (machine, _) =
+                devices_at_sites.insert_full((mode.machine.id.as_str(), mode.required_tile()));
+            let (route, _) = routes.insert_full((machine, needs));
+            for product in products.drain(..) {
+                devices.producers.entry(product).or_default().insert(route);
+            }
+        }
+        // Store compact references, even when every mode needs different
+        // starting materials. Expand only the product being wired by Program.
+        devices.inputs = nodes.into_iter().collect();
+        devices.startup = routes.into_iter().collect();
+        let sites = std::cell::OnceCell::new();
+        for (device, tile) in devices_at_sites {
+            let node = Requirement::Node(Accessible::Entity(device.to_owned()));
+            let gate = if let Some(machine) = store.entity(device)
+                && (tile.is_some() || crate::planet::BuildSite::constrained(machine))
+            {
+                let site = sites
+                    .get_or_init(|| Sites::new(store))
+                    .for_device(machine, tile);
+                Requirement::All(vec![node, site])
+            } else {
+                node
+            };
+            devices.placement.push(gate);
+        }
+        devices
+    }
 }
 
 fn product_node(product: &Product) -> Accessible {
@@ -591,7 +642,7 @@ fn minable_sources(
 
 fn sources(store: &PrototypeStore) -> Sources<'_> {
     let mut recipes_by_product: HashMap<Accessible, Vec<_>> = HashMap::new();
-    let mut physical_outputs = device_outputs(store);
+    let mut mined_outputs = HashMap::<Accessible, Vec<Requirement>>::new();
     let mut spoil_sources: HashMap<String, Vec<String>> = HashMap::new();
     let mut burnt_sources: HashMap<String, Vec<String>> = HashMap::new();
     let mut items_by_place_result: HashMap<String, Vec<String>> = HashMap::new();
@@ -662,7 +713,7 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
             } else {
                 entity
             };
-            physical_outputs.entry(product).or_default().push(route);
+            mined_outputs.entry(product).or_default().push(route);
         }
     }
     for record in store.group(PrototypeGroup::Technology) {
@@ -801,7 +852,8 @@ fn sources(store: &PrototypeStore) -> Sources<'_> {
     }
 
     Sources {
-        physical_outputs,
+        devices: DeviceOutputs::compile(store),
+        mined_outputs,
         recipes_by_product,
         spoil_sources,
         burnt_sources,
@@ -925,7 +977,10 @@ impl Sources<'_> {
     // Recipe grants control unlocks. A route to a material additionally
     // requires all of its ingredients, including a returned catalyst.
     fn material_routes(&self, node: &Accessible) -> Vec<Requirement> {
-        let mut any = self.physical_outputs.get(node).cloned().unwrap_or_default();
+        let mut any = self.devices.routes(node);
+        if let Some(mined) = self.mined_outputs.get(node) {
+            any.extend_from_slice(mined);
+        }
         for &(name, recipe) in self.recipes_by_product.get(node).into_iter().flatten() {
             let inputs = &recipe.ingredients;
             let mut needs = Vec::with_capacity(inputs.len() + 1);
