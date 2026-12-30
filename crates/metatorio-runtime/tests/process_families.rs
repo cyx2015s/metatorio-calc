@@ -89,7 +89,7 @@ impl Mechanism for Sorter {
         ])
     }
 
-    fn expand(&self, _: &PrototypeCatalog, drive: &Drive) -> Result<Process, String> {
+    fn expand(&self, data: &PrototypeCatalog, drive: &Drive) -> Result<Process, String> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let (q, watts) = match drive {
             Drive::Fast => (3., 3e6),
@@ -98,7 +98,12 @@ impl Mechanism for Sorter {
         };
         let mut p = Process {
             required_tile: self.tile.map(str::to_owned),
-            machine: "sorter".into(),
+            machine: if data.entity("sorter-2").is_some() {
+                "sorter-2"
+            } else {
+                "sorter"
+            }
+            .into(),
             watts,
             ports: vec![
                 (item("ore"), -q),
@@ -432,6 +437,19 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         .unwrap();
     assert_eq!(row.machine.unwrap().id, "sorter");
     assert_eq!(row.process.unwrap().id, "fast");
+    // The same extension may choose another host in a different mod set.
+    // An active row must be rebound explicitly, a disabled operating point
+    // must stay excluded without silently rewriting the recorded device.
+    let updated = |rt: &Runtime| {
+        let mut dump = raw();
+        dump["container"]["sorter-2"] = dump["container"]["sorter"].clone();
+        mount(
+            rt.document_for_save(P).unwrap(),
+            installed(Sorter::default(), 3),
+            dump,
+        )
+    };
+    assert!(updated(&rt).auto_plan(P, F).is_err());
     rt.dispatch(AppMessage::edit(
         P,
         F,
@@ -441,16 +459,24 @@ fn editor_changes_only_the_selected_mode_and_distinguishes_disabled_aliases() {
         }),
     ))
     .unwrap();
-    let plan = rt.auto_plan(P, F).unwrap().report.plan.unwrap();
-    close(plan.objective, 12.); // Six quiet lanes, three presses and ore.
-    let rows = rt.state().read_scope(P, F.into()).unwrap();
-    assert_eq!(
-        rows.rows()
-            .filter(|r| r.enabled)
-            .filter_map(|r| r.local().unwrap().process.map(|p| p.id.as_str()))
-            .collect::<Vec<_>>(),
-        ["quiet"]
-    );
+    let mut changed = updated(&rt);
+    for (rt, device) in [(&mut rt, "sorter"), (&mut changed, "sorter-2")] {
+        let plan = rt.auto_plan(P, F).unwrap().report.plan.unwrap();
+        close(plan.objective, 12.); // Six quiet lanes, three presses and ore.
+        let rows = rt.state().read_scope(P, F.into()).unwrap();
+        assert!(!rows.row(0).enabled);
+        assert_eq!(rows.row(0).local().unwrap().machine.unwrap().id, "sorter");
+        assert_eq!(
+            rows.rows()
+                .filter(|r| r.enabled)
+                .filter_map(|r| {
+                    let c = r.local()?;
+                    Some((c.process?.id.as_str(), c.machine?.id.as_str()))
+                })
+                .collect::<Vec<_>>(),
+            [("quiet", device)]
+        );
+    }
 }
 
 #[test]

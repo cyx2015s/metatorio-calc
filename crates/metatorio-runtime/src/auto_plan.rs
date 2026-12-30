@@ -338,6 +338,7 @@ pub(crate) fn prepare_candidates<'a>(
         // preferences can also name grades that have no unlock in this dump.
         let access = ProcessAccess {
             processes,
+            exclusions: &inputs.exclusions,
             // Standalone callers can supply recipe progression separately
             // from equipment availability. A mode unlock is work-specific.
             progression: accessibility.or(options.accessibility.as_ref()),
@@ -388,6 +389,7 @@ pub(crate) fn prepare_candidates<'a>(
 
 struct ProcessAccess<'a> {
     processes: process_filters::Selection<'a>,
+    exclusions: &'a existing::Exclusions<'a>,
     progression: Option<&'a Accessibility>,
     automatic: Vec<String>,
 }
@@ -398,7 +400,10 @@ impl ProcessAccess<'_> {
         key: &metatorio_core::ProcessKey,
         mode: &metatorio_core::process::FrozenProcess,
     ) -> bool {
-        self.processes.allows(key, mode)
+        // A disabled row excludes this stable choice at this site. A mod
+        // switch can change the physical host without changing that key.
+        !self.exclusions.blocks_process(key)
+            && self.processes.allows(key, mode)
             && self
                 .progression
                 .is_none_or(|access| mode.research_met(access))
@@ -514,8 +519,7 @@ fn pick_intake<'a>(
     let major = quality_at(ctx, options.major_quality);
     let rate = |id: &str, grade: &str| {
         let (key, mode) = family.get(id, grade)?;
-        (access.allows(key, mode) && !environment.exclusions.blocks_process(key))
-            .then_some(mode.intake_rate()?)
+        access.allows(key, mode).then_some(mode.intake_rate()?)
     };
     let candidates = family
         .machines()
