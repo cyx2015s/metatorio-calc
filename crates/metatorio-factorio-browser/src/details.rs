@@ -40,16 +40,22 @@ pub fn details(
         name,
     }: Prototype<'_>,
 ) -> Result<Option<PrototypeDetail>, String> {
-    let record = match kind {
-        "item" | "module" => store.get(PrototypeGroup::Item, name),
-        "fluid" => store.get(PrototypeGroup::Fluid, name),
-        "recipe" => store.get(PrototypeGroup::Recipe, name),
-        "technology" => store.get(PrototypeGroup::Technology, name),
-        "planet" => store.get(PrototypeGroup::Planet, name),
-        "surface" => store.get(PrototypeGroup::Surface, name),
-        "quality" => store.get(PrototypeGroup::Quality, name),
-        "tile" => store.get(PrototypeGroup::Tile, name),
-        _ => store.get(PrototypeGroup::Entity, name),
+    // The generated namespace resolves ordinary requests. A UI equipment
+    // alias may only select a real member of that family. Unknown groups
+    // never silently pick a same-named entity.
+    let record = if let Some(group) = PrototypeGroup::named(kind) {
+        store.get(group, name)
+    } else if let Some(family) = metatorio_runtime::prototype::EQUIPMENT
+        .iter()
+        .find(|f| f.catalog == kind)
+    {
+        store.entity(name).filter(|&r| family.accepts(r))
+    } else {
+        metatorio_data::PROTOTYPES
+            .iter()
+            .find(|s| s.name == kind)
+            .and_then(|s| store.get(s.group, name))
+            .filter(|r| r.type_ == kind)
     };
     let Some(record) = record else {
         return Ok(None);

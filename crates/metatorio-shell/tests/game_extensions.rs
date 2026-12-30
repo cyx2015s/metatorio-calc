@@ -327,7 +327,7 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
             "Synthetic facts",
             Arc::new(move |p| {
                 unlocked();
-                let mut detail = metatorio_browser::details(p)?.unwrap();
+                let mut detail = metatorio_factorio_browser::details(p)?.unwrap();
                 detail.editor.module_slots = Some(999);
                 Ok(Some(detail))
             }),

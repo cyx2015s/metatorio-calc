@@ -21,7 +21,7 @@ factorio-lua = ["factorio", "dep:metatorio-factorio-lua"]
 factorio = ["dep:metatorio-runtime"]
 blueprint = ["factorio", "dep:metatorio-blueprint-plugin"]
 network = ["factorio", "dep:metatorio-factorio-network"]
-browser = ["factorio", "dep:metatorio-browser"]
+browser = ["factorio", "dep:metatorio-factorio-browser"]
 recommend = ["factorio", "dep:metatorio-recommend"]
 insights = ["factorio", "dep:metatorio-factorio-insights"]
 # The optional Factorio price provider can run without the equipment
@@ -49,7 +49,7 @@ metatorio-lua = { path = "../metatorio-lua", default-features = false, features 
 metatorio-games.workspace = true
 metatorio-factorio-lua = { path = "../metatorio-factorio-lua", optional = true }
 metatorio-extensions = { workspace = true, optional = true }
-metatorio-browser = { workspace = true, optional = true }
+metatorio-factorio-browser = { workspace = true, optional = true }
 metatorio-recommend = { workspace = true, optional = true }
 metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false, optional = true }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false, optional = true }

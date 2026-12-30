@@ -1,0 +1,18 @@
+[package]
+name = "metatorio-factorio-browser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Optional Factorio prototype details and calculation provider"
+
+[dependencies]
+metatorio-browser.workspace = true
+serde = { version = "1", features = ["derive"] }
+ecs-app.workspace = true
+metatorio-games.workspace = true
+metatorio-core = { path = "../metatorio-core" }
+metatorio-data = { path = "../metatorio-data" }
+metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true

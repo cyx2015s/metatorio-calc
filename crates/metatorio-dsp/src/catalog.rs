@@ -501,11 +501,17 @@ impl Catalog {
     pub fn item_component<T: Send + Sync + 'static>(&self, item: i32) -> Option<&T> {
         self.world.get(*self.items.get(&item)?)
     }
-    pub fn technology(&self, id: i32) -> Result<&Technology, String> {
+    pub fn technology_entity(&self, id: i32) -> Result<Entity, String> {
         self.technologies
             .get(&id)
-            .and_then(|&e| self.world.get(e))
+            .copied()
             .ok_or_else(|| format!("未知科技 {id}"))
+    }
+    pub fn technology(&self, id: i32) -> Result<&Technology, String> {
+        Ok(self
+            .world
+            .get(self.technology_entity(id)?)
+            .expect("technology index"))
     }
     pub fn has_process(&self, id: i32) -> bool {
         self.processes.contains_key(&id)

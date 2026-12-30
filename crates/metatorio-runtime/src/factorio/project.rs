@@ -135,6 +135,13 @@ pub struct Answer<'a, T> {
     result: T,
 }
 
+impl<T> Answer<'_, T> {
+    /// Preview the same records without dropping import notices from the wire result.
+    pub fn result(&self) -> &T {
+        &self.result
+    }
+}
+
 /// File IDs precede session-local collision repair. Locate the exact
 /// object while its file identity is still available. The importer
 /// preserves project and scope order, including for legacy prices.

@@ -1,19 +1,10 @@
 //! A catalog query keeps the original item, process, deposit and research
 //! records. The display projection is optional and never used to plan.
-use crate::{Document, GAME, catalog::*, mechanism::FamilyInfo, report::number};
+use crate::{Document, catalog::*, mechanism::FamilyInfo, report::number};
 use ecs_app::App;
-use metatorio_games::{Capability, Operation, Provider, ReportView, Selected, Service, present};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
-
-#[derive(Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Lookup {
-    /// 按名称片段或编号查找物品、科技、工艺和矿脉
-    #[serde(default)]
-    pub query: String,
-}
+use metatorio_browser::Lookup;
+use metatorio_games::ReportView;
+use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct ItemMatch<'a> {
@@ -41,37 +32,64 @@ pub struct Matches<'a> {
     pub mechanisms: Vec<FamilyInfo>,
 }
 
-pub struct CatalogBrowser;
-impl Capability for CatalogBrowser {
-    const GAME: &'static str = GAME;
-    const ID: &'static str = "catalog";
-    type Provider =
-        dyn for<'a> Fn(&'a Document, Lookup) -> Result<Matches<'a>, String> + Send + Sync;
-}
-impl Operation for CatalogBrowser {
+pub struct Records;
+impl metatorio_browser::Catalog for Records {
     type Document = Document;
-    type Input = Lookup;
-    fn invoke<'a>(
-        doc: &'a Document,
-        selected: Selected<'a, Self>,
-        input: Lookup,
-    ) -> Result<impl metatorio_games::Response + 'a, String> {
-        let results = (selected.provider)(doc, input)?;
-        Ok(present(results, |r| r.view(doc)))
+    type Matches<'a> = Matches<'a>;
+    fn kinds() -> Vec<&'static str> {
+        vec!["item", "recipe", "fractionation", "vein", "technology"]
+    }
+    fn view(doc: &Document, records: &Matches<'_>) -> ReportView {
+        records.view(doc)
     }
 }
 
+pub type CatalogBrowser = metatorio_browser::Browser<Records>;
+
 fn browse(doc: &Document, input: Lookup) -> Result<Matches<'_>, String> {
-    let w = doc.catalog().world();
-    let q = input.query.trim().to_lowercase();
-    let matches = |id: i32, name: &str| {
-        q.is_empty() || id.to_string() == q || name.to_lowercase().contains(&q)
-    };
+    let catalog = doc.catalog();
+    let w = catalog.world();
+    let mut focus = input.search();
+    for (e, r) in w.iter::<Item>() {
+        focus.record(e, "item", &r.id.to_string(), &r.name);
+    }
+    for (e, r) in w.iter::<Recipe>() {
+        focus.record(e, "recipe", &r.id.to_string(), &r.name);
+    }
+    for (e, r) in w.iter::<Fractionation>() {
+        focus.record(e, "fractionation", &r.id.to_string(), &r.name);
+    }
+    for (e, r) in w.iter::<Vein>() {
+        focus.record(e, "vein", &r.id.to_string(), &r.name);
+    }
+    for (e, r) in w.iter::<Technology>() {
+        focus.record(e, "technology", &r.id.to_string(), &r.name);
+    }
+    if focus.has_context() {
+        // These typed references have already been verified at catalog load.
+        let grants = |e| {
+            w.get::<UnlockedBy>(e)
+                .into_iter()
+                .flat_map(|u| &u.0)
+                .map(|&id| catalog.technology_entity(id).expect("checked unlock"))
+        };
+        let item = |id| catalog.item_entity(id).expect("checked item");
+        for (e, r) in w.iter::<Recipe>() {
+            focus.activity(
+                e,
+                r.inputs.iter().chain(&r.outputs).map(|s| item(s.item)),
+                grants(e),
+            );
+        }
+        for (e, r) in w.iter::<Fractionation>() {
+            focus.activity(e, [item(r.feed), item(r.product)], grants(e));
+        }
+        for (e, r) in w.iter::<Vein>() {
+            focus.activity(e, [item(r.product)], std::iter::empty());
+        }
+    }
     let mut items = Vec::new();
-    let mut found = BTreeSet::new();
-    let mut methods = BTreeSet::new();
-    for (e, it) in w.iter::<Item>().filter(|(_, i)| matches(i.id, &i.name)) {
-        found.insert(it.id);
+    for (e, it) in focus.selected(w.iter::<Item>().map(|pair| (pair.0, pair))) {
         let construction = w.get::<BuiltBy>(e).map(|b| b.0.as_slice());
         items.push(ItemMatch {
             item: it,
@@ -88,52 +106,12 @@ fn browse(doc: &Document, input: Lookup) -> Result<Matches<'_>, String> {
             equipment_unlocked: construction.map(|_| doc.context().equipment_unlocked(it.id)),
         });
     }
-    for (_, t) in w
-        .iter::<Technology>()
-        .filter(|(_, t)| matches(t.id, &t.name))
-    {
-        methods.extend(t.unlocks.iter().copied());
-    }
-    let recipes: Vec<_> = w
-        .iter::<Recipe>()
-        .map(|(_, r)| r)
-        .filter(|r| {
-            methods.contains(&r.id)
-                || matches(r.id, &r.name)
-                || r.inputs
-                    .iter()
-                    .chain(&r.outputs)
-                    .any(|s| found.contains(&s.item))
-        })
-        .collect();
-    let fractionation: Vec<_> = w
-        .iter::<Fractionation>()
-        .map(|(_, r)| r)
-        .filter(|r| {
-            methods.contains(&r.id)
-                || matches(r.id, &r.name)
-                || found.contains(&r.feed)
-                || found.contains(&r.product)
-        })
-        .collect();
-    let veins = w
-        .iter::<Vein>()
-        .map(|(_, v)| v)
-        .filter(|v| matches(v.id, &v.name) || found.contains(&v.product))
-        .collect();
-    methods.extend(recipes.iter().map(|r| r.id));
-    methods.extend(fractionation.iter().map(|r| r.id));
-    let technologies = w
-        .iter::<Technology>()
-        .map(|(_, t)| t)
-        .filter(|t| matches(t.id, &t.name) || t.unlocks.iter().any(|id| methods.contains(id)))
-        .collect();
     Ok(Matches {
         items,
-        recipes,
-        fractionation,
-        veins,
-        technologies,
+        recipes: focus.selected(w.iter::<Recipe>()),
+        fractionation: focus.selected(w.iter::<Fractionation>()),
+        veins: focus.selected(w.iter::<Vein>()),
+        technologies: focus.selected(w.iter::<Technology>()),
         mechanisms: doc.mechanisms(),
     })
 }
@@ -260,22 +238,12 @@ impl Matches<'_> {
     }
 }
 
-pub fn service() -> Service {
-    Service::command::<CatalogBrowser>(
-        "原型查询",
-        "按名称或编号查找工艺、设备、矿脉、解锁科技和扩展参数",
-    )
-}
-
 pub fn install(app: &mut App) {
-    app.provide::<Service>(service());
-    app.provide::<Provider>(
-        Provider::new::<CatalogBrowser>(
-            "vanilla",
-            "本地原型",
-            "查询当前加载的原版配套数据",
-            Arc::new(browse),
-        )
-        .preferred(),
+    CatalogBrowser::install(
+        app,
+        "按编号或名称查找物品、工艺、矿脉及解锁条件",
+        "vanilla",
+        "本地原型",
+        browse,
     );
 }

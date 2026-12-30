@@ -54,7 +54,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 metatorio-factorio-network = { path = "../metatorio-factorio-network", default-features = false }
 metatorio-bundle = { workspace = true, features = ["product"] }
-metatorio-browser.workspace = true
+metatorio-factorio-browser.workspace = true
 metatorio-recommend.workspace = true
 metatorio-foundry = { path = "../metatorio-foundry", default-features = false }
 metatorio-factorio-insights = { path = "../metatorio-factorio-insights" }

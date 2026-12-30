@@ -75,6 +75,13 @@ pub trait Operation: Capability + Sized {
     type Document: Document;
     type Input: DeserializeOwned + JsonSchema;
 
+    /// An operation may restrict a string field to its own native names.
+    /// Expose the same constraints checked on invocation. This runs during
+    /// discovery, without opening a game or invoking a provider.
+    fn input_schema() -> Value {
+        schemars::schema_for!(Self::Input).to_value()
+    }
+
     fn invoke<'a>(
         document: &'a Self::Document,
         selected: Selected<'a, Self>,
@@ -240,7 +247,11 @@ impl Service {
         let mut service = Self::new::<C>(label, description);
         service.operation = Some(Handler {
             document: TypeId::of::<C::Document>(),
-            schema: schema::<C::Input>,
+            schema: || {
+                let mut schema = C::input_schema();
+                schema::expose_string_choices(&mut schema);
+                schema
+            },
             edit: None,
             invoke: |document, provider, input, view| {
                 let d = typed::<C::Document>(document)?;

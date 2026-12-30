@@ -94,7 +94,7 @@ fn open(root: &Path) -> Arc<dyn Host> {
     let mut a = App::new()
         .add(loaders::install)
         .add(metatorio_runtime::factorio::install_game)
-        .add(metatorio_browser::install)
+        .add(metatorio_factorio_browser::install)
         .add(metatorio_factorio_insights::equipment)
         .add(metatorio_factorio_insights::profile_trace);
     // Intentionally reversed. A dependency orders columns, not UI panels.

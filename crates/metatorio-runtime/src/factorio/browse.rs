@@ -44,7 +44,55 @@ impl metatorio_games::Operation for Browser {
             kind: &input.kind,
             name: &input.name,
         })?;
-        Ok(document.answer(details))
+        Ok(metatorio_games::present(
+            document.answer(details),
+            |answer| {
+                let mut v = metatorio_games::ReportView::default();
+                let Some(d) = answer.result() else {
+                    v.notes.push("在当前目录中没有匹配的原型".into());
+                    return v;
+                };
+                v.fact("原型类别", &d.kind);
+                v.fact("内部名", &d.name);
+                if !d.localized_name.is_empty() && d.localized_name != d.name {
+                    v.fact("名称", &d.localized_name);
+                }
+                if let Some(n) = d.stack_size {
+                    v.fact("堆叠数量", n);
+                }
+                if let Some(t) = d.energy_required {
+                    v.fact("基础用时（秒）", t);
+                }
+                if let Some(n) = d.crafting_speed {
+                    v.fact("制造速度", n);
+                }
+                if !d.categories.is_empty() {
+                    v.fact("类别", d.categories.join(" / "));
+                }
+                for (title, side) in [("原料", &d.ingredients), ("期望产物", &d.results)] {
+                    v.table(
+                        title,
+                        ["类别", "内部名", "单次", "每秒（速度 1）"],
+                        side,
+                        |r| {
+                            [
+                                r.kind.clone(),
+                                r.name.clone(),
+                                r.amount.to_string(),
+                                r.base_rate.map_or_else(|| "—".into(), |n| n.to_string()),
+                            ]
+                        },
+                    );
+                }
+                if let Some(tech) = &d.calculation.research {
+                    v.fact("单份研究用时（秒）", tech.unit_seconds);
+                    if !tech.prerequisites.is_empty() {
+                        v.fact("前置科技", tech.prerequisites.join("、"));
+                    }
+                }
+                v
+            },
+        ))
     }
 }
 

@@ -12,7 +12,7 @@ default = ["highs", "installation", "tools"]
 installation = []
 tools = ["browser", "editors", "network", "marginals"]
 network = ["dep:metatorio-network"]
-browser = []
+browser = ["dep:metatorio-browser"]
 editors = []
 microlp = ["metatorio-solver/microlp"]
 highs = ["metatorio-solver/highs"]
@@ -21,6 +21,7 @@ clarabel = ["metatorio-solver/clarabel"]
 cli = ["metatorio-games/cli"]
 
 [dependencies]
+metatorio-browser = { workspace = true, optional = true }
 metatorio-insights = { path = "../metatorio-insights", optional = true }
 metatorio-games.workspace = true
 metatorio-network = { path = "../metatorio-network", optional = true }

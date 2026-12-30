@@ -24,7 +24,7 @@ HOST = GUI | SHELL | MCP
 HTTP = {"axum", "reqwest", "hyper", "ureq"}
 LIBRARY = HOST | HTTP | packages("bundle")
 LAYOUT = packages("blueprint blueprint-plugin")
-FACTORIO = LAYOUT | packages("data data-codegen core runtime icons factorio-output factorio-lua extensions factorio-insights browser factorio-network recommend")
+FACTORIO = LAYOUT | packages("data data-codegen core runtime icons factorio-output factorio-lua extensions factorio-insights factorio-browser factorio-network recommend")
 # A facade with no selected solver must not pull in a default backend.
 # In particular the portable profile works without either native toolchain.
 BACKENDS = {"good_lp", "microlp", "clarabel", "highs", "highs-sys", "soplex-rs", "soplex-sys"}
@@ -34,7 +34,7 @@ DSP = packages("dsp dsp-logistics")
 FOUNDRY = packages("foundry foundry-layout")
 ADAPTERS = packages("activity-io lua") | FOUNDRY | DSP
 STANDALONE = SHELL | MCP | FACTORIO | packages("bundle")
-PROVIDERS = LAYOUT | packages("browser factorio-insights factorio-network recommend")
+PROVIDERS = LAYOUT | packages("factorio-browser factorio-insights factorio-network recommend")
 SCRIPTS = packages("lua factorio-lua") | {"mlua", "mlua-sys", "metatorio-extensions/lua"}
 # Webview transports may themselves use HTTP. The independent adapter and
 # window must not install the product services or its update lifecycle.
@@ -72,7 +72,7 @@ CHECKS = [
     ("foundry-layout", "*", LIBRARY | FACTORIO | DSP),
     ("dsp", "*", LIBRARY | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io dsp-logistics")),
     ("dsp-logistics", "*", LIBRARY | FACTORIO | FOUNDRY | SCRIPTS | packages("activity-io")),
-    ("dsp", "", BACKENDS | packages("network insights")),
+    ("dsp", "", BACKENDS | packages("network insights browser")),
     # Network analysis can consume solved production without installing any
     # one game. The physical Factorio handoff does not solve or load files.
     ("insights", "*", LIBRARY | ADAPTERS | FACTORIO | BACKENDS | packages("network forms production")),
@@ -86,8 +86,10 @@ CHECKS = [
     # The product assembles siblings. No algorithm needs another provider
     # to define its inputs, or to supply a convenient configuration default.
     *((name, "*", LIBRARY | ADAPTERS | (PROVIDERS - packages(name)))
-      for name in ("factorio-insights", "factorio-network", "recommend", "browser")),
-    ("browser", None, LIBRARY | BACKENDS),
+      for name in ("factorio-insights", "factorio-network", "recommend", "factorio-browser")),
+    ("factorio-browser", None, LIBRARY | BACKENDS),
+    ("browser", "*", LIBRARY | MATH | ADAPTERS | FACTORIO | packages("network insights forms")),
+    ("bundle", "browser", HOST | HTTP | ADAPTERS | BACKENDS | (PROVIDERS - packages("factorio-browser"))),
     ("factorio-lua", "*", LIBRARY | DEFAULTS | BACKENDS | LAYOUT | packages("forms activity-io extensions icons")),
     ("extensions", None, LIBRARY | DEFAULTS | SCRIPTS | LAYOUT),
     ("extensions", "*", LIBRARY | DEFAULTS | LAYOUT),
