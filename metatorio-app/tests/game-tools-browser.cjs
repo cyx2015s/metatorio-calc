@@ -130,8 +130,8 @@ async function verifyGameTools(browser, url) {
   await mockGameWindow(page);
   await page.goto(url);
   await page.locator('.project-trigger').click();
-  await page.getByRole('button',{name:'游戏工具…'}).click();
-  const dialog = page.getByRole('dialog',{name:'游戏工具'});
+  await page.getByRole('button',{name:'游戏文档…'}).click();
+  const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => dialog.getByRole('button',{name, exact:true});
   const loader = dialog.getByLabel('游戏加载器');
   const operation = dialog.getByLabel('运行功能');

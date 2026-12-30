@@ -32,7 +32,7 @@
     onOpenLoadGame,
     onOpenFontSettings,
     onOpenActivityCatalog,
-    onGameTools,
+    onOpenDocument,
     onMilestones,
     onNewProject,
     onNewFactory,
@@ -60,7 +60,7 @@
     onOpenLoadGame: () => void;
     onOpenFontSettings: () => void;
     onOpenActivityCatalog: () => void;
-    onGameTools: () => void;
+    onOpenDocument: () => void;
     onMilestones: () => void;
     onNewProject: () => void;
     onNewFactory: () => void;
@@ -208,10 +208,16 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 <header class="appbar">
-  <div class="brand" title="切向量化 · 异星工厂产线求解器">
+  <div class="brand" title="切向量化 · 项目工作区">
     <span class="brand-mark">切</span>
     <span class="brand-name">向量化</span>
   </div>
+
+  {#if nativeGames().length}
+    <button class="btn ghost add-document" aria-label="打开游戏文档" title="在新标签打开游戏文档" onclick={() => {closeMenus(); onOpenDocument();}}>
+      ＋<span class="bar-label">文档</span>
+    </button>
+  {/if}
 
   <!-- 项目：切换 / 新建 / 导入 / 保存 / 关闭都收进一个菜单 -->
   <div class="menu-wrap">
@@ -266,8 +272,8 @@
         >外部生产模型…</button>
         {#if nativeGames().length}
           <button title="打开独立游戏文档，运行求解或其他扩展功能"
-            onclick={() => { projectMenuOpen = false; onGameTools(); }}
-          >游戏工具…</button>
+            onclick={() => { projectMenuOpen = false; onOpenDocument(); }}
+          >游戏文档…</button>
         {/if}
         {#if project}
           {@const currentProject = project}
@@ -606,6 +612,8 @@
     border-bottom: 1px solid var(--line);
     box-shadow: var(--shadow-sm);
   }
+
+  .add-document { flex-shrink: 0; padding-inline: 6px; }
 
   .brand {
     display: flex;

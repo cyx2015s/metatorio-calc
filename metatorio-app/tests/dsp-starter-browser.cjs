@@ -80,7 +80,7 @@ async function verifyStarter(browser, url, {standalone = false} = {}) {
   });
   await mockGameWindow(page);
   await page.goto(url);
-  const dialog = page.getByRole('dialog',{name:'游戏工具'});
+  const dialog = page.getByRole('region', {name:'游戏文档'});
   await dialog.getByLabel('游戏加载器').selectOption('dsp',{timeout:60000});
   await dialog.getByRole('radio',{name:'目录 · ' + reader.data_directory}).check();
   await dialog.getByRole('button',{name:'打开示例',exact:true}).click();

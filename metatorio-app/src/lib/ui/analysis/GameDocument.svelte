@@ -1,20 +1,20 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
-  import type { UnlistenFn } from "@tauri-apps/api/event";
-  import { getCurrentWindow } from "@tauri-apps/api/window";
-  import type { GameDocumentEdit, GameQuery, InitialGame, Value } from "$lib/runtime/game-bindings";
+  import { documentTabs, type DocumentTab } from "$lib/runtime/document-tabs.svelte";
+  import type { GameDocumentEdit, GameQuery, Value } from "$lib/runtime/game-bindings";
   import { documents, nativeGames } from "$lib/runtime/documents.svelte";
-  import { createBackdropClose } from "../modal-backdrop";
   import { downloadFile } from "../download";
   import { decodeExtension } from "../input";
   import GameArguments from "./GameArguments.svelte";
   import GameReport from "./GameReport.svelte";
 
-  let { close, initial = null }: { close: () => void; initial?: InitialGame | null } = $props();
+  let { tab }: { tab: DocumentTab } = $props();
+  const tabs = documentTabs();
+  const initial = untrack(() => tab.initial);
+  const close = () => tabs.close(tab);
   const { cancelAnalysis, closeGameDocument, openGameDocument, queryGameDocument, editGameDocument, saveGameDocument } = documents;
-  const backdrop = createBackdropClose(() => leave(close));
   const games = nativeGames();
-  // Launch parameters only initialize this dialog. Neither a retry nor a
+  // Launch parameters only initialize this tab. Neither a retry nor a
   // picker cancellation may overwrite a user's subsequent file selection.
   let gameId = $state(untrack(() => initial?.game ?? games[0]?.id ?? ""));
   const game = $derived(games.find(item => item.id === gameId));
@@ -41,9 +41,6 @@
   let pending = $state(false);
   let proposal = $state.raw<(() => void) | null>(null);
   let proposalText = $state("");
-  let closeGuard: Promise<UnlistenFn> | undefined;
-  let exiting = $state(false);
-  const exitProposal = $derived(proposal === exitWindow);
   let feedback = $state("");
   let copy = $state.raw<Awaited<ReturnType<typeof saveGameDocument>> | null>(null);
   let cancelling = $state(false);
@@ -77,7 +74,7 @@
   }
 
   function leave(action: () => void, dropDocument = true) {
-    if (writing || exiting || proposal) return;
+    if (writing || tabs.exiting || proposal) return;
     if (pending || (dropDocument && ticket?.modified)) {
       proposalText = dropDocument && ticket?.modified
         ? "修改只保留在这个窗口。离开会丢弃当前副本和历史，请先下载需要保留的内容。"
@@ -93,7 +90,7 @@
 
   function release() {
     stop();
-    void unprotectWindow().catch(() => {});
+    void tabs.release(tab).catch(() => {});
     if (ticket) void closeGameDocument(ticket.session).catch(() => {});
     ticket = null;
     openedExample = false;
@@ -101,58 +98,51 @@
     clearResult();
   }
 
-  // Protect the first editable field before exposing it. A read-only
-  // document and the workspace outside this dialog keep their normal close.
-  async function protectWindow() {
-    const guard: Promise<UnlistenFn> = closeGuard ??= getCurrentWindow().onCloseRequested(event => {
-      // Tauri would otherwise call destroy(), bypassing normal close handlers.
+  function keydown(event: KeyboardEvent) {
+    if (event.isComposing || proposal || tabs.confirmingExit || tabs.exiting || event.defaultPrevented) return;
+    if (event.key === "Escape" && !event.repeat) {
       event.preventDefault();
-      if (closeGuard === guard) leave(exitWindow);
-    });
-    try {
-      await guard;
-    } catch (e) {
-      if (closeGuard === guard) closeGuard = undefined;
-      throw new Error("无法启用窗口关闭保护，请重试。" + String(e));
+      leave(close);
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "s") {
+      event.preventDefault();
+      if (ticket && writable && !phase && !pending && !event.repeat) prepareCopy();
+      return;
+    }
+    // Give text inputs their native history and IME behaviour.
+    if (event.target instanceof HTMLElement &&
+      (event.target.isContentEditable || event.target.matches("input, textarea, select"))) return;
+    if (key !== "z" && key !== "y") return;
+    event.preventDefault();
+    if (!ticket || phase || event.repeat) return;
+    const redo = key === "y" || event.shiftKey;
+    if (redo ? ticket.can_redo : ticket.can_undo) {
+      leave(() => write({ kind: redo ? "redo" : "undo" }), false);
     }
   }
 
-  async function unprotectWindow() {
-    const guard = closeGuard;
-    closeGuard = undefined;
-    if (guard) {
-      const unlisten = await guard;
-      await unlisten();
-    }
-  }
-
-  async function exitWindow() {
-    exiting = true;
-    // A late schema read must not subscribe again during the close replay.
-    stop();
-    try {
-      // Replay the normal system request only after our own listener is gone.
-      await unprotectWindow();
-      await getCurrentWindow().close();
-      close();
-    } catch (e) {
-      error = "无法关闭窗口。" + String(e);
-      try { await protectWindow(); }
-      catch (failure) { error += " " + String(failure); }
-    } finally {
-      exiting = false;
-    }
-  }
+  untrack(() => {
+    tab.pane = {
+      get title() { return filename && !openedExample ? filename : game?.label ?? gameId; },
+      get modified() { return pending || !!ticket?.modified; },
+      get busy() { return !!phase; },
+      get writing() { return writing; },
+      get confirming() { return !!proposal; },
+      stop, keydown, showError(message) { error = message; },
+    };
+  });
 
   function acceptLeave() {
     const action = proposal;
     proposal = null;
-    // A rejected window request must leave even the unapplied draft intact.
-    if (action !== exitWindow) forgetForm();
+    forgetForm();
     action?.();
   }
 
-  onDestroy(release);
+  onDestroy(() => { tab.pane = null; release(); });
 
   function chooseOperation(id: string) {
     clearResult();
@@ -220,7 +210,7 @@
     const session = ticket.session;
     const reply = await queryGameDocument(id, session, service.id, provider || null, "{}");
     if (job !== id || ticket?.session !== session) return;
-    await protectWindow();
+    await tabs.protect(tab);
     if (job === id && ticket?.session === session) {
       // Only the form schema enters JS. Native documents and actual edits
       // stay text, including decimal strings and file identifiers.
@@ -234,7 +224,7 @@
     const session = ticket.session;
     void run("writing", async id => {
       // A result can offer an edit before a form has ever been opened.
-      await protectWindow();
+      await tabs.protect(tab);
       if (ticket?.session !== session || job !== id) return;
       const next = await editGameDocument(id, session, edit);
       if (ticket?.session !== session) {
@@ -293,12 +283,12 @@
   }
 </script>
 
-<dialog aria-label="游戏工具" use:show {...backdrop} oncancel={e => { e.preventDefault(); leave(close); }}>
-  <div class="tools" inert={exiting}>
+<section class="document" aria-label="游戏文档">
+  <div class="tools">
     <header>
-      <h2>游戏工具</h2>
-      <span>独立文档{ticket?.modified ? " · 已修改" : editable ? " · 编辑副本" : writable ? " · 可下载副本" : " · 只读"}</span>
-      <button class="btn ghost" aria-label="关闭游戏工具" disabled={writing} onclick={() => leave(close)}>×</button>
+      <h2>{game?.label ?? "游戏文档"}</h2>
+      <span>{pending ? "待应用" : ticket?.modified ? "已修改" : editable ? "可编辑" : writable ? "可下载副本" : "只读"}</span>
+      <button class="btn ghost" aria-label="关闭文档" title="关闭此文档（Esc）" disabled={writing} onclick={() => leave(close)}>×</button>
     </header>
     {#if game?.document}
       <div class="columns">
@@ -483,22 +473,25 @@
     {/if}
   </div>
   {#if proposal}
-    <dialog class="confirm" use:show aria-label={exitProposal ? "确认退出" : "放弃修改"} oncancel={e => { e.preventDefault(); e.stopPropagation(); proposal = null; }}>
-      <h3>{exitProposal ? "放弃修改并关闭窗口？" : "放弃修改？"}</h3>
+    <dialog class="confirm" use:show aria-label="放弃修改" oncancel={e => { e.preventDefault(); e.stopPropagation(); proposal = null; }}>
+      <h3>放弃修改？</h3>
       <p>{proposalText}</p>
       <div class="bar">
         <button class="btn primary" onclick={() => { proposal = null; }}>继续编辑</button>
-        <button class="btn" onclick={acceptLeave}>{exitProposal ? "放弃并退出" : "放弃修改"}</button>
+        <button class="btn" onclick={acceptLeave}>放弃修改</button>
       </div>
     </dialog>
   {/if}
-</dialog>
+</section>
 
 <style>
   dialog { width: min(980px, 94vw); padding: 0; color: var(--text); background: var(--panel);
     border: 1px solid var(--line-strong); border-radius: 12px; }
   dialog::backdrop { background: rgb(0 0 0 / 48%); }
-  .tools { display: flex; flex-direction: column; height: min(740px, 88vh); }
+  .document { height: 100%; min-height: 0; background: var(--panel); }
+  .tools { display: flex; flex-direction: column; height: 100%; }
+  header h2 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  header span { flex-shrink: 0; }
   header, .bar { display: flex; align-items: center; gap: 10px; }
   header { border-bottom: 1px solid var(--line); padding: 12px 18px; }
   header .btn { margin-inline-start: auto; }
@@ -508,10 +501,11 @@
   h4 { margin-top: 14px; }
   p, summary, header span { color: var(--muted); font-size: 13px; line-height: 1.55; }
   summary { cursor: pointer; margin-top: 16px; }
-  .columns { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 2fr) minmax(0, 3fr); }
+  .columns { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(320px, 35vw, 540px) minmax(0, 1fr); }
   .setup, .output { display: flex; flex-direction: column; padding: 18px; gap: 10px;
     min-height: 0; overflow: auto; overflow-wrap: anywhere; }
   .setup { border-right: 1px solid var(--line); }
+  .setup > *, .output > * { flex-shrink: 0; }
   .output { background: var(--panel-elev); }
   .bar { flex-wrap: wrap; justify-content: space-between; }
   .open button { flex: 1 0 auto; }
@@ -527,7 +521,6 @@
   dialog.confirm { width: min(410px, 84vw); padding: 20px; }
   .confirm p { margin: 10px 0 16px; color: var(--text); }
   .confirm .bar { justify-content: end; }
-  .bar h3 { margin: 0; }
   label { display: grid; gap: 5px; font-weight: 500; font-size: 13px; }
   textarea, select { width: 100%; min-width: 0; box-sizing: border-box; }
   textarea { font: 12px/1.55 var(--mono); resize: vertical; color: var(--text); background: var(--input-bg);

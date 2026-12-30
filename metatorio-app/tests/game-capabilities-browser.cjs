@@ -77,7 +77,7 @@ async function verifyIndependentGame(browser, url, standalone) {
   const first = standalone ? 'game_capabilities' : 'workspace_mounted';
   assert.deepEqual(await page.evaluate(() => window.gameCalls), [first]);
   await page.getByRole('button', {name:'重试连接'}).click();
-  const dialog = page.getByRole('dialog', {name:'游戏工具'});
+  const dialog = page.getByRole('region', {name:'游戏文档'});
   await dialog.waitFor();
   assert.equal(await dialog.getByLabel('游戏加载器').inputValue(), 'cards');
   await dialog.getByText('原始 卡片.json', {exact:true}).waitFor();
@@ -86,17 +86,26 @@ async function verifyIndependentGame(browser, url, standalone) {
   const name = dialog.getByLabel('名称', {exact:true});
   assert.equal(await name.inputValue(), '星空');
   await name.fill('星河');
+  // A hidden editor still owns an unapplied draft and must be consulted
+  // on native close. Opening another loader does not re-open the first.
+  const tabs = page.getByRole('navigation', {name:'已打开的文档'});
+  await tabs.getByRole('button', {name:/打开文档/}).click();
+  assert.equal(await dialog.getByLabel('游戏加载器').inputValue(), 'other');
+  await dialog.getByLabel('或粘贴游戏文档').fill('second document');
   await page.evaluate(() => window.gameWindow.request());
   const exit = page.getByRole('dialog', {name:'确认退出'});
+  await exit.getByText('原始 卡片.json', {exact:true}).waitFor();
   await exit.getByRole('button', {name:'继续编辑'}).click();
+  assert.equal(await dialog.getByLabel('或粘贴游戏文档').inputValue(), 'second document');
+  await dialog.getByRole('button', {name:'关闭文档'}).click();
   assert.equal(await name.inputValue(), '星河');
-  await dialog.getByRole('button', {name:'关闭游戏工具'}).click();
+  await dialog.getByRole('button', {name:'关闭文档'}).click();
   // A system request cannot turn an existing modal discard into an exit.
   await page.evaluate(() => window.gameWindow.request());
   await page.getByRole('button', {name:'放弃修改', exact:true}).click();
   await dialog.waitFor({state:'detached'});
   await page.waitForFunction(() => window.gameWindow.events.includes('unlisten'));
-  await page.getByRole('button', {name:'打开游戏工具'}).click();
+  await page.getByRole('button', {name:'打开游戏文档'}).click();
   await dialog.waitFor();
   assert.equal(await dialog.getByLabel('或粘贴游戏文档').inputValue(), '');
   assert.equal(await dialog.getByLabel('游戏加载器').inputValue(), 'other');
@@ -172,7 +181,7 @@ async function verifyDocumentWriters(browser, url) {
   });
   await mockGameWindow(page);
   await page.goto(url);
-  const dialog = page.getByRole('dialog', {name:'游戏工具'});
+  const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => dialog.getByRole('button', {name, exact:true});
   const expected = [];
   for (const id of ['plain','disabled']) {
@@ -263,7 +272,7 @@ async function verifyGameReport(browser, url) {
   }, {raw,literal});
   await mockGameWindow(page);
   await page.goto(url);
-  const dialog = page.getByRole('dialog',{name:'游戏工具'});
+  const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => dialog.getByRole('button',{name,exact:true});
   const report = dialog.getByRole('region',{name:'结果概览'});
   const textarea = dialog.getByLabel('原始运行结果');
@@ -352,7 +361,7 @@ async function verifyDocumentSources(browser, url) {
   },example);
   await mockGameWindow(page);
   await page.goto(url);
-  const dialog = page.getByRole('dialog',{name:'游戏工具'});
+  const dialog = page.getByRole('region', {name:'游戏文档'});
   const button = name => dialog.getByRole('button',{name,exact:true});
   const folder = dialog.getByRole('radio',{name:'目录 · 本机数据目录'});
   await dialog.getByLabel('选择原生文档').setInputFiles({
@@ -504,8 +513,8 @@ async function verifyMissingEditorBridge(browser, url) {
   await page.locator('.solve-panel .cost-value').waitFor();
   assert.equal(await page.getByRole('button',{name:/^生成蓝图/}).count(), 0);
   await page.locator('.project-trigger').click();
-  await page.getByRole('button',{name:'游戏工具…'}).click();
-  const tools = page.getByRole('dialog',{name:'游戏工具'});
+  await page.getByRole('button',{name:'游戏文档…'}).click();
+  const tools = page.getByRole('region', {name:'游戏文档'});
   await tools.getByLabel('或粘贴游戏文档').fill('{}');
   await tools.getByRole('button',{name:'打开文档'}).click();
   await tools.getByLabel('运行功能').selectOption('blueprint');
@@ -513,6 +522,11 @@ async function verifyMissingEditorBridge(browser, url) {
   await tools.getByRole('button',{name:'运行独立布局'}).click();
   const answer = await tools.getByLabel('原始运行结果').inputValue();
   assert.equal(JSON.parse(answer).result,'standalone');
+  const tabs = page.getByRole('navigation', {name:'已打开的文档'});
+  await tabs.getByRole('button', {name:'项目工作区'}).click();
+  await page.locator('.solve-panel .cost-value').waitFor();
+  await tabs.getByRole('button', {name:'Factorio'}).click();
+  assert.equal(await tools.getByLabel('原始运行结果').inputValue(), answer);
   assert.deepEqual(errors,[]);
   await page.close();
 }

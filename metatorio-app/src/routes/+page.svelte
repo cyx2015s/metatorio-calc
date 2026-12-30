@@ -26,7 +26,7 @@
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
   import AnalysisModal from "$lib/ui/analysis/AnalysisModal.svelte";
   import MachineReviewDialog, { type ReviewOwner } from "$lib/ui/MachineReviewDialog.svelte";
-  import GameTools from "$lib/ui/analysis/GameTools.svelte";
+  import { documentTabs } from "$lib/runtime/document-tabs.svelte";
   import ActivityCatalog from "$lib/ui/analysis/ActivityCatalog.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
@@ -326,7 +326,7 @@
     reviewOwner = { project: project.id, target, label: `${project.name} / ${kind} · ${selected.name}` };
   }
   let activityCatalogOpen = $state(false);
-  let gameToolsOpen = $state(false);
+  const tabs = documentTabs();
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   const solve = $derived(runtime.solve);
@@ -1010,7 +1010,6 @@
         blueprintOpen ||
         analysisOpen !== null ||
         reviewOwner ||
-        gameToolsOpen ||
         activityCatalogOpen ||
         selector ||
         flowSelector ||
@@ -1032,7 +1031,7 @@
   /** 全局快捷键：Ctrl/Cmd+K 命令面板；Ctrl/Cmd+S 保存；Ctrl/Cmd+F 或 / 搜索聚焦；
    *  [ / ] 折展左右栏；Ctrl/Cmd+Z 撤销；Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做。 */
   function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (event.isComposing) return;
+    if (tabs.current || tabs.confirmingExit || tabs.exiting || event.isComposing) return;
     if (event.key === "Escape" && mechMenuOpen) {
       closeMenus();
       return;
@@ -1048,8 +1047,8 @@
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
 
-    // Never send project shortcuts behind an independent file or a pending review.
-    if (gameToolsOpen || activityCatalogOpen || reviewOwner || confirmState) {
+    // Never send project shortcuts behind a pending review.
+    if (activityCatalogOpen || reviewOwner || confirmState) {
       const history = (reviewOwner || confirmState) && (key === "y" || key === "z");
       if (mod && (key === "s" || key === "k" || history)) event.preventDefault();
       return;
@@ -1175,7 +1174,7 @@
     onOpenLoadGame={() => (loadGameOpen = true)}
     onOpenFontSettings={() => (fontSettingsOpen = true)}
     onOpenActivityCatalog={() => (activityCatalogOpen = true)}
-    onGameTools={() => (gameToolsOpen = true)}
+    onOpenDocument={() => tabs.add()}
     onNewProject={() => (newProjectOpen = true)}
     onNewFactory={() => promptNewFactory("factory")}
     onNewUniverse={() => promptNewFactory("universe")}
@@ -1655,10 +1654,6 @@
   {/await}
 {/if}
 
-{#if gameToolsOpen}
-  <GameTools close={() => (gameToolsOpen = false)} />
-{/if}
-
 {#if activityCatalogOpen}
   <ActivityCatalog close={() => (activityCatalogOpen = false)} />
 {/if}
@@ -1768,7 +1763,7 @@
   .app {
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    height: 100%;
     overflow: hidden;
     background: var(--bg);
   }
