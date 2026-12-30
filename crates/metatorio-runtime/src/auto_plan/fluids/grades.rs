@@ -4,27 +4,47 @@ use super::*;
 /// Use the signed, net operating column. A circulating port cannot
 /// seed the temperature search. A sink may request work at an otherwise
 /// unlisted point or interval boundary, but supplies no heat or material.
-fn ports(
-    ctx: &Context<'_>,
-    grades: &mut Grades,
-    mut controls: Option<&mut Grades>,
-    m: &LocalActivity,
-) {
-    if let Some(col) = metatorio_core::expand::expand_one((), m.components(), ctx) {
-        for (key, amount) in col.flow {
-            if amount > 0. {
-                include_grade(grades, &key);
-            } else if amount < 0.
-                && let Some(requested) = controls.as_deref_mut()
-                && let DualVar::Fluid { name, temperature } = key
-            {
-                requested.entry(name).or_default().extend(temperature);
+fn observe_net(grades: &mut Grades, mut controls: Option<&mut Grades>, net: &metatorio_core::Flow) {
+    for (key, &amount) in net {
+        let DualVar::Fluid { name, temperature } = key else {
+            continue;
+        };
+        // Many settings can share one temperature. Only allocate a fluid
+        // name when a previously unseen point needs to be recorded.
+        if amount > 0.
+            && grades
+                .get(name)
+                .is_none_or(|points| !points.contains(&temperature[0]))
+        {
+            include_grade(grades, key);
+        } else if amount < 0.
+            && let Some(requested) = controls.as_deref_mut()
+        {
+            if let Some(points) = requested.get_mut(name) {
+                points.extend(*temperature);
+            } else {
+                requested.insert(name.clone(), BTreeSet::from(*temperature));
             }
         }
     }
 }
 
+fn ports(ctx: &Context<'_>, grades: &mut Grades, controls: Option<&mut Grades>, m: &LocalActivity) {
+    if let Some(col) = metatorio_core::expand::expand_one((), m.components(), ctx) {
+        observe_net(grades, controls, &col.flow);
+    }
+}
+
 impl LocalInputs<'_> {
+    /// An eligible frozen point has all its fluid ports already. Its
+    /// site-dependent heating load cannot introduce a fluid temperature.
+    pub(in crate::auto_plan) fn observe_process(
+        &mut self,
+        mode: &metatorio_core::process::FrozenProcess,
+    ) {
+        observe_net(&mut self.grades, Some(&mut self.requested), mode.net());
+    }
+
     /// This test must precede slot enumeration *and* construction of any
     /// exact representatives. The fuel pass also visits non-recipe families
     /// which may have more physical ranks than the final quote index can hold.

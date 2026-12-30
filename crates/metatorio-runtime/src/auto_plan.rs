@@ -303,7 +303,7 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
     accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
     source: candidates::Source<'a>,
-    defer: impl FnMut(OperatingPoint<'s>) -> bool,
+    mut defer: impl FnMut(OperatingPoint<'s>) -> bool,
 ) -> Result<Prepared<'a>, String> {
     let candidates::Source {
         providers,
@@ -346,7 +346,6 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
         // preferences can also name grades that have no unlock in this dump.
         let access = ProcessAccess {
             processes,
-            exclusions: &inputs.exclusions,
             // Standalone callers can supply recipe progression separately
             // from equipment availability. A mode unlock is work-specific.
             progression: accessibility.or(options.accessibility.as_ref()),
@@ -354,7 +353,15 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
                 a.is_accessible(&Accessible::Quality(q.to_owned()))
             }),
         };
-        enumerate_processes(store, options, &environment, &access, &mut fixed, defer)?;
+        visit_processes(store, options, &environment, &access, |point| {
+            if quote {
+                // Recipe quotes need the operating point's fluid temperatures,
+                // but never place this device in a candidate model.
+                inputs.observe_process(point.mode);
+            } else if !defer(point) {
+                fixed.push(point.materialize());
+            }
+        })?;
         let disposals =
             enumerate_tiles(store, ctx, options, &mut environment, &access, &mut fixed)?;
         inputs.observe_materials(ctx, &fixed)?;
@@ -397,7 +404,6 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
 
 struct ProcessAccess<'a> {
     processes: process_filters::Selection<'a>,
-    exclusions: &'a existing::Exclusions<'a>,
     progression: Option<&'a Accessibility>,
     automatic: Vec<String>,
 }
@@ -405,12 +411,13 @@ struct ProcessAccess<'a> {
 impl ProcessAccess<'_> {
     fn allows(
         &self,
+        environment: &SurfaceEnvironment,
         key: &metatorio_core::ProcessKey,
         mode: &metatorio_core::process::FrozenProcess,
     ) -> bool {
         // A disabled row excludes this stable choice at this site. A mod
         // switch can change the physical host without changing that key.
-        !self.exclusions.blocks_process(key)
+        !environment.exclusions.blocks_process(key)
             && self.processes.allows(key, mode)
             && self
                 .progression
@@ -437,32 +444,34 @@ impl OperatingPoint<'_> {
 
 /// Finite, scripted device modes. Bind before computing temperature
 /// reachability, including in the recipe-only quoting probe.
-fn enumerate_processes<'s>(
+fn visit_processes<'s>(
     store: &'s PrototypeStore,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     access: &ProcessAccess<'_>,
-    out: &mut Vec<LocalActivity>,
-    mut defer: impl FnMut(OperatingPoint<'s>) -> bool,
+    mut visit: impl FnMut(OperatingPoint<'s>),
 ) -> Result<(), String> {
+    // Only placement and the entity unlock are constant across modes of
+    // the same device on the same tile. Borrow the keys for this site only.
+    let mut available = std::collections::HashMap::new();
     for (key, mode) in metatorio_core::Processes::modes(store) {
+        metatorio_tasks::check_cancelled()?;
         if mode.intake_rate().is_some()
-            || !access.allows(key, mode)
+            || !access.allows(environment, key, mode)
             || !mode
                 .grades()
                 .all(|q| access.automatic.iter().any(|grade| grade == q))
         {
             continue;
         }
-        metatorio_tasks::check_cancelled()?;
-        if store
-            .entity(&mode.machine().id)
-            .is_some_and(|r| entity_available_on(r, mode.required_tile(), options, environment))
-        {
-            let point = OperatingPoint { key, mode };
-            if !defer(point) {
-                out.push(point.materialize());
-            }
+        let machine = mode.machine().id.as_str();
+        let tile = mode.required_tile();
+        if *available.entry((machine, tile)).or_insert_with(|| {
+            store
+                .entity(machine)
+                .is_some_and(|r| entity_available_on(r, tile, options, environment))
+        }) {
+            visit(OperatingPoint { key, mode });
         }
     }
     Ok(())
@@ -545,7 +554,9 @@ fn pick_intake<'a>(
     let major = quality_at(ctx, options.major_quality);
     let rate = |id: &str, grade: &str| {
         let (key, mode) = family.get(id, grade)?;
-        access.allows(key, mode).then_some(mode.intake_rate()?)
+        access
+            .allows(environment, key, mode)
+            .then_some(mode.intake_rate()?)
     };
     let candidates = family
         .machines()

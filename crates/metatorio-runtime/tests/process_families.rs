@@ -747,29 +747,38 @@ impl Mechanism for Heater {
     type Choice = String;
     type Output = Process;
     fn generate(&self, _: &PrototypeCatalog) -> Result<Vec<String>, String> {
-        Ok(vec!["vapor".into()])
+        Ok(vec!["vapor".into(), "exchanger".into(), "lake".into()])
     }
-    fn expand(&self, _: &PrototypeCatalog, _: &Self::Choice) -> Result<Process, String> {
+    fn expand(&self, _: &PrototypeCatalog, choice: &Self::Choice) -> Result<Process, String> {
+        let steam = |lo: i32, hi: i32| DualVar::Fluid {
+            name: "steam".into(),
+            temperature: [lo.into(), hi.into()],
+        };
+        let ports = match choice.as_str() {
+            "vapor" => vec![(item("ore"), -1.), (steam(165, 165), 1.)],
+            "exchanger" => vec![
+                (steam(175, 185), -1.),
+                (steam(205, 205), -1.),
+                (steam(205, 205), 1.),
+                (item("plate"), 1.),
+            ],
+            "lake" => vec![(item("ore"), -1.), (steam(215, 215), 1.)],
+            _ => unreachable!(),
+        };
         Ok(Process {
-            required_tile: None,
+            required_tile: (choice == "lake").then(|| "lake".into()),
             machine: "sorter".into(),
             watts: 0.,
-            ports: vec![
-                (item("ore"), -1.),
-                (
-                    DualVar::Fluid {
-                        name: "steam".into(),
-                        temperature: [165.into(), 165.into()],
-                    },
-                    1.,
-                ),
-            ],
+            ports,
         })
     }
 }
 
 fn thermal_press() -> Value {
     let mut data = raw();
+    data["tile"] = json!({"lake":{}, "land":{}});
+    data["planet"]["nauvis"]["map_gen_settings"] =
+        json!({"autoplace_settings":{"tile":{"settings":{"land":{}}}}});
     data["fluid"] =
         json!({"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1kJ"}});
     data["recipe"]["gear"]["ingredients"] = json!([]);
@@ -791,9 +800,7 @@ fn sees_grade(rt: &Runtime) -> bool {
             })
 }
 
-#[test]
-fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
-    let data = thermal_press();
+fn heaters() -> Games {
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(processes::provider(
         "heat",
@@ -802,7 +809,73 @@ fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
         "Steam from ore",
         Heater,
     ));
-    let games = app.try_finish(Games::assemble).unwrap();
+    app.try_finish(Games::assemble).unwrap()
+}
+
+#[test]
+fn recipe_quotes_observe_only_enabled_net_ports_at_the_selected_site() {
+    // Direct purchase keeps the saved base feasible without deploying a
+    // heater. Only the ordinary factory has disabled the 165°C setting.
+    let mut project: ProjectDocument =
+        serde_json::from_value(document()["projects"][0].take()).unwrap();
+    project.planning.preserve_existing_mechanics = true;
+    project.factories[0].external_inputs[0].flow = item("gear");
+    project.universes[0].external_inputs[0].flow.flow = item("gear");
+    project.factories[0].mechanics.push(MechanicEntry {
+        id: MechanicId(10),
+        enabled: false,
+        mechanic: LocalActivity::process(metatorio_core::ProcessMechanic {
+            process: ProcessKey::new("heat", 1, &"vapor".to_owned()).unwrap(),
+            machine: "sorter".into(),
+        }),
+    });
+    let rt = mount(
+        AppDocument::from_projects(vec![project]),
+        heaters(),
+        thermal_press(),
+    );
+    for (scope, site) in [
+        (AnalysisScope::Factory(F), None),
+        (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
+    ] {
+        let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+        let eager = snapshot
+            .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
+            .unwrap();
+        let page = snapshot
+            .recipe_quotes(|_, _| {})
+            .unwrap()
+            .page(0, 64, Some("gear"))
+            .unwrap();
+        for report in [eager, page] {
+            let AnalysisResult::RecipeLoss(prices) = report.result else {
+                panic!()
+            };
+            close(prices.cost, 3.);
+            let has = |t: i32| {
+                let fuel = metatorio_core::Fuel::Fluid {
+                    fluid: "steam".into(),
+                    temperature: Some(t.into()),
+                };
+                prices.recipes.iter().any(|r| {
+                    r.location == site && r.machine.id == "press" && r.fuel.as_ref() == Some(&fuel)
+                })
+            };
+            assert_eq!(has(165), site.is_some(), "disabled heater in {scope:?}");
+            assert!(
+                has(175) && has(185),
+                "missing requested endpoints in {scope:?}"
+            );
+            assert!(!has(205), "recirculation offered as steam in {scope:?}");
+            assert!(!has(215), "lake-only mode offered on dry land in {scope:?}");
+        }
+    }
+}
+
+#[test]
+fn scripted_temperature_unlocks_a_real_downstream_thermal_inlet() {
+    let data = thermal_press();
+    let games = heaters();
     assert!(!sees_grade(&setup(
         document(),
         factorio::bundled(),
