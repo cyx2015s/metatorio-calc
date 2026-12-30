@@ -1,17 +1,42 @@
 import type { LocatedMechanicSolution, MechanicEntry, MechanicSolution } from '../runtime/types';
-import type { ExpandedFlow } from '../mechanic-filter';
+import { exactFlowKey } from '../flow-key.ts';
+import type { ExpandedFlow, RowPreview } from '../mechanic-filter';
 import { locationKey } from './located.ts';
+
+/** Use physical ports for the card, filter, graph and equipment summary.
+ * A return replaces the net coefficient at the activity site, including
+ * exact returns absent from the net. Pollution is a signed indicator: the
+ * fuel allocation adjusts net emissions, not an inventory of pollutants. */
+export function physicalFlows({flows, returns}: RowPreview, location?: MechanicEntry['location']) {
+  if (!flows || !returns?.length) return flows;
+  const replaced = new Set<string>();
+  const result: ExpandedFlow[] = [];
+  for (const [flow, input, output] of returns) {
+    if (typeof flow === 'object' && flow.Pollution) continue;
+    replaced.add(exactFlowKey(flow));
+    result.push({flow, location, amount: input ?? NaN}, {flow, location, amount: output ?? NaN});
+  }
+  if (!replaced.size) return flows;
+  const site = locationKey(location);
+  for (const row of flows) {
+    if (locationKey(row.location ?? location) !== site || !replaced.has(exactFlowKey(row.flow))) {
+      result.push(row);
+    }
+  }
+  return result;
+}
 
 export type MechanicLoad = {
   amount: number;
   cost: number;
   fuel_draws?: MechanicSolution['fuel_draws'];
+  channels?: MechanicSolution['channels'];
 };
 
 export function mechanicLoads(rows: readonly (MechanicSolution | LocatedMechanicSolution)[]) {
   const loads = new Map<number, MechanicLoad>();
-  for (const { mechanic, amount, cost, fuel_draws } of rows) {
-    loads.set(mechanic, { amount: amount ?? NaN, cost: cost ?? NaN, fuel_draws });
+  for (const { mechanic, amount, cost, fuel_draws, channels } of rows) {
+    loads.set(mechanic, { amount: amount ?? NaN, cost: cost ?? NaN, fuel_draws, channels });
   }
   return loads;
 }

@@ -26,10 +26,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
         ]}],
       },
       {id:10, name:'保留停用行', external_inputs:[{id:11, flow:a, penalty:1}],
-        targets:[{id:12, flow:a, amount:3}], mechanics:disabled},
+        targets:[{id:12, flow:a, amount:4}, {id:16, flow:a, amount:-1},
+          {id:17, flow:b, amount:1}, {id:18, flow:b, amount:-1}], mechanics:disabled},
       {id:15, name:'仅限额', budgets:[{metric:'power', min:2, max:null, penalty:null}]},
     ],
-  }]);
+  }], {solve:true});
   await page.addInitScript(() => {
     const api = window.__TAURI_INTERNALS__;
     const invoke = api.invoke, transform = api.transformCallback, callbacks = new Map();
@@ -99,8 +100,12 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
             {mechanic: 1, amount: 1.2, cost: 4, rate: 1.2, scale: 1},
             {mechanic: 2, amount: 0.3, cost: 4, rate: 0.3, scale: 1},
           ],
-          flows: [{flow: f.targets[0].flow, amount: 3}, {flow: 'Electricity', amount: -1200000}],
-        }, {transfers: [{
+          flows: [{flow: f.targets[0].flow, amount: 3}, {flow: f.targets[1].flow, amount: 1},
+            {flow: 'Electricity', amount: -1200000}],
+        }, {boundary:[
+          {role:'order', resource:{flow:f.targets[0].flow, location:null}, direct_target:3, amount:3},
+          {role:'order', resource:{flow:f.targets[1].flow, location:null}, direct_target:1, amount:1},
+        ], transfers: [{
           from: {Fluid: {name:'steam', temperature:[500,500]}},
           to: {Fluid: {name:'steam', temperature:[165,165]}},
           amount: 30, heat: [{FluidHeat:{filter:'steam'}}, 2010000],
@@ -273,9 +278,15 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   const transfer = results.locator('.transfers');
   await transfer.getByText('资源转换 · 1 项').click();
   await transfer.getByText('释放热量 2.01 MW').waitFor();
-  assert.equal(await transfer.locator('.flow-ref').count(), 2);
+  assert.deepEqual(await transfer.locator('[data-flow-kind]').evaluateAll(ports =>
+    ports.map(p => p.dataset.flowKind)), ['Fluid', 'Fluid', 'FluidHeat']);
+  assert.deepEqual(await transfer.locator('.semantic-badge').allTextContents(), ['500℃', '165℃']);
+  await transfer.getByText('1800/min', {exact:true}).waitFor();
   await transfer.getByText('资源转换 · 1 项').click();
-  assert.equal(await results.getByText('净产出 180/min').count(), 1, '普通品质的净产出不能重复归给稀有品质');
+  const orders = results.locator('.target-result');
+  assert.equal(await orders.count(), 2);
+  await orders.filter({hasText:'普通'}).getByText('实交 180/min', {exact:true}).waitFor();
+  await orders.filter({hasText:'稀有'}).getByText('实交 60/min', {exact:true}).waitFor();
   assert.equal(await start.count(), 0);
 
   await page.setViewportSize({width: 534, height: 400});
@@ -339,15 +350,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   assert.equal(await power.inputValue(), '4');
   await picker.selectOption({label: '另一条生产线'});
   await start.getByText('+ 选择物品或流体').waitFor();
-  assert.equal(await picker.inputValue(), 'factory:3');
+  assert.equal(await picker.locator('option:checked').innerText(), '另一条生产线');
   await picker.selectOption({label: '表达式外供'});
-  const publishPurchase = id => page.evaluate(id => {
-    const f = window.__layoutDocument.projects[0].factories.find(f => f.id === id);
-    window.publishSolve({status: 'solved', cost: 3, mechanics: [], flows: []}, {
-      supplies: [{resource: {flow: f.external_inputs[0].flow, location: null}, amount: 3, cost: 3}],
-    }, f.id);
-  }, id);
-  await publishPurchase(4);
+  // Opening these tabs runs the real solver. An expression can select an
+  // entirely purchased product, including a zero delivery of the alternative.
   await nav.getByText('生产结果').click();
   const supplies = results.locator('.transactions');
   await supplies.getByText('实际外供 · 1 项').waitFor();
@@ -355,14 +361,20 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await supplies.getByText('180/min', {exact: true}).waitFor();
   await supplies.getByText('费用 3', {exact: true}).waitFor();
   assert.equal(await results.locator('.transaction').count(), 1);
-  assert.equal(await results.locator('.result-row, .target-result').count(), 0);
+  assert.equal(await results.locator('.result-row').count(), 0);
+  const delivery = (name, amount) => orders.filter({has: page.getByText(name, {exact:true})})
+    .filter({has: page.getByText(`实交 ${amount}/min`, {exact:true})});
+  assert.equal(await orders.count(), 2);
+  await delivery('铁板', 180).getByText('表达式目标').waitFor();
+  await delivery('铁矿石', 0).getByText('表达式目标').waitFor();
   assert.doesNotMatch(await results.innerText(), /完全配平|实际处置/);
   await picker.selectOption({label: '保留停用行'});
-  await publishPurchase(10);
   await nav.getByText('生产结果').click();
   await supplies.getByText('180/min', {exact: true}).waitFor();
-  await results.locator('.target-result').getByText('目标 180/min').waitFor();
-  assert.equal(await results.locator('.target-result').getByText(/净产出/).count(), 0);
+  await delivery('铁板', 180).getByText('直接目标 180/min').waitFor();
+  await delivery('铁矿石', 0).getByText('直接目标 0/min').waitFor();
+  assert.equal(await orders.count(), 2, '合并相同资源，完整保留相抵为零的订单');
+  assert.equal(await results.locator('.result-row').count(), 0);
   await nav.getByText('生产线').click();
   await firstCard.getByText('已停用 · 单位流量').waitFor();
   await details.click();

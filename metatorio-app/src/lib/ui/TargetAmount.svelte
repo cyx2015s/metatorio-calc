@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isEnergyFlow } from "$lib/dual-var";
-  import { networkRate } from "$lib/mechanics/network";
+  import { rateMagnitude } from "$lib/flow-rate";
   import { runtime } from "$lib/runtime/store.svelte";
   import type { FlowTarget } from "$lib/runtime/types";
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
@@ -27,7 +27,7 @@
 
   function format(amount: number | null) {
     if (amount == null || !Number.isFinite(amount)) return "";
-    if (energy) return (amount < 0 ? "-" : "") + networkRate(target.flow, amount, "seconds");
+    if (energy) return (amount < 0 ? "-" : "") + rateMagnitude(target.flow, amount, "seconds");
     return String(Number((amount * rateFactor(scale)).toPrecision(12)));
   }
 

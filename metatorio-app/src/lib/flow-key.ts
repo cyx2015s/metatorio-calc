@@ -1,0 +1,44 @@
+import type { DualVar, Location } from './runtime/types';
+import { locationKey } from './mechanics/located.ts';
+
+/** 稳定的流对象身份键；品质与温度作为可选细化条件。 */
+export function flowObjectKey(flow: DualVar): string {
+  if (typeof flow === 'string') return flow;
+  const [kind, value] = Object.entries(flow)[0];
+  if (kind === 'Item' || kind === 'Entity') return JSON.stringify([kind, (value as {id: string}).id]);
+  if (kind === 'Fluid' || kind === 'Pollution' || kind === 'Custom') return JSON.stringify([kind, (value as {name: string}).name]);
+  if (kind === 'VirtualScience') return JSON.stringify([kind, value]);
+  // DualVar 的类别向量参与流身份。类别相交只决定供需之间能否转换。
+  if (kind === 'ItemFuel' || kind === 'ItemFuelSupply') {
+    const fuel = value as {category: string[]; has_burnt_result?: boolean};
+    return JSON.stringify([kind, fuel.category, !!fuel.has_burnt_result]);
+  }
+  return JSON.stringify(flow);
+}
+
+/** Exact Rust balance identity. A filter may omit a grade or temperature,
+ * but a price, movement, target or graph port never can. */
+export function exactFlowKey(flow: DualVar): string {
+  if (typeof flow === 'string') return flow;
+  if (flow.Item) return JSON.stringify(['Item', flow.Item.id, flow.Item.quality]);
+  if (flow.Entity) return JSON.stringify(['Entity', flow.Entity.id, flow.Entity.quality]);
+  if (flow.Fluid) return JSON.stringify(['Fluid', flow.Fluid.name, flow.Fluid.temperature]);
+  return flowObjectKey(flow);
+}
+
+export function balanceKey(flow: DualVar, location?: Location | null): string {
+  return location ? JSON.stringify([locationKey(location), exactFlowKey(flow)]) : exactFlowKey(flow);
+}
+
+// The two spellings refer to one purchase, but remain distinct heat balances.
+export function sourceFlow(flow: DualVar): DualVar {
+  return flow === 'HeatSupply' ? 'Heat' : flow;
+}
+
+export function purchasePort(flow: DualVar): DualVar {
+  return flow === 'Heat' ? 'HeatSupply' : flow;
+}
+
+export function sourceKey(flow: DualVar, location?: Location) {
+  return balanceKey(sourceFlow(flow), location);
+}

@@ -3,14 +3,14 @@ import type { ModuleConfig, SolarBalance } from '../runtime/types';
 import { installedModules } from './inventory.ts';
 import type { ActiveMechanic } from './bom';
 import { isHeatFlow } from '../dual-var.ts';
-import { locationKey } from './located.ts';
-import { networkRate } from './network.ts';
+import { physicalFlows } from './rates.ts';
+import { balanceKey } from '../flow-key.ts';
+import { rateMagnitude } from '../flow-rate.ts';
 
 export type EnergySummary = ReturnType<typeof summarizeEnergy>;
 
 export function watts(value: number) {
-  const shown = networkRate('Electricity', value, 'seconds');
-  return value && shown === '0 W' ? `${Math.abs(value).toExponential(3)} W` : shown;
+  return rateMagnitude('Electricity', value, 'seconds');
 }
 
 export function signedWatts(value: number) {
@@ -28,7 +28,7 @@ export function summarizeEnergy(rows: readonly ExpandedFlow[]) {
       continue;
     }
     // HeatSupply、Heat 和各 HeatAt 是不同的守恒行。保留原始温度精度。
-    const key = JSON.stringify([locationKey(location), flow]);
+    const key = balanceKey(flow, location);
     const existing = byPort.get(key);
     if (existing) existing.amount += amount;
     else byPort.set(key, {key, location, flow, amount});
@@ -57,13 +57,14 @@ export function summarizePreviews(entries: readonly ActiveMechanic[], previews: 
   let generated = 0, consumed = 0, missing = 0, restricted = 0;
   for (const [i, entry] of entries.entries()) {
     const preview = previews[i];
-    if (!preview?.flows) { missing++; continue; }
+    const ports = preview && physicalFlows(preview, entry.location);
+    if (!preview || !ports) { missing++; continue; }
     if (preview.solar) solar[entry.id] = preview.solar;
     if (preview.reception) restricted++;
     const saved = entry.mechanic.modules;
     if (saved) installed[entry.id] = installedModules(saved, preview.reception);
     let incomplete = false;
-    for (const {flow, amount} of preview.flows) {
+    for (const {flow, amount} of ports) {
       if (flow !== 'Electricity') continue;
       const power = amount * entry.amount;
       if (!Number.isFinite(power)) incomplete = true;

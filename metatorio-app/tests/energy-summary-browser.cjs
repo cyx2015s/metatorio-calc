@@ -11,14 +11,17 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
     const project = window.__layoutDocument.projects[0];
     const planet = name => ({kind:'planet',name});
     const a = planet('nauvis'), b = planet('fulgora');
+    const plate = {Item:{id:'iron-plate',quality:'normal'}};
     const heat = temperature => ({HeatAt:{temperature}});
     const local = (id,location) => ({id, enabled:true, location,
       mechanic:structuredClone(project.factories[0].mechanics[0].mechanic),
     });
-    const u = {id:7,name:'分站供能', strict_source:true,strict_sink:false,
+    const u = {id:7,name:'分站供能', strict_source:false,strict_sink:false,
       mechanics:[local(101,a),local(102,b)],
-      external_inputs:[{id:201,location:b,flow:'Electricity',penalty:1}],
-      targets:[{id:202,location:a,flow:'Electricity',amount:1e6}],target_expressions:[]};
+      external_inputs:[{id:201,location:b,flow:'Electricity',penalty:12e-6},
+        {id:204,location:b,flow:plate,penalty:1}],
+      targets:[{id:202,location:a,flow:'Electricity',amount:1e6},
+        {id:203,location:b,flow:'Electricity',amount:-5e5}],target_expressions:[]};
     project.universes = [u];
     const original = window.__TAURI_INTERNALS__.invoke;
     const net = (location, flow, amount) => ({flow:{location,flow},amount});
@@ -28,10 +31,17 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
           mechanic:row.id,location:row.location,amount:0.5,cost:4,
         })),flows:[
           net(a,'Electricity',1e6),net(b,'Electricity',-1e6),
+          net(a,plate,-1e-20),net(b,plate,2e-20),
           net(a,heat(300),2e6),net(a,heat(300.00001),1e6),net(a,'HeatSupply',-3e6),
         ]},
         report:{
-          supplies:[{resource:{location:b,flow:'Electricity'},amount:1e6,cost:6},
+          boundary:[
+            {role:'order',resource:{location:a,flow:'Electricity'},direct_target:1e6,amount:1e6},
+            {role:'order',resource:{location:b,flow:'Electricity'},direct_target:-5e5,amount:-5e5},
+            {role:'open_input',resource:{location:a,flow:plate},amount:-1e-20},
+            {role:'surplus',resource:{location:b,flow:plate},amount:2e-20},
+          ],
+          supplies:[{resource:{location:b,flow:'Electricity'},amount:5e5,cost:6},
             {resource:{location:a,flow:'Heat'},amount:3e6,cost:7}],
           transfers:[{location:a, from:'HeatSupply',to:heat(500),amount:3e6}],
         },
@@ -55,6 +65,15 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5376)}, async (browser,url)
   await panel.locator('.metrics').getByText('1 MW / 1 MW',{exact:true}).waitFor();
   await panel.getByText('电 2 处 · 热 3 项',{exact:true}).waitFor();
   await panel.locator('.transactions').getByText('费用 6',{exact:true}).waitFor();
+  // Fulgora consumes 1 MW. Half is purchased and half arrives as a negative order.
+  await panel.locator('.transaction').filter({hasText:'fulgora'}).getByText('500 kW',{exact:true}).waitFor();
+  const orders = panel.locator('.target-result');
+  await orders.filter({hasText:'nauvis'}).getByText('实交 1 MW',{exact:true}).waitFor();
+  await orders.filter({hasText:'fulgora'}).getByText('实交 −500 kW',{exact:true}).waitFor();
+  await panel.locator('details').filter({hasText:'开放输入'}).getByText('−6.000e-19/min',{exact:true}).waitFor();
+  await panel.locator('details').filter({hasText:'未处置盈余'}).getByText('1.200e-18/min',{exact:true}).waitFor();
+  await panel.locator('.result-row').getByText('−6.000e-19/min',{exact:true}).waitFor();
+  await panel.locator('.result-row').getByText('+1.200e-18/min',{exact:true}).waitFor();
   await panel.getByText('资源转换 · 1 项',{exact:true}).waitFor();
   await panel.getByRole('tab',{name:/^建筑清单/}).click();
   const bill = panel.locator('.bom-panel');

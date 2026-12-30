@@ -18,8 +18,9 @@
   import { diagnosticFrom } from "$lib/diagnostic";
   import { isEnergyFlow, presentFlow } from "$lib/dual-var";
   import { summarizeEnergy, watts } from "$lib/mechanics/energy-summary";
-  import { locationKey } from "$lib/mechanics/located";
-  import { networkFlowKey, networkRate } from "$lib/mechanics/network";
+  import { balanceKey } from "$lib/flow-key";
+  import { rateMagnitude } from "$lib/flow-rate";
+  import type { BoundaryFlow_Serialize as BoundaryFlow } from "$lib/runtime/bindings";
   import { flowTraceActions, type FlowTraceHandler, type MechanicViewMode } from "$lib/mechanics/workspace";
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
@@ -40,13 +41,11 @@
   import FactoryClusterSummary from "./FactoryClusterSummary.svelte";
   import FlowRef from "./FlowRef.svelte";
   import LocationIcon from "./LocationIcon.svelte";
-  import ResourceTransactions from "./ResourceTransactions.svelte";
+  import ResourceAmounts from "./ResourceAmounts.svelte";
   import ResourceTransfers from "./ResourceTransfers.svelte";
   import QuickMenu from "./QuickMenu.svelte";
 
   interface SolveFlowRow {
-    key: string;
-    flowKey: string;
     flow: DualVar;
     location?: Location;
     amount: number;
@@ -106,7 +105,6 @@
     onDisableStrictSink?: () => void;
   } = $props();
 
-  let showResiduals = $state(false);
   let clusterZoneCount = $state<number | null>(null);
   let clusterProvider = $state<string | null>(null);
   let groupOpen = $state({
@@ -160,52 +158,20 @@
   const bomCount = $derived(buildings.length || activeEntries.length);
   const equipment = $derived(buildings.reduce((sum, row) => sum + row.ceil, 0));
 
-  function isResidualFlow(flow: DualVar, amount: number): boolean {
-    return isEnergyFlow(flow) ? Math.abs(amount) < 1e-3 : Math.abs(amount) < 1e-6;
-  }
-
   function isUtilityFlow(flow: DualVar): boolean {
     return isEnergyFlow(flow) || (typeof flow !== "string" && "Pollution" in flow);
   }
-
-  const rawRows = $derived.by((): SolveFlowRow[] => {
-    const source = (solution?.flows ?? []).map(({ flow, amount }) => {
-      const located = typeof flow === "object" && "location" in flow;
-      return {
-        flow: located ? flow.flow : flow,
-        location: located ? flow.location : undefined,
-        amount: amount ?? NaN,
-      };
-    });
-
-    const seen = new Map<string, number>();
-    const out: SolveFlowRow[] = [];
-    for (const item of source) {
-      if (!Number.isFinite(item.amount) || Math.abs(item.amount) <= 1e-12) continue;
-      const base = `${locationKey(item.location)}|${networkFlowKey(item.flow)}`;
-      const dup = seen.get(base) ?? 0;
-      seen.set(base, dup + 1);
-      out.push({
-        flowKey: base,
-        key: dup === 0 ? base : `${base}#${dup}`,
-        flow: item.flow,
-        location: item.location,
-        amount: item.amount,
-      });
-    }
-    return out;
-  });
 
   const partitionedRows = $derived.by(() => {
     const inputs: SolveFlowRow[] = [];
     const outputs: SolveFlowRow[] = [];
     const utilities: SolveFlowRow[] = [];
-    const residuals: SolveFlowRow[] = [];
-
-    for (const row of rawRows) {
-      if (isResidualFlow(row.flow, row.amount)) {
-        residuals.push(row);
-      } else if (isUtilityFlow(row.flow)) {
+    for (const {flow, amount} of solution?.flows ?? []) {
+      if (amount == null || !Number.isFinite(amount) || amount === 0) continue;
+      const row = typeof flow === "object" && "location" in flow
+        ? {flow: flow.flow, location: flow.location, amount}
+        : {flow, amount};
+      if (isUtilityFlow(row.flow)) {
         utilities.push(row);
       } else if (row.amount < 0) {
         inputs.push(row);
@@ -219,48 +185,35 @@
     inputs.sort(byAbsDesc);
     outputs.sort(byAbsDesc);
     utilities.sort(byAbsDesc);
-    residuals.sort(byAbsDesc);
 
     return {
       inputs,
       outputs,
       utilities,
-      residuals,
       effectiveCount: inputs.length + outputs.length + utilities.length,
     };
   });
 
   const energy = $derived(summarizeEnergy(partitionedRows.utilities));
 
-  // 只对同一地点、品质、温度范围完全一致的流展示净产出，避免误把兼容流当成实测值。
-  const targetRows = $derived.by(() => {
-    const net = new Map<string, number>();
-    for (const row of rawRows) {
-      net.set(row.flowKey, (net.get(row.flowKey) ?? 0) + row.amount);
-    }
-    return targets.map((target) => ({
-      ...target,
-      net: net.get(locationKey(target.location) + "|" + networkFlowKey(target.flow)),
-    }));
+  // 后端按资源结算一次，含目标相抵为零和仅由表达式决定的实交。
+  const boundary = $derived.by(() => {
+    const groups: Record<BoundaryFlow["role"], BoundaryFlow[]> = {order: [], open_input: [], surplus: []};
+    for (const row of solve?.report?.boundary ?? []) groups[row.role].push(row);
+    return groups;
   });
-
-  function signedRate(flow: DualVar, value: number | undefined | null) {
-    if (value == null) return "—";
-    return (value < 0 ? "−" : "") + networkRate(flow, value, timeScale);
-  }
-
 
   const flowGroups = $derived(
     [
       {
         id: "inputs" as const,
-        label: "净消耗与缺口",
+        label: "机制净消耗",
         summary: "",
         rows: partitionedRows.inputs,
       },
       {
         id: "outputs" as const,
-        label: "净产出与盈余",
+        label: "机制净产出",
         summary: "",
         rows: partitionedRows.outputs,
       },
@@ -279,10 +232,10 @@
   }
 </script>
 
-{#snippet flowRow(row: SolveFlowRow, residual = false)}
+{#snippet flowRow(row: SolveFlowRow)}
   {@const info = presentFlow(row.flow, (kind, name) => runtime.localizedName(kind, name))}
-  {@const rate = (row.amount < 0 ? "-" : row.amount > 0 ? "+" : "") + networkRate(row.flow, row.amount, timeScale)}
-  <div class="row-item one-line result-row" class:residual-row={residual}>
+  {@const rate = (row.amount < 0 ? "−" : "+") + rateMagnitude(row.flow, row.amount, timeScale)}
+  <div class="row-item one-line result-row">
     {#if row.location}<LocationIcon location={row.location} size={20} />{/if}
     <button
       type="button"
@@ -308,8 +261,8 @@
       />
       <strong
         class="mono amount"
-        class:amount-pos={!residual && row.amount > 0}
-        class:amount-neg={!residual && row.amount < 0}
+        class:amount-pos={row.amount > 0}
+        class:amount-neg={row.amount < 0}
       >{rate}</strong>
     </button>
     <QuickMenu label={`更多流量操作 · ${info.label}`} actions={() => flowTraceActions(onTraceFlow, row.flow, row.location, canSuggest)} />
@@ -402,7 +355,7 @@
           <span>预计设备</span>
           <strong>{equipment.toLocaleString()} 台</strong>
         </div>
-        <div title="按地点分别统计净供电和净用电，含转换，不含外供与处置。低于 1 mW 的项见极微残差。">
+        <div title="按地点分别统计净供电和净用电，含转换，不含外供与处置。">
           {#if energy.supply && energy.demand}
             <span>净供电 / 净用电</span>
             <strong>{watts(energy.supply)} / {watts(energy.demand)}</strong>
@@ -428,29 +381,12 @@
         </details>
       {/if}
       {#if solve?.report && !error && !busy && !planning}
-        {#if solve.report.supplies?.length}
-          <ResourceTransactions label="实际外供" entries={solve.report.supplies} {timeScale} />
-        {/if}
-        {#if solve.report.disposals?.length}
-          <ResourceTransactions label="实际处置" entries={solve.report.disposals} {timeScale} />
-        {/if}
-      {/if}
-      <ResourceTransfers transfers={!error && !busy && !planning ? solve?.report?.transfers : undefined} {timeScale} />
-      {#if targetRows.length && !error && !busy && !planning}
-        <div class="target-report">
-          {#each targetRows as target (target.id)}
-            <div class="target-result">
-              {#if target.location}<LocationIcon location={target.location} size={18} />{/if}
-              <FlowRef flow={target.flow} size={22} grow showQualifiers={false} />
-              <div class="rates">
-                <span>目标 {signedRate(target.flow, target.amount)}</span>
-                {#if target.net !== undefined}
-                  <strong>净产出 {signedRate(target.flow, target.net)}</strong>
-                {/if}
-              </div>
-            </div>
-          {/each}
-        </div>
+        <ResourceAmounts label="订单实交" entries={boundary.order} {timeScale} />
+        <ResourceAmounts label="实际外供" entries={solve.report.supplies} {timeScale} />
+        <ResourceAmounts label="实际处置" entries={solve.report.disposals} {timeScale} />
+        <ResourceAmounts label="开放输入" entries={boundary.open_input} {timeScale} />
+        <ResourceAmounts label="未处置盈余" entries={boundary.surplus} {timeScale} />
+        <ResourceTransfers transfers={solve.report.transfers} {timeScale} />
       {/if}
       <div class="cost-note" title="包括机制、外供、处置和软预算费用。负费用表示收益。">
         总成本 <span class="mono cost-value">{cost !== 0 && Math.abs(cost) < 0.0005 ? fmt(cost) : cost.toFixed(3)}</span>
@@ -557,40 +493,15 @@
             </button>
             {#if open}
               <div class="rows compact">
-                {#each group.rows as row (row.key)}
+                {#each group.rows as row (balanceKey(row.flow, row.location))}
                   {@render flowRow(row)}
                 {/each}
               </div>
             {/if}
           </div>
         {:else}
-          <div class="empty-hint">
-            {partitionedRows.residuals.length > 0
-              ? `无显著净流（已折叠 ${partitionedRows.residuals.length} 条浮点极微残差）`
-              : "没有显著的机制净流量。"}
-          </div>
+          <div class="empty-hint">没有机制净流量。</div>
         {/each}
-
-        {#if partitionedRows.residuals.length > 0}
-          <div class="residual-wrap">
-            <button
-              type="button"
-              class="residual-toggle"
-              aria-expanded={showResiduals}
-              onclick={() => (showResiduals = !showResiduals)}
-            >
-              <span>{showResiduals ? "隐藏极微残差" : "显示极微残差"} ({partitionedRows.residuals.length})</span>
-              <span class="residual-note">能量 &lt;1mW · 物料 &lt;1μ/s</span>
-            </button>
-            {#if showResiduals}
-              <div class="rows compact residual-list">
-                {#each partitionedRows.residuals as row (row.key)}
-                  {@render flowRow(row, true)}
-                {/each}
-              </div>
-            {/if}
-          </div>
-        {/if}
       </div>
     {/if}
   {:else if planning || busy}
@@ -700,39 +611,18 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
-  .target-report {
-    border-top: 1px solid var(--line);
-    max-height: 168px;
-    overflow-y: auto;
-  }
-  .target-result, .cost-note {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 5px;
-    font-size: 12px;
-    padding-block: 6px;
-    border-bottom: 1px solid var(--line);
-  }
-  .rates {
-    display: grid;
-    margin-left: auto;
-    text-align: right;
-    color: var(--muted);
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    overflow-wrap: anywhere;
-  }
-  .rates strong { color: var(--text); font-size: 12px; }
   .cost-note, .empty-hint {
     font-size: 12px;
     color: var(--muted);
     line-height: 1.55;
   }
   .cost-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
     justify-content: space-between;
     padding-block: 4px 0;
-    border: 0;
     overflow-wrap: anywhere;
   }
   .solve-tabs {
@@ -896,9 +786,6 @@
   .result-row:hover {
     background: var(--card-hover);
   }
-  .residual-row {
-    opacity: 0.72;
-  }
   .amount {
     font-size: 12px;
     font-weight: 600;
@@ -907,39 +794,6 @@
   }
   .amount-pos { color: var(--ok); }
   .amount-neg { color: var(--text); }
-  .residual-wrap {
-    margin-top: 2px;
-    padding-top: 6px;
-    border-top: 1px dashed var(--line);
-  }
-  .residual-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    width: 100%;
-    padding: 4px 6px;
-    color: var(--muted);
-    background: var(--panel-elev);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    cursor: pointer;
-    transition: color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
-      border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
-  }
-  .residual-toggle:hover {
-    color: var(--text);
-    border-color: var(--line-strong);
-  }
-  .residual-note {
-    color: var(--faint);
-    font-size: 11px;
-    font-family: var(--mono);
-  }
-  .residual-list {
-    margin-top: 6px;
-  }
   .err-box {
     margin-top: 12px;
     padding: 10px 12px;
