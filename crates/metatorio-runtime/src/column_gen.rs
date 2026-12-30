@@ -311,7 +311,11 @@ pub(crate) fn solve_factory_columns(
         snapshot.resolve_accessibility(),
         source,
         &mut pricing::EffectCache::default(),
-        price_emissions,
+        pricing::Site {
+            budgets,
+            location: None,
+            price_emissions,
+        },
     )
     .map_err(Failure::pricing)?;
     if let Some(reason) = unavailable {
@@ -454,10 +458,10 @@ pub(crate) fn solve_factory_columns(
     }
 }
 
-struct LocationPricing {
+struct LocationPricing<'s> {
     location: metatorio_core::Location,
     game: metatorio_core::GameState,
-    groups: Vec<PricingGroup>,
+    groups: Vec<PricingGroup<'s>>,
     /// Start in the shared budget matrix, populated after any pruning.
     first_group: usize,
 }
@@ -717,7 +721,11 @@ pub(crate) fn plan_universe_selected(
                 accessibility,
                 local,
                 &mut cache,
-                price_emissions(location),
+                pricing::Site {
+                    budgets,
+                    location: Some(location),
+                    price_emissions: price_emissions(location),
+                },
             )
             .map_err(Failure::pricing)?
         };

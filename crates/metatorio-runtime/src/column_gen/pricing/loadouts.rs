@@ -92,18 +92,29 @@ impl EffectCache {
     }
 }
 
-impl PricingGroup {
+impl PricingGroup<'_> {
     /// Cached rows have dense indices. A replay group's seed is indexed zero
     /// as usual, its remaining indices are the original physical ordinals.
     /// No Vec, mask or table is indexed by a potentially huge replay ordinal.
-    pub(super) fn visit_loadouts(
+    pub(super) fn visit_choices(
         &self,
         scalar_ctx: Option<&Context>,
         include_added: bool,
         cancelled: impl Fn() -> bool,
         mut visit: impl FnMut(usize, bool, Option<Effect>, Option<Load<'_>>),
     ) {
-        for (idx, combo) in self.combos.iter().enumerate() {
+        let Some(data) = self.loadouts() else {
+            for (idx, &added) in self.added.iter().enumerate() {
+                if idx % 256 == 0 && cancelled() {
+                    return;
+                }
+                if include_added || !added {
+                    visit(idx, added, None, None);
+                }
+            }
+            return;
+        };
+        for (idx, combo) in data.combos.iter().enumerate() {
             if idx % 256 == 0 && cancelled() {
                 return;
             }
@@ -111,7 +122,7 @@ impl PricingGroup {
                 visit(idx, self.added[idx], Some(combo.effective), None);
             }
         }
-        let Some(replay) = &self.replay else { return };
+        let Some(replay) = &data.replay else { return };
         let operation = scalar_ctx.and_then(|ctx| {
             let id = self.recipe()?;
             Some(Operation::Recipe {
@@ -130,11 +141,11 @@ impl PricingGroup {
         } else {
             &[]
         };
-        self.slots.visit(modules, |ordinal, load| {
+        data.slots.visit(modules, |ordinal, load| {
             if ordinal % 256 == 0 && cancelled() {
                 return false;
             }
-            if ordinal <= self.combos[0].ordinal {
+            if ordinal <= data.combos[0].ordinal {
                 return true;
             }
             let added = !replay.added.is_empty() && replay.added.contains(&ordinal);
@@ -142,7 +153,7 @@ impl PricingGroup {
                 || replay
                     .excluded
                     .iter()
-                    .any(|m| load.matches(&self.allowed_modules, m))
+                    .any(|m| load.matches(&data.allowed_modules, m))
             {
                 return true;
             }

@@ -10,6 +10,8 @@ mod order;
 mod planner;
 #[path = "../../../example/extensions/plating/provider.rs"]
 mod plating;
+#[path = "../../../example/extensions/plating/pricing.rs"]
+mod policy;
 
 use ecs_app::App;
 use metatorio_core::{
@@ -17,22 +19,28 @@ use metatorio_core::{
     expand::port_flows_components,
 };
 use metatorio_data::store::PrototypeStore;
-use metatorio_games::{Games, Provider};
+use metatorio_games::{Games, Preference, Provider};
 use metatorio_runtime::{
     AppDocument, AppMessage, BudgetEdit, Diagnostic, ExternalInputId, LpSolver, MechanicId,
-    MechanicListAction, Runtime, ScopeAction, ScopedSolution, SolveStatus, TargetId,
+    MechanicListAction, Runtime, RuntimeError, ScopeAction, ScopedSolution, SolveStatus, TargetId,
     UniverseSolveStatus,
     analysis::{AnalysisScope, Budget, Indicator},
+    column_gen::{Algorithm, Decision, Expanded, Pricing, Round, Scan},
     factorio,
     solve::{FailureReason, PlanMethod},
 };
 use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::json;
+use std::sync::Arc;
 
 const SCOPES: [AnalysisScope; 2] = [AnalysisScope::Factory(F), AnalysisScope::Universe(U)];
 
 fn install(provider: Provider, mode: PlanMode) -> Runtime {
+    mount(order(), provider, mode)
+}
+
+fn order() -> AppDocument {
     let mut project = order::project(
         "plating",
         [(
@@ -79,10 +87,19 @@ fn install(provider: Provider, mode: PlanMode) -> Runtime {
     project.universes[0].strict_sink = true;
     project.universes[0].budgets = budgets;
 
-    mount(AppDocument::from_projects(vec![project]), provider, mode)
+    AppDocument::from_projects(vec![project])
 }
 
 fn mount(doc: AppDocument, provider: Provider, mode: PlanMode) -> Runtime {
+    with_pricing(doc, provider, mode, None)
+}
+
+fn with_pricing(
+    doc: AppDocument,
+    provider: Provider,
+    mode: PlanMode,
+    policy: Option<(&str, Provider)>,
+) -> Runtime {
     let data = json!({
         "planet": {"nauvis": {"surface_properties": {"pressure": 1}}},
         "surface": {"space-platform": {"surface_properties": {"pressure": 0}}},
@@ -95,9 +112,18 @@ fn mount(doc: AppDocument, provider: Provider, mode: PlanMode) -> Runtime {
     });
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(provider);
+    let choice = policy.map(|(id, provider)| {
+        app.provide::<Provider>(provider);
+        id
+    });
+    let mut games = app.try_finish(Games::assemble).unwrap();
+    if let Some(id) = choice {
+        games
+            .set_preference("factorio", "pricing", Preference::Provider(id.into()))
+            .unwrap();
+    }
     let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_games(app.try_finish(Games::assemble).unwrap())
-        .unwrap();
+    rt.install_games(games).unwrap();
     mode.install(&mut rt);
     let store = PrototypeStore::load_with(&data, |b| rt.catalog_passes().attach(b)).unwrap();
     rt.install_context("plating".into(), store).unwrap();
@@ -333,7 +359,9 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
     // assign 1/4 to rack 0, 3/4 to rack 512. Increasing the quota by one
     // moves cost from four to three per unit. No derived recipe is needed.
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
-        let mut rt = install(plating::provider(4..=4, [512, 0]), mode);
+        // Start with a strictly worse unmetered witness. An optimal plan
+        // still needs the other unmetered rack when the quota is binding.
+        let mut rt = install(plating::provider(4..=4, [1024, 0, 512]), mode);
         let save = |rt: &Runtime| serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
         let unmetered = save(&rt);
         for scope in SCOPES {
@@ -376,7 +404,11 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
             close(plan.objective, 3.75);
             close(solution.report().budgets[2].value, 0.25);
         }
-        let mut restored = mount(load(&save(&rt)), plating::provider(4..=4, [0, 512]), mode);
+        let mut restored = mount(
+            load(&save(&rt)),
+            plating::provider(4..=4, [0, 512, 1024]),
+            mode,
+        );
         for scope in SCOPES {
             let prices = restored
                 .analysis_snapshot(P, scope)
@@ -395,6 +427,165 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
             let new = restored.auto_plan_scope(P, scope).unwrap();
             close(new.report().plan.as_ref().unwrap().objective, 3.5);
             close(new.report().budgets[2].value, 0.5);
+        }
+    }
+}
+
+#[test]
+fn the_small_nonzero_demand_above_a_device_allowance_survives_late_admission() {
+    use metatorio_runtime::analysis::{LinearIndicator, LinearTerm, Measure};
+    // The rated bath is the only feasible point. Its demand after the
+    // allowance is tiny. The initial 3/4-speed point exceeds it by 1/16 MW.
+    let excess = 2f64.powi(-31);
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = install(plating::provider(3..=4, [0]), mode);
+        for scope in SCOPES {
+            let term = |measure, factor| LinearTerm {
+                location: (scope == U.into()).then(|| Location::planet("nauvis")),
+                measure,
+                factor,
+            };
+            let net = LinearIndicator {
+                version: 1,
+                id: "plating:excess".into(),
+                label: "Demand above the per-bath allowance".into(),
+                unit: "MW".into(),
+                assumptions: vec![],
+                terms: vec![
+                    term(Measure::NetInput(DualVar::Electricity), 1.),
+                    term(Measure::Machine(plating::BATH.into()), -(1. - excess)),
+                ],
+            };
+            rt.dispatch(limits(&rt, scope, |rows| {
+                rows.push(Budget {
+                    metric: Indicator::Linear(Box::new(net)),
+                    min: None,
+                    max: Some(0.01),
+                    penalty: None,
+                })
+            }))
+            .unwrap();
+            let solved = rt.auto_plan_scope(P, scope).unwrap();
+            let plan = solved.report().plan.as_ref().unwrap();
+            if mode == PlanMode::Optimized {
+                assert!(
+                    matches!(plan.method, PlanMethod::ColumnGeneration { .. }),
+                    "{plan:?}"
+                );
+            }
+            close(plan.objective, 3.);
+            assert_eq!(solved.report().budgets[2].value, excess);
+            let replay = rt.solve_scope(P, scope).unwrap();
+            assert_eq!(replay.report().budgets[2].value, excess);
+        }
+    }
+}
+
+#[test]
+fn a_mod_can_prioritize_one_typed_setting_without_owning_the_prices() {
+    // Trial, independent expanded scan and the built-in pricer must all
+    // produce the same feasible order. Deliberately remove the favorite
+    // before re-planning, so the custom policy also has to finish its search.
+    for (id, policy) in [
+        (policy::POLICY, policy::provider().unwrap()),
+        (
+            "audit",
+            Provider::new::<Pricing>(
+                "audit",
+                "Audit",
+                "Audit the expanded columns",
+                Arc::new(Expanded),
+            ),
+        ),
+    ] {
+        let mut rt = with_pricing(
+            order(),
+            plating::provider(1..=7, [512, 0]),
+            PlanMode::Optimized,
+            Some((id, policy)),
+        );
+        for scope in SCOPES {
+            let solved = rt.auto_plan_scope(P, scope).unwrap();
+            let summary = solved.report().plan.as_ref().unwrap();
+            let PlanMethod::ColumnGeneration {
+                pricing,
+                added_columns,
+                ..
+            } = &summary.method
+            else {
+                panic!("{summary:?}");
+            };
+            assert_eq!(pricing, id);
+            assert!(*added_columns > 0 && summary.candidates < 14);
+            let cheap = check_delivery(&rt, scope, &solved, 0, 3.);
+            disable(&mut rt, scope, cheap);
+            plan_and_replay(&mut rt, scope, PlanMode::Optimized, 512, 4.);
+        }
+    }
+}
+
+#[test]
+fn omitting_the_only_feasible_setting_or_reusing_an_offer_cannot_modify_the_order() {
+    #[derive(Clone, Copy)]
+    enum Broken {
+        OmitRated,
+        HideOffer,
+        Duplicate,
+    }
+    impl Algorithm for Broken {
+        fn price<'a>(&self, round: &'a Round<'_>) -> Result<Decision<'a>, String> {
+            let key = rated(0);
+            let mut improving = None;
+            for i in 0..round.family_count() {
+                match self {
+                    Self::OmitRated => round.probe(i, |p| p.process() != Some(&key), |_| {})?,
+                    Self::HideOffer | Self::Duplicate => {
+                        round.scan(i, Scan::Compiled, |offer| {
+                            if offer.process() == Some(&key) {
+                                improving = Some(offer);
+                            }
+                        })?
+                    }
+                }
+            }
+            if let Self::Duplicate = self {
+                let offer = improving.expect("the rated setting improves feasibility");
+                return Ok(Decision::Admit(vec![offer, offer]));
+            }
+            Ok(Decision::NoImprovement)
+        }
+    }
+    for policy in [Broken::OmitRated, Broken::HideOffer, Broken::Duplicate] {
+        let mut rt = with_pricing(
+            order(),
+            plating::provider(1..=7, [0]),
+            PlanMode::Optimized,
+            Some((
+                "broken",
+                Provider::new::<Pricing>(
+                    "broken",
+                    "Broken",
+                    "Try to falsify the certificate",
+                    Arc::new(policy),
+                ),
+            )),
+        );
+        let before = rt.state().read_snapshot();
+        for scope in SCOPES {
+            let result = rt.auto_plan_scope(P, scope);
+            assert!(
+                matches!(result, Err(RuntimeError::InvalidValue(_))),
+                "{result:?}"
+            );
+            assert!(before.is_current(rt.state()));
+        }
+        let mut games = rt.games().clone();
+        games
+            .set_preference("factorio", "pricing", Preference::Default)
+            .unwrap();
+        rt.install_games(games).unwrap();
+        for scope in SCOPES {
+            plan_and_replay(&mut rt, scope, PlanMode::Optimized, 0, 3.);
         }
     }
 }

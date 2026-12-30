@@ -157,7 +157,7 @@ pub(super) fn factory(
         }
         trace("SINGLE", deferred.len(), problem.flows.len());
     }
-    groups.retain(|g| g.has_pending_combos());
+    groups.retain(|g| g.has_pending());
 }
 
 pub(super) fn universe(
@@ -207,7 +207,7 @@ pub(super) fn universe(
         trace("UNIV", before - problem.flows.len(), problem.flows.len());
     }
     for local in locations {
-        local.groups.retain(|g| g.has_pending_combos());
+        local.groups.retain(|g| g.has_pending());
     }
 }
 

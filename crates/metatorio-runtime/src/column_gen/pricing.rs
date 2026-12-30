@@ -1,6 +1,6 @@
-//! Compile one family for delayed pricing. Fixed resource keys use a scalar
-//! scan. Thermal grades, mining and net item penalties on returned ingredients
-//! use ordinary expansion. Both paths feed the same reduced-cost selector.
+//! A pending family stores its own witnesses: module configurations for
+//! recipes/mining, or borrowed native operating points. Scalar, fully expanded
+//! and frozen scans all feed the same reduced-cost and coverage checks.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -21,6 +21,7 @@ use metatorio_solver::{AIndexMap, AIndexSet};
 use metatorio_tasks as control;
 
 mod loadouts;
+mod modes;
 use crate::auto_plan::families::effects::exclusions;
 use crate::auto_plan::families::{Load, Operation, Slots, Unranked, visit_families};
 #[cfg(test)]
@@ -28,6 +29,7 @@ use crate::auto_plan::fluids::LocalInputs;
 use crate::auto_plan::{EnumerateOptions, candidates::Source, prepare_candidates};
 pub(super) use loadouts::EffectCache;
 use loadouts::Replay;
+pub(super) use modes::Site;
 
 #[derive(Debug, Clone)]
 struct ComboCandidate {
@@ -81,16 +83,23 @@ impl Support {
 }
 
 #[derive(Debug, Clone)]
-enum PricingKernel {
-    Scalable(ScalableRecipe),
-    Expanded(Box<Support>),
+enum PricingKernel<'s> {
+    Scalable(ScalableRecipe, Loadouts),
+    Expanded(Box<Support>, Loadouts),
+    Frozen(Box<Support>, modes::Modes<'s>),
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PricingGroup {
-    /// Only the physical modules vary within this group. The empty module
-    /// vector on a template must never be presented as a priced candidate.
+pub(super) struct PricingGroup<'s> {
+    /// A witness for family-constant components such as equipment. Never
+    /// admit a template in place of a proposal's actual physical selection.
     pub(super) template: LocalActivity,
+    added: Vec<bool>,
+    kernel: PricingKernel<'s>,
+}
+
+#[derive(Debug, Clone)]
+struct Loadouts {
     allowed_modules: Vec<IdWithQuality>,
     slots: Slots,
     replay: Option<Box<Replay>>,
@@ -98,12 +107,10 @@ pub(super) struct PricingGroup {
     // Only the membership of the restricted master varies.
     combos: Arc<[ComboCandidate]>,
     unranked: Option<Arc<[Unranked]>>,
-    added: Vec<bool>,
     expanded: Vec<PricingSlot>,
-    kernel: PricingKernel,
 }
 
-impl PricingGroup {
+impl PricingGroup<'_> {
     #[inline]
     pub(super) fn machine(&self) -> &IdWithQuality {
         self.template
@@ -117,8 +124,33 @@ impl PricingGroup {
         self.template.references().recipe
     }
 
-    pub(super) fn has_pending_combos(&self) -> bool {
-        self.replay.is_some() || self.added.contains(&false)
+    fn loadouts(&self) -> Option<&Loadouts> {
+        match &self.kernel {
+            PricingKernel::Scalable(_, data) | PricingKernel::Expanded(_, data) => Some(data),
+            PricingKernel::Frozen(..) => None,
+        }
+    }
+
+    fn loadouts_mut(&mut self) -> Option<&mut Loadouts> {
+        match &mut self.kernel {
+            PricingKernel::Scalable(_, data) | PricingKernel::Expanded(_, data) => Some(data),
+            PricingKernel::Frozen(..) => None,
+        }
+    }
+
+    fn replays(&self) -> bool {
+        self.loadouts().is_some_and(|data| data.replay.is_some())
+    }
+
+    pub(super) fn has_pending(&self) -> bool {
+        self.replays() || self.added.contains(&false)
+    }
+
+    fn process(&self, idx: usize) -> Option<&metatorio_core::ProcessKey> {
+        match &self.kernel {
+            PricingKernel::Frozen(_, modes) => Some(modes.points[idx].key),
+            _ => None,
+        }
     }
 
     /// Only a one-sided local electricity rate can absorb the shadow
@@ -127,14 +159,16 @@ impl PricingGroup {
     /// multiplier. Other families already record all signs in prepare_support.
     pub(super) fn electricity_is_load(&self) -> bool {
         match &self.kernel {
-            PricingKernel::Scalable(recipe) => {
+            PricingKernel::Scalable(recipe, _) => {
                 recipe.fixed_watts.is_finite()
                     && recipe.fixed_watts >= 0.
                     && recipe.energy.iter().all(|(k, rate)| {
                         !matches!(k, DualVar::Electricity) || *rate <= 0. && rate.is_finite()
                     })
             }
-            PricingKernel::Expanded(support) => !support.outputs.contains(&DualVar::Electricity),
+            PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
+                !support.outputs.contains(&DualVar::Electricity)
+            }
         }
     }
 
@@ -160,13 +194,13 @@ impl PricingGroup {
                 ));
             }
             DualVar::Pollution { .. } => match &self.kernel {
-                PricingKernel::Scalable(recipe) => {
+                PricingKernel::Scalable(recipe, _) => {
                     let Some((_, rate)) = recipe.energy.iter().find(|(k, _)| k == key) else {
                         return Ok(None);
                     };
                     (*rate < 0., *rate > 0.)
                 }
-                PricingKernel::Expanded(support) => {
+                PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
                     (support.inputs.contains(key), support.outputs.contains(key))
                 }
             },
@@ -184,18 +218,22 @@ impl PricingGroup {
     }
 
     pub(super) fn materialize(&self, combo_idx: usize) -> LocalActivity {
-        self.materialize_loadout(combo_idx, None)
+        self.materialize_choice(combo_idx, None)
     }
 
-    fn materialize_loadout(&self, idx: usize, load: Option<Load<'_>>) -> LocalActivity {
+    fn materialize_choice(&self, idx: usize, load: Option<Load<'_>>) -> LocalActivity {
+        let data = match &self.kernel {
+            PricingKernel::Frozen(_, modes) => return modes.points[idx].materialize(),
+            PricingKernel::Scalable(_, data) | PricingKernel::Expanded(_, data) => data,
+        };
         let modules = match load {
-            Some(load) => load.materialize(&self.allowed_modules),
+            Some(load) => load.materialize(&data.allowed_modules),
             None => {
-                if let Some(rows) = &self.unranked {
-                    rows[idx].materialize(&self.allowed_modules)
+                if let Some(rows) = &data.unranked {
+                    rows[idx].materialize(&data.allowed_modules)
                 } else {
-                    let ordinal = self.combos.get(idx).map_or(idx, |c| c.ordinal);
-                    self.slots.materialize(ordinal, &self.allowed_modules)
+                    let ordinal = data.combos.get(idx).map_or(idx, |c| c.ordinal);
+                    data.slots.materialize(ordinal, &data.allowed_modules)
                 }
             }
         };
@@ -208,15 +246,13 @@ impl PricingGroup {
         if let Some(added) = self.added.get_mut(idx) {
             !std::mem::replace(added, true)
         } else {
-            self.replay
-                .as_mut()
-                .expect("replayed candidate")
-                .added
-                .insert(idx)
+            self.loadouts_mut()
+                .and_then(|d| d.replay.as_mut())
+                .is_some_and(|r| r.added.insert(idx))
         }
     }
 
-    /// A successful admission consumes a distinct loadout and yields one
+    /// A successful admission consumes a distinct selection and yields one
     /// real column. An invalid offer must not disappear from later scans.
     pub(super) fn admit(
         &mut self,
@@ -239,7 +275,7 @@ impl PricingGroup {
     }
 
     fn scalable_recipe(&self) -> Option<&ScalableRecipe> {
-        let PricingKernel::Scalable(fast) = &self.kernel else {
+        let PricingKernel::Scalable(fast, _) = &self.kernel else {
             return None;
         };
         // A nearly cancelling catalyst can have enormous gross throughput
@@ -258,7 +294,7 @@ impl PricingGroup {
         seeds: &mut Vec<LocalActivity>,
         seen: &mut HashSet<DualVar>,
     ) {
-        if let PricingKernel::Scalable(fast) = &self.kernel {
+        if let PricingKernel::Scalable(fast, _) = &self.kernel {
             if fast.heating_watts > 0.0 && seen.insert(DualVar::Heat) && !self.added[0] {
                 seeds.push(self.materialize(0));
                 self.added[0] = true;
@@ -271,19 +307,19 @@ impl PricingGroup {
         }
         let mut support = Support::default();
         let mut witnesses = Vec::new();
-        self.visit_loadouts(
+        self.visit_choices(
             None,
             true,
             || control::check_cancelled().is_err(),
             |idx, added, _, load| {
-                let mechanic = self.materialize_loadout(idx, load);
+                let mechanic = self.materialize_choice(idx, load);
                 let Some(var) = metatorio_core::expand::expand_one((), mechanic.components(), ctx)
                 else {
                     return;
                 };
                 let mut witness = false;
                 for (key, &amount) in &var.flow {
-                    if matches!(self.kernel, PricingKernel::Expanded(_)) {
+                    if matches!(self.kernel, PricingKernel::Expanded(..)) {
                         support.include(key, amount);
                     }
                     if matches!(
@@ -300,7 +336,7 @@ impl PricingGroup {
                 }
             },
         );
-        if let PricingKernel::Expanded(out) = &mut self.kernel {
+        if let PricingKernel::Expanded(out, _) = &mut self.kernel {
             **out = support;
         }
         for idx in witnesses {
@@ -397,10 +433,10 @@ fn compile_recipe(
     })
 }
 
-pub(super) struct SeedSet {
+pub(super) struct SeedSet<'s> {
     pub seeds: Vec<LocalActivity>,
     pub unavailable: Option<String>,
-    pub groups: Vec<PricingGroup>,
+    pub groups: Vec<PricingGroup<'s>>,
     pub recipe_seed_links: Vec<(usize, usize)>,
     pub raw_full_candidates: usize,
     pub total_unique_candidates: usize,
@@ -409,23 +445,32 @@ pub(super) struct SeedSet {
 
 /// Keep a complete, de-duplicated set of affected loads in the master.
 /// Ordinary groups may still price their empty seed again after deferral.
-pub(super) fn enumerate_cached(
-    store: &PrototypeStore,
+pub(super) fn enumerate_cached<'s>(
+    store: &'s PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: &Accessibility,
     source: Source<'_>,
     cache: &mut EffectCache,
-    price_emissions: bool,
-) -> Result<SeedSet, String> {
+    site: Site<'_>,
+) -> Result<SeedSet<'s>, String> {
     let mut probe = crate::auto_plan::Enumeration::for_solve();
-    let (environment, mut seeds, mut local, mut pool) =
-        prepare_candidates(store, ctx, options, Some(accessibility), &mut probe, source)?;
+    let mut pending = modes::Pending::new(&site, &source.inputs);
+    let (environment, mut seeds, mut local, mut pool) = prepare_candidates(
+        store,
+        ctx,
+        options,
+        Some(accessibility),
+        &mut probe,
+        source,
+        |point| pending.defer(point),
+    )?;
     let mut groups = Vec::new();
+    let delayed = pending.finish(ctx, &mut groups);
     let mut recipe_seed_links = Vec::new();
     let mut conversion_keys = HashSet::new();
-    let mut raw_full_candidates = environment.fixed_aliases;
-    let mut total_unique_candidates = 0usize;
+    let mut raw_full_candidates = environment.fixed_aliases.saturating_add(delayed);
+    let mut total_unique_candidates = delayed;
     let mut coverage = crate::auto_plan::CandidateCoverage::default();
     let mut unavailable = probe.into_failure();
 
@@ -434,7 +479,7 @@ pub(super) fn enumerate_cached(
     // burner's emissions. Look up each machine's compatibility once, never
     // multiply module combinations by individual fuels or their qualities.
     let mut fuels = HashSet::new();
-    if price_emissions {
+    if site.price_emissions {
         for row in seeds.iter().chain(local.retained()) {
             if let Some((id, _)) = crate::solve::combustion::metered_supply(store, row) {
                 fuels.insert(id.to_owned());
@@ -573,34 +618,39 @@ pub(super) fn enumerate_cached(
                         .expect("loadout family");
                     // Explicit fuel can change throughput, pollution and spent
                     // outputs. Price that column by physical expansion.
-                    let kernel = if !pin && fuel.is_none() {
+                    let scalable = if !pin && fuel.is_none() {
                         compile_recipe(ctx, &template, q)
                     } else {
                         None
-                    }
-                    .map(PricingKernel::Scalable)
-                    .unwrap_or_else(|| PricingKernel::Expanded(Default::default()));
-                    let mut group = PricingGroup {
-                        template,
-                        kernel,
+                    };
+                    let added = vec![false; combos.len()];
+                    let loads = Loadouts {
                         allowed_modules: family.allowed_modules.clone(),
                         expanded: Vec::new(),
-                        added: vec![false; combos.len()],
                         slots: family.slots,
                         unranked,
                         replay,
                         combos,
+                    };
+                    let kernel = match scalable {
+                        Some(terms) => PricingKernel::Scalable(terms, loads),
+                        None => PricingKernel::Expanded(Default::default(), loads),
+                    };
+                    let mut group = PricingGroup {
+                        template,
+                        added,
+                        kernel,
                     };
                     if pin {
                         // Even a zero-emission load can compete for the same
                         // fuel. Include every tower/quality and no back-edge
                         // link. The normal physical lowering prices all these
                         // columns, including the otherwise deferred seed.
-                        group.visit_loadouts(
+                        group.visit_choices(
                             None,
                             true,
                             || control::check_cancelled().is_err(),
-                            |i, _, _, load| seeds.push(group.materialize_loadout(i, load)),
+                            |i, _, _, load| seeds.push(group.materialize_choice(i, load)),
                         );
                         continue;
                     }
@@ -614,7 +664,7 @@ pub(super) fn enumerate_cached(
                         seeds.push(group.materialize(0));
                     }
                     group.prepare_support(ctx, &mut seeds, &mut conversion_keys);
-                    if recipe || group.has_pending_combos() {
+                    if recipe || group.has_pending() {
                         groups.push(group);
                     }
                 }
@@ -624,7 +674,7 @@ pub(super) fn enumerate_cached(
             // loads to prove that an always-zero catalyst has no output.
             local.observe(ctx, &family, |check| {
                 let cited = &groups[first_group..];
-                if cited.iter().any(|g| g.replay.is_some()) {
+                if cited.iter().any(PricingGroup::replays) {
                     family.visit_candidates(ctx, check);
                     return;
                 }
@@ -828,7 +878,7 @@ fn scan_recipe_prices(
     let machine = power.net.value();
     let pollution = emissions.net.value();
     let per_input = inputs.net.value();
-    group.visit_loadouts(
+    group.visit_choices(
         Some(ctx),
         false,
         || prices.cancelled(),
@@ -911,14 +961,19 @@ fn scan_recipe_prices(
 // across locations, and expand overflow candidates normally.
 const MAX_PRICING_SLOTS: usize = 16_384;
 type PricingSlot = std::sync::OnceLock<Option<(metatorio_core::Flow, f64)>>;
-pub(super) fn reserve_pricing_slots<'a>(groups: impl Iterator<Item = &'a mut PricingGroup>) {
+pub(super) fn reserve_pricing_slots<'a, 's: 'a>(
+    groups: impl Iterator<Item = &'a mut PricingGroup<'s>>,
+) {
     let mut remaining = MAX_PRICING_SLOTS;
     for group in groups {
         if group.scalable_recipe().is_some() {
             continue;
         }
-        let count = remaining.min(group.combos.len());
-        group.expanded.resize_with(count, Default::default);
+        let Some(data) = group.loadouts_mut() else {
+            continue;
+        };
+        let count = remaining.min(data.combos.len());
+        data.expanded.resize_with(count, Default::default);
         remaining -= count;
         if remaining == 0 {
             break;
@@ -932,7 +987,7 @@ fn scan_expanded_prices(
     adjustment: f64,
     mut consider: impl FnMut(usize, f64, f64, f64),
 ) {
-    group.visit_loadouts(
+    group.visit_choices(
         None,
         false,
         || prices.cancelled(),
@@ -960,13 +1015,15 @@ fn price_expanded(
     adjustment: f64,
     consider: &mut impl FnMut(usize, f64, f64, f64),
 ) {
-    let (ctx, costs, duals) = (prices.ctx, prices.costs, prices.duals);
+    let (ctx, costs) = (prices.ctx, prices.costs);
     let expand = || {
-        let mech = group.materialize_loadout(idx, load);
+        let mech = group.materialize_choice(idx, load);
         physical_column(&mech, ctx, costs)
     };
     let overflow;
-    let column = if let Some(slot) = group.expanded.get(idx) {
+    let column = if let Some(data) = group.loadouts()
+        && let Some(slot) = data.expanded.get(idx)
+    {
         slot.get_or_init(expand)
     } else {
         overflow = expand();
@@ -975,15 +1032,36 @@ fn price_expanded(
     let Some((flow, full_cost)) = column else {
         return;
     };
-    let base_cost = prices.objective.direct(*full_cost);
-    let weighted = prices.objective.factor * *full_cost;
+    price_net(
+        idx,
+        prices,
+        adjustment,
+        *full_cost,
+        flow.iter().map(|(k, &v)| (k, v)),
+        consider,
+    );
+}
+
+/// Both exact expansion and a borrowed, frozen column must accumulate
+/// the same reduced cost, in the same order, using the same scale.
+#[inline]
+fn price_net<'a>(
+    idx: usize,
+    prices: &Prices,
+    adjustment: f64,
+    full_cost: f64,
+    flow: impl Iterator<Item = (&'a DualVar, f64)>,
+    consider: &mut impl FnMut(usize, f64, f64, f64),
+) {
+    let base_cost = prices.objective.direct(full_cost);
+    let weighted = prices.objective.factor * full_cost;
     let cost = weighted + adjustment;
     let mut reduced = metatorio_solver::CompensatedSum::default();
     reduced.add(weighted);
     reduced.add(adjustment);
     let mut abs_dot = 0.0;
-    for (k, &v) in flow {
-        if let Some(&pi) = duals.get(k) {
+    for (k, v) in flow {
+        if let Some(&pi) = prices.duals.get(k) {
             let term = pi * v;
             reduced.add(-term);
             abs_dot += term.abs();
@@ -1000,14 +1078,14 @@ pub(super) fn pricing_group_io(
     group: &PricingGroup,
     ctx: &Context,
 ) -> (Vec<DualVar>, Vec<DualVar>) {
-    let fast = match &group.kernel {
-        PricingKernel::Expanded(support) => {
+    let (fast, data) = match &group.kernel {
+        PricingKernel::Expanded(support, _) | PricingKernel::Frozen(support, _) => {
             return (
                 support.inputs.iter().cloned().collect(),
                 support.outputs.iter().cloned().collect(),
             );
         }
-        PricingKernel::Scalable(fast) => fast,
+        PricingKernel::Scalable(fast, data) => (fast, data),
     };
     let mut inputs = Vec::with_capacity(fast.ingredients.len() + 2);
     for (var, _) in &fast.ingredients {
@@ -1026,13 +1104,13 @@ pub(super) fn pricing_group_io(
     let ceiling = quality_limit(ctx);
     let mut first = fast.recipe_quality;
     let mut last = first;
-    if group.replay.is_some() {
+    if data.replay.is_some() {
         // The seed alone does not constrain quality in a replay group.
         // This is a dependency superset, not evidence of a thermal output.
         first = 0;
         last = ceiling.max(last);
     }
-    for combo in group.combos.iter() {
+    for combo in data.combos.iter() {
         if combo.effective.quality < 0. {
             first = 0;
         } else if combo.effective.quality > 0. {
@@ -1075,6 +1153,9 @@ fn scan_prices(
 ) {
     if prices.cancelled() {
         return;
+    }
+    if let PricingKernel::Frozen(_, modes) = &group.kernel {
+        return modes.scan(&group.added, prices, adjustment, consider);
     }
     // Charge both directions, including qualities with zero dual. Returned
     // materials still use the physical column to avoid dual cancellation.

@@ -372,26 +372,47 @@ impl<'a> Evaluator<'a> {
         spec: &metatorio_production::FlowSpec<K>,
     ) -> Result<f64, RuntimeError> {
         use Indicator::*;
-        let origin = origin.into();
+        match self.kind {
+            Cost => Ok(spec.cost),
+            ExternalCost | Supply(_) => Ok(0.),
+            _ => self.measured_rate(
+                origin
+                    .into()
+                    .and_then(Origin::local)
+                    .map(|(m, loc)| (m.references(), loc)),
+                spec.coefficients
+                    .iter()
+                    .map(|(k, &v)| (k.location(), k.flow(), v)),
+            ),
+        }
+    }
+
+    /// A complete physical rate measured without allocating a located
+    /// column. Preserve both the display conversion and accumulation order.
+    pub(crate) fn measured_rate<'f>(
+        &self,
+        local: Option<(MechanicRefs<'_>, Option<&Location>)>,
+        flows: impl Iterator<Item = (Option<&'f Location>, &'f DualVar, f64)>,
+    ) -> Result<f64, RuntimeError> {
+        use Indicator::*;
         Ok(match self.kind {
-            Power => spec
-                .coefficients
-                .iter()
-                .filter(|(k, v)| matches!(k.flow(), DualVar::Electricity) && **v < 0.)
-                .map(|(_, v)| -v / WATTS_PER_MW)
+            Power => flows
+                .filter(|(_, k, v)| matches!(k, DualVar::Electricity) && *v < 0.)
+                .map(|(_, _, v)| -v / WATTS_PER_MW)
                 .sum(),
-            Pollution(name) => spec
-                .coefficients
-                .iter()
-                .filter(|(k, _)| matches!(k.flow(),DualVar::Pollution{name:n} if n==name))
-                .map(|(_, v)| *v)
+            Pollution(name) => flows
+                .filter(|(_, k, _)| matches!(k,DualVar::Pollution{name:n} if n==name))
+                .map(|(_, _, v)| v)
                 .sum(),
-            Machines | Machine(_) => origin
-                .and_then(Origin::local)
-                .map_or(0., |(row, site)| self.equipment(site, row.references())),
-            Cost => spec.cost,
-            ExternalCost | Supply(_) => 0.,
-            Linear(_) => return self.weights.as_ref().unwrap().activity(origin, spec),
+            Machines | Machine(_) => {
+                local.map_or(0., |(fields, site)| self.equipment(site, fields))
+            }
+            Linear(_) => return self.weights.as_ref().unwrap().activity(local, flows),
+            Cost | ExternalCost | Supply(_) => {
+                return Err(RuntimeError::InvalidOperation(
+                    "费用和外供指标需要完整成本或供给列",
+                ));
+            }
         })
     }
 

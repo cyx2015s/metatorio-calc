@@ -19,11 +19,11 @@ impl Capability for Pricing {
     type Provider = dyn Algorithm;
 }
 
-/// A legal, not-yet-admitted machine loadout. Use the compact description
+/// A legal, not-yet-admitted operating point or module loadout. Use the compact description
 /// to choose which columns to verify. The underlying witness stays private:
 /// pricing cannot substitute a different loadout when admitting the column.
 pub struct Proposal<'a> {
-    family: &'a PricingGroup,
+    family: &'a PricingGroup<'a>,
     candidate: usize,
     /// Combined effect when available. In particular, replayed mining
     /// configurations can require the full mechanic instead.
@@ -51,6 +51,10 @@ impl Proposal<'_> {
     pub fn machine(&self) -> &IdWithQuality {
         self.family.machine()
     }
+    /// Full, unparsed identity of a provider-defined mode, if applicable.
+    pub fn process(&self) -> Option<&metatorio_core::ProcessKey> {
+        self.family.process(self.candidate)
+    }
     pub fn mechanic(&self) -> LocalActivity {
         self.family.materialize(self.candidate)
     }
@@ -61,7 +65,7 @@ const IMPROVING: u8 = 2;
 const INVALID: u8 = 4;
 
 pub struct Round<'a> {
-    groups: &'a [PricingGroup],
+    groups: &'a [PricingGroup<'a>],
     prices: Prices<'a>,
     adjustments: &'a [f64],
     // One byte per family, not per candidate. Independent scans may run
@@ -81,7 +85,7 @@ pub struct Offer<'a> {
     scale: f64,
 }
 
-impl Offer<'_> {
+impl<'a> Offer<'a> {
     pub fn reduced_cost(self) -> f64 {
         self.rc
     }
@@ -90,6 +94,10 @@ impl Offer<'_> {
     }
     pub fn family(self) -> usize {
         self.group
+    }
+    /// The same catalog key as the originating [Proposal].
+    pub fn process(self) -> Option<&'a metatorio_core::ProcessKey> {
+        self.owner.groups[self.group].process(self.candidate)
     }
     /// Recreate the physical proposal only if a custom policy needs it.
     pub fn mechanic(self) -> LocalActivity {
@@ -144,7 +152,7 @@ impl Round<'_> {
         self.examine(group, mode, None, visit)
     }
 
-    /// Run a third-party score or bound over legal compact loadouts before
+    /// Run a third-party score or bound over legal compact proposals before
     /// expanding them. Only accepted proposals are priced against the real
     /// column, including its current phase and any hard or soft limits. If no
     /// improvement is admitted, follow up with a complete scan of every
@@ -184,7 +192,7 @@ impl Round<'_> {
         };
         if let Some(select) = filter {
             let mut skipped = false;
-            family.visit_loadouts(
+            family.visit_choices(
                 Some(self.prices.ctx),
                 false,
                 || self.prices.cancelled(),
@@ -316,10 +324,7 @@ pub(in crate::column_gen) fn price_using(
         if state & INVALID != 0 {
             return Err("候选检验数溢出".into());
         }
-        if matches!(decision, Decision::NoImprovement)
-            && state != COMPLETE
-            && group.has_pending_combos()
-        {
+        if matches!(decision, Decision::NoImprovement) && state != COMPLETE && group.has_pending() {
             return Err("定价未完成，仍有未定价的组合或遗漏的改进列".into());
         }
     }

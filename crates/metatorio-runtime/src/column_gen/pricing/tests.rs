@@ -5,13 +5,13 @@ mod combustion;
 mod replay;
 mod scripted_beacons;
 
-fn enumerate_seed_and_groups(
-    store: &PrototypeStore,
+fn enumerate_seed_and_groups<'s>(
+    store: &'s PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: &Accessibility,
     inputs: LocalInputs<'_>,
-) -> SeedSet {
+) -> SeedSet<'s> {
     enumerate_cached(
         store,
         ctx,
@@ -19,7 +19,7 @@ fn enumerate_seed_and_groups(
         accessibility,
         Source::standalone(inputs),
         &mut EffectCache::default(),
-        false,
+        Site::default(),
     )
     .unwrap()
 }
@@ -102,7 +102,7 @@ fn ranged_catalyst_gross_ports_net_column_and_pricing_match_hand_calculation() {
         let extract = item_var("extract");
         // A returned item needs the net matrix column. Only a disjoint
         // variant may use the scalar kernel, in either phase.
-        let PricingKernel::Scalable(terms) = &group.kernel else {
+        let PricingKernel::Scalable(terms, _) = &group.kernel else {
             panic!("missing compiled terms for {id}")
         };
         assert_eq!(terms.returned_items, returned);
@@ -448,7 +448,7 @@ fn a_downgraded_output_can_be_the_only_priced_provider() {
         &duals,
         crate::column_gen::limits::Objective::uncapped(true),
     );
-    let mut quoted = vec![None; group.combos.len()];
+    let mut quoted = vec![None; group.added.len()];
     scan_prices(&group, &prices, 0., |i, rc, _, _| quoted[i] = Some(rc));
     let mut downgrades = false;
     let mut upgrades = false;
@@ -490,7 +490,10 @@ fn fuels_share_module_templates_but_never_column_identity_or_prices() {
         })
         .collect();
     assert_eq!(groups.len(), 2, "two fuels, no water or anonymous inlet");
-    assert!(Arc::ptr_eq(&groups[0].combos, &groups[1].combos));
+    assert!(Arc::ptr_eq(
+        &groups[0].loadouts().unwrap().combos,
+        &groups[1].loadouts().unwrap().combos
+    ));
     let spent = DualVar::Fluid {
         name: "spent".into(),
         temperature: [45.into(); 2],
@@ -647,8 +650,9 @@ fn worker_observes_cancellation_and_no_partial_scan_is_accepted() {
         .iter_mut()
         .find(|g| g.machine().id == "grid")
         .unwrap();
-    group.combos = vec![group.combos[0].clone(); 4096].into();
-    group.added = vec![false; group.combos.len()];
+    let data = group.loadouts_mut().unwrap();
+    data.combos = vec![data.combos[0].clone(); 4096].into();
+    group.added = vec![false; data.combos.len()];
     let worker = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -685,12 +689,14 @@ fn reduced_costs_match_direct_matrix_products_in_both_phases() {
             // Quote even seed configurations, and exercise both cached and
             // uncached fallback on the same prototype and shadow prices.
             group.added.fill(false);
-            group.expanded.truncate(2);
-            let mechanics: Vec<_> = (0..group.combos.len())
+            if let Some(data) = group.loadouts_mut() {
+                data.expanded.truncate(2);
+            }
+            let mechanics: Vec<_> = (0..group.added.len())
                 .map(|i| group.materialize(i))
                 .collect();
             let vars = expand(mechanics.iter().enumerate(), &ctx).variables;
-            assert_eq!(vars.len(), group.combos.len());
+            assert_eq!(vars.len(), group.added.len());
             // Independent oracle: sum physical item ports, including returns
             // and non-recipe activities. Never infer gross rates from net rows.
             let handling: Vec<f64> = mechanics

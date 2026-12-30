@@ -2194,11 +2194,20 @@ pub(crate) fn local_cost<C>(
     column: &metatorio_core::ExpandedVariable<C>,
     costs: &crate::document::OrbitalTransportCosts,
 ) -> f64 {
+    device_cost(column.cost, column.items_per_second, costs)
+}
+
+#[inline]
+pub(crate) fn device_cost(
+    installed: f64,
+    items_per_second: f64,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> f64 {
     let rate = costs.item_flow_penalty_per_sec;
     if rate > 0. {
-        column.cost + column.items_per_second * rate
+        installed + items_per_second * rate
     } else {
-        column.cost
+        installed
     }
 }
 

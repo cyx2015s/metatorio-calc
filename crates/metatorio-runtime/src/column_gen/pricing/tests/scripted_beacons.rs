@@ -82,7 +82,7 @@ fn scripted_beacon_precedes_deduplication_and_prices_both_phases() {
         visited[towers] = true;
         // +0.5 from the force and a cap of +0.75. The second physical
         // module has no effect even with an extra explicit tower.
-        assert_eq!(group.combos.len(), 2);
+        assert_eq!(group.added.len(), 2);
         group.added.fill(false);
         for phase_one in [true, false] {
             let prices = Prices::new(

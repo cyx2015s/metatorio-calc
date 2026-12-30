@@ -2,11 +2,9 @@
 //! definition. No script, process-local handle or cache is needed to reopen it.
 //! Coefficients are per unit of activity, never per *rounded* building.
 
-use super::metrics::Origin;
 use super::{Indicator, RuntimeError};
 use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, mechanic::MechanicRefs};
-use metatorio_production::FlowSpec;
 use metatorio_solver::CompensatedSum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -289,24 +287,24 @@ impl<'a> WeightsByKind<'a> {
         result
     }
 
-    pub(super) fn activity<K: Key>(
+    pub(super) fn activity<'f>(
         &self,
-        origin: Option<Origin<'_>>,
-        spec: &FlowSpec<K>,
+        local: Option<(MechanicRefs<'_>, Option<&Location>)>,
+        flows: impl Iterator<Item = (Option<&'f Location>, &'f DualVar, f64)>,
     ) -> Result<f64, RuntimeError> {
-        let mut result = if let Some((mechanic, loc)) = origin.and_then(Origin::local) {
-            self.equipment(loc, mechanic.references())
+        let mut result = if let Some((fields, loc)) = local {
+            self.equipment(loc, fields)
         } else {
             CompensatedSum::default()
         };
         if !self.inputs.is_empty() || !self.outputs.is_empty() {
-            for (key, &rate) in &spec.coefficients {
+            for (location, key, rate) in flows {
                 let weights = if rate < 0. {
                     &self.inputs
                 } else {
                     &self.outputs
                 };
-                if let Some(&factor) = weights.get(&(key.location(), key.flow())) {
+                if let Some(&factor) = weights.get(&(location, key)) {
                     let contribution = factor * rate.abs();
                     if contribution == 0. && rate != 0. {
                         return Err(RuntimeError::InvalidValue(

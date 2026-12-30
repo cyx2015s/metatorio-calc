@@ -19,7 +19,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
         &access,
         Default::default(),
         &mut EffectCache(0),
-        false,
+        Site::default(),
     )
     .unwrap();
     let mut remaining = set.seeds.clone();
@@ -38,12 +38,12 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
     for group in &mut set.groups {
         let (inputs, outputs) = pricing_group_io(group, &ctx);
         let mut physical = Vec::new();
-        group.visit_loadouts(
+        group.visit_choices(
             None,
             true,
             || false,
             |idx, added, _, load| {
-                let mech = group.materialize_loadout(idx, load);
+                let mech = group.materialize_choice(idx, load);
                 assert_eq!(mech, group.materialize(idx));
                 if !added {
                     remaining.push(mech.clone());
@@ -52,7 +52,7 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
             },
         );
         if group.machine().id == "grid" {
-            assert_eq!(group.slots.capacity, 4);
+            assert_eq!(group.loadouts().unwrap().slots.capacity, 4);
             assert_eq!(physical.len(), 70); // C(4+4,4)
         }
         towers |= !group
@@ -85,7 +85,9 @@ fn no_cache_has_the_same_physical_columns_and_prices_in_both_phases() {
         }
         // Include the first column and all thermal witnesses in this audit.
         group.added.fill(false);
-        if let Some(replay) = group.replay.as_mut() {
+        if let Some(data) = group.loadouts_mut()
+            && let Some(replay) = data.replay.as_mut()
+        {
             replay.added.clear();
         }
         for phase in [false, true] {
@@ -164,7 +166,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
             &access,
             Source::standalone(LocalInputs::factory(&store, &f, true)),
             &mut EffectCache(budget),
-            false,
+            Site::default(),
         )
         .unwrap()
         .groups
@@ -174,7 +176,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
         assert_eq!(group.materialize(0), all[1]);
         group.defer_seed();
         let mut found = Vec::new();
-        group.visit_loadouts(
+        group.visit_choices(
             None,
             false,
             || false,
@@ -185,7 +187,7 @@ fn exclusions_and_sparse_winners_never_confuse_raw_and_cached_ordinals() {
         let winner = found.iter().find(|(_, m)| m == &all[4]).unwrap().0;
         group.mark_added(winner);
         let mut rest = Vec::new();
-        group.visit_loadouts(None, false, || false, |i, _, _, _| rest.push(i));
+        group.visit_choices(None, false, || false, |i, _, _, _| rest.push(i));
         assert!(!rest.contains(&winner));
         assert!(rest.contains(&0));
         assert_eq!(rest.len() + 1, found.len());
@@ -225,9 +227,9 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
         .into_iter()
         .find(|g| g.machine().id == "grid")
         .unwrap();
-    assert_eq!(group.combos.len(), 1);
-    assert!(group.replay.is_some());
-    assert_eq!(group.slots.count(), 1_947_792);
+    assert_eq!(group.added.len(), 1);
+    assert!(group.replays());
+    assert_eq!(group.loadouts().unwrap().slots.count(), 1_947_792);
     let costs = OrbitalTransportCosts {
         item_flow_penalty_per_sec: 0.,
         ..Default::default()
@@ -245,13 +247,13 @@ fn million_loadouts_price_the_last_mixed_fill_and_cancel_promptly() {
     .unwrap();
     eprintln!(
         "1,947,792 physical loadouts, {} cached, pricing {:?}",
-        group.combos.len(),
+        group.added.len(),
         start.elapsed()
     );
     let [(0, winner, _)] = winners.as_slice() else {
         panic!("{winners:?}")
     };
-    assert_eq!(*winner, group.slots.count() - 2);
+    assert_eq!(*winner, group.loadouts().unwrap().slots.count() - 2);
     let winner_config = group.materialize(*winner);
     let fields = winner_config.components();
     assert!(fields.recipe.is_some());
@@ -334,7 +336,7 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
             &access,
             Default::default(),
             &mut EffectCache(cache),
-            false,
+            Site::default(),
         )
         .unwrap()
         .groups
@@ -342,8 +344,8 @@ fn rounded_prefix_aliases_cannot_erase_an_upgrade_after_cancellation() {
         .find(|g| g.machine().id == "grid")
         .unwrap();
         assert!(g.scalable_recipe().is_some());
-        assert_eq!(g.slots.count(), n);
-        assert_eq!(g.replay.is_some(), cache == 0);
+        assert_eq!(g.loadouts().unwrap().slots.count(), n);
+        assert_eq!(g.replays(), cache == 0);
         g.defer_seed();
         for phase_one in [true, false] {
             let prices = Prices::new(
@@ -426,7 +428,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
                 &access,
                 Source::standalone(LocalInputs::factory(&store, &f, true)),
                 &mut EffectCache(bound),
-                false,
+                Site::default(),
             )
             .unwrap()
             .groups
@@ -437,10 +439,17 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
         // A budget just under the physical count activates prefix sharing.
         let reference = get(usize::MAX);
         let reduced = get(full.len() - 1);
-        assert!(reduced.replay.is_none());
-        assert!(reduced.combos.len() < full.len());
-        assert_eq!(reference.combos.len(), reduced.combos.len());
-        for (i, (want, actual)) in reference.combos.iter().zip(&reduced.combos[..]).enumerate() {
+        assert!(!reduced.replays());
+        assert!(reduced.added.len() < full.len());
+        assert_eq!(reference.added.len(), reduced.added.len());
+        for (i, (want, actual)) in reference
+            .loadouts()
+            .unwrap()
+            .combos
+            .iter()
+            .zip(&reduced.loadouts().unwrap().combos[..])
+            .enumerate()
+        {
             assert_eq!(want.ordinal, actual.ordinal);
             assert_eq!(effect_key(&want.effective), effect_key(&actual.effective));
             assert_eq!(reduced.materialize(i), full[actual.ordinal]);
@@ -448,9 +457,9 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
         }
         // If the memo table fills, discard it and resume physical replay.
         let fallback = get(15);
-        assert!(fallback.replay.is_some());
+        assert!(fallback.replays());
         let mut visited = 0;
-        fallback.visit_loadouts(
+        fallback.visit_choices(
             None,
             true,
             || false,
@@ -458,7 +467,7 @@ fn equivalent_prefixes_keep_the_first_allowed_physical_representative() {
                 while disabled.contains(&visited) {
                     visited += 1
                 }
-                assert_eq!(fallback.materialize_loadout(i, load), full[visited]);
+                assert_eq!(fallback.materialize_choice(i, load), full[visited]);
                 visited += 1;
             },
         );

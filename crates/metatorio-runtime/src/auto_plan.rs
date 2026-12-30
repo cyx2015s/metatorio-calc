@@ -247,8 +247,15 @@ pub(crate) fn enumerate_with_inputs(
     location: Option<&metatorio_core::Location>,
 ) -> Result<CandidateSet, String> {
     let recipes_only = enumeration.recipes_only();
-    let (environment, fixed, mut local, mut pool) =
-        prepare_candidates(store, ctx, options, accessibility, enumeration, source)?;
+    let (environment, fixed, mut local, mut pool) = prepare_candidates(
+        store,
+        ctx,
+        options,
+        accessibility,
+        enumeration,
+        source,
+        |_| false,
+    )?;
     let mut set = CandidateSet::default();
     enumeration.exclude_recipes(local.disabled(), location);
     set.coverage.skipped_locked_recipes =
@@ -289,13 +296,14 @@ type Prepared<'a> = (
 
 /// Prepare the local fixed columns and each machine's admissible fuels once,
 /// before either enumerating the full product or compiling delayed groups.
-pub(crate) fn prepare_candidates<'a>(
-    store: &'a PrototypeStore,
+pub(crate) fn prepare_candidates<'a, 's: 'a>(
+    store: &'s PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: Option<&Accessibility>,
     enumeration: &mut Enumeration,
     source: candidates::Source<'a>,
+    defer: impl FnMut(OperatingPoint<'s>) -> bool,
 ) -> Result<Prepared<'a>, String> {
     let candidates::Source {
         providers,
@@ -346,7 +354,7 @@ pub(crate) fn prepare_candidates<'a>(
                 a.is_accessible(&Accessible::Quality(q.to_owned()))
             }),
         };
-        enumerate_processes(store, options, &environment, &access, &mut fixed)?;
+        enumerate_processes(store, options, &environment, &access, &mut fixed, defer)?;
         let disposals =
             enumerate_tiles(store, ctx, options, &mut environment, &access, &mut fixed)?;
         inputs.observe_materials(ctx, &fixed)?;
@@ -410,14 +418,32 @@ impl ProcessAccess<'_> {
     }
 }
 
+/// A catalog-bound pair. Preserve both references until a physical row
+/// actually enters the LP. No registry lookup, JSON or callback per scan.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OperatingPoint<'a> {
+    pub(crate) key: &'a metatorio_core::ProcessKey,
+    pub(crate) mode: &'a metatorio_core::process::FrozenProcess,
+}
+
+impl OperatingPoint<'_> {
+    pub(crate) fn materialize(self) -> LocalActivity {
+        LocalActivity::process(metatorio_core::ProcessMechanic {
+            process: self.key.clone(),
+            machine: self.mode.machine().clone(),
+        })
+    }
+}
+
 /// Finite, scripted device modes. Bind before computing temperature
 /// reachability, including in the recipe-only quoting probe.
-fn enumerate_processes(
-    store: &PrototypeStore,
+fn enumerate_processes<'s>(
+    store: &'s PrototypeStore,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
     access: &ProcessAccess<'_>,
     out: &mut Vec<LocalActivity>,
+    mut defer: impl FnMut(OperatingPoint<'s>) -> bool,
 ) -> Result<(), String> {
     for (key, mode) in metatorio_core::Processes::modes(store) {
         if mode.intake_rate().is_some()
@@ -433,10 +459,10 @@ fn enumerate_processes(
             .entity(&mode.machine().id)
             .is_some_and(|r| entity_available_on(r, mode.required_tile(), options, environment))
         {
-            out.push(LocalActivity::process(metatorio_core::ProcessMechanic {
-                process: key.clone(),
-                machine: mode.machine().clone(),
-            }));
+            let point = OperatingPoint { key, mode };
+            if !defer(point) {
+                out.push(point.materialize());
+            }
         }
     }
     Ok(())

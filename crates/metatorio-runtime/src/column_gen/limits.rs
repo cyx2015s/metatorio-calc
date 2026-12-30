@@ -143,7 +143,7 @@ impl<'b> GroupRows<'b> {
         budgets: &'b [Budget],
         seed: &BalanceModel<K, V>,
         origin: impl Fn(&V) -> Result<Option<Origin<'a>>, String>,
-        groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup)> + Clone,
+        groups: impl Iterator<Item = (Option<&'a Location>, &'a PricingGroup<'a>)> + Clone,
     ) -> Result<(Vec<SideRow<K, V>>, Self), String> {
         if budgets.is_empty() {
             return Ok((vec![], Self::default()));
@@ -208,10 +208,20 @@ impl<'b> GroupRows<'b> {
                     (c != 0.).then(|| (key.clone(), c))
                 })
                 .collect();
+            let mut smallest = 0f64;
+            let mut largest = 0f64;
             for ((location, group), chunk) in
                 groups.clone().zip(coefficients.chunks_exact_mut(width))
             {
-                if !keys.is_empty() && group.has_pending_combos() {
+                if !keys.is_empty() && group.has_pending() {
+                    group.measure_pending(location, &evaluator, |value| {
+                        if value != 0. {
+                            if smallest == 0. || value.abs() < smallest {
+                                smallest = value.abs();
+                            }
+                            largest = largest.max(value.abs());
+                        }
+                    })?;
                     for key in &keys {
                         let Some(weights) = evaluator.slopes(location, key) else {
                             continue;
@@ -236,7 +246,8 @@ impl<'b> GroupRows<'b> {
                     .values()
                     .chain(supplies.values())
                     .chain(coefficients.iter().skip(i).step_by(width))
-                    .copied(),
+                    .copied()
+                    .chain([smallest, largest]),
             );
             for c in activities
                 .values_mut()

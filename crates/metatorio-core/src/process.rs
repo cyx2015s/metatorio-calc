@@ -277,6 +277,7 @@ fn quality(store: &PrototypeCatalog, q: &str) -> bool {
 /// A returned port occurs once in returns (input negative, output positive).
 /// Both the solver and diagnostics use the per-device net balance.
 #[non_exhaustive]
+#[derive(Debug)]
 pub struct FrozenProcess {
     pub(crate) title: String,
     facets: Box<[Facet]>,
@@ -315,6 +316,10 @@ impl FrozenProcess {
     }
     pub fn net(&self) -> &Flow {
         &self.net
+    }
+    /// Gross item traffic per device, including both legs of each return.
+    pub fn items_per_second(&self) -> f64 {
+        self.items_per_second
     }
     pub fn required_tile(&self) -> Option<&str> {
         Some(&self.terrain.as_ref()?.tile)
@@ -440,6 +445,9 @@ impl Physical for Process {
             if input + output != 0. {
                 net.insert(key, input + output);
             }
+        }
+        if !items_per_second.is_finite() {
+            return Err("工作点的物品总周转量溢出".into());
         }
         if net.is_empty() {
             return Err("生产方式没有物料或排放净变化".into());
