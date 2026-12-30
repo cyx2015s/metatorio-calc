@@ -21,8 +21,8 @@ factorio = ["dep:metatorio-factorio"]
 factorio-lua = ["factorio", "metatorio-factorio/lua"]
 
 # A shared tool must never opt the host into a game. Only forward it to
-# the games that the owner actually installed. Cargo unifies the features
-# on each selected game, whose installer owns provider registration.
+# the games that the owner actually installed. Cargo may enable additional
+# SDK features via other consumers. The bundle chooses what to register.
 browser = ["metatorio-factorio?/browser", "metatorio-dsp?/browser"]
 network = ["metatorio-factorio?/network", "metatorio-dsp?/network"]
 marginals = [

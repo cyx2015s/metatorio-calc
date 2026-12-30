@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check selected package boundaries on this CI platform without compiling.
+"""Check selected package boundaries without compiling by default.
 
 Run each profile separately. A workspace-wide resolve unifies features and can
 make a shell appear to install the very plugins its consumers opt in to.
@@ -270,9 +270,29 @@ def standalone(root):
     print("Standalone game SDK passed with only six workspace packages")
 
 
+def installations(root):
+    """Compilation can add code to SDKs without selecting it in the host."""
+    # Force the same SDK capabilities a second dependency could enable,
+    # including the ability to read executable Factorio manifests. They
+    # must be absent in discovery and invocation until selected by bundle.
+    games = ["factorio", "foundry", "catalog", "dsp", "highs"]
+    extra = ["metatorio-factorio/" + f for f in
+             ("lua", "browser", "network", "marginals", "recommend", "insights")]
+    extra += ["metatorio-dsp/tools", "metatorio-foundry/marginals",
+              "metatorio-activity-io/marginals"]
+    for features in (games + extra, ["product", "highs"],
+                     ["workspace", "highs", "dsp", "marginals", "browser", "network"]):
+        subprocess.run(["cargo", "test", "--locked", "-p", "metatorio-bundle",
+                        "--no-default-features", "--features", ",".join(features),
+                        "--test", "selection", "--test", "configured_processes"], cwd=root, check=True)
+    print("Host opt-in passed under unified, product and selective builds")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="test parsing without Cargo")
+    parser.add_argument("--installations", action="store_true",
+                        help="exercise actual host registration under Cargo feature unification")
     parser.add_argument("--standalone", action="store_true",
                         help="test a detached SDK copy, without a solver or game (Python 3.11+)")
     args = parser.parse_args()
@@ -283,6 +303,9 @@ def main():
     root = next(p for p in Path(__file__).resolve().parents if (p / "Cargo.toml").is_file())
     if args.standalone:
         standalone(root)
+    if args.installations:
+        installations(root)
+    if args.standalone or args.installations:
         return 0
     failed = 0
     for short, features, forbidden, *positive in CHECKS:

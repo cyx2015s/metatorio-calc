@@ -6,7 +6,10 @@ pub const BUNDLED: Distribution = Distribution {
     games: bundled_games,
     configured_games: super::configured_games,
     catalog: super::CATALOG,
+    #[cfg(feature = "insights")]
     inspectors: metatorio_factorio::inspectors,
+    #[cfg(not(feature = "insights"))]
+    inspectors: || Ok(ecs_app::App::new()),
 };
 
 #[cfg(test)]

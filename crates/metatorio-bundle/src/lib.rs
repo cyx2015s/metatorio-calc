@@ -12,10 +12,10 @@ mod catalog;
 #[cfg(feature = "catalog")]
 pub use catalog::{CATALOG, bundled_catalog, configured_loaders};
 
-/// The executable owner explicitly lists trusted manifests. Opening a file
-/// never installs code, and a host without Factorio ignores Factorio settings.
 #[cfg(feature = "factorio")]
-pub use metatorio_factorio::LUA_PROCESSES;
+mod factorio;
+#[cfg(feature = "factorio")]
+pub use factorio::LUA_PROCESSES;
 
 /// Register local providers before selecting any of them. Every product
 /// entry point uses the same installer, with or without a workspace.
@@ -23,7 +23,7 @@ pub fn configured_games() -> Result<Games, String> {
     let app = App::new().add(bundled_games);
     let games = metatorio_games::finish(app, Games::assemble)?;
     #[cfg(feature = "factorio")]
-    let games = metatorio_factorio::with_local_providers(games)?;
+    let games = factorio::configured_processes(games)?;
     #[cfg(feature = "catalog")]
     let games = catalog::configured_readers(games)?;
     games.with_provider_env()
@@ -32,15 +32,40 @@ pub fn configured_games() -> Result<Games, String> {
 pub fn bundled_games(app: &mut App) {
     let _ = &app;
     #[cfg(feature = "factorio")]
-    metatorio_factorio::install(app);
+    factorio::install(app);
     #[cfg(feature = "foundry")]
-    metatorio_foundry::install(app);
+    {
+        use metatorio_foundry::game;
+        game::install_core(app);
+        game::install_parameters(app);
+        game::install_export(app);
+        #[cfg(feature = "marginals")]
+        game::prices::install(app);
+    }
     #[cfg(feature = "foundry-layout")]
     metatorio_foundry_layout::install(app);
     #[cfg(feature = "dsp")]
-    metatorio_dsp::install(app);
+    metatorio_dsp::install_core(app);
+    #[cfg(feature = "dsp-tools")]
+    metatorio_dsp::tools::install(app);
+    #[cfg(all(feature = "dsp", not(feature = "dsp-tools")))]
+    {
+        #[cfg(feature = "browser")]
+        metatorio_dsp::tools::browser::install(app);
+        #[cfg(feature = "network")]
+        metatorio_dsp::tools::network::install(app);
+        #[cfg(feature = "marginals")]
+        metatorio_dsp::tools::prices::install(app);
+    }
     #[cfg(feature = "dsp-logistics")]
     metatorio_dsp_logistics::install(app);
     #[cfg(feature = "catalog")]
-    metatorio_activity_io::game::install(app, Some(catalog::WASHING));
+    {
+        use metatorio_activity_io::game;
+        game::install_core(app, Some(catalog::WASHING));
+        game::install_preview(app);
+        game::install_parameters(app);
+        #[cfg(feature = "marginals")]
+        game::prices::install(app);
+    }
 }
