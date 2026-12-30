@@ -47,7 +47,9 @@ pub fn bundled_games(app: &mut App) {
     #[cfg(feature = "foundry")]
     {
         use metatorio_foundry::game;
-        game::install_core(app);
+        game::install_base(app);
+        #[cfg(feature = "highs")]
+        game::install_pricing(app);
         game::install_parameters(app);
         game::install_export(app);
         #[cfg(feature = "marginals")]
@@ -56,7 +58,11 @@ pub fn bundled_games(app: &mut App) {
     #[cfg(feature = "foundry-layout")]
     metatorio_foundry_layout::install(app);
     #[cfg(feature = "dsp")]
-    metatorio_dsp::install_core(app);
+    {
+        metatorio_dsp::install_base(app);
+        #[cfg(feature = "highs")]
+        metatorio_dsp::install_pricing(app);
+    }
     #[cfg(feature = "dsp-tools")]
     metatorio_dsp::tools::install(app);
     #[cfg(all(feature = "dsp", not(feature = "dsp-tools")))]

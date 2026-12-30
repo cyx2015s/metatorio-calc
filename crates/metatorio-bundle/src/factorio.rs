@@ -5,7 +5,9 @@ use metatorio_factorio as game;
 use metatorio_games::Games;
 
 pub(super) fn install(app: &mut App) {
-    game::install_core(app);
+    game::install_base(app);
+    #[cfg(feature = "highs")]
+    game::install_pricing(app);
     #[cfg(feature = "network")]
     game::install_network(app);
     #[cfg(feature = "browser")]

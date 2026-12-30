@@ -26,25 +26,50 @@ pub fn install_game(app: &mut App) {
     ));
 }
 
-/// Register the typed contracts without requiring the bundled algorithms.
-pub fn install_services(app: &mut App) {
+fn base_services(app: &mut App) {
     parameters::install_service(app);
     processes::install_service(app);
-    crate::auto_plan::install_services(app);
+    crate::auto_plan::install_candidate_services(app);
     crate::solve::planning::install_service(app);
 }
 
-pub fn install_providers(app: &mut App) {
+fn base_providers(app: &mut App) {
     parameters::install_provider(app);
     processes::install_providers(app);
-    crate::auto_plan::install_providers(app);
+    crate::auto_plan::install_candidate_provider(app);
     crate::solve::planning::install_providers(app);
 }
 
-pub fn install(app: &mut App) {
+/// Register the typed contracts without requiring the bundled algorithms.
+pub fn install_services(app: &mut App) {
+    base_services(app);
+    #[cfg(feature = "highs")]
+    crate::auto_plan::install_pricing_service(app);
+}
+
+pub fn install_providers(app: &mut App) {
+    base_providers(app);
+    #[cfg(feature = "highs")]
+    crate::auto_plan::install_pricing_providers(app);
+}
+
+/// The game and its planning algorithms, without column pricing.
+pub fn install_base(app: &mut App) {
     install_game(app);
-    install_services(app);
-    install_providers(app);
+    base_services(app);
+    base_providers(app);
+}
+
+#[cfg(feature = "highs")]
+pub fn install_pricing(app: &mut App) {
+    crate::auto_plan::install_pricing_service(app);
+    crate::auto_plan::install_pricing_providers(app);
+}
+
+pub fn install(app: &mut App) {
+    install_base(app);
+    #[cfg(feature = "highs")]
+    install_pricing(app);
 }
 
 pub fn bundled() -> Games {

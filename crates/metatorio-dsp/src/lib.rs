@@ -29,8 +29,7 @@ use std::sync::Arc;
 
 pub const GAME: &str = "dsp";
 
-/// Load, edit and solve are independent of every optional user tool.
-pub fn contracts(app: &mut App) {
+fn base_contracts(app: &mut App) {
     app.provide::<Game>(Game::writable::<Document>(
         "戴森球计划",
         "原版制造、矿区和供需规划",
@@ -43,15 +42,32 @@ pub fn contracts(app: &mut App) {
         "生产机制",
         "每类独立生成候选并展开设备和端口",
     ));
+}
+
+/// All compiled contracts, without the stock providers.
+pub fn contracts(app: &mut App) {
+    base_contracts(app);
     #[cfg(feature = "highs")]
     pricing::contract(app);
 }
 
-pub fn install_core(app: &mut App) {
-    contracts(app);
+/// The game and vanilla production mechanisms, without column pricing.
+pub fn install_base(app: &mut App) {
+    base_contracts(app);
     vanilla::install(app);
-    #[cfg(feature = "highs")]
+}
+
+#[cfg(feature = "highs")]
+pub fn install_pricing(app: &mut App) {
+    pricing::contract(app);
     pricing::install(app);
+}
+
+/// SDK defaults. Distributions can choose [install_base] and add pricing explicitly.
+pub fn install_core(app: &mut App) {
+    install_base(app);
+    #[cfg(feature = "highs")]
+    install_pricing(app);
 }
 
 pub fn install(app: &mut App) {

@@ -280,7 +280,11 @@ def installations(root):
              ("lua", "browser", "network", "marginals", "recommend", "insights")]
     extra += ["metatorio-dsp/tools", "metatorio-foundry/marginals",
               "metatorio-activity-io/marginals"]
-    for features in (games + extra, ["product", "highs"],
+    # HiGHS can be linked for another consumer without selecting the
+    # games' pricing services in this distribution.
+    priced_games = ["factorio", "foundry", "dsp"]
+    linked = priced_games + ["microlp"] + [f"metatorio-{g}/highs" for g in priced_games]
+    for features in (games + extra, linked, ["product", "highs"],
                      ["workspace", "highs", "dsp", "marginals", "browser", "network",
                       "metatorio-extensions/lua"]):
         subprocess.run(["cargo", "test", "--locked", "-p", "metatorio-bundle",

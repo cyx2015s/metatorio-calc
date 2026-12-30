@@ -1079,6 +1079,12 @@ mod solar;
 
 /// Declare the contracts independently of their implementations.
 pub fn install_services(app: &mut ecs_app::App) {
+    install_candidate_services(app);
+    #[cfg(feature = "highs")]
+    install_pricing_service(app);
+}
+
+pub(crate) fn install_candidate_services(app: &mut ecs_app::App) {
     use metatorio_games::Service;
     app.provide::<Service>(Service::new::<candidates::Candidates>(
         "候选生成",
@@ -1088,7 +1094,11 @@ pub fn install_services(app: &mut ecs_app::App) {
         "扩展设备候选",
         "为同一工艺补充不同品质的设备及其完整装填方案",
     ));
-    #[cfg(feature = "highs")]
+}
+
+#[cfg(feature = "highs")]
+pub(crate) fn install_pricing_service(app: &mut ecs_app::App) {
+    use metatorio_games::Service;
     app.provide::<Service>(Service::new::<crate::column_gen::Pricing>(
         "生产列定价",
         "按物理展开和当前对偶价格生成补充列",
@@ -1097,6 +1107,12 @@ pub fn install_services(app: &mut ecs_app::App) {
 
 /// Register the bundled algorithms. A host may install its own instead.
 pub fn install_providers(app: &mut ecs_app::App) {
+    install_candidate_provider(app);
+    #[cfg(feature = "highs")]
+    install_pricing_providers(app);
+}
+
+pub(crate) fn install_candidate_provider(app: &mut ecs_app::App) {
     use metatorio_games::Provider;
     use std::sync::Arc;
     app.provide::<Provider>(
@@ -1108,25 +1124,28 @@ pub fn install_providers(app: &mut ecs_app::App) {
         )
         .preferred(),
     );
-    #[cfg(feature = "highs")]
-    {
-        use crate::column_gen::{Expanded, Fast, Pricing};
-        app.provide::<Provider>(
-            Provider::new::<Pricing>(
-                "fast",
-                "分组定价",
-                "按效果分组并复核物理展开，优先加入相对改善最大的列",
-                Arc::new(Fast),
-            )
-            .preferred(),
-        );
-        app.provide::<Provider>(Provider::new::<Pricing>(
-            "expanded",
-            "逐列定价",
-            "逐个展开候选，优先加入检验数最小的列",
-            Arc::new(Expanded),
-        ));
-    }
+}
+
+#[cfg(feature = "highs")]
+pub(crate) fn install_pricing_providers(app: &mut ecs_app::App) {
+    use crate::column_gen::{Expanded, Fast, Pricing};
+    use metatorio_games::Provider;
+    use std::sync::Arc;
+    app.provide::<Provider>(
+        Provider::new::<Pricing>(
+            "fast",
+            "分组定价",
+            "按效果分组并复核物理展开，优先加入相对改善最大的列",
+            Arc::new(Fast),
+        )
+        .preferred(),
+    );
+    app.provide::<Provider>(Provider::new::<Pricing>(
+        "expanded",
+        "逐列定价",
+        "逐个展开候选，优先加入检验数最小的列",
+        Arc::new(Expanded),
+    ));
 }
 pub(crate) use for_solve::Enumeration;
 pub(crate) use quote_index::{RecipeIndex, RecipeValues};

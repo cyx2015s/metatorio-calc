@@ -12,9 +12,11 @@ pub use metatorio_factorio_insights::prices::install as install_marginals;
 pub use metatorio_factorio_lua::install_processes;
 #[cfg(feature = "recommend")]
 pub use metatorio_recommend::install as install_recommend;
-pub use metatorio_runtime::factorio::{
-    install as install_core, processes::extend as extend_processes,
-};
+#[cfg(not(feature = "highs"))]
+pub use metatorio_runtime::factorio::install_base as install_core;
+#[cfg(feature = "highs")]
+pub use metatorio_runtime::factorio::{install as install_core, install_pricing};
+pub use metatorio_runtime::factorio::{install_base, processes::extend as extend_processes};
 
 #[cfg(feature = "network")]
 pub fn install_network(app: &mut App) {

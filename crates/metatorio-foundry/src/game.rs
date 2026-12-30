@@ -221,8 +221,7 @@ impl metatorio_games::Operation for Export {
 
 pub const EQUIPMENT: &str = "equipment";
 
-/// The domain SDK without any default implementation.
-pub fn contracts(app: &mut App) {
+fn base_contracts(app: &mut App) {
     app.provide::<Game>(
         Game::writable::<Document>("黄铜混料", "热模式、设备与应力网络").with_adapters(super::bind),
     );
@@ -238,20 +237,41 @@ pub fn contracts(app: &mut App) {
         "混料设备候选",
         "查看物理筛选、保留设备和等量替代依据",
     ));
-    #[cfg(feature = "highs")]
+}
+
+#[cfg(feature = "highs")]
+fn pricing_contract(app: &mut App) {
     app.provide::<Service>(
         Service::command::<pricing::Pricer>("混料设备定价", "按需向主问题提交设备方案")
             .requires::<candidates::Candidates>(),
     );
 }
 
+/// The domain SDK without any default implementation.
+pub fn contracts(app: &mut App) {
+    base_contracts(app);
+    #[cfg(feature = "highs")]
+    pricing_contract(app);
+}
+
+/// The game and its candidate algorithm, without column pricing.
+pub fn install_base(app: &mut App) {
+    base_contracts(app);
+    candidates::install(app);
+}
+
+#[cfg(feature = "highs")]
+pub fn install_pricing(app: &mut App) {
+    pricing_contract(app);
+    pricing::install(app);
+}
+
 /// Install the game with its standard candidate and pricing algorithms.
 /// Hosts may supply their own parameter editor and exporter independently.
 pub fn install_core(app: &mut App) {
-    contracts(app);
-    candidates::install(app);
+    install_base(app);
     #[cfg(feature = "highs")]
-    pricing::install(app);
+    install_pricing(app);
 }
 
 // The loader revision covers this exact editor. An independent provider
