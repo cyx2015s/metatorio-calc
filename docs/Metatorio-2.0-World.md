@@ -1,6 +1,6 @@
 # Metatorio 2.0 · 从 World 编辑到后台规划
 
-> 后续变更见[新实施报告](Metatorio-2.0-Architecture.md)。本记录中的双路径对比反映了迁移中的状态。工厂和宇宙工厂的求解、列生成、分析和计划复核已直接读取 World 冻结的有序行与有效设置。文件 DTO 不再计算独立的品质上限或设置继承。
+> 后续变更见[数学内核](Metatorio-2.0-Architecture.md)与[沿用户操作复查架构](Metatorio-2.0-Audit.md)。本记录中的双路径对比反映了迁移中的状态。工厂和宇宙工厂的求解、列生成、分析和计划复核已直接读取 World 冻结的有序行与有效设置。文件 DTO 不再计算独立的品质上限或设置继承。
 
 2026-12-28，本报告记录本地分支 `codex/metatorio-2-architecture`。第一轮的技术取舍、独立游戏与 Lua 实验见[前期实施报告](Metatorio-2.0-Implementation.md)，实机证据见 [Py TURD 接入报告](Metatorio-2.0-Py-TURD.md)。这里说明在 `c430e3a5` 恢复工作后，哪些决定经得起业务迁移，哪些需要改。原始[技术决策](Metatorio-2.0-Technical-Decisions.md)保留原文。继续工作时可直接从[待办清单](Metatorio-2.0-TODO.md)开始。
 

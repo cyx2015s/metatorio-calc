@@ -566,7 +566,7 @@ fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_resu
 }
 
 #[test]
-fn a_blueprint_uses_the_captured_store_for_its_dump_and_its_graph() {
+fn a_task_keeps_its_captured_catalog_and_graph_when_the_active_context_changes() {
     let mut runtime = fixture();
     for key in ["A", "B"] {
         runtime

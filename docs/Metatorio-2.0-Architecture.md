@@ -1,6 +1,6 @@
 # Metatorio 2.0 实施决策 · 游戏、文档与数学内核
 
-> 阶段记录。当前设计和实测见[12 月 30 日实施决策](Metatorio-2.0-Components.md)。工程写入规则以[能力声明](project-files.md)为准。下文的接口和结果按原阶段理解。
+> 阶段记录。新设计和实测见[沿用户操作复查架构](Metatorio-2.0-Audit.md)。按历史版本查阅下文的构建命令，旧 Factorio 蓝图生成器已退役。工程写入规则以[能力声明](project-files.md)为准。下文的接口和结果按原阶段理解。
 
 本轮基于 `43e3d07e`，在 `codex/metatorio-2-architecture` 上继续。这里记录已实施的取舍，原先的[设计草案](Metatorio-2.0-Technical-Decisions.md)和[World 迁移记录](Metatorio-2.0-World.md)保留作对照。复测范围、已知缺口和后续工作见[待办](Metatorio-2.0-TODO.md)。
 
@@ -167,7 +167,7 @@ Factorio 推荐 / 网络 / 浏览 / 检查 / 蓝图 ──→ runtime ──→ 
 - [extensions](../crates/metatorio-extensions/src/lib.rs) 装配带 Factorio 工作区、活动目录和检查器的应用。`Extensions::assemble` 从调用方的 App 冻结各组，`Distribution` 保存宿主选定的装配函数。`with_local_dump` 使用当前实例的原型导入步骤。分离式读取要显式传入 `CatalogPasses`。外部裸读的规则目录缺少溯源列时，要求溯源的宿主拒绝挂载。两个不同安装只有在插件明确验证既有列时才能共享该目录。
 - [bundle](../crates/metatorio-bundle/src/lib.rs) 选择随附游戏、默认算法、检查器和示例。`BUNDLED.install()` 不读环境，产品启动时显式用 `AppState::configured(BUNDLED)`。共享 shell 的普通依赖不包含 bundle，集成测试通过开发依赖验证发行组合。旧的静态默认安装只保留在测试夹具。产品提供的启动示例不会自动出现在外部宿主。
 - [推荐实现](../crates/metatorio-recommend/src/lib.rs) 与[网络实现](../crates/metatorio-factorio-network/src/lib.rs) 分别依赖游戏公开的 [Recommendations](../crates/metatorio-runtime/src/suggestion.rs) 和 [Network](../crates/metatorio-runtime/src/factorio/network.rs)。只注册契约时可以用自己的实现。推荐没有实现、被禁用、没有匹配项有不同的返回。网络先选定提供者，再做一次求解，传入同一次的解、环境和快照。运行时仍检查返回的设备身份。内置分区器可以不进入构建。
-- [原型浏览](../crates/metatorio-factorio-browser/src/lib.rs) 默认只有响应结构、名称和富文本等接口，`details` 打开随附计算。检查器接口归属 [runtime 的只读分析](../crates/metatorio-runtime/src/analysis/inspection.rs)，预置检查器和行复核位于 [insights](../crates/metatorio-factorio-insights/src/lib.rs)。[蓝图插件](../crates/metatorio-blueprint-plugin/src/lib.rs) 自己注册导入步骤、布局选择和报告。宿主保留文件身份和任务调度。布局中的跨区评分直接使用原权重，不再要求安装网络分析。
+- [原型浏览](../crates/metatorio-factorio-browser/src/lib.rs) 默认只有响应结构、名称和富文本等接口，`details` 打开随附计算。检查器接口归属 [runtime 的只读分析](../crates/metatorio-runtime/src/analysis/inspection.rs)，预置检查器和行复核位于 [insights](../crates/metatorio-factorio-insights/src/lib.rs)。[蓝图插件](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/crates/metatorio-blueprint-plugin/src/lib.rs) 自己注册导入步骤、布局选择和报告。宿主保留文件身份和任务调度。布局中的跨区评分直接使用原权重，不再要求安装网络分析。
 
 **仍有边界没有拆完。** 历史名称 `data`、`core`、`runtime` 指向 Factorio 领域。`shell` 仍服务于这个游戏的完整工作区，并非独立游戏必需的底座。`factorio::install_game` 只挂文档与基础计算。`factorio::install` 还安装参数、候选、规划和构建中可用的定价算法。它们能在装配时替换，编译单元仍然共用。完整 GUI 还会带上蓝图代码。在这个阶段，给内置算法再套一个只调用 `job.minimize()` 的外部包，仍然无法裁掉编译和数据依赖，故没有把这种转发算成一次拆分。
 

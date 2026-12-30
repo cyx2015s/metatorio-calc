@@ -1,6 +1,6 @@
 # Metatorio 2.0 架构演进与验证记录
 
-> 阶段记录。当前设计和实测见[12 月 30 日实施决策](Metatorio-2.0-Components.md)。工程写入规则以[能力声明](project-files.md)为准。下文的接口和结果按原阶段理解。
+> 阶段记录。新设计和实测见[沿用户操作复查架构](Metatorio-2.0-Audit.md)。按历史版本查阅下文的构建命令，旧 Factorio 蓝图生成器已退役。工程写入规则以[能力声明](project-files.md)为准。下文的接口和结果按原阶段理解。
 
 前期对照为 `ddf09824`，问题来源见[原技术决策](Metatorio-2.0-Technical-Decisions.md)。本文保留探索过程。文档权威、回放、编辑协议、后台任务与最新验证以[World 实施报告](Metatorio-2.0-World.md)为准。本地 CECS 工作区和用户原存档均未改动。
 
@@ -385,7 +385,7 @@ Factorio 里有的候选可以由一个配方组加一整张效果模板表达�
 
 [流体供能](../crates/metatorio-runtime/tests/auto_fluid_energy/devices.rs)的 600 W 制造机用 100 J/单位的燃油，管口每 tick 只能送入 0.01 单位，实际只有 60 W。目标 1/s 时旧自动候选可能只买一台。现在十台才能完成，并按真实油耗同时给出废液、排放和产能。热机的焓差、废液回温及入口也必须用同一次负荷求得。一个 1 MW、热容 1 kJ/(单位·K)、115 → 15 °C 的例子是每秒 10 单位，不能重复收取热量。求解用的抽象燃料与蓝图中真正可供给的燃料还需分别验证。
 
-[布局后的工况校核](../crates/metatorio-blueprint/src/dense/operating_point.rs)显式区分等效负荷、实体数量、实际外供与布局内部物流。以 2.4 齿轮/秒为例，布局把四塔调整为一塔，设备负荷可能从 0.4 变 0.64。有 0.5 的硬上限时不能接受这个调整，0.7 时允许。若采购硬下限是 6 铁板/秒，实际只吃掉 4.8，蓝图仅有 4.8 入口也不能宣称已满足 6。外置泵自产的水与真的外供必须分开算。严格平衡的太阳能工况也要复核负荷变化。[专用回归](../crates/metatorio-blueprint/src/dense/operating_point/limits.rs)覆盖正负权重、惩罚、回流和局部供给。
+[布局后的工况校核](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/crates/metatorio-blueprint/src/dense/operating_point.rs)显式区分等效负荷、实体数量、实际外供与布局内部物流。以 2.4 齿轮/秒为例，布局把四塔调整为一塔，设备负荷可能从 0.4 变 0.64。有 0.5 的硬上限时不能接受这个调整，0.7 时允许。若采购硬下限是 6 铁板/秒，实际只吃掉 4.8，蓝图仅有 4.8 入口也不能宣称已满足 6。外置泵自产的水与真的外供必须分开算。严格平衡的太阳能工况也要复核负荷变化。[专用回归](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/crates/metatorio-blueprint/src/dense/operating_point/limits.rs)覆盖正负权重、惩罚、回流和局部供给。
 
 - `routing_passed()` 只检查物流等已有条件。`unverified` 和 `unverified_production` 留下未验证的生产条件。存在这些条件就不能把整体验证标为通过。独立导入的裸蓝图也没有随附工厂求解的全部依据。
 - 这项收紧使原有 Aquilo 低温样本的通过断言失败。复核后保留每一项原路由标准，另外要求寒冷场景明确报出未验证的供暖，整体不能通过。其他环境仍然要通过原有全套条件。没有用“允许所有验证失败”来跳过测试。
@@ -508,7 +508,7 @@ Windows、Core Ultra 7 155H、Intel Arc、Vulkan，release，1280 × 800 离屏�
 1. 从 [Extensions](../crates/metatorio-extensions/src/lib.rs) 进入 [ecs-app](../vendor/ecs-app/) 和 [加载器](../crates/metatorio-activity-io/src/loaders.rs)。先看冲突、依赖、可选能力和失败隔离，随后沿[独立游戏的例子](../crates/metatorio-foundry/)看一个插件要实现什么。
 2. 从 [Program](../crates/metatorio-solver/src/activities.rs)、[调用与验证](../crates/metatorio-activity-io/src/presentation.rs)、[版本](../crates/metatorio-activity-io/src/revision.rs)、[保存恢复](../crates/metatorio-activity-io/src/project.rs)看同一份编译数据如何被消费。再看 [Lua](../crates/metatorio-lua/) 如何避免在定价热路径执行脚本。
 3. 分开检查设置继承、代际、撤销、导入与冲突处理。相关源码入口是 [settings](../crates/metatorio-runtime/src/settings.rs)、[World guard](../crates/metatorio-runtime/src/state/world/guard.rs) 和 [project_io](../crates/metatorio-shell/src/app/project_io/)。把旧工程另存再打开，确认未误接管原始路径。
-4. 单独审查 [Factorio 的候选和快速报价](../crates/metatorio-runtime/src/column_gen/)、[能源](../crates/metatorio-core/src/energy.rs)、[蓝图](../crates/metatorio-blueprint/src/dense/operating_point.rs)和[列生成回归](../crates/metatorio-runtime/tests/column_gen_bench/)。这组有意修正可能改变旧解，应与编辑重排不改变成本的约束分别验证。
+4. 单独审查 [Factorio 的候选和快速报价](../crates/metatorio-runtime/src/column_gen/)、[能源](../crates/metatorio-core/src/energy.rs)、[蓝图](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/crates/metatorio-blueprint/src/dense/operating_point.rs)和[列生成回归](../crates/metatorio-runtime/tests/column_gen_bench/)。这组有意修正可能改变旧解，应与编辑重排不改变成本的约束分别验证。
 5. 比较 [Rust 编辑器](../crates/metatorio-native/src/)、[Web 状态](../metatorio-app/src/lib/runtime/store.svelte.ts)及 [MCP](../crates/metatorio-shell/src/mcp/) 对同一组命令的使用。宿主不应复制物理规则。绑定以 Rust 导出及 `pnpm bindings:check` 为准。
 
 ### 7.3 复核入口

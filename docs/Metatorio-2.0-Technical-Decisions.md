@@ -2,7 +2,7 @@
 
 ## 当前实施结论 · 2026-12-30
 
-实现、反例和测量见[从游戏接入到物理交付](Metatorio-2.0-Components.md)。上一篇[游戏、文档与数学内核](Metatorio-2.0-Architecture.md)记录此前阶段。本文下半保留 12 月 25 日讨论时的候选方案，方便比较哪些设想落地、哪些被推翻。
+最新实施、实机对照和失败实验见[沿用户操作复查架构](Metatorio-2.0-Audit.md)。前两阶段记录见[从游戏接入到物理交付](Metatorio-2.0-Components.md)与[游戏、文档和数学内核](Metatorio-2.0-Architecture.md)。本文下半保留 12 月 25 日讨论时的候选方案，方便比较哪些设想落地、哪些被推翻。
 
 | 问题 | 现在的决定 | 可直接核对的证据 |
 | --- | --- | --- |
@@ -11,7 +11,7 @@
 | 两套求解器如何收口 | 统一阶段控制、原始矩阵校验与分析。保留有限活动编译和动态交易平衡两种建模入口。DSP 复用生产交付 | [定价协议](Metatorio-2.0-Pricing.md)、[主问题](../crates/metatorio-solver/src/master/driver.rs)、[原版 DSP](Metatorio-2.0-DSP.md) |
 | 增加一种机制 | 旧 `Mechanic` 仅解码旧形状。内置角色组合绑定物理运算，有限工作点由作者定义，界面从角色和作者筛选项生成。内生连续物理仍可能要加原生代码 | [脚本分拣机](../example/extensions/sorter)、[地格限制](../example/extensions/shore)、[共享进料](../crates/metatorio-dsp-logistics/examples/feeder) |
 | 哪些分析能跨游戏 | 原型关系、解后网络和经济对偶分别采用适合的信息。保留原生名称、键、版本和单位，不能靠格式化名称反解 | [目录](../crates/metatorio-browser)、[网络](../crates/metatorio-network)、[边际](../crates/metatorio-insights)、[准入传播](../crates/metatorio-reachability) |
-| 如何交付蓝图 | 从同一次解恢复活动、毛端口、负荷和边界，分开声明所需功能、布局选择及其证据 | [物理需求](Metatorio-2.0-Blueprint.md)、[交付协议](../crates/metatorio-factorio-output)、[Foundry 独立布局](../crates/metatorio-foundry-layout) |
+| 能交付哪些事实 | 解必须绑定到同一个 World。保留活动、毛流、分派和交易结算，移除旧 Factorio 蓝图生成器。Foundry 的独立布局不受影响 | [退役范围与复查入口](Metatorio-2.0-Blueprint.md)、[解的来源](../crates/metatorio-runtime/src/delivery.rs)、[Foundry 独立布局](../crates/metatorio-foundry-layout) |
 | 是否立即更换 GUI | 保留 Svelte 工作区和原生对照。统一作用域调度、版本化文档与字段来源。真实输入体验尚需对照 | [实际 WebView2 操作](typed-ipc.md)、[原生编辑器](native-editor.md)、[MCP](mcp-design.md) |
 
 **明确的兼容性决策。** 读取已经发布的数字格式 1、2、缺版本的现代旧工程及更早的 egui 工程。数字 3 至 9 是未发布的实验形状，拒绝导入。新工程按实际使用的语义声明能力。存档能读不代表能无警告覆盖。正吞吐费、重复项与零系数的处理见[迁移规则](project-files.md)。

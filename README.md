@@ -189,6 +189,7 @@ pnpm tauri build
 - [**Lua 方案检查器**](docs/lua-inspectors.md) 给现有工厂添加只读分析，使用 `metatorio-headless analyze` 在离线环境核对普通工厂和宇宙工厂的采购成本。
 - [**Lua 游戏加载器**](docs/lua-adapters.md) 演示如何安装本地脚本、声明编辑字段和生产逻辑、复算冻结的活动目录。编译包含 Lua 的宿主需本机 C 编译器。
 - [**设置作用域**](docs/settings-scopes.md) 可按字段选择项目默认值或普通、宇宙工厂覆盖，也可注册扩展的检查参数。
+- [**Metatorio 2.0 架构复查**](docs/Metatorio-2.0-Audit.md) 记录旧蓝图退役、原型与实机对照、报价、交付和交互验证。
 - [**Metatorio 2.0 架构与验证**](docs/Metatorio-2.0-Components.md) 记录 World、数学内核、可选功能的分工、反例和实测结果。另见[第一阶段记录](docs/Metatorio-2.0-Implementation.md)和[剩余工作](docs/Metatorio-2.0-TODO.md)。
 - [**注册独立游戏**](docs/Metatorio-2.0-Games.md) 演示原生文档、编辑、命令行和 MCP 的组合方式。`python scripts/check-architecture.py --standalone` 可在仅有通用库的临时工作区中运行测试。
 - [**技术决策与早期方案**](docs/Metatorio-2.0-Technical-Decisions.md) 比较当前方案与最初设想。实验分支已[移除旧版 Factorio 蓝图生成器](docs/Metatorio-2.0-Blueprint.md)。
