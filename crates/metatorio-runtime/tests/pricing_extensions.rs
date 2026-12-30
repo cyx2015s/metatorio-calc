@@ -1,7 +1,7 @@
 //! Black-box host injection. No access to runtime group indices or solver internals.
 #![cfg(feature = "highs")]
 
-#[path = "support/order.rs"]
+#[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
 mod planner;

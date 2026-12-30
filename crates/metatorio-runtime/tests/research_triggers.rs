@@ -2,7 +2,7 @@
 //! is granted only after a mineral can be extracted with the required acid.
 #![cfg(feature = "highs")]
 
-#[path = "support/order.rs"]
+#[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
 mod planner;

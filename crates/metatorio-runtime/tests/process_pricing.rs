@@ -4,7 +4,7 @@
 #[path = "../../../tests/support/heap.rs"]
 mod heap;
 #[allow(dead_code)] // This host installs a custom process catalog.
-#[path = "support/order.rs"]
+#[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
 mod planner;

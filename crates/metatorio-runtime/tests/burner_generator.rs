@@ -2,7 +2,7 @@
 //! conversion through reachability checks, optimization and replay.
 #![cfg(feature = "highs")]
 
-#[path = "support/order.rs"]
+#[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
 mod planner;

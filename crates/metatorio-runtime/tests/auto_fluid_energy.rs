@@ -2,7 +2,7 @@
 //! Only opt-in cases use a game dump. Column checks select both registered planning modes.
 #![cfg(feature = "highs")]
 
-#[path = "support/order.rs"]
+#[path = "../../../tests/support/order.rs"]
 mod order;
 #[path = "support/planner.rs"]
 mod planner;

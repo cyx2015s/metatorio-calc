@@ -2,6 +2,8 @@
 //! The water column must require power in fixed, generated and full plans.
 #![cfg(feature = "highs")]
 
+#[path = "../../../tests/support/order.rs"]
+mod order;
 #[path = "support/planner.rs"]
 mod planner;
 #[path = "pump_supply/sparse.rs"]
@@ -9,19 +11,14 @@ mod sparse;
 use metatorio_runtime::SelectionEdit;
 use planner::PlanMode;
 
-use metatorio_core::{
-    DualVar, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-};
+use metatorio_core::{DualVar, LocalActivity, LocalLocatedMechanic, LocatedMechanic, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     analysis::{AnalysisScope, Budget, Indicator},
     *,
 };
+use order::{F, P, U};
 use serde_json::{Value, json};
-
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
 
 fn data() -> Value {
     json!({
@@ -39,55 +36,43 @@ fn data() -> Value {
     })
 }
 
-fn document(grid: bool, cap: Option<f64>) -> AppDocument {
-    let here = Location::planet("nauvis");
+fn pump_order(grid: bool, cap: Option<f64>) -> ProjectDocument {
     let water = DualVar::Fluid {
         name: "water".into(),
         temperature: [15.into(); 2],
     };
-    let prices = |id: u64, flow: Value| {
-        if grid {
-            json!([{"id":id,"flow":flow,"penalty":0.0003}])
-        } else {
-            json!([])
-        }
-    };
-    let budgets = cap
-        .map(|limit| Budget {
+    let mut p = order::project(
+        "se",
+        [([4, 5].map(TargetId), water, 1200.)],
+        grid.then_some(([8, 9].map(ExternalInputId), DualVar::Electricity, 0.0003)),
+    );
+    p.settings.solver = LpSolver::Highs;
+    p.planning.alternative_count = Some(1);
+    p.planning.preserve_existing_mechanics = false;
+    if let Some(limit) = cap {
+        let budget = Budget {
             metric: Indicator::Pollution("pollution".into()),
             min: None,
             max: Some(limit),
             penalty: None,
-        })
-        .into_iter()
-        .collect::<Vec<_>>();
+        };
+        p.factories[0].budgets.push(budget.clone());
+        p.universes[0].budgets.push(budget);
+    }
     let pump = LocalActivity::from(metatorio_core::process::offshore::Choice {
         tile: "deepwater".into(),
         machine: "pump".into(),
     });
-    let remote = LocatedMechanic::Local(LocalLocatedMechanic {
-        location: here.clone(),
-        mechanic: pump.clone(),
-    });
-    serde_json::from_value(json!({"projects":[{
-        "id":P,"context_id":"se","settings":{"all_accessible":true,"solver":LpSolver::Highs},
-        "planning":{"preserve_existing_mechanics":false,"alternative_count":1},
-        "factories":[{"id":F,"settings":{"planet":"nauvis"},"strict_source":true,
-            "mechanics":[{"id":6,"enabled":true,"mechanic":pump}],"budgets":budgets,
-            "external_inputs":prices(8,json!(DualVar::Electricity)),
-            "targets":[{"id":4,"flow":water,"amount":1200}]}],
-        "universes":[{"id":U,"strict_source":true,
-            "mechanics":[{"id":7,"enabled":true,"mechanic":remote}],"budgets":budgets,
-            "external_inputs":prices(9,json!(LocatedDualVar::new(here.clone(),DualVar::Electricity))),
-            "targets":[{"id":5,"flow":LocatedDualVar::new(here,water),"amount":1200}]}]
-    }]})).unwrap()
+    order::add_local(&mut p, [6, 7].map(MechanicId), pump, true);
+    p
+}
+
+fn document(grid: bool, cap: Option<f64>) -> AppDocument {
+    AppDocument::from_projects(vec![pump_order(grid, cap)])
 }
 
 fn scenario(d: &Value, grid: bool, cap: Option<f64>) -> Runtime {
-    let mut rt = Runtime::from_document(document(grid, cap)).unwrap();
-    rt.install_context("se".into(), PrototypeStore::load(d).unwrap())
-        .unwrap();
-    rt
+    order::install(d, pump_order(grid, cap))
 }
 
 fn fixed(rt: &mut Runtime) -> (SolveStatus, UniverseSolveStatus) {
@@ -301,7 +286,9 @@ fn a_replacement_intake_keeps_its_own_key_through_edits_and_both_planners() {
     assert_eq!(modes.len(), 1);
     let key = &modes[0].process;
     assert_eq!(key.provider, "works");
-    assert!(key.id.contains("9007199254740993"));
+    let permit: Permit = serde_json::from_str(&key.id).unwrap();
+    assert_eq!(permit.site, "deepwater");
+    assert_eq!(permit.grant, 9_007_199_254_740_993);
     // Existing stock selections must not silently change providers.
     assert!(rt.solve_factory(P, F).is_err());
     assert!(rt.auto_plan_universe(P, U).is_err());

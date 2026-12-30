@@ -2,27 +2,23 @@
 //! The same offer must survive planning, World projection and a fresh solve.
 #![cfg(feature = "highs")]
 
+#[path = "../../../tests/support/order.rs"]
+mod order;
 #[path = "support/planner.rs"]
 mod planner;
-use metatorio_runtime::SelectionEdit;
-use planner::PlanMode;
 
-use metatorio_core::LaunchChoice;
-use metatorio_core::{
-    Accessible, DualVar, IdWithQuality, LocalActivity, LocalLocatedMechanic, LocatedDualVar,
-    LocatedMechanic, Location,
-};
+use metatorio_core::{Accessible, DualVar, LaunchChoice, LocalActivity, LocatedMechanic, Location};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
+    SelectionEdit,
     analysis::AnalysisScope,
     solve::{PlanMethod, factory_candidates},
     *,
 };
+use order::{F, P, U};
+use planner::PlanMode;
 use serde_json::{Value, json};
 
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
 const MODES: [PlanMode; 2] = [PlanMode::Optimized, PlanMode::Physical];
 
 fn weight(lift: u32) -> Value {
@@ -50,28 +46,22 @@ fn dump(silos: Value) -> Value {
 }
 
 fn project(port: DualVar, unit_cost: f64) -> ProjectDocument {
-    let item = |name| DualVar::Item(IdWithQuality::new(name, "normal"));
-    let here = |k| LocatedDualVar::new(Location::planet("nauvis"), k);
-    serde_json::from_value(json!({
-        "id":P,"context_id":"launch",
-        "settings":{"all_accessible":true,"solver":LpSolver::Highs},
-        "planning":{"preserve_existing_mechanics":true, "ignore_surface_conditions":false},
-        "factories":[{"id":F,"settings":{"planet":"nauvis"},"strict_source":true,
-            "targets":[{"id":4,"flow":item("science"),"amount":4}],
-            "external_inputs":[
-                {"id":5,"flow":item("payload"),"penalty":3},
-                {"id":6,"flow":port,"penalty":unit_cost}
-            ]
-        }],
-        "universes":[{"id":U,"strict_source":true,
-            "targets":[{"id":7,"flow":here(item("science")),"amount":4}],
-            "external_inputs":[
-                {"id":8,"flow":here(item("payload")),"penalty":3},
-                {"id":9,"flow":here(port.clone()),"penalty":unit_cost}
-            ]
-        }]
-    }))
-    .unwrap()
+    let mut p = order::project(
+        "launch",
+        [([4, 7].map(TargetId), DualVar::Item("science".into()), 4.)],
+        [
+            (
+                [5, 8].map(ExternalInputId),
+                DualVar::Item("payload".into()),
+                3.,
+            ),
+            ([6, 9].map(ExternalInputId), port, unit_cost),
+        ],
+    );
+    p.settings.solver = LpSolver::Highs;
+    p.planning.preserve_existing_mechanics = true;
+    p.planning.ignore_surface_conditions = false;
+    p
 }
 
 fn row(project: &mut ProjectDocument, mode: bool, silo: Option<&str>, enabled: bool) {
@@ -81,29 +71,16 @@ fn row(project: &mut ProjectDocument, mode: bool, silo: Option<&str>, enabled: b
         launch.as_object_mut().unwrap().remove("weight_mode");
         launch["launch"] = json!({"silo":id});
     }
-    let mechanic: LocalActivity = serde_json::from_value(launch).unwrap();
-    project.factories[0].mechanics.push(MechanicEntry {
-        id: MechanicId(11),
+    order::add_local(
+        project,
+        [11, 12].map(MechanicId),
+        serde_json::from_value(launch).unwrap(),
         enabled,
-        mechanic: mechanic.clone(),
-    });
-    project.universes[0].mechanics.push(UniverseMechanicEntry {
-        id: MechanicId(12),
-        enabled,
-        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-            location: Location::planet("nauvis"),
-            mechanic,
-        }),
-    });
+    );
 }
 
 fn installed(store: &PrototypeStore, project: ProjectDocument, mode: PlanMode) -> Runtime {
-    let mut rt = Runtime::from_document(AppDocument {
-        projects: vec![project],
-        ..Default::default()
-    })
-    .unwrap();
-    rt.install_context("launch".into(), store.clone()).unwrap();
+    let mut rt = order::install_store(store.clone(), project);
     mode.install(&mut rt);
     rt
 }
@@ -171,12 +148,9 @@ fn check(store: &PrototypeStore, project: &ProjectDocument, site: &str, capacity
                 0,
                 "{report:?}"
             );
-            let paid = report
-                .supplies
-                .iter()
-                .find(|t| t.resource.flow == *port)
-                .unwrap();
-            near(paid.amount, times * capacity);
+            near(order::purchased(target, &report, port), times * capacity);
+            let payload = DualVar::Item("payload".into());
+            near(order::purchased(target, &report, &payload), 2.);
             let scope = rt.state().read_scope(P, target).unwrap();
             let mut active = scope.rows().filter(|r| r.enabled);
             let chosen = active.next().unwrap();
@@ -413,8 +387,18 @@ fn each_planet_has_its_own_batch_and_legacy_exclusion() {
         };
         near(cost, 24. + 16.);
         assert_eq!(mechanics.len(), 2);
-        for m in &mechanics {
-            near(m.amount, if m.location == distant { 0.5 } else { 1. });
+        let rows = rt.state().read_scope(P, U.into()).unwrap();
+        for (site, silo, count) in [
+            (Location::planet("nauvis"), "west", 1.),
+            (distant.clone(), "east", 0.5),
+        ] {
+            let m = mechanics.iter().find(|m| m.location == site).unwrap();
+            near(m.amount, count);
+            let row = rows.rows().find(|r| r.id == m.mechanic).unwrap();
+            assert_eq!(
+                row.local().unwrap().launch.and_then(LaunchChoice::silo),
+                Some(silo)
+            );
         }
         let mut local = p.clone();
         local.universes[0].targets.remove(0);

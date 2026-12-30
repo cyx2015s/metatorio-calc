@@ -2,20 +2,25 @@
 //! the only device that can actually handle this fluid recipe.
 #![cfg(feature = "highs")]
 
+#[path = "../../../tests/support/order.rs"]
+mod order;
 #[path = "support/planner.rs"]
 mod planner;
 
 use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, LocatedDualVar, Location, expand::expand_components,
+    Context, DualVar, GameState, LocalActivity, RecipeMechanic, expand::expand_components,
 };
-use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{analysis::AnalysisScope, solve::factory_candidates_with_coverage, *};
+use order::{F, P, U};
 use planner::PlanMode;
 use serde_json::json;
 
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+fn fluid(name: &str) -> DualVar {
+    DualVar::Fluid {
+        name: name.into(),
+        temperature: [15.into(); 2],
+    }
+}
 
 fn fixture(machine: &str) -> Runtime {
     let mut dump = json!({
@@ -45,28 +50,33 @@ fn fixture(machine: &str) -> Runtime {
             "collision_box":[[0,0],[1,1]],"energy_source":{"type":"void"}
         });
     }
-    let fluid = |name: &str| DualVar::Fluid {
-        name: name.into(),
-        temperature: [15.into(); 2],
-    };
-    let here = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
-    let part = DualVar::Item("part".into());
-    let row = json!({"type":"recipe","machine":IdWithQuality::from(machine),"recipe":IdWithQuality::from("wash")});
-    let doc = serde_json::from_value(json!({"projects":[{
-        "id":P,"context_id":"wash","settings":{"all_accessible":true,"solver":LpSolver::Highs},
-        "planning":{"alternative_count":1,"machine_preferences":[IdWithQuality::from("short")],"preserve_existing_mechanics":false},
-        "factories":[{"id":F,"strict_source":true,"settings":{"planet":"nauvis"},
-            "targets":[{"id":6,"flow":part,"amount":3}],
-            "external_inputs":[{"id":8,"flow":fluid("a"),"penalty":0},{"id":9,"flow":fluid("b"),"penalty":0}],
-            "mechanics":[{"id":4,"enabled":true,"mechanic":row}]}],
-        "universes":[{"id":U,"strict_source":true,"targets":[{"id":7,"flow":here(part),"amount":3}],
-            "external_inputs":[{"id":10,"flow":here(fluid("a")),"penalty":0},{"id":11,"flow":here(fluid("b")),"penalty":0}],
-            "mechanics":[{"id":5,"enabled":true,"mechanic":{"type":"local","location":Location::planet("nauvis"),"mechanic":row}}]}]
-    }]})).unwrap();
-    let mut rt = Runtime::from_document(doc).unwrap();
-    rt.install_context("wash".into(), PrototypeStore::load(&dump).unwrap())
-        .unwrap();
-    rt
+    let mut p = order::project(
+        "wash",
+        [([6, 7].map(TargetId), DualVar::Item("part".into()), 3.)],
+        [
+            ([8, 10].map(ExternalInputId), fluid("a"), 0.),
+            ([9, 11].map(ExternalInputId), fluid("b"), 0.),
+        ],
+    );
+    p.settings.solver = LpSolver::Highs;
+    p.planning.alternative_count = Some(1);
+    p.planning.machine_preferences.push("short".into());
+    p.planning.preserve_existing_mechanics = false;
+    let wash = LocalActivity::recipe(RecipeMechanic {
+        machine: machine.into(),
+        recipe: "wash".into(),
+        ..Default::default()
+    });
+    order::add_local(&mut p, [4, 5].map(MechanicId), wash, true);
+    order::install(&dump, p)
+}
+
+fn check_inputs(solved: &ScopedSolution) {
+    let (_, scope) = solved.scope_key();
+    for flow in [fluid("a"), fluid("b")] {
+        let amount = order::purchased(scope, solved.report(), &flow);
+        assert!((amount - 3.).abs() < 1e-8, "{flow:?}: {amount}");
+    }
 }
 
 #[test]
@@ -87,11 +97,10 @@ fn both_planners_skip_incomplete_machines_before_ranking() {
             .collect();
         assert_eq!(machines, ["works"]);
         assert!(set.coverage.notices().is_empty());
-        for report in [
-            rt.auto_plan(P, F).unwrap().report,
-            rt.auto_plan_universe(P, U).unwrap().report,
-        ] {
-            assert_eq!(report.plan.unwrap().objective, 3.);
+        for scope in [F.into(), U.into()] {
+            let planned = rt.auto_plan_scope(P, scope).unwrap();
+            assert_eq!(planned.report().plan.as_ref().unwrap().objective, 3.);
+            check_inputs(&planned);
         }
     }
 }
@@ -99,7 +108,7 @@ fn both_planners_skip_incomplete_machines_before_ranking() {
 #[test]
 fn imported_rows_and_atomic_edits_use_the_same_slot_check() {
     for machine in ["short", "sealed"] {
-        let rt = fixture(machine);
+        let mut rt = fixture(machine);
         let fields = rt
             .state()
             .read_scope(P, F.into())
@@ -110,28 +119,32 @@ fn imported_rows_and_atomic_edits_use_the_same_slot_check() {
         let game = GameState::default();
         let ctx = Context::new(rt.context_store_by_id("wash").unwrap(), &game);
         assert!(expand_components([((), fields)], &ctx).variables.is_empty());
-        for error in [
-            rt.solve_factory(P, F).unwrap_err(),
-            rt.solve_universe(P, U).unwrap_err(),
-        ] {
-            assert!(error.to_string().contains("流体"), "{error}");
-        }
-        let mut rt = fixture("works");
-        let before = rt.state().read_snapshot();
         for (scope, mechanic) in [
             (AnalysisScope::Factory(F), MechanicId(4)),
             (AnalysisScope::Universe(U), MechanicId(5)),
         ] {
-            let result = rt.dispatch(AppMessage::edit(
-                P,
-                scope,
-                ScopeAction::Mechanic {
-                    mechanic,
-                    action: MechanicAction::Select(SelectionEdit::Machine(machine.into())),
-                },
+            let select = |name: &str| {
+                AppMessage::edit(
+                    P,
+                    scope,
+                    ScopeAction::Mechanic {
+                        mechanic,
+                        action: MechanicAction::Select(SelectionEdit::Machine(name.into())),
+                    },
+                )
+            };
+            assert!(matches!(
+                rt.solve_scope(P, scope),
+                Err(RuntimeError::InvalidValue(_))
             ));
-            assert!(result.unwrap_err().to_string().contains("流体"));
+            rt.dispatch(select("works")).unwrap();
+            let before = rt.state().read_snapshot();
+            assert!(matches!(
+                rt.dispatch(select(machine)),
+                Err(RuntimeError::InvalidValue(_))
+            ));
             assert!(before.is_current(rt.state()));
+            check_inputs(&rt.solve_scope(P, scope).unwrap());
         }
     }
 }

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 #[path = "../../../tests/support/factorio.rs"]
 mod factorio;
 #[cfg(feature = "highs")]
-#[path = "support/order.rs"]
+#[path = "../../../tests/support/order.rs"]
 mod order;
 #[cfg(feature = "highs")]
 #[path = "support/planner.rs"]

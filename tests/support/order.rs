@@ -1,15 +1,19 @@
 //! The same order and purchases in a factory and on Nauvis in a universe.
-use metatorio_core::{DualVar, LocatedDualVar, Location};
+use metatorio_core::{
+    DualVar, LocalActivity, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
+};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, ExternalInput, ExternalInputId, FactoryDocument, FactoryId, FlowTarget,
-    LocatedExternalInput, LocatedTarget, ProjectDocument, ProjectId, ProjectSettings, Runtime,
-    TargetId, UniverseDocument, UniverseId,
+    LocatedExternalInput, LocatedTarget, MechanicEntry, MechanicId, ProjectDocument, ProjectId,
+    ProjectSettings, Runtime, TargetId, UniverseDocument, UniverseId, UniverseMechanicEntry,
+    analysis::AnalysisScope, solve::SolveDiagnostics,
 };
 
 pub const P: ProjectId = ProjectId(1);
 pub const F: FactoryId = FactoryId(2);
 pub const U: UniverseId = UniverseId(3);
+const HOME: &str = "nauvis";
 
 /// Keep each caller's row IDs in [factory, universe] order for subsequent edits.
 pub fn project(
@@ -22,13 +26,13 @@ pub fn project(
         strict_source: true,
         ..Default::default()
     };
-    factory.settings.planet = Some("nauvis".into());
+    factory.settings.planet = Some(HOME.into());
     let mut universe = UniverseDocument {
         id: U,
         strict_source: true,
         ..Default::default()
     };
-    let located = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
+    let located = |flow| LocatedDualVar::new(Location::planet(HOME), flow);
     for ([local, site], flow, amount) in targets {
         factory.targets.push(FlowTarget {
             id: local,
@@ -66,6 +70,42 @@ pub fn project(
     }
 }
 
+/// Seed the two orders with the same manual row, including disabled selections.
+#[allow(dead_code)]
+pub fn add_local(
+    project: &mut ProjectDocument,
+    [local, site]: [MechanicId; 2],
+    mechanic: LocalActivity,
+    enabled: bool,
+) {
+    project.factories[0].mechanics.push(MechanicEntry {
+        id: local,
+        enabled,
+        mechanic: mechanic.clone(),
+    });
+    project.universes[0].mechanics.push(UniverseMechanicEntry {
+        id: site,
+        enabled,
+        mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+            location: Location::planet(HOME),
+            mechanic,
+        }),
+    });
+}
+
+/// The same local purchase has no location in a factory and a named site in a universe.
+#[allow(dead_code)]
+pub fn purchased(scope: AnalysisScope, report: &SolveDiagnostics, flow: &DualVar) -> f64 {
+    let location = matches!(scope, AnalysisScope::Universe(_)).then(|| Location::planet(HOME));
+    let paid = report
+        .supplies
+        .iter()
+        .find(|p| p.resource.location == location && &p.resource.flow == flow)
+        .unwrap_or_else(|| panic!("missing {flow:?} at {scope:?}: {:?}", report.supplies));
+    paid.amount
+}
+
+#[allow(dead_code)]
 pub fn install(data: &serde_json::Value, project: ProjectDocument) -> Runtime {
     install_store(PrototypeStore::load(data).unwrap(), project)
 }

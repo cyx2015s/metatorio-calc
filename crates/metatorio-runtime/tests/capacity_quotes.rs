@@ -1,12 +1,17 @@
 //! Two equal per-second outputs can finance different whole rocket batches.
 #![cfg(feature = "highs")]
 
-use metatorio_core::{DualVar, LocatedDualVar, Location};
-use metatorio_data::store::PrototypeStore;
+#[path = "../../../tests/support/order.rs"]
+mod order;
+
+use metatorio_core::{
+    DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location, RecipeMechanic,
+};
 use metatorio_runtime::{
     analysis::{AnalysisQuery, AnalysisResult, AnalysisScope, PriceReport, RecipeStatus},
     *,
 };
+use order::{F, P, U};
 use serde_json::json;
 
 fn workshop() -> Runtime {
@@ -25,7 +30,7 @@ fn workshop() -> Runtime {
             "results":[{"type":"item","name":"rocket-part","amount":1}]
         })
     };
-    let store = PrototypeStore::load(&json!({
+    let data = json!({
         "quality":{"normal":{"level":0}},
         "planet":{"nauvis":{"surface_properties":{"pressure":1000}}},
         "surface":{"space-platform":{"surface_properties":{"pressure":0}}},
@@ -36,59 +41,41 @@ fn workshop() -> Runtime {
         },
         "recipe":{"light":recipe("light",1),"heavy":recipe("heavy",4),"extra":recipe("extra",2)},
         "rocket-silo":{"small":silo("light",500,1),"large":silo("heavy",1000,2),"alternative":silo("extra",500,1)}
-    })).unwrap();
+    });
     let item = |id: &str| DualVar::Item(id.into());
-    let site = Location::planet("nauvis");
-    let at = |flow| LocatedDualVar::new(site.clone(), flow);
+    let mut p = order::project(
+        "silos",
+        [
+            ([4, 8].map(TargetId), item("science"), 1.),
+            ([5, 9].map(TargetId), DualVar::RocketWeightCapacity, 500.),
+        ],
+        [
+            ([6, 10].map(ExternalInputId), item("ore"), 2.),
+            ([7, 11].map(ExternalInputId), item("payload"), 1.),
+        ],
+    );
+    p.settings.solver = LpSolver::Highs;
+    p.planning.preserve_existing_mechanics = true;
+    p.planning.ignore_surface_conditions = false;
     let craft = |recipe: &str, machine: &str| {
-        json!({
-            "type":"recipe","recipe":{"id":recipe,"quality":"normal"},"machine":{"id":machine,"quality":"normal"}
+        LocalActivity::recipe(RecipeMechanic {
+            recipe: recipe.into(),
+            machine: machine.into(),
+            ..Default::default()
         })
     };
-    let rows = [
-        craft("light", "small"),
-        craft("heavy", "large"),
-        json!({"type":"item-launch","item":{"id":"payload","quality":"normal"},"launch":{"silo":"large"}}),
-    ];
-    let local = rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| json!({"id":20+i,"enabled":true,"mechanic":r}))
-        .collect::<Vec<_>>();
-    let located = rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            json!({"id":30+i,"enabled":true,
-                "mechanic":{"type":"local","location":site,"mechanic":r}
-            })
-        })
-        .collect::<Vec<_>>();
-    let project = serde_json::from_value(json!({
-        "id":1,"context_id":"silos",
-        "settings":{"all_accessible":true,"solver":LpSolver::Highs},
-        "planning":{"preserve_existing_mechanics":true,"ignore_surface_conditions":false},
-        "factories":[{"id":2,"strict_source":true,"settings":{"planet":"nauvis"},"mechanics":local,
-            "targets":[{"id":4,"flow":item("science"),"amount":1},
-                       {"id":5,"flow":DualVar::RocketWeightCapacity,"amount":500}],
-            "external_inputs":[{"id":6,"flow":item("ore"),"penalty":2},
-                               {"id":7,"flow":item("payload"),"penalty":1}]
-        }],
-        "universes":[{"id":3,"strict_source":true,"mechanics":located,
-            "targets":[{"id":8,"flow":at(item("science")),"amount":1},
-                       {"id":9,"flow":at(DualVar::RocketWeightCapacity),"amount":500}],
-            "external_inputs":[{"id":10,"flow":at(item("ore")),"penalty":2},
-                               {"id":11,"flow":at(item("payload")),"penalty":1}]
-        }]
-    }))
-    .unwrap();
-    let mut rt = Runtime::from_document(AppDocument {
-        projects: vec![project],
-        ..Default::default()
-    })
-    .unwrap();
-    rt.install_context("silos".into(), store).unwrap();
-    rt
+    let launch = LocalActivity::item_launch(ItemLaunchMechanic {
+        item: "payload".into(),
+        launch: LaunchChoice::Silo("large".into()),
+    });
+    for (ids, row) in [
+        ([20, 30], craft("light", "small")),
+        ([21, 31], craft("heavy", "large")),
+        ([22, 32], launch),
+    ] {
+        order::add_local(&mut p, ids.map(MechanicId), row, true);
+    }
+    order::install(&data, p)
 }
 
 fn near(actual: f64, expected: f64) {
@@ -153,18 +140,15 @@ fn verify(report: &PriceReport, site: Option<&Location>, candidates: bool) {
 fn equal_throughput_does_not_merge_launch_grades_in_prices_or_pages() {
     let rt = workshop();
     for (scope, site) in [
-        (AnalysisScope::Factory(FactoryId(2)), None),
-        (
-            AnalysisScope::Universe(UniverseId(3)),
-            Some(Location::planet("nauvis")),
-        ),
+        (AnalysisScope::Factory(F), None),
+        (AnalysisScope::Universe(U), Some(Location::planet("nauvis"))),
     ] {
         for (candidates, query) in [
             (false, AnalysisQuery::RecipeLoss),
             (false, AnalysisQuery::RecipeQuotes),
             (true, AnalysisQuery::RecipeLoss),
         ] {
-            let snapshot = rt.analysis_snapshot(ProjectId(1), scope).unwrap();
+            let snapshot = rt.analysis_snapshot(P, scope).unwrap();
             let AnalysisResult::RecipeLoss(full) = snapshot
                 .analyze(candidates, &query, |_, _| {})
                 .unwrap()

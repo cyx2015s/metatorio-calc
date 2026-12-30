@@ -12,20 +12,20 @@
 #[path = "support/planner.rs"]
 mod planner;
 
+#[path = "../../../tests/support/order.rs"]
+mod order;
+
 use metatorio_core::{
-    DualVar, ItemLaunchMechanic, LaunchChoice, LocalActivity, LocalLocatedMechanic, LocatedDualVar,
-    LocatedMechanic, Location, RecipeMechanic,
+    DualVar, IdWithQuality, ItemLaunchMechanic, LaunchChoice, LocalActivity, Location,
+    RecipeMechanic,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    solve::{FailureReason, ProductionStatus},
+    solve::{FailureReason, ProductionStatus, SolveDiagnostics},
     *,
 };
+use order::{F, P, U};
 use serde_json::{Value, json};
-
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
 
 fn catalog() -> PrototypeStore {
     let silo = |speed, weight| {
@@ -61,42 +61,19 @@ fn catalog() -> PrototypeStore {
     .unwrap()
 }
 
-fn order(planning: Value, manual: Option<&str>) -> Runtime {
-    let mut p: ProjectDocument = serde_json::from_value(json!({
-        "id":P, "context_id":"test", "settings":{"all_accessible":true, "ignore_productivity":true},
-        "planning":planning,
-        "factories":[{"id":F,"strict_source":true,"settings":{"planet":"nauvis"}}],
-        "universes":[{"id":U,"strict_source":true}]
-    }))
-    .unwrap();
+fn workshop(planning: Value, manual: Option<&str>) -> Runtime {
+    let item = |id: &str| DualVar::Item(id.into());
+    let mut p = order::project(
+        "test",
+        [([4, 5].map(TargetId), item("science"), 1.)],
+        [
+            ([6, 8].map(ExternalInputId), item("plate"), 1.),
+            ([7, 9].map(ExternalInputId), item("payload"), 0.),
+        ],
+    );
+    p.settings.ignore_productivity = true;
+    p.planning = serde_json::from_value(planning).unwrap();
     p.planning.enumerate_modules.push("boost".into());
-    let f = &mut p.factories[0];
-    let u = &mut p.universes[0];
-    let planet = Location::planet("nauvis");
-    let product = DualVar::Item("science".into());
-    f.targets.push(FlowTarget {
-        id: TargetId(4),
-        flow: product.clone(),
-        amount: 1.,
-    });
-    u.targets.push(FlowTarget {
-        id: TargetId(5),
-        flow: LocatedDualVar::new(planet.clone(), product),
-        amount: 1.,
-    });
-    for (id, material, penalty) in [(6, "plate", 1.), (7, "payload", 0.)] {
-        let flow = DualVar::Item(material.into());
-        f.external_inputs.push(ExternalInput {
-            id: ExternalInputId(id),
-            flow: flow.clone(),
-            penalty,
-        });
-        u.external_inputs.push(ExternalInput {
-            id: ExternalInputId(id + 2),
-            flow: LocatedDualVar::new(planet.clone(), flow),
-            penalty,
-        });
-    }
     if let Some(machine) = manual {
         let parts = LocalActivity::recipe(RecipeMechanic {
             machine: machine.into(),
@@ -107,39 +84,27 @@ fn order(planning: Value, manual: Option<&str>) -> Runtime {
             item: "payload".into(),
             launch: LaunchChoice::Silo("heavy".into()),
         });
-        for (id, mechanic) in [(10, parts), (11, launch)] {
-            f.mechanics.push(MechanicEntry {
-                id: MechanicId(id),
-                enabled: true,
-                mechanic: mechanic.clone(),
-            });
-            u.mechanics.push(UniverseMechanicEntry {
-                id: MechanicId(id + 2),
-                enabled: true,
-                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
-                    location: planet.clone(),
-                    mechanic,
-                }),
-            });
-        }
+        order::add_local(&mut p, [10, 12].map(MechanicId), parts, true);
+        order::add_local(&mut p, [11, 13].map(MechanicId), launch, true);
     }
-    let mut rt = Runtime::from_document(AppDocument {
-        projects: vec![p],
-        ..Default::default()
-    })
-    .unwrap();
-    rt.install_context("test".into(), catalog()).unwrap();
-    rt
+    order::install_store(catalog(), p)
 }
 
-fn both(rt: &Runtime, expected: Option<f64>) {
-    fn check<M: std::fmt::Debug, I: std::fmt::Debug>(
+fn both(rt: &Runtime, silos: Option<f64>) {
+    fn loads<M: std::fmt::Debug, I: std::fmt::Debug>(
         status: &ProductionStatus<M, I>,
-        expected: Option<f64>,
-    ) {
-        match (status, expected) {
-            (ProductionStatus::Solved { cost, .. }, Some(value)) => {
-                assert!((cost - value).abs() < 1e-6, "{status:?}")
+        silos: Option<f64>,
+    ) -> &[M] {
+        match (status, silos) {
+            (
+                ProductionStatus::Solved {
+                    cost, mechanics, ..
+                },
+                Some(n),
+            ) => {
+                // Two plates and one launch cost 18 regardless of builder throughput.
+                assert!((cost - (18. + n)).abs() < 1e-6, "{status:?}");
+                mechanics
             }
             (
                 ProductionStatus::NotSolved {
@@ -147,12 +112,41 @@ fn both(rt: &Runtime, expected: Option<f64>) {
                     ..
                 },
                 None,
-            ) => (),
-            _ => panic!("expected {expected:?}, got {status:?}"),
+            ) => &[],
+            _ => panic!("expected {silos:?} heavy silos, got {status:?}"),
         }
     }
-    check(&rt.solve_factory(P, F).unwrap().status, expected);
-    check(&rt.solve_universe(P, U).unwrap().status, expected);
+    let f = rt.solve_factory(P, F).unwrap();
+    let u = rt.solve_universe(P, U).unwrap();
+    let local = loads(&f.status, silos);
+    let remote = loads(&u.status, silos);
+    let Some(silos) = silos else { return };
+    let builder = |scope, report: &SolveDiagnostics| {
+        let plates = order::purchased(scope, report, &DualVar::Item("plate".into()));
+        assert!((plates - 2.).abs() < 1e-6, "{plates}");
+        let rows = rt.state().read_scope(P, scope).unwrap();
+        let builder = rows
+            .rows()
+            .find(|r| r.enabled && r.local().and_then(|m| m.recipe).is_some())
+            .unwrap();
+        let parts = builder.local().unwrap();
+        assert_eq!(parts.machine.unwrap().id, "heavy");
+        if silos == 1. {
+            assert_eq!(
+                parts.modules.unwrap().modules,
+                [IdWithQuality::from("boost")]
+            );
+        }
+        builder.id
+    };
+    let here = builder(F.into(), &f.report);
+    let there = builder(U.into(), &u.report);
+    let machine = local.iter().find(|m| m.mechanic == here).unwrap();
+    let placed = remote.iter().find(|m| m.mechanic == there).unwrap();
+    assert_eq!(placed.location, Location::planet("nauvis"));
+    for amount in [machine.amount, placed.amount] {
+        assert!((amount - silos).abs() < 1e-6, "{amount}");
+    }
 }
 
 #[test]
@@ -160,10 +154,10 @@ fn manual_rows_are_not_restricted_by_the_planning_shortlist() {
     // Two plates at 1 each, two single-tile silos at one part/s each,
     // one launch at 16. Only the fourth machine can supply the 2000 g batch.
     both(
-        &order(json!({"alternative_count":3}), Some("heavy")),
-        Some(20.),
+        &workshop(json!({"alternative_count":3}), Some("heavy")),
+        Some(2.),
     );
-    both(&order(json!({}), Some("fast-a")), None);
+    both(&workshop(json!({}), Some("fast-a")), None);
 }
 
 #[cfg(feature = "highs")]
@@ -177,7 +171,7 @@ fn unbounded_defaults_find_the_fourth_lift_grade_in_both_searches() {
             json!({"alternative_count":null}),
             json!({"alternative_count":4}),
         ] {
-            let mut rt = order(planning, None);
+            let mut rt = workshop(planning, None);
             mode.install(&mut rt);
             let f = rt.auto_plan(P, F).unwrap();
             let u = rt.auto_plan_universe(P, U).unwrap();
@@ -198,7 +192,7 @@ fn unbounded_defaults_find_the_fourth_lift_grade_in_both_searches() {
                     report.planning_notices
                 );
             }
-            both(&rt, Some(19.));
+            both(&rt, Some(1.));
         }
     }
 }
@@ -207,20 +201,37 @@ fn unbounded_defaults_find_the_fourth_lift_grade_in_both_searches() {
 #[test]
 fn an_explicit_three_machine_limit_keeps_the_diagnostic_and_does_not_publish() {
     for mode in [planner::PlanMode::Optimized, planner::PlanMode::Physical] {
-        let mut rt = order(json!({"alternative_count":3}), None);
+        let mut rt = workshop(json!({"alternative_count":3}), None);
         mode.install(&mut rt);
         let before = rt.state().revision();
         for err in [
             rt.auto_plan(P, F).unwrap_err(),
             rt.auto_plan_universe(P, U).unwrap_err(),
         ] {
-            let reason = err.to_string();
+            let diagnostic = Diagnostic::from(err);
+            assert_eq!(
+                diagnostic.reason,
+                Some(FailureReason::Infeasible),
+                "{diagnostic}"
+            );
             assert!(
-                reason.contains("3/4") && reason.contains("heavy"),
-                "{reason}"
+                diagnostic.message.contains("3/4") && diagnostic.message.contains("heavy"),
+                "{diagnostic}"
             );
         }
         assert_eq!(rt.state().revision(), before);
+        rt.dispatch(AppMessage::Settings {
+            project: P,
+            target: None,
+            action: SettingAction::replace::<settings::fields::AlternativeCount>(Some(4)),
+        })
+        .unwrap();
+        rt.auto_plan(P, F).unwrap();
+        rt.auto_plan_universe(P, U).unwrap();
+        let saved = serde_json::to_vec(&rt.document_for_save(P).unwrap()).unwrap();
+        let mut reopened = Runtime::from_document(serde_json::from_slice(&saved).unwrap()).unwrap();
+        reopened.install_context("test".into(), catalog()).unwrap();
+        both(&reopened, Some(1.));
     }
 }
 
@@ -256,12 +267,7 @@ fn a_fully_disabled_constant_panel_must_not_take_the_one_available_slot() {
             enabled: false,
             mechanic: panel("large"),
         });
-        let mut rt = Runtime::from_document(AppDocument {
-            projects: vec![p],
-            ..Default::default()
-        })
-        .unwrap();
-        rt.install_context("solar".into(), store.clone()).unwrap();
+        let rt = order::install_store(store.clone(), p);
         let snap = rt.solve_snapshot_inputs(P, F).unwrap();
         let candidates = factory_candidates_with_coverage(&snap).unwrap();
         let actual = candidates
@@ -315,12 +321,7 @@ fn solar_ranking_counts_usable_pairs_and_ignores_dormant_storage() {
                 mechanic,
             })
             .collect();
-        let mut rt = Runtime::from_document(AppDocument {
-            projects: vec![p],
-            ..Default::default()
-        })
-        .unwrap();
-        rt.install_context("solar".into(), store.clone()).unwrap();
+        let rt = order::install_store(store.clone(), p);
         let c = factory_candidates_with_coverage(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
         let rows: Vec<_> = c
             .mechanics

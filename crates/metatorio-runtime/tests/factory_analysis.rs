@@ -29,7 +29,7 @@ mod support;
 #[path = "factory_analysis/trades.rs"]
 mod trades;
 
-#[path = "support/order.rs"]
+#[path = "../../../tests/support/order.rs"]
 mod order;
 use order::{F as FACTORY, P as PROJECT, U as UNIVERSE};
 
