@@ -44,11 +44,13 @@ async function peerEdit(page, ...messages) {
   return page.evaluate(async messages => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     const before = runtime.captureEdit(messages[0].action.project);
-    let expected = before;
+    let revision = before.revision;
     for (const message of messages) {
+      // Undo/redo use the workspace cursor of the preceding publication.
+      const expected = message.scope === 'history' ? {session:before.session, revision} : {...before, revision};
       const reply = await window.editSessionInvoke(JSON.stringify({command:'dispatch', args:{expected, message}}));
       if (!reply.Ok?.changed) throw Error(JSON.stringify(reply));
-      expected = {...expected, revision:reply.Ok.revision};
+      revision = reply.Ok.revision;
     }
     await runtime.refresh();
     return before;

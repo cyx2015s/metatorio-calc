@@ -1,7 +1,7 @@
 const { withBrowser } = require('./browser-harness.cjs');
 const {installNetworkPngMock}=require('./network-png-mock.cjs');
 const {seed,waitFor}=require('./mechanic-layout.cjs');
-const {editSession}=require('./edit-session.cjs');
+const {editSession,peerEdit}=require('./edit-session.cjs');
 const assert=require('node:assert/strict');
 
 // Both pages render a small catalog of selectable sites.
@@ -19,7 +19,7 @@ async function addPlanetLabels(page,planets) {
 }
 
 // The editor host supplies the real resource list, guard, document updates and history.
-async function checkPrices(browser,url) {
+async function checkEditing(browser,url) {
   const page=await browser.newPage({viewport:{width:1600,height:1000}});
   const errors=[];
   page.on('pageerror',error=>errors.push(String(error)));
@@ -28,12 +28,22 @@ async function checkPrices(browser,url) {
     id:i+1, flow:{location:{kind:'planet',name},flow:'Electricity'}, amount:1,
   }));
   const ordinary=[{id:10,flow:'Heat',penalty:5}];
+  const normal=id=>({id,quality:'normal'});
+  const planet=name=>({kind:'planet',name});
+  const assembly=(id,name,enabled)=>({id,enabled,mechanic:{
+    type:'local',location:planet(name),mechanic:{
+      type:'recipe',recipe:normal('iron-gear-wheel'),machine:normal('assembling-machine-2'),
+    },
+  }});
   await editSession(page,[{
     id:1,name:'宇宙外供',settings:{time_scale:'minutes',all_accessible:true},
     factories:[{id:2,name:'本地',settings:{planet:'nauvis'},external_inputs:ordinary}],
-    universes:[{id:7,name:'星港',targets}],
+    universes:[{id:7,name:'星港',targets},{id:8,name:'生产线',mechanics:[
+      assembly(101,'nauvis',false),assembly(102,'fulgora',true),
+      {id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:normal('iron-plate')}},
+    ]}],
   }]);
-  await addPlanetLabels(page,planets);
+  await addPlanetLabels(page,[...planets,'fulgora']);
   await page.goto(url,{timeout:60000});
   await page.getByTitle('切换到宇宙工厂：星港').click({timeout:60000});
   await page.evaluate(async()=>{
@@ -161,15 +171,97 @@ async function checkPrices(browser,url) {
   assert.deepEqual((await writes()).slice(beforeOrders),
     [[...allInputs].reverse(),allInputs].map(rows=>({scope:'universe',action:{project:1,universe:7,
       action:{table:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}}})));
+  await checkMechanicMenus(page);
+  assert.deepEqual(await readInputs(),allInputs);
   assert.deepEqual(await page.evaluate(()=>window.editor.document.projects[0].factories[0].external_inputs),ordinary);
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('Universe desktop prices passed: implicit sources, site isolation, conflict, undo/redo and ordering.');
+  console.log('Universe desktop edits passed: prices, ordering, locations and stale row menus after undo.');
+}
+
+async function checkMechanicMenus(page) {
+  await page.getByTitle('切换到宇宙工厂：生产线').click();
+  const card=page.locator('[data-mechanic-id="101"]');
+  await card.waitFor();
+  const place=card.getByRole('button',{name:'机制地点',exact:true});
+  const fulgora=page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:'fulgora',exact:true});
+  const more=row=>row.getByRole('button',{name:/^更多机制操作/});
+  const menuItem=name=>page.getByRole('menuitem',{name,exact:true});
+  const snapshot=()=>page.evaluate(()=>({
+    rows:window.editor.selectedScope.mechanics,
+    guard:window.editor.captureEdit(1),
+    history:window.editor.history,
+    generation:window.editor.analysisVersion({project:1,factory:8,kind:'universe'}).since,
+  }));
+  const writes=()=>page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='dispatch').map(c=>c.args));
+  // A second editor enables the row and undoes that exact write before
+  // this window receives a publication. Its contents match, its guard must not.
+  async function rejectOldMenu(choice) {
+    const before=await snapshot();
+    const expected=await peerEdit(page,{
+      scope:'edit',action:{project:1,target:{universe:8},action:{
+        'mechanic-list':{'set-enabled':{mechanic:101,enabled:true}},
+      }},
+    },{scope:'history',action:'undo'});
+    const restored=await snapshot();
+    assert.deepEqual(restored.rows,before.rows);
+    assert.ok(restored.guard.revision>expected.revision);
+    assert.ok(restored.generation>before.generation);
+    assert.ok(restored.history.can_redo);
+    const count=(await writes()).length;
+    await choice.click();
+    await page.waitForFunction(n=>window.__layoutCalls.filter(c=>c.command==='dispatch').length>n &&
+      !window.editor.busy && window.editor.lastDiagnostic?.code==='stale-edit',count);
+    const sent=(await writes()).slice(count);
+    assert.equal(sent.length,1);
+    assert.deepEqual(sent[0].expected,expected);
+    assert.deepEqual(await snapshot(),restored);
+    return restored.guard;
+  }
+
+  await place.click();
+  const fresh=await rejectOldMenu(fulgora);
+  await place.click();
+  await fulgora.click();
+  await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedScope.mechanics[0].location.name==='fulgora');
+  assert.deepEqual((await writes()).at(-1).expected,fresh);
+  await page.mouse.move(1200,80);
+  await page.getByRole('tooltip').waitFor({state:'detached'});
+  for(const label of ['克隆机制','移除机制']){
+    await more(card).click();
+    await rejectOldMenu(menuItem(label));
+  }
+
+  // Disabled clones retain the row. Active clones also have to pass the
+  // installed profile's checks on the same recipe and machine.
+  async function cloneRow() {
+    const initial=(await snapshot()).rows;
+    await more(card).click();
+    await menuItem('克隆机制').click();
+    await page.waitForFunction(n=>!window.editor.busy && window.editor.selectedScope.mechanics.length===n+1,initial.length);
+    const rows=(await snapshot()).rows;
+    const copy=rows.at(-1);
+    assert.deepEqual(rows.slice(0,-1),initial);
+    assert.ok(!initial.some(row=>row.id===copy.id));
+    assert.deepEqual(copy,{...initial[0],id:copy.id});
+    const clone=page.locator('[data-mechanic-id="'+copy.id+'"]');
+    await clone.waitFor();
+    return {clone,copy,initial};
+  }
+  const {clone,copy,initial}=await cloneRow();
+  assert.equal(copy.enabled,false);
+  await more(clone).press('Enter');
+  await menuItem('移除机制').press('Enter');
+  await clone.waitFor({state:'detached'});
+  assert.deepEqual((await snapshot()).rows,initial);
+  await card.getByRole('switch').click();
+  await page.waitForFunction(()=>!window.editor.busy && window.editor.selectedScope.mechanics[0].enabled);
+  assert.equal((await cloneRow()).copy.enabled,true);
 }
 
 withBrowser({ port: 5214 }, async (browser, url) => {
-  await checkPrices(browser,url);
-  // Keep the delayed solve and edit/undo races on a separate page with a controlled clock.
+  await checkEditing(browser,url);
+  // Keep delayed solve events and network rendering on a separate page with a controlled clock.
   const page=await browser.newPage({viewport:{width:1600,height:1000}});page.setDefaultTimeout(15000);
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await seed(page,5);
@@ -179,8 +271,6 @@ withBrowser({ port: 5214 }, async (browser, url) => {
    const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.factories[0].mechanics[0].mechanic)});
    p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),{id:103,enabled:true,location:planet('nauvis'),mechanic:{type:'rocket-export',item:q('iron-plate')}}],targets:[{id:201,flow:{location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,15]}}},amount:1},{id:202,flow:{location:{kind:'space'},flow},amount:2}],target_expressions:[{id:301,constant:1,terms:[{id:401,flow:{location:planet('fulgora'),flow},coefficient:1},{id:402,flow:{location:{kind:'space'},flow},coefficient:2}]}]}];
    const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
-   // A row edit followed by undo restores the exact rows under newer guards.
-   window.__undoRowEdit=()=>{revision+=2;inputs=revision;};
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
     if(command==='sync_document') {
@@ -214,7 +304,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       const changed=plan && !u.mechanics.some(e=>e.id===104);
       if(plan) {
       window.__planArgs=JSON.parse(JSON.stringify(args));
-      if(changed){u.mechanics.push(local(104,planet('nauvis')));inputs=++revision;}
+      if(changed){u.mechanics.push(local(104,planet('nauvis')),local(105,planet('fulgora')));inputs=++revision;}
      }
      await new Promise(r=>setTimeout(r,40));
      const result={project:1,universe:7,revision,status:{status:'solved',cost:12.345,mechanics:u.mechanics.map(e=>({mechanic:e.id,location:e.location,amount:0.5,cost:4,rate:0.5})),flows:u.targets.map(t=>({flow:t.flow,amount:t.amount,rate:t.amount}))}};
@@ -248,7 +338,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      const target=table?.target??{}, expr=table?.['target-expression']??{};
      const orderOnly=target.reorder||expr['reorder-term']||list?.reorder||list?.['set-order'];
      if(orderOnly && args.expected?.revision!==revision)throw Error('stale drag');
-     if(list?.clone || list?.remove || list?.['set-enabled']){
+     if(list?.['set-enabled']){
       window.__listEdit={list,expected:args.expected};
       if(args.expected?.revision!==revision)throw {code:'stale-edit',message:'机制已变更'};
      }
@@ -264,19 +354,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       created.mechanics.push(entry.id);
       u.mechanics.push(entry);
      } else if(a['set-mechanic-location']){
-      window.__locationGuard=args.expected;
       if(args.expected?.revision!==revision)throw {code:'stale-edit',message:'机制地点已变更'};
       const v=a['set-mechanic-location'];
       find(v.mechanic).location=v.location;
-     } else if(list?.clone){
-      const entry=structuredClone(find(list.clone.mechanic));
-      entry.id=next++;
-      created.mechanics.push(entry.id);
-      u.mechanics.push(entry);
-     } else if(list?.remove){
-      const index=u.mechanics.findIndex(e=>e.id===list.remove.mechanic);
-      if(index<0)throw Error('missing row');
-      u.mechanics.splice(index,1);
      } else if(expr['set-term-coefficient']||expr['set-term-flow']||expr['reorder-term']){
       const edit=expr['set-term-coefficient']??expr['set-term-flow']??expr['reorder-term'];
       const terms=u.target_expressions.find(e=>e.id===edit.expression).terms;
@@ -286,8 +366,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
       else if(expr['set-term-flow'])terms[index].flow=edit.flow;
       else terms.splice(edit.position,0,...terms.splice(index,1));
      } else {
-      // Share the actual table, list and row changes. This scenario owns
-      // the clock because it can inject an edit+undo between user actions.
+      // Reuse the layout fixture while controlling delivery of solve events.
       receipt=await raw(command,args);
       if(!receipt.changed)return {...receipt, revision};
      }
@@ -375,59 +454,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['mechanic-list']?.['set-enabled'])));
   await page.waitForTimeout(250);assert.equal(await page.evaluate(()=>window.__universeSolves),solvesBefore+1,'backend dispatch supplies result without timer-based duplicate solve');
   assert.equal(await page.evaluate(()=>window.__listEdit.expected.revision),clickRevision,'direct toggle uses the click revision');
-  const place=card.getByRole('button',{name:'机制地点',exact:true});
-  const fulgora=page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:'fulgora',exact:true});
-  await waitFor(async()=>page.evaluate(()=>!!window.__publishedUniverse()));
-  const undoBehindMenu=()=>page.evaluate(async()=>{
-    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-    const guard=runtime.captureEdit(1);
-    window.__undoRowEdit();
-    await runtime.refresh();
-    return guard;
-  });
-  const rejected=()=>page.waitForFunction(async()=>{
-    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-    return !runtime.busy && runtime.lastDiagnostic?.code==='stale-edit';
-  });
-  await place.click();
-  const atOpen=await undoBehindMenu();
-  await fulgora.click();
-  await page.waitForFunction(()=>window.__locationGuard!==undefined);
-  assert.deepEqual(await page.evaluate(()=>window.__locationGuard),atOpen,'the open menu must not rebase after undo');
-  await rejected();
-  assert.equal(await page.evaluate(()=>window.__publishedUniverse().mechanics[0].location.name),'nauvis');
-  await place.click();
-  await fulgora.click();
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics[0].location.name==='fulgora'));
-  assert.equal(await page.evaluate(()=>window.__locationGuard.revision),atOpen.revision+2,'the reopened menu uses the new guard');
-  await page.mouse.move(1200,80);await page.getByRole('tooltip').waitFor({state:'detached'});
-  const more=row=>row.getByRole('button',{name:/^更多机制操作/});
   const menuItem=name=>page.getByRole('menuitem',{name,exact:true});
-  await waitFor(async()=>page.evaluate(()=>!!window.__publishedUniverse()));
   const rows=()=>page.evaluate(()=>window.__publishedUniverse()?.mechanics);
-  const initial=await rows();
-  for(const [action,label] of [['clone','克隆机制'],['remove','移除机制']]){
-    await more(card).click();
-    const expected=await undoBehindMenu();
-    await menuItem(label).click();
-    const edit=await page.evaluate(()=>window.__listEdit);
-    assert.deepEqual(edit,{list:{[action]:{mechanic:101}},expected},label+' must retain its opening guard');
-    await rejected();
-    assert.deepEqual(await rows(),initial,'stale menu did not change rows');
-  }
-  // Fresh openings rebind, including keyboard activation on the new row.
-  await more(card).click();
-  await menuItem('克隆机制').click();
-  await waitFor(async()=>(await page.locator('.mech-card').count())===4);
-  const copyId=(await rows()).at(-1).id;
-  await more(page.locator('[data-mechanic-id="'+copyId+'"]')).press('Enter');
-  await menuItem('移除机制').press('Enter');
-  await waitFor(async()=>(await page.locator('.mech-card').count())===3);
-  assert.deepEqual((await page.evaluate(()=>window.__listEdit)).list,{remove:{mechanic:copyId}});
-  assert.deepEqual(await rows(),initial);
-  await more(card).click();
-  await menuItem('克隆机制').click();
-  await waitFor(async()=>(await page.locator('.mech-card').count())===4);
+  await waitFor(async()=>!!(await rows()));
   const before=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
   // Crossing the endpoints sorts them but preserves a wide range touching
   // the default grade, including the fractional upper bound in the projection.
@@ -468,7 +497,12 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   const editing=await page.locator('.edit-card [data-mechanic-editor]').getAttribute('data-mechanic-editor');
   await page.locator('.edit-card').getByRole('switch').click();
   await waitFor(async()=>(await page.locator('.edit-card [data-mechanic-editor]').getAttribute('data-mechanic-editor'))===editing);
-  await page.locator('.edit-card').getByRole('button',{name:'机制地点',exact:true}).click();await page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:'nauvis',exact:true}).click();
+  const siteOfEditor=async()=>(await rows())?.find(row=>row.id===Number(editing))?.location.name;
+  await waitFor(async()=>!!(await siteOfEditor()));
+  const destination=(await siteOfEditor())==='nauvis'?'fulgora':'nauvis';
+  await page.locator('.edit-card').getByRole('button',{name:'机制地点',exact:true}).click();
+  await page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:destination,exact:true}).click();
+  await waitFor(async()=>await siteOfEditor()===destination);
   await waitFor(async()=>(await page.locator('.edit-card [data-mechanic-editor]').getAttribute('data-mechanic-editor'))===editing);
   await waitFor(async()=>(await page.locator('.cost-value').textContent())==='12.345');
   if(process.env.UNIVERSE_NETWORK_SCREENSHOT)await page.screenshot({path:process.env.UNIVERSE_NETWORK_SCREENSHOT});
