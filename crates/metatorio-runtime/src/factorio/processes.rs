@@ -19,7 +19,7 @@ use metatorio_core::{
     process::{Family, standard},
 };
 use metatorio_data::store::CatalogBuilder;
-use metatorio_games::{Capability, Provider, Service};
+use metatorio_games::{Capability, Games, Provider, Service};
 use std::sync::Arc;
 
 struct Families;
@@ -44,6 +44,23 @@ pub fn install_providers(app: &mut App) {
     for family in standard() {
         app.provide::<Provider>(registration(family.clone()));
     }
+}
+
+/// A malformed manifest or a collision with an existing name invalidates
+/// the whole group. Keep discovery and unrelated documents available.
+pub fn extend(mut games: Games, group: Result<App, String>) -> Result<Games, String> {
+    match group.and_then(|app| metatorio_games::finish(app, |slots| games.extend(slots))) {
+        Ok(extended) => Ok(extended),
+        Err(reason) => {
+            games.reject_group::<Families>(reason)?;
+            Ok(games)
+        }
+    }
+}
+
+/// Disabled is an intentional empty set. Failed installation is not.
+pub(super) fn load_error(games: &Games) -> Option<String> {
+    games.contributors::<Families>().err()
 }
 
 /// Only declared choices can be used in a document. Change the revision

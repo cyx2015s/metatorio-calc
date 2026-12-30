@@ -21,9 +21,9 @@ pub use metatorio_factorio::LUA_PROCESSES;
 /// entry point uses the same installer, with or without a workspace.
 pub fn configured_games() -> Result<Games, String> {
     let app = App::new().add(bundled_games);
-    #[cfg(feature = "factorio")]
-    let app = metatorio_factorio::with_local_providers(app)?;
     let games = metatorio_games::finish(app, Games::assemble)?;
+    #[cfg(feature = "factorio")]
+    let games = metatorio_factorio::with_local_providers(games)?;
     #[cfg(feature = "catalog")]
     let games = catalog::configured_readers(games)?;
     games.with_provider_env()

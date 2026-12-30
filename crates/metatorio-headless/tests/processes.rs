@@ -22,6 +22,57 @@ fn run(args: &[&str], input: Option<&str>) -> Result<Value, Value> {
 }
 
 #[test]
+fn broken_manifests_do_not_publish_partial_modes_or_abort_discovery() {
+    let path = Path::new(DIR).join("manifest.json");
+    for (second, reason) in [
+        (path.clone(), "factorio/processes/sorter"),
+        (
+            Path::new(DIR).join("not-installed.json"),
+            "not-installed.json",
+        ),
+    ] {
+        let paths = std::env::join_paths([&path, &second]).unwrap();
+        let run = |args: &[&str]| {
+            offline::run_configured(DIR, args, None, |cmd| {
+                cmd.env(LUA_PROCESSES, &paths).env(
+                    metatorio_games::PROVIDERS,
+                    "factorio/processes=offshore+sorter",
+                );
+            })
+        };
+        let games = run(&["games"]).unwrap();
+        let factorio = games["games"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == "factorio")
+            .unwrap();
+        let group = factorio["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "processes")
+            .unwrap();
+        assert_eq!(group["contributors"], json!([]));
+        assert!(
+            group["unavailable"].as_str().unwrap().contains(reason),
+            "{group}"
+        );
+        let err = run(&[
+            "game",
+            "factorio",
+            "sample.metatorio",
+            "--data",
+            "dump.json",
+            "--selection",
+            r#"{"scope":{"factory":2}}"#,
+        ])
+        .unwrap_err();
+        assert!(err["message"].as_str().unwrap().contains(reason), "{err}");
+    }
+}
+
+#[test]
 fn lua_equipment_is_installed_before_pricing_and_can_be_switched_off() {
     for scope in [r#"{"factory":2}"#, r#"{"universe":3}"#] {
         let selection = format!(r#"{{"scope":{scope}}}"#);
@@ -109,14 +160,23 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
         "process":{"id":"quiet-fine","provider":"sorter","revision":3}});
     assert_eq!(rows[0]["mechanic"], expected);
     assert!((result["report"]["plan"]["objective"].as_f64().unwrap() - 11.).abs() < 1e-8);
-    let file = |choice: &Value| {
+    let file = |choice: &Value, requires: Value| {
         let mut file = doc.clone();
+        file["schema_version"]["requires"] = requires;
         file["projects"][0]["factories"][0]["mechanics"] =
             json!([{"id":10,"enabled":true,"mechanic":choice}]);
         file.to_string()
     };
     let args = ["game", "factorio", "-", "--data", "dump.json"];
-    let raw = file(&expected);
+    let undeclared = file(&expected, json!([]));
+    let missing_header = run(&args, Some(&undeclared)).unwrap_err();
+    assert!(
+        missing_header["message"]
+            .as_str()
+            .unwrap()
+            .contains("process-keys")
+    );
+    let raw = file(&expected, json!(["process-keys"]));
     let solve = run(&args, Some(&raw)).unwrap();
     let answer = &solve["result"]["result"];
     assert!((answer["status"]["cost"].as_f64().unwrap() - 11.).abs() < 1e-8);
@@ -130,7 +190,7 @@ fn a_complete_choice_replays_without_script_fields_or_invented_combinations() {
             .contains("sorter/quiet-fine@3")
     );
     expected["process"]["id"] = json!("fast-fine");
-    let unknown = run(&args, Some(&file(&expected))).unwrap_err();
+    let unknown = run(&args, Some(&file(&expected, json!(["process-keys"])))).unwrap_err();
     assert!(
         unknown["message"]
             .as_str()

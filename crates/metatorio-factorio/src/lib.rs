@@ -3,6 +3,7 @@
 //! Custom distributions may instead install the runtime contracts and their
 //! own providers directly.
 use ecs_app::App;
+use metatorio_games::Games;
 
 pub fn install(app: &mut App) {
     metatorio_runtime::factorio::install(app);
@@ -25,13 +26,17 @@ pub const LUA_PROCESSES: &str = "METATORIO_LUA_PROCESSES";
 
 /// Loading a project must never select additional code to execute.
 /// Only hosts explicitly opting into local scripts call this hook.
-pub fn with_local_providers(app: App) -> Result<App, String> {
+pub fn with_local_providers(games: Games) -> Result<Games, String> {
     let Some(paths) = std::env::var_os(LUA_PROCESSES).filter(|v| !v.is_empty()) else {
-        return Ok(app);
+        return Ok(games);
     };
+    metatorio_runtime::factorio::processes::extend(games, local_group(paths))
+}
+
+fn local_group(paths: std::ffi::OsString) -> Result<App, String> {
     #[cfg(feature = "lua")]
     {
-        let mut app = app;
+        let mut app = App::new();
         metatorio_factorio_lua::install_processes(&mut app, std::env::split_paths(&paths))?;
         Ok(app)
     }

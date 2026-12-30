@@ -14,6 +14,8 @@ cargo run --locked -p metatorio-headless --no-default-features --features factor
 
 在 `factorio` 的 `processes` 能力下应看到 `offshore` 和 `sorter`。这一步只检查安装。打开工程构建原型目录时才会执行脚本。原版目录没有这台设备，示例会明确返回空列表。若存在同名的非容器设备，脚本会报错。
 
+清单缺失、解析失败或提供者重名会使整组生产方式不可用。`games` 仍能列出其它游戏和 `processes.unavailable` 中的原因。此时 Factorio 拒绝载入或复用目录，不会只用部分候选求解。修复清单后重启。若明确要移除所有生产方式，可使用下文的 `factorio/processes=-`，已保存的设备仍需匹配提供者。手工编写含 `type: "process"` 设备的工程时，须在 `schema_version.requires` 中加入 `process-keys`。随附空白样例没有这种设备，规划或编辑后正常保存会自动声明。
+
 下面两条命令使用同一份[示例工程](sample.metatorio)和[合成原型](dump.json)，分别自动规划普通工厂和宇宙工厂。无需安装游戏。
 
 ```powershell

@@ -69,7 +69,7 @@ impl ProjectLoader {
     }
 
     pub(super) fn assemble(games: &Games, imports: &mut Slots<'_>) -> Result<Self, String> {
-        let passes = CatalogPasses::assemble(imports)?;
+        let passes = CatalogPasses::assemble(games, imports)?;
         let mut settings = InspectionRegistry::default();
         for register in imports.take::<InspectionRegistry>() {
             register(&mut settings).map_err(|e| e.to_string())?;

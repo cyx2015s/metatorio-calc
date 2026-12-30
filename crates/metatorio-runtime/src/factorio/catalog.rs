@@ -31,6 +31,8 @@ impl Annotation for Installed {}
 #[derive(Default)]
 struct Pipeline {
     passes: Vec<NamedPass>,
+    // Workspaces also host other games. Fail on import or reuse, not at startup.
+    load_error: Option<String>,
     // None is exactly the native composition, shared with detached core
     // readers. Some([]) is an explicit installation without these modes.
     processes: Option<Vec<processes::Registration>>,
@@ -53,7 +55,10 @@ impl CatalogPasses {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
+    pub(super) fn assemble(
+        games: &metatorio_games::Games,
+        slots: &mut Slots<'_>,
+    ) -> Result<Self, String> {
         let passes = slots
             .take_ordered_with_ids::<dyn CatalogPass>()
             .map_err(|e| e.to_string())?;
@@ -62,12 +67,21 @@ impl CatalogPasses {
         Ok(Self(Arc::new(Pipeline {
             passes,
             processes: (!standard).then_some(selected),
+            load_error: processes::load_error(games),
         })))
+    }
+
+    fn check_installation(&self) -> Result<(), String> {
+        match &self.0.load_error {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(()),
+        }
     }
 
     /// Supply this callback to PrototypeStore::load_with or
     /// profile::prepare_with. A failed pass discards the whole draft.
     pub fn attach(&self, builder: &mut CatalogBuilder<'_>) -> Result<(), String> {
+        self.check_installation()?;
         for (id, pass) in &self.0.passes {
             pass.attach(builder).map_err(|e| format!("{id}: {e}"))?;
         }
@@ -90,6 +104,7 @@ impl CatalogPasses {
     /// Validate an already loaded catalog at the installation boundary.
     /// Detached analysis runs can also check a store without mounting it.
     pub fn check(&self, catalog: &PrototypeStore) -> Result<(), String> {
+        self.check_installation()?;
         if catalog
             .resource::<Installed>()
             .is_some_and(|r| r.0.ptr_eq(&Arc::downgrade(&self.0)))

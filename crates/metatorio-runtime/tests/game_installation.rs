@@ -117,6 +117,38 @@ fn sibling_extensions_with_identical_ids_do_not_share_configured_imports() {
     ));
 }
 
+#[test]
+fn failed_and_disabled_processes_cannot_share_an_empty_import() {
+    let failed =
+        factorio::processes::extend(factorio::bundled(), Err("invalid modes".into())).unwrap();
+    let mut disabled = failed.clone();
+    disabled
+        .set_preference(factorio::ID, "processes", Preference::Disabled)
+        .unwrap();
+    assert!(!disabled.same_imports::<factorio::Project>(&failed));
+    let mut runtime = Runtime::with_games(failed.clone()).unwrap();
+    let passes = runtime.catalog_passes();
+    assert_eq!(
+        passes
+            .check(&catalog(&CatalogPasses::default()))
+            .unwrap_err(),
+        "invalid modes"
+    );
+    assert!(PrototypeStore::load_with(&json!({"item":{"ore":{}}}), |b| passes.attach(b)).is_err());
+
+    // An intentional empty installation works, but a hot swap to a broken
+    // installation cannot keep using its catalog or publish new generations.
+    runtime.install_games(disabled.clone()).unwrap();
+    runtime
+        .install_context("main".into(), catalog(runtime.catalog_passes()))
+        .unwrap();
+    let version = runtime.input_version();
+    let error = runtime.install_games(failed).unwrap_err();
+    assert!(error.to_string().contains("invalid modes"), "{error}");
+    assert_eq!(runtime.input_version(), version);
+    assert!(runtime.games().same_instance(&disabled));
+}
+
 fn catalog(passes: &CatalogPasses) -> PrototypeStore {
     PrototypeStore::load_with(&json!({"item":{"ore":{}}}), |b| passes.attach(b)).unwrap()
 }

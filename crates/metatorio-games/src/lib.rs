@@ -571,8 +571,19 @@ impl Game {
         })
     }
 
+    // A rejected group and an explicitly disabled group can both have
+    // zero hooks, but only the latter permits an intentionally empty import.
+    fn import_errors(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.services
+            .iter()
+            .filter(|s| s.preference != Preference::Disabled)
+            .filter_map(|s| Some((s.contract.id, s.load_error.as_deref()?)))
+    }
+
     fn same_imports(&self, other: &Self) -> bool {
-        if !Arc::ptr_eq(&self.origin, &other.origin) {
+        if !Arc::ptr_eq(&self.origin, &other.origin)
+            || !self.import_errors().eq(other.import_errors())
+        {
             return false;
         }
         let mut theirs = other.imports();
@@ -951,9 +962,19 @@ impl Games {
     ) -> Result<(), String> {
         let (g, s) = self.locate(game, capability)?;
         let service = &self.entries[g].services[s];
+        // A failed group never publishes a partial provider list. A well-formed
+        // preference for a missing member must preserve the installation fault
+        // instead of turning it into an unrelated host-wide "unknown ID".
+        let check_name = |id: &str| {
+            if service.load_error.is_some() {
+                validate_id(id)
+            } else {
+                service.named(id).map(|_| ())
+            }
+        };
         match &preference {
             Preference::Provider(id) => {
-                service.named(id)?;
+                check_name(id)?;
             }
             Preference::Contributors(ids) => {
                 if !service.contract.compose || ids.is_empty() {
@@ -962,7 +983,7 @@ impl Games {
                     ));
                 }
                 for id in ids {
-                    service.named(id)?;
+                    check_name(id)?;
                 }
             }
             _ => {}

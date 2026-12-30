@@ -20,6 +20,7 @@ soplex = ["metatorio-runtime/soplex"]
 
 [dependencies]
 ecs-app.workspace = true
+metatorio-games.workspace = true
 metatorio-factorio-lua = { path = "../metatorio-factorio-lua", optional = true }
 metatorio-factorio-browser = { workspace = true, optional = true }
 metatorio-recommend = { workspace = true, optional = true }

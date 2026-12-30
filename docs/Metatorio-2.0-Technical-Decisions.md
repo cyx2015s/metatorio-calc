@@ -6,7 +6,7 @@
 
 | 问题 | 现在的决定 | 可直接核对的证据 |
 | --- | --- | --- |
-| 一个独立游戏应依赖什么 | 游戏拥有原生数据与解释。应用选择游戏再选择工具。软开关只作用于已装游戏 | [游戏接入和精简程序](Metatorio-2.0-Games.md)、[构建边界](../scripts/check-architecture.py)、[Factorio 游戏包](../crates/metatorio-factorio) |
+| 一个独立游戏应依赖什么 | 游戏拥有原生数据与解释。应用选择游戏再选择工具。工具开关只作用于已装游戏 | [游戏接入和精简程序](Metatorio-2.0-Games.md)、[构建边界](../scripts/check-architecture.py)、[Factorio 游戏包](../crates/metatorio-factorio) |
 | ECS 用到哪里 | 保留 CECS 的 World 和 App。工程 World 是编辑与历史的权威，安装目录共享只读组件，求解消费冻结的紧凑列 | [World 迁移](Metatorio-2.0-World.md)、[文件能力](project-files.md)、[作用域](settings-scopes.md) |
 | 两套求解器如何收口 | 统一阶段控制、原始矩阵校验与分析。保留有限活动编译和动态交易平衡两种建模入口。DSP 复用生产交付 | [定价协议](Metatorio-2.0-Pricing.md)、[主问题](../crates/metatorio-solver/src/master/driver.rs)、[原版 DSP](Metatorio-2.0-DSP.md) |
 | 增加一种机制 | 旧 `Mechanic` 仅解码旧形状。内置角色组合绑定物理运算，有限工作点由作者定义，界面从角色和作者筛选项生成。内生连续物理仍可能要加原生代码 | [脚本分拣机](../example/extensions/sorter)、[地格限制](../example/extensions/shore)、[共享进料](../crates/metatorio-dsp-logistics/examples/feeder) |
