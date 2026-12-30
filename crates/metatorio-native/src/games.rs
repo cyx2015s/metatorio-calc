@@ -466,6 +466,15 @@ impl GamesPanel {
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.provider, None, &default);
                             for (i, p) in service.providers.iter().enumerate() {
+                                // Query, editor and draft identity use the original
+                                // installation index, even when choices have gaps.
+                                if service
+                                    .contributors
+                                    .as_ref()
+                                    .is_some_and(|active| !active.contains(&p.id))
+                                {
+                                    continue;
+                                }
                                 ui.selectable_value(
                                     &mut self.provider,
                                     Some(i),

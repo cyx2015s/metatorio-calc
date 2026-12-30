@@ -350,6 +350,68 @@ fn read_only_documents_can_warn_and_solve_but_have_no_copy_action() {
 }
 
 #[test]
+fn a_public_command_keeps_the_installation_index_of_each_active_contributor() {
+    use metatorio_games::{Capability, Operation, Provider, Selected, Service, select_providers};
+
+    struct Pigments;
+    impl Capability for Pigments {
+        const GAME: &'static str = Note::GAME;
+        const ID: &'static str = "pigments";
+        const COMPOSE: bool = true;
+        type Provider = &'static str;
+    }
+    impl Operation for Pigments {
+        type Document = Note;
+        type Input = Empty;
+        fn invoke<'a>(
+            _: &'a Note,
+            selected: Selected<'a, Self>,
+            _: Empty,
+        ) -> Result<impl metatorio_games::Response + 'a, String> {
+            Ok(*selected.provider)
+        }
+    }
+    let mut app = App::new();
+    app.provide::<Game>(Game::document::<Note>("Note", "plain text"));
+    app.provide::<Service>(Service::command::<Pigments>("Ink", "Inspect one pigment"));
+    for (id, name) in [("red", "carmine"), ("green", "jade"), ("blue", "indigo")] {
+        app.provide::<Provider>(Provider::new::<Pigments>(id, name, "ink", Arc::new(name)));
+    }
+    let games = select_providers(
+        app.try_finish(Games::assemble).unwrap(),
+        "note/pigments=blue+red",
+    )
+    .unwrap();
+    assert!(games.select::<Pigments>(Some("green")).is_err());
+    assert_eq!(games.descriptors()[0].capabilities[0].providers.len(), 3);
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data.bin");
+    fs::write(&data, [0xff, 0x00]).unwrap();
+    let rt = runtime();
+    let ctx = Context::default();
+    let mut panel = GamesPanel::new(games, rt.handle().clone(), move |prompt| match prompt {
+        Prompt::Companion(_) => Some(data.clone()),
+        _ => unreachable!(),
+    })
+    .unwrap();
+    replace(&mut panel, &ctx, "{}", "7");
+    click(&mut panel, &ctx, "打开示例");
+    click(&mut panel, &ctx, "基础求解");
+    click(&mut panel, &ctx, "Ink · pigments");
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "运行").is_none());
+    click(&mut panel, &ctx, "请选择实现");
+    let options = frame(&mut panel, &ctx, vec![]);
+    assert!(visible(&options, "carmine · red").is_some());
+    assert!(visible(&options, "jade · green").is_none());
+    click(&mut panel, &ctx, "indigo · blue");
+    click(&mut panel, &ctx, "运行");
+    let reply = answer(&panel);
+    assert_eq!(reply["provider"], "blue");
+    assert_eq!(reply["result"], "indigo");
+}
+
+#[test]
 fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo() {
     use metatorio_games::{Capability, Editable, Editor, Provider, ReportView, Selected, Service};
 

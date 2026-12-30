@@ -22,9 +22,18 @@
   let operation = $state("");
   const service = $derived(operations.find(item => item.id === operation));
   let provider = $state("");
-  const implementation = $derived(service?.providers.find(p => p.id === (provider || service.default_provider)));
+  // Discovery lists all installed providers. Only additive capabilities
+  // restrict explicit requests to the currently enabled contributors.
+  const providers = $derived.by(() => {
+    if (!service || service.unavailable) return [];
+    if (service.contributors == null) return service.providers;
+    const active = new Set(service.contributors);
+    return service.providers.filter(p => active.has(p.id));
+  });
+  const preferred = $derived(providers.find(p => p.id === service?.default_provider));
+  const implementation = $derived(provider ? providers.find(p => p.id === provider) : preferred);
   const unavailable = $derived(service?.unavailable ||
-    (service && !implementation ? "请指定一个可用的实现" : ""));
+    (service && !providers.length ? "没有启用的实现" : service && !implementation ? "请指定一个可用的实现" : ""));
   let picker = $state<HTMLInputElement>();
   let selection = $state<GameArguments>();
   let argumentsForm = $state<GameArguments>();
@@ -379,11 +388,11 @@
             </label>
             {#if service}
               <p>{service.description}</p>
-              {#if !service.unavailable}
+              {#if providers.length}
                 <label>功能实现
                   <select value={provider} disabled={!!phase} onchange={e => selectValue(e.currentTarget, provider, chooseProvider)}>
-                    <option value="">{service.default_provider ? "默认 · " + service.default_provider : "请选择…"}</option>
-                    {#each service.providers as item (item.id)}
+                    <option value="">{preferred ? "默认 · " + preferred.id : "请选择…"}</option>
+                    {#each providers as item (item.id)}
                       <option value={item.id}>{item.label} · {item.id}</option>
                     {/each}
                   </select>

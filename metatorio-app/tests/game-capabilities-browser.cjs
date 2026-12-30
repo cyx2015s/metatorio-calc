@@ -43,16 +43,17 @@ async function verifyIndependentGame(browser, url, standalone) {
           id:'cards', label:'卡片', description:'独立文档',
           document:{writable:true, data:null, selection_schema:empty, solve_schema:empty},
           capabilities:[{id:'rename', label:'卡片名称', description:'更名', editor:true,
-            input_schema:empty, unavailable:null, default_provider:'basic',
-            providers:[{id:'basic', label:'名称', description:''}]}],
+            input_schema:empty, unavailable:null, default_provider:'basic',contributors:['basic'],
+            providers:[{id:'other',label:'别名',description:''},{id:'basic', label:'名称', description:''}]}],
         }];
         if (cmd === 'open_game_document' && args.game === 'cards' &&
             args.document === (opened++ ? '{}' : '{"id":9007199254740993}\r\n'))
           return receipt();
-        if (cmd === 'query_game_document' && args.session === session && args.capability === 'rename')
+        if (cmd === 'query_game_document' && args.session === session && args.capability === 'rename' && args.provider === null)
           return {raw:JSON.stringify({result:{type:'object',properties:{name:{type:'string',title:'名称',default:title}}}}),view:null};
         if (cmd === 'edit_game_document' && args.session === session) {
           if (args.edit.kind === 'apply') {
+            if (args.edit.provider !== null) throw Error('The editor draft lost its default binding');
             title = JSON.parse(args.edit.input).name;
             session = 'applied';
           } else if (args.edit.kind === 'undo') {
@@ -85,6 +86,9 @@ async function verifyIndependentGame(browser, url, standalone) {
   await dialog.getByLabel('运行功能').selectOption('rename');
   const name = dialog.getByLabel('名称', {exact:true});
   assert.equal(await name.inputValue(), '星空');
+  const provider = dialog.getByLabel('功能实现');
+  assert.deepEqual(await provider.evaluate(el => Array.from(el.options,o => o.value)), ['', 'basic']);
+  assert.equal(await provider.inputValue(), '');
   await name.fill('星河');
   // A hidden editor still owns an unapplied draft and must be consulted
   // on native close. Opening another loader does not re-open the first.
@@ -155,7 +159,7 @@ async function verifyDocumentWriters(browser, url) {
     const empty = {type:'object',additionalProperties:false};
     const document = {data:null,writable:true,selection_schema:empty,solve_schema:empty};
     const editor = {id:'edit',label:'改名',description:'修改记录',editor:true,input_schema:empty,
-      unavailable:'服务未启用',default_provider:null,providers:[{id:'local',label:'本地',description:''}]};
+      unavailable:'服务未启用',default_provider:null,contributors:[],providers:[{id:'local',label:'本地',description:''}]};
     const calls = window.gameCalls = [];
     const warnings = id => ['已修复重复编号 · ' + id];
     window.__TAURI_INTERNALS__ = {
@@ -199,6 +203,7 @@ async function verifyDocumentWriters(browser, url) {
     if (id === 'disabled') {
       await dialog.getByLabel('运行功能').selectOption('edit');
       await dialog.getByText('服务未启用', {exact:true}).waitFor();
+      assert.equal(await dialog.getByLabel('功能实现').count(), 0);
       assert.equal(await button('读取编辑表单').count(), 0);
       assert.equal(await button('应用修改').count(), 0);
     }
@@ -495,11 +500,19 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
       if (cmd === 'game_capabilities') return [{
         id:'factorio',label:'Factorio',description:'test',
         document:{writable:false,data:null,selection_schema:empty,solve_schema:empty},
-        capabilities:[{id:'summary',label:'文档摘要',description:'test',input_schema:empty,
-          default_provider:null,unavailable:null,providers:[{id:'third',label:'Third',description:''}]}],
+        capabilities:[{
+          id:'pigments',label:'色料',description:'test',input_schema:empty,
+          default_provider:null,unavailable:null,contributors:['red','blue'],
+          providers:['red','green','blue'].map(id=>({id,label:id,description:id})),
+        },{
+          id:'summary',label:'文档摘要',description:'test',input_schema:empty,
+          default_provider:null,unavailable:null,providers:[{id:'third',label:'Third',description:''}],
+        }],
       }];
       if (cmd === 'open_game_document') return {session:'test',warnings:[],data_name:null,
         modified:false,can_undo:false,can_redo:false};
+      if (cmd === 'query_game_document' && args.session === 'test' && args.capability === 'pigments'
+        && args.provider === 'blue') return {raw:'{"result":"blue"}',view:null};
       if (cmd === 'query_game_document' && args.session === 'test' && args.capability === 'summary'
         && args.provider === 'third') return {raw:'{"result":"standalone"}',view:null};
       if (cmd === 'close_game_document') return null;
@@ -514,9 +527,20 @@ async function verifyDocumentServiceInWorkspace(browser, url) {
   const tools = page.getByRole('region', {name:'游戏文档'});
   await tools.getByLabel('或粘贴游戏文档').fill('{}');
   await tools.getByRole('button',{name:'打开文档'}).click();
-  await tools.getByLabel('运行功能').selectOption('summary');
-  assert.equal(await tools.getByLabel('功能实现').inputValue(), '');
-  await tools.getByLabel('功能实现').selectOption('third');
+  const operation = tools.getByLabel('运行功能');
+  const provider = tools.getByLabel('功能实现');
+  await operation.selectOption('pigments');
+  assert.deepEqual(await provider.evaluate(el => Array.from(el.options,o => o.value)), ['', 'red', 'blue']);
+  const run = tools.getByRole('button',{name:'运行色料'});
+  assert.ok(await run.isDisabled());
+  await provider.selectOption('blue');
+  await run.click();
+  assert.equal(JSON.parse(await tools.getByLabel('原始运行结果').inputValue()).result,'blue');
+  // A single-choice capability with no default still permits explicit selection.
+  await operation.selectOption('summary');
+  assert.equal(await provider.inputValue(), '');
+  assert.equal(await tools.getByLabel('原始运行结果').count(),0);
+  await provider.selectOption('third');
   await tools.getByRole('button',{name:'运行文档摘要'}).click();
   const answer = await tools.getByLabel('原始运行结果').inputValue();
   assert.equal(JSON.parse(answer).result,'standalone');
