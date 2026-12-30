@@ -8,6 +8,10 @@ use metatorio_games::{Games, Provider, Session, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 fn catalog() -> Vec<u8> {
     let items=(1..=4).map(|id|json!({"id":id,"name":format!("Part {id}"),"stack":12,"fluid":false,"productive":false})).collect::<Vec<_>>();
@@ -20,9 +24,10 @@ fn catalog() -> Vec<u8> {
     .unwrap()
 }
 fn project() -> Value {
+    // The plugin generates the same capped device with +0.0 setup time.
     json!({"targets":[{"item":2,"per_second":4}],"supplies":[{"item":1,"cost":1},{"item":2,"cost":5}],
        "rules":{"parameters":{"jet":{"air":3}}},
-       "lines":[{"kind":"jet","choice":{"device":3},"max_machines":0.5}]})
+       "lines":[{"kind":"jet","choice":{"device":3,"setup_seconds":-0.0},"max_machines":0.5}]})
 }
 
 fn open(g: &Games, d: Value) -> Result<Session, String> {
@@ -43,6 +48,8 @@ struct Machine {
     device: i32,
     #[serde(default)]
     inverted: bool,
+    #[serde(default)]
+    setup_seconds: f64,
     #[serde(skip)]
     transient: u8,
 }
@@ -53,6 +60,7 @@ struct Air {
 
 #[derive(Default)]
 struct Jet {
+    generations: Arc<AtomicUsize>,
     lossy: bool,
     wrong_unit: bool,
     byproduct_points: Option<u8>,
@@ -70,10 +78,12 @@ impl Mechanism for Jet {
         }])
     }
     fn generate(&self, _: Context<'_>, _: Option<Air>) -> Result<Vec<Machine>, String> {
+        self.generations.fetch_add(1, Ordering::Relaxed);
         Ok([3, 4]
             .map(|device| Machine {
                 device,
                 inverted: false,
+                setup_seconds: 0.,
                 transient: u8::from(self.lossy),
             })
             .into())
@@ -98,7 +108,7 @@ impl Mechanism for Jet {
             unit: "shot".into(),
             method: None,
             site: None,
-            machine_seconds: if m.device == 3 { 0.5 } else { 1. },
+            machine_seconds: (if m.device == 3 { 0.5 } else { 1. }) + m.setup_seconds,
             ports,
             draws: vec![Draw {
                 key: "compressed".into(),
@@ -264,12 +274,6 @@ fn a_matching_signature_cannot_erase_an_input_or_duplicate_a_limit() {
     let mut d = project();
     d["rules"] = json!({});
     assert!(open(&g, d).err().unwrap().contains("compressed"));
-    let mut d = project();
-    d["lines"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"kind":"jet","choice":{"device":3,"inverted":false}}));
-    assert!(open(&g, d).err().unwrap().contains("重复产线"));
     let bad = application(Jet {
         wrong_unit: true,
         ..Default::default()
@@ -292,6 +296,29 @@ fn a_matching_signature_cannot_erase_an_input_or_duplicate_a_limit() {
             .unwrap()
             .contains("重复声明")
     );
+}
+
+#[test]
+fn setup_time_distinguishes_jet_choices_but_signed_zero_does_not() {
+    let g = games();
+    let mut order = project();
+    order["lines"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"jet","choice":{"device":3,"inverted":false}}));
+    assert!(open(&g, order.clone()).err().unwrap().contains("重复产线"));
+
+    order["lines"][1]["choice"]["setup_seconds"] = json!(0.25);
+    let session = open(&g, order).unwrap();
+    let doc = session.read::<metatorio_dsp::Document>().unwrap();
+    let choices = doc.candidates(true).unwrap();
+    let jets: Vec<_> = choices
+        .candidates
+        .iter()
+        .filter(|c| c.process.machine == 3)
+        .map(|c| (c.configured, c.process.machine_seconds, c.line.max_machines))
+        .collect();
+    assert_eq!(jets, [(true, 0.5, Some(0.5)), (true, 0.75, None)]);
 }
 
 #[cfg(any(feature = "microlp", feature = "highs"))]
@@ -338,6 +365,11 @@ fn shared_air_is_priced_in_its_declared_unit() {
     assert_eq!(air["unit"], "L/s");
     assert_eq!(air["net"], 3.);
     assert_eq!(air["price"], -3.);
+    // An extra half of device 3 replaces one whole device 4 at the same air usage.
+    let limit = constraint(json!({"line_limit":0}));
+    assert_eq!(limit["net"], 0.5);
+    assert_eq!(limit["upper"], 0.5);
+    assert_eq!(limit["price"], -1.);
     let product = constraint(json!({"material":{"item":2,"points":0}}));
     assert_eq!(product["net"], 4.);
     assert_eq!(product["lower"], 4.);
@@ -360,7 +392,6 @@ fn shared_air_is_priced_in_its_declared_unit() {
 #[test]
 fn network_keeps_independent_lines_and_routes_only_the_unreturned_feed() {
     use metatorio_dsp::tools::network::{Network, install};
-    use std::sync::Arc;
 
     let mut app = application(Jet::default())
         .add(metatorio_dsp::pricing::install)
@@ -450,14 +481,65 @@ fn surplus_on_a_delivery_is_not_a_return_or_a_license_to_discard_coated_goods() 
 #[path = "external/replay.rs"]
 mod replay;
 
+#[cfg(not(feature = "highs"))]
+#[test]
+fn an_uncompiled_column_request_does_not_start_generation() {
+    let jet = Jet::default();
+    let generations = jet.generations.clone();
+    let games = application(jet).try_finish(Games::assemble).unwrap();
+    let session = open(&games, project()).unwrap();
+    let input = r#"{"automatic":true,"solver":"highs","method":"columns"}"#;
+    assert!(
+        session
+            .run(None, None, input)
+            .unwrap_err()
+            .contains("HiGHS")
+    );
+    assert_eq!(generations.load(Ordering::Relaxed), 0);
+}
+
 #[cfg(feature = "highs")]
 mod pricing {
     use super::*;
     use metatorio_dsp::pricing::Pricing;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+
+    #[test]
+    fn requested_pricing_must_be_available_before_any_candidates_are_generated() {
+        let jet = Jet::default();
+        let generations = jet.generations.clone();
+        let mut games = application(jet)
+            .add(metatorio_dsp::pricing::install)
+            .try_finish(Games::assemble)
+            .unwrap();
+
+        // Even an impossible order must report an unavailable service first.
+        let mut blocked = project();
+        blocked["lines"] = json!([]);
+        blocked["supplies"] = json!([]);
+        blocked["rules"]["machines"] = json!([]);
+        let reject = |host: &Games, method: &str, pricing: Option<&str>| {
+            let session = open(host, blocked.clone()).unwrap();
+            let input = json!({"automatic":true,"method":method,"pricing":pricing});
+            let error = session.run(None, None, &input.to_string()).unwrap_err();
+            assert_eq!(error, host.resolve("dsp", "pricing", pricing).unwrap_err());
+            assert_eq!(generations.load(Ordering::Relaxed), 0);
+        };
+        reject(&games, "default", Some("typo"));
+        games
+            .set_preference("dsp", "pricing", metatorio_games::Preference::Disabled)
+            .unwrap();
+        reject(&games, "columns", None);
+        reject(&games, "default", Some("throughput"));
+
+        let fallback = open(&games, project())
+            .unwrap()
+            .run(None, None, r#"{"automatic":true}"#)
+            .unwrap()
+            .result;
+        assert_eq!(generations.load(Ordering::Relaxed), 1);
+        assert_eq!(fallback["column_generation"], false);
+        assert_eq!(fallback["objective"], 10.5);
+    }
 
     #[test]
     fn independent_reverse_scan_respects_shared_cap_machine_limit_and_replay() {
@@ -500,6 +582,8 @@ mod pricing {
         let columns = solve(r#"{"automatic":true}"#).unwrap();
         assert!(calls.load(Ordering::Relaxed) > 0);
         assert_eq!(columns["pricing"], "reverse");
+        assert_eq!(columns["candidates"], 2);
+        assert_eq!(columns["lines"][0]["machines"], 0.5);
         assert_eq!(columns["objective"], 10.5);
         assert_eq!(columns["capacities"][0]["used"], 3.);
         for field in [
@@ -536,6 +620,7 @@ mod pricing {
         let saved: Value = serde_json::from_str(&changed.save().unwrap().document).unwrap();
         assert_eq!(saved["lines"].as_array().unwrap().len(), 2);
         assert_eq!(saved["lines"][0]["max_machines"], 0.5);
+        assert_eq!(saved["lines"][1]["choice"]["device"], 4);
         let reopened = open(&g, saved).unwrap();
         assert_eq!(
             reopened.run(None, None, "{}").unwrap().result["objective"],

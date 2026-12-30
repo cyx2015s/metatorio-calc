@@ -10,7 +10,10 @@ use metatorio_games::{Capability, Games, Provider};
 use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 mod composition;
 pub use composition::Basis;
@@ -438,18 +441,17 @@ impl Families {
             }
         }
         let mut result: Vec<Candidate> = Vec::new();
-        let mut seen = BTreeMap::new();
+        // Use the same value equality as Basis and replay. Equal choices
+        // such as -0.0 and 0.0 can have different JSON spellings.
+        let mut seen = HashMap::new();
         for (_, line) in ctx.project.world().iter::<Line>() {
-            let kind = &line.kind;
+            let kind = line.kind.as_str();
             let (choice, process) = ctx
                 .visit(kind, |ctx| {
                     self.resolve(kind)?.expand_line(ctx, &line.choice)
                 })
                 .map_err(|e| format!("{kind} 产线无效，{e}"))?;
-            if seen
-                .insert((kind.clone(), choice.to_string()), result.len())
-                .is_some()
-            {
+            if seen.insert((kind, choice.clone()), result.len()).is_some() {
                 return Err(format!("重复产线 {kind} {choice}"));
             }
             let line = Line {
@@ -464,7 +466,7 @@ impl Families {
             for (kind, candidates) in batches.into_rows() {
                 for (choice, process) in candidates {
                     // A generated copy may not bypass a user's installed limit.
-                    let key = (kind.to_owned(), choice.to_string());
+                    let key = (kind, choice.clone());
                     if let Some(&index) = seen.get(&key) {
                         if result[index].process != process {
                             return Err(format!("{kind} 对同一选择 {choice} 给出不同物理过程"));

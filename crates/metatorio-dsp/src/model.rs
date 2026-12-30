@@ -542,53 +542,57 @@ impl Document {
     /// Optional analyses and exporters consume the same validated physical
     /// decisions as a headless or GUI solve.
     pub fn evaluate(&self, input: Solve) -> Result<Answer, String> {
-        #[cfg(feature = "highs")]
-        let default_pricing = || {
-            self.games
-                .preferred::<crate::pricing::Pricing>()
-                .map(|x| x.is_some())
-        };
-        #[cfg(not(feature = "highs"))]
-        let default_pricing = || Ok::<bool, String>(false);
-        let generate = match input.method {
-            Method::Default => {
-                input.pricing.is_some()
-                    || (input.automatic && input.solver == LpSolver::Highs && default_pricing()?)
-            }
-            Method::Full => false,
-            Method::Columns => true,
-        };
-        if generate && input.solver != LpSolver::Highs {
-            return Err("列生成需要 HiGHS".into());
-        }
-        if !generate && input.pricing.is_some() {
+        if matches!(input.method, Method::Full) && input.pricing.is_some() {
             return Err("全量 LP 不接受定价提供者".into());
         }
+        let required = matches!(input.method, Method::Columns) || input.pricing.is_some();
+        if required && input.solver != LpSolver::Highs {
+            return Err("列生成需要 HiGHS".into());
+        }
+        // Resolve before running any candidate generators. Only a default
+        // request may use the full model when pricing is disabled.
+        #[cfg(feature = "highs")]
+        let selected = if required {
+            Some(
+                self.games
+                    .select::<crate::pricing::Pricing>(input.pricing.as_deref())?,
+            )
+        } else if matches!(input.method, Method::Default)
+            && input.automatic
+            && input.solver == LpSolver::Highs
+        {
+            self.games.optional::<crate::pricing::Pricing>()?
+        } else {
+            None
+        };
+        #[cfg(feature = "highs")]
+        let reduce = selected.is_some();
+        #[cfg(not(feature = "highs"))]
+        let reduce = {
+            if required {
+                return Err("当前戴森球计划插件未编译 HiGHS 定价".into());
+            }
+            false
+        };
         let Problem {
             choices,
             excluded,
             model,
-        } = self.problem(input.automatic, input.allow_approximate, generate)?;
-        let solver_error = |error| describe(error, &excluded);
-        let (plan, pricing) = if generate {
-            #[cfg(feature = "highs")]
-            {
-                let provider = self
-                    .games
-                    .select::<crate::pricing::Pricing>(input.pricing.as_deref())?;
-                let search = provider.shared();
-                let plan = model
-                    .solve_generated_by(Default::default(), |r| search(&choices.candidates, r))
-                    .map_err(solver_error)?;
-                (plan, Some(provider.id().to_owned()))
-            }
-            #[cfg(not(feature = "highs"))]
-            {
-                return Err("当前戴森球计划插件未编译 HiGHS 定价".into());
-            }
+        } = self.problem(input.automatic, input.allow_approximate, reduce)?;
+        let full = || model.solve(input.solver).map(|plan| (plan, None));
+        #[cfg(feature = "highs")]
+        let result = if let Some(pricer) = selected {
+            model
+                .solve_generated_by(Default::default(), |r| {
+                    (pricer.provider)(&choices.candidates, r)
+                })
+                .map(|plan| (plan, Some(pricer.id().to_owned())))
         } else {
-            (model.solve(input.solver).map_err(solver_error)?, None)
+            full()
         };
+        #[cfg(not(feature = "highs"))]
+        let result = full();
+        let (plan, pricing) = result.map_err(|error| describe(error, &excluded))?;
         summarize(
             self,
             choices,
