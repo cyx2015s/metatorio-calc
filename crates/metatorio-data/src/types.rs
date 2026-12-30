@@ -1020,6 +1020,12 @@ pub struct BuildEntityTechnologyTrigger {
     entity: IDFilter,
 }
 
+impl BuildEntityTechnologyTrigger {
+    pub fn entity_name(&self) -> &str {
+        &self.entity.name
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct CreateSpacePlatformTechnologyTrigger {}
 

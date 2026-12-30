@@ -108,9 +108,9 @@ impl Accessible {
 pub enum AccessFact {
     /// The machine, its grade and initial material remain prerequisites.
     RelaxPlacement,
-    /// An incomplete catalog or an unmodelled script cannot establish
-    /// the trigger's production route. An explicit ban still applies.
-    UnknownTrigger(Accessible),
+    /// An explicit ban also rules out an action, even when it has its
+    /// own route to a placement item or depends on an unmodelled script.
+    NotBanned(Accessible),
 }
 pub type Requirement = metatorio_reachability::Requirement<Accessible, AccessFact>;
 type Program = metatorio_reachability::Program<Accessible, AccessFact>;
@@ -302,7 +302,7 @@ impl GraphData<'_> {
             &options.forced_inaccessible,
             |fact| match fact {
                 AccessFact::RelaxPlacement => options.ignore_surface_conditions,
-                AccessFact::UnknownTrigger(target) => !options.forced_inaccessible.contains(target),
+                AccessFact::NotBanned(target) => !options.forced_inaccessible.contains(target),
             },
             |seed| {
                 initial_inputs(store, options, seed, &mut visible_recipes);
@@ -1023,6 +1023,33 @@ fn ordered(milestones: &[Accessible], rules: &Program) -> Vec<Accessible> {
 }
 
 impl Sources<'_> {
+    fn placement_routes(&self, store: &PrototypeStore, name: &str) -> Vec<Requirement> {
+        let record = store.entity(name);
+        // Placement items from both directions:
+        //   a) place_result 是该实体的物品（放置后成为该实体），
+        //   b) entity.placeable_by 中的物品（机器人/蓝图放置物），
+        let mut any: Vec<Requirement> = Vec::new();
+        if let Some(items) = self.items_by_place_result.get(name) {
+            any.extend(
+                items
+                    .iter()
+                    .map(|item| Requirement::Node(Accessible::Item(item.clone()))),
+            );
+        }
+        if let Some(placeable) = record
+            .and_then(|r| r.component::<EntityComponent>())
+            .and_then(|e| e.placeable_by.as_ref())
+        {
+            any.extend(
+                placeable
+                    .items
+                    .iter()
+                    .map(|item| Requirement::Node(Accessible::Item(item.clone()))),
+            );
+        }
+        any
+    }
+
     fn material_routes(&self, node: &Accessible) -> Vec<Requirement> {
         let mut any = self.devices.routes(node);
         if let Some(mined) = self.mined_outputs.get(node) {
@@ -1168,7 +1195,6 @@ fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) 
             }
             // 无地点/连接/死亡来源：星岩严格按数据来源判定，无来源 → 不可达
             // （不引入"初始轨道恒有"等额外假设）。以下是普通实体的原逻辑。
-            let record = store.get(PrototypeGroup::Entity, name);
             if let Some(planets) = graph.resource_planets.get(node) {
                 // 星球刷新的可采集实体（矿藏/植物/可挖掘/loot/产卵器）：
                 // 任一生成星球解锁即可采集（星球解锁后资源可自由移动）。
@@ -1180,30 +1206,7 @@ fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) 
                         .collect(),
                 )
             } else {
-                // 实体解锁条件 = Any([
-                //   a) place_result 是该实体的物品（放置后成为该实体），
-                //   b) entity.placeable_by 中的物品（机器人/蓝图放置物），
-                // ])
-                let mut any: Vec<Requirement> = Vec::new();
-                if let Some(items) = graph.items_by_place_result.get(name) {
-                    any.extend(
-                        items
-                            .iter()
-                            .map(|item| Requirement::Node(Accessible::Item(item.clone()))),
-                    );
-                }
-                if let Some(placeable) = record
-                    .and_then(|r| r.component::<EntityComponent>())
-                    .and_then(|e| e.placeable_by.as_ref())
-                {
-                    any.extend(
-                        placeable
-                            .items
-                            .iter()
-                            .map(|item| Requirement::Node(Accessible::Item(item.clone()))),
-                    );
-                }
-                Requirement::Any(any)
+                Requirement::Any(graph.placement_routes(store, name))
             }
         }
         Accessible::Quality(name) => {

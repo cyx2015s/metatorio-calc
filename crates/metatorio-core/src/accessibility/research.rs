@@ -29,12 +29,30 @@ impl Sources<'_> {
                     && store.item(name).is_none()
                     && store.retired(PrototypeGroup::Item, name).is_none()
                 {
-                    return Some(Requirement::Fact(AccessFact::UnknownTrigger(item)));
+                    return Some(Requirement::Fact(AccessFact::NotBanned(item)));
                 }
                 Some(Requirement::All(vec![
                     Requirement::Node(item),
                     Requirement::Any(routes),
                 ]))
+            }
+            TechnologyTrigger::BuildEntity(build) => {
+                let name = build.entity_name();
+                if store.retired(PrototypeGroup::Entity, name).is_some() {
+                    return Some(Requirement::Any(Vec::new()));
+                }
+                // A pre-existing entity (including a natural spawn) cannot
+                // stand in for building another. Resolve placing items, not
+                // the existence of the entity. Unknown scripted placement
+                // stays optimistic, subject to an explicit ban.
+                let permitted =
+                    Requirement::Fact(AccessFact::NotBanned(Accessible::Entity(name.to_owned())));
+                let routes = self.placement_routes(store, name);
+                Some(if routes.is_empty() {
+                    permitted
+                } else {
+                    Requirement::All(vec![permitted, Requirement::Any(routes)])
+                })
             }
             TechnologyTrigger::MineEntity(mine) => {
                 let routes = mine.entities().iter().map(|name| {
@@ -52,7 +70,7 @@ impl Sources<'_> {
                     if store.retired(PrototypeGroup::Entity, name).is_some() {
                         return Requirement::Any(Vec::new());
                     }
-                    Requirement::Fact(AccessFact::UnknownTrigger(Accessible::Entity(name.clone())))
+                    Requirement::Fact(AccessFact::NotBanned(Accessible::Entity(name.clone())))
                 });
                 Some(Requirement::Any(routes.collect()))
             }
@@ -164,6 +182,33 @@ mod tests {
     }
 
     #[test]
+    fn space_science_needs_a_new_collector_even_if_one_exists() {
+        let graph = build_graph(&VANILLA);
+        let entity = Entity("asteroid-collector".into());
+        let item = Item("asteroid-collector".into());
+        let researched = Tech("space-science-pack".into());
+        let recipe = Recipe("space-science-pack".into());
+        let mut options = AccessibilityOptions::default();
+        options
+            .forced_accessible
+            .insert(Tech("space-platform".into()));
+        assert!(graph.compute(&options).is_accessible(&recipe));
+
+        options.forced_inaccessible.insert(entity.clone());
+        let banned = graph.compute(&options);
+        assert!(banned.is_accessible(&item));
+        assert!(!banned.is_accessible(&researched));
+
+        // One collector is already present. No item is available to build another.
+        options.forced_inaccessible.clear();
+        options.forced_inaccessible.insert(item);
+        options.forced_accessible.insert(entity);
+        assert!(!graph.compute(&options).is_accessible(&recipe));
+        options.forced_accessible.insert(researched);
+        assert!(graph.compute(&options).is_accessible(&recipe));
+    }
+
+    #[test]
     fn mining_a_sample_does_not_replace_its_retired_crafting_route() {
         use metatorio_data::profile::{context_id, prepare};
 
@@ -199,6 +244,7 @@ mod tests {
             "technology":{
                 "script":{"research_trigger":{"type":"scripted"}},
                 "partial":{"research_trigger":{"type":"mine-entity","entities":["missing"]}},
+                "build":{"research_trigger":{"type":"build-entity","entity":{"name":"missing"}}},
                 "make":{"research_trigger":{"type":"craft-item","item":"scripted-output"}}
             }
         }))
@@ -215,6 +261,7 @@ mod tests {
             let access = graph.compute(&options);
             assert!(access.is_accessible(&Tech("script".into())));
             assert_eq!(access.is_accessible(&Tech("partial".into())), !blocked);
+            assert_eq!(access.is_accessible(&Tech("build".into())), !blocked);
             assert_eq!(access.is_accessible(&Tech("make".into())), !blocked);
         }
     }
