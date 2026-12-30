@@ -264,10 +264,7 @@ fn frontier_rejects_edits_that_predate_its_snapshot_in_both_scopes() {
 #[cfg(feature = "highs")]
 #[test]
 fn located_terms_are_validated_and_used_in_universe_planning() {
-    let mut rt = fixture_with_items(json!({
-        "ore":{"stack_size":50,"weight":2000},"copper":{"stack_size":50,"weight":2000},
-        "gear":{"stack_size":50,"weight":2000},"exotic":{"stack_size":50,"weight":2000}
-    }));
+    let mut rt = fixture();
     let mut d = definition();
     let set = |d| {
         AppMessage::edit(

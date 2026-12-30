@@ -560,13 +560,15 @@ fn value_recipe<K: Key>(
     burden += budget_cost.max(0.);
     credit += (-budget_cost).max(0.);
     let eps = 1e-7 * burden.max(credit).max(1.);
+    // Match the frontier's support. A tiny positive load can be indispensable.
+    let used = amount > 0.;
     let status = if incomplete {
         RecipeStatus::MissingPrice
     } else if quote && rc < -eps {
         RecipeStatus::Opportunity
-    } else if rc < -eps || (amount > 1e-8 && rc > eps) {
+    } else if rc < -eps || (used && rc > eps) {
         RecipeStatus::Numerical
-    } else if amount > 1e-8 {
+    } else if used {
         RecipeStatus::Used
     } else if credit <= eps || burden <= eps {
         RecipeStatus::Unpriced

@@ -3,19 +3,12 @@ use super::*;
 use metatorio_runtime::document::OrbitalTransportCosts;
 
 fn model() -> Runtime {
-    let mut items = fixture_items();
-    for item in items.as_object_mut().unwrap().values_mut() {
-        *item = json!({"stack_size":100,"weight":1000});
-    }
-    let mut rt = fixture_with_budgets(
-        items.clone(),
-        vec![Budget {
-            metric: Indicator::Machines,
-            min: None,
-            max: Some(0.5),
-            penalty: Some(2.),
-        }],
-    );
+    let mut rt = fixture_with_budgets(vec![Budget {
+        metric: Indicator::Machines,
+        min: None,
+        max: Some(0.5),
+        penalty: Some(2.),
+    }]);
     let machine = |category: &str, pollution: f64| {
         json!({
             "crafting_categories":[category],"crafting_speed":1,
@@ -33,7 +26,7 @@ fn model() -> Runtime {
     };
     let store = PrototypeStore::load(&json!({
         "planet":{"nauvis":{}},
-        "item":items,
+        "item":fixture_items(),
         "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}},
         "assembling-machine":{"assembler":machine("clean",0.),"furnace":machine("hot",60.)},
         "recipe":{"cheap":recipe("clean",1),"lean":recipe("clean",3),"smoke":recipe("hot",2)}
@@ -79,6 +72,49 @@ const SCOPES: [AnalysisScope; 2] = [
     AnalysisScope::Factory(FACTORY),
     AnalysisScope::Universe(UNIVERSE),
 ];
+
+#[test]
+fn a_trace_order_stays_used_in_candidate_prices_and_after_adoption() {
+    // Start with empty workshops in the shared gear catalogue. Only "cheap"
+    // and "lean" can source their inputs. Each assembler makes one gear/s.
+    let amount = 2_f64.powi(-27);
+    let (data, mut project) = gear_order(amount, vec![]);
+    project.factories[0].mechanics.clear();
+    project.universes[0].mechanics.clear();
+    let mut rt = order::install(&data, project);
+    for scope in SCOPES {
+        let check = |report: &AnalysisReport| {
+            let AnalysisResult::RecipeLoss(prices) = &report.result else {
+                panic!()
+            };
+            let mut used = prices
+                .recipes
+                .iter()
+                .filter(|r| r.status == RecipeStatus::Used);
+            let row = used.next().unwrap();
+            assert_eq!(row.recipe, id("cheap"));
+            assert_eq!(row.amount, amount);
+            assert!(used.next().is_none());
+        };
+        let book = rt
+            .analysis_snapshot(PROJECT, scope)
+            .unwrap()
+            .candidate_recipe_prices(|_, _| {})
+            .unwrap();
+        check(&book.page(0, 16, None).unwrap());
+        let run = start(&rt, scope, true, frontier(Indicator::Machines, vec![]));
+        let AnalysisResult::Frontier(curve) = &run.report().result else {
+            panic!()
+        };
+        let [usage] = curve.points[0].mechanics.as_slice() else {
+            panic!()
+        };
+        assert_eq!(usage.column.local().unwrap().recipe, Some(&id("cheap")));
+        assert_eq!(usage.amount, amount);
+        assert!(run.apply(&mut rt, 0).unwrap().changed);
+        check(start(&rt, scope, false, AnalysisQuery::RecipeLoss).report());
+    }
+}
 
 #[test]
 fn pages_keep_local_emissions_budget_values_and_activity_costs() {

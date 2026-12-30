@@ -91,18 +91,20 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-6, "{a} != {b}");
 }
 fn fixture_items() -> serde_json::Value {
-    json!({"ore":{},"copper":{},"gear":{},"exotic":{}})
+    let stack = json!({"stack_size":100,"weight":1000});
+    json!({"ore":stack,"copper":stack,"gear":stack,"exotic":stack})
 }
 fn fixture() -> Runtime {
-    fixture_with_items(fixture_items())
+    fixture_with_budgets(vec![])
 }
-fn fixture_with_items(items: serde_json::Value) -> Runtime {
-    fixture_with_budgets(items, vec![])
+fn fixture_with_budgets(budgets: Vec<Budget>) -> Runtime {
+    let (dump, project) = gear_order(1., budgets);
+    order::install(&dump, project)
 }
-fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runtime {
+fn gear_order(amount: f64, budgets: Vec<Budget>) -> (serde_json::Value, ProjectDocument) {
     // Both routes use both inputs so their purchase prices are pinned even when lean is idle.
     let dump = json!({
-        "item":items,
+        "item":fixture_items(),
         "planet":{"nauvis":{}},
         "assembling-machine":{"assembler":{"crafting_speed":1,"crafting_categories":["crafting"],"energy_usage":"0J","energy_source":{"type":"void"}}},
         "recipe":{
@@ -127,7 +129,7 @@ fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runti
         .collect::<Vec<_>>();
     let mut project = order::project(
         "ctx",
-        [([TargetId(30), TargetId(40)], item("gear"), 1.)],
+        [([TargetId(30), TargetId(40)], item("gear"), amount)],
         ["ore", "copper"].into_iter().enumerate().map(|(i, name)| {
             let j = i as u64;
             (
@@ -153,7 +155,7 @@ fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runti
     let factory = &mut project.factories[0];
     factory.budgets = budgets;
     factory.mechanics = mechanics.into();
-    order::install(&dump, project)
+    (dump, project)
 }
 
 fn start(
