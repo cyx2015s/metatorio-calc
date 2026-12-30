@@ -142,9 +142,14 @@
               <span>{field.label}{field.required ? " *" : ""}</span>
               {#if field.choices}
                 {@const optional = !edit && !field.required}
+                {@const unavailable = field.defaultChoice !== undefined && !field.choices.some(c => c.value === field.defaultChoice)}
                 <select value={values[i] ?? field.initial}
                   onchange={e => set(i, optional && e.currentTarget.selectedIndex === 0 ? undefined : e.currentTarget.value)}>
-                  {#if optional}
+                  {#if unavailable && (edit || optional)}
+                    <!-- An author can expose a retired value for repair. It is
+                         never a replacement option, even when the key is "". -->
+                    <option disabled={edit} value={field.initial}>已不可用，请重选 · 旧值 {JSON.stringify(field.defaultChoice)}</option>
+                  {:else if optional}
                     <option value={undefined}>{field.defaultChoice === undefined ? "未指定" : "默认 · " + field.defaultChoice}</option>
                   {:else if field.initial === undefined && values[i] === undefined}
                     <option disabled value={undefined}>请选择…</option>

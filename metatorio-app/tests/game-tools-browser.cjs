@@ -11,9 +11,10 @@ const { mockGameWindow } = require('./game-window.cjs');
 const root = path.resolve(__dirname, '../..');
 const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
   process.platform === 'win32' ? 'metatorio-headless.exe' : 'metatorio-headless');
-function run(args, input) {
+function run(args, input, adapter) {
   const env = {...process.env};
   delete env.METATORIO_PROVIDERS;
+  if (adapter) env.METATORIO_LUA_ADAPTERS = adapter;
   const proc = spawnSync(cli, args, { input, env, encoding: 'utf8', windowsHide: true, timeout: 20000 });
   if (proc.error) throw proc.error;
   if (proc.status) throw new Error(proc.stderr);
@@ -25,7 +26,9 @@ async function verifyGameTools(browser, url) {
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
-  const games = JSON.parse(run(['games'])).games;
+  const mill = path.join(root, 'example/extensions/twin-mill');
+  const adapter = path.join(mill, 'adapter.json');
+  const games = JSON.parse(run(['games'],undefined,adapter)).games;
   const foundry = games.find(g => g.id === 'foundry');
   assert.equal(foundry?.document?.writable,true);
   const empty = {type:'object',additionalProperties:false};
@@ -74,6 +77,7 @@ async function verifyGameTools(browser, url) {
     assert.equal(args.session,session);
     const doc = history[cursor];
     const data = companion(doc.game);
+    const reader = doc.game === 'catalog' ? adapter : undefined;
     if (cmd === 'edit_game_document') {
       const edit = args.edit;
       edits.push(edit);
@@ -87,7 +91,7 @@ async function verifyGameTools(browser, url) {
       else {
         const {saved,changed} = JSON.parse(run(['game-edit',doc.game,'-','--selection',doc.selection,...data,
           '--capability',edit.capability,'--input',edit.input,
-          ...(edit.provider ? ['--provider',edit.provider] : [])],doc.document));
+          ...(edit.provider ? ['--provider',edit.provider] : [])],doc.document,reader));
         if (!changed) return receipt(false);
         history.splice(++cursor,history.length,{...doc,...saved});
       }
@@ -109,7 +113,7 @@ async function verifyGameTools(browser, url) {
     }
     return JSON.parse(run(['game',doc.game,'-','--view','--selection',doc.selection,...data,'--input',args.input,
       ...(args.capability ? ['--capability',args.capability] : []),
-      ...(args.provider ? ['--provider',args.provider] : [])],doc.document));
+      ...(args.provider ? ['--provider',args.provider] : [])],doc.document,reader));
   });
   await page.addInitScript(() => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -309,6 +313,41 @@ async function verifyGameTools(browser, url) {
   assert.equal(await draft.inputValue(),'{}');
   const metersSession = session;
   await button('更换文档或范围').click();
+
+  // The Lua author retired two keys, including the empty string. Opening
+  // a form must not choose replacements before the user repairs them.
+  await loader.selectOption('catalog');
+  const order = JSON.parse(await fs.readFile(path.join(mill,'order.json'),'utf8'));
+  order.mills.wet.grid = '';
+  order.treatment = 'legacy';
+  await file.setInputFiles({name:'legacy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(order))});
+  await dialog.getByText('legacy.json',{exact:true}).waitFor();
+  await dialog.locator('[data-field="loader"] select').selectOption('twin-mill');
+  await button('打开文档').click();
+  await operation.selectOption('parameters');
+  const grid = fields.locator('[data-field="/mills/wet/grid"] select');
+  const treatment = fields.locator('[data-field="/treatment"] select');
+  const retired = 'option:checked:disabled';
+  assert.match(await grid.locator(retired).textContent(),/已不可用.*""/);
+  assert.match(await treatment.locator(retired).textContent(),/已不可用.*"legacy"/);
+  await grid.selectOption('red');
+  await button('还原湿磨机接线').click();
+  assert.equal(await grid.locator(retired).count(),1);
+  await treatment.selectOption('once');
+  await apply.click();
+  await dialog.getByRole('alert').filter({hasText:'不可用'}).waitFor();
+  assert.deepEqual(JSON.parse(edits.at(-1).input),{'/treatment':'once'});
+  assert.equal(await treatment.inputValue(),'once');
+  assert.ok(await button('撤销').isDisabled());
+  await grid.selectOption('blue');
+  await apply.click();
+  await dialog.getByText('已应用修改',{exact:true}).waitFor();
+  assert.deepEqual(JSON.parse(edits.at(-1).input),{'/treatment':'once','/mills/wet/grid':'blue'});
+  assert.equal(await grid.inputValue(),'blue');
+  await button('撤销').click();
+  await grid.locator(retired).waitFor({state:'attached'});
+  const catalogSession = session;
+  await button('更换文档或范围').click();
   await loader.selectOption('factorio');
   // A legacy ID exceeds the editor's safe range. Use only addresses
   // assigned by the reader and keep the input document intact.
@@ -327,7 +366,7 @@ async function verifyGameTools(browser, url) {
   const original = await row.locator('option:not([disabled])').first().getAttribute('value');
   assert.match(original,/^project\/1\/factory\/2\/row\/\d+$/);
   assert.doesNotMatch(original,/900719925474099[23]/);
-  assert.equal(opened[3].document,source);
+  assert.equal(opened.at(-1).document,source);
   const peer = 'project/1/universe/4/row/5';
   assert.match(await related.locator('option').allTextContents().then(v => v.join(' ')),/运输/);
   await row.selectOption(original);
@@ -408,10 +447,10 @@ async function verifyGameTools(browser, url) {
   await page.keyboard.press('Escape');
   await button('放弃修改').click();
   await dialog.waitFor({state:'detached'});
-  await waitFor(()=>released.length===4);
+  await waitFor(()=>released.length===5);
   assert.deepEqual(downloads,['review-copy.metatorio']);
-  assert.deepEqual(released,[editedSession,weighSession,metersSession,session]);
-  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), ['listen','unlisten','listen','unlisten','listen','unlisten']);
+  assert.deepEqual(released,[editedSession,weighSession,metersSession,catalogSession,session]);
+  assert.deepEqual(await page.evaluate(() => window.gameWindow.events), Array(4).fill(['listen','unlisten']).flat());
   assert.deepEqual(errors,[]);
   await page.close();
 }

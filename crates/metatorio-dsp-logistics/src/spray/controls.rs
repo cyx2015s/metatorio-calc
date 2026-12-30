@@ -64,9 +64,6 @@ impl Editor for SpraySettings {
 
     fn schema(doc: &Document, _: Selected<'_, Self>) -> Result<Value, String> {
         let ctx = doc.context();
-        ctx.basis::<Make>(Make::KIND)?;
-        let mut schema = schemars::schema_for!(Adjustment).to_value();
-        let properties = &mut schema["properties"];
         let old = current(doc)?;
         let active = old.as_ref();
         let mode = match active.map(|s| s.modes.as_slice()) {
@@ -75,30 +72,62 @@ impl Editor for SpraySettings {
             Some([Mode::Speed]) => "speed",
             Some(_) => "both",
         };
-        properties["mode"] = menu(
-            "规划时允许",
-            [
-                ("off".into(), "关闭自动喷涂".into()),
-                ("both".into(), "加速和额外产出".into()),
-                ("speed".into(), "仅加速".into()),
-                ("extra".into(), "仅额外产出".into()),
-            ],
-            Some(mode.into()),
-        );
         let mut coaters = vec![];
         let mut agents = std::collections::BTreeSet::new();
         for (id, spec) in machines::<Coater>(ctx) {
             coaters.push((id.to_string(), ctx.catalog.item(id)?.name.clone()));
             agents.extend(spec.agents.iter().copied());
         }
-        if coaters.is_empty() {
-            return Err("当前目录和科技限制下没有可用喷涂机".into());
+        let mut belts = ctx
+            .catalog
+            .world()
+            .iter::<Belt>()
+            .filter_map(|(entity, b)| {
+                let item = ctx.catalog.world().get::<Item>(entity)?;
+                ctx.equipment_unlocked(item.id).then(|| {
+                    (
+                        item.id.to_string(),
+                        format!("{} · {} 货位/秒", item.name, b.cargo_per_second),
+                    )
+                })
+            })
+            .peekable();
+        let unavailable = if let Err(reason) = ctx.basis::<Make>(Make::KIND) {
+            Some(reason)
+        } else if coaters.is_empty() {
+            Some("当前目录和科技限制下没有可用喷涂机".into())
+        } else if belts.peek().is_none() {
+            Some("当前目录和科技限制下没有可用传送带".into())
+        } else {
+            None
+        };
+        let mut schema = schemars::schema_for!(Adjustment).to_value();
+        let properties = &mut schema["properties"];
+        let off = ("off".into(), "关闭自动喷涂".into());
+        if let Some(reason) = unavailable {
+            if active.is_none() {
+                return Err(reason);
+            }
+            // An installed provider may retain settings that can no longer
+            // be configured. Offer removal without declaring an empty oneOf.
+            *properties = json!({"mode":menu(&reason, [off], Some(mode.into()))});
+            return Ok(schema);
         }
+        properties["mode"] = menu(
+            "规划时允许",
+            [
+                off,
+                ("both".into(), "加速和额外产出".into()),
+                ("speed".into(), "仅加速".into()),
+                ("extra".into(), "仅额外产出".into()),
+            ],
+            Some(mode.into()),
+        );
         let chosen = active
             .map(|s| s.coater.to_string())
             .or_else(|| (coaters.len() == 1).then(|| coaters[0].0.clone()));
         properties["coater"] = menu("喷涂设备", coaters, chosen);
-        let mut options = vec![("all".into(), "所有兼容的增产剂".into())];
+        let mut options = vec![("all".into(), "使用所选喷涂机的全部兼容增产剂".into())];
         for id in agents {
             let a = ctx
                 .catalog
@@ -114,18 +143,11 @@ impl Editor for SpraySettings {
                 ),
             ));
         }
-        // A hand-written subset need not match a preset. Unchanged fields
-        // keep that subset exactly, including its physical generation order.
+        // The document stores a concrete ordered list. "all" is a command
+        // evaluated against the newly selected coater, never a saved value.
         let chosen = active.map(|s| {
             if let [id] = s.agents.as_slice() {
                 return id.to_string();
-            }
-            if ctx
-                .catalog
-                .item_component::<Coater>(s.coater)
-                .is_some_and(|c| c.agents == s.agents)
-            {
-                return "all".into();
             }
             let names = s
                 .agents
@@ -138,19 +160,6 @@ impl Editor for SpraySettings {
             "current".into()
         });
         properties["agent"] = menu("增产剂", options, chosen);
-        let belts = ctx
-            .catalog
-            .world()
-            .iter::<Belt>()
-            .filter_map(|(entity, b)| {
-                let item = ctx.catalog.world().get::<Item>(entity)?;
-                ctx.equipment_unlocked(item.id).then(|| {
-                    (
-                        item.id.to_string(),
-                        format!("{} · {} 货位/秒", item.name, b.cargo_per_second),
-                    )
-                })
-            });
         properties["belt"] = menu(
             "通过喷涂机的传送带",
             belts,

@@ -37,6 +37,31 @@ fn unchanged_defaults_empty_strings_false_and_null_are_distinct() {
 }
 
 #[test]
+fn retired_choices_survive_reset_and_are_repaired_only_by_explicit_edits() {
+    let mut form = Arguments::new(&json!({"type":"object","properties":{
+        "grid":{"type":"string","default":"","oneOf":[{"const":"red","title":"红网"}]},
+        "mode":{"type":"string","default":"removed","enum":["","dry"]}
+    }}));
+    assert_eq!(form.text().unwrap(), "{}");
+    for (key, old) in [("grid", "\"\""), ("mode", "\"removed\"")] {
+        let (selected, title) = field(&mut form, key).selected_choice();
+        assert!(selected.is_none());
+        assert!(title.contains("已不可用") && title.contains(old));
+    }
+    field(&mut form, "grid").value = Entry::Text("red".into());
+    assert_eq!(field(&mut form, "grid").selected_choice().1, "红网");
+    field(&mut form, "mode").value = Entry::Text(String::new());
+    assert!(field(&mut form, "mode").selected_choice().0.is_some());
+    assert_eq!(
+        serde_json::from_str::<Value>(&form.text().unwrap()).unwrap(),
+        json!({"mode":"","grid":"red"})
+    );
+    field(&mut form, "grid").reset();
+    assert!(field(&mut form, "grid").selected_choice().0.is_none());
+    assert_eq!(form.text().unwrap(), r#"{"mode":""}"#);
+}
+
+#[test]
 fn keep_exact_tokens_including_nested_duplicate_keys_for_the_sdk_to_reject() {
     let mut form = Arguments::new(&json!({"type":"object","required":["serial"],"properties":{
         "serial":{"type":"integer"},

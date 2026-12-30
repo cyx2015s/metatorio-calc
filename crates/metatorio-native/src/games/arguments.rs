@@ -2,6 +2,7 @@
 //! fields keep their JSON syntax. The game still validates the exact text.
 use egui::{Button, ComboBox, Label, ScrollArea, TextEdit, Ui};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 #[cfg(test)]
@@ -338,18 +339,22 @@ impl Field {
         changed
     }
 
+    fn selected_choice(&self) -> (Option<&String>, Cow<'_, str>) {
+        match &self.value {
+            Entry::Text(key) => match self.choices.iter().find(|(k, _)| k == key) {
+                Some((_, name)) => (Some(key), Cow::Borrowed(name)),
+                // A retired key is still part of the document. Show it without
+                // making it selectable or silently choosing a replacement.
+                None => (None, Cow::Owned(format!("已不可用，请重选 · 旧值 {key:?}"))),
+            },
+            Entry::Null => (None, Cow::Borrowed("null")),
+            Entry::Unset => (None, Cow::Borrowed("未指定")),
+        }
+    }
+
     fn choose(&self, ui: &mut Ui) -> Option<String> {
-        let (value, name) = match &self.value {
-            Entry::Text(key) => (
-                Some(key),
-                self.choices
-                    .iter()
-                    .find(|(k, _)| k == key)
-                    .map_or(key.as_str(), |(_, name)| name.as_str()),
-            ),
-            Entry::Null => (None, "null"),
-            Entry::Unset => (None, "未指定"),
-        };
+        let (value, name) = self.selected_choice();
+        let name = name.as_ref();
         let mut chosen = None;
         let width = ui.available_width();
         ComboBox::from_id_salt("choices")

@@ -39,6 +39,10 @@ fn configured(app: App, parameters: Value) -> Session {
 }
 
 fn read(app: App, document: &str) -> Result<Session, String> {
+    read_data(app, document, &catalog())
+}
+
+fn read_data(app: App, document: &str, data: &[u8]) -> Result<Session, String> {
     app.add(metatorio_dsp_logistics::install)
         .try_finish(Games::assemble)
         .unwrap()
@@ -46,7 +50,7 @@ fn read(app: App, document: &str) -> Result<Session, String> {
             "dsp",
             Source {
                 document,
-                data: Some(&catalog()),
+                data: Some(data),
             },
             "{}",
         )
@@ -171,6 +175,63 @@ fn settings_preserve_unchanged_physics_and_reject_invalid_combinations() {
     assert_eq!(after["self_spray"], true);
     assert!(settings(&edit(&own, json!({"mode":"off"})).unwrap()).is_null());
     assert!(settings(&base).is_null());
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn selecting_all_agents_uses_the_new_coater_even_if_the_old_one_used_all() {
+    let mut data: Value = serde_json::from_slice(&catalog()).unwrap();
+    for id in [8, 9] {
+        data["items"].as_array_mut().unwrap().push(json!({
+            "id":id,"name":format!("item {id}"),"stack":20,"fluid":false,"productive":false
+        }));
+    }
+    data["equipment"].as_array_mut().unwrap().push(json!({
+        "item":8,"power":{"work_j_per_tick":100,"idle_j_per_tick":0},
+        "coater":{"buffer":120,"agents":[5,7,9]}
+    }));
+    data["proliferators"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"item":9,"points":2,"charges":24}));
+    let open = |data: &Value| {
+        read_data(
+            App::new().add(metatorio_dsp::install),
+            r#"{"targets":[{"item":2,"per_second":5}]}"#,
+            &serde_json::to_vec(data).unwrap(),
+        )
+        .unwrap()
+    };
+    let first = edit(
+        &open(&data),
+        json!({"coater":"4","agent":"all","mode":"extra","belt":"3"}),
+    )
+    .unwrap();
+    let menu = |s: &Session| s.run(Some("spray-settings"), None, "{}").map(|r| r.result);
+    let agents = &menu(&first).unwrap()["properties"]["agent"];
+    let options = agents["oneOf"].as_array().unwrap();
+    assert_eq!(agents["default"], "current");
+    assert!(options.iter().any(|o| o["const"] == "all"));
+    let keep = edit(&first, json!({"coater":"8"})).unwrap();
+    let all = edit(&first, json!({"coater":"8","agent":"all"})).unwrap();
+    assert_eq!(settings(&keep)["agents"], json!([5, 7]));
+    assert_eq!(settings(&all)["agents"], json!([5, 7, 9]));
+    let two_points = |s: &Session| {
+        let doc = s.read::<metatorio_dsp::Document>().unwrap();
+        let plan = doc.candidates(true).unwrap();
+        plan.candidates.iter().any(|c| {
+            c.process.machine == 6 && c.process.ports.iter().any(|p| p.material.points == 2)
+        })
+    };
+    assert!(!two_points(&keep));
+    assert!(two_points(&all));
+
+    data["equipment"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e.get("belt").is_none());
+    let no_belt = menu(&open(&data)).unwrap_err();
+    assert!(no_belt.contains("传送带"), "{no_belt}");
 }
 
 #[cfg(feature = "highs")]
