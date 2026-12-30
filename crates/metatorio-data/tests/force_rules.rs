@@ -102,7 +102,7 @@ fn reserved_modules_cannot_be_supplied_by_other_production_mechanisms() {
         let raw = serde_json::to_vec(&source).unwrap();
         let issue = materialize(&raw, &rules(&raw).to_string()).unwrap_err();
         assert!(issue.contains("virtual") && issue.contains(name), "{issue}");
-        // A frozen projection can also enter through a direct blueprint reader.
+        // Both direct inspection and catalog loading must reject an edited dump.
         let mut edited = projected.clone();
         edited[kind][name] = producer;
         assert!(read_projection(&edited).is_err(), "{kind}/{name}");

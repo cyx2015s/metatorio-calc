@@ -255,7 +255,7 @@ pub fn machine_host<'a>(store: &'a PrototypeStore, machine: &str) -> Option<Modu
 
 impl ModuleConfig {
     /// Saved templates survive a receiver change. Only the physical towers
-    /// assigned to this row cost power, heating and space or enter its layout.
+    /// assigned to this row cost power, heating and space.
     pub fn placed_beacons(
         &self,
         store: &PrototypeStore,
@@ -270,19 +270,6 @@ impl ModuleConfig {
             towers = &[];
         }
         towers.iter().filter(|b| b.count > 0)
-    }
-
-    /// Keep dormant modules in the project, out of blueprint insert requests.
-    pub fn placed_modules(&self, store: &PrototypeStore, machine: &str) -> &[IdWithQuality] {
-        if !self.modules.is_empty()
-            && machine_host(store, machine)
-                .and_then(ModuleHost::receiver)
-                .is_some_and(|r| !r.uses_module_effects)
-        {
-            &[]
-        } else {
-            &self.modules
-        }
     }
 }
 

@@ -130,8 +130,8 @@ pub struct Accessibility {
     // queries and snapshots instead of cloning all of its prototype names.
     accessible: std::sync::Arc<AIndexSet<Accessible>>,
     // A data set may provide usable grades but no unlock rule for them.
-    // Only an explicit machine selection may use this fallback. Keep
-    // automatic discovery (including blueprint equipment) conservative.
+    // Only an explicit machine selection may use this fallback.
+    // Automatic discovery still requires an unlocked grade.
     ungated_grades: std::sync::Arc<[String]>,
     // Keep only direct module bans. A graph can omit all equipment supply
     // recipes while a planner still has modules in stock.

@@ -2,8 +2,8 @@
 //! state of a force. Do not try to replay control.lua events, infer an
 //! unlock from a technology choice or fold a beacon into a machine base.
 //!
-//! Keep the base file untouched. The result is a self-contained dump for
-//! both PrototypeStore and direct readers such as the blueprint registry.
+//! Keep the base file untouched. The result is a self-contained dump.
+//! Direct inspection and PrototypeStore loading validate the same projection.
 //! Only intrinsic prototype properties, such as rocket weights, still see
 //! retired recipes. Every identity is a real prototype name.
 
@@ -180,8 +180,8 @@ pub struct Projection<'a> {
     pub scripted: BTreeMap<String, crate::types::Effect>,
 }
 
-/// Restrictions that survive projection for diagnostics, candidate
-/// construction and the independent physical blueprint check.
+/// Restrictions retained for diagnostics, candidate selection and validation
+/// of configured machines and beacons.
 #[derive(Debug, Default, Clone)]
 pub struct Restrictions {
     pub disabled_recipes: BTreeSet<String>,
@@ -431,8 +431,8 @@ pub fn provenance(dump: &Value) -> Result<Option<Profile>, String> {
     Ok(Some(rules))
 }
 
-/// Direct readers (e.g. the port registry) must not silently forget a
-/// blocked recipe, even if they operate without a typed PrototypeStore.
+/// Inspect a frozen dump with the same checks used by PrototypeStore,
+/// including replacements and retired recipes.
 pub fn read_projection(dump: &Value) -> Result<Option<Projection<'_>>, String> {
     Ok(checked_projection(dump)?.map(|(_, projection)| projection))
 }

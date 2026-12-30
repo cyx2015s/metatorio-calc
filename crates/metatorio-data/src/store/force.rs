@@ -141,8 +141,8 @@ impl ForceRules<'_> {
         if !self.has_beacon_channels() {
             return Ok(());
         }
-        // An exemption can also name an archived receiver. Keep the
-        // policy identical to the frozen blueprint rule when diagnosing it.
+        // A frozen profile can exempt an archived receiver. Look it up
+        // even when the active catalog no longer offers it for selection.
         let exempt = self
             .0
             .find(Group::Entity, receiver)

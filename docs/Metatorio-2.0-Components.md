@@ -4,12 +4,14 @@
 
 **先看结论**　四个入口分别是 `factorio`、`dsp`、`foundry` 和 `catalog`。前两个有真实游戏的原型和规则，后两个分别是独立工坊样例与可替换的模型读取器。四个入口复用求解、命令、版本化编辑和可选的边际分析。不能把入口数量当作四款完整游戏的支持度。
 
+**交付范围**　实验分支已[退役 Factorio 蓝图生成器](Metatorio-2.0-Blueprint.md)。普通工厂仍可核对设备负荷、物料交换和分区。Foundry 的独立布局插件只处理自己的工坊。
+
 | 从哪个问题开始读 | 关键变化 | 仍需要领域实现的部分 |
 | --- | --- | --- |
 | 两套数学管线能否对照 | [统一主问题](../crates/metatorio-solver/src/master/driver.rs)、[固定矩阵分析](../crates/metatorio-solver/src/study.rs)及按原始单位交付 | 不同游戏对余量、负荷和候选完备性的定义 |
 | 普通工厂与宇宙工厂何处分开 | 同一作用域调度读写、规划、求解、清理和发布 | 本地流和含地点的资源键，星际运输与位置守恒 |
 | 新机制要改多少地方 | 组件生成的字段、同一份物理事件、作者拥有的工作点和筛选项 | 新的原生物理运算或全新编辑交互 |
-| 可选算法能否脱离异星工厂 | 两款游戏共用目录检索、可达性和网络，四个入口共用边际分析。布局器的正式依赖中没有运行时 | 具体原型详情、设备图形、放置与验收 |
+| 可选算法能否脱离异星工厂 | 两款游戏共用目录检索、可达性和网络，四个入口共用边际分析。Factorio 分区算法可直接读取工厂求解结果 | 具体原型详情、设备图形、放置与验收 |
 | 为什么还保留两个界面 | 主窗口可同时打开不同游戏的文档。通用文档与专用编辑器的工作量差距仍大 | 异星工厂专用画布、图标、复杂控件和原生性能测量 |
 
 ## 1. 一个新机制要改几个宿主
@@ -22,7 +24,8 @@
 | 为现有机型更换生成策略 | [抽取设备](../crates/metatorio-core/src/process/offshore.rs)与[独立作者测试](../crates/metatorio-runtime/tests/pump_supply.rs) | 作者选择设备、品质、地格和身份编码。主机校验泵的额定值、限流、供电与排放，旧文件中的抽取行在读取时转换 |
 | 增加一种非配方生产方式 | [分馏、喷涂与电网设备](../crates/metatorio-dsp-logistics/src/lib.rs) | 戴森球计划的原生工作点提供设备秒、毛端口和容量占用。分馏输出 1/s 重氢，100/s 进料、99/s 回流与 1/s 净输入不可互换 |
 | 自行实现选列与报价 | [另一名 DSP 作者](../crates/metatorio-dsp/tests/external.rs) | 作者提供候选和报价。主问题保有成本、对偶与实际列，复核索引、两阶段改善和结束声明 |
-| 独立交付布局 | [Foundry 布局插件](../crates/metatorio-foundry-layout)及[异星工厂外部设备](../crates/metatorio-blueprint/tests/process_delivery.rs) | 从解与原生工程恢复设备负荷、端口和边界。生成器给出方案，校验器另行核对。没有安装放置规则时仍能读出场外工作 |
+| 为异星工厂分区 | [工厂求解结果](../crates/metatorio-factorio-output/src/lib.rs)与[物料网络](../crates/metatorio-factorio-network/src/materials.rs) | 按真实活动用量和边界交换估算设备间物流。需要检查同机返还时可另读毛流 |
+| 独立交付工坊布局 | [Foundry 布局插件](../crates/metatorio-foundry-layout/README.md) | 算法提交设备网格，验收端从同一份解核对数量、方向、端口和负荷。配线、输送速度和逐刻调度仍需另外验证 |
 
 **判断标准**　一个只负责分拣器的作者可以只交付清单和 Lua。声明依附现有设备、按秒的实际端口、工作功率、稳定标识及可选的选择项。宿主无需注册新行枚举、编辑命令、两套前端分支或 LP 行类型。另一方面，想给一个本来就有燃料、插件和原生行为的设备增加额外生产，必须解释怎样与原生行为叠加。当前受限的 Lua 声明会拒绝把活跃设备伪装成只有脚本负载的设备。任意非线性控制、可编程 UI 以及无限候选族的正确性都没有因此解决。
 
@@ -76,7 +79,7 @@
 | 稳态守恒 | 有符号列系数 `b − a`，同温、同品质、同地点、同物态才允许抵消 |
 | 物品吞吐费 | 每个本地活动累计 `(a + b) x`，流体、热、电和排放均不属于该量 |
 | 能否从零启动 | 入料连同被返还的催化剂都必须先可达。净产出才能解锁后续物品。稳定生产不证明能自行启动 |
-| 物流和蓝图 | 分开的实际入口、出口及速率，独立设备、来源、余量和地点。物理连接还需要槽位、温区和几何 |
+| 物流和设备连接 | 分开的实际入口、出口及速率，独立设备、来源、余量和地点。物理连接还需要槽位、温区和几何 |
 | 编辑与保存 | 作者选择和设备身份。同样的数值列不保证同样的接头、规则或可交付布局 |
 
 [展开器](../crates/metatorio-core/src/expand.rs)向不同的收集器发射同一序列的物理事件。能源、燃尽物、催化剂、种子和环境供热也走这条路径。优化只累加一个净流表和每秒总件数。交付或预览显式申请双向端口。已经冻结的脚本工作点保留净流和发生返还的例外，不重复存两份完整表。微小返还来自原始端口，不用两个大数反推。
@@ -92,8 +95,9 @@
 - 发电设备的效率封顶与允许入口上限不同。自动档、手工档和候选生成要共用可用温区。锁温、化学燃料、显热和锅炉内升温各有物理条件。例如可接受 500°C 但只能利用到 165°C 的发电机，不应仅枚举 165°C。
 - [制造机的储槽分配](../crates/metatorio-data/src/crafting/slots.rs)按输入、输出各自编号，先占用固定槽位和存在的额外槽位，余下的再分给自动槽。没有出口的机器不能得到流体产物。能源槽、未指定用途的槽、独立加热锅炉的双向槽均不能冒充制造储槽。错误的小数索引不能截断成整数。非字符串的固定配方不能当成未锁定。
 - 对照两份仓库原始 dump 的独立测试检查了 11,254 和 432,848 对配方与设备。前者保留 1,164 对，后者保留 10,951 对。重模中相较只检查“有没有流体入口”多挡住 4 对槽位不足的组合。将不完整测试机器所缺的第二入口、出口和非零流速补齐，保留原来的温度与定价断言。这个对照只验证静态能力，不声称实际游戏内每条管线都能连通。
-- [蓝图端口](../crates/metatorio-blueprint/src/fluid_ports/assignment.rs)使用相同的槽位分配，某个槽位缺少普通管口时不能让后面那个顶替。两份同名同温蒸汽产物各为 1/s 与 3/s，物理需求可以报告 4/s。当前按名称布管的策略无法证明两个独立储槽都已接通，明确拒绝这一布局。不能把两个不同储槽的开口当作同一储槽的可选开口。
-- 采购、售出、剩余和场外作业用同一份结算证据解释。抽象燃料先按归属还原真实输入和燃尽物，部分分给某台设备后，余量仍可满足独立能源目标。虚拟降温边本身不能充当一根管道或热机。对照[物理需求](Metatorio-2.0-Blueprint.md)和[结算测试](../crates/metatorio-blueprint/src/tests/settlement.rs)。
+- 两个独立储槽各输出同名同温蒸汽 1/s 和 3/s，物料表可以合计为 4/s。这个合计无法证明两个储槽都接通了管道。当前检查止于生产槽位分配。要复查当时如何区分储槽与可选管口，可看[旧版端口分配](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/crates/metatorio-blueprint/src/fluid_ports/assignment.rs)。
+- [工厂结算](../crates/metatorio-runtime/src/boundary.rs)分别记录购买、处置、开放输入和剩余。跨温度转换还要保留实际转移量，即使中间温级的净额为零。[物流对照](../crates/metatorio-factorio-network/tests/cluster_materials.rs)检查冷水不能绕过加热设备送到热水入口。虚拟降温边本身也不能充当管道或热机。
+- [燃料分配](../crates/metatorio-runtime/src/solve/combustion.rs)只在需要区分排放倍率时记录对应的物品燃料来源。转换行可以同时供应多台设备和独立能源订单。[燃料回执对照](../crates/metatorio-runtime/tests/burner_pollution/loads.rs)分别核对购买量、实际消耗与分给设备的功率。
 
 ## 4. 数学与插件的职责
 
@@ -183,17 +187,17 @@ cargo run -p metatorio-app --no-default-features --features dsp-tools,highs,taur
 | `AnalysisScope`、地点和货运方向 | 是否有地点维度影响合法消息及守恒 | 本地业务按组件和流键共享。新增运输拓扑需要新的游戏逻辑 |
 | 约束界、阶段和求解状态 | 数学契约，消费者需要明确处理每个结果 | 新增游戏或设备不应修改这些类型 |
 
-这份检查按新增功能需要改哪些消费者来评估。把同一个判断移进更大的宏，或把所有类型都改成字符串，都不会减少需要维护的业务决策。例子是[燃料与排放](../crates/metatorio-core/src/mechanic/operation.rs)。实际燃料入口、是否为单位转换器与辅助排放来自运算定义，规划、手工展开及蓝图不能自行凭机器名推断。
+这份检查按新增功能需要改哪些消费者来评估。把同一个判断移进更大的宏，或把所有类型都改成字符串，都不会减少需要维护的业务决策。例子是[燃料与排放](../crates/metatorio-core/src/mechanic/operation.rs)。实际燃料入口、是否为单位转换器与辅助排放来自运算定义，规划、手工展开和燃料回执校验不能自行凭机器名推断。
 
 **复核枚举的实际使用者。** 在 `82e0e54b` 和 `0b882c00` 上，取各 crate 和 Tauri 的 `src` 中含 `MechanicKind` 的 Rust 文件，用 `syn` 遍历未展开的标识符。排除测试目录、示例与夹具目录、窗口冒烟测试、直接标记 `#[cfg(test)]` 的模块、导入、函数和测试函数。还显式提到这个名字的文件从 25 份降到 19 份。这个数字包含导入、声明与再导出，不能作为 `match` 次数。别名、宏内部和条件编译也使它无法代表某个二进制的实际分派数。例如 `state.rs` 和 `solve.rs` 中不少命中是测试构造器。
 
-更重要的三个残留点如下。
+复核时应区分下面三种判断。
 
 - [起始列选择](../crates/metatorio-runtime/src/column_gen/seeds.rs)把 `Plant` 的产物视为存在初始种源。这个判断只影响搜索顺序。独立扩展若也有自繁殖机制，不能靠添加一种名称自动获得相同的优先级。
 - [设备选择](../crates/metatorio-runtime/src/prototype/equipment.rs)使用通配导入。只搜索 `MechanicKind::` 会漏掉这种分派。原生设备的编辑条件仍需在这里声明。
-- [布局交接](../crates/metatorio-blueprint/src/planner/contract.rs)和[设备验证](../crates/metatorio-blueprint/src/planner/equipment.rs)还要区分变质储物、太阳能、发电与锅炉。解耦运行时并没有自动消除这些物理判断。
+- [设备计数](../crates/metatorio-factorio-output/src/rows.rs)读取活动实际绑定的设备。两件正在变质的库存可以占用物料流，但[分区](../crates/metatorio-factorio-network/src/lib.rs)不会把它们算成两台设备。连续解给出的设备当量仍需与实际建造数量区分。
 
-**旧文档类型的去向。** `FactoryDocument` 与 `UniverseDocument` 是[文件数据别名](../crates/metatorio-runtime/src/document.rs)。[兼容读取](../crates/metatorio-runtime/src/solve/files/tagged.rs)和[把输入行装入 World](../crates/metatorio-runtime/src/state/world/rows.rs)仍使用它们。原生演示、蓝图样例与验证命令也会构造这种输入。`located.rs`、`edit_bench.rs` 和 `limits/physical` 则由上级模块限制在测试中。仅删除这两个别名既不会减少求解时的工作，也不能消除两份 `table_data` 中相同的字段映射。下一次增加作用域字段时应先让该映射只写一份。
+**旧文档类型的去向。** `FactoryDocument` 与 `UniverseDocument` 是[文件数据别名](../crates/metatorio-runtime/src/document.rs)。[兼容读取](../crates/metatorio-runtime/src/solve/files/tagged.rs)和[把输入行装入 World](../crates/metatorio-runtime/src/state/world/rows.rs)仍使用它们。[原生演示](../crates/metatorio-native/src/scenario.rs)也会构造这种输入。`located.rs`、`edit_bench.rs` 和 `limits/physical` 则由上级模块限制在测试中。仅删除这两个别名既不会减少求解时的工作，也不能消除两份 `table_data` 中相同的字段映射。下一次增加作用域字段时应先让该映射只写一份。
 
 ### 6.5 哪些能力真正可以拆开
 
@@ -215,10 +219,11 @@ cargo run -p metatorio-app --no-default-features --features dsp-tools,highs,taur
 3. [文件头](project-files.md)沿用旧的键名，改为 `{"schema_version":{"game":"factorio","requires":[...]}}`。导出时从正文重新收集要求。`FileOrigin` 只参与旧档迁移，`EditorDocument` 不携带文件版本。已发布的数字格式 1、2 以及更早的 egui 工程按来源导入，未发布的数字 3 至 9 不兼容。DSP 的工作线重放和冻结约束有自己的能力声明。工程能读、作者版本匹配、某功能可用是三个不同判断。
 4. 资产与图标仍有缺口。Factorio 的图片层、Mod 路径和品质合成仍在 `metatorio-icons`。DSP 安装读取器已经能提供本地化名字，尚未交付 Unity 图标。现在能共用标签与分组，尚未形成跨游戏纹理管线。先拿两种真实资源验证缓存、尺寸、失败降级和目录切换，再决定资产接口。
 
-### 6.7 从原型、解到布局
+### 6.7 从原型到工厂交付
 
 - `metatorio-data` 从原型定义生成类别、命名空间、组件类型和解码函数。按继承的组件检索设备能力，需要精确类别时使用 `is_exact::<T>`。[注册表](../crates/metatorio-data/src/store/registry.rs)保留工具按名称读取的入口。导入与 Py 投影共用物品类别。配方输入和输出用带类别的身份，不能把实体当成同名物品的通配符。读取原始 dump 属于安装与诊断，代码生成和加载器仍需知道源格式。对外部标识的字符串解析并未一律删除。
-- [物理边界](../crates/metatorio-factorio-output/src/lib.rs)把解、原生行身份、交付与校验绑定。布局器需要的槽位、碰撞范围、电线杆规格和地下接口来自安装时的组件。拒绝用同名但来自不同目录的设备代替，加载过的原型无需为了布局再解析一份 dump。`metatorio-blueprint` 的正式依赖已移除 runtime。命令、结果视图和 CLI 在 [blueprint-plugin](../crates/metatorio-blueprint-plugin)。运行时仍可出现在开发测试的依赖中。
+- [交付入口](../crates/metatorio-runtime/src/delivery.rs)先核对工作区、项目、工厂、版本、可达性和游戏目录，再把求解结果中的活动绑定到快照里的启用行。另一工作区即使有相同的行号和版本，也不能替代本次快照。序列化后仍可查看结算记录，重新绑定活动则需要进程内的原始回执。
+- [分区接口](../crates/metatorio-factorio-output/src/network.rs)把说明文字与机制、物料引用分开。算法可以自定名称，宿主按实际行身份和物料核对分区依据。需要对照旧版如何处理外部设备时，可查[退役前的交付测试](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/crates/metatorio-blueprint/tests/process_delivery.rs)。
 - [准入传播](../crates/metatorio-reachability/src/lib.rs)编译 `All`、`Any`、依赖节点和外部事实，由队列求最小不动点。`Any([All([])])` 没有输入事件却已经成立，原先有漏激活。Factorio 表达科技、里程碑及地表条件。一次放置必须有同一地点同时满足要求，不能拼接两颗星球各满足一半的证据。平台由真实的建造条件识别，不能基于名字包含某个片段。
 - DSP 显式指定已研究科技时才需要这张传播图。`researched` 未指定时不限制科技，空数组表示没有手动授权。可用工艺由授权推导，设备还需有可制造来源。禁止规划某条工艺与撤销建造这台设备的科技是两个不同动作。不会自动补齐先修研究，也不会修改游戏内科技状态。这里共享的是传播原理，具体授权规则留在游戏里。
 

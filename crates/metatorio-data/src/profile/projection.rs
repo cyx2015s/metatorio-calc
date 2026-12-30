@@ -141,8 +141,7 @@ impl<'a> Index<'a> {
 
     pub(super) fn project(&self, dump: &mut Value) -> Result<Value, String> {
         let limits = &self.restrictions;
-        // Fold this into the existing receiver switch. Expansion, pricing,
-        // geometrical plans and the independent blueprint reader agree.
+        // Expansion, pricing and beacon selection all read this receiver flag.
         for &name in &self.disable_beacons {
             let kind = receiver_type(dump, name)?;
             let receiver = object(&mut dump[kind][name], "effect_receiver")?;

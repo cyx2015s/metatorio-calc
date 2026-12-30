@@ -1,5 +1,5 @@
-//! Check the visible production declarations once, before a World or
-//! a direct blueprint reader can accept a dangling script-only material.
+//! Reject references to script-only materials in active production declarations
+//! when creating or loading a frozen profile.
 use crate::store::PrototypeGroup;
 use crate::types::{ItemProduct, Product};
 use crate::{ItemComponent, MinableProperties, PlantComponent};

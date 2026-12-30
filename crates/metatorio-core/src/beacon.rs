@@ -1,7 +1,7 @@
 //! 自动规划信标布局策略与几何自动推导。
 //!
-//! 求解枚举层（`auto_plan` / `column_gen`）与蓝图生成层（`metatorio-blueprint`）共享同一套
-//! 几何模型。count 是逐机覆盖数，share 按周期性长排摊销；有限分支端点需要额外信标。
+//! 自动规划按周期排列估算信标效果和分摊成本。`count` 是每台机器收到的信标数，
+//! `share` 是每座信标平均覆盖的机器数。有限长的机器排可能需要额外的端部信标。
 
 use crate::IdWithQuality;
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
@@ -37,9 +37,9 @@ pub struct ResolvedBeaconGeometry {
     pub count: usize,
     /// 平均每座信标覆盖的机器数量（`count / share` = 每台机器分摊的信标实体数）。
     pub share: f64,
-    /// 机器纵向步距（格），用于蓝图排布对齐。
+    /// 相邻机器的纵向间距（格）。
     pub machine_pitch: i32,
-    /// 信标纵向步距（格），用于蓝图排布对齐。
+    /// 同侧相邻信标的纵向间距（格）。
     pub beacon_pitch: i32,
     /// First tower's top edge modulo beacon_pitch, relative to the first machine.
     pub offset: i32,
@@ -49,8 +49,8 @@ pub struct ResolvedBeaconGeometry {
     pub dual_sided: bool,
 }
 
-/// The compact layout routines search tile offsets and build integer grids.
-/// Their size limit is a routing constraint, not a cap on physical area.
+/// Bound the tile offsets searched by automatic beacon strategies.
+/// Equipment area costs use the full footprint.
 pub fn supported_layout_size((w, h): (i32, i32)) -> bool {
     (1..=256).contains(&w) && (1..=256).contains(&h)
 }

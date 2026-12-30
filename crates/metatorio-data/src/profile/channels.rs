@@ -81,8 +81,8 @@ impl Restrictions {
     }
 }
 
-/// The blueprint verifier reads the frozen dump directly. The planner
-/// queries the sealed catalog. Both must reject exactly the same conflicts.
+/// The frozen profile and the installed catalog use different channel
+/// indexes. Both must reject exactly the same conflicts.
 pub(crate) fn check_channels<'a, 'c, I>(
     receiver: &str,
     beacons: impl IntoIterator<Item = (&'a str, usize)>,
