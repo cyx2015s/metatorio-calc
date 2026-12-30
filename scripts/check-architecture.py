@@ -286,7 +286,7 @@ def installations(root):
         subprocess.run(["cargo", "test", "--locked", "-p", "metatorio-bundle",
                         "--no-default-features", "--features", ",".join(features),
                         "--test", "selection", "--test", "configured_processes",
-                        "--test", "workspace_scripts"], cwd=root, check=True)
+                        "--test", "configured_readers", "--test", "workspace_scripts"], cwd=root, check=True)
     print("Host opt-in passed under unified, product and selective builds")
 
 

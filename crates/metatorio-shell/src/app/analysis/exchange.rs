@@ -152,7 +152,11 @@ pub fn offline(
         .runtime()
         .solve_snapshot_inputs(project.id(), factory)
         .map_err(|e| e.to_string())?;
-    let output = run(&snapshot, &distribution.for_loader(&input.loader)?, input)?;
+    let output = run(
+        &snapshot,
+        &distribution.catalog.for_loader(&input.loader)?,
+        input,
+    )?;
     Ok(offline::receipt(project, output))
 }
 

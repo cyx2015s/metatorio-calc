@@ -228,7 +228,7 @@ impl Default for ProcessPanel {
 
 impl ProcessPanel {
     pub fn new() -> Self {
-        Self::from_providers(metatorio_bundle::BUNDLED.configured_loaders())
+        Self::from_providers(metatorio_bundle::CATALOG.configured().loaders)
     }
 
     pub fn from_providers(loaders: Result<Loaders, String>) -> Self {

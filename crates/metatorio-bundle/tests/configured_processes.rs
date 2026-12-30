@@ -31,7 +31,7 @@ fn workspace_and_detached_hosts_load_the_same_provider_before_selection() {
             assert_eq!(active(&detached), ["sorter"]);
             #[cfg(feature = "workspace")]
             {
-                let workspace = (BUNDLED.configured_games)().unwrap();
+                let workspace = BUNDLED.catalog.configured().games.unwrap();
                 assert_eq!(active(&workspace), active(&detached));
             }
         } else {

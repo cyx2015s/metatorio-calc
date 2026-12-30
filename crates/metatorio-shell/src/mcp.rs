@@ -2283,14 +2283,13 @@ impl ServerConfig {
         {
             return Ok(AppState::configured(distribution));
         }
-        let games = (distribution.configured_games)();
         let game_tools = MetatorioMcp::game_tools();
-        let loaders = names.iter().any(|n| !game_tools.has_route(n)).then(|| {
-            games
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|g| distribution.loaders_for_installation(g))
-        });
+        let (games, loaders) = if names.iter().any(|n| !game_tools.has_route(n)) {
+            let installation = distribution.catalog.configured();
+            (installation.games, Some(installation.loaders))
+        } else {
+            (distribution.catalog.configured_games(), None)
+        };
         Ok(AppState::independent(games, loaders))
     }
 }

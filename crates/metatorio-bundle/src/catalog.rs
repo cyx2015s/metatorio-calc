@@ -11,17 +11,18 @@ use metatorio_games::Games;
 pub(super) const WASHING: &str =
     include_str!("../../../example/extensions/ore-washing/washing.json");
 
-pub const CATALOG: CatalogHost = CatalogHost {
-    catalog: bundled_catalog,
+pub const CATALOG: CatalogHost = CatalogHost::new(
+    super::selected_games,
+    bundled_catalog,
     #[cfg(feature = "lua-adapters")]
-    read: Some(metatorio_lua::load),
+    Some(metatorio_lua::load),
     #[cfg(not(feature = "lua-adapters"))]
-    read: None,
+    None,
     #[cfg(feature = "foundry")]
-    startup_example: Some(metatorio_foundry::LOADER_ID),
+    Some(metatorio_foundry::LOADER_ID),
     #[cfg(not(feature = "foundry"))]
-    startup_example: None,
-};
+    None,
+);
 
 pub fn bundled_catalog(app: &mut App) {
     app.provide::<Loaders>(Node::new(
@@ -43,8 +44,4 @@ pub(super) fn configured_readers(mut games: Games) -> Result<Games, String> {
             Ok(games)
         }
     }
-}
-
-pub fn configured_loaders() -> Result<Loaders, String> {
-    CATALOG.bundled(&super::configured_games()?)
 }

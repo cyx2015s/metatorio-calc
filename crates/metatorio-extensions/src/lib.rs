@@ -115,8 +115,6 @@ impl WorkspaceScripts {
 pub struct Distribution {
     /// Embedded hosts explicitly install code, ignoring machine preferences.
     pub games: fn(&mut App),
-    /// Desktop, shell and detached hosts share one product-owned installer.
-    pub configured_games: fn() -> Result<Games, String>,
     pub catalog: metatorio_activity_io::installation::CatalogHost,
     pub inspectors: fn() -> Result<App, String>,
     pub scripts: WorkspaceScripts,
@@ -126,16 +124,6 @@ impl Distribution {
     /// Install only the declared groups, without reading the environment.
     pub fn install(&self) -> Result<Extensions, String> {
         self.with_lua(std::iter::empty::<PathBuf>())
-    }
-
-    /// Single-shot activity commands must not install unrelated analysis
-    /// scripts. A loaded document or a remote request never picks the path.
-    pub fn configured_loaders(&self) -> Result<Loaders, String> {
-        self.loaders_for_installation(&(self.configured_games)()?)
-    }
-
-    pub fn loaders_for_installation(&self, games: &Games) -> Result<Loaders, String> {
-        self.catalog.bundled(games)
     }
 
     pub fn configured_profiles(&self) -> Result<Compilers, String> {
@@ -192,13 +180,6 @@ impl Distribution {
             self.scripts.inspector,
         )?;
         self.finish_inspections(app, games)
-    }
-
-    /// Only the native registration may declare the reserved decoder
-    /// and its revision. An optional script cannot replace it or prevent
-    /// freezing an existing catalogue. Recovery uses Loaders::portable().
-    pub fn for_loader(&self, id: &str) -> Result<Loaders, String> {
-        self.catalog.for_loader(id, self.configured_games)
     }
 
     pub fn with_lua(

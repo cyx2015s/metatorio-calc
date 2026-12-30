@@ -10,7 +10,7 @@ pub use workspace::BUNDLED;
 #[cfg(feature = "catalog")]
 mod catalog;
 #[cfg(feature = "catalog")]
-pub use catalog::{CATALOG, bundled_catalog, configured_loaders};
+pub use catalog::{CATALOG, bundled_catalog};
 
 #[cfg(feature = "factorio")]
 mod factorio;
@@ -20,6 +20,17 @@ pub use factorio::LUA_PROCESSES;
 /// Register local providers before selecting any of them. Every product
 /// entry point uses the same installer, with or without a workspace.
 pub fn configured_games() -> Result<Games, String> {
+    #[cfg(feature = "catalog")]
+    {
+        CATALOG.configured_games()
+    }
+    #[cfg(not(feature = "catalog"))]
+    {
+        selected_games()
+    }
+}
+
+fn selected_games() -> Result<Games, String> {
     let app = App::new().add(bundled_games);
     let games = metatorio_games::finish(app, Games::assemble)?;
     #[cfg(feature = "factorio")]
