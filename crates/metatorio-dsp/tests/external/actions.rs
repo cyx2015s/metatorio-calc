@@ -160,7 +160,7 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
     let apply = |s: &Session| s.edited(&edit.capability, Some(&edit.provider), &edit.input);
     assert!(apply(&disabled).is_err());
     let changed = apply(&active).unwrap().unwrap();
-    let saved: Value = serde_json::from_str(&changed.save().unwrap().document).unwrap();
+    let saved = saved_order(&changed);
     assert_eq!(saved["lines"][1]["max_machines"], 4.);
     assert_eq!(
         open(&bare, saved)
@@ -236,11 +236,8 @@ fn independent_offers_are_both_executable_regardless_of_registration_order() {
         // Either alternative must act independently on the same plan. The
         // external editor caps the device, the stock one just appends it.
         for (offer, cap) in [(adopt, Value::Null), (reserve, json!(2.))] {
-            let updated = session
-                .edited(&offer.capability, Some(&offer.provider), &offer.input)
-                .unwrap()
-                .unwrap();
-            let saved: Value = serde_json::from_str(&updated.save().unwrap().document).unwrap();
+            let updated = apply_offer(&session, &offer);
+            let saved = saved_order(&updated);
             assert_eq!(saved["lines"].as_array().unwrap().len(), 2);
             assert_eq!(saved["lines"][0]["max_machines"], 0.5);
             assert_eq!(saved["lines"][1]["choice"]["device"], 4);

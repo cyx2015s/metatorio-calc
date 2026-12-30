@@ -117,6 +117,31 @@ impl Answer {
             },
         );
         v.table(
+            "空库存启动 · 等待进料",
+            ["产线序号", "工艺或地点", "设备", "未到达的物料"],
+            &self.startup_blocked,
+            |blocked| {
+                let work = &self.lines[blocked.line];
+                let names = blocked
+                    .missing
+                    .iter()
+                    .map(|&material| {
+                        let i = self
+                            .balances
+                            .binary_search_by_key(&material, |b| b.material)
+                            .expect("every active port has a balance");
+                        self.balances[i].name.as_str()
+                    })
+                    .collect::<Vec<_>>();
+                [
+                    (blocked.line + 1).to_string(),
+                    work.candidate.process.title.clone(),
+                    work.machine_name.clone(),
+                    names.join("、"),
+                ]
+            },
+        );
+        v.table(
             "物料平衡 · 每秒",
             ["物品", "进料", "产出", "回流", "外购", "交付", "余量"],
             &self.balances,

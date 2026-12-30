@@ -7,6 +7,9 @@
 //! Milestone distance counts a whole rule as one hop, regardless of nesting.
 use std::{collections::HashMap, hash::Hash};
 
+mod startup;
+pub use startup::blocked_inputs;
+
 /// Insertion order is significant for UI traversal and deterministic replay.
 pub type Nodes<K> = indexmap::IndexSet<K, ahash::RandomState>;
 

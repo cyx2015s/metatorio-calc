@@ -205,6 +205,14 @@ pub struct Running {
     pub machines: f64,
 }
 
+/// Direct unmet prerequisites of a line in this answer. The line index
+/// addresses the active solution, not a candidate, ECS or document offset.
+#[derive(Debug, Serialize)]
+pub struct StartupBlock {
+    pub line: usize,
+    pub missing: Vec<Material>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Balance {
     #[serde(flatten)]
@@ -330,6 +338,9 @@ pub struct Answer {
     /// These items occur on both sides of the same running process. Their
     /// steady-state balance says nothing about how to prime it.
     pub recirculated: Vec<Material>,
+    /// Empty-start check with this plan's actual purchases. Neither a bill
+    /// of initial stock nor a guarantee of timed deployment.
+    pub startup_blocked: Vec<StartupBlock>,
 }
 
 #[derive(Default)]
@@ -361,7 +372,6 @@ fn summarize(
     let mut active = Sum::default();
     let mut power = Sum::default();
     let mut approximation = BTreeSet::new();
-    let mut recirculated = BTreeSet::new();
     for (_, target) in project.world().iter::<Target>() {
         flows.entry(Material::raw(target.item)).or_default();
     }
@@ -393,15 +403,6 @@ fn summarize(
                 Direction::Feed => flow.feed.add(amount),
                 Direction::Product => flow.product.add(amount),
                 Direction::Return => flow.returned.add(amount),
-            }
-            if port.direction != Direction::Feed
-                && candidate
-                    .process
-                    .ports
-                    .iter()
-                    .any(|p| p.material == port.material && p.direction == Direction::Feed)
-            {
-                recirculated.insert(port.material);
             }
         }
         let machine_name = catalog.item(candidate.process.machine)?.name.clone();
@@ -446,6 +447,7 @@ fn summarize(
     if !power.value().is_finite() || !active.value().is_finite() {
         return Err("设备总量或额定功率溢出".into());
     }
+    let (recirculated, startup_blocked) = startup(&lines, &balances);
     let sites = site_loads(project, &lines)?;
     let mut installation_warnings = Vec::new();
     for load in &sites {
@@ -456,9 +458,13 @@ fn summarize(
             ));
         }
     }
-    if !recirculated.is_empty() {
-        installation_warnings
-            .push("有物料同时流入和流出同一设备，请核对启动库存与回流优先级。".into());
+    if !startup_blocked.is_empty() {
+        installation_warnings.push(format!(
+            "按本方案的实际采购，从空库存开始有 {} 条产线无法取得首批进料。表中列出直接等待的物料，补充上游库存可能同时解除多项等待。稳态结果仍有效。",
+            startup_blocked.len()
+        ));
+    } else if !recirculated.is_empty() {
+        installation_warnings.push("有物料在同一设备回流。请核对首批用量与回流优先级。".into());
     }
     Ok(Answer {
         origin: std::sync::Arc::downgrade(&doc.project),
@@ -481,8 +487,38 @@ fn summarize(
         balances,
         approximation: approximation.into_iter().collect(),
         excluded_approximations,
-        recirculated: recirculated.into_iter().collect(),
+        recirculated,
+        startup_blocked,
     })
+}
+
+/// The number of enabled or retained candidates is immaterial here. All
+/// running lines have strictly positive activity and strictly positive gross
+/// ports. Keep coating points, including those of the agent itself.
+fn startup(lines: &[Running], balances: &[Balance]) -> (Vec<Material>, Vec<StartupBlock>) {
+    let mut recirculated = BTreeSet::new();
+    let active = lines.iter().enumerate().map(|(line, work)| {
+        let ports = &work.candidate.process.ports;
+        let mut feeds = Vec::new();
+        let mut products = Vec::new();
+        for p in ports {
+            match p.direction {
+                Direction::Feed => feeds.push(p.material),
+                Direction::Product | Direction::Return => products.push(p.material),
+            }
+        }
+        recirculated.extend(products.iter().copied().filter(|m| feeds.contains(m)));
+        (line, feeds, products)
+    });
+    let purchases = balances
+        .iter()
+        .filter(|b| b.purchase > 0.)
+        .map(|b| b.material);
+    let blocked = metatorio_reachability::blocked_inputs(active, purchases)
+        .into_iter()
+        .map(|(line, missing)| StartupBlock { line, missing })
+        .collect();
+    (recirculated.into_iter().collect(), blocked)
 }
 
 pub(crate) struct Problem {

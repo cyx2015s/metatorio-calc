@@ -121,6 +121,16 @@ def check_tables(client):
             close(report["objective"], expected)
             close(report["rated_kw"], expected * equipment["power"]["work_j_per_tick"] * Fraction(60, 1000))
             assert len(report["lines"]) == 1
+            # A single process can obtain its first batch only from the
+            # external feed. Net producers may still require that batch.
+            stalled = report["startup_blocked"]
+            assert len(stalled) == int(not inputs.keys() <= bought.keys())
+            if stalled:
+                [waiting] = stalled
+                assert waiting["line"] == 0
+                assert {(k["item"], k["points"]) for k in waiting["missing"]} == {
+                    (i, 0) for i in inputs.keys() - bought.keys()
+                }
             for item in inputs.keys() | outputs.keys():
                 row = balance(report, item)
                 close(row["feed"], inputs[item])
@@ -197,12 +207,11 @@ def check_plans(client):
     assert client.run(oil, ok=False)
     oil["rules"] = {"allow_surplus": [1120]}
     close(balance(client.run(oil), 1120)["surplus"], 1)
-    for recipe, cycle, targets, inputs in [(58, 1120, {1120: 1, 1109: 1}, [1114]),
-                                            (121, 1114, {1114: 1}, [1120, 1006])]:
-        report = client.run({"targets": goals(targets), "supplies": supply(*inputs), "lines": [make(recipe, 2308)]})
-        row = balance(report, cycle)
-        assert (row["feed"], row["product"], row["purchase"]) == (2, 3, 0)
-        assert {"item": cycle, "points": 0} in report["recirculated"]
+    report = client.run({"targets": goals({1114: 1}), "supplies": supply(1120, 1006), "lines": [make(121, 2308)]})
+    row = balance(report, 1114)
+    assert (row["feed"], row["product"], row["purchase"]) == (2, 3, 0)
+    assert {"item": 1114, "points": 0} in report["recirculated"]
+    assert report["startup_blocked"] == [{"line": 0, "missing": [{"item": 1114, "points": 0}]}]
 
     # All medium-scale goals with primary inputs available, compared against
     # the unpruned all-column problem, including coupled coproduct chains.
@@ -370,6 +379,47 @@ def check_spraying(client):
         return {"targets": goals({1101: 3}), "lines": lines, "rules": {"machines": [2302, 2313]},
                 "supplies": [{"item": 1001, "cost": 10}, {"item": agent, "cost": 6}]}
 
+    # One graphite/s fixes X-ray cracking at one batch/s. Speed coating
+    # splits the hydrogen loop across two machines without changing net yield.
+    # Only the extra unit of hydrogen demand forces the offered purchase to run.
+    for method in ("full", "columns"):
+        for sprayed, can_buy, bought in [(False, False, 0), (True, False, 0), (True, True, 0), (True, True, 1)]:
+            lines = [coat(1120), coat(1114), process("speed", 4, 58, 2308)] if sprayed else [make(58, 2308)]
+            inputs = supply(1114, 1143) if sprayed else supply(1114)
+            if can_buy:
+                inputs.extend(supply(1120))
+            order = {"targets": goals({1120: 1 + bought, 1109: 1}), "supplies": inputs, "lines": lines}
+            result = client.run(order, {"method": method})
+            assert len(result["lines"]) == len(lines)
+            close(balance(result, 1109)["product"], 1)
+            close(balance(result, 1114)["purchase"], 1)
+            hydrogen = balance(result, 1120)
+            close(hydrogen["feed"], 2)
+            close(hydrogen["product"], 3)
+            close(hydrogen["purchase"], bought)
+            close(hydrogen["target"], 1 + bought)
+            # A quoted source cannot start the selected lines until a
+            # purchase actually occurs. Report the direct missing feeds of
+            # each stalled line, not an order to buy all those materials.
+            waiting = {
+                result["lines"][row["line"]]["candidate"]["process"]["machine"]:
+                    {(m["item"], m["points"]) for m in row["missing"]}
+                for row in result["startup_blocked"]
+            }
+            expected = {} if bought else (
+                {2313: {(1120, 0)}, 2308: {(1120, 4)}} if sprayed else {2308: {(1120, 0)}}
+            )
+            assert len(result["startup_blocked"]) == len(expected) and waiting == expected
+            if not sprayed:
+                assert result["recirculated"] == [{"item": 1120, "points": 0}]
+                continue
+            assert result["recirculated"] == []
+            close(balance(result, 1143)["purchase"], Fraction(3, 60))
+            for item, rate in [(1120, 2), (1114, 1)]:
+                treated = balance(result, item, 4)
+                close(treated["product"], rate)
+                close(treated["feed"], rate)
+
     # (extra output, speed, active power, whole self-coated charge count)
     effects = {1: (Fraction(9, 8), Fraction(5, 4), Fraction(13, 10), 13),
                2: (Fraction(6, 5), Fraction(3, 2), Fraction(17, 10), 28),
@@ -395,6 +445,14 @@ def check_spraying(client):
                 close(result["rated_kw"], 360 * smelters * load + 90 * coaters)
                 close(result["objective"], smelters + coaters + ore * 10 + bought * 6)
                 assert result["recirculated"] == ([{"item": agent, "points": points}] if own else [])
+                # Raw proliferator is purchased in both cases. It can't
+                # prime the self-sprayer's charge of pre-coated agent.
+                if own:
+                    assert len(result["startup_blocked"]) == 3
+                    assert any({"item": agent, "points": points} in row["missing"]
+                               for row in result["startup_blocked"])
+                else:
+                    assert result["startup_blocked"] == []
     manual = iron(1143, [coat(1001), process("extra")])
     assert "spray" in client.run(manual, preference="dsp/mechanisms=make+extract", ok=False)
     assert client.run(iron(1143, [coat(1001), process("extra", 2)]), ok=False)
@@ -461,7 +519,7 @@ def check_spraying(client):
         assert "额外产出" in client.run(bad, ok=False)
         bad["lines"] = [process("speed", recipe=recipe, machine=machine)]
         client.run(bad)
-    print("Spray: 12 physical settings, mixed power envelope, adoption, separate cargo states and blocked modes")
+    print("Spray: 12 physical settings, mixed power envelope, adoption, separate cargo states, empty starts and blocked modes")
 
 
 def check_exchange(client):

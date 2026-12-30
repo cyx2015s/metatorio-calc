@@ -334,6 +334,105 @@ fn manual_run_respects_machine_seconds_and_keeps_the_return_loop() {
     assert_eq!(a["balances"][0]["purchase"], 1.);
     assert_eq!(a["capacities"][0]["used"], 1.);
     assert_eq!(a["recirculated"], json!([{"item":1,"points":0}]));
+    assert_eq!(a["startup_blocked"], json!([]));
+}
+
+#[cfg(feature = "highs")]
+fn with_line_editor(jet: Jet) -> App {
+    #[cfg(not(feature = "editors"))]
+    use actions::install;
+    #[cfg(feature = "editors")]
+    use metatorio_dsp::tools::adopt::install;
+    application(jet).add(install)
+}
+
+#[cfg(feature = "highs")]
+fn apply_offer(doc: &Session, offer: &metatorio_games::ProposedEdit) -> Session {
+    doc.edited(&offer.capability, Some(&offer.provider), &offer.input)
+        .unwrap()
+        .expect("the offered change must affect the order")
+}
+
+#[cfg(feature = "highs")]
+fn saved_order(doc: &Session) -> Value {
+    serde_json::from_str(&doc.save().unwrap().document).unwrap()
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn startup_uses_the_selected_material_loop_and_follows_adoption() {
+    // Two opposite Jet cycles yield four by-products. Neither Part 1 nor
+    // Part 2 is purchased unless there is a separate delivery of Part 2.
+    let games = with_line_editor(Jet {
+        byproduct_points: Some(0),
+        ..Jet::default()
+    })
+    .add(metatorio_dsp::pricing::install)
+    .try_finish(Games::assemble)
+    .unwrap();
+    let mut order = project();
+    order["targets"] = json!([{"item":4,"per_second":4}]);
+    order["lines"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"jet","choice":{"device":4,"inverted":true}}));
+    for method in ["full", "columns"] {
+        let doc = open(&games, order.clone()).unwrap();
+        let input = json!({"method":method,"automatic":true}).to_string();
+        let report = doc.run(None, None, &input).unwrap().result;
+        assert_eq!(report["active_machines"], 1.5);
+        assert_eq!(report["objective"], 1.5);
+        assert_eq!(report["lines"].as_array().unwrap().len(), 2);
+        let waiting = report["startup_blocked"].as_array().unwrap();
+        assert_eq!(waiting.len(), 2);
+        for row in waiting {
+            let line = &report["lines"][row["line"].as_u64().unwrap() as usize];
+            let id = if line["candidate"]["process"]["machine"] == 3 {
+                1
+            } else {
+                2
+            };
+            assert_eq!(row["missing"], json!([{"item":id,"points":0}]));
+        }
+        let preview = doc.query(None, None, &input).unwrap().view.unwrap();
+        assert!(preview.tables.iter().any(|t| {
+            t.total == 2
+                && ["Part 1", "Part 2"].iter().all(|part| {
+                    t.rows
+                        .iter()
+                        .any(|r| r.iter().any(|s| s == part) && r.iter().any(|s| s == "Jet"))
+                })
+        }));
+
+        // One extra delivery makes an actual feed necessary. The .5 cap
+        // forces the optimizer to select an additional forward Jet.
+        let mut next = order.clone();
+        next["targets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"item":2,"per_second":1}));
+        let doc = open(&games, next).unwrap();
+        let preview = doc.query(None, None, &input).unwrap().view.unwrap();
+        let [offer] = preview.edits.as_slice() else {
+            panic!("expected a single add-lines offer")
+        };
+        let changed = apply_offer(&doc, offer);
+        let reopened = open(&games, saved_order(&changed)).unwrap();
+        let actual = reopened.run(None, None, "{}").unwrap().result;
+        assert_eq!(actual["lines"].as_array().unwrap().len(), 3);
+        let balance = |id: i32| {
+            actual["balances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["item"] == id && b["points"] == 0)
+                .unwrap()
+        };
+        assert_eq!(balance(1)["purchase"], 1.);
+        assert_eq!(balance(2)["target"], 1.);
+        assert_eq!(balance(4)["product"], 4.);
+        assert_eq!(actual["startup_blocked"], json!([]));
+    }
 }
 
 #[cfg(all(feature = "highs", feature = "marginals"))]
@@ -545,11 +644,7 @@ mod pricing {
     fn independent_reverse_scan_respects_shared_cap_machine_limit_and_replay() {
         let calls = Arc::new(AtomicUsize::new(0));
         let heard = calls.clone();
-        #[cfg(not(feature = "editors"))]
-        use super::actions::install;
-        #[cfg(feature = "editors")]
-        use metatorio_dsp::tools::adopt::install;
-        let mut app = application(Jet::default()).add(install);
+        let mut app = with_line_editor(Jet::default());
         app.provide::<Provider>(
             Provider::new::<Pricing>(
                 "reverse",
@@ -604,20 +699,13 @@ mod pricing {
             .try_into()
             .unwrap();
         let pricing_before = calls.load(Ordering::Relaxed);
-        let changed = doc
-            .edited(
-                &proposed.capability,
-                Some(&proposed.provider),
-                &proposed.input,
-            )
-            .unwrap()
-            .unwrap();
+        let changed = apply_offer(&doc, &proposed);
         assert_eq!(
             calls.load(Ordering::Relaxed),
             pricing_before,
             "adoption must not price twice"
         );
-        let saved: Value = serde_json::from_str(&changed.save().unwrap().document).unwrap();
+        let saved = saved_order(&changed);
         assert_eq!(saved["lines"].as_array().unwrap().len(), 2);
         assert_eq!(saved["lines"][0]["max_machines"], 0.5);
         assert_eq!(saved["lines"][1]["choice"]["device"], 4);
