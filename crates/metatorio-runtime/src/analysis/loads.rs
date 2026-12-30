@@ -85,8 +85,7 @@ fn split_emissions(
     for draw in draws {
         let Some(fuel) = entries
             .configured(draw.source)
-            .filter(|m| m.kind() == crate::MechanicKind::ItemFuel)
-            .and_then(|m| m.references().item)
+            .and_then(|m| m.components().solid_fuel_input())
         else {
             return Err(format!("无法还原物品燃料来源 #{}", draw.source.0));
         };

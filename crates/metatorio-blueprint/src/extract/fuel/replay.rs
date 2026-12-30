@@ -1,6 +1,6 @@
 //! Reserve emission-sensitive fuel draws before allocating interchangeable
 //! watts. All capacities below are totals from the unscaled solved amounts.
-use super::{ActiveRow, Context, ExtractError, Port, Source, converter_item};
+use super::{ActiveRow, Context, ExtractError, Port, Source};
 use metatorio_data::ItemComponent;
 use std::collections::BTreeMap;
 
@@ -34,7 +34,7 @@ pub(super) fn reserve(
         // Categories and the burnt-product flag have already been expanded
         // from this very item. Reuse the same compatibility test as allocate.
         let source = &rows[index];
-        let Some(converter) = converter_item(source.mechanic) else {
+        let Some(converter) = source.mechanic.solid_fuel_input() else {
             return Err(ExtractError::Fuel(format!(
                 "机制 #{} 不是物品燃料转换器",
                 source.sol.mechanic.0

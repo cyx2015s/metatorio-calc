@@ -12,27 +12,35 @@
 use super::{FuelDraw, MechanicId, RuntimeError};
 use crate::flow::FlowKey as Key;
 use metatorio_core::{DualVar, LocalActivity};
-use metatorio_data::{FusionReactorComponent, ItemComponent, store::PrototypeStore};
+use metatorio_data::{ItemComponent, store::PrototypeStore};
 use metatorio_production::{BalanceModel, FlowSpec, ProductionSolution};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
 use std::collections::HashMap;
 
 pub(crate) const MW: f64 = 1_000_000.;
 
-/// A fusion reactor is the one solid burner with an independent electric
-/// source. Its fixed part must survive both scaling and exact cancellation.
+/// Column generation must pin exactly the same emission-sensitive families
+/// that the full model meters. A non-finite multiplier must reach lower()
+/// and be rejected there, never be treated as a neutral supplier.
+#[inline]
+pub(crate) fn metered_supply<'a>(
+    store: &PrototypeStore,
+    row: &'a LocalActivity,
+) -> Option<(&'a str, f64)> {
+    let id = &row.components().solid_fuel_input()?.id;
+    let multiplier = store
+        .item(id)?
+        .component::<ItemComponent>()?
+        .fuel_emissions_multiplier;
+    (multiplier != 1.).then_some((id, multiplier))
+}
+
+#[inline]
 pub(crate) fn electric_emissions(
     store: &PrototypeStore,
     row: &LocalActivity,
 ) -> Option<Vec<(String, f64)>> {
-    if row.kind() != crate::MechanicKind::FusionReactor {
-        return None;
-    };
-    let fixed = &store
-        .entity(&row.references().machine?.id)?
-        .component::<FusionReactorComponent>()?
-        .energy_source
-        .emissions_per_minute;
+    let fixed = row.components().auxiliary_emissions(store)?;
     (!fixed.is_empty()).then(|| {
         fixed
             .iter()
@@ -96,24 +104,11 @@ impl<R> Default for Inputs<R> {
 
 impl<R: IndexKey + Copy> Inputs<R> {
     pub fn note(&mut self, store: &PrototypeStore, id: R, row: &LocalActivity) {
-        match row.kind() {
-            crate::MechanicKind::ItemFuel => {
-                if let Some(item) = row
-                    .references()
-                    .item
-                    .and_then(|fuel| store.item(&fuel.id))
-                    .and_then(|r| r.component::<ItemComponent>())
-                    && item.fuel_emissions_multiplier != 1.
-                {
-                    self.suppliers.push((id, item.fuel_emissions_multiplier));
-                }
-            }
-            crate::MechanicKind::FusionReactor => {
-                if let Some(fixed) = electric_emissions(store, row) {
-                    self.electric.insert(id, fixed);
-                }
-            }
-            _ => {}
+        if let Some((_, multiplier)) = metered_supply(store, row) {
+            self.suppliers.push((id, multiplier));
+        }
+        if let Some(fixed) = electric_emissions(store, row) {
+            self.electric.insert(id, fixed);
         }
     }
 
@@ -136,9 +131,13 @@ impl<R: IndexKey + Copy> Inputs<R> {
         // Distinct quality or fuel rows may share exactly the same supply
         // key and multiplier. Keep the original rows for physical replay.
         let mut supplies = AIndexMap::<(K, u64), Vec<(R, f64)>>::default();
-        result.producers = self.suppliers;
-        for &(id, multiplier) in &result.producers {
-            let Some((s, &power)) = problem.flows[&id]
+        // Unavailable candidates have no column. Resolve membership only
+        // here, once per metered converter, never per candidate loadout.
+        for (id, multiplier) in self.suppliers {
+            let Some(column) = problem.flows.get(&id) else {
+                continue;
+            };
+            let Some((s, &power)) = column
                 .coefficients
                 .iter()
                 .find(|(k, v)| matches!(k.flow(), DualVar::ItemFuelSupply { .. }) && **v > 0.)
@@ -150,6 +149,7 @@ impl<R: IndexKey + Copy> Inputs<R> {
                     "物品燃料的能量或排放倍率无效".into(),
                 ));
             }
+            result.producers.push((id, multiplier));
             supplies
                 .entry((s.clone(), multiplier.to_bits()))
                 .or_default()

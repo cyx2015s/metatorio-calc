@@ -63,7 +63,8 @@ pub(super) fn resolve<'a>(
         && (factory.strict_source
             || !exact
             || factory.activities.enabled().any(|m| {
-                super::converter_item(m.components())
+                m.components()
+                    .solid_fuel_input()
                     .and_then(|item| prototype(&item.id))
                     .is_some_and(compatible)
             }))

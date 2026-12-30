@@ -167,13 +167,7 @@ pub(crate) fn candidates(
     if price_emissions {
         for (i, mechanism) in entries.iter().enumerate() {
             let id = ExpandedVarId::Mechanic(MechanicId(i as u64));
-            if matches!(
-                mechanism.kind(),
-                crate::MechanicKind::ItemFuel | crate::MechanicKind::FusionReactor
-            ) && problem.flows.contains_key(&id)
-            {
-                fuel.note(store, id, mechanism);
-            }
+            fuel.note(store, id, mechanism);
         }
     }
     let mut next = problem.flows.len()..;

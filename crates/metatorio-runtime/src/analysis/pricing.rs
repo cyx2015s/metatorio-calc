@@ -193,15 +193,15 @@ pub(super) fn price<K: Key, R: IndexKey>(
         let Some(&(mechanic, origin)) = columns.0.get(id) else {
             continue;
         };
-        match origin.local().map(|(m, _)| m.kind()) {
-            Some(crate::MechanicKind::Recipe) => {}
-            Some(crate::MechanicKind::ItemFuel) => {
-                if quote_fuels {
-                    converters.push((id, amount));
-                }
-                continue;
+        let Some((activity, _)) = origin.local() else {
+            continue;
+        };
+        let fields = activity.components();
+        if fields.recipe.is_none() {
+            if quote_fuels && fields.solid_fuel_input().is_some() {
+                converters.push((id, amount));
             }
-            _ => continue,
+            continue;
         }
         if let Rows::Indexed(values) = &mut mode {
             values.record(mechanic, amount, rc)?;

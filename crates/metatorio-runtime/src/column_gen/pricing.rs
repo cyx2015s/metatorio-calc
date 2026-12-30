@@ -436,14 +436,8 @@ pub(super) fn enumerate_cached(
     let mut fuels = HashSet::new();
     if price_emissions {
         for row in seeds.iter().chain(local.retained().iter().copied()) {
-            if row.kind() == crate::MechanicKind::ItemFuel
-                && let Some(fuel) = row.references().item
-                && let Some(item) = store
-                    .item(&fuel.id)
-                    .and_then(|r| r.component::<metatorio_data::ItemComponent>())
-                && item.fuel_emissions_multiplier != 1.
-            {
-                fuels.insert(fuel.id.clone());
+            if let Some((id, _)) = crate::solve::combustion::metered_supply(store, row) {
+                fuels.insert(id.to_owned());
             }
         }
     }

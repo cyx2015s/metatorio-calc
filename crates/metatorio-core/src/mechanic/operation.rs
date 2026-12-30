@@ -123,6 +123,30 @@ pub struct WorkingConflict {
     pub unpinned: bool,
 }
 
+impl<'a> MechanicComponents<'a> {
+    /// A stand-alone supplier of solid fuel. A fuel slot on a device,
+    /// launch cargo and a planting seed have different physical roles.
+    #[inline]
+    pub fn solid_fuel_input(self) -> Option<&'a crate::IdWithQuality> {
+        Some(operands::ItemFuel::bind(self)?.item)
+    }
+
+    /// Emissions outside the burner's fuel multiplier. A fusion machine's
+    /// electric load is added *after* the quality-scaled plasma operation.
+    /// Do not infer this second source just from the machine prototype.
+    #[inline]
+    pub fn auxiliary_emissions<'s>(
+        self,
+        store: &'s PrototypeStore,
+    ) -> Option<&'s std::collections::BTreeMap<String, f64>> {
+        let device = operands::FusionReactor::bind(self)?.machine;
+        let reactor = store
+            .entity(&device.id)?
+            .component::<metatorio_data::FusionReactorComponent>()?;
+        Some(&reactor.energy_source.emissions_per_minute)
+    }
+}
+
 impl MechanicComponents<'_> {
     fn working_inlet<'s>(self, store: &'s PrototypeStore) -> Option<Inlet<'s>> {
         self.fluid?;

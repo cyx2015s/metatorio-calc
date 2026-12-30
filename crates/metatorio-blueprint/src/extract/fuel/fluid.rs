@@ -5,7 +5,7 @@ use super::{ActiveRow, Context, DualVar, ExtractError, FuelAssignment};
 use metatorio_core::{
     Flow, Fuel,
     expand::{PhysicalFlows, physical_flows_components},
-    mechanic::{MechanicComponents, MechanicKind},
+    mechanic::MechanicComponents,
 };
 use metatorio_factorio_output::{MechanicId, ResourceTransfer, Settlement};
 use metatorio_solver::CompensatedSum;
@@ -177,6 +177,29 @@ fn pin_grade(source: &mut FluidSupply, edges: &[ResourceTransfer]) {
     }
 }
 
+/// A unit converter has no device, auxiliary fuel or by-products. Use
+/// its physical ports both to assign a supply and to retire a transfer.
+/// A boiler or a script that also consumes energy cannot be absorbed.
+fn unit_converter<'a>(row: &'a ActiveRow<'_>) -> Option<(&'a DualVar, &'a DualVar, f64)> {
+    if row.mechanic.machine.is_some() {
+        return None;
+    }
+    let flows = &row.flows;
+    let [take, make] = &flows.working;
+    if !flows.fuel.is_empty() || take.len() != 1 || make.len() != 1 {
+        return None;
+    }
+    let (liquid @ DualVar::Fluid { name, .. }, &quantity) = take.first()? else {
+        return None;
+    };
+    let (key, &joules) = make.first()?;
+    let (DualVar::FluidHeat { filter } | DualVar::FluidFuel { filter }) = key else {
+        return None;
+    };
+    (name == filter && quantity == -1. && joules > 0. && joules.is_finite())
+        .then_some((liquid, key, joules))
+}
+
 /// Physical fuel ports can now consume the exact point instead of the
 /// solver's receiving interval. Recover the consumed part from the actual
 /// conversion receipts, never from a rounded remaining row quantity.
@@ -193,8 +216,12 @@ pub(crate) fn absorbed_transfers<'a>(
     }
     let inputs: HashMap<_, _> = rows
         .iter()
-        .filter(|r| r.mechanic.kind == MechanicKind::FluidFuel)
-        .filter_map(|r| Some((r.sol.mechanic, r.flows.working[0].first()?.0)))
+        .filter_map(|r| {
+            let (input, DualVar::FluidFuel { .. }, _) = unit_converter(r)? else {
+                return None;
+            };
+            Some((r.sol.mechanic, input))
+        })
         .collect();
     for draw in assignments {
         if let Some(source) = draw.source
@@ -242,25 +269,10 @@ fn replay(
 
 fn supplies(rows: &[ActiveRow<'_>]) -> Result<Vec<FluidSupply>, ExtractError> {
     let mut sources: Vec<FluidSupply> = Vec::new();
-    for (idx, row) in rows.iter().enumerate().filter(|(_, r)| {
-        matches!(
-            r.mechanic.kind,
-            MechanicKind::FluidHeat | MechanicKind::FluidFuel
-        )
-    }) {
-        let [take, make] = &row.flows.working;
-        let Some((liquid, &quantity)) = take
-            .iter()
-            .find(|(k, _)| matches!(k, DualVar::Fluid { .. }))
-        else {
+    for (idx, row) in rows.iter().enumerate() {
+        let Some((liquid, key, joules)) = unit_converter(row) else {
             continue;
         };
-        let Some((key, &joules)) = make.iter().find(|(k, _)| energy(k)) else {
-            continue;
-        };
-        if take.len() != 1 || make.len() != 1 || quantity != -1. || joules <= 0. {
-            continue;
-        }
         let index = sources
             .iter()
             .position(|s| s.energy == *key && s.liquid == *liquid && s.joules == joules)

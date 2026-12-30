@@ -9,10 +9,7 @@ pub use fluid::{FluidFuelGroup, FluidInlet, FluidSupply};
 
 use std::collections::{BTreeMap, VecDeque};
 
-use metatorio_core::{
-    Context, DualVar, Fuel, IdWithQuality,
-    mechanic::{MechanicComponents, MechanicKind},
-};
+use metatorio_core::{Context, DualVar, Fuel, IdWithQuality};
 use metatorio_factorio_output::{Factory, FlowBalance};
 
 use super::ExtractError;
@@ -123,13 +120,6 @@ fn allocate(
         }
     }
     Ok(draw)
-}
-
-// An item role alone could also describe a launch, a seed or a sink.
-fn converter_item(fields: MechanicComponents<'_>) -> Option<&IdWithQuality> {
-    fields
-        .item
-        .filter(|_| fields.kind == MechanicKind::ItemFuel)
 }
 
 /// The planner already accounts for an explicitly chosen fuel inside the
@@ -301,7 +291,7 @@ pub(super) fn assign(
                     continue;
                 }
             };
-            let Some(item) = converter_item(source.mechanic) else {
+            let Some(item) = source.mechanic.solid_fuel_input() else {
                 return Err(ExtractError::Fuel(format!(
                     "无法还原燃料来源 #{}",
                     source.sol.mechanic.0
