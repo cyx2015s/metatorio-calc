@@ -2,7 +2,9 @@
 //! dialog. Labels may arrive after opening and never decide identity.
 use super::{CatalogLabels, ProcessKey, PrototypeStore, Ui};
 use egui::ComboBox;
-use metatorio_runtime::editor::{ProcessMatches, ProcessMenu, ProcessMenuAxis, ProcessMenuChoice};
+use metatorio_runtime::factorio::processes::{
+    CatalogAxis, CatalogValue, ProcessCatalog, ProcessMatches,
+};
 
 mod planning;
 pub(in crate::editor) use planning::PlanningFilters;
@@ -19,8 +21,8 @@ fn caption(code: &str, label: &str) -> String {
 }
 
 fn option_label(
-    axis: &ProcessMenuAxis,
-    choice: &ProcessMenuChoice,
+    axis: &CatalogAxis,
+    choice: &CatalogValue,
     labels: Option<&CatalogLabels>,
 ) -> String {
     let code = choice.value.as_deref().unwrap_or_default();
@@ -45,7 +47,7 @@ impl Field {
     fn show(
         &mut self,
         ui: &mut Ui,
-        menu: &ProcessMenu,
+        menu: &ProcessCatalog,
         source: Option<usize>,
         labels: Option<&CatalogLabels>,
     ) -> bool {
@@ -95,7 +97,7 @@ pub(super) struct Filters {
 
 impl Filters {
     pub(super) fn new(store: &PrototypeStore, key: Option<&ProcessKey>) -> Self {
-        let menu = store.projection::<ProcessMenu>();
+        let menu = store.projection::<ProcessCatalog>();
         // Start with all alternatives from the installed source, not
         // just the current tuple. A removed key has no trusted source.
         let source = key.filter(|k| k.get(store).is_ok()).and_then(|k| {
@@ -106,7 +108,7 @@ impl Filters {
         Self::at_source(menu, source)
     }
 
-    fn at_source(menu: &ProcessMenu, source: Option<usize>) -> Self {
+    fn at_source(menu: &ProcessCatalog, source: Option<usize>) -> Self {
         let fields = menu
             .axes
             .iter()
@@ -127,7 +129,7 @@ impl Filters {
         }
     }
 
-    pub(super) fn matching<'a>(&self, menu: &'a ProcessMenu) -> ProcessMatches<'a> {
+    pub(super) fn matching<'a>(&self, menu: &'a ProcessCatalog) -> ProcessMatches<'a> {
         let picks = self
             .fields
             .iter()
@@ -139,7 +141,7 @@ impl Filters {
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
-        menu: &ProcessMenu,
+        menu: &ProcessCatalog,
         labels: Option<&CatalogLabels>,
     ) -> bool {
         let mut changed = false;
@@ -186,7 +188,7 @@ impl Filters {
     fn show_fields(
         &mut self,
         ui: &mut Ui,
-        menu: &ProcessMenu,
+        menu: &ProcessCatalog,
         labels: Option<&CatalogLabels>,
     ) -> bool {
         let mut changed = false;

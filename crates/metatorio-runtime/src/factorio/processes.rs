@@ -1,13 +1,18 @@
 //! Additive Factorio production families. A provider owns a finite
 //! manifest and the physical expansion of every key in that manifest.
-//! Its modes are frozen once, after catalog passes. All are explicit
-//! columns of the restricted master, including during feasibility pricing.
-//! No provider can override equipment cost or claim an empty price round.
+//! Its modes are frozen once, after catalog passes. Matching, preview and
+//! pricing share that installation. Pricing can defer physical columns,
+//! subject to the same coverage and original-cost checks as other families.
 //!
 //! A complete manifest is the author's contract. The host verifies every
 //! declared key, not the existence of undeclared modes in the game.
 //! Implicit/combinatorial families and interactive per-machine parameters
 //! require different semantics and are not approximated here.
+
+mod index;
+pub use index::{
+    CatalogAxis, CatalogSource, CatalogValue, ProcessCatalog, ProcessMatches, ResolvedFilter,
+};
 
 use ecs_app::{App, Slot};
 pub use metatorio_core::process::{

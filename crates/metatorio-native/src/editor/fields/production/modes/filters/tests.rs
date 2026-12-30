@@ -56,7 +56,7 @@ fn the_same_parameter_name_can_describe_different_sources_and_revisions() {
     })
     .unwrap();
     assert_ne!(caption("alpha", "冷却"), caption("beta", "冷却"));
-    let menu = store.projection::<ProcessMenu>();
+    let menu = store.projection::<ProcessCatalog>();
     assert_eq!(menu.sources.len(), 3);
     // Before selecting a source no author can take over the built-in role.
     let create = Filters::new(&store, None);
@@ -170,7 +170,7 @@ fn single_source_creation_exposes_only_real_tuples_and_keeps_aliases() {
             .publish(builder)
     })
     .unwrap();
-    let menu = store.projection::<ProcessMenu>();
+    let menu = store.projection::<ProcessCatalog>();
     let mut picker = Modes::new(&store, None);
     assert!(picker.filters.source.is_none());
     assert!(menu.axes.iter().any(|a| a.key == "protocol"));
@@ -274,7 +274,7 @@ fn search_uses_real_ports_and_translations_even_when_a_catalyst_nets_to_zero() {
     .unwrap();
     let (key, mode) = Processes::modes(&store).next().unwrap();
     let mut picker = Modes::new(&store, Some(key));
-    let menu = store.projection::<ProcessMenu>();
+    let menu = store.projection::<ProcessCatalog>();
     let tile = picker
         .filters
         .fields

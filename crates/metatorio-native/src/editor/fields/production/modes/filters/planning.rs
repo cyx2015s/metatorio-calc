@@ -1,6 +1,6 @@
 //! Planning stores a conjunction of author keys per provider. The sparse
 //! catalog offsets used by the picker never leave the guarded settings form.
-use super::{Field, Filters, ProcessMenu, PrototypeStore, Ui};
+use super::{Field, Filters, ProcessCatalog, PrototypeStore, Ui};
 use crate::editor::WARN;
 use egui::Button;
 use metatorio_runtime::ProcessFilter;
@@ -21,52 +21,20 @@ struct Group {
 }
 
 impl Group {
-    fn refresh(&mut self, menu: &ProcessMenu) {
+    fn refresh(&mut self, menu: &ProcessCatalog) {
         // The same intersection as the manual picker. Only rescan on change
         // and don't retain all matching operating points in a settings form.
         self.count = self.filters.matching(menu).count();
     }
-
-    fn restore(&mut self, menu: &ProcessMenu, saved: &ProcessFilter) -> bool {
-        let mut found = 0;
-        for field in &mut self.filters.fields {
-            let axis = &menu.axes[field.axis];
-            if let Some(value) = saved.facets.get(&axis.key) {
-                field.selection = axis
-                    .choices
-                    .iter()
-                    .position(|c| c.value.as_ref() == Some(value));
-                found += usize::from(field.selection.is_some());
-            }
-        }
-        if found != saved.facets.len() {
-            // Never turn a missing key into a less restrictive policy.
-            for field in &mut self.filters.fields {
-                field.selection = None;
-            }
-            return false;
-        }
-        self.refresh(menu);
-        true
-    }
 }
 
 impl Draft {
-    fn new(menu: &ProcessMenu, saved: &[ProcessFilter]) -> Self {
-        // A planner restriction addresses a provider, not an independent
-        // version of it. Ambiguous installations cannot accept a restriction.
-        let mut providers = BTreeMap::new();
-        for (i, source) in menu.sources.iter().enumerate() {
-            providers
-                .entry(source.provider.as_str())
-                .and_modify(|s| *s = None)
-                .or_insert(Some(i));
-        }
+    fn new(menu: &ProcessCatalog, saved: &[ProcessFilter]) -> Self {
         let mut groups = BTreeMap::new();
         for (axis, a) in menu.axes.iter().enumerate() {
             let Some(i) = a.source else { continue };
             let s = &menu.sources[i];
-            if providers[s.provider.as_str()].is_none() {
+            if !s.filterable {
                 continue;
             }
             let group = groups.entry(i).or_insert_with(|| Group {
@@ -84,16 +52,23 @@ impl Draft {
         }
         let mut unavailable = vec![];
         for (index, filter) in saved.iter().enumerate() {
-            let restored = providers
-                .get(filter.provider.as_str())
-                .copied()
-                .flatten()
-                .filter(|&i| menu.sources[i].revision == filter.revision)
-                .and_then(|i| groups.get_mut(&i))
-                .is_some_and(|group| group.restore(menu, filter));
-            if !restored {
+            let Ok(rule) = menu.resolve(filter) else {
                 unavailable.push(index);
+                continue;
+            };
+            let group = groups
+                .get_mut(&rule.source)
+                .expect("resolved author fields");
+            for (axis, choice) in rule.picks {
+                let field = group
+                    .filters
+                    .fields
+                    .iter_mut()
+                    .find(|f| f.axis == axis)
+                    .expect("resolved field");
+                field.selection = Some(choice);
             }
+            group.count = rule.rows.count();
         }
         Self {
             groups,
@@ -102,7 +77,7 @@ impl Draft {
         }
     }
 
-    fn selection(&self, menu: &ProcessMenu) -> Vec<ProcessFilter> {
+    fn selection(&self, menu: &ProcessCatalog) -> Vec<ProcessFilter> {
         self.groups
             .iter()
             .filter_map(|(&i, group)| {
@@ -182,7 +157,7 @@ impl PlanningFilters {
             }
             return None;
         };
-        let menu = store.projection::<ProcessMenu>();
+        let menu = store.projection::<ProcessCatalog>();
         let draft = self.0.get_or_insert_with(|| Draft::new(menu, saved));
         if apply {
             return Some(draft.selection(menu));

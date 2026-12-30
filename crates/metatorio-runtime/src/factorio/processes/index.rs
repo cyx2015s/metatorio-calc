@@ -1,27 +1,27 @@
 //! A filter describes a subset of the installed operating points. Offsets
 //! refer only to this catalog's Processes::modes order, never to saved keys.
+use crate::ProcessFilter;
 use metatorio_core::Processes;
 use metatorio_data::store::{AIndexMap, Projection, PrototypeStore};
-use serde::Serialize;
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct ProcessMenu {
-    pub sources: Vec<ProcessMenuSource>,
-    pub axes: Vec<ProcessMenuAxis>,
+#[derive(Debug, Default)]
+pub struct ProcessCatalog {
+    pub sources: Vec<CatalogSource>,
+    pub axes: Vec<CatalogAxis>,
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct ProcessMenuSource {
+#[derive(Debug)]
+pub struct CatalogSource {
     pub provider: String,
     pub revision: u32,
+    /// A saved restriction addresses one provider. A manually assembled
+    /// catalog with two versions can be browsed but not restricted by name.
+    pub filterable: bool,
     pub rows: Vec<usize>,
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct ProcessMenuAxis {
+#[derive(Debug)]
+pub struct CatalogAxis {
     /// An author key is scoped to one source, even if it spells "machine".
     /// Unscoped axes are common to all sources.
     pub source: Option<usize>,
@@ -30,12 +30,11 @@ pub struct ProcessMenuAxis {
     /// Resolve prototype names against the same installation's locale.
     /// Author labels are literal, never names in a prototype catalog.
     pub catalog: Option<&'static str>,
-    pub choices: Vec<ProcessMenuChoice>,
+    pub choices: Vec<CatalogValue>,
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct ProcessMenuChoice {
+#[derive(Debug)]
+pub struct CatalogValue {
     /// No terrain requirement is a real choice. An absent author attribute
     /// instead contributes no row to any choice of that attribute.
     pub value: Option<String>,
@@ -45,7 +44,7 @@ pub struct ProcessMenuChoice {
 
 /// Catalog offsets in installation order. Only the menu is borrowed, so an
 /// editor can discard its selection draft before reading a page of results.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ProcessMatches<'a> {
     positions: std::ops::Range<usize>,
     lists: Vec<(Option<usize>, &'a [usize])>,
@@ -94,7 +93,7 @@ impl Iterator for ProcessMatches<'_> {
 struct Axis<'a> {
     label: &'a str,
     catalog: Option<&'static str>,
-    choices: AIndexMap<Option<&'a str>, ProcessMenuChoice>,
+    choices: AIndexMap<Option<&'a str>, CatalogValue>,
 }
 
 impl<'a> Axis<'a> {
@@ -109,7 +108,7 @@ impl<'a> Axis<'a> {
     fn record(&mut self, value: Option<&'a str>, text: Option<&str>, row: usize) {
         self.choices
             .entry(value)
-            .or_insert_with(|| ProcessMenuChoice {
+            .or_insert_with(|| CatalogValue {
                 value: value.map(str::to_owned),
                 text: text.map(str::to_owned),
                 rows: Vec::new(),
@@ -119,10 +118,58 @@ impl<'a> Axis<'a> {
     }
 }
 
-impl ProcessMenu {
+/// One conjunction in a single installation. Keep the distinction between
+/// unknown vocabulary (cannot resolve) and a known but empty intersection.
+pub struct ResolvedFilter<'a> {
+    pub source: usize,
+    pub picks: Vec<(usize, usize)>,
+    pub rows: ProcessMatches<'a>,
+}
+
+impl ProcessCatalog {
+    pub fn resolve(&self, rule: &ProcessFilter) -> Result<ResolvedFilter<'_>, String> {
+        let failure = || {
+            format!(
+                "工作点限制 {}@{} 的来源、版本或选项已变化，请重新选择或清除该限制",
+                rule.provider, rule.revision
+            )
+        };
+        if rule.facets.is_empty() {
+            return Err(failure());
+        }
+        let source = self
+            .sources
+            .iter()
+            .position(|s| {
+                s.filterable && s.provider == rule.provider && s.revision == rule.revision
+            })
+            .ok_or_else(failure)?;
+        let mut picks = Vec::with_capacity(rule.facets.len());
+        for (key, value) in &rule.facets {
+            let (axis, field) = self
+                .axes
+                .iter()
+                .enumerate()
+                .find(|(_, a)| a.source == Some(source) && a.key == *key)
+                .ok_or_else(failure)?;
+            let choice = field
+                .choices
+                .iter()
+                .position(|c| c.value.as_ref() == Some(value))
+                .ok_or_else(failure)?;
+            picks.push((axis, choice));
+        }
+        let rows = self.matches(Some(source), picks.iter().copied())?;
+        Ok(ResolvedFilter {
+            source,
+            picks,
+            rows,
+        })
+    }
+
     /// Common constants are omitted at construction. Keep constant author
     /// parameters available to saved policies, but hide them in a picker.
-    pub fn distinguishes(&self, axis: &ProcessMenuAxis) -> bool {
+    pub fn distinguishes(&self, axis: &CatalogAxis) -> bool {
         axis.source.is_none_or(|i| {
             self.sources
                 .get(i)
@@ -173,10 +220,12 @@ impl ProcessMenu {
             lists,
         })
     }
+}
 
-    /// Build directly for a detached desktop response. A native host can
-    /// borrow the same projection lazily with store.projection::<ProcessMenu>().
-    pub fn build(store: &PrototypeStore) -> Self {
+/// A single immutable projection per installation, built only when an
+/// editor, a saved rule or another catalog query first needs it.
+impl Projection for ProcessCatalog {
+    fn build(store: &PrototypeStore) -> Self {
         let modes = Processes::modes(store);
         let count = modes.len();
         let mut groups = AIndexMap::<(&str, u32), Vec<usize>>::default();
@@ -201,11 +250,16 @@ impl ProcessMenu {
             }
         }
 
+        let mut counts = std::collections::HashMap::new();
+        for &(provider, _) in groups.keys() {
+            *counts.entry(provider).or_insert(0usize) += 1;
+        }
         let sources: Vec<_> = groups
             .into_iter()
-            .map(|((provider, revision), rows)| ProcessMenuSource {
+            .map(|((provider, revision), rows)| CatalogSource {
                 provider: provider.to_owned(),
                 revision,
+                filterable: counts[provider] == 1,
                 rows,
             })
             .collect();
@@ -225,7 +279,7 @@ impl ProcessMenu {
                 // even if currently constant: a saved planning restriction
                 // may still refer to them after a catalog refresh.
                 let first = axis.choices.first()?.1;
-                (source.is_some() || first.rows.len() < count).then(|| ProcessMenuAxis {
+                (source.is_some() || first.rows.len() < count).then(|| CatalogAxis {
                     source,
                     key: key.to_owned(),
                     label: axis.label.to_owned(),
@@ -235,12 +289,6 @@ impl ProcessMenu {
             })
             .collect();
         Self { sources, axes }
-    }
-}
-
-impl Projection for ProcessMenu {
-    fn build(store: &PrototypeStore) -> Self {
-        ProcessMenu::build(store)
     }
 }
 
@@ -310,52 +358,41 @@ mod tests {
     }
 
     #[test]
-    fn positions_follow_installed_order_and_optional_parameters_do_not_gain_defaults() {
+    fn aliases_are_browsable_but_a_rule_must_name_one_unambiguous_installation() {
         let store = batches();
-        let menu = store.projection::<ProcessMenu>();
-        assert!(std::ptr::eq(menu, store.projection::<ProcessMenu>()));
-        assert_eq!(
-            Processes::options(&store)
-                .map(|o| o.process.id)
-                .collect::<Vec<_>>(),
-            ["z", "a", "b", "z"]
-        );
-        assert_eq!(
-            serde_json::to_value(menu).unwrap(),
-            json!({
-                "sources": [
-                    {"provider":"batch","revision":3,"rows":[0,1,2]},
-                    {"provider":"batch","revision":4,"rows":[3]}
-                ],
-                "axes": [
-                    {"source":null,"key":"quality","label":"品质","catalog":"quality","choices":[
-                        {"value":"normal","text":null,"rows":[0]},
-                        {"value":"rare","text":null,"rows":[1,2,3]}
-                    ]},
-                    {"source":0,"key":"quality","label":"品质","catalog":null,"choices":[
-                        {"value":"fast","text":"同名","rows":[0]},
-                        {"value":"quiet","text":"同名","rows":[1,2]}
-                    ]},
-                    {"source":0,"key":"__proto__","label":"筛网","catalog":null,"choices":[
-                        {"value":"fine","text":"细筛","rows":[1,2]}
-                    ]},
-                    {"source":1,"key":"quality","label":"品质","catalog":null,"choices":[
-                        {"value":"other","text":"同名","rows":[3]}
-                    ]},
-                    {"source":1,"key":"__proto__","label":"筛网","catalog":null,"choices":[
-                        {"value":"fine","text":"细筛","rows":[3]}
-                    ]}
-                ]
-            })
-        );
+        let catalog = store.projection::<ProcessCatalog>();
+        let modes = Processes::active(&store);
+        let rare = catalog
+            .axes
+            .iter()
+            .position(|a| a.source.is_none() && a.key == "quality")
+            .unwrap();
+        let screen = catalog
+            .axes
+            .iter()
+            .position(|a| a.source == Some(0) && a.key == "__proto__")
+            .unwrap();
+        let rows = catalog
+            .matches(Some(0), [(rare, 1), (screen, 0)])
+            .unwrap()
+            .map(|row| modes.at(row).unwrap().0.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(rows, ["a", "b"]);
+        let request = ProcessFilter {
+            provider: "batch".into(),
+            revision: 3,
+            facets: [("__proto__".into(), "fine".into())].into(),
+        };
+        assert!(catalog.resolve(&request).is_err());
+        assert!(catalog.sources.iter().all(|s| !s.filterable));
     }
 
     #[test]
     fn sparse_matches_preserve_aliases_and_outlive_the_selection() {
         let store = batches();
-        let menu = store.projection::<ProcessMenu>();
+        let menu = store.projection::<ProcessCatalog>();
         assert!(
-            ProcessMenu::default()
+            ProcessCatalog::default()
                 .matches(None, [])
                 .unwrap()
                 .next()
@@ -382,7 +419,7 @@ mod tests {
     #[test]
     fn invalid_or_ambiguous_selections_do_not_broaden_a_search() {
         let store = batches();
-        let menu = store.projection::<ProcessMenu>();
+        let menu = store.projection::<ProcessCatalog>();
         assert!(menu.matches(None, [(1, 0)]).is_err());
         assert!(menu.matches(Some(1), [(1, 1)]).is_err());
         assert!(menu.matches(Some(0), [(1, 0), (3, 0)]).is_err());

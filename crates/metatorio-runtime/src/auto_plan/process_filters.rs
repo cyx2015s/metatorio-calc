@@ -1,76 +1,102 @@
-//! A restriction applies to generated operating points only. Its input is the
-//! author's exact vocabulary behind ProcessMenu, including constant facets
-//! hidden by that presentation. Never persist or infer a catalog row number.
-use crate::{ProcessFilter, RuntimeError};
+//! Resolve author rules once against the same catalog used by both editors.
+//! Only generated points are filtered. Existing rows, including disabled
+//! choices, retain their identities and independent exclusion policies.
+use crate::{
+    ProcessFilter, RuntimeError,
+    factorio::processes::{ProcessCatalog, ResolvedFilter},
+};
+use bit_set::BitSet;
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
 use metatorio_data::store::PrototypeStore;
 use std::{collections::BTreeMap, sync::Arc};
 
-impl ProcessFilter {
-    fn matches(&self, mode: &FrozenProcess) -> bool {
-        self.facets
-            .iter()
-            .all(|(key, value)| mode.facets().any(|f| f.key == *key && f.value == *value))
-    }
-}
-
-/// Validate once per detached search, before ranking, thermal discovery
-/// or any site-specific pruning. Store only references to the restrictions,
-/// independent of the number of installed operating points.
-#[derive(Clone, Default)]
-pub(crate) struct Selection<'a>(Option<Arc<BTreeMap<&'a str, &'a ProcessFilter>>>);
-
-impl<'a> Selection<'a> {
-    pub(crate) fn checked(
-        store: &PrototypeStore,
-        filters: impl IntoIterator<Item = &'a ProcessFilter>,
-    ) -> Result<Self, RuntimeError> {
-        let mut by_source = BTreeMap::new();
-        for filter in filters {
-            if filter.facets.is_empty()
-                || by_source.insert(filter.provider.as_str(), filter).is_some()
-            {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "工作点限制 {} 的维度为空或来源重复",
-                    filter.provider
-                )));
-            }
-        }
-        if by_source.is_empty() {
-            return Ok(Self::default());
-        }
-        // A source can disappear, change revision, or cease to publish a
-        // particular combination when the prototype catalog changes. A
-        // matching label, device or independent match per axis proves nothing.
-        let mut missing = by_source.clone();
-        for (key, mode) in Processes::modes(store) {
-            crate::solve::check_solve_cancelled()?;
-            let Some(filter) = by_source.get(key.provider.as_str()) else {
-                continue;
-            };
-            if filter.revision != key.revision {
-                return Err(RuntimeError::InvalidValue(format!(
-                    "工作点限制 {}@{} 与当前版本 {} 不兼容，请重新选择或清除该限制",
-                    filter.provider, filter.revision, key.revision
-                )));
-            }
-            if missing.contains_key(key.provider.as_str()) && filter.matches(mode) {
-                missing.remove(key.provider.as_str());
-            }
-        }
-        if let Some(filter) = missing.values().next() {
+/// The installed providers may have changed since the file was saved.
+/// Individual parameters are insufficient without at least one whole point.
+pub(crate) fn resolve<'s, 'f>(
+    store: &'s PrototypeStore,
+    filters: impl IntoIterator<Item = &'f ProcessFilter>,
+) -> Result<BTreeMap<usize, ResolvedFilter<'s>>, RuntimeError> {
+    let mut selected = BTreeMap::new();
+    for filter in filters {
+        crate::solve::check_solve_cancelled()?;
+        let catalog = store.projection::<ProcessCatalog>();
+        let resolved = catalog
+            .resolve(filter)
+            .map_err(RuntimeError::InvalidValue)?;
+        if resolved.rows.clone().next().is_none() {
             return Err(RuntimeError::InvalidValue(format!(
                 "工作点限制 {}@{} 在当前目录没有符合全部条件的组合 {:?}，请核对扩展或清除该限制",
                 filter.provider, filter.revision, filter.facets
             )));
         }
-        Ok(Self(Some(Arc::new(by_source))))
+        if selected.insert(resolved.source, resolved).is_some() {
+            return Err(RuntimeError::InvalidValue(format!(
+                "工作点限制 {} 来源重复",
+                filter.provider
+            )));
+        }
+    }
+    Ok(selected)
+}
+
+/// No index or mask in the unrestricted case. Otherwise all sites and
+/// thermal passes borrow one bit per installed point in original order.
+#[derive(Clone, Default)]
+pub(crate) struct Selection<'a>(Option<(&'a Processes, Arc<BitSet>)>);
+
+impl<'a> Selection<'a> {
+    pub(crate) fn checked(
+        store: &'a PrototypeStore,
+        filters: &[ProcessFilter],
+    ) -> Result<Self, RuntimeError> {
+        if filters.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut selected = resolve(store, filters)?;
+        let mut keep = BitSet::with_capacity(Processes::modes(store).len());
+        for (index, source) in store
+            .projection::<ProcessCatalog>()
+            .sources
+            .iter()
+            .enumerate()
+        {
+            let mut include = |i| -> Result<(), RuntimeError> {
+                crate::solve::check_solve_cancelled()?;
+                keep.insert(i);
+                Ok(())
+            };
+            if let Some(mut rule) = selected.remove(&index) {
+                rule.rows.try_for_each(&mut include)?;
+            } else {
+                source.rows.iter().copied().try_for_each(&mut include)?;
+            }
+        }
+        Ok(Self(Some((Processes::active(store), Arc::new(keep)))))
     }
 
-    pub(super) fn allows(&self, key: &ProcessKey, mode: &FrozenProcess) -> bool {
+    pub(super) fn modes<'b, 's: 'b>(
+        &'b self,
+        store: &'s PrototypeStore,
+    ) -> Result<impl Iterator<Item = (&'s ProcessKey, &'s FrozenProcess)> + 'b, String> {
+        let modes = Processes::active(store);
+        if let Some((installation, _)) = self.0.as_ref()
+            && !std::ptr::eq(*installation, modes)
+        {
+            return Err("工作点限制与当前原型目录不匹配".into());
+        }
+        let all = self.0.is_none().then(|| Processes::modes(store));
+        let selected = self.0.iter().flat_map(|(_, set)| set.iter()).map(move |i| {
+            modes
+                .at(i)
+                .expect("selected indices belong to this installation")
+        });
+        Ok(all.into_iter().flatten().chain(selected))
+    }
+
+    /// A ranked intake family can probe individual devices in any order.
+    pub(super) fn allows(&self, key: &ProcessKey) -> bool {
         self.0
             .as_ref()
-            .and_then(|rules| rules.get(key.provider.as_str()))
-            .is_none_or(|filter| filter.revision == key.revision && filter.matches(mode))
+            .is_none_or(|(modes, set)| modes.position(key).is_some_and(|i| set.contains(i)))
     }
 }

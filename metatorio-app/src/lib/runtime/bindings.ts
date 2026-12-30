@@ -3740,6 +3740,7 @@ export type ProcessSite_Serialize = {
 export type ProcessSource = {
 	provider: string,
 	revision: number,
+	filterable: boolean,
 	count: number,
 };
 

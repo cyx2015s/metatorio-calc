@@ -71,7 +71,7 @@ async function seed(page, count, withHeat = false) {
   });
   const process_menu = {
     count:5,machines:[processes[0].machine,processes[2].machine,processes[3].machine],
-    sources:[{provider:'field/test',revision:3,count:4},{provider:'external',revision:4,count:1}],
+    sources:[{provider:'field/test',revision:3,count:4,filterable:true},{provider:'external',revision:4,count:1,filterable:true}],
     axes:[
       axis(null,'tile','地格','tile',[['water'],['brine'],[null,'无地格']]),
       axis(null,'machine','设备','entity',[['assembling-machine-2'],['boiler']]),

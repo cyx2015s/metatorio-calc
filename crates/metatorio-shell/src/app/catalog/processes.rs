@@ -6,7 +6,7 @@ use metatorio_core::{
     process::{FrozenProcess, ProcessOption},
 };
 use metatorio_runtime::ProcessFilter;
-use metatorio_runtime::editor::{ProcessMenu, ProcessMenuAxis, ProcessMenuChoice};
+use metatorio_runtime::factorio::processes::{CatalogAxis, CatalogValue, ProcessCatalog};
 
 mod suggestions;
 pub use suggestions::*;
@@ -72,6 +72,7 @@ pub struct ProcessDirectory {
 pub struct ProcessSource {
     pub provider: String,
     pub revision: u32,
+    pub filterable: bool,
     pub count: usize,
 }
 
@@ -100,8 +101,8 @@ pub struct ProcessValue {
     pub text: Option<String>,
 }
 
-impl From<&ProcessMenuChoice> for ProcessValue {
-    fn from(choice: &ProcessMenuChoice) -> Self {
+impl From<&CatalogValue> for ProcessValue {
+    fn from(choice: &CatalogValue) -> Self {
         Self {
             value: choice.value.clone(),
             text: choice.text.clone(),
@@ -111,7 +112,7 @@ impl From<&ProcessMenuChoice> for ProcessValue {
 
 impl ProcessDirectory {
     pub(super) fn read(store: &PrototypeStore) -> Self {
-        let menu = store.projection::<ProcessMenu>();
+        let menu = store.projection::<ProcessCatalog>();
         let mut machines = metatorio_data::store::AIndexMap::default();
         for (_, mode) in Processes::modes(store) {
             machines.insert(mode.machine(), ());
@@ -125,6 +126,7 @@ impl ProcessDirectory {
                 .map(|s| ProcessSource {
                     provider: s.provider.clone(),
                     revision: s.revision,
+                    filterable: s.filterable,
                     count: s.rows.len(),
                 })
                 .collect(),
@@ -164,8 +166,8 @@ pub struct ProcessSelection {
 impl ProcessSelection {
     fn rows<'a>(
         &self,
-        menu: &'a ProcessMenu,
-    ) -> Result<metatorio_runtime::editor::ProcessMatches<'a>, String> {
+        menu: &'a ProcessCatalog,
+    ) -> Result<metatorio_runtime::factorio::processes::ProcessMatches<'a>, String> {
         let selected = self
             .picks
             .iter()
@@ -182,7 +184,7 @@ impl ProcessSelection {
         menu.matches(self.source, selected)
     }
 
-    fn at(menu: &ProcessMenu, row: usize) -> Self {
+    fn at(menu: &ProcessCatalog, row: usize) -> Self {
         let source = menu
             .sources
             .iter()
@@ -229,7 +231,7 @@ pub async fn process_page(
     query: ProcessQuery,
 ) -> Result<ProcessPage, String> {
     read_catalog(state, &pin.context_id, Some(&pin), move |store, labels| {
-        let menu = store.projection::<ProcessMenu>();
+        let menu = store.projection::<ProcessCatalog>();
         let modes = Processes::active(store);
         let focus = query
             .focus
@@ -275,7 +277,7 @@ pub async fn process_values(
     offset: usize,
 ) -> Result<ProcessValues, String> {
     read_catalog(state, &pin.context_id, Some(&pin), move |store, labels| {
-        let menu = store.projection::<ProcessMenu>();
+        let menu = store.projection::<ProcessCatalog>();
         let axis = menu.axes.get(axis).ok_or("工作点维度已变化")?;
         let mut filter = ProcessSearch::words(labels, &search);
         let mut entries = Vec::new();
@@ -307,31 +309,19 @@ pub async fn process_coverage(
     rules: Vec<ProcessFilter>,
 ) -> Result<Vec<Option<ProcessCoverage>>, String> {
     read_catalog(state, &pin.context_id, Some(&pin), move |store, _| {
-        let menu = store.projection::<ProcessMenu>();
+        let menu = store.projection::<ProcessCatalog>();
         Ok(rules
             .iter()
             .map(|rule| {
-                let source = menu
-                    .sources
-                    .iter()
-                    .position(|s| s.provider == rule.provider && s.revision == rule.revision)?;
-                let mut selected = Vec::new();
-                let mut picks = Vec::new();
-                for (key, value) in &rule.facets {
-                    let (axis, a) = menu
-                        .axes
-                        .iter()
-                        .enumerate()
-                        .find(|(_, a)| a.source == Some(source) && a.key == *key)?;
-                    let (choice, c) = a
-                        .choices
-                        .iter()
-                        .enumerate()
-                        .find(|(_, c)| c.value.as_ref() == Some(value))?;
-                    selected.push((axis, ProcessValue::from(c)));
-                    picks.push((axis, choice));
-                }
-                let count = menu.matches(Some(source), picks).ok()?.count();
+                let resolved = menu.resolve(rule).ok()?;
+                let selected = resolved
+                    .picks
+                    .into_iter()
+                    .map(|(field, index)| {
+                        (field, ProcessValue::from(&menu.axes[field].choices[index]))
+                    })
+                    .collect();
+                let count = resolved.rows.count();
                 Some(ProcessCoverage { count, selected })
             })
             .collect())
@@ -469,7 +459,7 @@ impl<'l, 's> ProcessSearch<'l, 's> {
             .all(|term| term.point(self.labels, key, mode))
     }
 
-    fn choice(&mut self, axis: &ProcessMenuAxis, choice: &'s ProcessMenuChoice) -> bool {
+    fn choice(&mut self, axis: &CatalogAxis, choice: &'s CatalogValue) -> bool {
         self.terms.iter_mut().all(|term| {
             choice.text.as_ref().is_some_and(|s| term.text(s))
                 || choice.value.as_deref().is_some_and(|s| match axis.catalog {

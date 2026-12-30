@@ -4,10 +4,7 @@ use super::{Edit, PrototypeStore, Row, Rows, Trial, Ui, WARN};
 use crate::{editor::catalog::show_results, project::matches_process};
 use metatorio_core::Location;
 use metatorio_core::{ProcessKey, Processes, process::FrozenProcess};
-use metatorio_runtime::{
-    SelectionEdit,
-    editor::{ProcessMenu, ProcessSite},
-};
+use metatorio_runtime::{SelectionEdit, editor::ProcessSite, factorio::processes::ProcessCatalog};
 use metatorio_shell::app::{CatalogLabels, CatalogStamp};
 
 mod filters;
@@ -145,7 +142,7 @@ impl Modes {
         }
         let rows = self.matches.get_or_insert_with(Vec::new);
         rows.clear();
-        let candidates = self.filters.matching(store.projection::<ProcessMenu>());
+        let candidates = self.filters.matching(store.projection::<ProcessCatalog>());
         if query.is_empty() {
             rows.extend(candidates);
         } else {
@@ -184,7 +181,7 @@ impl Modes {
 
         let mut changed = self
             .filters
-            .show(ui, store.projection::<ProcessMenu>(), labels);
+            .show(ui, store.projection::<ProcessCatalog>(), labels);
         changed |= ui
             .add(
                 egui::TextEdit::singleline(&mut self.search)

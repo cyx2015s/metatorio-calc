@@ -670,7 +670,7 @@ pub(crate) fn validate_setting(
             // switch. Search still requires *all* applicable restrictions.
             if let Some(filters) = value.get::<fields::ProcessFilters>() {
                 let existing = previous.and_then(|v| v.get::<fields::ProcessFilters>());
-                crate::auto_plan::process_filters::Selection::checked(
+                crate::auto_plan::process_filters::resolve(
                     store,
                     filters
                         .iter()

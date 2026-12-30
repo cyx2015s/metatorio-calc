@@ -3917,6 +3917,7 @@ dependencies = [
 name = "metatorio-runtime"
 version = "0.1.0"
 dependencies = [
+ "bit-set",
  "ecs-app",
  "metatorio-core",
  "metatorio-data",

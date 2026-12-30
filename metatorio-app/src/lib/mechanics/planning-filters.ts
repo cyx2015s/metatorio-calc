@@ -8,7 +8,7 @@ import { processFields } from "./process-picker.ts";
 // the installed menu, including combinations with no matching options.
 export function planningSources(menu?: Menu) {
   return menu?.sources.map((source, i) => ({ source, axes: processFields(menu, i, true) }))
-    .filter(group => group.axes.length > 0) ?? [];
+    .filter(group => group.source.filterable && group.axes.length > 0) ?? [];
 }
 
 export function inspectFilters(

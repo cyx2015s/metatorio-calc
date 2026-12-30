@@ -418,7 +418,6 @@ impl ProcessAccess<'_> {
         // A disabled row excludes this stable choice at this site. A mod
         // switch can change the physical host without changing that key.
         !environment.exclusions.blocks_process(key)
-            && self.processes.allows(key, mode)
             && self
                 .progression
                 .is_none_or(|access| mode.research_met(access))
@@ -454,7 +453,7 @@ fn visit_processes<'s>(
     // Only placement and the entity unlock are constant across modes of
     // the same device on the same tile. Borrow the keys for this site only.
     let mut available = std::collections::HashMap::new();
-    for (key, mode) in metatorio_core::Processes::modes(store) {
+    for (key, mode) in access.processes.modes(store)? {
         metatorio_tasks::check_cancelled()?;
         if mode.intake_rate().is_some()
             || !access.allows(environment, key, mode)
@@ -554,8 +553,7 @@ fn pick_intake<'a>(
     let major = quality_at(ctx, options.major_quality);
     let rate = |id: &str, grade: &str| {
         let (key, mode) = family.get(id, grade)?;
-        access
-            .allows(environment, key, mode)
+        (access.processes.allows(key) && access.allows(environment, key, mode))
             .then_some(mode.intake_rate()?)
     };
     let candidates = family
