@@ -463,8 +463,52 @@ fn automatic_plan_replays_the_required_heat_source_despite_cheap_low_grade_impor
 }
 
 #[test]
+fn a_reactor_without_a_heat_connection_can_be_repaired_in_both_scopes() {
+    // Keep a disconnected device in the old project. It cannot be a heat
+    // supplier, even when the prototype has a very high max_temperature.
+    let mut rt = fixture(
+        &["isolated"],
+        &[("hot", 1.), ("cool", 1.), ("warm", 1.)],
+        &[],
+        false,
+    );
+    assert!(matches!(
+        rt.solve_factory(P, F),
+        Err(RuntimeError::InvalidValue(_))
+    ));
+    assert!(matches!(
+        rt.solve_universe(P, U),
+        Err(RuntimeError::InvalidValue(_))
+    ));
+    let choose = |scope, id, name: &str| {
+        AppMessage::edit(
+            P,
+            scope,
+            ScopeAction::Mechanic {
+                mechanic: MechanicId(id),
+                action: MechanicAction::Select(SelectionEdit::Machine(name.into())),
+            },
+        )
+    };
+    for (scope, id) in [
+        (AnalysisScope::Factory(F), 10),
+        (AnalysisScope::Universe(U), 110),
+    ] {
+        rt.dispatch(choose(scope, id, "equal")).unwrap();
+        let before = rt.state().checkpoint();
+        assert!(rt.dispatch(choose(scope, id, "isolated")).is_err());
+        assert_eq!(rt.state().checkpoint(), before);
+    }
+    assert!(matches!(solve(&mut rt), SolveStatus::Solved { .. }));
+    assert!(matches!(
+        rt.solve_universe(P, U).unwrap().status,
+        UniverseSolveStatus::Solved { .. }
+    ));
+}
+
+#[test]
 fn heat_cannot_be_upgraded_even_with_a_lower_temperature_path() {
-    for source in ["nuclear", "almost", "threshold", "isolated"] {
+    for source in ["nuclear", "almost", "threshold"] {
         let mut rt = fixture(
             &[source],
             &[("hot", 1.), ("cool", 1.), ("warm", 1.)],

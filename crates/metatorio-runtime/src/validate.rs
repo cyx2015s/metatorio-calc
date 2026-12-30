@@ -1816,7 +1816,6 @@ mod tests {
             "accumulator":{"cell":{}},
             "reactor":{
                 "nuclear-reactor":{"heat_buffer":{"connections":[{"position":[1,0],"direction":"east"}]}},
-                "script-only":{}
             },
             "boiler":{"steam-boiler":{}},
             "offshore-pump":{"intake":{}},
@@ -1844,21 +1843,6 @@ mod tests {
                 "{kind:?} accepted {other}"
             );
         }
-        let inactive = IdWithQuality::from("script-only");
-        let action = MechanicAction::Select(SelectionEdit::Machine(inactive.clone()));
-        let reason =
-            validate_mechanic_site(&store, Kind::Reactor.defaults().unwrap(), &action).unwrap_err();
-        assert!(reason.to_string().contains("无法向热网供热"));
-        let saved: LocalActivity = serde_json::from_value(serde_json::json!({
-            "type":"reactor","reactor":inactive,
-        }))
-        .unwrap();
-        assert!(
-            configured_machine(&store, MechanicId(9), &saved)
-                .unwrap_err()
-                .to_string()
-                .contains("无法向热网供热")
-        );
         let cell = |name| {
             MechanicAction::Select(SelectionEdit::Accumulator(IdWithQuality::new(
                 name, "normal",
