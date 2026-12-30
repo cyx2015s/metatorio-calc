@@ -8,12 +8,24 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
   const page = await browser.newPage({viewport: {width: 1560, height: 980}});
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  const output = {Item:{id:'plated',quality:'normal'}};
+  const item = id => ({Item:{id,quality:'normal'}});
+  const nauvis = {kind:'planet',name:'nauvis'};
+  function order(id, amount, location) {
+    const at = flow => location ? {location,flow} : flow;
+    return {
+      strict_source:true, strict_sink:true,
+      targets:[{id,flow:at(item('plated')),amount}],
+      external_inputs:[
+        {id:id+1,flow:at(item('blank')),penalty:0.5},
+        {id:id+2,flow:at('Electricity'),penalty:0},
+      ],
+    };
+  }
   await editSession(page, [{
-    id:1, name:'校准', settings:{all_accessible:true},
-    factories:[{id:2, name:'水槽', settings:{planet:'nauvis'}, targets:[{id:4,flow:output,amount:1}]}],
-    universes:[{id:3, name:'轨道与地面'}],
-  }], {platingRacks:65});
+    id:1, name:'校准', settings:{all_accessible:true,orbital_transport_costs:{item_flow_penalty_per_sec:0.25}},
+    factories:[{id:2, name:'水槽', settings:{planet:'nauvis'}, ...order(4,1)}],
+    universes:[{id:3, name:'轨道与地面', ...order(7,2,nauvis)}],
+  }], {platingRacks:65,solve:true});
   await page.goto(url);
   const button = (el, name) => el.getByRole('button',{name,exact:true});
   const picker = page.locator('.picker');
@@ -37,6 +49,27 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     return runtime.selectedScope?.mechanics;
   });
+  async function checkDelivery(row, amount, location = null) {
+    const {status, report} = await page.evaluate(async () => {
+      const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+      await runtime.recompute();
+      return runtime.solve;
+    });
+    assert.equal(status.status,'solved');
+    const load = status.mechanics.find(m => m.mechanic === row.id);
+    assert.equal(load.amount,amount);
+    assert.deepEqual(load.location ?? null,location);
+    // One tile, one purchased blank and 6.5 item movements per bath.
+    // Rack 0 has the same net flow but would cost only 3 per bath.
+    assert.equal(status.cost,amount * 3.125);
+    assert.equal(report.supplies.length,2);
+    assert.deepEqual(report.supplies.find(s => s.resource.flow.Item?.id === 'blank'),
+      {resource:{location,flow:item('blank')},amount,cost:amount * 0.5});
+    assert.deepEqual(report.supplies.find(s => s.resource.flow === 'Electricity'),
+      {resource:{location,flow:'Electricity'},amount:amount * 1e6,cost:0});
+    const charge = page.locator('.solve-panel .transaction').filter({has:page.getByText(`${amount}/s`,{exact:true})});
+    await charge.getByText(`费用 ${amount * 0.5}`,{exact:true}).waitFor();
+  }
   try {
     await open();
     await current(picker).selectOption('4');
@@ -92,7 +125,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     await search.fill('hanger 64');
     await offer.getByText('✓ 已添加').waitFor();
     await button(modal, '关闭').click();
-    assert.deepEqual((await view())[0].mechanic,saved.mechanic);
+    const [added] = await view();
+    assert.deepEqual(added.mechanic,saved.mechanic);
+    await checkDelivery(added,1);
 
     await button(page,'规划偏好').click();
     const limits = page.getByRole('region',{name:'工作点限制'});
@@ -118,9 +153,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5444)}, async (browser, ur
     await card.getByText(rated).first().waitFor();
     const [placed] = await view();
     assert.deepEqual(placed.mechanic,saved.mechanic);
-    assert.deepEqual(placed.location,{kind:'planet',name:'nauvis'});
+    assert.deepEqual(placed.location,nauvis);
+    await checkDelivery(placed,2,nauvis);
     assert.deepEqual(errors,[]);
-    console.log('Plating passed: two scopes, saved rack, previews, gross search, recommendation, undo and planning filters.');
+    console.log('Plating passed in both scopes with previews, recommendations, undo, planning filters and priced hanger returns.');
   } catch (error) {
     console.error(errors, (await page.locator('body').innerText()).slice(-1400));
     throw error;
