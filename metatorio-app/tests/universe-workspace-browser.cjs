@@ -1,12 +1,179 @@
 const { withBrowser } = require('./browser-harness.cjs');
 const {installNetworkPngMock}=require('./network-png-mock.cjs');
 const {seed,waitFor}=require('./mechanic-layout.cjs');
+const {editSession}=require('./edit-session.cjs');
 const assert=require('node:assert/strict');
 
+// Both pages render a small catalog of selectable sites.
+async function addPlanetLabels(page,planets) {
+  await page.addInitScript(names=>{
+    const api=window.__TAURI_INTERNALS__,invoke=api.invoke;
+    api.invoke=async(command,args)=>{
+      const result=await invoke(command,args);
+      if(command==='catalog_index') for(const name of names) {
+        result.entries.push({kind:'planet',name,localized_name:name,categories:[],group:'environment',subgroup:'planet',order:name});
+      }
+      return result;
+    };
+  },planets);
+}
+
+// The editor host supplies the real resource list, guard, document updates and history.
+async function checkPrices(browser,url) {
+  const page=await browser.newPage({viewport:{width:1600,height:1000}});
+  const errors=[];
+  page.on('pageerror',error=>errors.push(String(error)));
+  const planets=['nauvis','vulcanus'];
+  const targets=planets.map((name,i)=>({
+    id:i+1, flow:{location:{kind:'planet',name},flow:'Electricity'}, amount:1,
+  }));
+  const ordinary=[{id:10,flow:'Heat',penalty:5}];
+  await editSession(page,[{
+    id:1,name:'宇宙外供',settings:{time_scale:'minutes',all_accessible:true},
+    factories:[{id:2,name:'本地',settings:{planet:'nauvis'},external_inputs:ordinary}],
+    universes:[{id:7,name:'星港',targets}],
+  }]);
+  await addPlanetLabels(page,planets);
+  await page.goto(url,{timeout:60000});
+  await page.getByTitle('切换到宇宙工厂：星港').click({timeout:60000});
+  await page.evaluate(async()=>{
+    window.editor=(await import('/src/lib/runtime/store.svelte.ts')).runtime;
+  });
+  const snapshot=()=>page.evaluate(()=>{
+    const editor=window.editor;
+    return {
+      inputs:editor.document.projects[0].universes[0].external_inputs,
+      revision:editor.captureEdit(1).revision,diagnostic:editor.lastDiagnostic?.code??null,
+      localSolve:editor.analysisVersion({project:1,factory:2}).since,
+      universeSolve:editor.analysisVersion({project:1,factory:7,kind:'universe'}).since,
+      history:editor.history,
+    };
+  });
+  const idle=()=>page.waitForFunction(()=>!window.editor.busy);
+  const readInputs=async()=>(await snapshot()).inputs;
+  const writes=()=>page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='dispatch').map(c=>c.args.message));
+  const inputsPanel=page.getByRole('region',{name:'外部输入',exact:true});
+  const implicit=inputsPanel.locator('.implicit');
+  const coal=name=>implicit.filter({has:page.getByTitle(name,{exact:true}),hasText:'煤炭'});
+  await waitFor(async()=>await coal('nauvis').count()===1 && await coal('vulcanus').count()===1,600);
+  const initial=await snapshot();
+  const count=await implicit.count();
+  assert.equal(await inputsPanel.locator('select').count(),0);
+  if(await inputsPanel.locator('details:not([open])').count()) await inputsPanel.locator('summary').click();
+  const price=coal('nauvis').getByRole('spinbutton');
+  await price.fill('2');
+  await price.press('Tab');
+  await waitFor(async()=>await implicit.count()===count-1);
+  assert.equal(await coal('nauvis').count(),0);
+  assert.equal(await coal('vulcanus').count(),1);
+  const promoted=await snapshot();
+  assert.equal(promoted.inputs.length,1);
+  assert.equal(promoted.inputs[0].penalty,120);
+  assert.deepEqual(promoted.inputs[0].flow.location,{kind:'planet',name:'nauvis'});
+  assert.equal(promoted.localSolve,initial.localSolve);
+  assert.ok(promoted.universeSolve>initial.universeSolve,'the old universe result no longer describes these prices');
+  await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
+  await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
+  await waitFor(async()=>(await readInputs())[0]?.flow.location.kind==='space');
+  await waitFor(async()=>await implicit.count()===count);
+  assert.equal(await coal('nauvis').count(),1);
+  await inputsPanel.getByRole('button',{name:'移除外部输入',exact:true}).click();
+  await waitFor(async()=>(await readInputs()).length===0 && await implicit.count()===count);
+  await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
+  await waitFor(async()=>(await readInputs()).length===2);
+  const free=location=>['Electricity','Heat'].map(flow=>({flow:{location,flow},penalty:0}));
+  const prices=free({kind:'planet',name:'nauvis'});
+  assert.deepEqual((await readInputs()).map(({flow,penalty})=>({flow,penalty})),prices);
+  assert.equal(await inputsPanel.getByRole('button',{name:'已接入免费电力与热量',exact:true}).isDisabled(),true);
+  assert.deepEqual((await writes()).at(-1).action.action.table,{'external-input':{'set-prices':{prices}}});
+  const priced=await snapshot();
+  const beforeInputReorder=(await writes()).length;
+  const inputRows=inputsPanel.locator('.input-row:not(.implicit)');
+  await waitFor(async()=>(await inputRows.count())===2);
+  await inputRows.first().focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Space');
+  await waitFor(async()=>(await readInputs())[0]?.flow.flow==='Heat');
+  const reorder=(await writes()).slice(beforeInputReorder);
+  assert.equal(reorder.length,1);
+  assert.ok(reorder[0].action.action.table['external-input'].reorder);
+  assert.equal((await snapshot()).universeSolve,priced.universeSolve,'reordering prices keeps the solution');
+  const editHeat = inputRows.first().locator('.flow-ref .hover-icon');
+  const temperature = page.locator('.direct-panel').getByRole('spinbutton');
+  const applyHeat = page.locator('.direct-panel').getByRole('button',{name:'添加',exact:true});
+  await editHeat.click();
+  assert.equal(await temperature.inputValue(), '');
+  await temperature.fill('15');
+  assert.equal(await applyHeat.isDisabled(), true);
+  await temperature.fill('4999.99');
+  await applyHeat.click();
+  await waitFor(async()=>(await readInputs())[0]?.flow.flow.HeatAt?.temperature===4999.99);
+  await inputRows.first().getByText(/4999\.99/).waitFor();
+  await editHeat.click();
+  assert.equal(await temperature.inputValue(), '4999.99');
+  await temperature.fill('');
+  await applyHeat.click();
+  await waitFor(async()=>(await readInputs())[0]?.flow.flow==='Heat');
+  const heatCost=inputRows.first().getByRole('spinbutton');
+  await heatCost.fill('2.5');
+  await heatCost.press('Tab');
+  await waitFor(async()=>(await readInputs())[0].penalty===2.5e-6);
+  const localInputs=await readInputs();
+  await inputsPanel.getByRole('button',{name:'+ 添加外部输入',exact:true}).click();
+  await page.getByRole('dialog',{name:'添加外部输入流'}).getByRole('button',{name:'热',exact:true}).click();
+  await applyHeat.click();
+  await page.getByText(/已保留原价 2\.5（每 MW）/).waitFor();
+  await waitFor(()=>heatCost.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await readInputs(),localInputs);
+  const defaults=inputsPanel.getByRole('button',{name:'外部输入默认地点',exact:true});
+  const beforeDefault=(await writes()).length;
+  await defaults.click();
+  await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'太空',exact:true}).click();
+  assert.equal((await writes()).length,beforeDefault,'default location stays local');
+  await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
+  await waitFor(async()=>(await readInputs()).length===4);
+  const allInputs=await readInputs();
+  assert.deepEqual(allInputs.slice(0,2),localInputs,'free space supplies must preserve planet prices');
+  assert.deepEqual(allInputs.slice(2).map(({flow, penalty})=>({flow, penalty})),free({kind:'space'}));
+  await idle();
+  const beforeConflict=await snapshot();
+  await inputRows.first().getByRole('button',{name:'外部输入地点',exact:true}).click();
+  await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
+  const spaceHeat=allInputs.find(row=>row.flow.location.kind==='space' && row.flow.flow==='Heat');
+  await page.getByText('该资源已有外供 #'+spaceHeat.id,{exact:false}).first().waitFor();
+  await idle();
+  assert.deepEqual(await snapshot(),{...beforeConflict,diagnostic:'duplicate-external-price'});
+  await page.evaluate(()=>window.editor.undo());
+  assert.deepEqual(await readInputs(),localInputs,'one undo removes both space prices and preserves the planet');
+  await page.evaluate(()=>window.editor.redo());
+  assert.deepEqual(await readInputs(),allInputs);
+  await defaults.click();
+  await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'nauvis',exact:true}).click();
+  const beforeOrders=(await writes()).length;
+  for (const ordered of [[...allInputs].reverse(),allInputs]) {
+    await page.evaluate(async ids=>{
+      const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
+      await runtime.reorderExternalInputs(ids,{project:1,factory:7,kind:'universe'});
+    },ordered.map(row=>row.id));
+    assert.deepEqual(await readInputs(),ordered);
+  }
+  assert.deepEqual((await writes()).slice(beforeOrders),
+    [[...allInputs].reverse(),allInputs].map(rows=>({scope:'universe',action:{project:1,universe:7,
+      action:{table:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}}})));
+  assert.deepEqual(await page.evaluate(()=>window.editor.document.projects[0].factories[0].external_inputs),ordinary);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('Universe desktop prices passed: implicit sources, site isolation, conflict, undo/redo and ordering.');
+}
+
 withBrowser({ port: 5214 }, async (browser, url) => {
+  await checkPrices(browser,url);
+  // Keep the delayed solve and edit/undo races on a separate page with a controlled clock.
   const page=await browser.newPage({viewport:{width:1600,height:1000}});page.setDefaultTimeout(15000);
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await seed(page,5);
+  await addPlanetLabels(page,['nauvis','fulgora']);
   await page.addInitScript(()=>{
    const doc=window.__layoutDocument,p=doc.projects[0],planet=name=>({kind:'planet',name}),q=id=>({id,quality:'normal'}),flow={Item:q('iron-plate')};
    const local=(id,location)=>({id,enabled:true,location,mechanic:structuredClone(p.factories[0].mechanics[0].mechanic)});
@@ -60,7 +227,6 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      await window.__publishSolve(solution);
      return {revision,changed,created:{},commands:[],history:window.__layoutEdits.history};
     }
-    if(command==='universe_sources')return [{location:planet('nauvis'),flow},{location:planet('fulgora'),flow},{location:{kind:'space'},flow}];
     if(command==='mechanic_preview_batch' && 'universe' in args.request.scope)return args.rows.map(([index,id])=>{
      const row=u.mechanics[index];
      if (row?.id!==id) return null;
@@ -79,8 +245,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      const message=JSON.parse(JSON.stringify(args.message)),a=message.action.action;
      window.__universeWrites.push(message);
      const list=a['mechanic-list'], table=a.table;
-     const external=table?.['external-input']??{}, target=table?.target??{}, expr=table?.['target-expression']??{};
-     const orderOnly=external.reorder||external['set-order']||target.reorder||expr['reorder-term']||list?.reorder||list?.['set-order'];
+     const target=table?.target??{}, expr=table?.['target-expression']??{};
+     const orderOnly=target.reorder||expr['reorder-term']||list?.reorder||list?.['set-order'];
      if(orderOnly && args.expected?.revision!==revision)throw Error('stale drag');
      if(list?.clone || list?.remove || list?.['set-enabled']){
       window.__listEdit={list,expected:args.expected};
@@ -132,9 +298,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      }
      return {revision,changed:true,created:receipt?.created??created,commands:[],history:window.__layoutEdits.history};
     }
-    const value=await raw(command,args);
-    if(command==='catalog_index') for(const name of ['nauvis','fulgora'])value.entries.push({kind:'planet',name,localized_name:name,categories:[],group:'environment',subgroup:'planet',order:name});
-    return value;
+    return raw(command,args);
    };
   });
   await page.addInitScript(installNetworkPngMock);
@@ -168,87 +332,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await disposal.getByText('费用 -2', {exact:true}).waitFor();
   assert.equal(await page.locator('.solve-panel .metrics').getByText('0 W', {exact:true}).count(), 1,
     '外供不能计入机制净发电');
-  const inputsPanel=page.getByRole('region',{name:'外部输入',exact:true});
-  await waitFor(async()=>(await inputsPanel.locator('.implicit').count())===3);
-  assert.equal(await inputsPanel.locator('select').count(),0);
-  await inputsPanel.locator('.implicit').first().getByRole('spinbutton').fill('2');
-  await inputsPanel.locator('.implicit').first().getByRole('spinbutton').press('Tab');
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.length===1));
-  await waitFor(async()=>(await inputsPanel.locator('.implicit').count())===2);
-  await waitFor(async()=>await trades.count()===0);
-  assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].penalty),120);
-  await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
-  await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.location.kind==='space'));
-  await inputsPanel.getByRole('button',{name:'移除外部输入',exact:true}).click();
-  await waitFor(async()=>(await inputsPanel.locator('.implicit').count())===3);
-  await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.length===2));
-  assert.ok(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.every(i=>i.penalty===0&&i.flow.location.name==='nauvis')));
-  assert.equal(await inputsPanel.getByRole('button',{name:'已接入免费电力与热量',exact:true}).isDisabled(),true);
-  assert.deepEqual(await page.evaluate(()=>window.__universeWrites.at(-1).action.action.table), {
-    'external-input': {'set-prices': {prices: ['Electricity','Heat'].map(flow => ({flow: {location: {kind: 'planet', name: 'nauvis'}, flow}, penalty: 0}))}},
-  });
-  const beforeInputReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.['external-input']?.reorder).length);
-  const inputRows=inputsPanel.locator('.input-row:not(.implicit)');await waitFor(async()=>(await inputRows.count())===2);await inputRows.first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
-  assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action.table?.['external-input']?.reorder).length),beforeInputReorder+1);
-  const editHeat = inputRows.first().locator('.flow-ref .hover-icon');
-  const temperature = page.locator('.direct-panel').getByRole('spinbutton');
-  const applyHeat = page.locator('.direct-panel').getByRole('button',{name:'添加',exact:true});
-  await editHeat.click();
-  assert.equal(await temperature.inputValue(), '');
-  await temperature.fill('15');
-  assert.equal(await applyHeat.isDisabled(), true);
-  await temperature.fill('4999.99');
-  await applyHeat.click();
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow.HeatAt?.temperature===4999.99));
-  await inputRows.first().getByText(/4999\.99/).waitFor();
-  await editHeat.click();
-  assert.equal(await temperature.inputValue(), '4999.99');
-  await temperature.fill('');
-  await applyHeat.click();
-  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
-  const readInputs=()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs);
-  const heatCost=inputRows.first().getByRole('spinbutton');
-  await heatCost.fill('2.5');
-  await heatCost.press('Tab');
-  await waitFor(async()=>(await readInputs())[0].penalty===2.5e-6);
-  const localInputs=await readInputs();
-  await inputsPanel.getByRole('button',{name:'+ 添加外部输入',exact:true}).click();
-  await page.getByRole('dialog',{name:'添加外部输入流'}).getByRole('button',{name:'热',exact:true}).click();
-  await applyHeat.click();
-  await page.getByText(/已保留原价 2\.5（每 MW）/).waitFor();
-  await waitFor(()=>heatCost.evaluate(el=>el===document.activeElement));
-  assert.deepEqual(await readInputs(),localInputs);
-  const defaults=inputsPanel.getByRole('button',{name:'外部输入默认地点',exact:true});
-  const beforeDefault=await page.evaluate(()=>window.__universeWrites.length);
-  await defaults.click();
-  await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'太空',exact:true}).click();
-  assert.equal(await page.evaluate(()=>window.__universeWrites.length),beforeDefault,'default location stays local');
-  await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
-  await waitFor(async()=>(await readInputs()).length===4);
-  const allInputs=await readInputs();
-  assert.deepEqual(allInputs.slice(0,2),localInputs,'free space supplies must preserve planet prices');
-  assert.deepEqual(allInputs.slice(2).map(({flow, penalty})=>({flow, penalty})),
-    ['Electricity','Heat'].map(flow=>({flow:{location:{kind:'space'},flow},penalty:0})));
-  await inputRows.first().getByRole('button',{name:'外部输入地点',exact:true}).click();
-  await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
-  await page.getByText(/目标资源已有外部输入，不能覆盖价格/).first().waitFor();
-  assert.deepEqual(await readInputs(),allInputs);
-  await defaults.click();
-  await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'nauvis',exact:true}).click();
-  const beforeOrders=await page.evaluate(()=>window.__universeWrites.length);
-  for (const ordered of [[...allInputs].reverse(),allInputs]) {
-    await page.evaluate(async ids=>{
-      const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.reorderExternalInputs(ids,{project:1,factory:7,kind:'universe'});
-    },ordered.map(row=>row.id));
-    assert.deepEqual(await readInputs(),ordered);
-  }
-  assert.deepEqual(await page.evaluate(count=>window.__universeWrites.slice(count),beforeOrders),
-    [[...allInputs].reverse(),allInputs].map(rows=>({scope:'universe',action:{project:1,universe:7,
-      action:{table:{'external-input':{'set-order':{inputs:rows.map(row=>row.id)}}}}}})));
+  const defaults=page.getByRole('button',{name:'外部输入默认地点',exact:true});
   const rocket=page.locator('[data-mechanic-id="103"]');
   const checkCargo=async row=>{
     await row.locator('.metadata .amount').filter({hasText:'件/s'}).waitFor();
@@ -270,6 +354,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     await picker.waitFor({state:'detached'});
     await rocket.getByRole('button',{name:`更换火箭发运：${label}`,exact:true}).waitFor();
     const edit=await page.evaluate(()=>window.__universeWrites.at(-1));
+    await waitFor(async()=>await trades.count()===0);
     assert.deepEqual(edit,{scope:'edit',action:{project:1,target:{universe:7},action:{
       mechanic:{mechanic:103,action:{select:{role:'item',value:{id,quality:'normal'}}}},
     }}});
@@ -389,10 +474,15 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   if(process.env.UNIVERSE_NETWORK_SCREENSHOT)await page.screenshot({path:process.env.UNIVERSE_NETWORK_SCREENSHOT});
   async function exportUniversePng() {
     const before=await page.evaluate(()=>window.__pngExports.length);
-    await page.getByRole('button',{name:'导出 PNG',exact:true}).click();
-    await waitFor(async()=>await page.getByRole('button',{name:'导出 PNG',exact:true}).isEnabled());
+    const save=page.getByRole('button',{name:'导出 PNG',exact:true});
+    await save.click();
+    // The button changes names during export. Wait for this PNG's final
+    // bytes or an error, including the full-size graph wider than 8192 px.
+    await page.waitForFunction(index=>window.__pngExports[index]?.bytes.length ||
+      !!document.querySelector('.network-view [role=alert]'),before,{timeout:60000});
     assert.equal(await page.locator('.network-view [role=alert]').count(),0,await page.locator('.network-view').innerText());
-    await waitFor(async()=>await page.evaluate(n=>window.__pngExports.length>n,before));
+    assert.ok(await save.isEnabled());
+    assert.equal(await page.evaluate(()=>window.__pngExports.length),before+1);
     const bytes=Buffer.from(await page.evaluate(()=>window.__pngExports.at(-1).bytes.slice(0,24)));
     assert.equal(bytes.subarray(1,4).toString(),'PNG');
     return bytes;

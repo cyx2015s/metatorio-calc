@@ -23,6 +23,9 @@ enum Request {
     SyncDocument {
         base: Option<u64>,
     },
+    UniverseSources {
+        request: app::PreviewRequest,
+    },
     ImplicitSources {
         project: ProjectId,
         factory: FactoryId,
@@ -51,6 +54,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match serde_json::from_str::<Request>(&line?)? {
             Request::SyncDocument { base } => {
                 serde_json::to_writer(&mut out, &app::sync_document(&host, base).await)?
+            }
+            Request::UniverseSources { request } => {
+                serde_json::to_writer(&mut out, &app::universe_sources(&host, request).await)?
             }
             Request::ImplicitSources { project, factory } => serde_json::to_writer(
                 &mut out,

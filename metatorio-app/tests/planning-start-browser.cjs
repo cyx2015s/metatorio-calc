@@ -1,43 +1,45 @@
 const assert = require('node:assert/strict');
 const { withBrowser, waitFor } = require('./browser-harness.cjs');
-const { seed } = require('./mechanic-layout.cjs');
+const { editSession } = require('./edit-session.cjs');
 
 withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, url) => {
   const page = await browser.newPage({viewport: {width: 1280, height: 800}});
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
-  await seed(page, 2);
+  const item = id => ({Item: {id, quality: 'normal'}});
+  const a = item('iron-plate'), b = item('iron-ore');
+  // The two rows for the scripted planner result also exercise a factory
+  // whose dormant rows coexist with an entirely purchased delivery.
+  const disabled = ['normal','rare'].map((quality, index) => ({
+    id:13 + index, enabled:false, mechanic:{type:'recipe', recipe:{id:'iron-plate', quality},
+      machine:{id:'electric-furnace', quality:'normal'}, modules:{modules:[],beacons:[]}, fuel:null},
+  }));
+  await editSession(page, [{id:1, name:'规划', settings:{time_scale:'minutes', all_accessible:true, quality_limit:'legendary'},
+    factories:[
+      {id:2, name:'铸造', strict_source:true},
+      {id:3, name:'另一条生产线', strict_source:true},
+      // 2A + B = 6, prices 1 and 3. Buying 3 A needs no machines or net production.
+      {id:4, name:'表达式外供',
+        external_inputs:[{id:5, flow:a, penalty:1}, {id:6, flow:b, penalty:3}],
+        target_expressions:[{id:7, constant:6, terms:[
+          {id:8, flow:a, coefficient:2}, {id:9, flow:b, coefficient:1},
+        ]}],
+      },
+      {id:10, name:'保留停用行', external_inputs:[{id:11, flow:a, penalty:1}],
+        targets:[{id:12, flow:a, amount:3}], mechanics:disabled},
+      {id:15, name:'仅限额', budgets:[{metric:'power', min:2, max:null, penalty:null}]},
+    ],
+  }]);
   await page.addInitScript(() => {
     const api = window.__TAURI_INTERNALS__;
     const invoke = api.invoke, transform = api.transformCallback, callbacks = new Map();
-    const f = window.__layoutDocument.projects[0].factories[0];
-    const machines = f.mechanics;
-    f.mechanics = [];
-    f.targets = [];
-    f.strict_sink = false;
-    window.__layoutDocument.projects[0].factories.push({...structuredClone(f), id: 3, name: '另一条生产线'});
-    // 2A + B = 6, prices 1 and 3. Buying 3 A needs no machines or net production.
-    const item = id => ({Item: {id, quality: 'normal'}});
-    const a = item('iron-plate'), b = item('iron-ore');
-    window.__layoutDocument.projects[0].factories.push({
-      ...structuredClone(f), id: 4, name: '表达式外供',
-      external_inputs: [{id: 5, flow: a, penalty: 1}, {id: 6, flow: b, penalty: 3}],
-      target_expressions: [{id: 7, constant: 6, terms: [
-        {id: 8, flow: a, coefficient: 2}, {id: 9, flow: b, coefficient: 1},
-      ]}],
-    }, {
-      ...structuredClone(f), id: 10, name: '保留停用行',
-      external_inputs: [{id: 11, flow: a, penalty: 1}],
-      targets: [{id: 12, flow: a, amount: 3}],
-      mechanics: structuredClone(machines).map((m, i) => ({...m, id: 13 + i, enabled: false})),
-    }, {
-      ...structuredClone(f), id: 15, name: '仅限额',
-      budgets: [{metric: 'power', min: 2, max: null, penalty: null}],
-    });
+    let frame, f, planned = false;
     let solve;
     window.plans = [];
-    window.__layoutEdits.plan = owner => {
-      if (owner !== f) throw Error('Unexpected planning destination');
+    // The planner and its asynchronous diagnostics are intentionally scripted.
+    // All table edits and guards before and after planning are real.
+    const plan = args => {
+      if (args.message.action.target?.factory !== f.id) throw Error('Unexpected planning destination');
       if (window.failEmptyPlan) {
         window.failEmptyPlan = false;
         throw {code: 'auto-plan-not-solved', reason: 'infeasible', message: '测试规划矛盾',
@@ -49,8 +51,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
         throw {code: 'auto-plan-not-solved', message: '测试缺少供给',
           no_provider: [f.targets[0].flow], no_consumer: [], flows: []};
       }
-      f.mechanics = machines;
-      return true;
+      planned = true;
+      return {changed:false, revision:frame.revision, history:frame.history, created:{}, commands:[]};
     };
     api.transformCallback = fn => {
       const id = transform(fn);
@@ -58,9 +60,20 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       return id;
     };
     api.invoke = async (command, args) => {
+      if (command === 'sync_document') {
+        frame = await invoke(command, {base:null});
+        const project = frame.update.document.projects[0];
+        f = project.factories[0];
+        if (planned) f.mechanics = project.factories.find(owner => owner.id === 10)
+          .mechanics.map((m, i) => ({...m, id:i + 1, enabled:true}));
+        window.__layoutDocument.projects = frame.update.document.projects;
+        return frame;
+      }
       if (command === 'plugin:event|listen' && args.event === 'solve-result') {
-        solve = (status, report, factory = 2, revision = window.__layoutEdits.revision) =>
-          callbacks.get(args.handler)({payload: {session: 'browser', scope:'factory', result:{revision, project: 1, factory, status, report}}});
+        solve = (status, report, factory = 2, revision = frame.revision) =>
+          callbacks.get(args.handler)({payload: {session: frame.session, scope:'factory', result:{
+            revision, project:1, factory, status, report:{...report, context_generation:new Map(frame.context_generations).get(1)},
+          }}});
         window.publishSolve = solve;
         return 900;
       }
@@ -79,7 +92,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       if (window.holdWrite && action.table?.target?.['set-amount']) {
         await new Promise(resolve => { window.resumeWrite = resolve; });
       }
-      const result = await invoke(command, args);
+      const result = action.solve === 'auto-plan' ? plan(args) : await invoke(command, args);
       if (action.solve === 'auto-plan') {
         setTimeout(() => solve({status: 'solved',
           cost: 100, mechanics: [
@@ -223,10 +236,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await start.getByText('接入免费电力与热量').click();
   await waitFor(async () => (await factory()).external_inputs.length === 2);
   assert.deepEqual((await factory()).external_inputs.map(i => i.penalty), [0, 0]);
-  assert.deepEqual(await page.evaluate(() => window.__layoutCalls.filter(c => c.command === 'dispatch')
-    .map(c => c.args.message.action?.action?.table?.['external-input']).filter(Boolean)), [
-    {'set-prices': {prices: [{flow: 'Electricity', penalty: 0}, {flow: 'Heat', penalty: 0}]}},
-  ]);
+  assert.deepEqual((await factory()).external_inputs.map(i => i.flow), ['Electricity','Heat']);
   await start.getByText('已设 2 项').waitFor();
   await start.getByText('自定义外部输入').click();
   await page.getByLabel('搜索原型').fill('铁矿石');

@@ -38,7 +38,7 @@ async function editSession(page, projects) {
     });
     api.invoke = async (command, args) => {
       if (command === 'plugin:event|listen' && args.event === 'solve-result') return args.handler;
-      if (!['dispatch','sync_document','implicit_sources'].includes(command)) return fallback(command, args);
+      if (!['dispatch','sync_document','implicit_sources','universe_sources'].includes(command)) return fallback(command, args);
       window.__layoutCalls.push({command, args});
       const response = await window.editSessionInvoke(JSON.stringify({command, args}));
       if ('Err' in response) throw response.Err;

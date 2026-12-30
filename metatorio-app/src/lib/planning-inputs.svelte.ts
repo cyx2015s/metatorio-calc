@@ -50,13 +50,10 @@ export function createPlanningInputs(
     selectFlow({
       title: "添加生产目标",
       onSelectFlow: async (flow) => {
-        const before = new Set(current()?.targets.map((t) => t.id));
-        const saved = await addTargetFlow(flow, location, expected);
-        if (!saved) return;
-        const created = saved.created?.targets?.[0];
-        if (created != null) return onAdded(created);
-        const added = current()?.targets.filter((t) => !before.has(t.id));
-        if (added?.length === 1) onAdded(added[0].id);
+        // A synchronization can include other editors' inserts. Only the
+        // receipt identifies the target added by this picker.
+        const created = (await addTargetFlow(flow, location, expected))?.created.targets[0];
+        if (created != null) onAdded(created);
       },
     });
   }
