@@ -69,7 +69,7 @@
 
 ### 独立任务与文件操作
 
-- [最优插件搜索](../crates/metatorio-runtime/src/solve/modules.rs)在提交入口固定输入，锁外计算后重新验证并提交。[蓝图导出](../crates/metatorio-shell/src/app/blueprint.rs)在独立工作线程按快照求解并布局。两者都不经过上述求解队列。
+- [最优插件搜索](../crates/metatorio-runtime/src/solve/modules.rs)在提交入口固定输入，锁外计算后重新验证并提交。该任务不经过上述求解队列。
 - [分析入口](../crates/metatorio-shell/src/app/analysis.rs)按 `run_id` 管理工厂分析、联合试算与独立活动任务。标识长度为 1 至 128 个 UTF-8 字节，MCP 在宿主内加 `mcp-` 前缀。`cancel_analysis` 请求取消并释放对应预览或报价，自动规划另有状态。已完成的前沿预览和报价各最多保留四份。
 - 前沿报告展示还要核对检查插件的有效设置。应用时先确认折点下标，取走预览，再在同一运行时锁内校验生产输入、调用方提供的原预算并提交。即使写入发生冲突，也要重新计算预览。
 - [配方价格窗口](../crates/metatorio-shell/src/app/analysis/quotes.rs)保留同一次求解的对偶和物理配置顺序。`RecipeQuotes` 加 `candidates=false` 按现有解对新增配置试算。`RecipeLoss` 加 `candidates=true` 按全部候选和严格供给重新求解。翻页要使用原任务标识与模式，过期后重新分析。MCP 默认从非零偏移续读，回到首页时可显式传 `resume_quotes=true`。

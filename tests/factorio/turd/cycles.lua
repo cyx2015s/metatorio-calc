@@ -1,155 +1,131 @@
--- Optional, isolated test after blueprints.lua. The crafters run on real
--- power/fuel. Directly load their inventories and collect the finished
--- items so these observations make no claims about belt throughput.
+-- Measure the crafters on a fresh surface, with real fuel or electricity.
+-- Feed and empty inventories directly to isolate production from logistics.
 local cycles = {}
 local warmup = 300
 
-local function connect(pole)
-    local position, surface = pole.position, pole.surface
-    for dx = -2, 2 do
-        for dy = -2, 2 do
-            local spec = {
-                name="electric-energy-interface", force=pole.force,
-                position={math.floor(position.x)+dx,math.floor(position.y)+dy}
-            }
-            if surface.can_place_entity(spec) then
-                local supply = assert(surface.create_entity(spec))
-                supply.power_usage = 0
-                supply.power_production = 100000000 / 60
-                supply.electric_buffer_size = 100000000
-                supply.energy = supply.electric_buffer_size
-                return
-            end
+local function unlock(force, recipe, tech_name)
+    if recipe.enabled then return end
+    -- The offline project assumes ordinary research. Never override a TURD
+    -- decision. Only allow the specified technology's own unlock effect.
+    local tech = tech_name and force.technologies[tech_name]
+    assert(tech, "recipe disabled: " .. recipe.name)
+    for _, effect in pairs(tech.prototype.effects) do
+        if effect.type == "unlock-recipe" and effect.recipe == recipe.name then
+            recipe.enabled = true
+            return
         end
     end
-    error("no test power source location")
+    error(tech_name .. " does not unlock " .. recipe.name)
 end
 
-local function prepare(job)
-    local row, unit = job.row, job.unit
-    -- 16, 3 and 10 complete batches. The third interval also spans one
-    -- full bonus cycle. All inputs and results here are deterministic.
-    job.duration = row.recipe == "format-neuromorphic-chip" and 6000 or 7200
-    job.input, job.input_rate = next(row.expected_inputs)
-    job.output, job.output_rate = next(row.expected_outputs)
-    job.collected = 0
-    for _, entity in ipairs(job.placed) do
-        if entity.type == "inserter" then entity.disabled_by_script = true end
-        if entity.type == "electric-pole" then job.pole = entity end
-    end
-    local n = math.ceil(job.input_rate * job.duration / 60) + 2
-    local inventory = unit.get_inventory(defines.inventory.crafter_input)
-    assert(inventory.insert{name=job.input, count=n} == n, "cannot seed input")
-    if row.utility.unit == "W" then connect(assert(job.pole))
-    else
-        assert(unit.get_fuel_inventory().insert{name=row.utility.name, count=1} == 1, "cannot seed fuel")
-    end
-    job.report.ticks = job.duration
-end
-
-local function sample(job)
-    local unit = job.unit
-    local items = unit.force.get_item_production_statistics(unit.surface)
-    local recipe = unit.get_recipe()
-    assert(recipe and recipe.name == job.row.recipe and not unit.disabled_by_script, "inactive recipe")
-    local state = {
-        tick=game.tick, progress=unit.crafting_progress, bonus=unit.bonus_progress,
-        finished=unit.products_finished, collected=job.collected,
-        consumed=items.get_output_count{name=job.input, quality="normal"},
-        produced=items.get_input_count{name=job.output, quality="normal"}
+local function prepare(force, surface, x, line)
+    local recipe = assert(force.recipes[line.recipe], line.recipe)
+    local enabled = recipe.enabled
+    unlock(force, recipe, line.unlock)
+    -- Raise the actual placement event for the ordinary item. Py can
+    -- destroy the original entity, so look up the resulting machine.
+    local position = {x, 0}
+    surface.create_entity{
+        name=prototypes.item[line.place].place_result.name, position=position, force=force, raise_built=true
     }
-    if job.row.utility.unit == "W" then
+    local machines = surface.find_entities_filtered{
+        position=position, radius=1, type="assembling-machine", force=force
+    }
+    assert(#machines == 1, "expected one machine for " .. line.place)
+    local unit = machines[1]
+    unit.set_recipe(line.recipe)
+    local ingredient, product = recipe.ingredients[1], recipe.products[1]
+    assert(#recipe.ingredients == 1 and ingredient.type == "item", "expected one item input")
+    assert(#recipe.products == 1 and product.type == "item", "expected one item output")
+    local report = {machine=unit.name, ingredient=ingredient.name, product=product.name}
+    local job = {
+        unit=unit, recipe=recipe, initially_enabled=enabled, duration=line.seconds * 60,
+        collected=0, report=report
+    }
+    local inventory = unit.get_inventory(defines.inventory.crafter_input)
+    local n = prototypes.item[ingredient.name].stack_size
+    assert(inventory.insert{name=ingredient.name, count=n} == n, "cannot seed " .. ingredient.name)
+    if line.fuel then
+        assert(unit.get_fuel_inventory().insert{name=line.fuel, count=1} == 1, "cannot seed fuel")
+        report.fuel_value = prototypes.item[line.fuel].fuel_value
+    else
+        job.pole = assert(surface.create_entity{name="substation", position={x+8,0}, force=force})
+        local supply = assert(surface.create_entity{
+            name="electric-energy-interface", position={x+12,0}, force=force
+        })
+        supply.power_usage = 0
+        supply.power_production = 100000000 / 60
+        supply.electric_buffer_size = 100000000
+        supply.energy = supply.electric_buffer_size
+    end
+    return job
+end
+
+local function sample(job, observe)
+    local unit = job.unit
+    local recipe, quality = unit.get_recipe()
+    assert(recipe and recipe.name == job.recipe.name and recipe.enabled and not unit.disabled_by_script,
+           "inactive recipe: " .. job.recipe.name)
+    assert(unit.quality.name == "normal" and quality.name == "normal", "unexpected quality")
+    local slots = unit.get_module_inventory()
+    assert(not slots or slots.is_empty(), "unexpected player module")
+    local state = observe(unit)
+    state.tick, state.progress, state.bonus = game.tick, unit.crafting_progress, unit.bonus_progress
+    state.productivity, state.consumption = unit.productivity_bonus, unit.consumption_bonus
+    local items = unit.force.get_item_production_statistics(unit.surface)
+    state.consumed = items.get_output_count{name=job.report.ingredient, quality="normal"}
+    state.produced = items.get_input_count{name=job.report.product, quality="normal"}
+    state.collected = job.collected
+    if job.pole then
         assert(unit.is_connected_to_electric_network(), "no test power")
-        -- In electric statistics the input side is consumption. Use the
-        -- machine's own key to exclude inserter drain and any other loads.
+        -- Electric statistics count consumption on the input side.
         local grid = job.pole.electric_network_statistics
         state.joules = grid.get_input_count{name=unit.name, quality=unit.quality.name}
         state.buffer = unit.energy
     else
-        local burner = unit.burner
-        assert(burner.currently_burning.name.name == job.row.utility.name, "unexpected fuel")
-        state.remaining = burner.remaining_burning_fuel
+        state.fuel = unit.burner.currently_burning.name.name
+        state.remaining = unit.burner.remaining_burning_fuel
     end
     return state
 end
 
-local function check(job)
-    local report, utility = job.report, job.row.utility
-    local a, b = report.before, report.after
-    local seconds = job.duration / 60
-    assert(b.tick - a.tick == job.duration, "incomplete time window")
-    report.consumed = b.consumed - a.consumed
-    report.produced = b.produced - a.produced
-    report.collected = b.collected - a.collected
-    report.input_per_second = report.consumed / seconds
-    report.output_per_second = report.produced / seconds
-    if utility.unit == "W" then
-        report.watts = (b.joules - a.joules + a.buffer - b.buffer) / seconds
-    else
-        local energy = prototypes.item[utility.name].fuel_value
-        report.fuel_per_second = (a.remaining - b.remaining) / energy / seconds
+function cycles.start(force, lines)
+    local surface = game.create_surface("turd-cycles", {
+        width=192, height=192, default_enable_all_autoplace_controls=false
+    })
+    surface.generate_with_lab_tiles = true
+    surface.request_to_generate_chunks({0,0}, 3)
+    surface.force_generate_chunk_requests()
+    local run = {tick=game.tick, jobs={}, report={force=force.name, cases={}}}
+    for i, line in ipairs(lines) do
+        local job = prepare(force, surface, (i-2)*48, line)
+        run.jobs[i] = job
+        run.report.cases[line.recipe] = job.report
     end
-    assert(math.abs(report.consumed - job.input_rate * seconds) < 1e-6, "input statistics")
-    assert(math.abs(report.produced - job.output_rate * seconds) < 1e-6, "output statistics")
-    assert(report.collected == report.produced, "output inventory")
-    -- Allow at most two simulation ticks of phase and meter rounding.
-    local tolerance = 2 / job.duration
-    local progress = tolerance * report.consumed
-    assert(math.abs(b.progress - a.progress) <= progress, "crafting phase drift")
-    assert(math.abs(b.bonus - a.bonus) <= progress, "productivity phase drift")
-    assert(math.abs((report.watts or report.fuel_per_second) / utility.amount - 1) <= tolerance,
-           "utility rate")
+    storage.cycles = run
 end
 
-local function fail(run, job, reason)
-    job.report.error = tostring(reason)
-    job.report.passed = false
-    run.report.passed = false
-end
-
-function cycles.start(jobs)
-    local run = {tick=game.tick, jobs=jobs, force=jobs[1].unit.force, report={passed=true, cases={}}}
-    storage.blueprint_cycles = run
-    for _, job in ipairs(jobs) do
-        job.report = {}
-        run.report.cases[job.row.recipe] = job.report
-        local ok, reason = pcall(prepare, job)
-        if not ok then fail(run, job, reason) end
-    end
-end
-
-local function step(job, elapsed)
-    local inventory = job.unit.get_output_inventory()
-    job.collected = job.collected + inventory.remove{name=job.output, count=100, quality="normal"}
-    if elapsed == warmup then job.report.before = sample(job)
-    elseif elapsed == warmup + job.duration then
-        job.report.after = sample(job)
-        check(job)
-        job.report.passed = true
-    end
-end
-
--- Call once per tick. On completion, publish the report once and undo
--- any temporary research assumption made by the static checks.
-function cycles.tick()
-    local run = storage.blueprint_cycles
+function cycles.tick(observe)
+    local run = storage.cycles
     if not run then return end
     local elapsed = game.tick - run.tick
     if elapsed % 30 ~= 0 then return end
     local pending = false
     for _, job in ipairs(run.jobs) do
-        if job.report.passed == nil then
-            local ok, reason = pcall(step, job, elapsed)
-            if not ok then fail(run, job, reason) end
-            if job.report.passed == nil then pending = true end
+        if not job.report.after then
+            local inventory = job.unit.get_output_inventory()
+            job.collected = job.collected + inventory.remove{name=job.report.product, count=100, quality="normal"}
+            if elapsed == warmup then job.report.before = sample(job, observe) end
+            if elapsed == warmup + job.duration then
+                job.report.after = sample(job, observe)
+                if not job.initially_enabled then job.recipe.enabled = false end
+            else
+                pending = true
+            end
         end
     end
     if pending then return end
-    for _, job in ipairs(run.jobs) do
-        local recipe = run.force.recipes[job.row.recipe]
-        if recipe.enabled ~= job.initially_enabled then recipe.enabled = job.initially_enabled end
-    end
-    storage.blueprint_cycles = nil
+    storage.cycles = nil
     return run.report
 end
 

@@ -1,10 +1,12 @@
 # FCC 的布局与副产物实测
 
+> 这份对照记录使用[退役前的生成器和输入](Metatorio-2.0-Blueprint.md)。实测结果仅适用于当时的版本。
+
 本次对照固定在 [FCC 3bdd546](https://github.com/EZ4Chen/FCC/tree/3bdd54674c3fff0c044285ee2a8521e22d2fe89c)。希望分开回答两个问题。给定同一批机器，紧排能省多少地？如果多种成品可以各自自由出厂，余料外排和内部消耗还能否同时达标？
 
 ## 从求解结果到游戏
 
-1. 用 [普通组装机矩阵](blueprint-vanilla-floorplan-matrix.json) 和 [SE 物料网络矩阵](blueprint-se-network-matrix.json) 独立求解工厂。保留每种机器、配方、台数、每秒加工次数、输入和输出毛流量、外供、目标及溢流。转入 FCC 的 `production.v1`，逐项核对收支。随机产物保留概率和数量变化。只比较常规品质、无插件、无流体且两边都能使用的机器。SE 另从相同模组集采集设备参数。
+1. 用 [普通组装机矩阵](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/docs/blueprint-vanilla-floorplan-matrix.json) 和 [SE 物料网络矩阵](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/docs/blueprint-se-network-matrix.json) 独立求解工厂。保留每种机器、配方、台数、每秒加工次数、输入和输出毛流量、外供、目标及溢流。转入 FCC 的 `production.v1`，逐项核对收支。随机产物保留概率和数量变化。只比较常规品质、无插件、无流体且两边都能使用的机器。SE 另从相同模组集采集设备参数。
 2. 从 C++ 调用 `Compiler::prepare` 和 `Compiler::compile`，用 `verify` 回放设计。设备固定，采用蓝带、中型电线杆、快速和加长机械臂，交付选传送带。用原始蓝图上所有实体的实际碰撞占格取外接矩形。包含接口、分流、汇流、电线杆和电路，排除后加的实机测试设施。
 3. 在 Factorio 2.1.25 中只向原蓝图的外部端口接测试设施。外供充足，先关闭生产设备，等待外供带阻塞或预填超时，再启用全部设备。预热 1,080 秒，连续观察两段 600 秒。每种目标每段实际收货达到计划的 95% 才通过。设备复活、供电、地下带配对和出口污染也要通过检查。出口各自取货，不给任何成品设消费上限。测试不会根据产量改写原蓝图。
 

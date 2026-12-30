@@ -35,7 +35,6 @@
   - 在「规划偏好」中开启「忽略表面条件」可以跨表面属性和地砖限制枚举机器、配方、种植与抽水。默认关闭，实际资源仍需供给。
   - 热网按地点和温度守恒。反应堆只能向下供热，换热器根据工作温度和热缓冲余量计算出力。可在「热」页为外供和需求设置温度，也能在换热器参数中指定供热温度。
 - **[工厂分析](docs/factory-analysis.md)** 在生产概览中比较两项指标的帕累托前沿，设置硬预算或超限罚值，预览后一次写回折点。可查看当前工厂的影子价格、配方检验数和亏模度，或用原价格试算尚未加入的工艺。[太空探索实测](docs/space-exploration-analysis.md)给出默认科技与完整科研链的对照，[逐项诊断](docs/space-exploration-recipe-diagnosis.md)说明供热温度、星核脚本和运费如何改变排名。
-- **[工厂蓝图](docs/blueprint-options-backlog.md)** 从普通工厂求解结果生成 Factorio 2.1 蓝图。可分别指定进料侧和出料带方向，按产物选择传送带或装箱，也可要求机器人指令平台覆盖全部生产建筑。在接驳图中可以定位物料口和成品箱。[紧排内核](docs/dense-blueprints.md)支持四边供料、直插、信标、流体和多产物回收。[实机验证](docs/blueprint-verification.md)按目标物料统计交付。
 - **游戏数据直读与进程内图标渲染**：
   - 仅调用游戏无头命令行导出数据与本地化文本，图标由 `metatorio-icons` 直接读取游戏目录及 Mod zip 像素级合成，避免 `--dump-icon-sprites` 在 Steam 下弹出确认框打断流程。
 - **桌面界面与 MCP 接入**：
@@ -192,7 +191,7 @@ pnpm tauri build
 - [**设置作用域**](docs/settings-scopes.md) 可按字段选择项目默认值或普通、宇宙工厂覆盖，也可注册扩展的检查参数。
 - [**Metatorio 2.0 架构与验证**](docs/Metatorio-2.0-Components.md) 记录 World、数学内核、可选功能的分工、反例和实测结果。另见[第一阶段记录](docs/Metatorio-2.0-Implementation.md)和[剩余工作](docs/Metatorio-2.0-TODO.md)。
 - [**注册独立游戏**](docs/Metatorio-2.0-Games.md) 演示原生文档、编辑、命令行和 MCP 的组合方式。`python scripts/check-architecture.py --standalone` 可在仅有通用库的临时工作区中运行测试。
-- [**技术决策与早期方案**](docs/Metatorio-2.0-Technical-Decisions.md) 比较当前方案与最初设想。布局及其物理证据见[蓝图交付](docs/Metatorio-2.0-Blueprint.md)。
+- [**技术决策与早期方案**](docs/Metatorio-2.0-Technical-Decisions.md) 比较当前方案与最初设想。实验分支已[移除旧版 Factorio 蓝图生成器](docs/Metatorio-2.0-Blueprint.md)。
 - [**候选生成与定价**](docs/Metatorio-2.0-Pricing.md) 说明游戏如何选择求解接口、控制增列和验证定价覆盖。
 - [**Rust 原生编辑器**](docs/native-editor.md) 可单独运行黄铜试算台，或导入 Factorio 工程副本，比较两种桌面界面的编辑与求解表现。
 - [**Factorio 规则副本**](docs/factorio-profiles.md) 从存档中的已解析选择生成独立上下文，原数据保持不变。

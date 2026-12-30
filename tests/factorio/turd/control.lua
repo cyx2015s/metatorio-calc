@@ -4,8 +4,8 @@ if #base ~= 16 or not base:match("^%x+$") then return end
 
 local wiki = "pywiki_turd_page"
 local reversal = require("reversal")
-local check_blueprints = false -- injected by turd.py only for exported blueprints
-local cycles = nil -- optional steady-state run
+local lines = [==[LOCAL_CYCLE_LINES]==]
+local cycles = lines ~= "" and require("cycles")
 local cases = {"unresearched", "unselected", "path1", "path2", "path3", "path4",
                "extra-drones", "latent", "reset", "conflict-nc", "conflict-respiratory", "conflict-late"}
 local function sorted(map)
@@ -259,10 +259,8 @@ local function finish()
         end
         helpers.write_file("turd/" .. name .. ".json", result.json, false)
     end
-    if check_blueprints then
-        oracle.blueprints = check_blueprints(game.forces.path1, game.surfaces["turd-probes"], cycles)
-    end
     helpers.write_file("turd/oracle.json", helpers.table_to_json(oracle), false)
+    if cycles then cycles.start(game.forces.path1, assert(helpers.json_to_table(lines))) end
 end
 
 script.on_event(defines.events.on_tick, function(event)
@@ -281,7 +279,7 @@ script.on_event(defines.events.on_tick, function(event)
     elseif tick == 7 then finish() end
     reversal(tick, base, click)
     if cycles and tick > 7 then
-        local report = cycles.tick()
+        local report = cycles.tick(observe)
         if report then helpers.write_file("turd/cycles.json", helpers.table_to_json(report), false) end
     end
 end)

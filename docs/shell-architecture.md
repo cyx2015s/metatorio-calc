@@ -18,10 +18,10 @@
 
 | 需求 | 先看这里 |
 | --- | --- |
-| 修改 Factorio 生产机制、流量或模型 | [领域展开](../crates/metatorio-core/src/lib.rs)、[求解器](../crates/metatorio-solver/src/lib.rs)和 [Runtime](../crates/metatorio-runtime/src/lib.rs)。手选、自动规划、预览与蓝图都要核对同一生产语义 |
+| 修改 Factorio 生产机制、流量或模型 | [领域展开](../crates/metatorio-core/src/lib.rs)、[求解器](../crates/metatorio-solver/src/lib.rs)和 [Runtime](../crates/metatorio-runtime/src/lib.rs)。手选、自动规划、预览与物料分析都要核对同一生产语义 |
 | 修改工程、撤销、重做 | [AppMessage 与 RuntimeCommand](../crates/metatorio-runtime/src/message.rs)、[状态事务](../crates/metatorio-runtime/src/state.rs)和 [World 中的代际](../crates/metatorio-runtime/src/state/world/guard.rs)。普通与宇宙工厂均需检查[继承与本地覆盖](settings-scopes.md) |
 | 查询游戏、检查设备、批量预览 | [app.rs](../crates/metatorio-shell/src/app.rs) 和 [app/flow.rs](../crates/metatorio-shell/src/app/flow.rs)。使用选定项目的有效上下文与工厂输入，避免从当前窗口的全局选择反推目标 |
-| 调度求解、规划、分析或蓝图 | [solve_jobs.rs](../crates/metatorio-shell/src/solve_jobs.rs)、[app/analysis.rs](../crates/metatorio-shell/src/app/analysis.rs)、[app/blueprint.rs](../crates/metatorio-shell/src/app/blueprint.rs)。长任务读取快照，提交或展示前校验输入 |
+| 调度求解、规划和分析 | [solve_jobs.rs](../crates/metatorio-shell/src/solve_jobs.rs)、[app/analysis.rs](../crates/metatorio-shell/src/app/analysis.rs)。长任务读取快照，提交或展示前校验输入 |
 | 导入、迁移、路径归属与保存 | [Runtime 文件解析](../crates/metatorio-runtime/src/solve/files.rs)负责格式与语义。[Shell 文件队列](../crates/metatorio-shell/src/app/project_io.rs)负责来源、保存目的地及磁盘变更检查 |
 | 安装原生游戏或声明字段 | [游戏 SDK](../crates/metatorio-games/src/lib.rs)、[表单](../crates/metatorio-forms/src/lib.rs)和[产品装配](../crates/metatorio-bundle/src/lib.rs)。独立调用无需引入工作区宿主 |
 | 扩展现有工作区、只读分析插件 | [扩展装配](../crates/metatorio-extensions/src/lib.rs)和[扩展开发指南](extension-development.md)。优先确认是否需要影响现有 Factorio 优化模型 |
@@ -46,7 +46,7 @@ Runtime 的 World 持有已提交的工程状态。原生帧直接读取 `ReadSn
 ## 长任务与文件
 
 - **计算与回写。** `AppState` 为两类工厂分别管理现状求解队列，自动规划共用一组带作用域的队列。两边均可复用相同输入的数值结果，也各有一份在交付量变化时可复用的 LP 模板。规划、清理和最优插件搜索都用原快照复核后再提交。见 [Runtime 并发](runtime-concurrency.md)。
-- **独立任务。** 工厂分析、联合试算和活动查询共用分析任务标识空间。新任务使用新 `run_id`，续读价格保留原标识，关闭时用 `cancel_analysis` 取消及释放。自动规划使用自己的调度和状态。[蓝图导出](../crates/metatorio-shell/src/app/blueprint.rs)取得快照后独立求解与布局。
+- **独立任务。** 工厂分析、联合试算和活动查询共用分析任务标识空间。新任务使用新 `run_id`，续读价格保留原标识，关闭时用 `cancel_analysis` 取消及释放。自动规划使用自己的调度和状态。
 - **文件。** `open_project_file` 可复用已打开项目，`import_project_copy` 导入不绑定保存路径的副本。读取 `ProjectFileOpen.projects`、`reused` 和 `notices`，不要用当前选中项猜测导入结果。合集与带迁移提示的来源文件不会成为单项目自动保存目的地。保存和另存共用会话内的队列。常规写回和另存为都核对磁盘版本与最终路径归属，跨进程写入仍需协调。参见[工程文件](project-files.md)。
 
 ## 游戏数据与扩展

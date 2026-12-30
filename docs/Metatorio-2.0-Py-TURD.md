@@ -6,7 +6,7 @@
 
 在本地分支 `codex/metatorio-2-architecture` 上，`975894e0` 保存前一阶段的完整实现。之后把旧功能的正确性修改、可复用的宿主能力和外部扩展拆开提交。Py 实验的接入点为 `4d67a45d`。后续文档与原型存储的演进单独核验。原始讨论材料按原文保留于 `cb84997c`。
 
-要让 Mod 作者自己维护一组升级，至少需要读出游戏中的真实状态、离线改选、解释为什么受阻、跑生产计算、从蓝图建出设备，以及在卸载脚本后重开旧工程。只把配方名翻译成另一份配方名，做不到其中好几项。现在 [Py 接入目录](../example/extensions/py-turd) 包含伴随 Mod、外部 Lua 编译器、清单、打包脚本和使用说明。Rust 里没有 Py 升级名分派，两个前端也没有 TURD 专属窗口。另一个独立的[齿轮许可扩展](../example/extensions/recipe-permit)用相同协议，通过一项选择验证小扩展的接入成本。
+要让 Mod 作者自己维护一组升级，至少需要读出游戏中的真实状态、离线改选、解释为什么受阻、跑生产计算、验证实际设备，以及在卸载脚本后重开旧工程。只把配方名翻译成另一份配方名，做不到其中好几项。现在 [Py 接入目录](../example/extensions/py-turd) 包含伴随 Mod、外部 Lua 编译器、清单、打包脚本和使用说明。Rust 里没有 Py 升级名分派，两个前端也没有 TURD 专属窗口。另一个独立的[齿轮许可扩展](../example/extensions/recipe-permit)用相同协议，通过一项选择验证小扩展的接入成本。
 
 **适用范围是指定势力中新放置的设备、静态生产系数和显式试算。** 现有工程要切换规则副本时，请先保存一份工程副本。失效设备和禁用配方给出诊断，不会无提示改写。对照地图、真实玩家存档和计算器工程分开管理。没有改玩家存档、安装 Mod 到玩家目录或重置用户科技。将这两个 Mod 加入自己的游戏时，应先复制原存档。PyPostProcessing 本身可能在 Mod 组合变化时重建科技。
 
@@ -15,7 +15,7 @@
 1. **保留游戏事实。** 游戏里的导出桥管理势力、存档标签、原型上下文、来源清单、翻译请求和输出。各伴随 Mod 返回自己的原生数据。Py 的选项并不对应 182 个可从原型表直接读出的科技。脚本先询问 [Py 公开的计算器接口](https://github.com/pyanodon/pyalienlife/blob/f8a059b9f64a3f9b41ab76538fa41be807bcfc06/scripts/turd/turd.lua#L805-L996) 以展开延迟生成的效果，再核对 Wiki 接口给出的升级、主科技、已选项、未选常量、机器映射、模块和真实配方启用位。直接复制某一个接口的返回值会丢信息。
 2. **解释并改选。** 用户在本机显式安装受信任的清单。每轮预览由本地 Lua 从原始采集和当前值重新生成可搜索的选择、说明、阻止原因和最终效果。组合时检查来源、复合键、重复声明和互相矛盾的规则。来自文件的脚本不自动执行。编辑表单由 Rust、Svelte、原生客户端及 MCP 共用。复杂地图或任意脚本绘图仍需其他协议。
 3. **冻结并复现。** 宿主重编并核对预览版本，发布独立的数据上下文。工程仍使用已有的上下文绑定、撤销和异步失效检查。编译器撤下后仍能读冻结结果。重新编辑要求原始数据和对应版本的脚本。重放时核对输入记录、脚本、选择与最终规则的指纹，拒绝重复键和不一致内容。指纹用于检测误配，不能鉴定来源。安装和撤下编译器不改变旧的计算结果。
-4. **保持热路径为 Rust。** 在加载阶段解析规则，展开、可达性、候选筛选、快速报价和蓝图处理共享原生数据。隐藏塔走实际接收器与配方限制。Lua 不在变量枚举、定价或 LP 循环中。外部 Mod 不能通过这个接口改变 LP 目标或注入任意求解器回调。新增可以表达为这些规则的升级只需改两侧 Lua。真正新的物理语义仍应有可校验的 Rust 实现，或明确拒绝。
+4. **保持热路径为 Rust。** 在加载阶段解析规则，展开、可达性、候选筛选、快速报价和物料分析共享原生数据。隐藏塔走实际接收器与配方限制。Lua 不在变量枚举、定价或 LP 循环中。外部 Mod 不能通过这个接口改变 LP 目标或注入任意求解器回调。新增可以表达为这些规则的升级只需改两侧 Lua。真正新的物理语义仍应有可校验的 Rust 实现，或明确拒绝。
 
 ## 3. 实机找出的反例
 
@@ -55,7 +55,7 @@
 
 各行的目标不同，不能据这些数给升级排名。每个测试使用指定里程碑缩小到 2 至 3 个配方和 3 至 4 种机器，只有普通品质。全枚举和列生成共用物理展开，能检查候选选择与定价，不能单独证明共同的物理系数正确。另有大槽位、通道和功率限制测试。没有对整个 Py 工厂的全组合求最优。
 
-从[三座受控工厂](../crates/metatorio-blueprint/tests/real_turd.rs)生成蓝图，在计算器端验证布局和编解码。游戏实际导入蓝图，核对 23 个对象的幽灵、位置、朝向，复活后检查建造物、最终设备、配方、品质和隐藏塔。另一项发电机放置探针对同一份蓝图分别获得 `generator-1` 和 `generator-1-turd`。生产测试预热后直接向设备投料，停用机械臂，隔离运输瓶颈。芯片测试临时允许一项普通科技配方，用后恢复。
+2026-12-30，[实机探针](../tests/factorio/turd/cycles.lua)直接放置三台机器，由游戏完成设备替换和隐藏信标处理。单独的发电机探针仍对同一份游戏蓝图分别获得 `generator-1` 和 `generator-1-turd`。预热后直接供能、投料并测量库存和产量，隔离运输瓶颈。芯片测试临时允许一项普通科技配方，用后恢复。[工厂和宇宙工厂对照](../tests/factorio/turd_trace.py)用相同的物料要求核对计算器结果。
 
 | 实际线路 | 稳定测量窗口 | 投入与产出 | 实测供能 |
 |---|---:|---|---|
@@ -67,7 +67,7 @@
 
 ## 5. 哪些问题必须改 Rust
 
-- 规则版本 1 只能表达少量替换和最终基础属性。版本 2 补充许可与禁止、设备替换、脚本专用物品、按接收器计算的隐藏效果、频道及免疫等通用事实。蓝图检查也读取相同语义。旧版仍可导入。
+- 规则版本 1 只能表达少量替换和最终基础属性。版本 2 补充许可与禁止、设备替换、脚本专用物品、按接收器计算的隐藏效果、频道及免疫等通用事实。旧版仍可导入。
 - 原先缺少燃料发电机。沿用已有发电机机制和物品燃料流，补齐接收类别、输入功率、输出上限、品质与污染。另用隔离设备测到普通品质输出 120 kW、热值输入 60 kW，稀有品质 192 / 96 kW。封顶和污染另测。
 - 在允许一般剩余的模型中，花费带残余物的燃料却不安排接收设备，就能直接取得残余物。一件残余物的反例成本会从正确的 814.4144 降为 800。对这类燃料供给行要求精确平衡，并在列生成中保留必要的消耗方向。普通物料的剩余策略维持原状。见 `eac3dc82`。
 - Py 苔藓农场有 60 个槽。旧枚举只试到 24 时，产量上界从 1.28 降到了 0.512。只补单种插件的满槽端点仍会漏解。后续已移除 16、24 和 1024 的截断，支持混装流式枚举和等效代表。另一项[实测](../crates/metatorio-runtime/tests/column_gen_bench/moss.rs)中，kmauts 的 200 个槽与四种插件对应 `C(204,4) = 70,058,751` 种物理装填，含空槽。禁用 200 个 mk04 的行后仍须找到 199 个 mk04 和 1 个 mk03 的最优混装。验证使用列生成和报价分页，未一次构造七千万个 LP 列。机器候选上限、偏好、可用塔与品质选择仍影响候选集合。 新采集的报价簿测试中，普通工厂使用 61,760 列，宇宙工厂使用 72,473 列。另测带预算的两种规划、前沿和禁用最快装填后的窗口。
@@ -92,7 +92,7 @@ $env:CMAKE_GENERATOR = "Ninja"
 cargo build --release --locked -p metatorio-headless
 $cli = (Resolve-Path target/release/metatorio-headless.exe).Path
 python -B example/extensions/py-turd/package.py target/kit --zip
-python -B tests/factorio/turd.py --headless $cli --factorio $game --mods $mods --work target/py-run --derived target/py-forces --package target/kit
+python -B tests/factorio/turd.py --headless $cli --factorio $game --mods $mods --work target/py-run --derived target/py-forces --package target/kit --cycles
 $out = (Resolve-Path target/py-run/write-data/script-output).Path
 python -B tests/factorio/turd_scenarios.py --headless $cli --existing $out --package target/kit
 python -B tests/factorio/turd_host.py --headless $cli --existing $out --package target/kit
@@ -100,9 +100,7 @@ $env:METATORIO_TURD_DUMPS = (Resolve-Path target/py-forces).Path
 $env:METATORIO_TURD_BASE = Join-Path $out data-raw-dump.json
 cargo test --release --locked -p metatorio-runtime --test real_turd -- --ignored --nocapture --test-threads=1
 cargo test --locked -p metatorio-runtime --test column_gen_bench moss:: -- --include-ignored
-$env:METATORIO_TURD_BLUEPRINT_OUT = Join-Path $PWD target/py-prints
-cargo test --locked -p metatorio-blueprint --test real_turd -- --ignored
-python -B tests/factorio/turd.py --headless $cli --factorio $game --mods $mods --work target/py-build --package target/kit --blueprints target/py-prints --cycles
+python -B tests/factorio/turd_trace.py --headless $cli --existing $out
 ```
 
 换另一组新目录并加 `--paired-frequencies` 复查频道组合。真实桌面附加测试在 Windows 配置 Playwright 后设置 `METATORIO_HEADLESS` 和 `METATORIO_TURD_OUTPUT` 为上述程序及 `$out`，单独执行 `pnpm --dir metatorio-app test:desktop`。请勿并行运行使用相同 SvelteKit 生成目录的开发服务器。对求解语义的测试刻意留在脚本宿主之外，运行时只需冻结副本。

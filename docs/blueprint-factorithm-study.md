@@ -1,5 +1,7 @@
 # Factorithm 的蓝图和实机对照
 
+> 这份对照记录使用[退役前的生成器和输入](Metatorio-2.0-Blueprint.md)。实测结果仅适用于当时的版本。
+
 本次研究使用 [Factorithm v0.2.0-beta.4](https://github.com/komonad/factorithm/tree/2d8d068ebdc5e810cb15082ebe178ff77bd5182d)。它在[联合规划器说明](https://github.com/komonad/factorithm/blob/2d8d068ebdc5e810cb15082ebe178ff77bd5182d/docs/network.md#L64)里引用了 Metatorio 的[多地生产模型](universe-factory.md)。那段引用讨论“地表和物料”共同确定一条守恒约束，运输同时改变两地的收支。下文另行考察它的实体布局和验证方法。
 
 ## 先复现公开成品
@@ -18,7 +20,7 @@
 
 ## 等配置的 32 组需求
 
-从[原版布局矩阵](blueprint-vanilla-floorplan-matrix.json)导出每组已求解的目标、外部原料和配方。以 Factorithm 的 [green-circuits 配置](https://github.com/komonad/factorithm/blob/2d8d068ebdc5e810cb15082ebe178ff77bd5182d/examples/green-circuits.json)为起点，把每秒目标乘 60 填入 `per_min`，指定同一批原料和机器。两侧均为普通品质组装机 2、无插件、无信标、蓝带、快速和加长机械臂、中型电线杆。使用 `objective=area`、`minimum_input_belts=true`、`seed=49`、`attempts=11`。这轮对照取 `generate` 的首选成品，不用实测反馈反选。
+从[原版布局矩阵](https://github.com/cyx2015s/metatorio-calc/blob/037f7fc96f998c8e1b9b466b14f345dabe5be878/docs/blueprint-vanilla-floorplan-matrix.json)导出每组已求解的目标、外部原料和配方。以 Factorithm 的 [green-circuits 配置](https://github.com/komonad/factorithm/blob/2d8d068ebdc5e810cb15082ebe178ff77bd5182d/examples/green-circuits.json)为起点，把每秒目标乘 60 填入 `per_min`，指定同一批原料和机器。两侧均为普通品质组装机 2、无插件、无信标、蓝带、快速和加长机械臂、中型电线杆。使用 `objective=area`、`minimum_input_belts=true`、`seed=49`、`attempts=11`。这轮对照取 `generate` 的首选成品，不用实测反馈反选。
 
 从导出的实体核对配方集合、设备及供需。两边共 137 个物品带口，外加 3 个流体口。有 20 组各配方的机器台数不同，另列统计。对齐接口时按实体与接口表之间的整体坐标偏移匹配全部测试设备，并逐一核对输入过滤器。只替换 Editor Extensions 的源、汇和电源，逐实体断言保留的生产部分未变。面积按所有生产实体的最小外接矩形重算，包括分流、汇流、供电和控制电路。外部沙盒设施不计入。
 

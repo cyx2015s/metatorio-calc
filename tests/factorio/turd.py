@@ -1,7 +1,7 @@
 """Exercise all Py AlienLife 3.1.9 TURD choices on a disposable Factorio map.
 
-python tests/factorio/turd.py --headless CLI --factorio GAME --mods MODS [--work NEW]
-python tests/factorio/turd.py --headless CLI --existing SCRIPT_OUTPUT [--package DIR] [--derived NEW]
+python tests/factorio/turd.py --headless CLI --factorio GAME --mods MODS [--work NEW] [--cycles]
+python tests/factorio/turd.py --headless CLI --existing SCRIPT_OUTPUT [--cycles] [--package DIR] [--derived NEW]
 
 Both modes compare compiled rules with actual per-force observations. Optionally
 use --derived in either mode to materialize the 11 supported dumps for Rust tests.
@@ -9,6 +9,7 @@ The game, mod ZIPs and headless executable must already be installed or built.
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -38,6 +39,23 @@ PATHS = ("path1", "path2", "path3", "path4", "extra-drones")
 CASES = (*PATHS, "unresearched", "unselected", "latent", "reset",
          "conflict-nc", "conflict-respiratory", "conflict-late")
 
+# One full-load machine per line on path1. Use whole batches so a bonus
+# craft and fractional fuel consumption can be measured independently.
+LINES = (
+    # Speed 2, 15 s recipe, 1 kW from a 1.2 MJ egg.
+    dict(recipe="sea-sponge-sprouts", place="bio-reactor-mk01", machine="advanced-bio-reactor-mk01-turd1",
+         ingredient="sea-sponge", product="sea-sponge-sprouts", seconds=120, consumed=16, produced=32,
+         fuel="xeno-egg", fuel_per_second=1/1200, speed=2),
+    dict(recipe="aeroorgan-buffed", machine="slaughterhouse-mk01",
+         ingredient="guts-numal", product="aeroorgan", seconds=120, consumed=3, produced=9,
+         watts=300_000 + 10_000, speed=1),
+    # Booster grants 10% productivity and +2000% active power. Drain is unchanged.
+    dict(recipe="format-neuromorphic-chip", machine="data-array", unlock="neuro-electronics-mk02",
+         ingredient="empty-neuromorphic-chip", product="neuromorphic-chip", seconds=100, consumed=10, produced=11,
+         watts=21 * 1_200_000 + 40_000, speed=1, productivity=.1, consumption=20,
+         beacons=[dict(name="hidden-beacon-turd", module="booster-module", count=1)]),
+)
+
 
 def profile(cli, dump, *args, reject=False):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("METATORIO_")}
@@ -51,27 +69,6 @@ def profile(cli, dump, *args, reject=False):
     if run.returncode:
         raise RuntimeError(run.stderr.decode("utf-8", "replace")[-2400:])
     return json.loads(run.stdout)
-
-
-def add_blueprints(driver, folder, cycles=False):
-    """Only the test mod reads these three artifacts, as inert JSON."""
-    folder = folder.resolve(strict=True)
-    rows = json.loads((folder / "manifest.json").read_bytes())
-    assert len(rows) == 3
-    for row in rows:
-        path = (folder / row["file"]).resolve(strict=True)
-        assert path.parent == folder and path.suffix == ".txt" and row["force"] == "path1"
-        row["blueprint"] = path.read_text(encoding="ascii").strip()
-    data = json.dumps(rows, ensure_ascii=False)
-    assert "]==]" not in data
-    (driver.parent / "blueprint_data.lua").write_text(f"return [==[{data}]==]", encoding="utf-8")
-    text = driver.read_text(encoding="utf-8")
-    token = "local check_blueprints = false"
-    assert text.count(token) == 1
-    if cycles:
-        assert text.count("local cycles = nil") == 1
-        text = text.replace("local cycles = nil", 'local cycles = require("cycles")')
-    driver.write_text(text.replace(token, 'local check_blueprints = require("blueprints")'), encoding="utf-8")
 
 
 def capture(args):
@@ -90,18 +87,17 @@ def capture(args):
     base = fingerprint(args.headless, lab.dump)
     driver = lab.mods / "metatorio-turd-test_0.1.0/control.lua"
     text = driver.read_text(encoding="utf-8")
-    assert text.count("LOCAL_DUMP_ID") == 1
-    driver.write_text(text.replace("LOCAL_DUMP_ID", base), encoding="utf-8")
-    if args.blueprints:
-        add_blueprints(driver, args.blueprints, args.cycles)
-    lab.simulate(7600 if args.cycles else 8)
+    # Send only the experiment setup. Py performs any substitutions and
+    # installs its own effects. Expected outcomes stay outside the game.
+    lines = [dict(place=line.get("place", line["machine"]), recipe=line["recipe"], seconds=line["seconds"],
+                  **{k: line[k] for k in ("fuel", "unlock") if k in line}) for line in LINES]
+    setup = json.dumps(lines) if args.cycles else ""
+    assert text.count("LOCAL_DUMP_ID") == text.count("LOCAL_CYCLE_LINES") == 1 and "]==]" not in setup
+    driver.write_text(text.replace("LOCAL_DUMP_ID", base).replace("LOCAL_CYCLE_LINES", setup), encoding="utf-8")
+    lab.simulate(400 + 60 * max(line["seconds"] for line in lines) if args.cycles else 8)
     sample = json.loads((lab.output / "turd/oracle.json").read_bytes())
     assert sample["interference"]["future"] is not args.paired_frequencies
-    if args.blueprints:
-        assert "blueprints" in sample
-    if args.cycles:
-        check_oracle(sample)
-        assert (lab.output / "turd/cycles.json").is_file()
+    assert (lab.output / "turd/cycles.json").is_file() == args.cycles
     return lab.output, base
 
 
@@ -342,13 +338,6 @@ def check_oracle(oracle):
     assert "interference" in oracle and "blueprint_ghosts" in oracle, "Regenerate the game capture"
     assert oracle["translations"] == 60 + 2 * 182
     check_interference(oracle["interference"])
-    if "blueprints" in oracle:
-        report = oracle["blueprints"]
-        assert set(report["cases"]) == {"sea-sponge-sprouts", "aeroorgan-buffed", "format-neuromorphic-chip"}
-        for name, case in report["cases"].items():
-            assert case["passed"], (name, case.get("error"))
-        assert report["passed"]
-        print("All three exported blueprints built and checked in game")
     assert oracle["blueprint_ghosts"] == {
         "unselected": ["generator-1"], "path1": ["generator-1-turd"]
     }, oracle["blueprint_ghosts"]
@@ -424,15 +413,39 @@ end
     assert len(ids) == 2
 
 
+def check_cycles(data):
+    assert data.get("force") == "path1", "Regenerate the path1 measurements with --factorio and --cycles"
+    assert set(data["cases"]) == {line["recipe"] for line in LINES}
+    for line in LINES:
+        name, seconds = line["recipe"], line["seconds"]
+        case = data["cases"][name]
+        for key in ("machine", "ingredient", "product"):
+            assert case[key] == line[key], (name, key, case)
+        a, b = case["before"], case["after"]
+        ticks = b["tick"] - a["tick"]
+        assert ticks == seconds * 60, (name, ticks)
+        for point in (a, b):
+            assert point["beacons"] == line.get("beacons", {}), (name, point)
+            for effect in ("speed", "productivity", "consumption"):
+                assert math.isclose(point[effect], line.get(effect, 0)), (name, effect, point)
+        assert b["consumed"] - a["consumed"] == line["consumed"], (name, case)
+        assert b["produced"] - a["produced"] == b["collected"] - a["collected"] == line["produced"], (name, case)
+        # Allow two simulation ticks of phase and meter rounding.
+        tolerance = 2 / ticks
+        for progress in ("progress", "bonus"):
+            assert abs(b[progress] - a[progress]) <= tolerance * line["consumed"], (name, progress, case)
+        if "fuel" in line:
+            assert a["fuel"] == b["fuel"] == line["fuel"], (name, case)
+            rate = (a["remaining"] - b["remaining"]) / case["fuel_value"] / seconds
+            key = "fuel_per_second"
+        else:
+            rate = (b["joules"] - a["joules"] + a["buffer"] - b["buffer"]) / seconds
+            key = "watts"
+        assert abs(rate / line[key] - 1) <= tolerance, (name, key, rate, line[key])
+        print(f"{name} produced {b['collected'] - a['collected']} in {ticks} ticks, {key}={rate:.8g}")
+
+
 def verify(cli, output, base, derived, compiler=COMPILER):
-    meter = output / "turd/cycles.json"
-    if meter.exists():
-        cycles = json.loads(meter.read_bytes())
-        assert set(cycles["cases"]) == {"sea-sponge-sprouts", "aeroorgan-buffed", "format-neuromorphic-chip"}
-        for name, case in cycles["cases"].items():
-            assert case["passed"], (name, case)
-            print(f"{name} produced {case['produced']} in {case['ticks']} ticks")
-        assert cycles["passed"]
     dump, captures = output / "data-raw-dump.json", output / "turd"
     oracle = json.loads((captures / "oracle.json").read_bytes())
     check_oracle(oracle)
@@ -489,8 +502,7 @@ def main():
     mode.add_argument("--existing", type=Path, help="Read-only script-output containing the dump and turd/")
     parser.add_argument("--mods", type=Path, help="Read only the listed versioned ZIPs from this directory")
     parser.add_argument("--package", type=Path, help="Use the installed compiler and both companion ZIPs from package.py")
-    parser.add_argument("--blueprints", type=Path, help="Test artifacts from METATORIO_TURD_BLUEPRINT_OUT in game")
-    parser.add_argument("--cycles", action="store_true", help="Also power the three machines for complete batches")
+    parser.add_argument("--cycles", action="store_true", help="Measure or replay three powered path1 production lines")
     parser.add_argument("--work", type=Path, help="New game sandbox directory (default: unique under target/)")
     parser.add_argument("--paired-frequencies", action="store_true",
                         help="Test future-beacons=false with an isolated settings fixture")
@@ -499,25 +511,28 @@ def main():
     args = parser.parse_args()
     if args.factorio and not args.mods:
         parser.error("--factorio requires --mods")
-    if args.cycles and not args.blueprints:
-        parser.error("--cycles requires --blueprints")
-    if args.existing and (args.mods or args.work or args.paired_frequencies or args.blueprints):
-        parser.error("--mods, --work, --blueprints and --paired-frequencies are only for a new game")
+    if args.existing and (args.mods or args.work or args.paired_frequencies):
+        parser.error("--mods, --work and --paired-frequencies are only for a new game")
     if args.work and args.derived and args.work.resolve().is_relative_to(args.derived.resolve()):
         parser.error("--derived must not be the game sandbox or one of its parents")
     args.headless = args.headless.resolve(strict=True)
     protected = ([args.existing.resolve(strict=True)] if args.existing else
                  [args.mods.resolve(strict=True), args.factorio.resolve(strict=True).parents[2]])
-    protected.extend(p.resolve(strict=True) for p in (args.package, args.blueprints) if p)
+    if args.package:
+        protected.append(args.package.resolve(strict=True))
     for path in (args.work, args.derived):
         if path and (path.exists() or path.is_symlink() or
                      any(path.resolve().is_relative_to(p) for p in protected)):
             parser.error(f"Choose a fresh path outside the source directories: {path}")
     if args.existing:
         output = args.existing.resolve(strict=True)
+        if args.cycles and not (output / "turd/cycles.json").is_file():
+            parser.error("No cycle measurements in this capture. Run --factorio with --cycles first.")
         base = fingerprint(args.headless, output / "data-raw-dump.json")
     else:
         output, base = capture(args)
+    if args.cycles:
+        check_cycles(json.loads((output / "turd/cycles.json").read_bytes()))
     if args.derived:
         args.derived.mkdir(parents=True, exist_ok=False)
     verify(args.headless, output, base, args.derived, args.package / "profile.json" if args.package else COMPILER)
