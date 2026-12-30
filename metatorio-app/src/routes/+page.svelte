@@ -19,7 +19,7 @@
   import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
   import { isUnexplainedInfeasibility } from "$lib/diagnostic";
   import { createPlanningInputs } from "$lib/planning-inputs.svelte";
-  import type { MechanicScope } from "$lib/runtime/mechanic-commands";
+  import type { ScopeAddress } from "$lib/runtime/scope";
   import PlanningStart from "$lib/ui/PlanningStart.svelte";
   import MechanicWorkspace from "$lib/ui/MechanicWorkspace.svelte";
   import FactorySidebar from "$lib/ui/FactorySidebar.svelte";
@@ -148,7 +148,7 @@
     const { scope } = actions.commands;
     suggestions = {
       flow, scope,
-      location: location ?? (scope.kind === "universe" ? runtime.universeAddLocation : undefined),
+      location: location ?? (scope.target.universe != null ? runtime.universeAddLocation : undefined),
       owner: runtime.settingsOwner,
       expected: runtime.captureEdit(scope.project),
       contextId: runtime.effectiveContextId,
@@ -241,8 +241,6 @@
   let mechanics = $derived(factory?.mechanics ?? []);
   let targets = $derived(factory?.targets ?? []);
   let targetExpressions = $derived(factory?.target_expressions ?? []);
-  let mechanicProjectId = $derived(project?.id ?? null);
-  let mechanicFactoryId = $derived(factory?.id ?? null);
   const isUniverse = $derived(!!universe);
   const hasGoals = $derived(targets.length + targetExpressions.length + (factory?.budgets?.length ?? 0) > 0);
   const solveError = $derived(runtime.solveError);
@@ -251,14 +249,10 @@
   let targetsOpen = $state(true);
   let inputsOpen = $state(true);
   let actions = $derived(
-    mechanicProjectId !== null && mechanicFactoryId !== null
+    runtime.selectedAddress
       ? createMechanicActions(
           runtime,
-          {
-            project: mechanicProjectId,
-            factory: mechanicFactoryId,
-            ...(isUniverse ? { kind: "universe" as const } : {}),
-          },
+          runtime.selectedAddress,
           {
             select: (request) => (selector = request),
             confirm: (request) => {
@@ -694,7 +688,7 @@
     });
   }
 
-  async function revealInput(scope: MechanicScope, id: number) {
+  async function revealInput(scope: ScopeAddress, id: number) {
     if (actions?.commands.scope !== scope || hasOpenModal()) return;
     showFactoryInputs();
     inputsOpen = true;
@@ -1103,7 +1097,7 @@
   </div>
 {/snippet}
 
-{#snippet strictControls(owner: MechanicScope, source: boolean, sink: boolean)}
+{#snippet strictControls(owner: ScopeAddress, source: boolean, sink: boolean)}
   {#key runtime.settingsOwner}
     <label class="check">
       <input
@@ -1140,7 +1134,6 @@
   <!-- ══ 应用栏 ══ -->
   <AppTopBar
     {project}
-    {factory}
     projectContext={runtime.effectiveContext}
     {projectUnsaved}
     onGuide={() => { replay = true; setGuide(true); }}

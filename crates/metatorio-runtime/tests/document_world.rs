@@ -680,10 +680,7 @@ fn inheriting_a_project_setting_updates_inputs_without_stealing_focus() {
     for action in [HistoryAction::Undo, HistoryAction::Redo] {
         let r = s.dispatch(AppMessage::History(action)).unwrap();
         let focus = r.history.focus.unwrap();
-        assert_eq!(
-            (focus.project, focus.factory, focus.universe),
-            (Some(P), None, None)
-        );
+        assert_eq!((focus.project, focus.target), (P, None));
         for scope in [HERE, THERE] {
             assert_eq!(
                 s.read_scope(P, scope).map(|r| r.solve_version()),

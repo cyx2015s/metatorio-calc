@@ -115,7 +115,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
 
   const result = await page.evaluate(async () => {
     const s=window.__pages, r=s.runtime;
-    const local = {project:1,factory:2}, scope = {...local,kind:'universe'};
+    const local = {project:1,target:{factory:2}}, scope = {project:1,target:{universe:2}};
     const row = i => r.document.projects[0].universes[0].mechanics[i];
     const read = i => r.loadMechanicPreview(scope,row(i));
     const first = async i => (await read(i)).flows[0];

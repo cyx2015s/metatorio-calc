@@ -2333,16 +2333,14 @@ export type HistoryFocus = HistoryFocus_Serialize | HistoryFocus_Deserialize;
 
 /**  撤销/重做后前端应聚焦的对象。 */
 export type HistoryFocus_Deserialize = {
-	universe?: UniverseId | null,
-	project?: ProjectId | null,
-	factory?: FactoryId | null,
+	project: ProjectId,
+	target?: AnalysisScope | null,
 };
 
 /**  撤销/重做后前端应聚焦的对象。 */
 export type HistoryFocus_Serialize = {
-	universe?: UniverseId,
-	project: ProjectId | null,
-	factory: FactoryId | null,
+	project: ProjectId,
+	target?: AnalysisScope,
 };
 
 /**  撤销/重做可用性（随每次 DispatchResult 回传）。 */

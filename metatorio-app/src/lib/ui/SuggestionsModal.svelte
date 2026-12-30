@@ -1,6 +1,6 @@
 <script module lang="ts">
   import type { DualVar, Location, Suggestion } from "$lib/runtime/types";
-  import type { MechanicScope } from "$lib/runtime/mechanic-commands";
+  import type { ScopeAddress } from "$lib/runtime/scope";
 
   import type { EditGuard, runtime as Store } from "$lib/runtime/store.svelte";
   export type SuggestionsState = {
@@ -9,7 +9,7 @@
     contextId: string;
     flow: DualVar;
     location?: Location;
-    scope: MechanicScope;
+    scope: ScopeAddress;
   };
 </script>
 
@@ -189,7 +189,7 @@
                   {@const { ordinal, candidate, selection, label, named, details, unavailable } = row}
                   {@const added = addedItems.has(ordinal)}
                   {@const pending = pendingItem === ordinal}
-                  {@const issue = placementIssue(candidate.preset.kind, suggestions.scope.kind === "universe", suggestions.location)}
+                  {@const issue = placementIssue(candidate.preset.kind, suggestions.scope.target.universe != null, suggestions.location)}
                   <div class="prefs-item">
                     {#if selection}
                       <HoverIcon type={iconTypeForKind(selection.catalog)} detailKind={selection.catalog}

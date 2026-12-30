@@ -466,7 +466,7 @@ async function regressions(browser, url) {
     await r.redo();
     const redo = [!rows()[0].enabled, r.history.can_undo];
     const pending = s.delay('dispatch');
-    const commands = r.mechanicCommands({project:1, factory:2});
+    const commands = r.mechanicCommands({project:1, target:{factory:2}});
     const older = commands.setMechanicEnabled(2, false);
     // A rejected command never reaches the delayed response. Surface the
     // rejection instead of waiting for a signal that can no longer arrive.
@@ -489,12 +489,12 @@ async function regressions(browser, url) {
     const external = [r.revision === s.revision, !rows()[3].enabled, !rows()[4].enabled,
       rows()[0] !== before[0], rows().at(-1) === before.at(-1)];
     const doc = r.document, cursor = s.revision, mark = s.stats.length;
-    const target = {project:1, factory:2}, solve = r.analysisVersion(target);
+    const owner = {project:1, target:{factory:2}}, solve = r.analysisVersion(owner);
     s.note();
     await r.refresh();
     const note = [r.document === doc, r.revision === s.revision,
       r.history.undo_label === 'session-note', r.captureEdit(1).revision === cursor + 1,
-      solve != null && r.analysisVersion(target) === solve,
+      solve != null && r.analysisVersion(owner) === solve,
       s.stats[mark]?.kind === 'revision-only', s.stats[mark]?.base === cursor,
       !s.stats.slice(mark).some(request => request.kind === 'full')];
     return {retry, identity, undo, redo, ack, external, note};
@@ -882,7 +882,7 @@ async function gameRaces(browser, url) {
     const owner = r.settingsOwner, prototype = r.prototypeKey, node = r.flowRevision;
     await r.ensureAccessibility();
     const previous = r.accessibility;
-    const version = r.analysisVersion({project:1, factory:7, kind:'universe'});
+    const version = r.analysisVersion({project:1, target:{universe:7}});
     const slow = s.delay('sync_document');
     const result = s.emit('solve-result', {session:s.session, revision:s.revision, project:1, universe:7,
       report:{context_generation:4}, status:{status:'solved', cost:999, mechanics:[], flows:[]}});
@@ -896,7 +896,7 @@ async function gameRaces(browser, url) {
     const access = r.accessibility;
     return [r.solve === null, !r.isSolvingCurrent, owner !== r.settingsOwner,
       prototype !== r.prototypeKey, node !== r.flowRevision, previous != null && access != null && previous !== access,
-      version !== r.analysisVersion({project:1, factory:7, kind:'universe'})];
+      version !== r.analysisVersion({project:1, target:{universe:7}})];
   });
   assert.deepEqual(swapped, [true,true,true,true,true,true,true]);
   const history = await page.evaluate(async () => {
@@ -1032,7 +1032,7 @@ async function scalarEdits(browser, url) {
   const {page, close} = await open(browser, url, 8, null, true);
   const result = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const price = penalty => r.setExternalInputPenalty(71, penalty, {project:1, factory:7, kind:'universe'});
+    const price = penalty => r.setExternalInputPenalty(71, penalty, {project:1, target:{universe:7}});
     await r.selectUniverse(7);
     const before = r.document.projects[0], old = r.selectedUniverse;
     const wait = s.delay('solve_scope');
@@ -1069,7 +1069,7 @@ async function scalarEdits(browser, url) {
     try {
       s.force(null);
       const start = s.stats.length;
-      await r.setExternalInputPenalty(71, 7, {project:1, factory:7, kind:'universe'});
+      await r.setExternalInputPenalty(71, 7, {project:1, target:{universe:7}});
       s.edit(0, !s.rows[0].enabled);
       await r.refresh();
       s.addTarget(s.revision, 'Heat');
@@ -1098,7 +1098,7 @@ async function universePlanning(browser, url) {
   const {page, close} = await open(browser, url, 8, null, true);
   const results = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
-    const owner = {project:1, factory:7, kind:'universe'};
+    const owner = {project:1, target:{universe:7}};
     const start = async (reject, beforeEffects = false) => {
       if (reject) s.rejectNextSolve();
       const gate = s.delay('dispatch', beforeEffects);
@@ -1171,7 +1171,7 @@ async function universeEdits(browser, url) {
   const state = await page.evaluate(async () => {
     const {runtime:r} = window.__syncProbe, s = window.__server;
     const move = input => r.dispatchUniverse(1, 7, {table:{'external-input':{reorder:{input,position:1}}}});
-    const strict = value => r.setStrictSource(value, {project:1, factory:7, kind:'universe'});
+    const strict = value => r.setStrictSource(value, {project:1, target:{universe:7}});
     const result = () => [r.solve?.status.cost, r.isSolvingCurrent];
     // First visit. Reordering distinct sources commits a document revision
     // but neither changes the numerical generation nor requests another LP.
@@ -1263,7 +1263,7 @@ async function universeEdits(browser, url) {
     // Even a caller outside the menu cannot silently upgrade its stale guard.
     const rejected = await page.evaluate(async ({kind,before}) => {
       const r = window.__syncProbe.runtime;
-      const commands = r.mechanicCommands({project:1, factory:7, kind:'universe'}, before);
+      const commands = r.mechanicCommands({project:1, target:{universe:7}}, before);
       return commands.addMechanic({ kind, fields:[{select:{role:'item',value:{id:'iron-plate',quality:'normal'}}}] },
         {kind:'planet',name:'fulgora'}).then(() => false, () => true);
     }, {kind,before});
@@ -1328,7 +1328,7 @@ async function sharedQuality(browser, url) {
     const r = window.__syncProbe.runtime, p = r.selectedProject;
     const local = p.factories[0], located = p.universes[0];
     const read = async (kind, owner, peer) => {
-      const request = r.previewRequest({project:p.id, kind, factory:owner.id});
+      const request = r.previewRequest({project:p.id, target:{[kind]:owner.id}});
       const id = owner.mechanics[0].id;
       const rows = [[0,id], [0,peer.mechanics[0].id], [owner.mechanics.length,id], [0,id]];
       const values = await window.__TAURI_INTERNALS__.invoke('mechanic_preview_batch', {request, rows});

@@ -54,8 +54,8 @@ async function checkEditing(browser,url) {
     return {
       inputs:editor.document.projects[0].universes[0].external_inputs,
       revision:editor.captureEdit(1).revision,diagnostic:editor.lastDiagnostic?.code??null,
-      localSolve:editor.analysisVersion({project:1,factory:2}).since,
-      universeSolve:editor.analysisVersion({project:1,factory:7,kind:'universe'}).since,
+      localSolve:editor.analysisVersion({project:1,target:{factory:2}}).since,
+      universeSolve:editor.analysisVersion({project:1,target:{universe:7}}).since,
       history:editor.history,
     };
   });
@@ -164,7 +164,7 @@ async function checkEditing(browser,url) {
   for (const ordered of [[...allInputs].reverse(),allInputs]) {
     await page.evaluate(async ids=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      await runtime.reorderExternalInputs(ids,{project:1,factory:7,kind:'universe'});
+      await runtime.reorderExternalInputs(ids,{project:1,target:{universe:7}});
     },ordered.map(row=>row.id));
     assert.deepEqual(await readInputs(),ordered);
   }
@@ -191,7 +191,7 @@ async function checkMechanicMenus(page) {
     rows:window.editor.selectedScope.mechanics,
     guard:window.editor.captureEdit(1),
     history:window.editor.history,
-    generation:window.editor.analysisVersion({project:1,factory:8,kind:'universe'}).since,
+    generation:window.editor.analysisVersion({project:1,target:{universe:8}}).since,
   }));
   const writes=()=>page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='dispatch').map(c=>c.args));
   // A second editor enables the row and undoes that exact write before

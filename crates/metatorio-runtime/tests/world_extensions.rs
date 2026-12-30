@@ -159,7 +159,7 @@ fn session_history_omits_focus_but_document_removals_keep_the_affected_project()
         for step in [HistoryAction::Undo, HistoryAction::Redo] {
             let result = s.dispatch(AppMessage::History(step)).unwrap();
             assert!(result.changed);
-            assert_eq!(result.history.focus.unwrap().project, Some(P));
+            assert_eq!(result.history.focus.unwrap().project, P);
         }
     }
 }

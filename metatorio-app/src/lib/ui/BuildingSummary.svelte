@@ -6,7 +6,7 @@
   import { locationLabel } from "$lib/mechanics/located";
   import { mechanicKindLabels } from "$lib/mechanics/presentation";
   import type { DualVar, TimeScale } from "$lib/runtime/types";
-  import type { MechanicScope } from "$lib/runtime/mechanic-commands";
+  import type { ScopeAddress } from "$lib/runtime/scope";
   import {
     aggregateBomBucket, bomQuantity, groupEntriesByLocation,
     type ActiveMechanic, type BomBucket, type BomModuleRow, type BomTransportRow,
@@ -17,7 +17,7 @@
 
   let { activeEntries, scope, energy, timeScale }: {
     activeEntries: readonly ActiveMechanic[];
-    scope: MechanicScope;
+    scope: ScopeAddress;
     energy: EnergySummary;
     timeScale: TimeScale;
   } = $props();
@@ -25,7 +25,7 @@
   let groupByLocation = $state(false);
   let preview = $state.raw<ReturnType<typeof summarizePreviews> | null>(null);
 
-  const universeMode = $derived(scope.kind === "universe");
+  const universeMode = $derived(scope.target.universe != null);
   const environmentKey = $derived(runtime.mechanicEnvironmentKey(scope));
 
   // 一次行预览同时给出功率、蓄电器配平和实际启用的插件。

@@ -172,7 +172,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   // factory masks this setting, so its physical preview must be reusable.
   const signatures = () => page.evaluate(async () => {
     const r = window.probe.runtime;
-    const scopes = [{ project: 1, factory: 2 }, { project: 1, factory: 3 }, { project: 1, factory: 9, kind: 'universe' }];
+    const scopes = [{ factory: 2 }, { factory: 3 }, { universe: 9 }].map(target => ({ project: 1, target }));
     const row = r.selectedScope.mechanics[0];
     await r.loadMechanicPreview(scopes[0], row);
     return {

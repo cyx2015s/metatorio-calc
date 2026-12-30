@@ -95,8 +95,8 @@
   let handledFocusSeq = 0;
   let unfilterAttemptSeq = 0;
   const document = $derived(runtime.projectFor(actions.commands.scope));
-  const factoryDocument = $derived(actions.commands.scope.kind === "universe" ? null : document?.factories.find(f => f.id === factory));
-  const universeDocument = $derived(actions.commands.scope.kind === 'universe' ? document?.universes?.find(u => u.id === factory) : null);
+  const factoryDocument = $derived(actions.commands.scope.target.universe != null ? null : document?.factories.find(f => f.id === factory));
+  const universeDocument = $derived(actions.commands.scope.target.universe != null ? document?.universes?.find(u => u.id === factory) : null);
   let locatedSources = $state<import('$lib/runtime/types').LocatedDualVar[]>([]);
   const sourceKey = $derived(universeDocument ? runtime.universeSourceKey(project, factory) : '');
   $effect(() => {

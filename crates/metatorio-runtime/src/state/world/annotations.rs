@@ -178,9 +178,8 @@ impl RuntimeState {
         }
         edit.protect_note(row, owner);
         edit.focus = Some(HistoryFocus {
-            project: Some(project_id),
-            factory: w.get::<FactoryId>(owner).copied(),
-            universe: w.get::<UniverseId>(owner).copied(),
+            project: project_id,
+            target: Some(scope_key(w, owner)),
         });
         edit.commit(Outcome::meta(project_id), "编辑设备行标记")
     }

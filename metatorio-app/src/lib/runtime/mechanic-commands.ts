@@ -1,9 +1,10 @@
 import type { Selector } from "../mechanics/editor";
 import { reorderIds } from '../reorder.ts';
-import type { AnalysisScope, LaunchChoice, NewMechanic_Deserialize as NewMechanic, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
+import { captureScope, scopeMessage, type ScopeAddress } from "./scope.ts";
+import type { LaunchChoice, NewMechanic_Deserialize as NewMechanic, ProcessKey, TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
 import type {
-  AppMessage, DispatchResult, FactoryDocument, FactoryId, Location, MechanicAction,
-  MechanicId, ModuleAction, ProjectId, ScopeAction, UniverseDocument,
+  AppMessage, DispatchResult, FactoryDocument, Location, MechanicAction,
+  MechanicId, ModuleAction, ScopeAction, UniverseDocument,
 } from './types';
 
 type MechanicDocument = FactoryDocument | UniverseDocument;
@@ -18,16 +19,6 @@ export function prototypeSelection(field: ReferenceField, id: string, quality = 
   return { select };
 }
 
-export interface MechanicScope { readonly project: ProjectId; readonly factory: FactoryId; readonly kind?: "universe" }
-
-export function scopeTarget({ factory, kind }: MechanicScope): AnalysisScope {
-  return kind === "universe" ? { universe: factory } : { factory };
-}
-
-export function scopeMessage(scope: MechanicScope, action: ScopeAction): AppMessage {
-  return { scope: "edit", action: { project: scope.project, target: scopeTarget(scope), action } };
-}
-
 export interface FieldChange {
   readonly message: AppMessage;
   watchSource(): () => boolean;
@@ -36,17 +27,17 @@ export interface FieldChange {
 
 export interface MechanicCommandHost {
   send(message: AppMessage): Promise<DispatchResult>;
-  getFactory(scope: MechanicScope): MechanicDocument | null;
+  getFactory(scope: ScopeAddress): MechanicDocument | null;
   universeAddLocation(): Location;
 }
 
 /** All mechanism writes bind their destination once, independently of UI selection. */
 export class MechanicCommands {
-  readonly scope: MechanicScope;
+  readonly scope: ScopeAddress;
   private readonly host: MechanicCommandHost;
-  constructor(host: MechanicCommandHost, scope: MechanicScope) {
+  constructor(host: MechanicCommandHost, scope: ScopeAddress) {
     this.host = host;
-    this.scope = Object.freeze({...scope});
+    this.scope = captureScope(scope);
   }
 
   private async dispatch(message: AppMessage): Promise<DispatchResult> {
@@ -67,7 +58,7 @@ export class MechanicCommands {
   }
 
   async addMechanic(mechanic: NewMechanic, location?: Location): Promise<MechanicId | undefined> {
-    const destination = this.scope.kind === "universe"
+    const destination = this.scope.target.universe != null
       ? { location: location ?? this.host.universeAddLocation() } : {};
     const result = await this.send({ "add-mechanic": { ...destination, mechanic } });
     return result.created.mechanics[0];

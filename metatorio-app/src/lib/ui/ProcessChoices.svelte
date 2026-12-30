@@ -10,14 +10,14 @@
   import { processPage } from "$lib/runtime/client";
   import ProcessAxis from "./ProcessAxis.svelte";
   import CatalogPages, { type Position } from "./CatalogPages.svelte";
-  import type { MechanicScope } from "$lib/runtime/mechanic-commands";
+  import type { ScopeAddress } from "$lib/runtime/scope";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type { MechanicActions } from "$lib/mechanics/actions";
   import type { MechanicEntry } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
   import ProcessPreview from "./ProcessPreview.svelte";
 
-  let { scope, entry, create, close }: { scope: MechanicScope; close: () => void } & (
+  let { scope, entry, create, close }: { scope: ScopeAddress; close: () => void } & (
     {entry: MechanicEntry; create?: never} | {entry?: never; create: ReturnType<MechanicActions["beginProcess"]>}
   ) = $props();
 
@@ -31,7 +31,7 @@
   }));
   const active = $derived(runtime.settingsOwner === session.owner && entry?.id === session.id
     && create === session.create
-    && (scope.kind !== "universe" || locationKey(entry?.location ?? create?.replacing?.entry.location ?? runtime.universeAddLocation) === locationKey(session.location))
+    && (scope.target.universe == null || locationKey(entry?.location ?? create?.replacing?.entry.location ?? runtime.universeAddLocation) === locationKey(session.location))
     && runtime.prototypeKey === session.generation && runtime.catalogIndex === session.catalog);
   $effect(() => {
     if (!active) close();

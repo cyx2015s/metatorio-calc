@@ -151,12 +151,17 @@ impl Editor {
     }
 
     pub(crate) fn follow(&mut self, focus: HistoryFocus, state: &View) {
-        let Some(project) = focus.project else { return };
-        let scope = focus
-            .universe
-            .map(|id| Scope::new(project, id))
-            .or_else(|| focus.factory.map(|id| Scope::new(project, id)))
-            .or_else(|| state.first_in(project));
+        let HistoryFocus { project, target } = focus;
+        let scope = match target {
+            Some(id) => Some(Scope::new(project, id)),
+            None if self
+                .scope
+                .is_some_and(|s| s.project == project && s.rows(state).is_some()) =>
+            {
+                return;
+            }
+            None => state.first_in(project),
+        };
         if let Some(s) = scope
             && Some(s) != self.scope
             && s.rows(state).is_some()

@@ -882,10 +882,9 @@ pub struct HistoryStatus {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HistoryFocus {
+    pub project: ProjectId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub universe: Option<crate::UniverseId>,
-    pub project: Option<ProjectId>,
-    pub factory: Option<FactoryId>,
+    pub target: Option<AnalysisScope>,
 }
 
 /// 一步编辑的动作标签（供撤销/重做菜单显示）。
@@ -1550,7 +1549,7 @@ mod tests {
             .unwrap();
         let undone = state.undo().unwrap();
         assert_eq!(
-            undone.history.focus.and_then(|focus| focus.project),
+            undone.history.focus.map(|focus| focus.project),
             Some(project)
         );
     }
@@ -1660,7 +1659,7 @@ mod tests {
         let undone = state.undo().unwrap();
         assert_eq!(state.project_rows().len(), 1);
         assert_eq!(
-            undone.history.focus.and_then(|focus| focus.project),
+            undone.history.focus.map(|focus| focus.project),
             Some(project)
         );
     }

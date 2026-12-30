@@ -8,7 +8,7 @@
   import { richTextPlain } from "../../rich-text";
   import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
-  import { scopeMessage, scopeTarget, type MechanicScope } from "../../runtime/mechanic-commands";
+  import { scopeMessage } from "../../runtime/scope";
   import { inspectionValue } from "../../runtime/project-settings";
   import type {
     AnalysisProgress, AnalysisReport_Serialize as Report, AnalysisRequest_Deserialize as Request,
@@ -110,9 +110,7 @@
   const inspections = $derived(runtime.inspectionCatalog.flatMap(control => [
     control.field, inspectionValue(control, project.inspection_settings, selected.inspection_settings),
   ]));
-  const owner = $derived<MechanicScope>({
-    project: project.id, factory: selected.id, kind: universe ? "universe" : undefined,
-  });
+  const owner = $derived(runtime.selectedAddress!);
   const version = $derived(runtime.analysisVersion(owner));
   const game = $derived.by(() => {
     void runtime.prototypeKey;
@@ -286,7 +284,7 @@
     const id = crypto.randomUUID();
     const request: Request = {
       project: project.id,
-      scope: scopeTarget(owner),
+      scope: owner.target,
       candidates,
       query: mode === "frontier" ? { frontier: { x, y, budgets, budget, tolerance } } : quotes ? "recipe-quotes" : "recipe-loss",
     };

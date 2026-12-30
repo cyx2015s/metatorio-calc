@@ -134,7 +134,7 @@
     if (!factorySolved || project == null || factory == null) return "";
     void runtime.publicationVersion;
     const { session, context_generation } = runtime.captureEdit(project);
-    const version = runtime.analysisVersion({ project, factory });
+    const version = runtime.analysisVersion({ project, target: {factory} });
     return JSON.stringify([session, project, factory, context_generation, version?.since, solve?.revision]);
   });
 
@@ -528,13 +528,11 @@
           onZoneCountChange={(count) => (clusterZoneCount = count)}
         />
       </div>
-    {:else if currentTab === "bom" && canShowBom && solve}
+    {:else if currentTab === "bom" && canShowBom && solve && runtime.selectedAddress}
       <div class="tab-body">
         <BuildingSummary
           {activeEntries}
-          scope={"universe" in solve
-            ? { project: solve.project, factory: solve.universe, kind: "universe" }
-            : { project: solve.project, factory: solve.factory }}
+          scope={runtime.selectedAddress}
           {energy}
           {timeScale}
         />

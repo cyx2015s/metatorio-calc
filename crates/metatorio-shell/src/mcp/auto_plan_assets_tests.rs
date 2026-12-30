@@ -637,8 +637,8 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
         .await
         .unwrap();
     assert_eq!(
-        undo.history.focus.unwrap().factory,
-        Some(metatorio_runtime::FactoryId(2))
+        undo.history.focus.unwrap().target,
+        Some(metatorio_runtime::FactoryId(2).into())
     );
     let restored = crate::app::sync_document(&mcp.host, Some(delta.revision))
         .await

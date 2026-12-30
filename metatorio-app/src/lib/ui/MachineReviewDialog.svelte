@@ -16,9 +16,7 @@
   // A dialog belongs to the exact selection at open, including A → B → A.
   // Sibling edits may advance the document revision without changing these inputs.
   const { project, target, label } = untrack(() => owner);
-  const scope = target.universe != null
-    ? { project, factory: target.universe, kind: "universe" as const }
-    : { project, factory: target.factory };
+  const scope = { project, target };
   let path = $state<string | null>(null);
   const game = $derived.by(() => {
     void runtime.prototypeKey;

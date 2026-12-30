@@ -216,11 +216,11 @@ fn unchanged_effective_values_only_move_in_the_document() {
             }));
             if result.revision > 2 {
                 let focus = result.history.focus.unwrap();
-                assert_eq!(focus.project, Some(P));
+                assert_eq!(focus.project, P);
                 if matches!(result.revision, 3 | 6) {
-                    assert_eq!(focus.universe, Some(U));
+                    assert_eq!(focus.target, Some(U.into()));
                 } else {
-                    assert_eq!(focus.factory, Some(F));
+                    assert_eq!(focus.target, Some(F.into()));
                 }
             }
             assert_eq!(commands(&result), [false, false], "{case:?}");

@@ -7,9 +7,10 @@
   import { relaunch } from "@tauri-apps/plugin-process";
   import { nativeGames } from "$lib/runtime/games.svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { isSelectedScope } from "$lib/runtime/scope";
+  import { scopeKey } from "$lib/runtime/solve-versions";
   import type {
     ContextInfo,
-    FactoryDocument,
     ProjectDocument,
   } from "$lib/runtime/types";
   import { contextSummary } from "$lib/ui/GameDataModal.svelte";
@@ -22,7 +23,6 @@
 
   let {
     project,
-    factory,
     projectContext,
     projectUnsaved = false,
     leftCollapsed = false,
@@ -50,7 +50,6 @@
     onSaveProjectAs,
   }: {
     project: ProjectDocument | null;
-    factory: FactoryDocument | null;
     projectContext: ContextInfo | null;
     projectUnsaved?: boolean;
     leftCollapsed?: boolean;
@@ -87,10 +86,15 @@
   let menuAnchor = $state<HTMLElement>();
   let factoryMenu = $state<HTMLDivElement>();
   let menuLeft = $state(0);
-  const currentTab = $derived<FactoryTab | null>(factory && project ? {
-    scope: { project: project.id, factory: factory.id, kind: runtime.selectedUniverseId != null ? "universe" : undefined },
-    name: factory.name,
-  } : null);
+  const tabs = $derived.by((): FactoryTab[] => {
+    if (!project) return [];
+    const {id, factories, universes} = project;
+    return [
+      ...factories.map(({id: factory, name}) => ({name, scope: {project: id, target: {factory}}})),
+      ...(universes ?? []).map(({id: universe, name}) => ({name, scope: {project: id, target: {universe}}})),
+    ];
+  });
+  const currentTab = $derived(tabs.find(tab => isSelectedScope(tab.scope, runtime)) ?? null);
   // Use the available width of this group. Project names, zoom and the
   // other tool groups also affect how much space is left for the tabs.
   const compactActions = $derived(barWidth < 234);
@@ -112,7 +116,7 @@
 
   function confirmRemove(tab: FactoryTarget) {
     closeMenus();
-    const name = tab.scope.kind === "universe" ? "宇宙工厂" : "工厂";
+    const name = tab.scope.target.universe != null ? "宇宙工厂" : "工厂";
     onRequestConfirm({
       message: `确定删除${name}「${tab.name}」？`,
       confirmLabel: "删除",
@@ -125,10 +129,8 @@
   let factoryTabWidth = $state(0);
   const useFactoryPicker = $derived(factoryTabWidth > factorySpace);
 
-  function selectFactoryTab(value: string) {
-    const [kind, id] = value.split(":");
-    if (kind === "universe") runtime.selectUniverse(Number(id)).catch(() => {});
-    else runtime.selectFactory(Number(id)).catch(() => {});
+  function selectFactoryTab(tab: FactoryTab | null) {
+    if (tab) runtime.selectScope(tab.scope);
   }
 
   let appMenuOpen = $state(false);
@@ -325,43 +327,27 @@
       <!-- 保留完整的标签行用于测量，空间不足时改用下拉框。 -->
       <div class="factory-switch" bind:clientWidth={factorySpace}>
         <div class="factory-tabs" class:measuring={useFactoryPicker} bind:clientWidth={factoryTabWidth}>
-          {#each project.factories as item (item.id)}
+          {#each tabs as tab (scopeKey(tab.scope.project, tab.scope.target))}
+            {@const universe = tab.scope.target.universe != null}
+            {@const active = tab === currentTab}
             <button
-              class="ftab"
-              class:active={item.id === runtime.selectedFactory?.id}
-              title={item.id === runtime.selectedFactory?.id ? `当前工厂：${item.name}` : `切换到工厂：${item.name}`}
-              oncontextmenu={(event) => openFactoryMenu(event, {
-                name: item.name, scope: { project: projectId, factory: item.id },
-              }, true)}
-              onclick={() => runtime.selectFactory(item.id).catch(() => {})}
-            >{item.name}</button>
-          {/each}
-          {#each project.universes ?? [] as item (item.id)}
-            <button
-              class="ftab universe"
-              class:active={item.id === runtime.selectedUniverseId}
-              title={item.id === runtime.selectedUniverseId ? `当前宇宙工厂：${item.name}` : `切换到宇宙工厂：${item.name}`}
-              oncontextmenu={(event) => openFactoryMenu(event, {
-                name: item.name, scope: { project: projectId, factory: item.id, kind: "universe" },
-              }, true)}
-              onclick={() => runtime.selectUniverse(item.id).catch(() => {})}
-            >{item.name}</button>
+              class="ftab" class:universe class:active
+              title={`${active ? "当前" : "切换到"}${universe ? "宇宙工厂" : "工厂"}：${tab.name}`}
+              oncontextmenu={(event) => openFactoryMenu(event, tab, true)}
+              onclick={() => selectFactoryTab(tab)}
+            >{tab.name}</button>
           {/each}
         </div>
         {#if useFactoryPicker}
           <select
             class="factory-picker"
             aria-label="切换工厂"
-            title={factory ? "当前工厂：" + factory.name : "切换工厂"}
-            value={runtime.selectedUniverseId != null ? "universe:" + runtime.selectedUniverseId : "factory:" + factory?.id}
+            title={currentTab ? "当前工厂：" + currentTab.name : "切换工厂"}
+            bind:value={() => currentTab, selectFactoryTab}
             oncontextmenu={(event) => openFactoryMenu(event, currentTab, true)}
-            onchange={(event) => selectFactoryTab(event.currentTarget.value)}
           >
-            {#each project.factories as item (item.id)}
-              <option value={"factory:" + item.id}>{item.name}</option>
-            {/each}
-            {#each project.universes ?? [] as item (item.id)}
-              <option value={"universe:" + item.id}>宇宙 · {item.name}</option>
+            {#each tabs as tab (scopeKey(tab.scope.project, tab.scope.target))}
+              <option value={tab}>{tab.scope.target.universe != null ? "宇宙 · " : ""}{tab.name}</option>
             {/each}
           </select>
         {/if}
@@ -394,10 +380,10 @@
       {#if !compactActions}
         <div class="factory-add">{@render shortcuts()}</div>
       {/if}
-      {#if factory || compactActions}
+      {#if currentTab || compactActions}
         <div class="menu-wrap">
           <button class="icon-btn factory-more" data-guide={compactActions ? "more" : undefined}
-            title={factory ? `工厂操作 · ${factory.name}（也可右键工厂标签）` : "更多工厂操作"}
+            title={currentTab ? `工厂操作 · ${currentTab.name}（也可右键工厂标签）` : "更多工厂操作"}
             aria-label="工厂操作" aria-expanded={factoryMenuOpen}
             onclick={(event) => openFactoryMenu(event, currentTab)}>⋯</button>
           {#if factoryMenuOpen}
@@ -409,7 +395,7 @@
               {/if}
               {#if factoryTarget && factoryTarget.scope.project === projectId}
                 {@const tab = factoryTarget}
-                {@const noun = tab.scope.kind === "universe" ? "宇宙工厂" : "工厂"}
+                {@const noun = tab.scope.target.universe != null ? "宇宙工厂" : "工厂"}
                 <div class="menu-label" title={tab.name}>{tab.name}</div>
                 <button onclick={() => { closeMenus(); onRenameFactory(tab); }}>重命名{noun}…</button>
                 <button onclick={() => { closeMenus(); runtime.cloneScope(tab.scope, tab.expected).catch(() => {}); }}>克隆{noun}</button>

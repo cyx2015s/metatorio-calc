@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import { isSelectedScope } from "$lib/runtime/scope";
   // 插件配置编辑器（复刻旧 egui ModuleConfigEditor）：
   // - 机器插件槽：已填槽图标（点击更换，右键 / × 移除）+ 空槽（点击添加），
   //   展示当前品质的实际槽数。整组配置由后端统一校验和提交。
@@ -88,8 +89,7 @@
     const expected = input ? editGuard(input, scope.project) : runtime.captureEdit(scope.project);
     const commands = runtime.mechanicCommands(scope, expected);
     const id = entry.id, key = machineKey;
-    const active = () => mounted && key === machineKey && scope.project === runtime.selectedProjectId
-      && scope.factory === (scope.kind === "universe" ? runtime.selectedUniverseId : runtime.selectedFactoryId);
+    const active = () => mounted && key === machineKey && isSelectedScope(scope, runtime);
     return { expected, active, send: (action: ModuleAction) => commands.moduleMessage(id, action) };
   }
 

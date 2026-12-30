@@ -12,17 +12,22 @@ const recipePreset = () => ({
   kind:'recipe', fields:[{select:{role:'recipe',value:{id:'iron-plate',quality:'normal'}}}],
 });
 
-function fixture() {
+function fixture(kind = 'factory') {
   const first = {mechanics: [
     {id: 1, mechanic: {type: 'recipe'}},
     {id: 2, mechanic: {type: 'mining'}},
     {id: 3, mechanic: {type: 'tile-dispose'}},
   ]};
   const second = {mechanics: [{id: 1, mechanic: {type: 'boiler'}}]};
-  const factories = new Map([['10:20', first], ['11:20', second]]);
+  const tables = {
+    10: {factory: {20: first}, universe: {20: structuredClone(first)}},
+    11: {factory: {20: second}},
+  };
   const messages = [];
   const host = {
-    getFactory: ({project, factory}) => factories.get(`${project}:${factory}`) ?? null,
+    getFactory: ({project, target}) => 'factory' in target
+      ? tables[project]?.factory?.[target.factory] ?? null
+      : tables[project]?.universe?.[target.universe] ?? null,
     async send(message) {
       messages.push(message);
       const action = message.action.action;
@@ -30,8 +35,8 @@ function fixture() {
       return {created:{mechanics:added ? [42] : []}};
     },
   };
-  const scope = {project: 10, factory: 20};
-  return {first, factories, messages, host, scope, commands: new MechanicCommands(host, scope)};
+  const scope = {project: 10, target: {[kind]: 20}};
+  return {first: tables[10][kind][20], tables, messages, host, scope, commands: new MechanicCommands(host, scope)};
 }
 
 test('the captured scope does not follow later selection or caller mutation', async () => {
@@ -49,7 +54,7 @@ test('the captured scope does not follow later selection or caller mutation', as
 test('a trial creates no write and commits its exact original message once requested', async () => {
   const {commands, scope, messages} = fixture();
   const proposed = commands.prototypeEdit(1, selector('recipe'), 'iron-plate', 'rare');
-  scope.factory = 33;
+  scope.target.factory = 33;
   assert.equal(messages.length, 0);
   await proposed.apply();
   assert.equal(messages[0], proposed.message);
@@ -60,8 +65,7 @@ test('a trial creates no write and commits its exact original message once reque
 });
 
 test('a trial belongs to one published row including its universe location', () => {
-  const {first, host, messages} = fixture();
-  const commands = new MechanicCommands(host, {project: 10, factory: 20, kind: 'universe'});
+  const {first, commands, messages} = fixture('universe');
   const row = first.mechanics[0] = {...first.mechanics[0], location: {kind:'planet', name:'nauvis'}};
   const unchanged = commands.prototypeEdit(1, selector('machine'), 'assembler').watchSource();
   first.mechanics.reverse();
@@ -100,7 +104,7 @@ test('one guarded list write per gesture, including a merged group permutation',
 
 test('accepting a suggestion uses its typed selection and original location in the insertion', async () => {
   const {commands, scope, host, messages} = fixture();
-  const universe = new MechanicCommands(host, {...scope, kind: 'universe'});
+  const universe = new MechanicCommands(host, {project: scope.project, target: {universe: 20}});
   host.universeAddLocation = () => { throw new Error('location must already be bound'); };
   const initial = {select:{role:'resource',value:'iron-ore'}};
   const location = {kind: 'planet', name: 'fulgora'};
@@ -117,8 +121,8 @@ test('accepting a suggestion uses its typed selection and original location in t
 });
 
 test('deleted factory cannot redirect an old editor callback to another factory', async () => {
-  const {commands, factories, messages} = fixture();
-  factories.delete('10:20');
+  const {commands, tables, messages} = fixture();
+  delete tables[10].factory[20];
   await assert.rejects(commands.cloneMechanic(1), /目标工厂已不存在/);
   await assert.rejects(commands.addMechanic(recipePreset()), /目标工厂已不存在/);
   assert.equal(messages.length, 0);
@@ -162,14 +166,13 @@ test('fusion edits preserve the device, fuel, temperature and inherited neighbou
 });
 
 test('temperatures do not need a type lookup and resolve one captured scope per write', async () => {
-  const {scope, host, messages} = fixture();
+  const {commands, scope, host, messages} = fixture('universe');
   let resolutions = 0;
   host.getFactory = () => {
     resolutions++;
     return {get mechanics() { throw new Error('temperature must not scan the document'); }};
   };
-  const commands = new MechanicCommands(host, {...scope, kind: 'universe'});
-  scope.factory = 42;
+  scope.target.universe = 42;
   const edits = [{input: 4000000}, {output: 250}, {fuel: null}, {heat: 5000.01}];
   for (const edit of edits) await commands.setTemperature(1, edit);
   assert.equal(resolutions, edits.length);
@@ -217,7 +220,7 @@ test('field commands do not scan the document or wrap null, zero and launch pres
 });
 
 test('universe lists retain their operations while local and orbital cargo share the item edit', async () => {
-  const {scope, host, messages} = fixture();
+  const {commands, host, messages} = fixture('universe');
   host.getFactory = () => ({
     mechanics: [
       {id: 1, location: {kind: 'space'}, mechanic: {type:'item-launch'}},
@@ -227,7 +230,6 @@ test('universe lists retain their operations while local and orbital cargo share
     get targets() { throw new Error('unrelated targets projected'); },
   });
   host.universeAddLocation = () => ({kind: 'space'});
-  const commands = new MechanicCommands(host, {...scope, kind: 'universe'});
   const field = {select:{role:'machine',value:{id:'steam-engine',quality:'rare'}}};
   assert.equal(await commands.addMechanic({kind: 'generator', fields:[field]}), 42);
   await commands.cloneMechanic(1);
@@ -264,8 +266,7 @@ test('a process selection is one keyed edit, with no separately supplied device 
   const initial = { select:{role:'process',value:selected} };
   const location = { kind:'planet', name:'nauvis' };
   for (const kind of ['factory', 'universe']) {
-    const { host, scope, messages } = fixture();
-    const commands = new MechanicCommands(host, {...scope, kind});
+    const { commands, messages } = fixture(kind);
     const id = await commands.addMechanic({kind: 'process', fields:[initial]}, location);
     const mechanic = {kind:'process', fields:[initial]};
     assert.deepEqual(messages[0], {scope:'edit', action:{
@@ -281,7 +282,7 @@ test('a process selection is one keyed edit, with no separately supplied device 
 
 test('replacement uses the insertion template but never reads a new cargo destination', async () => {
   const {commands, scope, host, messages} = fixture();
-  const universe = new MechanicCommands(host, {...scope, kind: 'universe'});
+  const universe = new MechanicCommands(host, {project: scope.project, target: {universe: 20}});
   host.universeAddLocation = () => { throw new Error('the row owns its location'); };
   const cargo = {kind:'orbital-drop',fields:[{select:{role:'item',value:{id:'gear',quality:'rare'}}}]};
   const process = {kind:'process',fields:[{select:{role:'process',value:{provider:'third',revision:3,id:'left'}}}]};

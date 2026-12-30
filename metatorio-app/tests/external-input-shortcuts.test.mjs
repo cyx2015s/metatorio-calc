@@ -5,10 +5,11 @@ import { createExternalInputShortcuts, DISABLED_RESOURCE_PENALTY, displayedCost,
 
 const free = [{flow: 'Electricity', penalty: 0}, {flow: 'Heat', penalty: 0}];
 
-function harness(inputs = []) {
+function harness(inputs = [], kind = 'factory') {
   const factory = {external_inputs: structuredClone(inputs)}, calls = [];
+  const scope = {project: 1, target: {[kind]: 2}};
   const host = {
-    getFactory: scope => scope.project === 1 && scope.factory === 2 ? factory : null,
+    getFactory: ({project, target}) => project === 1 && target[kind] === 2 ? factory : null,
     async send(message) {
       calls.push(message);
       const {prices} = message.action.action.table['external-input']['set-prices'];
@@ -19,7 +20,7 @@ function harness(inputs = []) {
       }
     },
   };
-  return {factory, calls, host, commands: createExternalInputShortcuts(host, {project: 1, factory: 2})};
+  return {factory, calls, host, scope, commands: createExternalInputShortcuts(host, scope)};
 }
 
 test('free energy adds exact zero-cost power and heat once', async () => {
@@ -52,9 +53,8 @@ test('unrestricted heat is one external source, heat grades and ordered fuel cat
 
 test('a universe price change is atomic, guarded and bound to exactly one location', async () => {
   const location = {kind: 'planet', name: 'nauvis'}, elsewhere = {kind: 'space'};
-  const h = harness(free.map((input, id) => ({...input, location: elsewhere, id})));
-  const scope = {project: 1, factory: 2, kind: 'universe'};
-  const commands = createExternalInputShortcuts(h.host, scope);
+  const h = harness(free.map((input, id) => ({...input, location: elsewhere, id})), 'universe');
+  const {commands} = h;
   const guard = {project: 1, revision: 9, session: 'test', context_generation: 1};
   h.host.send = async (message, expected) => { h.calls.push(message); assert.equal(expected, guard); };
   assert.equal(commands.hasFreeEnergy(elsewhere), true);
@@ -93,13 +93,13 @@ test('resource suppression uses a finite internal cost and exact quality/tempera
 });
 
 test('shortcuts keep the original scope across asynchronous UI selection changes', async () => {
-  const h = harness(), scope = {project: 1, factory: 2};
-  const commands = createExternalInputShortcuts(h.host, scope);
-  const send = h.host.send;
-  h.host.send = async message => { await send(message); scope.factory = 999; };
+  const {commands, scope, host, calls} = harness();
+  const send = host.send;
+  host.send = async message => { await send(message); scope.target.factory = 999; };
   await commands.addFreeEnergy();
-  assert.equal(scope.factory, 999);
-  assert.ok(h.calls.every(call => call.action.project === 1 && call.action.factory === 2));
+  assert.equal(scope.target.factory, 999);
+  await commands.setCost('Electricity', 5);
+  assert.deepEqual(calls.map(({action}) => [action.project, action.factory]), [[1, 2], [1, 2]]);
 });
 
 test('failed dispatch or removed factory stops further writes', async () => {
@@ -117,7 +117,7 @@ test('flow commands encode every supplied location exactly once and preserve sca
     {flow:at(fluid, planet), coefficient:-1}, {flow:at('Heat', space), coefficient:2},
   ]}}});
   for (const kind of ['factory','universe']) {
-    const scope = {project:4, factory:9, ...(kind === 'universe' ? {kind} : {})};
+    const scope = {project:4, target:{[kind]:9}};
     const expected = (flow, location) => kind === 'factory' ? flow : {location, flow};
     assert.deepEqual(tableMessage(scope, add), {
       scope:kind, action:{project:4, [kind]:9, action:{table:add(expected)}},
@@ -127,7 +127,7 @@ test('flow commands encode every supplied location exactly once and preserve sca
       scope:kind, action:{project:4, [kind]:9, action:{table:amount}},
     });
   }
-  assert.throws(() => tableMessage({project:4,factory:9,kind:'universe'}, at => ({
+  assert.throws(() => tableMessage({project:4,target:{universe:9}}, at => ({
     'external-input':{add:{flow:at('Heat'),penalty:0}},
   })), /地点/);
 });

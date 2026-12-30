@@ -243,7 +243,7 @@ impl Edit<'_> {
         }
         if !inherited.is_empty() {
             // Capture focus before publishing inherited versions to readers.
-            self.focus = Some(self.world.focus(&self.state.world, self.rev));
+            self.focus = self.world.focus(&self.state.world, self.rev);
             for id in inherited {
                 self.world.w.insert(id, Changed(self.rev));
             }

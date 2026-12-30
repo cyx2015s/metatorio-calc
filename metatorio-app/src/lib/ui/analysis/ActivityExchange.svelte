@@ -30,7 +30,7 @@
     return project == null ? null : runtime.captureEdit(project).context_generation;
   });
   const version = $derived(project != null && target?.factory != null
-    ? runtime.analysisVersion({ project, factory: target.factory }) : null);
+    ? runtime.analysisVersion({ project, target }) : null);
   const owner = $derived(project != null && target?.factory != null && version
     ? { project, factory: target.factory, context, game, version } : null);
   const blocked = $derived(!context ? "请先载入当前项目的游戏数据。"

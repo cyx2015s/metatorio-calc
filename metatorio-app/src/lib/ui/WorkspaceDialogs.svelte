@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { MechanicScope } from "$lib/runtime/mechanic-commands";
+  import type { ScopeAddress } from "$lib/runtime/scope";
   import type { EditGuard } from "$lib/runtime/store.svelte.ts";
   export { backdropKeydown } from "$lib/ui/modal-backdrop";
 
@@ -11,7 +11,7 @@
     danger?: boolean;
     expected?: EditGuard;
     trial?: {
-      scope: MechanicScope;
+      scope: ScopeAddress;
       template: import("$lib/runtime/bindings").NewMechanic_Deserialize;
       location?: import("$lib/runtime/types").Location;
     };
@@ -22,7 +22,7 @@
     name: string;
   };
 
-  export type FactoryTab = { scope: MechanicScope; name: string };
+  export type FactoryTab = { scope: ScopeAddress; name: string };
   export type FactoryTarget = FactoryTab & { expected: EditGuard };
   export type NewFactoryState = { kind: "factory" | "universe"; expected: EditGuard };
   export type RenameTargetState =
@@ -236,7 +236,7 @@
 {#if renameTarget}
   <div class="backdrop" role="button" tabindex="0" {...renameTargetBackdrop}>
     <div class="mini-modal">
-      <div class="mini-title">{renameTarget.kind === "project" ? "重命名项目" : renameTarget.scope.kind === "universe" ? "重命名宇宙工厂" : "重命名工厂"}</div>
+      <div class="mini-title">{renameTarget.kind === "project" ? "重命名项目" : renameTarget.scope.target.universe != null ? "重命名宇宙工厂" : "重命名工厂"}</div>
       <input
         use:autoSelect
         bind:value={renameTargetName}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scopeKey } from "$lib/runtime/solve-versions";
   import TargetAmount from './TargetAmount.svelte';
   import { rateUnit } from '$lib/target-rate';
   import { reorderIds } from '$lib/reorder';
@@ -27,6 +28,7 @@
     onSuggest?: (flow: DualVar, location?: Location) => void;
   } = $props();
   const scope = $derived(inputs.scope);
+  const key = $derived(scopeKey(scope.project, scope.target));
   let expressionsOpen=$state(false), rows=$state<FlowTarget[]>([]);
   $effect(() => { rows=targets; });
   let exprRows=$state<TargetExpression[]>([]);
@@ -105,7 +107,7 @@
     </span>
   </button>
   {#if targetsOpen}
-    <div class="rows" use:dndzone={{items:rows,type:`targets-${scope.kind ?? 'factory'}-${scope.factory}`,flipDurationMs:120}}
+    <div class="rows" use:dndzone={{items:rows,type:`targets-${key}`,flipDurationMs:120}}
       onconsider={e => { if (targetDrag.consider(e.detail.info, targets)) rows = e.detail.items; }}
       onfinalize={e => targetDrag.finalize(e.detail.info, targets, expected => {
         rows = e.detail.items;
@@ -136,7 +138,7 @@
     </span>
   </button>
   {#if expressionsOpen}
-    <div use:dndzone={{items:exprRows,type:`expressions-${scope.kind??'factory'}-${scope.factory}`,flipDurationMs:120}}
+    <div use:dndzone={{items:exprRows,type:`expressions-${key}`,flipDurationMs:120}}
       onconsider={e => { if (expressionDrag.consider(e.detail.info, expressions)) exprRows = e.detail.items; }}
       onfinalize={e => expressionDrag.finalize(e.detail.info, expressions, expected => {
         exprRows = e.detail.items;

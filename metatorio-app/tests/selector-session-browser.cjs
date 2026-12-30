@@ -91,20 +91,24 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
         {id:18,enabled:true,mechanic:{type:'fusion-generator',machine,input:null}},
       );
       const guard = {session: 'browser', revision: 0, context_generation: 0};
+      const owner = {project: 1, target: {factory: 2}};
+      let selected = owner.target;
       const host = {
-        document, selectedProjectId: 1, selectedFactoryId: 2, effectiveContextId: 'test',
+        document, selectedProjectId: owner.project, effectiveContextId: 'test',
+        get selectedFactoryId() { return selected.factory ?? null; },
+        get selectedUniverseId() { return selected.universe ?? null; },
         captureEdit: project => ({...guard, project}),
-        previewRequest: ({project, factory}) => ({...guard, project, scope:{factory}}),
-        mechanicFactory: ({project, factory}) => document.projects.find(p=>p.id===project)?.factories.find(f=>f.id===factory) ?? null,
+        previewRequest: ({project, target}) => ({...guard, project, scope:target}),
+        mechanicFactory: ({project, target}) => document.projects.find(p=>p.id===project)?.factories.find(f=>f.id===target.factory) ?? null,
         localizedName: (_kind, name) => name,
         mechanicCommands(scope) {
           return new MechanicCommands({
             send: async message => { messages.push(message); },
-            getFactory: ({project, factory}) => document.projects.find(p => p.id === project)?.factories.find(f => f.id === factory) ?? null,
+            getFactory: this.mechanicFactory,
           }, scope);
         },
       };
-      const actions = createMechanicActions(host, {project: 1, factory: 2}, {
+      const actions = createMechanicActions(host, owner, {
         select: request => requests.push(request), notice: text => notices.push(text),
       });
       await actions.pick(15, 'tile');
@@ -112,9 +116,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const processPickers = requests.length;
       await actions.pick(16, 'tile');
       const dispose = requests.at(-1);
-      host.selectedFactoryId = 999;
+      selected = {factory: 999};
       await dispose.onSelect('lava', 'normal');
-      host.selectedFactoryId = 2;
+      selected = owner.target;
       const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
       let release, reject, addressed;
       ipc.invoke = (command, args) => {
@@ -139,12 +143,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       };
       try {
         for (const id of devices) for (const invalidate of [
-          () => { host.selectedFactoryId = 999; },
+          () => { selected = {factory: 999}; },
+          () => { selected = {universe: 2}; },
           () => { guard.revision++; },
           () => { guard.context_generation++; }, // Same context ID, new data.
           () => { guard.session += '-reopened'; },
         ]) {
-          host.selectedFactoryId = 2;
+          selected = owner.target;
           await choose(id, invalidate);
         }
         await choose(7, () => { guard.context_generation++; }, 'retired generator options');

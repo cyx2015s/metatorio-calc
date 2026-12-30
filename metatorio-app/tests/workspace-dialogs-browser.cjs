@@ -62,7 +62,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
       const { message, expected } = args, created = {};
       if (message.scope === 'history' && ['undo','redo'].includes(message.action)) {
         history = noteBase == null
-          ? { can_undo: false, can_redo: true, focus: { project: b.id, factory: b.factories[0].id } }
+          ? { can_undo: false, can_redo: true, focus: { project: b.id, target: { factory: b.factories[0].id } } }
           : { can_undo: message.action === 'redo', can_redo: message.action === 'undo' };
       } else {
         if (expected?.session !== session || expected.revision !== revision || expected.project !== a.id)
@@ -414,6 +414,13 @@ async function environmentControls(browser, url) {
     }
   }
   await delayedCreations(page);
+  // The compact picker must preserve both IDs even when numbers coincide.
+  await page.setViewportSize({width:780, height:900});
+  const picker = page.getByRole('combobox', {name:'切换工厂'});
+  await picker.selectOption({label:'宇宙 · 同号宇宙'});
+  assert.deepEqual(await page.evaluate(() => window.probe.runtime.selectedTarget), {universe:2});
+  await picker.selectOption({index:0});
+  assert.deepEqual(await page.evaluate(() => window.probe.runtime.selectedTarget), {factory:2});
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -450,7 +457,7 @@ async function delayedCreations(page) {
       probe.delay = true;
       const op = kind === 'add-factory' ? r.addFactory('新工厂')
         : kind === 'add-universe' ? r.addUniverse('新宇宙')
-        : r.cloneScope({ project: 1, factory: 2, kind: kind === 'copy-universe' ? 'universe' : undefined });
+        : r.cloneScope({ project: 1, target: kind === 'copy-universe' ? { universe: 2 } : { factory: 2 } });
       if (stale !== 'newer') await r.selectUniverse(2);
       if (stale === 'aba') await r.selectFactory(2);
       probe.finish(stale);
@@ -464,12 +471,12 @@ async function delayedCreations(page) {
 
   const fresh = await page.evaluate(async () => {
     const p = window.probe, r = p.runtime;
-    await r.cloneScope({ project: 1, factory: 3 });
+    await r.cloneScope({ project: 1, target: { factory: 3 } });
     const factory = [r.selectedFactoryId, r.solve?.status.cost];
     await r.addUniverse('空宇宙');
     const empty = r.selectedUniverseId;
     p.failCopy = true;
-    await r.cloneScope({ project: 1, factory: 2, kind: 'universe' });
+    await r.cloneScope({ project: 1, target: { universe: 2 } });
     const universe = [r.selectedUniverseId, r.solve, r.solveError];
     return {factory, empty, universe, duplicate:p.solves.filter(id=>id>=25)};
   });

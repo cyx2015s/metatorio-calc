@@ -1,10 +1,11 @@
+import { isSelectedScope, type ScopeAddress } from '../runtime/scope.ts';
 import { mechanicOptions, previewLocalEdit } from '../runtime/client';
 import { selectors, isCargoKind, mechanicKindLabels, placementIssue, type PrototypeField, type Selector } from './editor';
 import type { SelectorRequest } from '../ui/Selector.svelte';
 import type { ConfirmState } from '../ui/WorkspaceDialogs.svelte';
 import { diagnosticFrom } from '../diagnostic';
 import type { CatalogKind, Mechanic, Location, MechanicEntry, MechanicId, EditorFacts, IdWithQuality } from '../runtime/types';
-import { prototypeSelection, type FieldChange, type MechanicScope } from '../runtime/mechanic-commands';
+import { prototypeSelection, type FieldChange } from '../runtime/mechanic-commands';
 import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
 import type { NewMechanic_Deserialize as NewMechanic } from "../runtime/bindings";
@@ -32,11 +33,11 @@ export function moduleSlots(detail: EditorFacts | null, quality: string): number
 }
 
 /** Reusable editor intents. Views emit IDs, without implementing selector policies. */
-export function createMechanicActions(runtime: typeof Runtime, scope: MechanicScope, ui: MechanicEditorHost) {
+export function createMechanicActions(runtime: typeof Runtime, scope: ScopeAddress, ui: MechanicEditorHost) {
 
   const commands = runtime.mechanicCommands(scope);
   scope = commands.scope;
-  const isCurrent = () => runtime.selectedProjectId === scope.project && (scope.kind === "universe" ? runtime.selectedUniverseId : runtime.selectedFactoryId) === scope.factory;
+  const isCurrent = () => isSelectedScope(scope, runtime);
   const getEntry = (id: MechanicId) => commands.getEntry(id);
   const showNotice = ui.notice;
   let pending: { mechanic?: MechanicId } | null = null;
@@ -54,7 +55,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     const ticket = pending = { mechanic };
     const target = runtime.selectedTarget;
     const location = replacing ? replacing.entry.location :
-      mechanic == null && scope.kind === "universe" ? runtime.universeAddLocation : undefined;
+      mechanic == null && scope.target.universe != null ? runtime.universeAddLocation : undefined;
     const session = ++selection;
     const source = runtime.prototypeKey;
     const expected = replacing?.expected ?? runtime.captureEdit(scope.project);
@@ -210,7 +211,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     if (isCargoKind(kind)) {
       const site = replacing ? replacing.entry.location : runtime.universeAddLocation;
       if (draft) return;
-      const issue = placementIssue(kind, scope.kind === "universe", site);
+      const issue = placementIssue(kind, scope.target.universe != null, site);
       if (issue) return showNotice(issue);
     } else if (draft) {
       const { place } = beginSelection(replacing?.entry.id, replacing);
@@ -354,8 +355,11 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   async function loadFlow(entry: MechanicEntry) {
     return (await runtime.loadMechanicPreview(scope, entry)).flows;
   }
-  const setLocation = (id: MechanicId, location: Location, expected: EditGuard) =>
-    runtime.dispatchUniverse(scope.project, scope.factory, {'set-mechanic-location': {mechanic: id, location}}, expected);
+  const setLocation = async (id: MechanicId, location: Location, expected: EditGuard) => {
+    const { universe } = scope.target;
+    if (universe == null) throw Error('只有宇宙工厂的生产行可以单独设置地点');
+    return runtime.dispatchUniverse(scope.project, universe, {'set-mechanic-location': {mechanic: id, location}}, expected);
+  };
   return {commands, pick, create, beginProcess, pickFuel, launchSilos, loadFlow, setLocation, cancelPending};
 }
 export type MechanicActions = ReturnType<typeof createMechanicActions>;

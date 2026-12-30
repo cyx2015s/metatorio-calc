@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { scopeKey } from "$lib/runtime/solve-versions";
   import { untrack, type Snippet } from "svelte";
   import type { ActiveClusterZone } from "$lib/cluster";
   import { runtime } from "$lib/runtime/store.svelte";
@@ -83,7 +84,8 @@
   const filterExpanded = $derived(filterOpen || localFilterOpen);
 
   // 筛选条件保存在渲染器之外：切换列表/网络视图时保留当前筛选条件。
-  let scope = $derived(`${actions?.commands.scope.kind ?? "factory"}:${project ?? 0}:${factory ?? 0}`);
+  const address = $derived(actions?.commands.scope);
+  const scope = $derived(address ? scopeKey(address.project, address.target) : "");
   const networkStates = new Map<string, NetworkViewState>();
   const scrollStates = new Map<string, MechanicScrollState>();
   let scrollState = $derived.by(() => {

@@ -201,8 +201,11 @@ impl History {
         // A session-only annotation has no document destination. In contrast,
         // closing a project keeps its ID even when it is no longer present.
         let focus = after.focus.or_else(|| {
-            (after.delta != Delta::Session)
-                .then(|| after.world.focus(&before.world, after.authored))
+            if after.delta == Delta::Session {
+                None
+            } else {
+                after.world.focus(&before.world, after.authored)
+            }
         });
         let row = match after.delta {
             Delta::Row(key) => Some(key),

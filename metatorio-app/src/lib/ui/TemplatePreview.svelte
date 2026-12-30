@@ -2,21 +2,21 @@
   import { untrack } from "svelte";
   import { diagnosticFrom } from "$lib/diagnostic";
   import { previewTemplate } from "$lib/runtime/client";
-  import { scopeTarget, type MechanicScope } from "$lib/runtime/mechanic-commands";
+  import type { ScopeAddress } from "$lib/runtime/scope";
   import { runtime, type EditGuard } from "$lib/runtime/store.svelte";
   import type { Location } from "$lib/runtime/types";
   import UnitRates from "./UnitRates.svelte";
 
   let { expected, scope, template, location }: {
     expected: EditGuard;
-    scope: MechanicScope;
+    scope: ScopeAddress;
     template: Parameters<typeof previewTemplate>[1];
     location?: Location;
   } = $props();
 
   // Keep the opening guard. Remount when the user selects a different
   // template, so a late answer cannot describe the next submission.
-  const read = untrack(() => previewTemplate({...expected, scope:scopeTarget(scope)}, template, location ?? null));
+  const read = untrack(() => previewTemplate({...expected, scope:scope.target}, template, location ?? null));
 </script>
 
 <section aria-label="试配结果" aria-live="polite">

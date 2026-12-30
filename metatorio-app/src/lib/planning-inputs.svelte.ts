@@ -1,6 +1,6 @@
 import { createExternalInputShortcuts, displayedCost } from "./external-input-shortcuts";
 import type { FlowSelection } from "./mechanics/flow-selection";
-import type { MechanicScope } from "./runtime/mechanic-commands";
+import type { ScopeAddress } from "./runtime/scope";
 import { tableMessage, type TableEdit } from "./runtime/table-message.ts";
 import { runtime, type EditGuard } from "./runtime/store.svelte";
 import type { DualVar, ExternalInputId, FlowTarget, Location } from "./runtime/types";
@@ -9,11 +9,11 @@ type FlowPicker = (request: FlowSelection) => void;
 
 /** 起步区与侧栏共用操作。每次打开选择器时固定工厂和地点，避免写到切换后的工厂。 */
 export function createPlanningInputs(
-  scope: MechanicScope, selectFlow: FlowPicker, notice: (text: string) => void,
-  reveal: (destination: MechanicScope, id: number) => void,
+  scope: ScopeAddress, selectFlow: FlowPicker, notice: (text: string) => void,
+  reveal: (destination: ScopeAddress, id: number) => void,
 ) {
-  const { project, kind } = scope;
-  const universe = kind === "universe";
+  const { project } = scope;
+  const universe = scope.target.universe != null;
   const current = () => runtime.mechanicFactory(scope);
   const shortcuts = createExternalInputShortcuts({
     getFactory: current,

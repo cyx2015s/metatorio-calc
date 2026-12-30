@@ -134,35 +134,24 @@ impl DocumentWorld {
             .is_some_and(|id| guard::changed(&self.w, id) == rev)
     }
 
-    pub(in crate::state) fn focus(&self, before: &Self, rev: u64) -> HistoryFocus {
+    pub(in crate::state) fn focus(&self, before: &Self, rev: u64) -> Option<HistoryFocus> {
         let changed = |e| guard::changed(&self.w, e) == rev;
-        for e in nodes::<ProjectId>(&self.w, self.root).filter(|&e| changed(e)) {
+        if let Some(e) = nodes::<ProjectId>(&self.w, self.root).find(|&e| changed(e)) {
             let project = *part(&self.w, e);
-            let mut universes = nodes::<UniverseId>(&self.w, e).filter(|&u| changed(u));
-            let universe = universes
-                .next()
-                .filter(|_| universes.next().is_none())
-                .map(|u| *part(&self.w, u));
-            let factory = if universe.is_none() && before.project(project).is_some() {
-                let mut factories = nodes::<FactoryId>(&self.w, e).filter(|&f| changed(f));
-                factories
-                    .next()
-                    .filter(|_| factories.next().is_none())
-                    .map(|f| *part(&self.w, f))
-            } else {
-                None
-            };
-            return HistoryFocus {
-                project: Some(project),
-                factory,
-                universe,
-            };
+            // A project edit may invalidate both kinds of factory. Follow a
+            // single edited scope only, never whichever kind is visited first.
+            let target = before.project(project).and_then(|_| {
+                let mut edits = scope_nodes(&self.w, e).filter(|&(_, id)| changed(id));
+                let (scope, _) = edits.next()?;
+                edits.next().is_none().then_some(scope)
+            });
+            return Some(HistoryFocus { project, target });
         }
-        HistoryFocus {
-            project: before.project_ids().find(|&p| self.project(p).is_none()),
-            factory: None,
-            universe: None,
-        }
+        let project = before.project_ids().find(|&p| self.project(p).is_none())?;
+        Some(HistoryFocus {
+            project,
+            target: None,
+        })
     }
 
     pub(in crate::state) fn attach_inspectors(

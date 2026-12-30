@@ -115,9 +115,8 @@ fn a_note_is_one_persistent_edit_without_a_numerical_invalidation() {
         assert_eq!(
             receipt.history.focus,
             Some(HistoryFocus {
-                project: Some(P),
-                factory: Some(FactoryId(2)),
-                universe: None,
+                project: P,
+                target: Some(FactoryId(2).into()),
             })
         );
         assert!(matches!(

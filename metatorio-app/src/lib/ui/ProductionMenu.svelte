@@ -9,7 +9,7 @@
   let { actions, replacing, close }: {
     actions: MechanicActions; replacing?: Replacement; close: () => void;
   } = $props();
-  const located = $derived(actions.commands.scope.kind === "universe");
+  const located = $derived(actions.commands.scope.target.universe != null);
   const site = $derived(located ? replacing?.entry.location ?? runtime.universeAddLocation : undefined);
   let draft = $state(false);
   const blank = $derived(draft || !runtime.catalogIndex);

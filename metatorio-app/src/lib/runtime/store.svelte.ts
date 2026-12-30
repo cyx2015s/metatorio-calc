@@ -11,7 +11,8 @@ import { locationKey, universeView } from "$lib/mechanics/located";
 import { chooseLocation, initialLocations, planetChoices, type LocationChange } from "$lib/mechanics/universe-locations";
 import { isCargoKind } from "$lib/mechanics/presentation";
 import { InstalledProcesses, catalogPin } from "./process-index.svelte";
-import { MechanicCommands, scopeMessage, scopeTarget, type MechanicScope } from "./mechanic-commands";
+import { MechanicCommands } from "./mechanic-commands";
+import { scopeMessage, isSelectedScope, type ScopeAddress } from "./scope";
 import { tableMessage } from "./table-message";
 import { IconCache } from "./icon-cache";
 import { CatalogNameIndex } from "./catalog-names.ts";
@@ -84,7 +85,6 @@ import type {
   UniverseSolveResult,
   UniverseAction,
   Location,
-  HistoryFocus,
   HistoryStatus,
   IdWithQuality,
   InfiniteTechLevel,
@@ -184,15 +184,16 @@ class RuntimeStore {
   private publication = $state(0);
   get publicationVersion() { return this.publication; }
   private signatures = $state.raw<ScopeVersions>(new Map());
-  // 前端持有 UI 选择态（后端不再存储任何选择）。选中 id 为 0 时表示未选；
-  // 用独立的 *Id 字段承担 id，`selectedProject`/`selectedFactory` getter 仍
-  // 返回文档对象，便于模板直接读取。
-  selectedProjectId = $state<ProjectId | null>(null);
-  selectedFactoryId = $state<FactoryId | null>(null);
-  selectedUniverseId = $state<UniverseId | null>(null);
-  readonly selectedTarget = $derived<AnalysisScope | null>(
-    this.selectedUniverseId != null ? { universe: this.selectedUniverseId }
-      : this.selectedFactoryId != null ? { factory: this.selectedFactoryId } : null
+  // Selection is local to this window. All writers, readers and pending
+  // dialogs see the very same discriminated address.
+  private projectId = $state<ProjectId | null>(null);
+  private target = $state.raw<AnalysisScope | null>(null);
+  get selectedProjectId() { return this.projectId; }
+  get selectedTarget() { return this.target; }
+  readonly selectedFactoryId = $derived(this.target?.factory ?? null);
+  readonly selectedUniverseId = $derived(this.target?.universe ?? null);
+  readonly selectedAddress = $derived<ScopeAddress | null>(
+    this.projectId != null && this.target ? { project: this.projectId, target: this.target } : null
   );
   private editLocally = $state(false);
   // Only selection and editing mode change this identity. An async picker
@@ -618,8 +619,8 @@ class RuntimeStore {
   }
 
   /** Stable across edits to other factories, including on a full document refresh. */
-  analysisVersion(owner: MechanicScope) {
-    return this.signatures.get(scopeKey(owner.project, scopeTarget(owner)));
+  analysisVersion(owner: ScopeAddress) {
+    return this.signatures.get(scopeKey(owner.project, owner.target));
   }
 
   /** Send one AppMessage to the Rust runtime and refresh the snapshot.
@@ -696,7 +697,7 @@ class RuntimeStore {
     const result = await this.commitDispatch(() => dispatch({scope: "history", action}, cursor), "banner");
     // A session-only step does not request a document selection change.
     if (result.history.focus && cursor.session === this.session && this.isCurrentStep(cursor.revision, result)) {
-      await this.applyHistoryFocus(result.history.focus);
+      this.navigate(result.history.focus.project, result.history.focus.target);
     }
   }
 
@@ -705,25 +706,6 @@ class RuntimeStore {
   private isCurrentStep(base: number, result: DispatchResult): boolean {
     return result.changed && result.revision === base + 1
       && result.revision === this.publishedRevision && result.revision === this.revision;
-  }
-
-  /** 撤销/重做后把选中态落到受影响对象上（删除类则落回第一个项目）。 */
-  private async applyHistoryFocus(focus: HistoryFocus): Promise<void> {
-    const projects = this.document?.projects ?? [];
-    if (focus.project != null && projects.some((p) => p.id === focus.project)) {
-      await this.selectProject(focus.project);
-      if(focus.universe!=null && this.selectedProject?.universes.some(u=>u.id===focus.universe)){await this.selectUniverse(focus.universe);return;}
-      if (
-        focus.factory != null &&
-        this.selectedProject?.factories.some((f) => f.id === focus.factory)
-      ) {
-        await this.selectFactory(focus.factory);
-      }
-      return;
-    }
-    const first = projects[0] ?? null;
-    await this.selectProject(first?.id ?? null);
-    if (first?.factories[0]) await this.selectFactory(first.factories[0].id);
   }
 
   // ── 可达性（选择器过滤） ────────────────────────────────────────
@@ -1158,21 +1140,21 @@ class RuntimeStore {
 
   /** Only cargo expansion reads orbital costs. Neither solution amounts
    * nor external supply prices change any row's physical coefficients. */
-  mechanicEnvironmentKey(scope: MechanicScope, entry?: MechanicEntry): string {
-    const {project: pid, factory: id, kind} = scope;
+  mechanicEnvironmentKey(scope: ScopeAddress, entry?: MechanicEntry): string {
+    const {project: pid, target} = scope;
     const project = this.document?.projects.find(p => p.id === pid);
-    const universe = kind === 'universe';
-    const factory = universe ? project?.universes?.find(f => f.id === id) : project?.factories.find(f => f.id === id);
+    const universe = target.universe != null;
+    const factory = scopeDocument(project ?? null, target);
     if (!project || !factory) return '';
     const cargo = universe && (!entry || isCargoKind(entry.mechanic.type));
-    const key = (universe ? cargo ? 'cargo:' : 'local:' : 'factory:') + id;
+    const key = scopeKey(pid, target) + (cargo ? ":cargo" : "");
     let settings = this.flowSettings.get(project);
     if (!settings) {
       settings = new Map();
       this.flowSettings.set(project, settings);
     }
     // A legacy save can inherit a higher ceiling from equipment in a sibling.
-    const grade = this.implicitQuality?.get(scopeKey(pid,universe ? {universe:id} : {factory:id}));
+    const grade = this.implicitQuality?.get(scopeKey(pid,target));
     const game = project.context_id ?? this.activeContextId;
     const stamp = JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(pid), game, grade]);
     const cached = settings.get(key);
@@ -1194,8 +1176,8 @@ class RuntimeStore {
     return value;
   }
 
-  private positionedRow(scope: MechanicScope, id: MechanicId) {
-    const rows = this.mechanicDestination(scope)?.document.mechanics;
+  private positionedRow(scope: ScopeAddress, id: MechanicId) {
+    const rows = this.mechanicDestination(scope)?.mechanics;
     if (!rows) return;
     let positions = this.flowPositions.get(rows);
     if (!positions) {
@@ -1207,15 +1189,15 @@ class RuntimeStore {
     if (index != null) return {index, row: rows[index]};
   }
 
-  previewRequest(scope: MechanicScope) {
+  previewRequest(scope: ScopeAddress) {
     const { project } = scope;
     return {
-      session:this.session, project, scope:scopeTarget(scope), revision:this.publishedRevision,
+      session:this.session, project, scope:scope.target, revision:this.publishedRevision,
       context_generation:this.contextGenerations.get(project) ?? null,
     };
   }
 
-  loadMechanicPreview(scope: MechanicScope, entry: MechanicEntry): Promise<RowPreview> {
+  loadMechanicPreview(scope: ScopeAddress, entry: MechanicEntry): Promise<RowPreview> {
     const current = this.positionedRow(scope, entry.id);
     if (!current) return Promise.reject(Error('机制不存在'));
     const {index, row} = current;
@@ -1224,7 +1206,7 @@ class RuntimeStore {
     const identity = (v: MechanicEntry) => JSON.stringify([v.location, v.mechanic]);
     const hash = identity(row);
     if (row !== entry && identity(entry) !== hash) return Promise.reject(Error('机制配置已改变'));
-    const key = JSON.stringify([scope.kind, scope.project, scope.factory, entry.id]);
+    const key = JSON.stringify([scope.project, scope.target, entry.id]);
     const environment = this.mechanicEnvironmentKey(scope, entry);
     const request = this.previewRequest(scope);
     const pages = this.pages;
@@ -1237,20 +1219,20 @@ class RuntimeStore {
     }, request.revision, environment);
   }
 
-  loadSolarBalance(scope: MechanicScope, entry: MechanicEntry) {
+  loadSolarBalance(scope: ScopeAddress, entry: MechanicEntry) {
     return this.loadMechanicPreview(scope, entry).then(preview => preview.solar);
   }
 
   // Sources also depend on locations of targets, expressions, external inputs,
   // budget metrics and disabled rows. Let Rust resolve the complete set.
   universeSourceKey(project: number, universe: number) {
-    const scope = {project, factory: universe, kind: 'universe'} as const;
+    const scope = {project, target:{universe}} as const;
     return JSON.stringify([project, universe, this.analysisVersion(scope)?.key]) + this.mechanicEnvironmentKey(scope);
   }
 
   loadUniverseSources(project: number, universe: number) {
     const signature = this.universeSourceKey(project, universe);
-    const request = this.previewRequest({project, factory: universe, kind: 'universe'});
+    const request = this.previewRequest({project, target:{universe}});
     return this.sourceLists.get(JSON.stringify([project, universe]), signature, async () => {
       const values = await universeSources(request);
       if (this.universeSourceKey(project, universe) !== signature) throw Error('宇宙来源已改变');
@@ -1335,10 +1317,10 @@ class RuntimeStore {
     }, expected);
   }
 
-  cloneScope(scope: MechanicScope, expected?: EditGuard): Promise<void> {
+  cloneScope(scope: ScopeAddress, expected?: EditGuard): Promise<void> {
     return this.createAndSelect({
       scope: "project",
-      action: { project: scope.project, action: { "clone-scope": { target: scopeTarget(scope) } } },
+      action: { project: scope.project, action: { "clone-scope": { target: scope.target } } },
     }, expected);
   }
 
@@ -1356,34 +1338,30 @@ class RuntimeStore {
       return;
     }
     if (message.action.project !== owner.project) return;
-    const [copy] = result.created.scopes;
-    // The edit schedules a cloned model in the host. Results can arrive
-    // on either side of this receipt. Blank scopes have no solve to restore.
-    if (!copy || !scopeDocument(this.projectDefaults, copy)) return;
-    if (copy.universe != null) this.openUniverse(copy.universe, false);
-    else this.openFactory(copy.factory, false);
+    const [created] = result.created.scopes;
+    // A clone is scheduled by the host. Its result may precede this receipt.
+    // A blank scope has no previous result to restore.
+    if (created && scopeDocument(this.projectDefaults, created))
+      this.navigate(message.action.project, created, false);
+  }
+
+  selectScope({project, target}: ScopeAddress): void {
+    if (project === this.projectId && scopeDocument(this.projectDefaults, target))
+      this.navigate(project, target);
   }
 
   async selectUniverse(universe: UniverseId | null): Promise<void> {
-    if (universe != null) this.openUniverse(universe, true);
-    else if (this.selectedUniverseId != null) await this.selectFactory(this.previousFactoryId);
+    if (universe != null) {
+      if (scopeDocument(this.projectDefaults, {universe}))
+        this.navigate(this.projectId, {universe});
+    } else if (this.selectedUniverseId != null) await this.selectFactory(this.previousFactoryId);
   }
 
-  private openUniverse(universe: UniverseId, solveIfMissing: boolean): void {
-    if (!this.selectedProject?.universes.some(u => u.id === universe)) return;
-    const previous = this.selectedUniverseId;
-    if (previous == null) this.previousFactoryId = this.selectedFactoryId;
-    this.selectedUniverseId = universe;
-    this.selectedFactoryId = this.selectedMechanic = null;
-    if (previous !== universe) this.selectionChanged();
-    if (solveIfMissing) this.restoreSolveForSelection();
-  }
-
-  async removeScope(scope: MechanicScope, expected?: EditGuard): Promise<void> {
+  async removeScope(scope: ScopeAddress, expected?: EditGuard): Promise<void> {
     if (scope.project !== this.selectedProjectId) return;
     await this.send({
       scope: "project",
-      action: { project: scope.project, action: { "remove-scope": { target: scopeTarget(scope) } } },
+      action: { project: scope.project, action: { "remove-scope": { target: scope.target } } },
     }, expected);
   }
 
@@ -1394,35 +1372,28 @@ class RuntimeStore {
   }
 
   /** 重命名工厂。 */
-  async setFactoryName(name: string, scope: MechanicScope, expected?: EditGuard): Promise<void> {
+  async setFactoryName(name: string, scope: ScopeAddress, expected?: EditGuard): Promise<void> {
     await this.send(scopeMessage(scope, { "set-name": { name } }), expected);
   }
 
   async selectProject(project: ProjectId | null): Promise<void> {
-    const previousCatalog = this.catalogSource();
-    if (!this.pruneSelection(project)) return;
-    this.updateCatalog(previousCatalog);
-    this.selectionChanged(true);
-    this.restoreSolveForSelection();
-    this.refreshImplicitSources().catch(() => {});
+    this.navigate(project);
   }
 
   async selectFactory(factory: FactoryId | null): Promise<void> {
-    this.openFactory(factory, true);
+    const factories = this.projectDefaults?.factories;
+    const next = factories?.find(row => row.id === factory) ?? factories?.[0];
+    if (next) this.navigate(this.projectId, {factory:next.id});
   }
 
-  private openFactory(factory: FactoryId | null, solveIfMissing: boolean): void {
-    const factories = this.selectedProject?.factories ?? [];
-    const next = factories.find((entry) => entry.id === factory) ?? factories[0];
-    const changed = this.selectedFactoryId !== (next?.id ?? null);
-    if (!changed && this.selectedUniverseId == null) return;
-    this.previousFactoryId = null;
-    this.selectedFactoryId = next?.id ?? null;
-    this.selectedUniverseId = null;
-    this.selectedMechanic = null;
-    this.selectionChanged();
-    if (solveIfMissing) this.restoreSolveForSelection();
-    if (changed) this.refreshImplicitSources().catch(() => {});
+  private navigate(project: ProjectId | null, target?: AnalysisScope, restore = true) {
+    const previousCatalog = this.catalogSource(), previous = this.target;
+    const changed = this.pruneSelection(project, target);
+    if (!changed && previous === this.target) return;
+    if (changed) this.updateCatalog(previousCatalog);
+    this.selectionChanged(changed);
+    if (restore) this.restoreSolveForSelection();
+    this.refreshImplicitSources().catch(() => {});
   }
 
   get isSolvingCurrent(): boolean {
@@ -1574,26 +1545,24 @@ class RuntimeStore {
     }, expected);
   }
 
-  setStrictSource(strict: boolean, scope: MechanicScope): Promise<DispatchResult> {
+  setStrictSource(strict: boolean, scope: ScopeAddress): Promise<DispatchResult> {
     return this.send(scopeMessage(scope, { "set-strict-source": { strict } }));
   }
 
-  setStrictSink(strict: boolean, scope: MechanicScope): Promise<DispatchResult> {
+  setStrictSink(strict: boolean, scope: ScopeAddress): Promise<DispatchResult> {
     return this.send(scopeMessage(scope, { "set-strict-sink": { strict } }));
   }
 
   // ── 目标 ────────────────────────────────────────────────────────
 
-  async addTarget(itemId: string, amount: number): Promise<void> {
-    return this.addTargetFlow({ Item: { id: itemId, quality: "normal" } }, amount);
-  }
-
   async addTargetFlow(flow: DualVar, amount: number): Promise<void> {
-    await this.send(tableMessage(this.requireFactory(), at => ({ target: { add: { flow: at(flow), amount } } })));
+    const scope = this.requireScope();
+    const site = scope.target.universe != null ? this.universeAddLocation : undefined;
+    await this.send(tableMessage(scope, at => ({ target: { add: { flow: at(flow, site), amount } } })));
   }
 
   async addExternalInputFlow(
-    flow: DualVar, penalty: number, scope: MechanicScope = this.requireFactory(),
+    flow: DualVar, penalty: number, scope: ScopeAddress = this.requireScope(),
     expected?: EditGuard, location?: Location,
   ): Promise<DispatchResult> {
     return this.send(tableMessage(scope, at => ({
@@ -1601,13 +1570,13 @@ class RuntimeStore {
     })), expected);
   }
 
-  async removeExternalInput(input: ExternalInputId, scope: MechanicScope = this.requireFactory()): Promise<void> {
+  async removeExternalInput(input: ExternalInputId, scope: ScopeAddress = this.requireScope()): Promise<void> {
     await this.send(tableMessage(scope, { "external-input": { remove: { input } } }), this.captureEdit(scope.project));
   }
 
   /** 更改已有外部输入的流（不改变惩罚系数）。 */
   async setExternalInputFlow(
-    input: ExternalInputId, flow: DualVar, scope: MechanicScope = this.requireFactory(),
+    input: ExternalInputId, flow: DualVar, scope: ScopeAddress = this.requireScope(),
     expected?: EditGuard, location?: Location,
   ): Promise<DispatchResult> {
     return this.send(tableMessage(scope, at => ({
@@ -1616,10 +1585,10 @@ class RuntimeStore {
   }
 
   async reorderExternalInputs(
-    order: ExternalInputId[], scope: MechanicScope = this.requireFactory(), expected = this.captureEdit(scope.project),
+    order: ExternalInputId[], scope: ScopeAddress = this.requireScope(), expected = this.captureEdit(scope.project),
   ): Promise<void> {
     await reorderIds(order,
-      () => this.mechanicDestination(scope)?.document.external_inputs ?? [],
+      () => this.mechanicDestination(scope)?.external_inputs ?? [],
       (input, position) => this.send(tableMessage(scope, {
         "external-input": { reorder: { input, position } },
       }), expected),
@@ -1629,7 +1598,7 @@ class RuntimeStore {
   }
 
   async setExternalInputPenalty(
-    input: ExternalInputId, penalty: number, scope: MechanicScope = this.requireFactory(), expected?: EditGuard,
+    input: ExternalInputId, penalty: number, scope: ScopeAddress = this.requireScope(), expected?: EditGuard,
   ): Promise<DispatchResult> {
     return this.send(tableMessage(scope, { "external-input": { "set-penalty": { input, penalty } } }), expected);
   }
@@ -1655,34 +1624,29 @@ class RuntimeStore {
       this.selectUniverseLocation({ filter: null });
     }
   }
-  private mechanicDestination({project, factory, kind}: MechanicScope) {
-    const p = this.document?.projects.find(p => p.id === project);
-    if (kind === 'universe') {
-      const document = p?.universes?.find(u => u.id === factory);
-      return document && {kind, document} as const;
-    }
-    const document = p?.factories.find(f => f.id === factory);
-    return document && {kind, document} as const;
+  private mechanicDestination({project, target}: ScopeAddress) {
+    const defaults = this.document?.projects.find(p => p.id === project);
+    return scopeDocument(defaults ?? null, target);
   }
-  mechanicFactory(scope: MechanicScope) {
-    const source = this.mechanicDestination(scope);
-    if (!source) return null;
-    return source.kind === 'universe' ? universeView(source.document) : source.document;
+  mechanicFactory(scope: ScopeAddress) {
+    const document = this.mechanicDestination(scope);
+    if (!document) return null;
+    return "settings" in document ? document : universeView(document);
   }
   dispatchUniverse(project: ProjectId, universe: UniverseId, action: UniverseAction, expected?: EditGuard) {
     return this.send({scope:'universe', action:{project, universe, action}}, expected);
   }
 
   /** Scope captured once; a universe projection never becomes the selected factory. */
-  mechanicCommands(scope: MechanicScope = this.requireFactory(), expected?: EditGuard): MechanicCommands {
+  mechanicCommands(scope: ScopeAddress = this.requireScope(), expected?: EditGuard): MechanicCommands {
     return new MechanicCommands({
-      getFactory: scope => this.mechanicDestination(scope)?.document ?? null,
+      getFactory: scope => this.mechanicDestination(scope) ?? null,
       universeAddLocation: () => this.universeAddLocation,
       send: async message => {
         // A recommendation may refer to a site hidden by the current
         // filter. Only reveal the new row for this publication and scope.
-        const sites = scope.kind === "universe" && scope.project === this.selectedProjectId &&
-          scope.factory === this.selectedUniverseId && message.scope === "edit" &&
+        const sites = scope.target.universe != null && isSelectedScope(scope, this) &&
+          message.scope === "edit" &&
           "add-mechanic" in message.action.action ? this.locations : null;
         const base = this.publishedRevision;
         const result = await this.send(message, expected);
@@ -1774,8 +1738,8 @@ class RuntimeStore {
     await this.requestSolve(project, target, () => solveScope(project, target));
   }
 
-  async autoPlan(owner: MechanicScope): Promise<void> {
-    const target = scopeTarget(owner), key = scopeKey(owner.project,target);
+  async autoPlan(owner: ScopeAddress): Promise<void> {
+    const target = owner.target, key = scopeKey(owner.project,target);
     if (this.localPlans.has(key)) return;
     const ticket = Symbol();
     this.localPlans.set(key,ticket);
@@ -1832,10 +1796,10 @@ class RuntimeStore {
     );
   }
 
-  projectFor(owner: MechanicScope) {
+  projectFor(owner: ScopeAddress) {
     const defaults = this.document?.projects.find(p => p.id === owner.project);
     if (!defaults) return null;
-    const scope = scopeDocument(defaults, scopeTarget(owner));
+    const scope = scopeDocument(defaults, owner.target);
     return effectiveProject(defaults, scope?.overrides);
   }
 
@@ -1864,35 +1828,31 @@ class RuntimeStore {
     return this.selectedProject?.context_id ?? this.activeContextId ?? "";
   }
 
-  /** 补全有效选择，返回所属项目是否改变。工厂 ID 只在同一项目内有意义。 */
-  private pruneSelection(requested = this.selectedProjectId): boolean {
+  // Preserve the address object across content edits. A tab change,
+  // including A → B → A, must invalidate every open picker.
+  private pruneSelection(requested = this.projectId, focus?: AnalysisScope): boolean {
     const projects = this.document?.projects ?? [];
-    const project = projects.find((entry) => entry.id === requested) ?? projects[0];
+    const project = projects.find(p => p.id === requested) ?? projects[0];
     const projectId = project?.id ?? null;
-    const changed = projectId !== this.selectedProjectId;
-    if (changed) {
-      this.previousFactoryId = this.selectedFactoryId = null;
-      this.selectedUniverseId = null;
-    }
+    const changed = projectId !== this.projectId;
+    const old = changed ? null : this.target;
     const factories = project?.factories ?? [];
-    const universes = project?.universes ?? [];
-    const universeSelected = universes.some((entry) => entry.id === this.selectedUniverseId);
-    const lostUniverse = !universeSelected && this.selectedUniverseId != null;
-    const requestedFactory = lostUniverse ? this.previousFactoryId : this.selectedFactoryId;
-    const factory = universeSelected
-      ? null
-      : factories.find((entry) => entry.id === requestedFactory) ?? factories[0];
-    const factoryId = factory?.id ?? null;
-    if (changed || lostUniverse || factoryId !== this.selectedFactoryId) {
-      this.selectedMechanic = null;
+    if (changed || !factories.some(f => f.id === this.previousFactoryId)) this.previousFactoryId = null;
+
+    let target = focus && requested === projectId && scopeDocument(project, focus) ? focus : old;
+    if (!target || !scopeDocument(project, target)) {
+      const factory = this.previousFactoryId ?? factories[0]?.id;
+      const universe = project?.universes?.[0]?.id;
+      target = factory != null ? {factory} : universe != null ? {universe} : null;
     }
-    this.selectedProjectId = projectId;
-    this.selectedFactoryId = factoryId;
-    if (!universeSelected) {
-      this.previousFactoryId = this.selectedUniverseId = null;
-    } else if (!factories.some(f => f.id === this.previousFactoryId)) {
-      this.previousFactoryId = null;
-    }
+    if (!changed && target?.factory === old?.factory && target?.universe === old?.universe)
+      return false;
+    if (target?.universe == null) this.previousFactoryId = null;
+    else if (old?.factory != null) this.previousFactoryId = old.factory;
+
+    this.selectedMechanic = null;
+    this.projectId = projectId;
+    this.target = target && Object.freeze({...target});
     return changed;
   }
 
@@ -1902,11 +1862,9 @@ class RuntimeStore {
     return project;
   }
 
-  private requireFactory(): { project: ProjectId; factory: FactoryId } {
-    const project = this.requireProject();
-    const factory = this.selectedFactoryId;
-    if (factory == null) throw new Error("没有选中的工厂");
-    return { project, factory };
+  private requireScope(): ScopeAddress {
+    if (!this.selectedAddress) throw new Error("没有选中的工厂");
+    return this.selectedAddress;
   }
 }
 

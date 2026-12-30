@@ -87,8 +87,8 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.busy}),false);
   assert.deepEqual(await run(async()=>{
     const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
-    return [r.captureEdit(1).revision,r.analysisVersion({project:1,factory:2}).since,
-      r.analysisVersion({project:1,factory:9}).since,r.solve];
+    return [r.captureEdit(1).revision,r.analysisVersion({project:1,target:{factory:2}}).since,
+      r.analysisVersion({project:1,target:{factory:9}}).since,r.solve];
   }),[3,3,0,null],'only the edited factory invalidates its previous solution');
   await run(()=>window.__updateEmit('solve-result',{session:'browser',scope:'factory',result:{revision:1,project:1,factory:2,status:{status: 'solved', cost:888,mechanics:[],flows:[]}}}));
   assert.notEqual(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve?.status?.cost}),888);

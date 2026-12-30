@@ -62,10 +62,10 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
       const other = structuredClone(window.__layoutDocument.projects[0].factories[0]); other.id = 3;
       window.__layoutDocument.projects[0].factories.push(other);
       await runtime.refresh();
-      runtime.selectedFactoryId = 3;
+      await runtime.selectFactory(3);
     });
     await waitFor(async () => (await status.textContent()).includes('300 个变量'));
-    await page.evaluate(async () => { const {runtime} = await import('/src/lib/runtime/store.svelte.ts'); runtime.selectedFactoryId = 2; });
+    await page.evaluate(async () => { const {runtime} = await import('/src/lib/runtime/store.svelte.ts'); await runtime.selectFactory(2); });
     await waitFor(async () => (await status.textContent()).includes('1,000,000'));
     await emit(progress(11, {stage: 'solving', variables: 37, constraints: 22}));
     await waitFor(async () => (await status.textContent()).includes('37 个变量'));

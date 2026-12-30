@@ -199,7 +199,10 @@ fn auto_plan_commit_parity() {
     let undone = r
         .dispatch(serde_json::from_value(json!({"scope":"history","action":"undo"})).unwrap())
         .unwrap();
-    assert_eq!(undone.history.focus.unwrap().universe, Some(UniverseId(3)));
+    assert_eq!(
+        undone.history.focus.unwrap().target,
+        Some(UniverseId(3).into())
+    );
     let rows = universe_rows(&r);
     assert_eq!(rows.len(), 1);
     assert!(!rows.strict_source());

@@ -81,7 +81,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5227)}, async (browser, ur
   assert.deepEqual(await rows.evaluateAll(items => items.map(e => Number(e.dataset.externalInputId))), [12, 11, 13, 14]);
   const count = await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    const commands = runtime.mechanicCommands({project: 1, factory: 2});
+    const commands = runtime.mechanicCommands({project: 1, target: {factory: 2}});
     const before = window.__layoutCalls.filter(c => c.command === 'dispatch').length;
     await commands.reorderMechanics([5, 1, 2, 3, 4]);
     await commands.reorderMechanics([5, 1, 2, 3, 4]);
@@ -176,7 +176,7 @@ async function checkDropRaces(browser, url) {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       const project = window.__layoutDocument.projects[0];
       const doc = universe ? project.universes[0] : project.factories[0];
-      const scope = {project: 1, factory: doc.id, kind: universe ? 'universe' : 'factory'};
+      const scope = {project: 1, target: universe ? {universe: doc.id} : {factory: doc.id}};
       const check = async (selector, field, items, row, key) => {
         const zone = document.querySelector(selector).parentElement;
         const read = () => Number(document.querySelector(selector).querySelector(field).value);
