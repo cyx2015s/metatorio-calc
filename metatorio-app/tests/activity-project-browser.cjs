@@ -1,6 +1,7 @@
 // Browser/CLI round trip for .mactivity. Only IPC, asynchronous delivery and
 // the explicitly marked compatibility/error injections and compact adapter are simulated.
 const assert = require('node:assert/strict');
+const {displayedCost} = require('./activity-result.cjs');
 const {spawnSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -159,7 +160,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5270)}, async (browser, url
   const solve = async cost => {
     await button('求解').click();
     await solved.waitFor();
-    const actual = Number((await solved.locator('strong').innerText()).split(' ')[1]);
+    const actual = await displayedCost(dialog, solved);
     assert.ok(Math.abs(actual - cost) < 1e-6, actual + ' != ' + cost);
   };
   const inspect = async (project, message) => {

@@ -80,6 +80,7 @@ export class MechanicWorkspaceState {
     return displayIndex(this.previews, entries, solutions);
   });
   failures = $state.raw<number[]>([]);
+  noColumnCount = $state(0);
   completed = $state(0);
   retry = $state(0);
   private source: () => MechanicWorkspaceSource;
@@ -102,7 +103,14 @@ export class MechanicWorkspaceState {
     const scope = scopeKey ?? `${project ?? 0}:${factory ?? 0}`;
     if (scope === this.previousScope) return;
     this.previousScope = scope;
-    untrack(() => { this.clearFilters(); this.previews = emptyIndex; this.failures = []; this.completed = 0; });
+    untrack(() => { this.clearFilters(); this.resetIndex(); });
+  }
+
+  private resetIndex() {
+    this.previews = emptyIndex;
+    this.failures = [];
+    this.noColumnCount = 0;
+    this.completed = 0;
   }
 
   /** Called by a host effect; its cleanup prevents stale batches from publishing. */
@@ -114,12 +122,11 @@ export class MechanicWorkspaceState {
     // A reactive entry per row made every page rebuild the entire graph
     // and re-evaluate every filter. Publish progress per page, but expose
     // only a completed index from this particular immutable document.
-    this.previews = emptyIndex;
-    this.failures = [];
-    this.completed = 0;
+    this.resetIndex();
     if (!entries.length) return;
     const index = new Map<number, ExpandedFlow[]>();
     const failures: number[] = [];
+    let noColumnCount = 0;
     let alive = true;
     void (async () => {
       for (let offset = 0; offset < entries.length && alive; offset += FLOW_PAGE_SIZE) {
@@ -129,13 +136,17 @@ export class MechanicWorkspaceState {
         if (!alive) return;
         batch.forEach((result, i) => {
           const id = entries[offset + i].id;
-          if (result.status === 'fulfilled' && result.value !== null) index.set(id, result.value);
-          else failures.push(id);
+          // A successful null has no production column. An empty array
+          // represents a column with zero net flow. Neither needs a retry.
+          if (result.status === 'rejected') failures.push(id);
+          else if (result.value === null) noColumnCount++;
+          else index.set(id, result.value);
         });
         this.completed = offset + batch.length;
       }
       this.previews = index;
       this.failures = failures;
+      this.noColumnCount = noColumnCount;
     })();
     return () => { alive = false; };
   }

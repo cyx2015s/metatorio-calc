@@ -178,6 +178,7 @@
         {/if}
       {/each}
       {#if pending}<span>正在读取 {completed} / {entries.length}</span>{/if}
+      {#if workspace.noColumnCount}<span class="muted">{workspace.noColumnCount} 个机制未展开出生产列</span>{/if}
       {#if failures.length}<span class="warn">{failures.length} 个机制读取失败，尚未判定</span><button class="btn" onclick={() => workspace.retry += 1}>重试</button>{/if}
       {#if expanded && !pending && !failures.length}<span class="muted">消耗与产出取交集 · 先筛选变体，再合并配方</span>{/if}
       {#if active}<button class="btn" onclick={clearAll}>清除筛选</button>{/if}

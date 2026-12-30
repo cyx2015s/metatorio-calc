@@ -592,7 +592,7 @@
         </section>
         {#if solution}
           <section class="result" aria-label="求解结果">
-            <strong>最小成本 {solution.cost} {solution.model.cost_unit}</strong>
+            <strong><label>最小成本 <output>{solution.cost}</output></label> <span>{solution.model.cost_unit}</span></strong>
             <span>最大违例 {solution.max_violation}</span>
             <span>{solverNames[solution.solver] ?? solution.solver} · {solution.method === "column-generation" ? "列生成" : "全量"}</span>
             <span>已提交 {solution.submitted} 列</span>
@@ -749,6 +749,7 @@
   .controls { margin: 12px 0; }
   .result { background: var(--accent-dim); }
   .result strong { color: var(--accent); font-size: 15px; }
+  .result label { display: inline; }
   nav { gap: 14px; border-bottom: 1px solid var(--line); }
   nav button {
     cursor: pointer; border: none; border-bottom: 2px solid transparent;

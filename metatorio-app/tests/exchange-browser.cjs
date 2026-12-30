@@ -1,6 +1,7 @@
 // The browser sends real adapter text to the same preview, editor and
 // factory solver as the CLI. Only the IPC transport and port picker are mocked.
 const assert = require('node:assert/strict');
+const {displayedCost, numericValue} = require('./activity-result.cjs');
 const {spawnSync} = require('node:child_process');
 const {mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync} = require('node:fs');
 const {tmpdir} = require('node:os');
@@ -66,7 +67,7 @@ const context = exchange({project:1, factory:2, input:{
   loader, json:line, expected_revision:first.revision, ports:JSON.parse(ports), allow_approximate:false,
 }}).context_id;
 function near(value, expected) {
-  assert.ok(Math.abs(Number(value) - expected) < 1e-6, value + ' != ' + expected);
+  assert.ok(Math.abs(numericValue(value) - expected) < 1e-6, value + ' != ' + expected);
 }
 
 withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url) => {
@@ -87,7 +88,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     const sibling = {...factory, id:33, name:'另一工厂', targets:[], mechanics:[], external_inputs:[]};
     Object.assign(project, p, {settings:{...project.settings, ...p.settings}, factories:[factory, sibling]});
     const state = window.exchangeFixture = {
-      revision:11, generation:9, game:7, sibling:5, calls:[], canceled:[], parsed:[], dispatches:[],
+      revision:11, generation:9, game:7, sibling:5, calls:[], canceled:[], parsed:[], dispatches:[], solves:[],
     };
     const base = window.__TAURI_INTERNALS__.invoke;
     window.__catalogSource = () => ({session:'exchange-ui', active:context, installation:state.game});
@@ -101,13 +102,13 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
         context_generations:[[1,state.game]],
         solve_generations:[[1,{factory:2},state.generation],[1,{factory:33},state.sibling]],
       };
-      if (cmd === 'dispatch') {
-        state.dispatches.push(structuredClone(a));
-        // The layout fixture treats every dispatch as an edit. A factory
-        // cache miss requests a read-only solve with no new revision.
-        if (a.message.scope === 'edit' && a.message.action.target.factory != null && a.message.action.action.solve === 'recompute') {
-          return {revision:state.revision, changed:false, created:{}, commands:[], history:(await base('sync_document', {base:null})).history};
-        }
+      if (cmd === 'dispatch') state.dispatches.push(structuredClone(a));
+      if (cmd === 'solve_scope') {
+        state.solves.push(structuredClone(a));
+        return {session:'exchange-ui',scope:'factory',result:{
+          project:a.project, factory:a.target.factory, revision:state.revision,
+          report:{context_generation:state.game}, status:{status:'solved',cost:0,mechanics:[],flows:[]},
+        }};
       }
       if (cmd === 'evaluate_activity_catalog' || cmd === 'configure_activity') return window.activityBridge(a);
       if (cmd === 'parse_exchange_ports') {
@@ -146,10 +147,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     await mapping.waitFor();
   };
   const last = () => page.evaluate(() => window.exchangeFixture.calls.at(-1));
-  const dispatches = () => page.evaluate(() => window.exchangeFixture.dispatches);
-  const recompute = factory => ({
-    expected:null, message:{scope:'edit', action:{project:1, target:{factory}, action:{solve:'recompute'}}},
-  });
+  const solves = () => page.evaluate(() => window.exchangeFixture.solves);
+  const recompute = factory => ({project:1, target:{factory}});
   const hold = async () => {
     await page.evaluate(() => { Object.assign(window.exchangeFixture, {hold:true, release:null}); });
     await start.click();
@@ -166,7 +165,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
   };
   const cost = async expected => {
     await result.waitFor();
-    near((await result.locator('strong').innerText()).split(' ')[1], expected);
+    near(await displayedCost(dialog, result, '联合最小成本'), expected);
   };
   const cell = (row, label) => result.locator('tbody tr').filter({hasText:row})
     .locator('[data-label="' + label + '"]').innerText();
@@ -191,7 +190,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     await button('载入应力上限 12 SU').click();
     await button('求解').click();
     await standalone.waitFor();
-    near((await standalone.locator('strong').innerText()).split(' ')[1], 0);
+    near(await displayedCost(dialog, standalone), 0);
     await summary.click();
     assert.ok(await start.isDisabled());
     const bad = ports.replace('"ore"', '"ore","row":"ore"');
@@ -232,7 +231,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     assert.equal(await cell('stress','单位'), 'SU');
     near(await cell('stress','实际值'),12);
     near(await cell('plate','残差'),0);
-    near((await standalone.locator('strong').innerText()).split(' ')[1], 0);
+    near(await displayedCost(dialog, standalone), 0);
     await page.setViewportSize({width:390,height:800});
     assert.ok(await dialog.locator('.content').evaluate(e => e.scrollWidth <= e.clientWidth + 1));
     await page.setViewportSize({width:1340,height:920});
@@ -307,12 +306,12 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     const oldFactory = await hold();
     // The game replacement cleared both caches. Only explicit selections
     // may trigger restoreSolveForSelection, once per selected factory.
-    assert.deepEqual(await dispatches(), []);
+    assert.deepEqual(await solves(), []);
     await page.evaluate(() => window.exchangeFixture.runtime.selectFactory(33));
     await summary.filter({hasText:'另一工厂'}).waitFor();
-    assert.deepEqual(await dispatches(), [recompute(33)]);
+    assert.deepEqual(await solves(), [recompute(33)]);
     await page.evaluate(() => window.exchangeFixture.runtime.selectFactory(2));
-    assert.deepEqual(await dispatches(), [recompute(33), recompute(2)]);
+    assert.deepEqual(await solves(), [recompute(33), recompute(2)]);
     await releaseCanceled(oldFactory);
     assert.ok(await start.isDisabled());
 
@@ -356,7 +355,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
     await page.getByRole('dialog', {name:'确认舍弃更改'}).getByRole('button', {name:'舍弃并关闭'}).click();
     await dialog.waitFor({state:'detached'});
     await releaseCanceled(closing);
-    assert.deepEqual(await dispatches(), [recompute(33), recompute(2)]);
+    assert.deepEqual(await solves(), [recompute(33), recompute(2)]);
+    assert.deepEqual(await page.evaluate(() => window.exchangeFixture.dispatches), []);
     assert.deepEqual(await page.evaluate(() => window.__layoutDocument), original);
     assert.deepEqual(errors, []);
     console.log('ok: real exchange 58/65/62, directions, units, hard/soft budgets, editor, consent, ABA and late replies');

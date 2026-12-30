@@ -39,6 +39,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
         const row=universe.mechanics[i];
         if (row.id!==id) throw Error('stale address');
         if (rev===2 && i===0 && control.fail) { control.fail=false; return null; }
+        if (rev===2 && i===1) return {id,flows:null};
+        if (rev===2 && i===2) return {id,flows:[]};
         const key=rev===1 ? 'coal' : i===0 ? 'iron-ore' : 'iron-plate';
         const flow={location:row.location,flow:{Item:{id:key,quality:'normal'}}};
         return {id,error:null,solar_balance:null,flows:[[flow.location,flow.flow,1]]};
@@ -82,6 +84,8 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
   await release(2);
   await ready();
   assert.match(await status.textContent(),/1 条关系/);
+  assert.equal(await status.getByText('1 个机制展开失败',{exact:true}).count(),1);
+  assert.equal(await status.getByText('1 个机制未展开出生产列',{exact:true}).count(),1);
   await graph.getByRole('button',{name:'重试展开'}).click();
   await waitFor(async()=>/2 条关系/.test(await status.textContent()));
   await ready();
@@ -90,6 +94,12 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
   await page.evaluate(()=>new Promise(requestAnimationFrame));
   assert.match(await status.textContent(),/2 条关系/);
   assert.doesNotMatch(await status.textContent(),/展开失败/);
+  assert.equal(await graph.getByRole('button',{name:'重试展开'}).count(),0);
+  assert.equal(await status.getByText('1 个机制未展开出生产列',{exact:true}).count(),1);
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  const filter=page.getByRole('region',{name:'机制流筛选'});
+  await filter.getByText('1 个机制未展开出生产列',{exact:true}).waitFor();
+  assert.equal(await filter.getByRole('button',{name:'重试',exact:true}).count(),0);
   assert.deepEqual(await page.evaluate(()=>window.__index.calls),[
     [1,0,size],[1,size,size],[2,0,size],[2,size,size],[2,size*2,3],[2,0,1],
   ]);

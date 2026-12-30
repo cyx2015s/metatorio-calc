@@ -829,6 +829,7 @@
     <span>{solved ? '实际求解流量' : '未求解：单位机制流量；分组变体分别列量'}</span>
     {#if !ready}<span>加载绘图库…</span>{:else if busy && !indexing}<span>布局中…</span>{/if}
     {#if indexing}<span>展开 {workspace.completed} / {entries.length}</span>{/if}
+    {#if workspace.noColumnCount}<span>{workspace.noColumnCount} 个机制未展开出生产列</span>{/if}
     {#if missingPort}<span class="warn">当前网络未显示该地点的流。{groupLocations ? '按地点聚类会隐藏跨地点连接。' : '请检查筛选条件。'}</span>{/if}
     {#if workspace.failures.length}<span class="warn">{workspace.failures.length} 个机制展开失败</span><button class="btn status-btn" onclick={() => workspace.retry++}>重试展开</button>{/if}
   </div>

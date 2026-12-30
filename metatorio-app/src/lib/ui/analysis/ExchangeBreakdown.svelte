@@ -116,7 +116,7 @@
 <section aria-label={output ? "联合试算结果" : "端口对应关系"}>
   {#if report && output}
     <div class="summary" role="status">
-      <strong>联合最小成本 {report.cost ?? "—"} {output.model.cost_unit}</strong>
+      <strong><label>联合最小成本 <output>{report.cost ?? "—"}</output></label> <span>{output.model.cost_unit}</span></strong>
       {#if output.model.fidelity === "approximate"}<span class="warn">近似模型</span>{/if}
       <span>{report.solver} · {report.variables} 个变量 · {report.constraints} 条约束</span>
       <span>{report.strict_sink ? "严格消耗" : "允许余量"}</span>

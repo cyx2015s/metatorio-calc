@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { withBrowser } = require('./browser-harness.cjs');
 const { seed } = require('./mechanic-layout.cjs');
+const { displayedCost, numericValue } = require('./activity-result.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
@@ -87,7 +88,7 @@ function evaluate({ json, request, loader, changes, expectedRevision, document, 
 const backends = evaluate({ json: washing, request: 'preview', loader: 'catalog' }).report.available_solvers;
 assert.ok(backends?.length, 'build a current headless binary with at least one LP backend');
 const closeTo = (actual, expected) =>
-  assert.ok(Math.abs(Number(actual) - expected) < 1e-5, actual + ' != ' + expected);
+  assert.ok(Math.abs(numericValue(actual) - expected) < 1e-5, actual + ' != ' + expected);
 
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5260) }, async (browser, url) => {
   const page = await browser.newPage({ viewport: { width: 1350, height: 940 } });
@@ -196,7 +197,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5260) }, async (browser, 
   const row = text => table.filter({ hasText: text });
   const cell = (text, label) => row(text).locator('[data-label="' + label + '"]').innerText();
   const result = dialog.getByRole('region', { name: '求解结果' });
-  const amount = async () => Number((await result.locator('strong').innerText()).split(' ')[1]);
+  const amount = () => displayedCost(dialog, result);
   const method = dialog.getByLabel('求解方式');
   const checkbox = dialog.getByRole('checkbox');
   const alert = dialog.getByRole('alert');
