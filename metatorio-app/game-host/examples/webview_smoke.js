@@ -40,6 +40,9 @@ window.addEventListener("load", async () => {
   }
   async function solve(target, machines, automatic = false) {
     await click("运行基础求解");
+    await checkResult(target, machines, automatic);
+  }
+  async function checkResult(target, machines, automatic) {
     await click("原始 JSON");
     const area = await wait("solve result", () => find('textarea[aria-label="原始运行结果"]'));
     const {result} = JSON.parse(area.value);
@@ -56,13 +59,19 @@ window.addEventListener("load", async () => {
   try {
     phase("open launch document");
     await wait("launch file", () => find(".setup strong")?.textContent === "iron.json");
+    const fileData = [...document.querySelectorAll("fieldset label")]
+      .find(label => label.textContent.trim().startsWith("文件 ·"))?.querySelector("input");
+    if (!fileData) fail("missing local catalog option");
+    fileData.click();
     // A host selection failure and a user cancellation must both leave the
     // example available, without installing a partial session.
-    await click("打开示例");
+    await click("新建规划");
     await wait("picker error", () => find('[role="alert"]')?.textContent.includes("Test catalog unavailable"));
-    await click("打开示例");
+    await click("新建规划");
     await wait("picker pending", () => button("取消任务"));
     await click("选择配套数据并打开…");
+    await checkResult(3, 1.5, true);
+    await operation("");
     await wait("opened", () => button("运行基础求解"));
 
     phase("cancel and solve");
@@ -101,8 +110,15 @@ window.addEventListener("load", async () => {
     phase("release and reopen");
     await click("更换文档或范围");
     await click("放弃修改");
-    await click("打开示例");
-    await solve(3, 4);
+    await click("新建规划");
+    await checkResult(3, 1.5, true);
+    const rate = await wait("target rate", () => find('[data-group="targets"] [data-cell="rate"] input:enabled'));
+    change(rate, "2");
+    await status("已应用修改");
+    await checkResult(2, 1, true);
+    await click("撤销");
+    await status("已撤销");
+    await checkResult(3, 1.5, true);
     await editTarget();
     await wait("dirty", () => button("还原") && !button("下载文档副本"));
     phase("close draft");

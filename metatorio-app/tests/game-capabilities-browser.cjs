@@ -399,6 +399,7 @@ async function verifyDocumentSources(browser, url) {
     name:'empty.txt',mimeType:'text/plain',buffer:Buffer.alloc(0),
   });
   await dialog.getByText('empty.txt',{exact:true}).waitFor();
+  await dialog.getByRole('radio',{name:/^文件 · /}).check();
   await button('选择配套数据并打开…').click();
   await dialog.getByText('empty.txt + table.bin',{exact:true}).waitFor();
   const calls = await page.evaluate(() => window.opened.map(({runId,...args}) => args));
