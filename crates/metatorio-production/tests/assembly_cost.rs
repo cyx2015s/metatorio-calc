@@ -1,10 +1,8 @@
 //! cargo test -p metatorio-production --no-default-features --features highs --test assembly_cost -- --ignored --nocapture --test-threads=1
 //!
-//! The counter belongs to this benchmark executable only. It measures Rust
-//! allocation requests, including the edit worker, counting each realloc at
-//! its requested size. The template release measurement counts just the
-//! layouts freed during its drop, after the worker has edited its own copy.
-//! Neither measures peak memory or native HiGHS heaps.
+//! Count all Rust workers including the edit worker. Report separate
+//! request totals, changes in live bytes and stage peaks above the initial
+//! heap. These measurements do not cover native HiGHS allocations.
 #![cfg(feature = "highs")]
 
 use metatorio_production::{BalanceModel, FlowSpec, analysis::Model};
@@ -14,46 +12,16 @@ use metatorio_solver::{
     matrix::{Bounds, Matrix},
     study::Study,
 };
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
-    time::Instant,
-};
-
-static COUNT: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-static RELEASED: AtomicUsize = AtomicUsize::new(0);
-
-struct Counter;
-#[global_allocator]
-static ALLOCATOR: Counter = Counter;
-
-// SAFETY: forward every allocation and deallocation, including its original
-// pointer and layout, unchanged to System. The counters cannot allocate.
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNT.fetch_add(1, Relaxed);
-        BYTES.fetch_add(layout.size(), Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        RELEASED.fetch_add(layout.size(), Relaxed);
-        unsafe { System.dealloc(p, layout) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        COUNT.fetch_add(1, Relaxed);
-        BYTES.fetch_add(size, Relaxed);
-        unsafe { System.realloc(p, layout, size) }
-    }
-}
+#[path = "../../../tests/support/heap.rs"]
+mod heap;
 
 fn measure<T>(label: &str, task: impl FnOnce() -> T) -> T {
-    let (count, bytes) = (COUNT.load(Relaxed), BYTES.load(Relaxed));
-    let start = Instant::now();
-    let result = task();
-    let elapsed = start.elapsed();
-    let (count, bytes) = (COUNT.load(Relaxed) - count, BYTES.load(Relaxed) - bytes);
-    println!("{label}: {elapsed:?} requests={count} cumulative_bytes={bytes}");
+    let (result, elapsed, usage) = heap::measure(task);
+    let usage = usage.unwrap();
+    println!(
+        "{label}: {elapsed:?} requests={} cumulative_bytes={} net_bytes={} peak_above_start_bytes={}",
+        usage.allocations, usage.requested_bytes, usage.net_bytes, usage.peak_above_start_bytes
+    );
     result
 }
 
@@ -64,6 +32,7 @@ const H: LpSolver = LpSolver::Highs;
 #[test]
 #[ignore = "allocation and timing probe for a closed sparse catalogue"]
 fn repeated_target_edits() {
+    heap::enable(true);
     // For each product choose among 16 unit-output alternatives with costs
     // 1..16. Four coproduct rows remain nonbinding. Same 5*N nonzeros in
     // the sparse builder, algebraic notation and production adapter.
@@ -178,8 +147,5 @@ fn repeated_target_edits() {
         assert_eq!(point.get_sum_of(&0), Some(amount));
         assert_eq!(point.get_sum_of(&(PRODUCTS + 4)), Some(4. * expected));
     }
-    let before = RELEASED.load(Relaxed);
-    drop(prepared);
-    let freed = RELEASED.load(Relaxed) - before;
-    println!("drop production template: released_bytes={freed}");
+    measure("drop production template", || drop(prepared));
 }
