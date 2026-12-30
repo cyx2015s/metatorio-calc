@@ -125,6 +125,49 @@ fn parameter_readouts_bind_original_row_signs_and_column_blocks() {
 }
 
 #[test]
+fn a_zero_demand_equality_has_a_finite_price_alongside_a_positive_delivery() {
+    for solver in backends() {
+        let mut m = Matrix::new();
+        let x = m.column(B::NONNEGATIVE, 1.).unwrap();
+        let y = m.column(B::NONNEGATIVE, 1.).unwrap();
+        let delivery = m.row(B::fixed(1.), [(x, 1.)]).unwrap();
+        let idle = m.row(B::fixed(0.), [(y, 1.)]).unwrap();
+        let study = Study::new(m, solver).unwrap();
+        let point = study.sensitivity().unwrap();
+        near(point.solution().value(x), 1.);
+        near(point.solution().value(y), 0.);
+        near(point.solution().cost, 1.);
+        near(point.dual_cost(), 1.);
+        near(point.price(delivery).unwrap(), 1.);
+        // The price at zero is not unique. It must certify the idle column.
+        let reduced = point.reduced(y).unwrap();
+        assert!(reduced >= -1e-7);
+        near(point.price(idle).unwrap() + reduced, 1.);
+    }
+}
+
+#[cfg(feature = "microlp")]
+#[test]
+fn an_unconstrained_free_column_is_unbounded_only_when_it_changes_the_objective() {
+    for cost in [-1., 0., 1.] {
+        let mut m = Matrix::new();
+        let free = m.column(B::FREE, cost).unwrap();
+        let x = m.column(B::NONNEGATIVE, 1.).unwrap();
+        m.row(B::fixed(1.), [(x, 1.)]).unwrap();
+        let result = m.solve(LpSolver::Microlp);
+        if cost == 0. {
+            let point = result.unwrap();
+            assert!(point.value(free).is_finite());
+            near(point.value(x), 1.);
+            near(point.cost, 1.);
+            assert_eq!(point.report.columns.total, 2);
+        } else {
+            assert!(matches!(result, Err(Error::Unbounded)));
+        }
+    }
+}
+
+#[test]
 fn bounded_column_price_includes_its_upper_endpoint() {
     for solver in backends() {
         let mut m = Matrix::new();

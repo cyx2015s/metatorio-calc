@@ -119,16 +119,39 @@ mod backend {
         objective: &[(usize, f64)],
         rows: &[ParsedRow],
     ) -> BuiltProblem {
+        build_with_negative_parts(defs, objective, rows, &mut [])
+    }
+
+    #[cfg(any(feature = "microlp", feature = "clarabel"))]
+    fn build_with_negative_parts(
+        defs: &[VariableDefinition],
+        objective: &[(usize, f64)],
+        rows: &[ParsedRow],
+        negative: &mut [Option<good_lp::Variable>],
+    ) -> BuiltProblem {
         let mut variables = good_lp::ProblemVariables::new();
         let vars_in_order: Vec<_> = defs
             .iter()
-            .map(|d| variables.add(good_lp::variable().min(d.get_min()).max(d.get_max())))
+            .enumerate()
+            .map(|(i, d)| {
+                if !negative.is_empty() && *d == VariableDefinition::FREE {
+                    let positive = variables.add(good_lp::variable().min(0.));
+                    negative[i] = Some(variables.add(good_lp::variable().min(0.)));
+                    positive
+                } else {
+                    variables.add(good_lp::variable().min(d.get_min()).max(d.get_max()))
+                }
+            })
             .collect();
         let fold = |terms: &[(usize, f64)]| -> good_lp::Expression {
-            terms
-                .iter()
-                .map(|&(index, coeff)| vars_in_order[index] * coeff)
-                .fold(good_lp::Expression::from(0.0), |acc, term| acc + term)
+            let mut expr = good_lp::Expression::default();
+            for &(i, coeff) in terms {
+                expr.add_mul(coeff, vars_in_order[i]);
+                if let Some(&Some(part)) = negative.get(i) {
+                    expr.add_mul(-coeff, part);
+                }
+            }
+            expr
         };
         let objective_expr = fold(objective);
         let mut constraints = Vec::new();
@@ -361,7 +384,16 @@ mod backend {
         objective: &[(usize, f64)],
         rows: &[ParsedRow],
     ) -> Result<Vec<f64>, ResolutionError> {
-        let full = build_problem(defs, objective, rows);
+        // microlp 0.6 can keep pivoting on a free column at zero reduced
+        // cost, including a price for an equality with zero RHS. Submit
+        // x = p - n with both parts nonnegative, preserving both rays.
+        let mut negative = Vec::new();
+        let full = if defs.contains(&VariableDefinition::FREE) {
+            negative.resize(defs.len(), None);
+            build_with_negative_parts(defs, objective, rows, &mut negative)
+        } else {
+            build_problem(defs, objective, rows)
+        };
         if full.trivially_infeasible {
             return Err(ResolutionError::Infeasible);
         }
@@ -375,6 +407,11 @@ mod backend {
             .iter()
             .map(|var| solution.value(*var))
             .collect();
+        for (i, part) in negative.into_iter().enumerate() {
+            if let Some(part) = part {
+                values[i] -= solution.value(part);
+            }
+        }
         // A roundoff-sized positive orbital drop with no supplier in
         // space would otherwise become a durable entry in the user's plan.
         witness::certify(defs, rows, &mut values, None, objective)?;
