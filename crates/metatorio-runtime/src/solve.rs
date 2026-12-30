@@ -1102,7 +1102,7 @@ pub(crate) fn enumerate_universe_rows(
         for mechanic in crate::auto_plan::existing::additional_located(&ctx, universe_doc, &entries)
         {
             if let Some(index) = enumeration.prices_mut() {
-                index.record_manual(match mechanic {
+                index.record_manual(match &mechanic {
                     LocatedMechanic::Local(local) => Some((Some(&local.location), &local.mechanic)),
                     _ => None,
                 })?;
@@ -1112,7 +1112,7 @@ pub(crate) fn enumerate_universe_rows(
             entries.push(UniverseMechanicEntry {
                 id,
                 enabled: true,
-                mechanic: mechanic.clone(),
+                mechanic,
             });
         }
     }
@@ -1969,7 +1969,6 @@ fn plan_factory(
         }
     };
     let store = &snapshot.store;
-    let effective = &snapshot.selected;
     let factory_doc = snapshot.frame();
     let mut planning_notices = planning_backend(snapshot, &search)?;
     let plan = FactoryPlan::new(snapshot)?;
@@ -2068,19 +2067,7 @@ fn plan_factory(
         failure,
         |used, witnesses, expected| {
             phase("first-solve-returned", 0);
-            support::factory(
-                store,
-                used,
-                factory_doc
-                    .mechanics
-                    .iter()
-                    .filter(|e| effective.planning.preserve_existing_mechanics && e.enabled)
-                    .map(|e| &e.mechanic),
-                witnesses.iter(),
-                &factory_doc.budgets,
-                expected,
-                |rows| plan.problem(rows),
-            )
+            support::factory(&plan, used, witnesses.iter(), expected)
         },
     )?;
     phase("complete", result.1.plan.candidates_used);
@@ -2143,7 +2130,11 @@ pub(crate) fn include_existing_candidates(
         candidates.iter(),
     );
     let generated = candidates.len();
-    candidates.extend(extra.into_iter().cloned());
+    candidates.extend(
+        extra
+            .into_iter()
+            .map(|m| crate::auto_plan::existing::manual(ctx.prototype, m)),
+    );
     generated
 }
 

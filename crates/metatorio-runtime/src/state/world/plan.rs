@@ -103,7 +103,7 @@ fn select<M: Configuration>(
     matches: impl Fn(&Context<'_>, &M, ReadRow<'_>) -> bool,
 ) -> Selection {
     let lookup = |index: &Index<'_, M>, row: ReadRow<'_>| {
-        index.find_by(row.bucket(), |m| matches(ctx, m, row))
+        index.find_by(row.bucket().saved(ctx.prototype), |m| matches(ctx, m, row))
     };
     if preserve {
         return Selection::Append(existing::missing(

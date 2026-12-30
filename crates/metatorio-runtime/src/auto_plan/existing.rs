@@ -26,27 +26,17 @@ impl<'a> Exclusions<'a> {
         let mut rows = Index::new();
         let mut families = std::collections::HashSet::new();
         for row in disabled {
-            let fields = row.components();
-            // Legacy rows could retain coal after a switch to electricity.
-            // Once per disabled row, remove this impossible loadout from
-            // the exclusion key ONLY. Fuel never affects its lookup bucket.
-            // All consumers (ranking, physical rows, quotes, pricing) must
-            // iterate precisely these entries in the same order.
-            let choice = if fields.fuel.is_some_and(Option::is_some) && fields.excludes_fuel(store)
-            {
-                let mut owned = Box::new(row.clone());
-                *owned.fuel_mut().expect("configured fuel role") = None;
-                Indexed::Adjusted(owned)
-            } else {
-                Indexed::Borrowed(row)
-            };
+            let choice = Indexed::physical(store, row, true);
             // The catalogue walk runs before the site's game state is
             // available. Keep distinct settings until the candidate probe.
-            rows.insert_at(row.bucket(), choice, PartialEq::eq);
+            let index = rows.insert_at(row.bucket().saved(store), choice, PartialEq::eq);
+            let fields = row.components();
             // A family always admits empty slots and no beacons. Without a
             // disabled bare variant it cannot possibly be fully excluded.
-            if let (Some(config), Some(machine)) = (fields.modules, fields.machine)
-                && config.modules.is_empty()
+            if let (Some(config), Some(machine)) = (
+                rows.items[index].value().references().modules,
+                fields.machine,
+            ) && config.modules.is_empty()
                 && config.beacons.is_empty()
             {
                 let (group, operation) = if let Some(work) = fields.recipe {
@@ -141,6 +131,25 @@ pub(crate) enum Bucket<'a> {
     Cargo(metatorio_core::Transport, &'a Location, &'a IdWithQuality),
 }
 
+impl Bucket<'_> {
+    /// Indexing and equality must agree. Resolve only saved or proposed
+    /// rows. The generated side of a catalogue scan already uses the
+    /// physical loadout, even in a million-column enumeration.
+    pub(crate) fn saved(mut self, store: &PrototypeStore) -> Self {
+        if let Self::Local {
+            machine: Some(device),
+            modules,
+            ..
+        } = &mut self
+            && !modules.is_empty()
+            && !metatorio_core::modules::ModuleReception::on(store, &device.id).modules
+        {
+            *modules = &[];
+        }
+        self
+    }
+}
+
 pub(crate) fn local<'a>(
     mechanic: MechanicComponents<'a>,
     location: Option<&'a Location>,
@@ -219,16 +228,52 @@ impl Configuration for LocatedMechanic {
 
 // Keep the ordered sequence and lookup together. Box only a legacy
 // adjustment, never copy module arrays for normal rows or large plans.
-enum Indexed<'a, M> {
+pub(super) enum Indexed<'a, M> {
     Borrowed(&'a M),
     Adjusted(Box<M>),
 }
 impl<M> Indexed<'_, M> {
-    fn value(&self) -> &M {
+    pub(super) fn value(&self) -> &M {
         match self {
             Self::Borrowed(m) => m,
             Self::Adjusted(m) => m,
         }
+    }
+}
+
+fn installed(store: &PrototypeStore, row: &LocalActivity) -> Option<LocalActivity> {
+    let fields = row.references();
+    let std::borrow::Cow::Owned(config) = fields.modules?.installed(store, &fields.machine?.id)
+    else {
+        return None;
+    };
+    row.with_loadout(config, fields.fuel.cloned())
+}
+
+pub(crate) fn manual(store: &PrototypeStore, row: &LocalActivity) -> LocalActivity {
+    installed(store, row).unwrap_or_else(|| row.clone())
+}
+
+impl<'a> Indexed<'a, LocalActivity> {
+    /// Project once for all visitors (availability, ordinal filtering,
+    /// quote windows and delayed pricing). Keep intact rows borrowed.
+    pub(super) fn physical(store: &PrototypeStore, row: &'a LocalActivity, disabled: bool) -> Self {
+        let fields = row.components();
+        let mut choice = match installed(store, row) {
+            Some(m) => Self::Adjusted(Box::new(m)),
+            None => Self::Borrowed(row),
+        };
+        // Only disabled legacy rows may discard an impossible fuel. An
+        // enabled choice must still pass ordinary production validation.
+        if disabled && fields.fuel.is_some_and(Option::is_some) && fields.excludes_fuel(store) {
+            let mut owned = match choice {
+                Self::Borrowed(m) => Box::new(m.clone()),
+                Self::Adjusted(m) => m,
+            };
+            *owned.fuel_mut().expect("configured fuel role") = None;
+            choice = Self::Adjusted(owned);
+        }
+        choice
     }
 }
 
@@ -246,9 +291,11 @@ impl<'a, M: Configuration> Index<'a, M> {
     }
 
     fn insert(&mut self, ctx: &Context<'_>, m: &'a M) -> usize {
-        self.insert_at(m.bucket(), Indexed::Borrowed(m), |a, b| {
-            a.same_operation(b, ctx)
-        })
+        self.insert_at(
+            m.bucket().saved(ctx.prototype),
+            Indexed::Borrowed(m),
+            |a, b| a.same_operation(b, ctx),
+        )
     }
 
     fn insert_at(
@@ -375,10 +422,11 @@ pub(crate) fn assignments<'a, M: Configuration + 'a>(
 /// Exact disabled matches have been removed from generated candidates.
 /// An enabled twin is still a valid manual input. It keeps its entity on commit.
 pub(crate) fn additional_located<'a>(
-    ctx: &Context<'_>,
+    ctx: &Context<'a>,
     universe: &'a crate::UniverseFrame,
     generated: &[crate::document::UniverseMechanicEntry],
-) -> Vec<&'a LocatedMechanic> {
+) -> impl Iterator<Item = LocatedMechanic> + use<'a> {
+    let store = ctx.prototype;
     additions(
         ctx,
         universe
@@ -388,6 +436,14 @@ pub(crate) fn additional_located<'a>(
             .map(|e| &e.mechanic),
         generated.iter().map(|e| &e.mechanic),
     )
+    .into_iter()
+    .map(move |row| match row {
+        LocatedMechanic::Local(m) => LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
+            location: m.location.clone(),
+            mechanic: manual(store, &m.mechanic),
+        }),
+        LocatedMechanic::Cargo(_) => row.clone(),
+    })
 }
 
 #[cfg(all(test, feature = "highs"))]

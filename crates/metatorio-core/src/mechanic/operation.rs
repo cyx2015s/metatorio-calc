@@ -268,6 +268,14 @@ impl MechanicComponents<'_> {
         }
         let store = ctx.prototype;
         let (mut a, mut b) = (self, other);
+        if let (Some(left), Some(right), Some(device)) = (self.modules, other.modules, self.machine)
+        {
+            // Ignore only unplaced slots. Distinct physical inventories with
+            // identical aggregate effects are still different operations.
+            a.modules = None;
+            b.modules = None;
+            return a == b && left.same_installed(right, store, &device.id);
+        }
         if self.neighbours.is_some() {
             let Some(machine) = self.machine else {
                 return false;

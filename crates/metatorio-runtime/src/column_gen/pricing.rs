@@ -435,7 +435,7 @@ pub(super) fn enumerate_cached(
     // multiply module combinations by individual fuels or their qualities.
     let mut fuels = HashSet::new();
     if price_emissions {
-        for row in seeds.iter().chain(local.retained().iter().copied()) {
+        for row in seeds.iter().chain(local.retained()) {
             if let Some((id, _)) = crate::solve::combustion::metered_supply(store, row) {
                 fuels.insert(id.to_owned());
             }

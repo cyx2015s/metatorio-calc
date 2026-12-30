@@ -1,7 +1,9 @@
 //! The editor can leave a fixed inlet or rated endpoint implicit. Compare
 //! the *setting on that device*, never just net LP coefficients or file tags.
 use super::*;
-use metatorio_core::{BoilerMechanic, GeneratorMechanic, LocalLocatedMechanic};
+use metatorio_core::{
+    BeaconConfig, BoilerMechanic, GeneratorMechanic, LocalLocatedMechanic, ModuleConfig,
+};
 use metatorio_runtime::SelectionEdit;
 
 fn retained(p: &mut ProjectDocument, row: &LocalActivity, enabled: bool) {
@@ -65,6 +67,159 @@ fn verify(d: &Value, p: &ProjectDocument, row: LocalActivity) {
                     assert_eq!(scope.row(1).local().unwrap().machine.unwrap().id, "backup");
                 }
             }
+        }
+    }
+}
+
+fn beacon_line() -> (Value, ProjectDocument, LocalActivity) {
+    let (mut data, p, mut line) = electric_lines();
+    data["beacon"] = json!({"relay":{"collision_box":[[0,0],[1,1]],"distribution_effectivity":1,
+         "module_slots":1,"energy_source":{"type":"electric"},"energy_usage":"10kW"}});
+    data["module"] = json!({"fast":{"stack_size":50,"category":"speed","effect":{"speed":2}},
+                             "draft":{"stack_size":50,"category":"speed","effect":{"speed":1}}});
+    line.modules_mut().unwrap().beacons.push(BeaconConfig {
+        beacon: "relay".into(),
+        modules: vec![("fast".into(), 1)],
+        ..Default::default()
+    });
+    (data, p, line)
+}
+
+#[test]
+fn stored_modules_outside_the_receiver_do_not_create_a_second_choice() {
+    let (mut data, mut p, mut line) = beacon_line();
+    data["assembling-machine"]["plant"]["effect_receiver"] =
+        json!({"uses_module_effects":false,"uses_beacon_effects":false});
+    line.modules_mut().unwrap().modules.push("fast".into());
+    verify(&data, &p, line.clone());
+
+    retained(&mut p, &line, true);
+    let rt = install(&data, p);
+    for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+        let snapshot = || rt.analysis_snapshot(P, scope).unwrap();
+        let prices = snapshot()
+            .analyze(false, &analysis::AnalysisQuery::RecipeLoss, |_, _| {})
+            .unwrap();
+        let analysis::AnalysisResult::RecipeLoss(current) = prices.result else {
+            panic!()
+        };
+        let [actual] = current.recipes.as_slice() else {
+            panic!()
+        };
+        close(actual.amount, 1.);
+        assert_eq!(actual.modules, ModuleConfig::default());
+        // The extra price book should offer only the other machine.
+        let extra = snapshot()
+            .recipe_quotes(|_, _| {})
+            .unwrap()
+            .page(0, 10, None)
+            .unwrap();
+        let analysis::AnalysisResult::RecipeLoss(offers) = extra.result else {
+            panic!()
+        };
+        let site = offers
+            .recipes
+            .iter()
+            .filter(|q| q.location == actual.location);
+        assert_eq!(
+            site.map(|q| q.machine.id.as_str()).collect::<Vec<_>>(),
+            ["backup"]
+        );
+        // A site-local installation does not exclude the same machine in orbit.
+        if matches!(scope, AnalysisScope::Universe(_)) {
+            assert!(
+                offers
+                    .recipes
+                    .iter()
+                    .any(|q| q.location == Some(Location::Space) && q.machine.id == "plant")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tower_slot_being_edited_cannot_bypass_an_exclusion_or_duplicate_a_quote() {
+    let (data, mut p, line) = beacon_line();
+    let plan = AutoBeaconPlan {
+        strategy: BeaconLayoutStrategy::Custom,
+        module_config: line.references().modules.unwrap().clone(),
+    };
+    p.planning.enumerate_beacons.push(plan.clone());
+    let mut draft = plan;
+    draft.module_config.beacons[0]
+        .modules
+        .push(("draft".into(), 0));
+    p.planning.enumerate_beacons.push(draft);
+    retained(&mut p, &line, true);
+    for mode in [PlanMode::Optimized, PlanMode::Physical] {
+        let mut rt = install(&data, p.clone());
+        mode.install(&mut rt);
+        for (scope, mechanic) in [
+            (AnalysisScope::Factory(F), MechanicId(72)),
+            (AnalysisScope::Universe(U), MechanicId(73)),
+        ] {
+            rt.dispatch(AppMessage::edit(
+                P,
+                scope,
+                ScopeAction::Mechanic {
+                    mechanic,
+                    action: MechanicAction::Module(ModuleAction::AddBeaconModule {
+                        beacon: 0,
+                        module: "draft".into(),
+                    }),
+                },
+            ))
+            .unwrap();
+            let prices = rt
+                .analysis_snapshot(P, scope)
+                .unwrap()
+                .recipe_quotes(|_, _| {})
+                .unwrap()
+                .page(0, 128, None)
+                .unwrap();
+            let analysis::AnalysisResult::RecipeLoss(offers) = prices.result else {
+                panic!()
+            };
+            // Three products per second and two tiles at full load. A different
+            // machine and the bare machine remain legitimate alternatives.
+            close(offers.cost, 2. / 3.);
+            let here = |r: &&analysis::RecipePrice| {
+                r.machine.id == "plant"
+                    && r.location
+                        .as_ref()
+                        .is_none_or(|l| l == &Location::planet("nauvis"))
+            };
+            let options: Vec<_> = offers.recipes.iter().filter(here).collect();
+            assert_eq!(options.len(), 1, "{options:?}");
+            assert!(options[0].modules.beacons.is_empty());
+            rt.dispatch(AppMessage::edit(
+                P,
+                scope,
+                ScopeAction::MechanicList(MechanicListAction::SetEnabled {
+                    mechanic,
+                    enabled: false,
+                }),
+            ))
+            .unwrap();
+        }
+        // With the tower disabled the one-tile bare machine wins.
+        expect_cost(
+            rt.auto_plan(P, F).unwrap().status,
+            rt.auto_plan_universe(P, U).unwrap().status,
+            1.,
+        );
+        expect_cost(
+            rt.solve_factory(P, F).unwrap().status,
+            rt.solve_universe(P, U).unwrap().status,
+            1.,
+        );
+        for scope in [factory_scope(&rt), universe_scope(&rt)] {
+            let saved = scope.row(0);
+            assert!(!saved.enabled);
+            assert_eq!(
+                saved.local().unwrap().modules.unwrap().beacons[0].modules[1],
+                ("draft".into(), 0)
+            );
         }
     }
 }
@@ -404,8 +559,16 @@ fn a_default_is_not_an_arbitrary_grade_or_fuel() {
 }
 
 fn electric() -> (Value, ProjectDocument, LocalActivity) {
-    let mut d = data();
+    let (mut d, p, mut row) = electric_lines();
     d["item"]["coal"] = json!({"stack_size":100,"fuel_value":"600J","fuel_category":"chemical"});
+    *row.fuel_mut().unwrap() = Some(Fuel::Item {
+        item: "coal".into(),
+    });
+    (d, p, row)
+}
+
+fn electric_lines() -> (Value, ProjectDocument, LocalActivity) {
+    let mut d = data();
     d["assembling-machine"]["plant"]["energy_source"] =
         json!({"type":"electric","usage_priority":"secondary-input"});
     d["assembling-machine"]["backup"] = d["assembling-machine"]["plant"].clone();
@@ -413,9 +576,7 @@ fn electric() -> (Value, ProjectDocument, LocalActivity) {
     let row = LocalActivity::recipe(metatorio_core::RecipeMechanic {
         recipe: "make".into(),
         machine: "plant".into(),
-        fuel: Some(Fuel::Item {
-            item: "coal".into(),
-        }),
+        fuel: None,
         module_config: Default::default(),
     });
     (

@@ -297,7 +297,7 @@ impl RecipeIndex {
         for (m, disabled) in inputs
             .disabled()
             .map(|m| (m, true))
-            .chain(inputs.retained().iter().map(|&m| (m, false)))
+            .chain(inputs.retained().map(|m| (m, false)))
         {
             let row = m.components();
             if row.resource.map(String::as_str) != Some(family.name)

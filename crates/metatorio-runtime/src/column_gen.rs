@@ -295,7 +295,6 @@ pub(crate) fn solve_factory_columns(
         crate::solve::combustion::emission_sites(budgets, &doc.targets, &doc.target_expressions)(
             None,
         );
-    let retained = source.inputs.retained().to_vec();
     let t_enum = Instant::now();
     let pricing::SeedSet {
         unavailable,
@@ -319,9 +318,9 @@ pub(crate) fn solve_factory_columns(
         return Err(Failure::unsupported(reason));
     }
     crate::solve::check_solve_cancelled()?;
-    let missing =
-        crate::auto_plan::existing::additions(ctx, retained.iter().copied(), &active_mechanics);
-    active_mechanics.extend(missing.into_iter().cloned());
+    if snapshot.selected.planning.preserve_existing_mechanics {
+        crate::solve::include_existing_candidates(ctx, &mut active_mechanics, doc);
+    }
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
     let columns = |rows: &[LocalActivity]| {
@@ -442,15 +441,7 @@ pub(crate) fn solve_factory_columns(
             .flow_ids()
             .filter(|id| id.mechanic().is_some())
             .count();
-        let verified = crate::solve::support::factory(
-            store,
-            &mut used,
-            retained.iter().copied(),
-            witnesses.iter(),
-            budgets,
-            expected,
-            |rows| plan.problem(rows),
-        );
+        let verified = crate::solve::support::factory(plan, &mut used, witnesses.iter(), expected);
         match verified {
             Ok(count) => stats.conversion_witnesses = count,
             // Preserve the complete restricted master. A change of
@@ -773,7 +764,7 @@ pub(crate) fn plan_universe_selected(
         let ctx = metatorio_core::Context::new(store, inputs.base());
         for mechanic in crate::auto_plan::existing::additional_located(&ctx, universe_doc, &entries)
         {
-            if let LocatedMechanic::Cargo(cargo) = mechanic {
+            if let LocatedMechanic::Cargo(cargo) = &mechanic {
                 transport_pool.remove(cargo);
             }
             let id = MechanicId(next_mechanic);
@@ -781,7 +772,7 @@ pub(crate) fn plan_universe_selected(
             entries.push(UniverseMechanicEntry {
                 id,
                 enabled: true,
-                mechanic: mechanic.clone(),
+                mechanic,
             });
         }
     }

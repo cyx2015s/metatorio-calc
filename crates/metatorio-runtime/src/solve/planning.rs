@@ -392,7 +392,7 @@ impl Search<'_> {
                     rows.push(crate::UniverseMechanicEntry {
                         id: MechanicId(0),
                         enabled: true,
-                        mechanic: mechanic.clone(),
+                        mechanic,
                     });
                 }
             }

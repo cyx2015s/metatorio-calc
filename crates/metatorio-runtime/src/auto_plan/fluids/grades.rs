@@ -146,7 +146,7 @@ impl LocalInputs<'_> {
         // Disabled duplicates cannot erase an enabled manual configuration.
         for m in &self.retained {
             metatorio_tasks::check_cancelled()?;
-            ports(ctx, &mut self.grades, Some(&mut self.requested), m);
+            ports(ctx, &mut self.grades, Some(&mut self.requested), m.value());
         }
         Ok(())
     }

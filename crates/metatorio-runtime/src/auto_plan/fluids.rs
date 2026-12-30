@@ -1,6 +1,6 @@
 //! Physical fuels are a machine choice, not an interchangeable number of joules.
 //! The only extra temperature keys introduced here belong to the local plant.
-use super::*;
+use super::{existing::Indexed, *};
 use metatorio_core::{
     DualVar, FluidHeatMechanic, Fuel, LocatedMechanic, Location, energy::fluid_energy_bounds,
 };
@@ -29,7 +29,7 @@ pub(crate) struct LocalInputs<'a> {
     measured: Grades,
     pub(super) heat_temperatures: Vec<f64>,
     abstract_balance: Vec<&'a DualVar>,
-    retained: Vec<&'a LocalActivity>,
+    retained: Vec<Indexed<'a, LocalActivity>>,
     pub(super) exclusions: super::existing::Exclusions<'a>,
 }
 
@@ -47,8 +47,8 @@ impl<'a> LocalInputs<'a> {
         self
     }
 
-    pub(crate) fn retained(&self) -> &[&'a LocalActivity] {
-        &self.retained
+    pub(crate) fn retained(&self) -> impl Iterator<Item = &LocalActivity> + Clone {
+        self.retained.iter().map(Indexed::value)
     }
 
     pub(crate) fn disabled(&self) -> impl Iterator<Item = &LocalActivity> + Clone {
@@ -60,7 +60,7 @@ impl<'a> LocalInputs<'a> {
         retained: impl Iterator<Item = &'a LocalActivity>,
     ) -> Self {
         let mut result = Self {
-            retained: retained.collect(),
+            retained: retained.map(Indexed::Borrowed).collect(),
             ..Default::default()
         };
         for key in balances {
@@ -95,7 +95,9 @@ impl<'a> LocalInputs<'a> {
         let mut local = Self::new(balances, std::iter::empty());
         let disabled = rows.filter_map(|(enabled, mechanic)| {
             if enabled {
-                local.retained.push(mechanic);
+                local
+                    .retained
+                    .push(Indexed::physical(store, mechanic, false));
                 None
             } else {
                 Some(mechanic)

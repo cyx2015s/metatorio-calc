@@ -6,7 +6,7 @@ use metatorio_data::{RecipeComponent, store::PrototypeStore};
 
 /// 将项目级 `AutoBeaconPlan` 针对具体机器原型实例化为求解器使用的 `Vec<BeaconConfig>`。
 ///
-/// - `Custom`：原样透传用户手填的 `plan.module_config.beacons`；
+/// - `Custom`：按用户填写的实际塔数与插件数装配，排除数量为零的草稿；
 /// - `DualColumnSandwich` / `SparseBeaconsDenseMachines`：根据机器与信标几何自动推导
 ///   `count` 与 `share`，并将单座信标内的插件配置按 `count` 展开为 `BeaconConfig.modules`。
 pub fn resolve_auto_beacon_plan(
@@ -16,7 +16,12 @@ pub fn resolve_auto_beacon_plan(
     recipe: Option<&RecipeComponent>,
 ) -> Option<Vec<BeaconConfig>> {
     let towers = match plan.strategy {
-        BeaconLayoutStrategy::Custom => plan.module_config.beacons.clone(),
+        BeaconLayoutStrategy::Custom => {
+            plan.module_config
+                .installed(store, machine_id)
+                .into_owned()
+                .beacons
+        }
         BeaconLayoutStrategy::DualColumnSandwich
         | BeaconLayoutStrategy::SingleColumnDense
         | BeaconLayoutStrategy::SparseBeaconsDenseMachines => {

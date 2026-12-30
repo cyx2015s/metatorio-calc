@@ -447,7 +447,7 @@ impl Packed {
                     // Enabled manual rows are always reinserted separately,
                     // including one with the same IDs as a disabled row.
                     let excluded = effects::exclusions(
-                        inputs.disabled().chain(inputs.retained().iter().copied()),
+                        inputs.disabled().chain(inputs.retained()),
                         &activity,
                         beacons,
                         fuel.as_deref(),

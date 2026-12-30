@@ -242,8 +242,8 @@ fn analysis_error(e: ResolutionError) -> RuntimeError {
     })
 }
 
-#[derive(Default)]
 struct AnalysisSearch<'a> {
+    store: &'a metatorio_data::store::PrototypeStore,
     pricing: pricing::Rows<'a>,
     candidates: bool,
     planning_notices: Vec<String>,
@@ -380,9 +380,10 @@ impl AnalysisSnapshot {
         }
         crate::validate::indicators(store, metrics.clone(), located)?;
         let mut search = AnalysisSearch {
+            store,
             candidates,
             pricing,
-            ..Default::default()
+            planning_notices: Vec::new(),
         };
         let result = match self {
             Self::Factory(snapshot) => {
@@ -566,7 +567,7 @@ fn analyze<K: Key, R: IndexKey>(
                 );
             }
             let s = model.sensitivity().map_err(|e| search.error(e))?;
-            AnalysisResult::RecipeLoss(pricing::price(
+            let mut prices = pricing::price(
                 &model,
                 &columns,
                 &routing.fuel,
@@ -574,7 +575,19 @@ fn analyze<K: Key, R: IndexKey>(
                 current,
                 &metrics,
                 search.pricing,
-            )?)
+            )?;
+            // Generated columns and manual additions already represent installed
+            // equipment. Match the current editable rows on the same basis.
+            if !search.candidates {
+                for row in &mut prices.recipes {
+                    if let std::borrow::Cow::Owned(active) =
+                        row.modules.installed(search.store, &row.machine.id)
+                    {
+                        row.modules = active;
+                    }
+                }
+            }
+            AnalysisResult::RecipeLoss(prices)
         }
         AnalysisQuery::Frontier {
             x,

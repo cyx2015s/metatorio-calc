@@ -2,10 +2,10 @@
 //! An idle row can be the only witness of a cooling grade or an outlet
 //! for unspent energy. Removing that row can change the feasible set.
 
-use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
+use super::{RuntimeError, check_solve_cancelled};
 use crate::document::UniverseMechanicEntry;
+use crate::flow::FlowKey as Key;
 use crate::id::MechanicId;
-use crate::{analysis::Budget, flow::FlowKey as Key};
 use metatorio_core::{DualVar, LocalActivity, LocatedMechanic};
 use metatorio_production::{BalanceModel, ProductionSolution};
 use metatorio_solver::{AIndexMap, IndexKey, Sparse as Flow};
@@ -294,14 +294,20 @@ pub(crate) struct Expected {
 }
 
 pub(crate) fn factory<'a>(
-    store: &metatorio_data::store::PrototypeStore,
+    plan: &super::FactoryPlan<'a>,
     used: &mut Vec<LocalActivity>,
-    retained: impl Iterator<Item = &'a LocalActivity>,
     witnesses: impl Iterator<Item = &'a LocalActivity>,
-    budgets: &[Budget],
     expected: Expected,
-    build: impl Fn(&[LocalActivity]) -> BalanceModel<DualVar, ExpandedVarId>,
 ) -> Result<usize, RuntimeError> {
+    let snapshot = plan.snapshot;
+    let store = &snapshot.store;
+    let frame = snapshot.frame();
+    let budgets = &frame.budgets;
+    let retained = frame
+        .mechanics
+        .iter()
+        .filter(|e| snapshot.selected.planning.preserve_existing_mechanics && e.enabled)
+        .map(|e| &e.mechanic);
     // Order can affect the numerical basis. Keep any necessary zero-load
     // witnesses at the end, in the same order as their successful probe.
     used.sort_by_key(|m| m.kind() as u8);
@@ -311,7 +317,7 @@ pub(crate) fn factory<'a>(
         witnesses,
         expected.verify_support || !budgets.is_empty(),
         |entries| {
-            let mut probe = build(entries);
+            let mut probe = plan.problem(entries);
             let routing = super::routing::candidates(store, entries, true, &mut probe)?;
             let mut result = if budgets.is_empty() && !routing.ambiguous() {
                 probe.solve()
@@ -383,6 +389,7 @@ pub(crate) fn universe<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::solve::ExpandedVarId;
 
     #[test]
     fn used_candidates_uses_the_vertex_support() {

@@ -7,6 +7,7 @@ use metatorio_data::{
     store::{PrototypeGroup, PrototypeStore},
     types::{EffectType, EffectTypeLimitation},
 };
+use std::borrow::Cow;
 
 /// 配方/机器的插件类别与效果限制（复刻 egui collect_module_limitations）。
 ///
@@ -88,6 +89,10 @@ pub struct ModuleReception {
 }
 
 impl ModuleReception {
+    pub fn on(store: &PrototypeStore, machine: &str) -> Self {
+        Self::of(machine_host(store, machine).and_then(ModuleHost::receiver))
+    }
+
     pub fn of(receiver: Option<&EffectReceiver>) -> Self {
         Self {
             modules: receiver.is_none_or(|r| r.uses_module_effects),
@@ -104,7 +109,7 @@ impl crate::mechanic::MechanicComponents<'_> {
         if config.modules.is_empty() && config.beacons.is_empty() {
             return None;
         }
-        let active = machine_host(store, &self.machine?.id)?.reception();
+        let active = ModuleReception::on(store, &self.machine?.id);
         ((!active.modules && !config.modules.is_empty())
             || (!active.beacons && config.beacons.iter().any(|b| b.count > 0)))
         .then_some(active)
@@ -293,20 +298,75 @@ pub fn machine_host<'a>(store: &'a PrototypeStore, machine: &str) -> Option<Modu
 }
 
 impl ModuleConfig {
-    /// Saved templates survive a receiver change. Only the physical towers
-    /// assigned to this row cost power, heating and space.
+    /// Project the installed loadout without touching the editable template.
+    /// A slot with zero towers is also a draft, including any saved contents.
+    /// Ordinary generated configurations stay borrowed.
+    pub fn installed(&self, store: &PrototypeStore, machine: &str) -> Cow<'_, Self> {
+        if self.modules.is_empty() && self.beacons.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        self.for_reception(ModuleReception::on(store, machine))
+    }
+
+    fn for_reception(&self, enabled: ModuleReception) -> Cow<'_, Self> {
+        if (enabled.modules || self.modules.is_empty())
+            && self
+                .beacons
+                .iter()
+                .all(|b| enabled.beacons && b.count > 0 && b.modules.iter().all(|(_, n)| *n > 0))
+        {
+            return Cow::Borrowed(self);
+        }
+        Cow::Owned(Self {
+            modules: if enabled.modules {
+                self.modules.clone()
+            } else {
+                Vec::new()
+            },
+            beacons: self
+                .towers(enabled)
+                .cloned()
+                .map(|mut b| {
+                    // Adding a slot in the editor initially selects zero copies.
+                    // An empty *tower* still costs energy and affects profiles.
+                    b.modules.retain(|(_, n)| *n > 0);
+                    b
+                })
+                .collect(),
+        })
+    }
+
+    pub(crate) fn same_installed(
+        &self,
+        other: &Self,
+        store: &PrototypeStore,
+        machine: &str,
+    ) -> bool {
+        let enabled = ModuleReception::on(store, machine);
+        self.for_reception(enabled) == other.for_reception(enabled)
+    }
+
+    fn towers(&self, enabled: ModuleReception) -> impl Iterator<Item = &BeaconConfig> {
+        let towers = if enabled.beacons {
+            self.beacons.as_slice()
+        } else {
+            &[]
+        };
+        towers.iter().filter(|b| b.count > 0)
+    }
+
+    /// Only the physical towers assigned to this row cost power, heating and space.
     pub fn placed_beacons(
         &self,
         store: &PrototypeStore,
         machine: &str,
     ) -> impl Iterator<Item = &BeaconConfig> {
-        let mut towers = self.beacons.as_slice();
-        if !towers.is_empty()
-            && machine_host(store, machine).is_some_and(|host| !host.reception().beacons)
-        {
-            towers = &[];
-        }
-        towers.iter().filter(|b| b.count > 0)
+        let enabled = if self.beacons.is_empty() {
+            ModuleReception::of(None)
+        } else {
+            ModuleReception::on(store, machine)
+        };
+        self.towers(enabled)
     }
 }
 
