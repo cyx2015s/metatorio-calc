@@ -123,7 +123,7 @@ fn equipment_and_recipe_terms_use_the_same_real_bounds_and_disjoint_inputs_fail_
         {"type":"item","name":"ore","amount":1},
         {"type":"fluid","name":"f","amount":2,"temperature":0.75,"minimum_temperature":1.5,"maximum_temperature":1.75}
     ]);
-    d["mining-drill"] = json!({"mine":{"mining_speed":1,"energy_source":{"type":"void"},
+    d["mining-drill"] = json!({"mine":{"input_fluid_box":{},"mining_speed":1,"energy_source":{"type":"void"},
         "minimum_input_temperature":0.75,"maximum_input_temperature":5}});
     d["resource"] = json!({"deposit":{"minable":{"mining_time":1,"fluid_amount":10,"required_fluid":"f","result":"ore"}}});
     let game = GameState::default();

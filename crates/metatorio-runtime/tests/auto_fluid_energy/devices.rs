@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn a_preferred_drill_without_the_required_port_cannot_crowd_out_a_working_one() {
+    use metatorio_runtime::solve::PlanMethod;
+    let mut d = json!({
+        "quality":{"normal":{"level":0}},"planet":{"nauvis":{}},
+        "item":{"product":{"stack_size":10}},
+        "fluid":{"acid":{"default_temperature":15},"brine":{"default_temperature":20}},
+        "resource":{"patch":{"minable":{"mining_time":2,"required_fluid":"acid","fluid_amount":10,
+            "results":[{"type":"item","name":"product","amount":1},
+                {"type":"fluid","name":"brine","amount":2}]}}}
+    });
+    let drill = json!({
+        "resource_categories":["basic-solid"],"mining_speed":0.5,
+        "input_fluid_box":{"filter":"acid"},
+        "output_fluid_box":{"filter":"brine"},"collision_box":[[0,0],[1,1]],
+        "energy_source":{"type":"void"}
+    });
+    d["mining-drill"]["working"] = drill.clone();
+    let mut p = energy_project(
+        fluid("acid", 15),
+        &[(product(), 1.), (fluid("brine", 20), 2.)],
+    );
+    p.planning.alternative_count = Some(1);
+    for missing in ["input_fluid_box", "output_fluid_box"] {
+        let mut faster = drill.clone();
+        faster["mining_speed"] = json!(10);
+        faster.as_object_mut().unwrap().remove(missing);
+        d["mining-drill"][missing] = faster;
+        p.planning.machine_preferences.push(missing.into());
+    }
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = install(&d, p.clone());
+        another_source(&mut rt, DualVar::Entity("patch".into()));
+        mode.install(&mut rt);
+        let choices = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+        let drills: Vec<_> = choices
+            .iter()
+            .map(LocalActivity::components)
+            .filter(|row| row.resource.is_some())
+            .map(|row| row.machine.unwrap().id.as_str())
+            .collect();
+        assert_eq!(drills, ["working"]);
+        let f = rt.auto_plan(P, F).unwrap();
+        let u = rt.auto_plan_universe(P, U).unwrap();
+        for report in [f.report, u.report] {
+            let method = report.plan.unwrap().method;
+            match mode {
+                PlanMode::Physical => assert_eq!(method, PlanMethod::Enumerated),
+                PlanMode::Optimized => {
+                    assert!(matches!(method, PlanMethod::ColumnGeneration { .. }))
+                }
+            }
+        }
+        // 2 s per batch / 0.5 speed = four 1-tile drills for one batch/s.
+        expect_cost(f.status, u.status, 4.);
+        let doc = rt.state().read_snapshot().export_document();
+        let reopened = install(&d, doc.projects.into_iter().next().unwrap());
+        for scope in [factory_scope(&reopened), universe_scope(&reopened)] {
+            assert_eq!(scope.len(), 1);
+            assert_eq!(scope.row(0).local().unwrap().machine.unwrap().id, "working");
+        }
+        expect_cost(
+            reopened.solve_factory(P, F).unwrap().status,
+            reopened.solve_universe(P, U).unwrap().status,
+            4.,
+        );
+    }
+}
+
+#[test]
 fn a_flow_limited_burner_cannot_operate_at_nameplate_power() {
     // 0.01 unit/tick * 60 tick/s * 100 J/unit = 60 W. Each 600 W
     // machine can complete 0.1 crafts/s, requiring 10 one-tile machines.

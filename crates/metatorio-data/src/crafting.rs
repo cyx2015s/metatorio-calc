@@ -1,9 +1,11 @@
-//! 供编辑、枚举与展开共用的配方设备能力判定。
+//! 供编辑、枚举与展开共用的制造与采矿设备能力判定。
 mod slots;
 pub use crate::types::FluidBoxClaim;
 use crate::{
-    AssemblingMachineComponent, CraftingMachineComponent, MiningDrillComponent, RecipeComponent,
-    ResourceEntityComponent, store::PrototypeRecord,
+    AssemblingMachineComponent, CraftingMachineComponent, EntityComponent, FluidComponent,
+    MinableProperties, MiningDrillComponent, RecipeComponent, ResourceEntityComponent, Temperature,
+    store::{PrototypeCatalog, PrototypeGroup, PrototypeRecord},
+    types::Product,
 };
 pub use slots::{FluidBoxes, FluidSlotError, assign_fluid_boxes};
 
@@ -79,15 +81,106 @@ impl ResourceEntityComponent {
     }
 }
 
-impl MiningDrillComponent {
-    /// None means the required category list is missing from the extract.
-    /// Only explicit matches are candidates. Only explicit mismatches
-    /// invalidate a manually configured machine.
-    pub fn supports_resource(&self, resource: &ResourceEntityComponent) -> Option<bool> {
-        (!self.resource_categories.is_empty()).then(|| {
-            let category = resource.effective_category();
-            self.resource_categories.iter().any(|c| c == category)
+/// Only a deposit can be mined. Many other entities also have dismantling
+/// yields. Keep the actual minable properties and the fluid grades together
+/// while comparing drills for this deposit.
+#[derive(Clone, Copy)]
+pub struct MiningResource<'a> {
+    category: &'a str,
+    pub minable: Option<&'a MinableProperties>,
+    fluid: Option<&'a FluidComponent>,
+}
+
+impl<'a> PrototypeRecord<'a> {
+    pub fn mining_resource(self, catalog: &'a PrototypeCatalog) -> Option<MiningResource<'a>> {
+        let resource = self.component::<ResourceEntityComponent>()?;
+        let minable = self.component::<EntityComponent>()?.minable();
+        let fluid = minable
+            .and_then(|mine| mine.required_fluid.as_deref())
+            .and_then(|name| catalog.get(PrototypeGroup::Fluid, name))
+            .and_then(PrototypeRecord::component);
+        Some(MiningResource {
+            category: resource.effective_category(),
+            minable,
+            fluid,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MiningMismatch<'a> {
+    Category(&'a str),
+    FluidOutput(&'a str),
+    MissingFluid,
+    FluidInput(&'a str),
+    InputTemperature(&'a str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MiningInlet<'a> {
+    pub name: &'a str,
+    pub temperature: [Temperature; 2],
+}
+
+impl<'a> MiningResource<'a> {
+    /// A missing category list may preserve a manual selection, but it
+    /// cannot justify a new automatic selection. Known ports always apply.
+    pub fn candidate(self, drill: &MiningDrillComponent) -> bool {
+        !drill.resource_categories.is_empty() && self.check_drill(drill).is_ok()
+    }
+
+    /// The dedicated drill boxes are independent of the energy source.
+    /// Return the checked inlet itself so expansion uses exactly these bounds.
+    pub fn check_drill(
+        self,
+        drill: &MiningDrillComponent,
+    ) -> Result<Option<MiningInlet<'a>>, MiningMismatch<'a>> {
+        if !drill.resource_categories.is_empty()
+            && !drill.resource_categories.iter().any(|c| c == self.category)
+        {
+            return Err(MiningMismatch::Category(self.category));
+        }
+        // A partial catalog can name the resource without specifying yields.
+        // Keep it editable. Expansion still requires a positive mining time.
+        let Some(mine) = self.minable else {
+            return Ok(None);
+        };
+        for product in &mine.results {
+            if let Product::Fluid(f) = product
+                && f.normalized_output().base > 0.
+                && drill
+                    .output_fluid_box
+                    .as_ref()
+                    .is_none_or(|b| b.filter().is_some_and(|id| id != f.name))
+            {
+                return Err(MiningMismatch::FluidOutput(&f.name));
+            }
+        }
+        if mine.fluid_amount <= 0. {
+            return Ok(None);
+        }
+        let name = mine
+            .required_fluid
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or(MiningMismatch::MissingFluid)?;
+        if drill
+            .input_fluid_box
+            .as_ref()
+            .is_none_or(|b| b.filter().is_some_and(|id| id != name))
+        {
+            return Err(MiningMismatch::FluidInput(name));
+        }
+        let lo = drill.minimum_input_temperature;
+        let hi = drill.maximum_input_temperature;
+        // Preserve the previous explicit-bounds fallback for a partial dump.
+        let bounds = self.fluid.map_or_else(
+            || [lo.unwrap_or_default().max(0.), hi.unwrap_or_default()],
+            |fluid| fluid.input_bounds(lo, hi),
+        );
+        let temperature =
+            Temperature::range(bounds).ok_or(MiningMismatch::InputTemperature(name))?;
+        Ok(Some(MiningInlet { name, temperature }))
     }
 }
 
@@ -95,6 +188,68 @@ impl MiningDrillComponent {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mixed_deposits_require_every_active_port_and_a_common_temperature() {
+        let store = crate::store::PrototypeStore::load(&json!({
+            "fluid":{"acid":{"default_temperature":15,"max_temperature":75.5}},
+            "resource":{
+                "mixed":{"minable":{"mining_time":1,"required_fluid":"acid","fluid_amount":10,
+                    "results":[{"type":"fluid","name":"brine","amount":1},
+                        {"type":"item","name":"salt","amount":1}]}},
+                "wet":{"minable":{"mining_time":1,"required_fluid":"acid","fluid_amount":0,
+                    "results":[{"type":"fluid","name":"brine","amount":1},
+                        {"type":"item","name":"salt","amount":1,"independent_probability":0}]}},
+                "dry":{"minable":{"mining_time":1,"result":"salt"}},
+                "unknown":{"minable":{"mining_time":1,"fluid_amount":10}}
+            }
+        }))
+        .unwrap();
+        let ore = |id| store.entity(id).unwrap().mining_resource(&store).unwrap();
+        let mut drill: MiningDrillComponent = serde_json::from_value(json!({
+            "resource_categories":["basic-solid"],"output_fluid_box":{"filter":"brine"},
+            "energy_source":{"type":"fluid","fluid_box":{"filter":"acid"}},
+            "minimum_input_temperature":75.5
+        }))
+        .unwrap();
+        assert!(ore("wet").candidate(&drill));
+        assert!(ore("dry").candidate(&drill));
+        assert_eq!(
+            ore("unknown").check_drill(&drill),
+            Err(MiningMismatch::MissingFluid)
+        );
+        let mixed = ore("mixed");
+        for input in [None, Some("water")] {
+            drill.input_fluid_box =
+                input.map(|name| serde_json::from_value(json!({"filter":name})).unwrap());
+            assert_eq!(
+                mixed.check_drill(&drill),
+                Err(MiningMismatch::FluidInput("acid"))
+            );
+        }
+        drill.input_fluid_box = Some(Default::default());
+        assert_eq!(
+            mixed.check_drill(&drill),
+            Ok(Some(MiningInlet {
+                name: "acid",
+                temperature: Temperature::new(75.5).unwrap().point()
+            }))
+        );
+        drill.minimum_input_temperature = Some(75.6);
+        assert_eq!(
+            mixed.check_drill(&drill),
+            Err(MiningMismatch::InputTemperature("acid"))
+        );
+        drill.minimum_input_temperature = None;
+        for output in [None, Some("water")] {
+            drill.output_fluid_box =
+                output.map(|name| serde_json::from_value(json!({"filter":name})).unwrap());
+            assert_eq!(
+                mixed.check_drill(&drill),
+                Err(MiningMismatch::FluidOutput("brine"))
+            );
+        }
+    }
 
     #[test]
     fn fluid_recipe_requires_a_recipe_input_box_not_a_fuel_box() {

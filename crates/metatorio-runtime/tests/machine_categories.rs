@@ -5,6 +5,9 @@ use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
 use serde_json::{Value, json};
 
+#[path = "../../../tests/support/factorio.rs"]
+mod factorio;
+
 #[path = "machine_categories/channels.rs"]
 mod channels;
 #[path = "machine_categories/inputs.rs"]

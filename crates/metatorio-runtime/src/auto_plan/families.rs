@@ -342,7 +342,7 @@ pub(crate) fn visit_families<'a>(
         if metatorio_tasks::check_cancelled().is_err() {
             return Ok(skipped);
         }
-        let Some(resource) = record.component::<ResourceEntityComponent>() else {
+        let Some(resource) = record.mining_resource(store) else {
             continue;
         };
         if !environment.site.allows(record) {
@@ -365,7 +365,7 @@ pub(crate) fn visit_families<'a>(
             store.group(PrototypeGroup::Entity),
             |r| {
                 let m = r.component::<MiningDrillComponent>()?;
-                if m.supports_resource(resource) != Some(true)
+                if !resource.candidate(m)
                     || !entity_available(r, options, environment)
                     || environment.fuels.choices(&r.name).is_empty()
                 {

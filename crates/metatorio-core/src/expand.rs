@@ -27,7 +27,7 @@ use metatorio_data::{
     AccumulatorComponent, BoilerComponent, CraftingMachineComponent, EntityComponent,
     FusionGeneratorComponent, FusionReactorComponent, GeneratorComponent, ItemComponent,
     MinableProperties, MiningDrillComponent, PlantComponent, ReactorComponent, RecipeComponent,
-    ResourceEntityComponent, RocketSiloComponent, SolarPanelComponent, TileComponent,
+    RocketSiloComponent, SolarPanelComponent, TileComponent,
 };
 
 /// Batch expansion of frozen rows. No serialization or World lookup.
@@ -579,14 +579,9 @@ impl Operation for operands::Mining<'_> {
         crate::modules::ModuleHost::Drill(machine)
             .check_installed(ctx.prototype, device, modules)
             .ok()?;
-        let resource_record = ctx.prototype.entity(deposit)?;
-        // A dismantlable building or a hand-mineable rock can have the
-        // same mining yields. Only an actual deposit can feed a drill.
-        let resource = resource_record.component::<ResourceEntityComponent>()?;
-        if machine.supports_resource(resource) == Some(false) {
-            return None;
-        }
-        let minable = resource_record.component::<EntityComponent>()?.minable()?;
+        let resource = ctx.prototype.entity(deposit)?.mining_resource(ctx.prototype)?;
+        let inlet = resource.check_drill(machine).ok()?;
+        let minable = resource.minable?;
         if minable.mining_time <= 0.0 {
             return None;
         }
@@ -627,18 +622,14 @@ impl Operation for operands::Mining<'_> {
         if module_consumption > 0.0 {
             temp.add(DualVar::Electricity, -module_consumption);
         }
-        if let Some(fluid) = &minable.required_fluid {
-            let amount = scale * minable.fluid_amount / 10.0;
-            let minimum = machine.minimum_input_temperature;
-            let maximum = machine.maximum_input_temperature;
-            let [lower, upper] = match fluid_record(ctx, fluid) {
-                Some(input) => input.input_bounds(minimum, maximum),
-                None => [
-                    minimum.unwrap_or_default().max(0.),
-                    maximum.unwrap_or_default(),
-                ],
-            };
-            add_fluid_interval(&mut temp, fluid, -amount, lower, upper)?;
+        if let Some(inlet) = inlet {
+            temp.add(
+                DualVar::Fluid {
+                    name: inlet.name.to_owned(),
+                    temperature: inlet.temperature,
+                },
+                -scale * minable.fluid_amount / 10.0,
+            );
         }
 
         let quality_distribution =

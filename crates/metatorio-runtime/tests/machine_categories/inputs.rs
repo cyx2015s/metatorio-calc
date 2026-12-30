@@ -417,6 +417,79 @@ fn generator_preview_sees_the_fields_which_will_disappear() {
 }
 
 #[test]
+fn uranium_requires_a_drill_with_an_acid_inlet() {
+    let store = &*factorio::VANILLA;
+    use metatorio_core::DualVar;
+    let burner = "burner-mining-drill";
+    let row =
+        json!({"type":"mining","resource":"uranium-ore","machine":IdWithQuality::from(burner)});
+    let mut doc = document(row, true);
+    let uranium = DualVar::Item("uranium-ore".into());
+    doc.projects[0].factories[0].targets[0].flow = uranium.clone();
+    doc.projects[0].universes[0].targets[0].flow.flow = uranium.clone();
+    doc.projects[0].planning.machine_preferences =
+        vec![burner.into(), "electric-mining-drill".into()];
+    let mut rt = Runtime::from_document(doc).unwrap();
+    rt.install_context("game".into(), store.clone()).unwrap();
+    // Loading preserves the old selection, but neither solving nor expanding
+    // can turn a fuel inlet into a sulfuric acid inlet.
+    check_error(&mut rt, "sulfuric-acid");
+    let pick = |name: &str| Select(SelectionEdit::Resource(name.into()));
+    for target in [Factory(F), Universe(U)] {
+        rt.dispatch(edit(target, pick("iron-ore"))).unwrap();
+        let before = rt.state().read_snapshot();
+        let scope = before.scope(P, target).unwrap();
+        let old = scope.row(0).local().unwrap();
+        assert_eq!(old.machine.unwrap().id, burner);
+        assert!(
+            validate::allowed_machines(store, old)
+                .unwrap()
+                .iter()
+                .any(|id| id == burner)
+        );
+        let trial = scope
+            .preview_local_edit(store, scope.row(0).id, pick("uranium-ore"))
+            .unwrap();
+        assert_eq!(trial.machine.unwrap().id, "electric-mining-drill");
+        assert!(before.is_current(rt.state()));
+        rt.dispatch(edit(target, pick("uranium-ore"))).unwrap();
+        let ore = rt
+            .state()
+            .read_scope(P, target)
+            .unwrap()
+            .row(0)
+            .local()
+            .unwrap();
+        assert_eq!(ore.machine.unwrap().id, "electric-mining-drill");
+        assert_eq!(
+            validate::allowed_machines(store, ore).unwrap(),
+            ["big-mining-drill", "electric-mining-drill"]
+        );
+        let game = GameState::default();
+        let expanded = expand_components([((), ore)], &Context::new(store, &game));
+        let flow = &expanded.variables[0].flow;
+        // 0.5 mining speed / 2 seconds, 1 unit of acid per ore.
+        assert_eq!(flow[&uranium], 0.25);
+        let acid = DualVar::Fluid {
+            name: "sulfuric-acid".into(),
+            temperature: [25.into(); 2],
+        };
+        assert_eq!(flow[&acid], -0.25);
+        let before_rejection = rt.state().checkpoint();
+        assert!(
+            rt.dispatch(edit(target, Select(SelectionEdit::Machine(burner.into()))))
+                .is_err()
+        );
+        assert_eq!(rt.state().checkpoint(), before_rejection);
+        rt.undo().unwrap();
+        assert_eq!(
+            rt.state().read_scope(P, target).unwrap().row(0).local(),
+            Some(old)
+        );
+    }
+}
+
+#[test]
 fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
     use validate::{MechanicOptions as Choices, MechanicPicker as Pick};
 
@@ -426,12 +499,7 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
     let row = json!({"type":"mining","resource":"iron-ore","machine":original,
         "module_config":{"modules":installed}});
     let mut rt = Runtime::from_document(document(row, true)).unwrap();
-    let bytes = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../assets/data-raw-dump.json"
-    ))
-    .unwrap();
-    let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
+    let store = factorio::VANILLA.clone();
     rt.install_context("game".into(), store).unwrap();
 
     for target in [Factory(F), Universe(U)] {

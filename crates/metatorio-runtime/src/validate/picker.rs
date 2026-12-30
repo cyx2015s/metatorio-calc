@@ -247,14 +247,13 @@ impl MechanicPicker {
                     .collect();
                 let mut names: Vec<_> = store
                     .query::<ResourceEntityComponent>()
-                    .filter(|(r, ore)| {
-                        r.group == PrototypeGroup::Entity
-                            && (drill.supports_resource(ore) != Some(false)
-                                || alternatives
-                                    .iter()
-                                    .any(|d| d.supports_resource(ore) == Some(true)))
+                    .filter_map(|(r, _)| {
+                        let ore = r.mining_resource(store)?;
+                        (r.group == PrototypeGroup::Entity
+                            && (ore.check_drill(drill).is_ok()
+                                || alternatives.iter().any(|d| ore.candidate(d))))
+                        .then(|| r.name.clone())
                     })
-                    .map(|(r, _)| r.name.clone())
                     .collect();
                 names.sort_unstable();
                 list(Role::Resource, names)

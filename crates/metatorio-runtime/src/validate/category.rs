@@ -2,11 +2,9 @@
 //! machine/recipe or drill/resource pair must not yield a production column.
 use crate::{MechanicId, RuntimeError};
 use metatorio_core::{mechanic::MechanicComponents, modules::ModuleHost};
-use metatorio_data::crafting::RecipeMismatch;
+use metatorio_data::crafting::{MiningMismatch, MiningResource, RecipeMismatch};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_data::{
-    CraftingMachineComponent, MiningDrillComponent, RecipeComponent, ResourceEntityComponent,
-};
+use metatorio_data::{CraftingMachineComponent, MiningDrillComponent, RecipeComponent};
 
 // Buildings also have minable results so that the player can dismantle
 // them. Only a resource prototype can be the input of a mining drill.
@@ -14,12 +12,12 @@ use metatorio_data::{
 pub(super) fn resource<'a>(
     store: &'a PrototypeStore,
     name: &str,
-) -> Result<Option<&'a ResourceEntityComponent>, RuntimeError> {
+) -> Result<Option<MiningResource<'a>>, RuntimeError> {
     store
         .entity(name)
         .map(|record| {
             record
-                .component::<ResourceEntityComponent>()
+                .mining_resource(store)
                 .ok_or_else(|| RuntimeError::InvalidValue(format!("实体 {name} 不是采矿资源")))
         })
         .transpose()
@@ -72,7 +70,7 @@ pub fn allowed_machines(
             .query::<MiningDrillComponent>()
             .filter(|(machine, drill)| {
                 machine.group == PrototypeGroup::Entity
-                    && resource.is_none_or(|r| drill.supports_resource(r) != Some(false))
+                    && resource.is_none_or(|r| r.check_drill(drill).is_ok())
             })
             .map(|(machine, _)| machine.name.clone())
             .collect()
@@ -123,13 +121,19 @@ pub(crate) fn machine_pair<'s>(
                 .entity(machine)
                 .and_then(|r| r.component::<MiningDrillComponent>())
         {
-            if drill.supports_resource(resource) == Some(false) {
+            if let Err(reason) = resource.check_drill(drill) {
+                let reason = match reason {
+                    MiningMismatch::Category(category) => format!("需要 {category} 类别"),
+                    MiningMismatch::FluidOutput(name) => format!("缺少可排出 {name} 的流体出口"),
+                    MiningMismatch::MissingFluid => "资源未声明所需的采矿流体".into(),
+                    MiningMismatch::FluidInput(name) => format!("缺少可接收 {name} 的采矿流体入口"),
+                    MiningMismatch::InputTemperature(name) => {
+                        format!("{name} 没有可用的采矿输入温区")
+                    }
+                };
                 return Err(RuntimeError::InvalidValue(format!(
-                    "机制 {}：采矿机 {} 无法开采资源 {}（需要 {} 类别），请更换采矿机或资源",
-                    id.0,
-                    machine,
-                    selected,
-                    resource.effective_category()
+                    "机制 {}：采矿机 {} 无法开采资源 {}（{reason}），请更换采矿机或资源",
+                    id.0, machine, selected
                 )));
             }
             return Ok(Some(ModuleHost::Drill(drill)));

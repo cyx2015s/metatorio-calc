@@ -12,7 +12,7 @@ use metatorio_data::types::EnergySource;
 use metatorio_data::{
     BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent, EntityComponent,
     FluidComponent, GeneratorComponent, ItemComponent, MiningDrillComponent, ModuleComponent,
-    ReactorComponent, RecipeComponent, ResourceEntityComponent, RocketSiloComponent, TileComponent,
+    ReactorComponent, RecipeComponent, RocketSiloComponent, TileComponent,
 };
 
 /// 每个插件类别中「最好」的插件：`ModuleComponent.tier` 最大者。

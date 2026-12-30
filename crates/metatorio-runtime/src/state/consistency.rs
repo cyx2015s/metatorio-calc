@@ -5,7 +5,7 @@ use crate::SelectionEdit;
 use crate::settings::{Setting, fields};
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
-use metatorio_data::{MiningDrillComponent, RecipeComponent, ResourceEntityComponent};
+use metatorio_data::{MiningDrillComponent, RecipeComponent};
 
 impl Edit<'_> {
     /// The same controls edit an ordinary row and a local row in a universe.
@@ -217,12 +217,10 @@ fn select_machine(
             })
         }
         (_, Some(selected)) => {
-            let resource = store
-                .entity(selected)?
-                .component::<ResourceEntityComponent>()?;
+            let resource = store.entity(selected)?.mining_resource(store)?;
             choose(current, store, prefs, |record| {
                 let drill = record.component::<MiningDrillComponent>()?;
-                (drill.supports_resource(resource) == Some(true)).then_some(0.)
+                resource.candidate(drill).then_some(0.)
             })
         }
         _ => None,

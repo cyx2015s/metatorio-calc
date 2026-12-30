@@ -301,7 +301,7 @@ fn fixture_with(
         "beacon":{"tower":{"distribution_effectivity":0.7,"energy_source":{"type":"electric"},"energy_usage":"480kW"}},
         "resource":{"rock":{"category":"basic-solid","minable":{"mining_time":2, "result":"ore",
             "required_fluid":"water", "fluid_amount":3}}},
-        "mining-drill":{"drill":{"resource_categories":["basic-solid"],"mining_speed":1,"module_slots":2,
+        "mining-drill":{"drill":{"resource_categories":["basic-solid"],"input_fluid_box":{},"mining_speed":1,"module_slots":2,
             "uses_force_mining_productivity_bonus":true, "energy_source":{"type":"electric"},"energy_usage":"120kW",
             "allowed_effects":["speed","quality","consumption","pollution","productivity"]}}
     });
