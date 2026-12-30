@@ -3778,6 +3778,7 @@ dependencies = [
 name = "metatorio-games"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "ecs-app",
  "metatorio-json",

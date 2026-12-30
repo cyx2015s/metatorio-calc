@@ -2281,13 +2281,13 @@ export type GameDocumentTicket_Serialize = {
 };
 
 /**
- *  A UI gets the original lossless JSON text and a small, text-only view
+ *  A UI gets the original lossless JSON text and a bounded preview
  *  in the same response. No extra command or second solve is needed.
  */
 export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
 
 /**
- *  A UI gets the original lossless JSON text and a small, text-only view
+ *  A UI gets the original lossless JSON text and a bounded preview
  *  in the same response. No extra command or second solve is needed.
  */
 export type GameQuery_Deserialize = {
@@ -2301,7 +2301,7 @@ export type GameQuery_Deserialize = {
 };
 
 /**
- *  A UI gets the original lossless JSON text and a small, text-only view
+ *  A UI gets the original lossless JSON text and a bounded preview
  *  in the same response. No extra command or second solve is needed.
  */
 export type GameQuery_Serialize = {
@@ -4362,10 +4362,60 @@ export type ReportFact = {
 	value: string,
 };
 
-export type ReportTable = {
+/**
+ *  A small, self-contained thumbnail. Only the game's presenter knows
+ *  the native asset identity. No URL, path or interpretation of cell text
+ *  is needed by a client. Row zero is the top, alpha is unpremultiplied.
+ */
+export type ReportIcon = ReportIcon_Serialize | ReportIcon_Deserialize;
+
+/**
+ *  A small, self-contained thumbnail. Only the game's presenter knows
+ *  the native asset identity. No URL, path or interpretation of cell text
+ *  is needed by a client. Row zero is the top, alpha is unpremultiplied.
+ */
+export type ReportIcon_Deserialize = {
+	width: number,
+	height: number,
+	pixels: string,
+};
+
+/**
+ *  A small, self-contained thumbnail. Only the game's presenter knows
+ *  the native asset identity. No URL, path or interpretation of cell text
+ *  is needed by a client. Row zero is the top, alpha is unpremultiplied.
+ */
+export type ReportIcon_Serialize = {
+	width: number,
+	height: number,
+	pixels: string,
+};
+
+export type ReportRow = ReportRow_Serialize | ReportRow_Deserialize;
+
+export type ReportRow_Deserialize = {
+	cells: string[],
+	icon?: ReportIcon_Deserialize | null,
+};
+
+export type ReportRow_Serialize = {
+	cells: string[],
+	icon?: ReportIcon_Serialize,
+};
+
+export type ReportTable = ReportTable_Serialize | ReportTable_Deserialize;
+
+export type ReportTable_Deserialize = {
 	title: string,
 	columns: string[],
-	rows: string[][],
+	rows: ReportRow_Deserialize[],
+	total: number,
+};
+
+export type ReportTable_Serialize = {
+	title: string,
+	columns: string[],
+	rows: ReportRow_Serialize[],
 	total: number,
 };
 
@@ -4374,7 +4424,7 @@ export type ReportView = ReportView_Serialize | ReportView_Deserialize;
 export type ReportView_Deserialize = {
 	facts: ReportFact[],
 	notes: string[],
-	tables: ReportTable[],
+	tables: ReportTable_Deserialize[],
 	/**
 	 *  Independent alternatives for the same document ticket. Applying one
 	 *  never implies applying the rest or choosing a default for a service.
@@ -4385,7 +4435,7 @@ export type ReportView_Deserialize = {
 export type ReportView_Serialize = {
 	facts: ReportFact[],
 	notes: string[],
-	tables: ReportTable[],
+	tables: ReportTable_Serialize[],
 	/**
 	 *  Independent alternatives for the same document ticket. Applying one
 	 *  never implies applying the rest or choosing a default for a service.

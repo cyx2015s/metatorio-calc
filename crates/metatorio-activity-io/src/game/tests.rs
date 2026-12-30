@@ -105,7 +105,7 @@ fn reader_preference_never_executes_a_script_or_grants_consent() {
 
     let response = doc.query(Some("preview"), None, "{}").unwrap();
     assert_eq!(
-        response.view.unwrap().tables[0].rows[0],
+        response.view.unwrap().tables[0].rows[0].cells,
         ["need", "= 1", "item/s"]
     );
     let reply = serde_json::from_str::<Value>(&response.raw).unwrap();
@@ -175,7 +175,7 @@ fn reader_preference_never_executes_a_script_or_grants_consent() {
         authorized["column_generation"] = json!(true);
         let solved = doc.query(None, None, &authorized.to_string()).unwrap();
         let view = solved.view.unwrap();
-        assert_eq!(view.tables[0].rows[0], ["need", "1", "= 1", "item/s"]);
+        assert_eq!(view.tables[0].rows[0].cells, ["need", "1", "= 1", "item/s"]);
         assert_eq!(calls.load(SeqCst), 6);
     }
 }

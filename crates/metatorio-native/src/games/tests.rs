@@ -82,7 +82,7 @@ fn replace(panel: &mut GamesPanel, ctx: &Context, before: &str, text: &str) {
 
 fn answer(panel: &GamesPanel) -> serde_json::Value {
     assert_eq!(panel.error, None);
-    serde_json::from_str(&panel.answer.as_ref().unwrap().raw).unwrap()
+    serde_json::from_str(&panel.answer.as_ref().unwrap().query.raw).unwrap()
 }
 
 struct Note(String, u64);
@@ -580,7 +580,7 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
 
 #[test]
 fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
-    use metatorio_games::{ReportView, Response, present};
+    use metatorio_games::{ReportIcon, ReportView, Response, present};
     struct Series;
     impl Document for Series {
         const GAME: &'static str = "series";
@@ -601,9 +601,19 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
                 let mut view = ReportView::default();
                 view.fact("首项", values[0]);
                 view.notes.push("<b>原始读数</b>".into());
-                view.table("仪表", ["编号", "单位"], values, |v| {
-                    [v.to_string(), "°C".into()]
-                });
+                view.table_with_icons(
+                    "仪表",
+                    ["编号", "单位"],
+                    values,
+                    |v| [v.to_string(), "°C".into()],
+                    |&v| {
+                        if v == u64::MAX - 1 {
+                            ReportIcon::rgba(2, 1, vec![255, 0, 0, 128, 0, 0, 255, 255]).map(Some)
+                        } else {
+                            Ok(None)
+                        }
+                    },
+                );
                 view
             }))
         }
@@ -633,7 +643,25 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
     ] {
         assert!(visible(&summary, text).is_some(), "missing {text}");
     }
-    let raw = panel.answer.as_ref().unwrap().raw.clone();
+    let image = |output: &egui::FullOutput| {
+        let mut images = output
+            .shapes
+            .iter()
+            .filter(|s| s.shape.texture_id() != egui::TextureId::default());
+        let icon = images.next().expect("one illustrated row");
+        assert!(images.next().is_none());
+        let rect = icon.shape.visual_bounding_rect();
+        assert!(icon.clip_rect.contains(rect.center()));
+        (icon.shape.texture_id(), rect)
+    };
+    let (id, rect) = image(&summary);
+    let label = visible(&summary, "18446744073709551614").unwrap();
+    assert!(rect.right() < label.x && (rect.center().y - label.y).abs() < 2.);
+    assert!((rect.width() / rect.height() - 2.).abs() < 0.01);
+    let next = frame(&mut panel, &ctx, vec![]);
+    assert_eq!(image(&next).0, id);
+    assert!(!next.textures_delta.set.iter().any(|(key, _)| *key == id));
+    let raw = panel.answer.as_ref().unwrap().query.raw.clone();
     assert!(raw.contains("18446744073709551615"));
     assert!(raw.len() > 12_000);
     click(&mut panel, &ctx, "原始 JSON");
@@ -663,9 +691,13 @@ fn summary_is_opt_in_and_never_replaces_the_exact_query_receipt() {
             .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &raw))
     );
     click(&mut panel, &ctx, "运行");
-    assert!(visible(&frame(&mut panel, &ctx, vec![]), "首项").is_some());
+    let replaced = frame(&mut panel, &ctx, vec![]);
+    assert!(visible(&replaced, "首项").is_some());
+    assert!(ctx.tex_manager().read().meta(id).is_none());
+    let (new_id, _) = image(&replaced);
     click(&mut panel, &ctx, "关闭文档");
     assert!(panel.answer.is_none());
+    assert!(ctx.tex_manager().read().meta(new_id).is_none());
 }
 
 // Run with the same game-only feature set and opt-in process manifest as
@@ -724,6 +756,7 @@ fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
             .answer
             .as_ref()
             .unwrap()
+            .query
             .actions
             .first()
             .unwrap()
@@ -733,7 +766,7 @@ fn review_and_adopt_a_sorter_plan_without_a_project_workspace() {
         assert!(panel.unsaved());
         click(&mut panel, &ctx, "运行");
         assert_eq!(answer(&panel)["provider"], planner.id);
-        assert!(panel.answer.as_ref().unwrap().actions.is_empty());
+        assert!(panel.answer.as_ref().unwrap().query.actions.is_empty());
         click(&mut panel, &ctx, "撤销");
         assert!(!panel.unsaved());
         click(&mut panel, &ctx, "重做");

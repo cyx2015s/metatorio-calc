@@ -1,29 +1,83 @@
 //! Optional, bounded presentation for native game commands. Write the
 //! summary directly from the typed result, never by parsing a serialized
 //! copy. A plain serializable result requires no presentation code.
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct ReportFact {
     pub label: String,
     pub value: String,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct ReportTable {
     pub title: String,
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<ReportRow>,
     pub total: usize,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Serialize)]
+pub struct ReportRow {
+    pub cells: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ReportIcon>,
+}
+
+// Separate from the text allowance. A missing or excessive illustration
+// must never hide the row, its caveats or a proposed change.
+const PIXEL_BUDGET: usize = 1024 * 1024;
+
+/// A small, self-contained thumbnail. Only the game's presenter knows
+/// the native asset identity. No URL, path or interpretation of cell text
+/// is needed by a client. Row zero is the top, alpha is unpremultiplied.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Serialize)]
+pub struct ReportIcon {
+    width: u16,
+    height: u16,
+    #[serde(serialize_with = "encode_rgba")]
+    #[cfg_attr(feature = "specta", specta(type = String))]
+    pixels: Vec<u8>,
+}
+
+impl ReportIcon {
+    pub fn rgba(width: u16, height: u16, pixels: Vec<u8>) -> Result<Self, String> {
+        if !(1..=256).contains(&width)
+            || !(1..=256).contains(&height)
+            || pixels.len() != 4 * usize::from(width) * usize::from(height)
+        {
+            return Err("预览图标需要逐行 RGBA8 像素，长宽各为 1 至 256".into());
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+    pub fn size(&self) -> [usize; 2] {
+        [self.width.into(), self.height.into()]
+    }
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+}
+
+fn encode_rgba<S: serde::Serializer>(pixels: &[u8], encoder: S) -> Result<S::Ok, S::Error> {
+    // Native consumers borrow the original bytes, JSON clients need a
+    // compact representation that doesn't materialize an array of numbers.
+    use base64::{display::Base64Display, engine::general_purpose::STANDARD};
+    encoder.collect_str(&Base64Display::new(pixels, &STANDARD))
 }
 
 /// Portable editor input for callers without a document host. An interactive
 /// host keeps this data with the reviewed snapshot and issues an action ID.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct ProposedEdit {
     pub game: String,
     pub capability: String,
@@ -33,7 +87,7 @@ pub struct ProposedEdit {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct ReportView {
     pub facts: Vec<ReportFact>,
     pub notes: Vec<String>,
@@ -91,7 +145,7 @@ impl ReportView {
             t.rows.truncate(20);
             if t.rows.is_empty()
                 || t.columns.is_empty()
-                || t.rows.iter().any(|row| row.len() != t.columns.len())
+                || t.rows.iter().any(|row| row.cells.len() != t.columns.len())
             {
                 return false;
             }
@@ -99,12 +153,28 @@ impl ReportView {
             // attach a row to the wrong column to fit the text budget.
             let cells = std::iter::once(&t.title)
                 .chain(&t.columns)
-                .chain(t.rows.iter().flatten());
+                .chain(t.rows.iter().flat_map(|r| &r.cells));
             take(cells.map(|v| v.len() + 16).sum())
         });
+        let mut remaining = PIXEL_BUDGET;
+        let mut omitted = false;
+        for row in self.tables.iter_mut().flat_map(|t| &mut t.rows) {
+            if let Some(icon) = &row.icon {
+                if let Some(left) = remaining.checked_sub(icon.pixels.len() / 4) {
+                    remaining = left;
+                } else {
+                    row.icon = None;
+                    omitted = true;
+                }
+            }
+        }
         if before != self.notes.len() + self.facts.len() + self.tables.len() {
             self.notes
                 .push("部分摘要过长或格式无效，已省略。可下载完整运行结果。".into());
+        }
+        if omitted {
+            self.notes
+                .push("本次摘要图标过多，部分行只显示文字。".into());
         }
         self
     }
@@ -193,6 +263,52 @@ impl ReportView {
         prefer: impl Fn(&T) -> bool,
         mut row: impl FnMut(&T) -> [String; N],
     ) {
+        self.push_table(title, columns, items, prefer, |item| ReportRow {
+            cells: row(item).into(),
+            icon: None,
+        });
+    }
+
+    /// Resolve only visible rows, before returning to the UI thread. Raw
+    /// results and saved documents never contain presenter assets.
+    pub fn table_with_icons<const N: usize, T>(
+        &mut self,
+        title: impl Into<String>,
+        columns: [&str; N],
+        items: &[T],
+        mut row: impl FnMut(&T) -> [String; N],
+        mut icon: impl FnMut(&T) -> Result<Option<ReportIcon>, String>,
+    ) {
+        let mut fault = None;
+        self.push_table(
+            title,
+            columns,
+            items,
+            |_| true,
+            |item| {
+                let icon = icon(item).unwrap_or_else(|e| {
+                    fault.get_or_insert(e);
+                    None
+                });
+                ReportRow {
+                    cells: row(item).into(),
+                    icon,
+                }
+            },
+        );
+        if let Some(reason) = fault {
+            self.notes.push(format!("部分图标无法显示，{reason}"));
+        }
+    }
+
+    fn push_table<const N: usize, T>(
+        &mut self,
+        title: impl Into<String>,
+        columns: [&str; N],
+        items: &[T],
+        prefer: impl Fn(&T) -> bool,
+        row: impl FnMut(&T) -> ReportRow,
+    ) {
         if items.is_empty() {
             return;
         }
@@ -204,17 +320,17 @@ impl ReportView {
                 .filter(|item| prefer(item))
                 .chain(items.iter().filter(|item| !prefer(item)))
                 .take(20)
-                .map(|item| Vec::from(row(item)))
+                .map(row)
                 .collect(),
             total: items.len(),
         });
     }
 }
 
-/// A UI gets the original lossless JSON text and a small, text-only view
+/// A UI gets the original lossless JSON text and a bounded preview
 /// in the same response. No extra command or second solve is needed.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct GameQuery {
     pub raw: String,
     pub view: Option<ReportView>,
@@ -225,7 +341,7 @@ pub struct GameQuery {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct PreparedEdit {
     pub id: String,
     pub capability: String,
@@ -301,6 +417,35 @@ mod tests {
     }
 
     #[test]
+    fn damaged_and_over_budget_images_degrade_to_readable_rows() {
+        let mut view = ReportView::default();
+        let numbers: Vec<_> = (0..21).collect();
+        view.table_with_icons(
+            "parts",
+            ["article"],
+            &numbers,
+            |n| [n.to_string()],
+            |n| match n {
+                0 => ReportIcon::rgba(2, 2, vec![0; 8]).map(Some),
+                1 => ReportIcon::rgba(257, 1, vec![0; 4 * 257]).map(Some),
+                20 => panic!("off-screen asset should not be read"),
+                _ => ReportIcon::rgba(256, 256, vec![255; 4 * 256 * 256]).map(Some),
+            },
+        );
+        let visible = view.bounded();
+        let table = &visible.tables[0];
+        assert_eq!(table.total, numbers.len());
+        assert_eq!(table.rows.len(), 20);
+        for (n, row) in table.rows.iter().enumerate() {
+            assert_eq!(row.cells, [n.to_string()]);
+        }
+        assert!(table.rows[..2].iter().all(|row| row.icon.is_none()));
+        assert!(table.rows[2].icon.is_some());
+        assert!(table.rows.last().unwrap().icon.is_none());
+        assert!(!visible.notes.is_empty());
+    }
+
+    #[test]
     fn only_preview_rows_are_formatted_and_invalid_shapes_fall_back() {
         let mut view = ReportView::default();
         let mut calls = 0;
@@ -310,7 +455,7 @@ mod tests {
         });
         assert_eq!(calls, 20);
         assert_eq!(view.tables[0].total, 2048);
-        view.tables[0].rows[0].push("extra".to_string());
+        view.tables[0].rows[0].cells.push("extra".to_string());
         assert!(view.bounded().tables.is_empty());
         let mut heavy = ReportView::default();
         heavy.fact("label", "x".repeat(200_000));

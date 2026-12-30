@@ -46,7 +46,8 @@ pub use document::{
 };
 pub use preferences::{PROVIDERS, select_providers};
 pub use report::{
-    GameQuery, PreparedEdit, ProposedEdit, ReportFact, ReportTable, ReportView, Response, present,
+    GameQuery, PreparedEdit, ProposedEdit, ReportFact, ReportIcon, ReportRow, ReportTable,
+    ReportView, Response, present,
 };
 
 pub use ecs_app::Slots;

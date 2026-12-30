@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { GameQuery } from "$lib/runtime/game-bindings";
+  import type { GameQuery, ReportIcon } from "$lib/runtime/game-bindings";
   import { downloadFile } from "$lib/ui/download";
 
   // Keep the exact receipt opaque. Re-parsing a solver result on the UI
@@ -13,6 +13,22 @@
   // Never leave half a surrogate pair at the edge of a clipped preview.
   const preview = $derived(reply.raw.slice(0,
     (reply.raw.codePointAt(previewLimit - 1) ?? 0) > 0xffff ? previewLimit - 1 : previewLimit));
+
+  // The SDK supplies bounded straight-alpha RGBA, never a URL or markup.
+  function paint(canvas: HTMLCanvasElement, icon: ReportIcon) {
+    function draw({ width, height, pixels }: ReportIcon) {
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      canvas.width = width;
+      canvas.height = height;
+      const frame = context.createImageData(width, height);
+      const bytes = atob(pixels);
+      for (let i = 0; i < bytes.length; i++) frame.data[i] = bytes.charCodeAt(i);
+      context.putImageData(frame, 0, 0);
+    }
+    draw(icon);
+    return { update: draw };
+  }
 
   async function copy() {
     try {
@@ -56,8 +72,12 @@
           <table aria-label={table.title}>
             <thead><tr>{#each table.columns as label}<th scope="col">{label}</th>{/each}</tr></thead>
             <tbody>
-              {#each table.rows as cells}
-                <tr>{#each cells as cell}<td>{cell}</td>{/each}</tr>
+              {#each table.rows as row}
+                <tr>
+                  {#each row.cells as cell, i}
+                    <td>{#if i === 0 && row.icon}<canvas aria-hidden="true" use:paint={row.icon}></canvas>{/if}{cell}</td>
+                  {/each}
+                </tr>
               {/each}
             </tbody>
           </table>
@@ -90,6 +110,7 @@
   th, td { min-width: 72px; max-width: 240px; text-align: start; padding: 7px 10px; vertical-align: top; }
   th { color: var(--muted); font-weight: 500; background: var(--panel); }
   td { border-top: 1px solid var(--line); }
+  canvas { max-width: 26px; max-height: 26px; margin-inline-end: 6px; vertical-align: middle; }
   tbody tr:hover { background: var(--card-hover); }
   textarea { width: 100%; box-sizing: border-box; flex: 1; resize: none; min-height: 230px;
     font: 12px/1.55 var(--mono); color: var(--text); background: var(--input-bg);

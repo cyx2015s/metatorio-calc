@@ -11,6 +11,7 @@ specta = ["dep:specta"]
 cli = ["dep:clap"]
 
 [dependencies]
+base64 = "0.22"
 metatorio-tasks = { workspace = true, optional = true, features = ["host"] }
 ecs-app.workspace = true
 metatorio-json.workspace = true

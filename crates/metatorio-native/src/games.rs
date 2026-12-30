@@ -3,7 +3,7 @@
 use egui::{Button, ComboBox, ScrollArea, TextEdit, Ui};
 use metatorio_games::{
     CapabilityDescriptor, GameDescriptor, Games, SavedDocument,
-    host::{DocumentHost, GameDocumentEdit, GameDocumentTicket, GameQuery},
+    host::{DocumentHost, GameDocumentEdit, GameDocumentTicket},
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::runtime::Handle;
@@ -33,9 +33,8 @@ pub struct GamesPanel {
     provider: Option<usize>,
     input: Arguments,
     input_generation: u64,
-    answer: Option<GameQuery>,
+    answer: Option<report::Answer>,
     answer_generation: u64,
-    raw_answer: bool,
     copy: Option<Arc<SavedDocument>>,
     message: String,
     error: Option<String>,
@@ -74,7 +73,6 @@ impl GamesPanel {
             input_generation: 0,
             answer: None,
             answer_generation: 0,
-            raw_answer: false,
             copy: None,
             message: String::new(),
             error: None,
@@ -134,8 +132,7 @@ impl GamesPanel {
                 // The same ticket and button label can describe a different
                 // proposal on each run. Never carry a pointer press across runs.
                 self.answer_generation += 1;
-                self.answer = Some(answer);
-                self.raw_answer = false;
+                self.answer = Some(report::Answer::new(answer));
                 self.copy = None;
             }
             Reply::Edited(ticket) => {
@@ -239,20 +236,22 @@ impl GamesPanel {
                             self.commands_view(ui, &mut command);
                         });
                     let output = &mut columns[1];
-                    if let Some(answer) = &self.answer {
-                        output.heading(if self.service().is_some_and(|s| s.is_editor()) {
+                    let editor = self.service().is_some_and(|s| s.is_editor());
+                    let draft = self.draft();
+                    if let Some(answer) = &mut self.answer {
+                        output.heading(if editor {
                             "当前字段"
                         } else {
                             "运行结果"
                         });
-                        if !self.draft()
+                        if !draft
                             && let Some(edit) =
-                                report::proposals(output, answer, self.answer_generation)
+                                report::proposals(output, &answer.query, self.answer_generation)
                             && command.is_none()
                         {
                             command = Some(Command::Edit(edit));
                         }
-                        report::show(output, answer, &mut self.raw_answer, received);
+                        report::show(output, answer, received);
                     } else {
                         ScrollArea::vertical().id_salt("copy").show(output, |ui| {
                             self.copy_view(ui, &mut command);

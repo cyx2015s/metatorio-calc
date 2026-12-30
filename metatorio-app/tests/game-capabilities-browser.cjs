@@ -265,7 +265,7 @@ async function verifyGameReport(browser, url) {
           if (index === 1) {
             view.notes = [literal];
             view.tables = [{title:'读数',columns,total:90,
-              rows:Array.from({length:20},() => columns.map(() => literal))}];
+              rows:Array.from({length:20},() => ({cells:columns.map(() => literal)}))}];
           }
           return {raw,view};
         }

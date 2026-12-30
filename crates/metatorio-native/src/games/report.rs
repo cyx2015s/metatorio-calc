@@ -1,7 +1,25 @@
-//! The game selects a short, text-only summary. Keep raw receipts opaque
+//! The game selects a short summary. Keep raw receipts opaque
 //! until the user requests a preview or copies the exact original.
-use egui::{Grid, ScrollArea, Ui};
-use metatorio_games::{GameQuery, ReportView, host::GameDocumentEdit};
+use egui::{ColorImage, Grid, ScrollArea, TextureHandle, Ui};
+use metatorio_games::{GameQuery, ReportIcon, ReportView, host::GameDocumentEdit};
+use std::collections::HashMap;
+
+pub(super) struct Answer {
+    pub(super) query: GameQuery,
+    raw: bool,
+    // Table and row positions are stable only within this immutable reply.
+    icons: HashMap<(usize, usize), TextureHandle>,
+}
+
+impl Answer {
+    pub(super) fn new(query: GameQuery) -> Self {
+        Self {
+            query,
+            raw: false,
+            icons: HashMap::new(),
+        }
+    }
+}
 
 pub(super) fn proposals(
     ui: &mut Ui,
@@ -39,8 +57,9 @@ pub(super) fn proposals(
     choice
 }
 
-pub(super) fn show(ui: &mut Ui, answer: &GameQuery, raw: &mut bool, received: bool) {
-    let view = answer
+pub(super) fn show(ui: &mut Ui, answer: &mut Answer, received: bool) {
+    let Answer { query, raw, icons } = answer;
+    let view = query
         .view
         .as_ref()
         .filter(|view| !(view.facts.is_empty() && view.notes.is_empty() && view.tables.is_empty()));
@@ -50,7 +69,7 @@ pub(super) fn show(ui: &mut Ui, answer: &GameQuery, raw: &mut bool, received: bo
             ui.selectable_value(raw, false, "概览");
             ui.selectable_value(raw, true, "原始 JSON");
         }
-        copy(ui, &answer.raw);
+        copy(ui, &query.raw);
     });
     let reset = received || previous != *raw;
     let mut scroll = ScrollArea::vertical().id_salt("report");
@@ -58,12 +77,17 @@ pub(super) fn show(ui: &mut Ui, answer: &GameQuery, raw: &mut bool, received: bo
         scroll = scroll.vertical_scroll_offset(0.);
     }
     scroll.show(ui, |ui| match view {
-        Some(view) if !*raw => summary(ui, view, reset),
-        _ => text_preview(ui, &answer.raw),
+        Some(view) if !*raw => summary(ui, view, reset, icons),
+        _ => text_preview(ui, &query.raw),
     });
 }
 
-fn summary(ui: &mut Ui, view: &ReportView, reset: bool) {
+fn summary(
+    ui: &mut Ui,
+    view: &ReportView,
+    reset: bool,
+    icons: &mut HashMap<(usize, usize), TextureHandle>,
+) {
     if !view.facts.is_empty() {
         Grid::new("report-facts")
             .max_col_width((ui.available_width() * 0.48).max(1.))
@@ -101,14 +125,44 @@ fn summary(ui: &mut Ui, view: &ReportView, reset: bool) {
                         ui.strong(label);
                     }
                     ui.end_row();
-                    for row in &table.rows {
-                        for cell in row {
+                    for (number, row) in table.rows.iter().enumerate() {
+                        let mut cells = row.cells.iter();
+                        if let Some(icon) = &row.icon
+                            && let Some(first) = cells.next()
+                        {
+                            ui.horizontal(|ui| {
+                                thumbnail(ui, icon, icons, (index, number));
+                                ui.add(egui::Label::new(first).wrap());
+                            });
+                        }
+                        for cell in cells {
                             ui.label(cell);
                         }
                         ui.end_row();
                     }
                 });
         });
+    }
+}
+
+fn thumbnail(
+    ui: &mut Ui,
+    icon: &ReportIcon,
+    icons: &mut HashMap<(usize, usize), TextureHandle>,
+    key: (usize, usize),
+) {
+    let [w, h] = icon.size().map(|n| n as f32);
+    let size = egui::vec2(w, h) * (ui.spacing().icon_width / w.max(h));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let texture = icons.entry(key).or_insert_with(|| {
+            ui.ctx().load_texture(
+                "report icon",
+                ColorImage::from_rgba_unmultiplied(icon.size(), icon.pixels()),
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        egui::Image::new((texture.id(), size)).paint_at(ui, rect);
     }
 }
 
