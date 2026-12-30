@@ -16,7 +16,7 @@ mod policy;
 use ecs_app::App;
 use metatorio_core::{
     Context, DualVar, GameState, IdWithQuality, Location, ProcessKey, Processes,
-    expand::port_flows_components,
+    expand::port_flows_components, mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
@@ -140,43 +140,78 @@ fn close(actual: f64, expected: f64) {
     );
 }
 
-fn check_delivery(
+fn check_delivery<const N: usize>(
     rt: &Runtime,
     scope: AnalysisScope,
     solved: &ScopedSolution,
-    rack: u16,
+    loads: [(u16, f64); N],
     expected: f64,
-) -> MechanicId {
+) -> [MechanicId; N] {
     assert_eq!(solved.scope_key(), (P, scope));
     let site = (scope == U.into()).then(|| Location::planet("nauvis"));
-    let rows = rt.state().read_scope(P, scope).unwrap();
-    let choice = rated(rack);
-    let mut selected = None;
+    let choices = loads.map(|(rack, _)| rated(rack));
+    let mut selected = [None; N];
     // At the intersection of two hard bounds a neighboring current can
     // survive publication with roundoff-sized activity. Check every load.
-    let mut check = |id, amount, unit_cost| {
-        let row = rows.row(rows.index(id).unwrap());
-        assert!(row.enabled);
-        if row.local().is_some_and(|f| f.process == Some(&choice)) {
-            assert!(selected.replace(id).is_none());
-            assert_eq!(row.location, site.as_ref());
-            close(amount, 1.);
-            close(unit_cost, expected - 0.5);
-        } else {
+    let mut check = |id,
+                     fields: MechanicComponents<'_>,
+                     location: Option<&Location>,
+                     amount,
+                     unit_cost,
+                     ctx: &Context<'_>| {
+        let Some(i) = choices.iter().position(|key| fields.process == Some(key)) else {
             close(amount, 0.);
-        }
+            return;
+        };
+        assert!(selected[i].replace(id).is_none());
+        assert_eq!(location, site.as_ref());
+        assert_eq!(fields.machine, Some(&IdWithQuality::from(plating::BATH)));
+        let (rack, load) = loads[i];
+        close(amount, load);
+        // Each rack returns every hanger. Neither the net balance nor
+        // the price of the whole order tells us the two gross flows.
+        let (hangers, price) = match rack {
+            0 => (2., 2.5),
+            512 => (4., 3.5),
+            _ => panic!("unexpected rack {rack}"),
+        };
+        close(unit_cost, price);
+        let [inputs, outputs] = port_flows_components(fields, ctx).unwrap();
+        let hanger = DualVar::Item("hanger".into());
+        close(inputs[&hanger] * amount, -hangers * load);
+        close(outputs[&hanger] * amount, hangers * load);
     };
     match solved {
         ScopedSolution::Factory(s) => {
-            let SolveStatus::Solved {
-                cost, mechanics, ..
-            } = &s.status
-            else {
+            let SolveStatus::Solved { cost, .. } = &s.status else {
                 panic!("{s:?}")
             };
             close(*cost, expected);
-            for m in mechanics {
-                check(m.mechanic, m.amount, m.cost);
+            let snapshot = rt.solve_snapshot_inputs(P, F).unwrap();
+            let delivery = snapshot.delivery(s).unwrap();
+            assert_eq!(s.report.budgets.len(), snapshot.frame().budgets.len());
+            let plated = delivery
+                .settlement
+                .get(&DualVar::Item("plated".into()))
+                .unwrap();
+            close(plated.goal.unwrap(), 1.);
+            close(plated.solved.unwrap(), 1.);
+            let blank = delivery
+                .settlement
+                .get(&DualVar::Item("blank".into()))
+                .unwrap();
+            close(blank.exchange.purchase, 1.);
+            let ctx = Context::new(delivery.store, &delivery.game);
+            for activity in delivery.activities.iter() {
+                let m = activity.row;
+                check(
+                    m.mechanic,
+                    activity.definition.components(),
+                    None,
+                    m.amount,
+                    m.cost,
+                    &ctx,
+                );
             }
         }
         ScopedSolution::Universe(s) => {
@@ -187,30 +222,24 @@ fn check_delivery(
                 panic!("{s:?}")
             };
             close(*cost, expected);
+            let rows = rt.state().read_scope(P, scope).unwrap();
+            assert_eq!(s.report.budgets.len(), rows.budgets().len());
+            let game = GameState::default();
+            let ctx = Context::new(rt.context_store_by_id("plating").unwrap(), &game);
             for m in mechanics {
-                assert_eq!(
-                    Some(&m.location),
-                    rows.row(rows.index(m.mechanic).unwrap()).location
-                );
-                check(m.mechanic, m.amount, m.cost);
+                let row = rows.row(rows.index(m.mechanic).unwrap());
+                assert!(row.enabled);
+                assert_eq!(Some(&m.location), row.location);
+                if let Some(fields) = row.local() {
+                    check(m.mechanic, fields, row.location, m.amount, m.cost, &ctx);
+                } else {
+                    close(m.amount, 0.);
+                }
             }
         }
     };
-    let id = selected.expect("the rated bath must carry the order");
-    let fields = rows.row(rows.index(id).unwrap()).local().unwrap();
-    assert_eq!(fields.machine, Some(&IdWithQuality::from(plating::BATH)));
-    let game = GameState::default();
-    let ctx = Context::new(rt.context_store_by_id("plating").unwrap(), &game);
-    let [inputs, outputs] = port_flows_components(fields, &ctx).unwrap();
-    let hanger = DualVar::Item("hanger".into());
-    // Area, blank purchase and blank/product handling account for two.
-    // The remaining charge buys two transfers per circulating hanger.
-    let returned = (expected - 2.) / (2. * 0.25);
-    close(inputs[&hanger], -returned);
-    close(outputs[&hanger], returned);
-
     let report = solved.report();
-    let [baths, megawatts] = report.budgets.as_slice() else {
+    let [baths, megawatts, ..] = report.budgets.as_slice() else {
         panic!("{report:?}")
     };
     close(baths.value, 1.);
@@ -229,7 +258,7 @@ fn check_delivery(
         close(bought.amount, amount);
         close(bought.cost, charge);
     }
-    id
+    selected.map(|id| id.expect("the rated bath must carry the order"))
 }
 
 fn plan_and_replay(
@@ -249,9 +278,10 @@ fn plan_and_replay(
             "{plan:?}"
         ),
     }
-    let id = check_delivery(rt, scope, &planned, rack, cost);
+    let loads = [(rack, 1.)];
+    let [id] = check_delivery(rt, scope, &planned, loads, cost);
     let replay = rt.solve_scope(P, scope).unwrap();
-    assert_eq!(check_delivery(rt, scope, &replay, rack, cost), id);
+    assert_eq!(check_delivery(rt, scope, &replay, loads, cost), [id]);
     id
 }
 
@@ -390,20 +420,24 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
         }
         let mut unavailable = mount(load(&metered), plating::provider(4..=4, [512]), mode);
         let before = unavailable.state().read_snapshot();
-        for scope in SCOPES {
+        let loads = [(0, 0.25), (512, 0.75)];
+        let saved = SCOPES.map(|scope| {
             assert!(unavailable.auto_plan_scope(P, scope).is_err());
             assert!(before.is_current(unavailable.state()));
             let solution = rt.auto_plan_scope(P, scope).unwrap();
             let plan = solution.report().plan.as_ref().unwrap();
             close(plan.objective, 3.75);
             close(solution.report().budgets[2].value, 0.25);
-        }
+            check_delivery(&rt, scope, &solution, loads, 3.75)
+        });
         let mut restored = mount(
             load(&save(&rt)),
             plating::provider(4..=4, [0, 512, 1024]),
             mode,
         );
-        for scope in SCOPES {
+        for (scope, ids) in SCOPES.into_iter().zip(saved) {
+            let replay = restored.solve_scope(P, scope).unwrap();
+            assert_eq!(check_delivery(&restored, scope, &replay, loads, 3.75), ids);
             let prices = restored
                 .analysis_snapshot(P, scope)
                 .unwrap()
@@ -418,9 +452,14 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
             close(prices.budgets[2].max_price.unwrap(), -1.);
             let more = limits(&restored, scope, |b| b[2].max = Some(0.5));
             restored.dispatch(more).unwrap();
+            if let ScopedSolution::Factory(old) = &replay {
+                let changed = restored.solve_snapshot_inputs(P, F).unwrap();
+                assert!(changed.delivery(old).is_err());
+            }
             let new = restored.auto_plan_scope(P, scope).unwrap();
             close(new.report().plan.as_ref().unwrap().objective, 3.5);
             close(new.report().budgets[2].value, 0.5);
+            check_delivery(&restored, scope, &new, [(0, 0.5), (512, 0.5)], 3.5);
         }
     }
 }
@@ -511,7 +550,7 @@ fn a_mod_can_prioritize_one_typed_setting_without_owning_the_prices() {
             };
             assert_eq!(pricing, id);
             assert!(*added_columns > 0 && summary.candidates < 14);
-            let cheap = check_delivery(&rt, scope, &solved, 0, 3.);
+            let [cheap] = check_delivery(&rt, scope, &solved, [(0, 1.)], 3.);
             disable(&mut rt, scope, cheap);
             plan_and_replay(&mut rt, scope, PlanMode::Optimized, 512, 4.);
         }
@@ -617,10 +656,10 @@ fn plating_scale() {
             json!(summary)
         );
         close(summary.objective, 3.);
-        let selected = check_delivery(&rt, scope, &plan, 0, 3.);
+        let selected = check_delivery(&rt, scope, &plan, [(0, 1.)], 3.);
         let (replay, elapsed, memory) = heap::measure(|| rt.solve_scope(P, scope).unwrap());
         eprintln!("{scope:?} replay {elapsed:?} {}", json!(memory));
-        assert_eq!(check_delivery(&rt, scope, &replay, 0, 3.), selected);
+        assert_eq!(check_delivery(&rt, scope, &replay, [(0, 1.)], 3.), selected);
     }
     heap::enable(false);
 }
