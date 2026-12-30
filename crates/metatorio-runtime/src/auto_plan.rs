@@ -343,16 +343,11 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
         );
         environment.fixed_aliases = batches.map_or(0, |b| b.aliases);
         let energy_position = fixed.len();
-        // Automatic discovery requires an actual unlock. Explicit equipment
-        // preferences can also name grades that have no unlock in this dump.
         let access = ProcessAccess {
             processes,
             // Standalone callers can supply recipe progression separately
             // from equipment availability. A mode unlock is work-specific.
             progression: accessibility.or(options.accessibility.as_ref()),
-            automatic: allowed_qualities(store, options, |a, q| {
-                a.is_accessible(&Accessible::Quality(q.to_owned()))
-            }),
         };
         visit_processes(store, options, &environment, &access, |point| {
             if quote {
@@ -406,7 +401,6 @@ pub(crate) fn prepare_candidates<'a, 's: 'a>(
 struct ProcessAccess<'a> {
     processes: process_filters::Selection<'a>,
     progression: Option<&'a Accessibility>,
-    automatic: Vec<String>,
 }
 
 impl ProcessAccess<'_> {
@@ -458,9 +452,12 @@ fn visit_processes<'s>(
         metatorio_tasks::check_cancelled()?;
         if mode.intake_rate().is_some()
             || !access.allows(environment, key, mode)
-            || !mode
-                .grades()
-                .all(|q| access.automatic.iter().any(|grade| grade == q))
+            || !mode.grades().all(|q| {
+                environment
+                    .automatic_qualities
+                    .iter()
+                    .any(|grade| grade == q)
+            })
         {
             continue;
         }
@@ -492,7 +489,6 @@ fn enumerate_tiles<'a>(
         return Ok(Default::default());
     }
     let processes = metatorio_core::Processes::active(store);
-    let preferred = allowed_qualities(store, options, Accessibility::allows_preferred_quality);
     use metatorio_core::planet::TileDisposal;
     let mut disposals = metatorio_solver::AIndexSet::default();
     for record in store.group(PrototypeGroup::Tile) {
@@ -515,15 +511,8 @@ fn enumerate_tiles<'a>(
             _ => {}
         }
         for family in processes.alternatives(name) {
-            let (machines, omitted) = pick_intake(
-                ctx,
-                record,
-                options,
-                environment,
-                &family,
-                access,
-                &preferred,
-            )?;
+            let (machines, omitted) =
+                pick_intake(ctx, record, options, environment, &family, access)?;
             environment.fixed_search.record(&record.name, omitted);
             for machine in machines {
                 let (key, _) = family
@@ -549,7 +538,6 @@ fn pick_intake<'a>(
     environment: &SurfaceEnvironment,
     family: &metatorio_core::process::Alternatives<'_>,
     access: &ProcessAccess<'_>,
-    preferred: &[String],
 ) -> Result<(Vec<IdWithQuality>, Option<OmittedMachine<'a>>), String> {
     let major = quality_at(ctx, options.major_quality);
     let rate = |id: &str, grade: &str| {
@@ -568,26 +556,28 @@ fn pick_intake<'a>(
                 record,
                 // Prove at least one possible grade before calling variants.
                 // Only the grades actually offered contribute to the score.
-                score: preferred.iter().find_map(|grade| rate(id, grade))?,
+                score: environment
+                    .preferred_qualities
+                    .iter()
+                    .find_map(|grade| rate(id, grade))?,
                 variants: Vec::new(),
             })
         })
         .collect();
-    let major_allowed = preferred.iter().any(|g| g == major);
     select_machines(
         ctx,
         tile,
         options,
         environment,
         candidates,
-        |id, grade| (grade != major || major_allowed) && rate(id, grade).is_some(),
+        |id, grade| rate(id, grade).is_some(),
         |machine, include_major| {
             let id = &machine.record.name;
             // An absent default does not disqualify a sparse family. A
             // disabled or locked default must not trigger this fallback.
             // Pinned names have already left the automatic shortlist.
             if !include_major && family.get(id, major).is_none() {
-                for grade in &access.automatic {
+                for grade in &environment.automatic_qualities {
                     if rate(id, grade).is_some()
                         && !machine.variants.iter().any(|v| v.quality == *grade)
                     {
@@ -680,6 +670,10 @@ pub(crate) struct SurfaceEnvironment<'a> {
     exclusions: existing::Exclusions<'a>,
     fuels: fluids::FuelCatalog,
     machine_preferences: Vec<IdWithQuality>,
+    // Discovery needs a real unlock. A primary grade, pin or equipment
+    // contribution can also name a grade with no declared unlock.
+    automatic_qualities: Vec<String>,
+    preferred_qualities: Vec<String>,
     pub(crate) fixed_search: CandidateCoverage,
     /// Equivalent physical columns represented by another tile or silo.
     pub(crate) fixed_aliases: usize,
@@ -723,17 +717,21 @@ impl<'a> SurfaceEnvironment<'a> {
             options.ignore_surface_conditions,
         );
         env.generator = providers.generator;
+        env.automatic_qualities = allowed_qualities(store, options, |a, q| {
+            a.is_accessible(&Accessible::Quality(q.to_owned()))
+        });
+        env.preferred_qualities =
+            allowed_qualities(store, options, Accessibility::allows_preferred_quality);
         if options.machine_preferences.is_empty() && providers.variants.is_empty() {
             return env;
         }
-        let allowed = allowed_qualities(store, options, Accessibility::allows_preferred_quality);
         let mut seen = std::collections::HashSet::new();
         for machine in &options.machine_preferences {
-            if allowed.contains(&machine.quality) && seen.insert(machine) {
+            if env.preferred_qualities.contains(&machine.quality) && seen.insert(machine) {
                 env.machine_preferences.push(machine.clone());
             }
         }
-        env.variants = candidates::AtSite::new(allowed, providers.variants);
+        env.variants = candidates::AtSite::new(providers.variants);
         env
     }
 
@@ -749,6 +747,8 @@ impl<'a> SurfaceEnvironment<'a> {
             exclusions: Default::default(),
             fuels: Default::default(),
             machine_preferences: Vec::new(),
+            automatic_qualities: Vec::new(),
+            preferred_qualities: Vec::new(),
             fixed_search: Default::default(),
             fixed_aliases: 0,
             site: metatorio_core::planet::BuildSite::new(store, planet, surface, ignore),
@@ -829,9 +829,10 @@ pub(crate) fn buildable_beacon_plans<'a>(
         .filter(|plan| check_beacon_plan(store, plan, access).is_ok())
         .filter(|plan| {
             plan.module_config.beacons.iter().all(|bc| {
-                store
-                    .get(PrototypeGroup::Entity, &bc.beacon.id)
-                    .is_some_and(|record| entity_available(record, options, environment))
+                environment.preferred_qualities.contains(&bc.beacon.quality)
+                    && store
+                        .get(PrototypeGroup::Entity, &bc.beacon.id)
+                        .is_some_and(|record| entity_available(record, options, environment))
             })
         })
         .collect()
@@ -906,7 +907,13 @@ fn select_machines<'a>(
     // configurations before they can displace another device type.
     if let Some(site) = &environment.variants {
         for m in &mut candidates {
-            m.variants = site.for_device(context, options, operation, m.record)?;
+            m.variants = site.for_device(
+                context,
+                options,
+                operation,
+                m.record,
+                &environment.preferred_qualities,
+            )?;
             m.variants.retain(|id| allowed(&id.id, &id.quality));
         }
     }
@@ -928,11 +935,12 @@ fn select_machines<'a>(
     }
     let preferred = before - candidates.len();
     let major = quality_at(context, options.major_quality);
+    let major_allowed = environment.preferred_qualities.iter().any(|q| q == major);
     // An excluded physical family cannot occupy a preferred or ranked slot.
     // A rejected preference of a different grade must not disqualify this one.
     candidates.retain_mut(|m| {
         let id = &m.record.name;
-        let include_major = allowed(id, major);
+        let include_major = major_allowed && allowed(id, major);
         if include_major && !m.variants.is_empty() {
             m.variants.retain(|q| q.quality != major);
             m.variants.insert(0, IdWithQuality::new(id, major));
@@ -1250,6 +1258,7 @@ fn enumerate_energy<'a>(
     heat_temperatures.extend_from_slice(&inputs.heat_temperatures);
     let fluid_temperatures = store.fluid_temperatures_with_reactors(&ctx.game.reactor_neighbours);
     let major_quality = quality_name(ctx, options.major_quality);
+    let major_allowed = environment.preferred_qualities.contains(&major_quality);
     let mut solar = solar::Devices::default();
     // 能量设备同样受表面条件约束（如只能建在特定星球的发电机/锅炉）。
     for record in store.group(PrototypeGroup::Entity) {
@@ -1260,6 +1269,9 @@ fn enumerate_energy<'a>(
             continue;
         }
         solar.collect(ctx, record, &major_quality);
+        if !major_allowed {
+            continue;
+        }
         if let Some(generator) = record.component::<GeneratorComponent>() {
             inputs.generators(
                 store,

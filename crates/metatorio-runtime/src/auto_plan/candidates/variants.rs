@@ -32,7 +32,7 @@ pub struct Equipment<'a> {
     pub operation: PrototypeRecord<'a>,
     pub device: PrototypeRecord<'a>,
     pub options: &'a EnumerateOptions,
-    /// Unlocked grades up to the site ceiling in prototype order.
+    /// Grades allowed for explicit equipment choices, in prototype order.
     pub qualities: &'a [String],
 }
 
@@ -43,13 +43,11 @@ type Grades = HashMap<(PrototypeId, PrototypeId), Box<[usize]>>;
 /// possible. Fixed devices and single-pass sites require no per-pair table.
 pub(in crate::auto_plan) struct AtSite<'a> {
     providers: Vec<(&'a str, &'a <Variants as Capability>::Provider)>,
-    qualities: Vec<String>,
     cache: Option<RefCell<Grades>>,
 }
 
 impl<'a> AtSite<'a> {
     pub(in crate::auto_plan) fn new(
-        qualities: Vec<String>,
         providers: Vec<(&'a str, &'a <Variants as Capability>::Provider)>,
     ) -> Option<Box<Self>> {
         if providers.is_empty() {
@@ -57,7 +55,6 @@ impl<'a> AtSite<'a> {
         }
         Some(Box::new(Self {
             providers,
-            qualities,
             cache: None,
         }))
     }
@@ -72,12 +69,13 @@ impl<'a> AtSite<'a> {
         options: &EnumerateOptions,
         operation: PrototypeRecord<'_>,
         device: PrototypeRecord<'_>,
+        qualities: &[String],
     ) -> Result<Vec<IdWithQuality>, String> {
         let key = (operation.id(), device.id());
         let materialize = |grades: &[usize]| {
             grades
                 .iter()
-                .map(|&q| IdWithQuality::new(&device.name, &self.qualities[q]))
+                .map(|&q| IdWithQuality::new(&device.name, &qualities[q]))
                 .collect()
         };
         if let Some(cache) = &self.cache
@@ -90,7 +88,7 @@ impl<'a> AtSite<'a> {
             options,
             operation,
             device,
-            qualities: &self.qualities,
+            qualities,
         };
         let mut additional = Vec::new();
         for &(id, contribute) in &self.providers {
@@ -112,7 +110,7 @@ impl<'a> AtSite<'a> {
                 return Ok(Vec::new());
             }
             for quality in proposals.map_err(error)? {
-                let Some(index) = self.qualities.iter().position(|q| q == &quality) else {
+                let Some(index) = qualities.iter().position(|q| q == &quality) else {
                     return Err(error(format!("不可用的设备品质 {quality:?}")));
                 };
                 if !additional.contains(&index) {

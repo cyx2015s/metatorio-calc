@@ -1311,6 +1311,67 @@ fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
         },
     ));
     run(&opts, &["normal"]);
+
+    // The preferred normal machines remain usable when the primary grade
+    // is banned. The two unpinned fast machines have no other declared grade.
+    opts.major_quality = 1;
+    let rows = enumerate(&store, &opts);
+    for (kind, id) in [
+        (MechanicKind::Recipe, "slow"),
+        (MechanicKind::Mining, "slow-drill"),
+        (MechanicKind::Process, "pump"),
+    ] {
+        let mut devices = rows
+            .iter()
+            .filter(|row| row.kind() == kind)
+            .map(|row| row.components().machine.unwrap())
+            .peekable();
+        assert!(devices.peek().is_some(), "{kind:?}");
+        assert!(devices.all(|m| m.id == id && m.quality == "normal"));
+    }
+}
+
+#[test]
+fn energy_equipment_distinguishes_the_ceiling_a_preference_and_a_ban() {
+    let store = PrototypeStore::load(&fixture()).unwrap();
+    let mut opts = options(Some("nauvis"), None);
+    opts.quality_limit = 1;
+    let mut access = AccessibilityOptions {
+        forced_accessible: ["ground-generator", "ground-panel", "ground-accumulator"]
+            .into_iter()
+            .map(|name| Accessible::Entity(name.into()))
+            .collect(),
+        ..Default::default()
+    };
+    // There is no technology declaration for legendary. Raising the
+    // ceiling alone does not request legendary equipment.
+    opts.accessibility = Some(metatorio_core::compute_accessibility(&store, &access));
+    for (level, grade) in ["normal", "legendary"].into_iter().enumerate() {
+        opts.major_quality = level;
+        let rows = enumerate(&store, &opts);
+        let panels: Vec<_> = rows
+            .iter()
+            .filter(|row| row.kind() == MechanicKind::Solar)
+            .map(|row| {
+                let m = row.components();
+                assert_eq!(m.accumulator.unwrap().quality, grade);
+                m.machine.unwrap().quality.as_str()
+            })
+            .collect();
+        assert_eq!(panels, ["normal", "legendary"][..=level]);
+        assert!(rows.iter().any(|row| row.kind() == MechanicKind::Generator
+            && row.components().machine.unwrap().quality == grade));
+    }
+    // A disabled primary must not silently become a normal battery.
+    access
+        .forced_inaccessible
+        .insert(Accessible::Quality("legendary".into()));
+    opts.accessibility = Some(metatorio_core::compute_accessibility(&store, &access));
+    assert!(
+        !enumerate(&store, &opts)
+            .iter()
+            .any(|row| matches!(row.kind(), MechanicKind::Generator | MechanicKind::Solar))
+    );
 }
 
 #[cfg(feature = "highs")]

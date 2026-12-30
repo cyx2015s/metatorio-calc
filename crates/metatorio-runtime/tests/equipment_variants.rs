@@ -335,6 +335,70 @@ fn check_world(rt: &Runtime) {
 }
 
 #[test]
+fn locked_primary_grade_leaves_only_the_contributed_press_and_storage() {
+    use metatorio_core::Accessible;
+    let mut data = prototypes();
+    data["technology"]["permit"] = json!({
+        "effects":[{"type":"unlock-quality","quality":"rare"}]
+    });
+    let mut p = project();
+    p.settings.all_accessible = false;
+    p.settings.major_quality = "rare".into();
+    p.planning.enumerate_modules.clear();
+    p.settings.milestones = [
+        Accessible::Planet("home".into()),
+        Accessible::Recipe("stamp".into()),
+        Accessible::Entity("press".into()),
+        Accessible::Entity("panel".into()),
+        Accessible::Entity("cell".into()),
+        Accessible::Tech("permit".into()),
+    ]
+    .into_iter()
+    .map(|node| Milestone {
+        unlocked: !matches!(node, Accessible::Tech(_)),
+        node,
+    })
+    .collect();
+    let mut app = App::new().add(factorio::install);
+    app.provide::<Provider>(provider("stock", |request| {
+        assert_eq!(request.qualities, ["normal"]);
+        Ok(vec!["normal".into()])
+    }));
+    let games = app.try_finish(Games::assemble).unwrap();
+    // 12 bare presses, 1.5 normal panels and 1.5 panels' worth of 5 MJ cells.
+    let expected = 12. + 1.5 * (9. + 4. * (0.168 * 60_000. * 420.) / 5_000_000.);
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = setup(
+            games.clone(),
+            p.clone(),
+            PrototypeStore::load(&data).unwrap(),
+        );
+        mode.install(&mut rt);
+        let factory = rt.auto_plan(P, F).unwrap();
+        assert!(
+            matches!(factory.status, SolveStatus::Solved { cost, .. } if (cost - expected).abs() < 1e-8),
+            "{factory:?}"
+        );
+        let universe = rt.auto_plan_universe(P, U).unwrap();
+        assert!(
+            matches!(universe.status, UniverseSolveStatus::Solved { cost, .. } if (cost - expected).abs() < 1e-8),
+            "{universe:?}"
+        );
+        for scope in [F.into(), U.into()] {
+            let live = rt.state().read_scope(P, scope).unwrap();
+            assert_eq!(live.len(), 2);
+            for row in live.rows() {
+                let local = row.local().unwrap();
+                assert_eq!(local.machine.unwrap().quality, "normal");
+                if let Some(cell) = local.accumulator {
+                    assert_eq!(cell.quality, "normal");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn fixed_and_delayed_contributions_reach_both_plans_and_survive_without_the_plugins() {
     for mode in [PlanMode::Physical, PlanMode::Optimized] {
         let witness = Arc::<Witness>::default();

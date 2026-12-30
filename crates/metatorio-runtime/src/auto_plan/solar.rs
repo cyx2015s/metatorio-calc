@@ -44,11 +44,12 @@ impl<'a> Devices<'a> {
         rank(&mut panels);
         rank(&mut cells);
         let major_quality = quality_name(ctx, options.major_quality);
+        let major_allowed = environment.preferred_qualities.contains(&major_quality);
         let storage: Vec<_> = cells
             .into_iter()
             .map(|(r, _)| (Some(r), IdWithQuality::new(&r.name, &major_quality)))
             .collect();
-        let no_storage = (None, IdWithQuality::new("", major_quality));
+        let no_storage = (None, IdWithQuality::new("", metatorio_core::NORMAL_QUALITY));
         // The cycle depends on the panel and the site, not on the
         // capacity. Every stored cell has positive effective capacity.
         let cell = &storage.first().unwrap_or(&no_storage).1;
@@ -61,8 +62,11 @@ impl<'a> Devices<'a> {
             }
             let mut grades = Vec::new();
             let mut cycles = false;
-            for q in 0..=options.quality_limit {
-                let id = IdWithQuality::new(&panel.name, quality_name(ctx, q));
+            for quality in &environment.preferred_qualities {
+                if quality != &major_quality && !environment.automatic_qualities.contains(quality) {
+                    continue;
+                }
+                let id = IdWithQuality::new(&panel.name, quality);
                 let Some(balance) = metatorio_core::solar_balance(
                     ctx,
                     &metatorio_core::SolarMechanic {
@@ -93,7 +97,13 @@ impl<'a> Devices<'a> {
             for &(record, ref base) in cells {
                 let mut additional = Vec::new();
                 if let (Some(device), Some(site)) = (record, &environment.variants) {
-                    additional = site.for_device(ctx, options, panel, device)?;
+                    additional = site.for_device(
+                        ctx,
+                        options,
+                        panel,
+                        device,
+                        &environment.preferred_qualities,
+                    )?;
                     additional.retain(|other| other != base);
                     let cell = device
                         .component::<AccumulatorComponent>()
@@ -109,7 +119,11 @@ impl<'a> Devices<'a> {
                         }
                     }
                 }
-                let mut pairs = std::iter::once(base)
+                // A ban on the default battery leaves contributed storage
+                // grades and panels that need no storage available.
+                let mut pairs = (!cycles || major_allowed)
+                    .then_some(base)
+                    .into_iter()
                     .chain(&additional)
                     .flat_map(|cell| grades.iter().map(move |id| (id, cell)))
                     .filter(|(id, cell)| {
