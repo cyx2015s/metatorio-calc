@@ -196,9 +196,9 @@ mod backend {
         Ok(model)
     }
 
-    /// Adapt the units of an otherwise unrepresentable column before
-    /// solving. Never reinterpret an infeasible, unbounded or interrupted
-    /// solve as a request for different units.
+    /// Adapt unrepresentable columns at import. A rejection without a
+    /// primal point needs confirmation on the original, unreduced matrix.
+    /// A regular infeasible solve, unboundedness or cancellation is final.
     #[cfg(feature = "highs")]
     pub(super) fn checked_highs(
         defs: &[VariableDefinition],
@@ -213,6 +213,7 @@ mod backend {
         let mut scale = BoundScale::for_lp(defs, rows);
         let mut invalid = None;
         let mut skip_presolve = manual_scaling;
+        let mut confirming_rejection = false;
         let mut blocks: Option<Vec<f64>> = None;
         loop {
             crate::control::check_cancelled().map_err(ResolutionError::Str)?;
@@ -252,10 +253,26 @@ mod backend {
             if skip_presolve {
                 model.set_option("presolve", "off");
             }
+            let solved = crate::control::run_highs(model)?;
+            if !skip_presolve && rejected_without_point(&solved) {
+                // Presolve can eliminate a tiny positive link in an equality
+                // chain. Retain every term and price, and give the unreduced
+                // solve the same headroom as a failed primal certificate.
+                skip_presolve = true;
+                confirming_rejection = true;
+                scale.refine();
+                blocks = scale.independent_units(defs, rows)?;
+                continue;
+            }
             // An initial optimum with an invalid witness followed by a
             // contradictory status is a numerical failure. Do not certify
             // infeasibility from the retry.
-            let point = match highs_optimum(model) {
+            let point = match highs_optimum(solved) {
+                Err(ResolutionError::Unbounded) if confirming_rejection => {
+                    return Err(ResolutionError::Other(
+                        "HiGHS reported infeasibility in presolve and an unbounded original LP",
+                    ));
+                }
                 Err(conflict @ (ResolutionError::Infeasible | ResolutionError::Unbounded))
                     if invalid.is_some() =>
                 {
@@ -305,11 +322,16 @@ mod backend {
     }
 
     #[cfg(feature = "highs")]
+    pub(super) fn rejected_without_point(solved: &highs::SolvedModel) -> bool {
+        solved.status() == highs::HighsModelStatus::Infeasible
+            && solved.primal_solution_status() == highs::HighsSolutionStatus::None
+    }
+
+    #[cfg(feature = "highs")]
     pub(super) fn highs_optimum(
-        model: highs::Model,
+        solved: highs::SolvedModel,
     ) -> Result<highs::SolvedModel, ResolutionError> {
         use highs::{HighsModelStatus, HighsSolutionStatus};
-        let solved = crate::control::run_highs(model)?;
         match solved.status() {
             HighsModelStatus::Optimal
                 if solved.primal_solution_status() == HighsSolutionStatus::Feasible =>
@@ -794,6 +816,60 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    fn small_feeds_survive_reordering_and_reopening_a_fixed_bill() {
+        // Reduced from a 162-column plan. On HiGHS 1.15 presolve can
+        // declare this feasible chain infeasible before a single pivot.
+        let batch = 2f64.powi(33);
+        for order in [[0, 1, 2, 3, 4], [4, 1, 3, 0, 2]] {
+            let session = EditSession::default();
+            for (demand, edit) in [(2., None), (2., Some(&session)), (4., Some(&session))] {
+                let mut vars = ProblemVariables::new();
+                let columns: [_; 5] = std::array::from_fn(|_| vars.add(variable().min(0.)));
+                let [first, output, mix, run, second] = order.map(|i| columns[i]);
+                let rows = vec![
+                    (mix - first - run).eq(0.),
+                    (batch * run - output).eq(0.),
+                    (first - run).eq(0.),
+                    (mix - run - second).eq(0.),
+                    output.into_expression().eq(demand),
+                ];
+                let solved = solve_for_edit(
+                    first + output + mix + run + second,
+                    rows,
+                    vars,
+                    LpSolver::Highs,
+                    edit,
+                )
+                .unwrap();
+                let lots = demand / batch;
+                for feed in [first, second, run] {
+                    assert!((solved.value(feed) - lots).abs() <= lots * 1e-8);
+                }
+                assert!((solved.value(mix) - 2. * lots).abs() <= lots * 1e-8);
+                assert!((solved.cost - demand - 5. * lots).abs() < 1e-13);
+            }
+        }
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    fn absolute_tolerance_cannot_make_an_unavailable_feed_feasible() {
+        let mut vars = ProblemVariables::new();
+        let [run, unused] = std::array::from_fn(|_| vars.add(variable().min(0.)));
+        let answer = solve_lp_with_solver(
+            run + unused,
+            vec![(run + unused).eq(0.), (2f64.powi(35) * run).eq(2.)],
+            vars,
+            LpSolver::Highs,
+        );
+        assert!(
+            matches!(answer, Err(ResolutionError::Infeasible)),
+            "{answer:?}"
+        );
     }
 
     #[cfg(feature = "highs")]

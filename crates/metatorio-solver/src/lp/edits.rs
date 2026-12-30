@@ -145,13 +145,11 @@ pub struct EditSession {
 }
 
 impl EditSession {
-    fn optimize(model: Model) -> Result<(Vec<f64>, Model), ResolutionError> {
+    fn optimize(model: Model) -> Result<highs::SolvedModel, ResolutionError> {
         check_cancelled().map_err(ResolutionError::Str)?;
         // SAFETY: this worker exclusively owns the idle model.
         unsafe { highs_sys::Highs_zeroAllClocks(model.as_ptr()) };
-        let solved = backend::highs_optimum(model)?;
-        let values = solved.get_solution().columns().to_vec();
-        Ok((values, Model::from(solved)))
+        crate::control::run_highs(model)
     }
 
     fn run(
@@ -166,8 +164,15 @@ impl EditSession {
             .map_or_else(|| next.build(), Ok)
             .and_then(Self::optimize);
         check_cancelled().map_err(ResolutionError::Str)?;
-        match result {
-            Ok((mut values, model)) => {
+        // Only ordinary successful solves can seed edits. Leave bound units,
+        // presolve confirmation and certificate recovery to the cold path.
+        if result.as_ref().is_ok_and(backend::rejected_without_point) {
+            drop(result);
+            return next.solve_cold();
+        }
+        match result.and_then(backend::highs_optimum) {
+            Ok(solved) => {
+                let mut values = solved.get_solution().columns().to_vec();
                 if super::witness::certify(
                     &next.defs,
                     &next.rows,
@@ -177,6 +182,8 @@ impl EditSession {
                 )
                 .is_err()
                 {
+                    drop(solved);
+                    drop(values);
                     return next.solve_cold();
                 }
                 #[cfg(test)]
@@ -187,7 +194,7 @@ impl EditSession {
                 *cached = Some(Cached {
                     origin,
                     current: next,
-                    model,
+                    model: Model::from(solved),
                 });
                 Ok(out)
             }
