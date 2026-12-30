@@ -104,6 +104,17 @@ pub(crate) fn machine_pair<'s>(
                     let reason = match reason {
                         RecipeMismatch::Category => "制造类别不匹配".to_string(),
                         RecipeMismatch::Fixed(name) => format!("设备固定使用配方 {name}"),
+                        RecipeMismatch::FurnaceNeedsFeed => {
+                            "冶炼炉需要投入物品或流体才能启动".to_owned()
+                        }
+                        RecipeMismatch::ItemInputs {
+                            required,
+                            available,
+                        } => format!("需要 {required} 个物品输入槽，只有 {available} 个"),
+                        RecipeMismatch::ItemOutputs {
+                            required,
+                            available,
+                        } => format!("需要 {required} 个物品输出槽，只有 {available} 个"),
                         RecipeMismatch::InputSlots(error) => fluid_slot_error("输入", error),
                         RecipeMismatch::OutputSlots(error) => fluid_slot_error("输出", error),
                         RecipeMismatch::NotCrafter => "设备没有制造能力".to_string(),

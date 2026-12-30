@@ -5,9 +5,9 @@ use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::*;
 use serde_json::json;
 
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+#[path = "../../../tests/support/order.rs"]
+mod order;
+use order::{F, P, U};
 
 fn item(name: &str) -> Fuel {
     Fuel::Item {
@@ -22,8 +22,8 @@ fn context() -> PrototypeStore {
             "cell":{"fuel_category":"chemical","fuel_value":"600J","burnt_result":"spent"},
             "other":{"fuel_categories":["food","nutrients"],"fuel_value":"600J"}},
         "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1kJ"}},
-        "recipe":{"gear":{"energy_required":1,"results":[{"type":"item","name":"gear","amount":1}]}},
-        "furnace":{"kiln":{"crafting_categories":["crafting"],"crafting_speed":1,"energy_usage":"600W","energy_source":{"type":"burner"}}}
+        "recipe":{"gear":{"energy_required":1,"ingredients":[{"type":"item","name":"iron-plate","amount":1}],"results":[{"type":"item","name":"gear","amount":1}]}},
+        "furnace":{"kiln":{"source_inventory_size":1,"result_inventory_size":1,"crafting_categories":["crafting"],"crafting_speed":1,"energy_usage":"600W","energy_source":{"type":"burner"}}}
     })).unwrap()
 }
 
@@ -31,21 +31,31 @@ fn fixture(enabled: bool, complete: bool) -> Runtime {
     let recipe = if complete { "gear" } else { "" };
     let machine = json!({"type":"recipe","machine":{"id":"kiln","quality":"normal"},
         "recipe":{"id":recipe,"quality":"normal"},"fuel":item("iron-plate")});
-    let key = json!({"Item":{"id":"gear","quality":"normal"}});
-    let coal = json!({"Item":{"id":"coal","quality":"normal"}});
-    let loc = json!({"kind":"space"});
-    Runtime::from_document(serde_json::from_value(json!({"projects":[{
-        "id":P,"context_id":"game","settings":{"all_accessible":true},
-        "factories":[{"id":F,"strict_source":true,
-            "targets":[{"id":6,"flow":key,"amount":1}],
-            "external_inputs":[{"id":8,"flow":coal,"penalty":1}],
-            "mechanics":[{"id":4,"enabled":enabled,"mechanic":machine}]}],
-        "universes":[{"id":U,"strict_source":true,
-            "targets":[{"id":7,"flow":{"location":loc,"flow":key},"amount":1}],
-            "external_inputs":[{"id":9,"flow":{"location":loc,"flow":coal},"penalty":1}],
-            "mechanics":[{"id":5,"enabled":enabled,"mechanic":{"type":"local","location":loc,"mechanic":machine}}]}]
-    }]})).unwrap())
-    .unwrap()
+    use metatorio_core::{DualVar, Location};
+    let mut project = order::project_at(
+        Location::Space,
+        "game",
+        [([6, 7].map(TargetId), DualVar::Item("gear".into()), 1.)],
+        [
+            (
+                [8, 9].map(ExternalInputId),
+                DualVar::Item("coal".into()),
+                1.,
+            ),
+            (
+                [10, 11].map(ExternalInputId),
+                DualVar::Item("iron-plate".into()),
+                1.,
+            ),
+        ],
+    );
+    order::add_local(
+        &mut project,
+        [4, 5].map(MechanicId),
+        serde_json::from_value(machine).unwrap(),
+        enabled,
+    );
+    Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap()
 }
 
 fn select(fuel: Option<Fuel>, located: bool) -> AppMessage {

@@ -258,7 +258,7 @@ fn explicit_and_metered_burning_charge_the_same_physical_items() {
     // merging with the recipe if energy is first reduced to a net map.
     let store = PrototypeStore::load(&json!({
         "item":{"cell":{"fuel_category":"chemical","fuel_value":"600J","burnt_result":"cell"},"foil":{}},
-        "furnace":{"kiln":{"crafting_speed":1,"energy_usage":"600W",
+        "assembling-machine":{"kiln":{"crafting_speed":1,"energy_usage":"600W",
             "energy_source":{"type":"burner","effectivity":1,"burnt_inventory_size":1}}},
         "recipe":{"stamp":{"energy_required":1,"results":[{"type":"item","name":"foil","amount":1}]}}
     })).unwrap();

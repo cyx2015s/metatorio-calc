@@ -28,8 +28,8 @@ fn store() -> PrototypeStore {
             "cell":{"fuel_value":"1200J","fuel_category":"chemical","burnt_result":"ash"}
         },
         "fluid":{"water":{"default_temperature":15,"max_temperature":115,"heat_capacity":"1J"}},
-        "recipe":{"smelt":{"energy_required":1,"results":[{"type":"item","name":"product","amount":1}]}},
-        "furnace":{"kiln":{"crafting_categories":["crafting"],"crafting_speed":1,"energy_usage":"600W","energy_source":burner}},
+        "recipe":{"smelt":{"energy_required":1,"ingredients":[{"type":"item","name":"junk","amount":1}],"results":[{"type":"item","name":"product","amount":1}]}},
+        "furnace":{"kiln":{"source_inventory_size":1,"result_inventory_size":1,"crafting_categories":["crafting"],"crafting_speed":1,"energy_usage":"600W","energy_source":burner}},
         "resource":{"ore":{"category":"basic-solid","minable":{"mining_time":1,"result":"product","count":1}}},
         "mining-drill":{"drill":{"resource_categories":["basic-solid"],"mining_speed":1,"energy_usage":"600W","energy_source":burner}},
         "boiler":{"boiler":{"mode":"heat-fluid-inside","fluid_box":{"filter":"water"},"energy_consumption":"600W","energy_source":burner}}

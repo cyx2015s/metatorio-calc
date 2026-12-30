@@ -12,43 +12,71 @@ mod factorio;
 mod channels;
 #[path = "machine_categories/inputs.rs"]
 mod inputs;
+#[path = "machine_categories/inventory.rs"]
+mod inventory;
 #[path = "machine_categories/modules.rs"]
 mod modules;
+#[cfg(feature = "highs")]
+#[path = "support/planner.rs"]
+mod planner;
 #[path = "machine_categories/review.rs"]
 mod review;
 
-const P: ProjectId = ProjectId(1);
-const F: FactoryId = FactoryId(2);
-const U: UniverseId = UniverseId(3);
+#[path = "../../../tests/support/order.rs"]
+mod order;
+use order::{F, P, U};
 
 fn recipe(machine: &str, name: &str) -> Value {
     json!({"type":"recipe","machine":IdWithQuality::from(machine),"recipe":IdWithQuality::from(name)})
 }
 
+fn project(
+    row: Value,
+    enabled: bool,
+    supplies: impl IntoIterator<Item = ([ExternalInputId; 2], metatorio_core::DualVar, f64)>,
+) -> ProjectDocument {
+    let mut project = order::project_at(
+        metatorio_core::Location::Space,
+        "game",
+        [(
+            [6, 7].map(TargetId),
+            metatorio_core::DualVar::Item("part".into()),
+            1.,
+        )],
+        supplies,
+    );
+    project.planning.alternative_count = Some(8);
+    project.planning.machine_preferences = vec!["preset".into()];
+    order::add_local(
+        &mut project,
+        [4, 5].map(MechanicId),
+        serde_json::from_value(row).unwrap(),
+        enabled,
+    );
+    project
+}
+
 fn document(row: Value, enabled: bool) -> AppDocument {
-    let target = json!({"Item":IdWithQuality::from("part")});
-    let space = json!({"kind":"space"});
-    serde_json::from_value(json!({"projects":[{
-        "id":P,"context_id":"game","settings":{"all_accessible":true},
-        "planning":{"alternative_count":8,"machine_preferences":[IdWithQuality::from("preset")]},
-        "factories":[{"id":F,"strict_source":true,
-            "targets":[{"id":6,"flow":target,"amount":1}],
-            "mechanics":[{"id":4,"enabled":enabled,"mechanic":row}]}],
-        "universes":[{"id":U,"strict_source":true,
-            "targets":[{"id":7,"flow":{"location":space,"flow":target},"amount":1}],
-            "mechanics":[{"id":5,"enabled":enabled,"mechanic":{"type":"local","location":space,"mechanic":row}}]}]
-    }]})).unwrap()
+    AppDocument::from_projects(vec![project(row, enabled, [])])
 }
 
 fn runtime(row: Value, enabled: bool) -> Runtime {
-    let mut rt = Runtime::from_document(document(row, enabled)).unwrap();
+    let p = project(
+        row,
+        enabled,
+        [(
+            [8, 9].map(ExternalInputId),
+            metatorio_core::DualVar::Item("blank".into()),
+            1.,
+        )],
+    );
     let out = json!([{"type":"item","name":"part","amount":1}]);
     let store = PrototypeStore::load(&json!({
-        "item":{"part":{}},
+        "item":{"part":{},"blank":{}},
         "recipe":{
             "plain":{"results":out},
             "fixed":{"enabled":false,"results":out},
-            "mixed":{"category":"alien","additional_categories":["smelting"],"results":out},
+            "mixed":{"ingredients":[{"type":"item","name":"blank","amount":1}],"category":"alien","additional_categories":["smelting"],"results":out},
             "alien":{"categories":["alien"],"results":out},
             "wet":{"categories":["smelting"],"ingredients":[{"type":"fluid","name":"water","amount":1}],"results":out}
         },
@@ -57,15 +85,14 @@ fn runtime(row: Value, enabled: bool) -> Runtime {
             "assembler":{"crafting_categories":["crafting"],"crafting_speed":1,"energy_source":{"type":"void"}},
             "legacy":{"crafting_speed":1,"energy_source":{"type":"void"}}
         },
-        "furnace":{"oven":{"crafting_categories":["smelting"],"crafting_speed":1,"energy_source":{"type":"void"}}},
+        "furnace":{"oven":{"source_inventory_size":1,"result_inventory_size":1,"crafting_categories":["smelting"],"crafting_speed":1,"energy_source":{"type":"void"}}},
         "mining-drill":{"drill":{"resource_categories":["basic-solid"],"mining_speed":1,"energy_source":{"type":"void"}}},
         "resource":{
             "ore":{"category":"","minable":{"mining_time":1,"result":"part"}},
             "hard":{"category":"hard-solid","minable":{"mining_time":1,"result":"part"}}
         }
     })).unwrap();
-    rt.install_context("game".into(), store).unwrap();
-    rt
+    order::install_store(store, p)
 }
 
 fn first_row(rt: &Runtime) -> metatorio_core::mechanic::MechanicComponents<'_> {
@@ -361,11 +388,24 @@ fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
             })
             .collect();
         let (mut pairs, mut kept, mut removed, mut blocked) = (0, 0, 0, 0);
+        let mut oversize = std::collections::BTreeMap::<String, usize>::new();
         for recipe in store.group(PrototypeGroup::Recipe) {
             let component = recipe.component::<RecipeComponent>().unwrap();
             let source = &raw["recipe"][&recipe.name];
             let inputs = required(&source["ingredients"]);
             let outputs = required(&source["results"]);
+            // Cross-check the actual declared records, before aggregating
+            // any yield or applying quality/productivity/return rules.
+            let count = |side: &str| {
+                source[side]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["type"] == "item")
+                    .count() as u64
+            };
+            let feed = count("ingredients");
+            let products = count("results");
             let categories = component
                 .categories
                 .clone()
@@ -378,6 +418,13 @@ fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
                     .iter()
                     .any(|c| categories.contains(c));
                 let fits = inputs <= in_slots && outputs <= out_slots;
+                let device = &raw[&machine.type_][&machine.name];
+                let within = |key: &str, n| device[key].as_u64().is_none_or(|maximum| n <= maximum);
+                let inventory = within("ingredient_count", feed)
+                    && within("source_inventory_size", feed)
+                    && within("max_item_product_count", products)
+                    && within("result_inventory_size", products)
+                    && (machine.type_ != "furnace" || inputs > 0 || feed > 0);
                 let eligible = machine
                     .candidate_for_recipe(&recipe.name, component)
                     .is_some();
@@ -386,11 +433,14 @@ fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
                     .is_some_and(|m| !m.fixed_recipe.is_empty() && m.fixed_recipe != recipe.name);
                 assert_eq!(
                     eligible,
-                    category && fits && !fixed_other,
+                    category && fits && !fixed_other && inventory,
                     "{file}: {} / {}",
                     machine.name,
                     recipe.name
                 );
+                if category && fits && !fixed_other && !inventory {
+                    *oversize.entry(machine.name.clone()).or_default() += 1;
+                }
                 kept += usize::from(eligible);
                 removed += usize::from(category && fits && fixed_other);
                 let passed_old_inlet_check = inputs == 0 || in_slots > 0;
@@ -402,9 +452,36 @@ fn dump_differential_checks_fixed_recipes_and_physical_boxes() {
             assert!(removed > 0);
             assert!(blocked > 0);
             modules::check_core_miner(&store);
+            // Both spacecraft machines can assemble a two-input circuit,
+            // but neither may synthesize three-input circuits or modules.
+            for name in [
+                "kr-spaceship-material-fabricator-1",
+                "kr-spaceship-material-fabricator-2",
+            ] {
+                let device = store.entity(name).unwrap();
+                assert!(oversize.contains_key(name));
+                for (id, allowed) in [
+                    ("electronic-circuit", true),
+                    ("advanced-circuit", false),
+                    ("speed-module", false),
+                ] {
+                    let recipe = store
+                        .get(PrototypeGroup::Recipe, id)
+                        .unwrap()
+                        .component::<RecipeComponent>()
+                        .unwrap();
+                    assert_eq!(
+                        device.candidate_for_recipe(id, recipe).is_some(),
+                        allowed,
+                        "{name} / {id}"
+                    );
+                }
+            }
+        } else {
+            assert!(oversize.is_empty());
         }
         eprintln!(
-            "{file}: checked {pairs} pairs, retained {kept}, excluded {removed} non-preset recipes and {blocked} with insufficient fluid slots missed by the old inlet check"
+            "{file}: checked {pairs} pairs, retained {kept}, excluded {removed} non-preset recipes and {blocked} with insufficient fluid slots missed by the old inlet check. Further mismatches by inventory: {oversize:?}"
         );
     }
 }

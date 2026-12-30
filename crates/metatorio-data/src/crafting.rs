@@ -3,7 +3,8 @@ mod slots;
 pub use crate::types::FluidBoxClaim;
 use crate::{
     AssemblingMachineComponent, CraftingMachineComponent, EntityComponent, FluidComponent,
-    MinableProperties, MiningDrillComponent, RecipeComponent, ResourceEntityComponent, Temperature,
+    FurnaceComponent, MinableProperties, MiningDrillComponent, RecipeComponent,
+    ResourceEntityComponent, Temperature,
     store::{PrototypeCatalog, PrototypeGroup, PrototypeRecord},
     types::Product,
 };
@@ -26,6 +27,9 @@ pub enum RecipeMismatch<'a> {
     NotCrafter,
     Category,
     Fixed(&'a str),
+    FurnaceNeedsFeed,
+    ItemInputs { required: usize, available: u16 },
+    ItemOutputs { required: usize, available: u16 },
     InputSlots(FluidSlotError),
     OutputSlots(FluidSlotError),
 }
@@ -50,11 +54,21 @@ impl<'w> PrototypeRecord<'w> {
         {
             return Err(RecipeMismatch::Category);
         }
-        if let Some(assembler) = self.component::<AssemblingMachineComponent>()
-            && !assembler.fixed_recipe.is_empty()
-            && assembler.fixed_recipe != name
-        {
-            return Err(RecipeMismatch::Fixed(&assembler.fixed_recipe));
+        if let Some(a) = self.component::<AssemblingMachineComponent>() {
+            if !a.fixed_recipe.is_empty() && a.fixed_recipe != name {
+                return Err(RecipeMismatch::Fixed(&a.fixed_recipe));
+            }
+            recipe.check_item_slots(a.ingredient_count, a.max_item_product_count)?;
+        } else if let Some(furnace) = self.component::<FurnaceComponent>() {
+            // An automatic furnace only starts in response to an input.
+            // A fluid alone can trigger it, even with no item storage.
+            if recipe.ingredients.is_empty() {
+                return Err(RecipeMismatch::FurnaceNeedsFeed);
+            }
+            recipe.check_item_slots(
+                Some(furnace.source_inventory_size),
+                Some(furnace.result_inventory_size),
+            )?;
         }
         machine.check_recipe_fluids(recipe)?;
         Ok(machine)

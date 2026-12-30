@@ -161,6 +161,47 @@ pub fn assign_fluid_boxes<'a>(
 }
 
 impl RecipeComponent {
+    // Only count when the limit could bind. A declared result takes a
+    // slot even if another line already produces the same item or the
+    // outcomes are mutually exclusive. Stack sizes and yield are immaterial.
+    pub(super) fn check_item_slots(
+        &self,
+        inputs: Option<u16>,
+        outputs: Option<u16>,
+    ) -> Result<(), RecipeMismatch<'static>> {
+        if let Some(available) = inputs
+            && self.ingredients.len() > usize::from(available)
+        {
+            let required = self
+                .ingredients
+                .iter()
+                .filter(|i| matches!(i, Ingredient::Item(_)))
+                .count();
+            if required > usize::from(available) {
+                return Err(RecipeMismatch::ItemInputs {
+                    required,
+                    available,
+                });
+            }
+        }
+        if let Some(available) = outputs
+            && self.results.len() > usize::from(available)
+        {
+            let required = self
+                .results
+                .iter()
+                .filter(|p| matches!(p, Product::Item(_)))
+                .count();
+            if required > usize::from(available) {
+                return Err(RecipeMismatch::ItemOutputs {
+                    required,
+                    available,
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn fluid_inputs(&self) -> impl Iterator<Item = &FluidBoxClaim> + Clone {
         self.ingredients.iter().filter_map(|entry| match entry {
             Ingredient::Fluid(f) => Some(&f.boxes),
