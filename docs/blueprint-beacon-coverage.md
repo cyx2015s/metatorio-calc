@@ -181,7 +181,7 @@ TM23 的铜线需求为每秒 22.5 根，刚好等于蓝带一侧的容量。两
 在仓库根目录执行以下 PowerShell 命令可以复测当前版本。测试使用项目配置的独立游戏环境，按需指定已安装的 Factorio 路径。用独立目录保存每轮结果，避免覆盖之前的报告。
 
 ```powershell
-cargo +nightly build --release -p metatorio-blueprint --bin factorio_verify
+cargo +nightly build --release -p metatorio-blueprint-plugin --bin factorio_verify
 $verify = "target/release/factorio_verify.exe"
 & $verify --matrix docs/blueprint-vanilla-tower-matrix.json --fixed-beacons --diagnose --filter vt09_,vt1 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/tower-fixed
 foreach ($group in 'tower','auto','chain','floorplan','beacon-scale','beacon-fluids','paired-input','smelting','ore','ore-copper','ore-early','ore-advanced') {

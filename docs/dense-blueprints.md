@@ -252,7 +252,7 @@ R20 每秒需要绿板 320 件，六个入口分别为 55、55、52.5、52.5、5
 验证器按项目的 `ignore_productivity` 为固定配方案例单独设置游戏阵营，关闭配方生产力研究并保留机械臂科技。否则全部解锁会使蓝板和塑料的实收达到计划的约 110%，掩盖供料不足。
 
 ```powershell
-cargo build --release --locked -p metatorio-blueprint --bin factorio_verify
+cargo build --release --locked -p metatorio-blueprint-plugin --bin factorio_verify
 $verify = '.\target\release\factorio_verify.exe'
 $cases = @('--filter', 'repeat_', '--diagnose', '--map-gen-seed', '137',
            '--warmup-ticks', '14400', '--window-ticks', '7200', '--sustain-ticks', '36000')
@@ -281,7 +281,7 @@ F07 的两台化工厂共用水和石油气入口，两个管网相互隔离，�
 下面的对照使用验证器默认的 18 分钟预热、两个 4 分钟窗口和 12 分钟持续段。使用整批窗口可减少分批产物的统计偏差。F23 默认每秒 0.5 件，另用 1.25 倍目标让混凝土机满产。此时 2 分钟恰好需要 75 件，按 10 件一批生产时，总线和紧排均可能交替交付 70 和 80 件。
 
 ```powershell
-cargo build --release --locked -p metatorio-blueprint --bin factorio_verify
+cargo build --release --locked -p metatorio-blueprint-plugin --bin factorio_verify
 $verify = '.\target\release\factorio_verify.exe'
 $cases = @('--filter', 'faces_', '--diagnose', '--map-gen-seed', '137',
            '--warmup-ticks', '64800', '--window-ticks', '14400', '--sustain-ticks', '43200')
@@ -319,7 +319,7 @@ $cases = @('--filter', 'faces_', '--diagnose', '--map-gen-seed', '137',
 D11 说明了为何要分开测试两种供料条件。钢材的求解需求约为 9.09 台电炉，实装 10 台。满带供料时多出的产能可使实收超过 100%。空带启动且只供应计划需求时，若先炼钢再生产铁棒，铁棒持续段实收只有 76.9%。将钢材移到最后，铁棒恢复到 100.0%。D16 满绿带铜线 60/s 案例增加末端卸货点后，满带预填持续段实收从 97.5% 提高到 99.4%。验收通过不能保证每个时刻满载。
 
 ```powershell
-cargo build --release --locked -p metatorio-blueprint --bin factorio_verify
+cargo build --release --locked -p metatorio-blueprint-plugin --bin factorio_verify
 $verify = '.\target\release\factorio_verify.exe'
 $cases = @('--filter', 'dense_,s01_red_science_folded,s15_,s17_', '--diagnose', '--map-gen-seed', '137',
            '--warmup-ticks', '14400', '--window-ticks', '7200', '--sustain-ticks', '36000')

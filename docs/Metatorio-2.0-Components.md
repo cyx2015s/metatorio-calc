@@ -133,11 +133,13 @@ pnpm.cmd --dir metatorio-app games:build
 cargo run -p metatorio-app --no-default-features --features dsp-tools,highs,tauri/custom-protocol -- --game dsp crates/metatorio-dsp/examples/iron.json
 ```
 
-此命令选择精简的 DSP 工具。还要分馏、喷涂与物流时改用 `dsp-logistics`。开发态先用 `pnpm.cmd --dir metatorio-app games:dev` 启动独立入口，再去掉自定义协议特性。完整工作区仍使用原有开发入口。可选功能无需全部安装才能使用文档窗口。
+此命令选择精简的 DSP 工具。还要分馏、喷涂与物流时加上 `dsp-logistics`。开发态先用 `pnpm.cmd --dir metatorio-app games:dev` 启动独立入口，再去掉自定义协议特性。完整工作区仍使用原有开发入口。可选功能无需全部安装才能使用文档窗口。
 
 **GUI 判断**　之前最贵的维护负担来自各端重复决定哪些字段存在、何时允许选择、如何校验与回放，还有用整个存档做界面状态。把这些决策放回组件和主机、更换版本化的行数据，比先翻译所有界面更直接。保留 Svelte 工作区及 Rust 原生实现作为实际对照。后者可以直接借用快照，前者可以利用现成图形、富文本和输入体验。原生不自动消除后台竞态、失效草稿或跨目录缓存。没有同机 GPU、中文输入法与大工程交互数据前，不据此宣布整套 GUI 迁移完成。
 
 ## 6. 沿七个容易分叉的地方检查实现
+
+**从 Cargo 复核的最后一处问题。** 旧数字统计掩盖了一处倒置。构建只带 DSP 的桌面程序，再选 `browser` 或 `network`，产品反而会拉入整套 Factorio。把游戏自己的安装、本地 Lua 加载和项目检查器移入 [metatorio-factorio](../crates/metatorio-factorio/src/lib.rs)，让它与 DSP 一样自行装配。工具开关按 Cargo 弱依赖转发给已经选择的游戏。DSP 的物流扩展不再隐含安装全套分析工具。已实际构建[四组精简程序](Metatorio-2.0-Games.md)，核对程序自身公布的能力。依赖检查新增正向断言，避免断开开关造成的假通过。
 
 ### 6.1 有限模型与动态生产模型
 
@@ -225,7 +227,7 @@ cargo run -p metatorio-app --no-default-features --features dsp-tools,highs,taur
 | [定向黄铜设备](../crates/metatorio-foundry/fixtures/brass-oriented.json) | 先拒绝近似，再授权。分别扰动需求和磨机容量 | 未授权时不出数。授权后原对偶目标均为 625，中心差分与价格分别为 11.25 和 −0.5 |
 | [普通与宇宙工厂](../example/extensions/line-exchange) | 对同一文件把需求从 10 调成 10.25 | 成本分别从 70、80 变为 71.75、82。两种作用域的需求价格分别为 7、8 |
 | [Lua 双磨机](../example/extensions/twin-mill) | 用原预览修订请求编辑后的边际分析 | 前值 30，过期请求报 `stale-preview`，重开并以现行设置计算为 22 |
-| 构建与界面 | [依赖检查](../scripts/check-architecture.py)、生成绑定、`bindings:check`、`pnpm check` | 80 个构建依赖配置无失败。两套绑定通过，Svelte 0 错误和 0 警告。构建图检查不等于每个组合都经过完整运行 |
+| 构建与界面 | [依赖检查](../scripts/check-architecture.py)、生成绑定、`bindings:check`、`pnpm check` | 88 个构建依赖配置无失败。两套绑定通过，Svelte 0 错误和 0 警告。构建图检查不等于每个组合都经过完整运行 |
 
 边际价格是当前线性模型的局部结果。跨过折点或存在多组有效对偶时，不能要求有限改动总是等于基准价格乘以改动量。测试专门选择可在小范围内检验的例子。
 

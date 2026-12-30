@@ -7,7 +7,7 @@
 1. 先确定业务归属。文档事务改 [Runtime 消息](../crates/metatorio-runtime/src/message.rs) 和相应处理器。共享查询和长任务改 [Shell](../crates/metatorio-shell/src/app.rs)。窗口、文件对话框和 Tauri 参数转换留在[桌面端](../metatorio-app/src-tauri/src/lib.rs)。
 2. 在 Rust DTO 上派生 `specta::Type`。业务 crate 使用可选的 `specta` feature，并检查依赖的 feature 转发。为桌面命令添加 `#[tauri::command]` 和 `#[specta::specta]`，在 [bindings.rs](../metatorio-app/src-tauri/src/bindings.rs) 的 `collect_commands!` 注册。运行时 `invoke_handler` 与导出测试共用这份注册表。
 3. 新事件在同一文件的 `event_contracts!` 登记名称和载荷。生产端尽量直接构造[共享事件类型](../crates/metatorio-shell/src/events.rs)。生成器不会检查每个 `Host::emit` 的字符串和 JSON 是否与注册表一致，需测试真实事件名、错误和取消订阅。
-4. 在 `metatorio-app` 目录生成并审阅 [bindings.ts](../metatorio-app/src/lib/runtime/bindings.ts) 的差异，随 Rust 改动一起提交。禁止手改生成文件。[client.ts](../metatorio-app/src/lib/runtime/client.ts) 处理浏览器环境检查、参数顺序、事件解包和 PNG 编码。[types.ts](../metatorio-app/src/lib/runtime/types.ts) 选择协议类型并提供展示投影。新增字段从绑定派生，避免另写一份线协议。
+4. 在 `metatorio-app` 目录生成并审阅工作区 [bindings.ts](../metatorio-app/src/lib/runtime/bindings.ts) 与通用文档 [game-bindings.ts](../metatorio-app/src/lib/runtime/game-bindings.ts) 的差异，随 Rust 改动一起提交。禁止手改生成文件。[client.ts](../metatorio-app/src/lib/runtime/client.ts) 处理浏览器环境检查、参数顺序、事件解包和 PNG 编码。[types.ts](../metatorio-app/src/lib/runtime/types.ts) 选择协议类型并提供展示投影。新增字段从绑定派生，避免另写一份线协议。
 
 ```sh
 pnpm bindings
@@ -45,7 +45,7 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 ### 应用同步结果
 
-[快照合并](../metatorio-app/src/lib/runtime/snapshot.ts) 接收服务端已经提交的值。`full` 提供完整文档。其余更新都要求同一会话和相同的 `base`。
+[快照合并](../metatorio-app/src/lib/runtime/snapshot.ts) 接收服务端已经提交的值。`full` 提供只含项目的 `EditorDocument`。磁盘工程的能力声明由[写入器](project-files.md)从内容重建，不跟随编辑器同步。其余更新都要求同一会话和相同的 `base`。
 
 `syncDocument` 返回的 `WorkspaceSync` 同时带回 `project_paths`、`active_context` 和已安装目录的 `catalog_stamps`。`dirty_projects` 和 `[项目 ID, 路径]` 列表来自一次读取。保存或绑定路径可以只改变元数据，`document-changed` 的 `null` 载荷也要触发同步。收到 `current` 仍须更新红点和路径。分页数据或项目文档指针是否改变不能用来推断磁盘状态。
 
@@ -59,9 +59,13 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 | `factory-table`、`universe-table` | 核对基准、工厂和表的种类，整体替换一张表。对同一表的连续结构与单元格改动可合并，无法证明连续时重取完整文档 |
 | `scalar` | 核对项目、作用域、表内位置与 ID，写入有限数。`amount` 改目标量，`penalty` 改外供价格，`constant` 改表达式常数，`coefficient` 还要核对 `term_index` 与 `term` |
 
-每次都应用同帧的历史、游戏数据代次和各工厂的[求解代次](../metatorio-app/src/lib/runtime/solve-versions.ts)，包括 `current`。`implicit_factory_quality` 只列出有效品质上限高于存档值的普通工厂。`inspection_catalog` 为空时可省略。客户端按请求顺序丢弃迟到结果。差量拼接失败或 `solve_generations` 不完整时用 `syncDocument(null)` 重取一次，完整响应仍无效就报告错误。新会话必须从完整文档开始，可以从较小的修订号重新计数。
+每次都应用同帧的历史、游戏数据代次和各工厂的[求解代次](../metatorio-app/src/lib/runtime/solve-versions.ts)，包括 `current`。`solve_generations` 按 `[project, target, generation]` 携带两种工厂的代次。`implicit_quality` 按 `[project, target, quality]` 携带需要提升的实际品质上限。`target` 为 `AnalysisScope`，只带 `factory` 或 `universe` 其中之一。`inspection_catalog` 为空时可省略。客户端按请求顺序丢弃迟到结果。差量拼接失败或 `solve_generations` 不完整时用 `syncDocument(null)` 重取一次，完整响应仍无效就报告错误。新会话必须从完整文档开始，可以从较小的修订号重新计数。
 
 从仓库根目录执行 `pnpm --dir metatorio-app test:world-sync` 可校验差量语义。脚本用 HiGHS 构建并运行 [Rust 同步回归](../crates/metatorio-runtime/tests/document_sync.rs)，把上次读帧、基线版本、本次响应和同期全量文档交给[客户端实际使用的合并函数](../metatorio-app/src/lib/runtime/snapshot.ts)。旧对象在合并前递归冻结，合并结果要与全量文档深度相等。脚本还会检查八类响应和四类标量都曾出现。普通 `cargo test` 无需 Node，只有脚本显式设置 `METATORIO_TRACE_SYNC=1` 时才输出这些内存样本。这个检查不启动 WebView，也不能代替 `bindings:check`。
+
+### 求解与发布
+
+`solveScope(project, target)` 和后台任务返回的 `SolutionEvent` 都含 `session`、`scope` 和 `result`。输入 `target` 的对象形状与输出 `scope` 的字符串标签不同。先确认会话，按 `scope` 选择普通或宇宙结果，核对项目、工厂和求解代次，再发布。路由键必须区分同号的两种工厂。界面改变焦点、旧自动规划完成、工作区重开时不能凭一个项目编号接收旧结果。见[客户端](../metatorio-app/src/lib/runtime/store.svelte.ts)和[作业队列](../crates/metatorio-shell/src/solve_jobs.rs)。
 
 ### 目标、外供与表达式
 
@@ -111,7 +115,7 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 
 编辑命令已删除按机制嵌套的消息、`set-local-mechanic` 中的字符串 JSON、`set-transport-item` 以及宿主指定上限的 `clamp-modules`。`request-suggestions`、`replace-from-location` 和 `replace-external-inputs` 也已退役。读取目录建议用 `commands.suggest(contextId, flow, provider)`，接受建议时另行提交编辑。`check-for-update`、`install-update` 与 `restart-after-update` 已由桌面端的更新流程取代。工程文件继续按其版本和原生机制形态读取。见[协议回归](../crates/metatorio-runtime/tests/ipc_shapes.rs)、[字段回归](../crates/metatorio-runtime/tests/command_fields.rs)和[实体角色回归](../crates/metatorio-runtime/tests/mechanism_roles.rs)。
 
-派发后要继续打开选择器时，直接使用本次 `created.mechanics` 中的 ID。并发追加会破坏按列表尾项猜新行的假设。运输选择器要把宇宙工厂、位置和凭据一起捕获。首次 `solveUniverse` 仍在进行时，纯外供重排不能丢掉求解结果。若有在途编辑或尚未合并的更新，先核对快照和求解输入，再发布成功或错误，仅本次请求可以结束自己的加载状态。
+派发后要继续打开选择器时，直接使用本次 `created.mechanics` 中的 ID。并发追加会破坏按列表尾项猜新行的假设。运输选择器要把宇宙工厂、位置和凭据一起捕获。首次 `solveScope(project, target)` 仍在进行时，纯外供重排不能丢掉求解结果。若有在途编辑或尚未合并的更新，先核对快照和求解输入，再发布成功或错误，仅本次请求可以结束自己的加载状态。
 
 ## 容易混用的入口
 
@@ -133,3 +137,15 @@ node --test tests/ipc.test.mjs tests/snapshot.test.mjs
 - 传给 Rust 的值优先使用 `_Deserialize`，接收的值使用 `_Serialize`。保留 serde 的默认、缺省和显式空值差异。`FlowTarget<F>`、`TargetTerm<F>` 和 `TargetExpression<F>` 在展示层显式选择 `DualVar` 或 `LocatedDualVar`。生成的 `number | null` 需要区分不可用和真实零值。
 - `ErrorHandlingMode::Throw` 保留 Promise 拒绝语义。错误可能是字符串或结构化 `Diagnostic`。`dangerously_cast_bigints_to_number` 延续 ID 和修订号的数字协议，超过 `Number.MAX_SAFE_INTEGER` 不能保证精确。升级依赖时同时检查[工作区](../Cargo.toml)与[桌面端](../metatorio-app/src-tauri/Cargo.toml)锁定的 Specta 系列版本。
 - 改动同步逻辑时运行 `node tests/document-sync-browser.cjs`，改动编辑器时按需运行 `pnpm test:settings-scope-browser`、`pnpm test:target-edit-browser` 或 `pnpm test:machine-review-browser`。这些测试依赖 Playwright 和 Chromium，使用真实页面与模拟 IPC。服务端的并发和事务保证另查 [edit_guard.rs](../crates/metatorio-runtime/tests/edit_guard.rs) 与 [document_sync.rs](../crates/metatorio-runtime/tests/document_sync.rs)。
+
+## 用实际 WebView2 核对脚本设备
+
+Windows 的普通绑定检查不编译自定义协议窗口测试。以下命令从仓库根目录运行，使用独立目录及仓库的[示例清单](../example/extensions/sorter)。应在没有覆盖 `WEBVIEW2_USER_DATA_FOLDER` 的新 PowerShell 会话中执行。
+
+```powershell
+$env:METATORIO_LUA_PROCESSES = (Resolve-Path -LiteralPath 'example/extensions/sorter/manifest.json').Path
+pnpm.cmd --dir metatorio-app build
+cargo test --locked -p metatorio-app --no-default-features --features workspace,factorio-lua,highs,tauri/custom-protocol --lib workspace_smoke::sorter_workspace -- --ignored --exact --nocapture --test-threads=1
+```
+
+[测试](../metatorio-app/src-tauri/src/workspace_smoke.rs)通过真实 IPC 创建和替换工作点、切换工厂和撤销重做，最后直接核对 World 里的行身份、位置和工作点。窗口在后台运行，不使用现有用户的配置目录。

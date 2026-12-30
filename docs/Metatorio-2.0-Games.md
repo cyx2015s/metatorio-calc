@@ -28,6 +28,45 @@ cargo run --locked -p metatorio-foundry --example workshop -- game foundry "$ord
 
 社区插件给已有导出能力新增 `reserve`，同时独立定义 `recommend` 及两种实现。推荐借用原文中的设备，不要求已求解。推荐的单台设备符合热模式和端口要求，仍可能无法独立完成订单。基础求解与两类导出都使用连续设备、平均燃料和初装工具充足的稳态假设，省略授权会拒绝求解。这个样本没有模拟 Minecraft 存档、离散时序和三维布线。主程序默认未安装这个社区插件，可通过 `games` 核对各自的实际清单。
 
+## 只给所选游戏安装工具
+
+从根目录运行以下命令。每行都可单独构建。先用 `games` 核对当前程序实际提供的操作、输入和默认实现。
+
+```sh
+cargo run --locked -p metatorio-headless --no-default-features --features dsp,network,highs -- games
+cargo run --locked -p metatorio-headless --no-default-features --features dsp-logistics,highs -- games
+cargo run --locked -p metatorio-headless --no-default-features --features factorio,browser,marginals,highs -- games
+cargo run --locked -p metatorio-headless --no-default-features --features dsp,foundry,catalog,browser,marginals,highs -- games
+```
+
+这四行分别验证过以下组合。
+
+| 构建 | 应看到 | 不随它安装 |
+| --- | --- | --- |
+| DSP 加网络 | `mechanisms`、`constraints`、`pricing`、`network` | Factorio、目录浏览、物流扩展、边际分析 |
+| DSP 物流 | 分馏、能量、喷涂等机制，`spray-settings` 与 `transport` | 通用网络、浏览器与边际分析 |
+| Factorio 加浏览和边际 | `browse`、`catalog` 与 `marginals`，并保留该游戏的基础规划 | 其它游戏、网络与布局 |
+| DSP、Foundry 与模型目录 | 三个加载器均有 `marginals`，其中 DSP 有 `catalog` 检索 | Factorio 和网络 |
+
+[产品装配](../crates/metatorio-bundle/Cargo.toml)中的 `browser`、`network` 和 `marginals` 仅转发给已启用且提供此功能的游戏。`recommend` 与 `insights` 目前只在选了 Factorio 时生效。只打开工具开关不安装游戏。`dsp-tools` 是为 DSP 选择编辑器、浏览、网络和价格的组合。`dsp-logistics` 独立安装物流扩展及其自身的操作。`blueprint` 仍是附带 Factorio 的布局组合，另一种游戏有 `foundry-layout`。`catalog` 作为构建选项是一个独立活动目录加载器，和两个游戏同名的目录查询能力分属不同命名空间。
+
+[Factorio 游戏包](../crates/metatorio-factorio/src/lib.rs)与 [DSP 游戏包](../crates/metatorio-dsp/src/lib.rs)都提供 `install(&mut App)`。前者把运行时、可选工具、本地生产清单与项目检查器的装配留在游戏侧。自建程序可以仅依赖该游戏包和 `metatorio-games`，不需要桌面、工作区、脚本或其它游戏。宿主如果希望自己决定每个提供者，也可以直接使用单独的契约与实现。Rust 编译时选择、安装时选择、运行时偏好缺一不可。禁用已安装的实现不会减少二进制依赖。
+
+### 实际使用可选分析
+
+在 PowerShell 7.3 及以上运行。第一个例子从同一套声明读到一个原型及相关活动。第二个在现有工厂上求目标与预算边际。第三个允许黄铜示例的显式近似。
+
+```powershell
+cargo build --locked -p metatorio-headless --no-default-features --features factorio,foundry,browser,marginals,highs
+$hostExe = (Resolve-Path target/debug/metatorio-headless.exe).Path
+$sample = 'example/extensions/line-exchange'
+& $hostExe game factorio "$sample/review.metatorio" --data "$sample/dump.json" --selection '{"project":1,"scope":{"factory":2}}' --capability catalog --input '{"kind":"item","query":"iron-plate","exact_id":true}' --view
+& $hostExe game factorio "$sample/review.metatorio" --data "$sample/dump.json" --selection '{"project":1,"scope":{"universe":7}}' --capability marginals --input '{}' --view
+& $hostExe game foundry crates/metatorio-foundry/fixtures/brass-oriented.json --capability marginals --input '{"allow_approximate":true}' --view
+```
+
+`marginals` 的 `dual` 实现按原始单位提供价格。输入选项由游戏定义。Factorio 的 `candidates` 要求完整枚举规划候选，DSP 的 `automatic` 使用自动候选，目录模型的 `revision` 可锁定上次预览。网络分区不能用这些影子价格反推。接入新游戏时可分别实现[目录关系](../crates/metatorio-browser/src/lib.rs)、[有向流图](../crates/metatorio-network/src/lib.rs)和[价格报告](../crates/metatorio-insights/src/lib.rs)。
+
 ## 写一个能撤销的编辑器
 
 保存工程和导出设备清单是两个独立操作。只读游戏实现 `Document` 并通过 `Game::document` 注册。能保存原生文件的游戏再实现 [`Writable`](../crates/metatorio-games/src/document/editing.rs)，改用 `Game::writable` 注册。`games` 中的 `document.writable` 表示宿主能否拿到完整原生副本，关掉所有编辑器也不应改变这个值。导入警告来自 `Document::warnings`，在打开时即可查看，不必先求解或序列化。
@@ -57,7 +96,7 @@ cargo run --locked -p metatorio-headless -- game-copy foundry "$order"
 
 ### 使用原生面板
 
-桌面应用和原生应用均可用 `--games` 直接打开游戏工具。工具内的历史独立于主工程。只嵌入游戏面板的应用可关闭 `metatorio-native` 默认特性，传入 `Games`、Tokio 工作线程和本地文件选择函数。普通面板不依赖默认游戏或数学后端。需要现成窗口时开启 `desktop` 并调用 `desktop::run_games`。[独立示例](../crates/metatorio-native/examples/workshop.rs)只注册 Foundry。
+完整桌面的文档页可与项目编辑器同时使用。桌面应用和原生应用也可用 `--games` 直接打开游戏工具。工具内的历史独立于主工程。只嵌入游戏面板的应用可关闭 `metatorio-native` 默认特性，传入 `Games`、Tokio 工作线程和本地文件选择函数。普通面板不依赖默认游戏或数学后端。需要现成窗口时开启 `desktop` 并调用 `desktop::run_games`。[独立示例](../crates/metatorio-native/examples/workshop.rs)只注册 Foundry。
 
 ```sh
 cargo run --locked -p metatorio-native --no-default-features --features desktop,workshop --example workshop
@@ -70,7 +109,7 @@ cargo tree --locked -p metatorio-native --no-default-features --features desktop
 
 ### 例子 · 复核一行设备并关联另一座工厂
 
-[设备复核](../crates/metatorio-insights/src/review.rs) 是独立的编辑器。嵌入时给 `App` 添加 `metatorio_runtime::factorio::install_game` 和 `metatorio_insights::review::install` 即可。全功能宿主已装入。可替换行筛选提供方，范围偏好是可继承的检查字段，标记及关联是显示组件。两者都不改变目标或求解。
+[设备复核](../crates/metatorio-factorio-insights/src/review.rs) 是独立的编辑器。嵌入时给 `App` 添加 `metatorio_runtime::factorio::install_game` 和 `metatorio_factorio_insights::review::install` 即可。全功能宿主已装入。可替换行筛选提供方，范围偏好是可继承的检查字段，标记及关联是显示组件。两者都不改变目标或求解。
 
 ```sh
 doc=example/extensions/line-exchange/review.metatorio
@@ -81,7 +120,7 @@ cargo run --locked -p metatorio-headless -- game-edit factorio "$doc" --data "$d
 
 这个[对照工程](../example/extensions/line-exchange/review.metatorio)的两条线每秒各需 10 单位矿和 40 W，启用或禁用复核插件，地面及平台的成本应分别保持 70 和 80。
 
-从返回的 `result.properties` 读取当前允许的选项。向 `game-edit` 发送 `{"row":"…","status":"reviewed","note":"核对卸货点","related":"…"}`，两个地址分别照抄 `row` 与 `related` 的 `const`。行地址包含项目、工厂类型、工厂号和行号。读者可以修复旧档歧义和超界编号，不能从原文件猜地址。省略 `related` 保留原关联，传空串解除关联。`status` 也可选 `pending` 或 `clear`。清除标记只传地址和操作。用单独一次 `{"include-disabled":"exclude"}` 隐藏停用行，`include` 包含，`inherit` 恢复项目值。提交后重新读取表单。见[双向跨厂、无插件重开和筛选回归](../crates/metatorio-insights/tests/review.rs)。
+从返回的 `result.properties` 读取当前允许的选项。向 `game-edit` 发送 `{"row":"…","status":"reviewed","note":"核对卸货点","related":"…"}`，两个地址分别照抄 `row` 与 `related` 的 `const`。行地址包含项目、工厂类型、工厂号和行号。读者可以修复旧档歧义和超界编号，不能从原文件猜地址。省略 `related` 保留原关联，传空串解除关联。`status` 也可选 `pending` 或 `clear`。清除标记只传地址和操作。用单独一次 `{"include-disabled":"exclude"}` 隐藏停用行，`include` 包含，`inherit` 恢复项目值。提交后重新读取表单。见[双向跨厂、无插件重开和筛选回归](../crates/metatorio-factorio-insights/tests/review.rs)。
 
 ## 让自己的应用提供同样的命令
 
@@ -104,7 +143,7 @@ cargo run --locked -p metatorio-runtime --no-default-features --features microlp
 
 每新增一个游戏或算法插件，组合根可再接一个 `.add(install)`。游戏使用 `Game::document::<D>` 注册实现 `Document` 的原生读入和基础求解。让能力接受外部命令时，再为它实现 `Operation`，用 `Service::command::<C>` 注册。只有描述中带 `input_schema` 的能力才能经 `--capability` 调用。内部强类型接口仍可只在 Rust 中使用。需要附加文件的游戏用 `Document::DATA` 给它命名，命令行从 `--data` 读取原始字节，交互宿主可在 `games.open` 前用 `games.companion(game)?` 查询文件选择提示。返回 `None` 表示单份文档即可，缺少游戏或原生文档入口则报错。
 
-`Selection`、`Solve` 和 `Operation::Input` 按游戏声明的 Rust 类型解码，缺省输入均为 `{}`。具名结构要求对象，不能用 `[true,null]` 代替混料授权。向量、元组等仍可用数组。对于自行解释任意 JSON 或先收集数据再尝试多个 `untagged` 分支的类型，插件作者需要自行排除歧义。[参数检查](../crates/metatorio-games/src/document/arguments.rs)只作用于调用参数，原生文件的加载和旧档迁移由游戏负责。
+`Selection`、`Solve` 和 `Operation::Input` 按游戏声明的 Rust 类型解码，缺省输入均为 `{}`。具名结构要求对象，不能用 `[true,null]` 代替混料授权。向量、元组等仍可用数组。对于自行解释任意 JSON 或先收集数据再尝试多个 `untagged` 分支的类型，插件作者需要自行排除歧义。[参数检查](../crates/metatorio-json/src/records.rs)只作用于调用参数，原生文件的加载和旧档迁移由游戏负责。
 
 原生参数中的整数字面量支持 `i64` 与 `u64`。跨 JavaScript 传递大编号时请保留原始 JSON 文本。Factorio 按文件中的完整 ID 选取工程和工厂，导入后可能将其重编为会话内地址。出现 `remapped-scope` 提示时，请按原始文件 ID 重发下次命令。这个映射不影响其他游戏，Lua 输入仍限有符号 64 位整数。
 

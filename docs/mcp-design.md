@@ -37,26 +37,36 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 | `localized_names` | 用 `queries` 查询本地化名称或 ID，每次 1 到 50 个。`limit_per_query` 默认 8，最大 50。遇到同名物品、配方或设备，用 `kind` 消除歧义 |
 | `get_planning_state` 传 `{}` | 工作区项目索引、最新动作标签 `history` 及对应的 `history_cursor` |
 | 仅传 `project` | 项目默认设置和偏好、工厂与宇宙索引、导入提示 `import_notices` |
-| 传 `project` 和 `factory` 或 `universe` | 普通工厂的 `factory_document` 或宇宙工厂的 `universe`。另见 `effective` 里的生效值和文档里 `overrides` 的本地字段 |
+| 传 `project` 和 `target` | 从索引沿用 `target`，如 `{"factory":2}` 或 `{"universe":3}`。`level` 为 `scope`，两种工厂的表都在 `scope`。另见 `effective` 里的生效值和文档里 `overrides` 的本地字段 |
 | 再加 `mechanic` | `target` 指明作用域。`mechanic` 与该行在列表中的组件形状相同。`controls` 提供设备联动条件，`expansion` 是每秒展开，草稿为 `null`，失败返回 `error`，完成后查看 `inputs` 和 `outputs`，流量均为正数，跨地点流各自附带 `location`。两表同时为空也可能是合法的零净流 |
 | 同时传 `mechanic` 和 `picker` | 只查该行字段的可选项，不必先配齐其他字段或运行求解 |
-| 指定工厂或宇宙并加 `recompute: true` | 同步重算当前生产线。若返回 `stale-read`，丢弃混合版本的读取，重新发起查询 |
+| 指定工厂或宇宙并加 `recompute: true` | 同步重算当前生产线，读取 `solve`。若返回 `stale-read`，丢弃混合版本的读取，重新发起查询 |
 
 工厂详情会尝试读取绑定的游戏数据。若返回 `context_error`，可继续核对保存的行和本地覆盖。此时 `effective` 只计算工程内的继承，无法判断游戏原型带来的隐式品质提升。先补齐对应的游戏数据，再重新读取工厂和 `edit_guard`。展开、选项和重算需要有效的游戏数据，缺失时会报错。
 
 对有 `page` 的集合，用 `offset` 和 `limit` 翻页。默认取 50 条，范围为 1 到 1,000。一次请求可能同时切分多个列表。逐项对照 `page.totals`，用 `offset + 本页条数` 判断是否到末尾。`page.truncated` 表示本页没有覆盖整个集合，最后一页也可能包含该标记。只有列入分页元数据的集合才遵循这个规则。
 
-读多页时核对 `revision` 和随项目返回的 `edit_guard`。期间发生切换或编辑就从头读取。不要把一页机制、里程碑或价格误当成完整列表写回。普通工厂的预算随 `factory_document.budgets` 分页，检查 `page.totals.budgets`。宇宙预算随 `universe.budgets` 一次返回。空预算可能省略。
+读多页时核对 `revision` 和随项目返回的 `edit_guard`。期间发生切换或编辑就从头读取。不要把一页机制、里程碑或价格误当成完整列表写回。两种工厂都检查 `page.totals["scope.mechanics"]`、`page.totals["scope.budgets"]` 等完整路径，预算随 `scope.budgets` 分页。空预算可能省略。
 
-例如 `{"project":1,"universe":6,"mechanic":7,"picker":{"prototype":"machine"},"offset":0,"limit":20}`。普通工厂改用 `factory`。只选其中一个工厂。`prototype` 与 `select` 使用相同的组件角色，可查询 `machine`、`resource`、`item`、`tile`、`fluid` 等。`picker` 也支持 `module`、`{"beacon-module":{"beacon":0}}`、`fuel` 和 `launch-silo`。不得同时传 `recompute` 或 `check_machines` 为真。`options` 为 `null` 时没有附加筛选。`options.names` 按 `page.totals["options.names"]` 翻页，空列表和未筛选含义不同。择定后带这次的 `edit_guard` 提交。见[选项分页和过期提交](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
+例如 `{"project":1,"target":{"universe":6},"mechanic":7,"picker":{"prototype":"machine"},"offset":0,"limit":20}`。普通工厂改用 `"target":{"factory":2}`。`prototype` 与 `select` 使用相同的组件角色，可查询 `machine`、`resource`、`item`、`tile`、`fluid` 等。`picker` 也支持 `module`、`{"beacon-module":{"beacon":0}}`、`fuel` 和 `launch-silo`。不得同时传 `recompute` 或 `check_machines` 为真。`options` 为 `null` 时没有附加筛选。`options.names` 按 `page.totals["options.names"]` 翻页，空列表和未筛选含义不同。择定后带这次的 `edit_guard` 提交。见[选项分页和过期提交](../crates/metatorio-shell/src/mcp/auto_plan_assets_tests/edit_generation.rs)。
 
-在种植机制上，查 `{"project":1,"factory":2,"mechanic":7,"picker":{"prototype":"item"}}` 可取得种子名，用 `select` 的 `item` 角色提交名称和品质。`item` 也适用于变质、物品燃料、发射产物、虚拟科研。运输和地格销毁行允许任意物品。`{"prototype":"fluid"}` 用于锅炉、流体发电机、流体燃料和提热行。若 `options.inherited_name` 存在，可用 `{"inherit":"fluid"}` 跟随设备，显式选择该名称则会固定它。提热行保留了入口温度时，候选也要能在该温度提热。要选机器供能口的具体燃料，请查 `fuel`，结果用 `options.inlet` 说明是物品还是流体。这些查询可以在停用或未填完的行上执行，只核对字段自身的条件。科技、温度、发射井和整厂供需仍须分别检查。
+在种植机制上，查 `{"project":1,"target":{"factory":2},"mechanic":7,"picker":{"prototype":"item"}}` 可取得种子名，用 `select` 的 `item` 角色提交名称和品质。`item` 也适用于变质、物品燃料、发射产物、虚拟科研。运输和地格销毁行允许任意物品。`{"prototype":"fluid"}` 用于锅炉、流体发电机、流体燃料和提热行。若 `options.inherited_name` 存在，可用 `{"inherit":"fluid"}` 跟随设备，显式选择该名称则会固定它。提热行保留了入口温度时，候选也要能在该温度提热。要选机器供能口的具体燃料，请查 `fuel`，结果用 `options.inlet` 说明是物品还是流体。这些查询可以在停用或未填完的行上执行，只核对字段自身的条件。科技、温度、发射井和整厂供需仍须分别检查。
 
 查询塔本体时，用 `{"beacon":{"beacon":null}}` 查看可新增的塔组，用 `{"beacon":{"beacon":0}}` 查看替换第一组的选择。`options.choices` 是完整的 `id` 和 `quality` 配对列表。替换沿用该组数量和塔内插件，两种品质可用的槽位数可能不同。塔组按位置寻址，同型号同品质能分组装不同插件、设不同共享比例。当前规则的频道限制仍跨组检查。通过选择器只表示这次局部修改合法，不能证明其它组和整台设备都能运行。
 
+### 先试配模板
+
+用 `{"forms":true}` 单独分页查询模板。按 `components` 看配置槽，按 `selectors` 的次序生成选择器。有 `required_selection` 的模板，提交时必须给出这一项。给 `get_planning_state` 传下列参数可以在插入前预览一行。
+
+```json
+{"project":1,"target":{"factory":2},"mechanic":{"template":{"kind":"plant","fields":[]}},"picker":{"prototype":"item"}}
+```
+
+省略 `picker` 可查看试配得到的配置、控制信息及展开。宇宙行需要在模板地址中提供地点。选项和预览不会创建实体或求解整个工厂。若返回工作点的 `returns`，三个值分别是流键、负输入和正输出，单看净流会漏掉返还的催化剂。
+
 ### 查询扩展提供的生产方式
 
-新建行前用 `list_prototypes` 的 `{"kind":"process"}` 取当前目录，可加 `context_id`，也可以用 `name_contains` 查找设备、材料、标题和工作参数。默认的原型列表仍按原型计数，不按每台设备有多少种选择展开。已有行用 `get_planning_state` 的 `{"project":1,"factory":2,"mechanic":7,"picker":{"prototype":"process"}}`。宇宙工厂改用 `universe`。它从项目绑定的安装返回 `options.choices`、分页和本次 `edit_guard`。两种查询都不依赖推荐器。
+新建行前用 `list_prototypes` 的 `{"kind":"process"}` 取当前目录，可加 `context_id`，也可以用 `name_contains` 查找设备、材料、标题和工作参数。默认的原型列表仍按原型计数，不按每台设备有多少种选择展开。已有行用 `get_planning_state` 的 `{"project":1,"target":{"factory":2},"mechanic":7,"picker":{"prototype":"process"}}`。宇宙工厂改用 `"target":{"universe":3}`。它从项目绑定的安装返回 `options.choices`、分页和本次 `edit_guard`。两种查询都不依赖推荐器。
 
 每个选项是一组不可拆分的已安装参数。展示 `machine`、`title` 和 `facets`，提交时把该项的整个 `process` 放入 `{"select":{"role":"process","value":…}}`。不要把其中的 `id` 再当 JSON 解析或当数字转换。不要按标题或设备名去重。设备和品质随选择一起写入，地点和供需可行性仍需单独核对。
 
@@ -83,7 +93,7 @@ cargo run --locked -p metatorio-headless -- --mcp-port 8765 --mcp-tools list_con
 
 ```js
 const scope = { project: 1, factory: 2 }
-const original = await call("get_planning_state", scope)
+const original = await call("get_planning_state", { project: scope.project, target: { factory: scope.factory } })
 const price = { flow: { Item: { id: "iron-plate", quality: "normal" } }, penalty: 2 }
 const receipt = await call("dispatch", {
   request_id: requestId,
@@ -99,7 +109,7 @@ const receipt = await call("dispatch", {
 ```
 
 - [编辑凭据](../crates/metatorio-runtime/src/solve/edit.rs)包含 `session`、`project`、`revision` 和 `context_generation`。请保留开始编辑时的凭据。运行时按操作检查依赖，其他行的改动不一定阻止提交。整表重排依赖完整作用域。切换工作区或重装游戏数据后，即使 ID 一样也应重新读取。`error.data.code` 为 `stale-edit` 时重新核对冲突，避免用最新凭据强行覆盖。
-- 检查工具层 `isError` 和 `errors`，再检查 `diagnostics`、`scheduled_commands` 及 `solve` 或 `universe_solve` 的数值状态。求解失败时编辑可能已经提交。用 `created` 取新 ID，`changed` 还可能计入命令执行期间的版本变化。
+- 检查工具层 `isError` 和 `errors`，再检查 `diagnostics`、`scheduled_commands` 及 `solve` 的数值状态。求解失败时编辑可能已经提交。用 `created` 取新 ID，`changed` 还可能计入命令执行期间的版本变化。
 - `dispatch` 的参数只接受 `message`、`expected`、`request_id`、`limit` 和 `offset`。写成 `edit_guard` 或 `requestId` 会在执行前报错。
 - 撤销或重做前调用 `get_planning_state({})`，核对 `history` 中的 `can_undo`、`undo_label` 或 `can_redo`、`redo_label`。用同一次读取的 `history_cursor` 作为 `dispatch.expected`，即使当前没有项目也可重做。其他人提交过编辑或工作区已更换时会报 `stale-edit`，需重新确认。省略游标会操作执行时的共享栈顶，可能影响别人刚提交的操作。写入失败时不要自动撤销。
 
@@ -123,7 +133,7 @@ await call("dispatch", {
 const target = { factory: 2 } // 宇宙工厂则用 { universe: 3 }
 const mechanic = 7
 const action = { select: { role: "machine", value: { id: "assembling-machine-2", quality: "normal" } } }
-const { edit_guard: expected } = await call("get_planning_state", { project: 1, ...target })
+const { edit_guard: expected } = await call("get_planning_state", { project: 1, target })
 const review = await call("preview_local_edit", { target, mechanic, action, expected })
 // 先向使用者展示 review，确认后再用原来的 expected 提交相同动作。
 await call("dispatch", {
@@ -263,12 +273,12 @@ await call("dispatch", {
 
 ### 先检查再禁用冲突设备
 
-向 `get_planning_state` 传 `{"project":1,"factory":2,"check_machines":true}`。宇宙工厂用 `universe` 代替 `factory`。此检查不能与 `recompute` 或 `mechanic` 同用。查看 `issues` 中已启用的本地设备、位置和 `diagnostic`，明确选择要禁用的机制。
+向 `get_planning_state` 传 `{"project":1,"target":{"factory":2},"check_machines":true}`。宇宙工厂用 `universe` 代替 `factory`。此检查不能与 `recompute` 或 `mechanic` 同用。查看 `issues` 中已启用的本地设备、位置和 `diagnostic`，明确选择要禁用的机制。
 
 把检查返回的 `edit_guard` 作为 `dispatch.expected`，原样使用检查的 `target`。这一步必须携带凭据，例如在已确认禁用第 7 号机制后执行以下客户端调用。
 
 ```js
-const checked = await call("get_planning_state", { project: 1, factory: 2, check_machines: true })
+const checked = await call("get_planning_state", { project: 1, target: { factory: 2 }, check_machines: true })
 // 核对 checked.issues 并确认禁用第 7 号机制后再提交
 await call("dispatch", {
   expected: checked.edit_guard,
@@ -297,7 +307,7 @@ await call("dispatch", {
 
 流体目标也用 `item` 标明名称，另用 `temperature` 指定上下限，例如 `[500,500]`。只对物品传 `quality`。自动规划要求严格供给，成功写入时会启用 `strict_source`。缺少原料时应声明外供。
 
-首次回执只表示已经受理。取回其中的 `project` 和 `factory`，用这两个值轮询 `get_planning_state`，查看 `auto_plan`。
+首次回执只表示已经受理。按 `poll.tool` 和 `poll.arguments` 轮询 `get_planning_state`，例如 `{"project":1,"target":{"factory":2}}`。查看 `auto_plan`。单独返回的 `factory` 是创建回执里的 ID。
 
 | 状态 | 调用者的下一步 |
 | --- | --- |

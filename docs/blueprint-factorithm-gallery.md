@@ -159,7 +159,7 @@
 ```powershell
 git clone https://github.com/komonad/factorithm.git playground/factorithm-ref
 git -C playground/factorithm-ref checkout --detach b1373202bb9f9e6f9f06d5da1db0ab148ffb83ff
-cargo +nightly build --release -p metatorio-blueprint --bin factorio_verify
+cargo +nightly build --release -p metatorio-blueprint-plugin --bin factorio_verify
 $source = @('--source', 'playground/factorithm-ref', '--gallery', 'target/gallery-source')
 $verify = @('--verifier', 'target/release/factorio_verify.exe')
 python scripts/factorithm_gallery.py @source @verify --fetch --out target/gallery-layout --html

@@ -37,5 +37,5 @@
 复测示例使用 Factorio 2.1.25，预填上限 32400 tick，预热 64800 tick，两个 36000 tick 窗口和 72000 tick 持续段。切换到 SE 矩阵时附加 `--lab-surface --mod-directory <mods>`，使用装有太空探索与依赖的目录。
 
 ```sh
-cargo +nightly run --release -p metatorio-blueprint --bin factorio_verify -- --matrix docs/blueprint-vanilla-stagger-stacked-matrix.json --factorio-exe <factorio> --out-dir <output> --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000
+cargo +nightly run --release -p metatorio-blueprint-plugin --bin factorio_verify -- --matrix docs/blueprint-vanilla-stagger-stacked-matrix.json --factorio-exe <factorio> --out-dir <output> --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000
 ```

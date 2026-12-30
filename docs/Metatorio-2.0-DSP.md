@@ -7,12 +7,15 @@
 在仓库根目录的 PowerShell 中设置 `METATORIO_DSP_ROOT` 为含 `DSPGAME_Data` 的游戏目录。以下命令只读游戏文件。示例使用 Cargo 默认输出目录。
 
 ```powershell
-cargo build -p metatorio-headless --no-default-features --features dsp-logistics,highs,stdio
+cargo build -p metatorio-headless --no-default-features --features dsp-logistics,dsp-tools,highs,stdio
 $exe = (Resolve-Path target/debug/metatorio-headless.exe).Path
 $iron = 'crates/metatorio-dsp/examples/iron.json'
 & $exe games
 & $exe game dsp $iron --data $env:METATORIO_DSP_ROOT
 & $exe game dsp $iron --data $env:METATORIO_DSP_ROOT --input '{"automatic":true,"method":"columns"}' --view
+& $exe game dsp $iron --data $env:METATORIO_DSP_ROOT --capability catalog --input '{"kind":"recipe","exact_id":true,"query":"1"}' --view
+& $exe game dsp $iron --data $env:METATORIO_DSP_ROOT --capability network --provider attribution --view
+& $exe game dsp $iron --data $env:METATORIO_DSP_ROOT --capability marginals --input '{"automatic":true}' --view
 python scripts/verify-dsp.py --headless $exe --stdio --all-devices
 ```
 
@@ -22,7 +25,7 @@ python scripts/verify-dsp.py --headless $exe --stdio --all-devices
 pnpm.cmd --dir metatorio-app games:build
 cargo run -p metatorio-dsp-desktop --features custom-protocol
 # 用原生渲染的工作台
-cargo run -p metatorio-native --bin metatorio-workbench --no-default-features --features desktop,dsp-logistics,highs
+cargo run -p metatorio-native --bin metatorio-workbench --no-default-features --features desktop,dsp-logistics,dsp-tools,highs
 ```
 
 选择 `dsp`、安装目录和[铁锭订单](../crates/metatorio-dsp/examples/iron.json)。在原订单上直接求解，普通矿机六个矿脉，三台电弧熔炉，产铁锭 3/s，合计 4 台、工作功率 1500 kW。开启自动规划后默认允许高级设备，等效负荷为 1.5 台。预览中的“采纳”提交那次结果里的实际选择，走普通文档编辑、撤销和重做。它不发起第二次优化。保存的订单只含选择、需求和规则，重开时仍需配套数据。同样可试[分馏](../crates/metatorio-dsp-logistics/examples/deuterium.json)和[轨道采集器](../crates/metatorio-dsp-logistics/examples/collector.json)。
@@ -37,6 +40,14 @@ cargo run -p metatorio-native --bin metatorio-workbench --no-default-features --
 - [独立作者测试](../crates/metatorio-dsp/tests/external.rs) 从外部注册机制和报价。报价在本轮仍未进基的候选范围内工作。数学库检查重复、越界和错误的终止声明，并按实际对偶价格复算。此接口能审计有限候选集，却无法证明作者列出了游戏内一切可行操作。
 - [共享进料示例](../crates/metatorio-dsp-logistics/examples/feeder) 让两份有关联字段的 Lua 脚本与独立 Rust 作者产生同一份限额。预览与采纳沿用普通编辑器。每个限额按实例存入 World，文档锁定解释器和版本。删除创作脚本后仍能求解，缺少解释器或版本不符就拒绝。生产和报价不运行 Lua。常规宿主不依赖示例的 Lua 编译器。
 - `parameters` 接收稀疏补丁，遗漏保留原值。显式清除只能用于可清除的字段。`trade` 改供需，`catalog` 查原型，`adopt` 应用选择。工具的运行时注册与编译依赖要分别检查，见[构建检查](../scripts/check-architecture.py)。
+
+### 与其它游戏共用的部分
+
+`dsp-logistics` 只安装分馏、喷涂、能量交换与物流操作。需要原版浏览器、编辑器、网络和边际分析时另加 `dsp-tools`。仅要其中一项分析，可以在 `dsp` 上单独加 `browser`、`network` 或 `marginals`，不会因此安装 Factorio。
+
+- `catalog` 先按名称、类别与原始 ID 命中，再增加一层关联。`direct_only` 为真时省略关联。`network` 可换 `louvain`，按实际流转区分物品及点数。`marginals` 保留每条资源行的界、带符号净值、价格和每项决策的检验数。
+- [交付](../crates/metatorio-production/src/delivery.rs)复用从要求到约束、从实际净流到交付与剩余的公式。[订单](../crates/metatorio-dsp/src/order.rs)保存生产工作线和约束，不保存求解器列下标。验收从这些选择重展并核对实际毛端口、负荷与容量，不能用另一组同价设备替代。工程能力声明区分 `line-replay` 和 `frozen-constraints`。
+- `researched` 不提供时不限制科技，提供空表时没有显式授权。明确提供时，[准入程序](../crates/metatorio-reachability/src/lib.rs)传播工艺授权及设备建造来源。不会从高级科技推断研究过所有前置。没有可制造来源的设备在受限模式下不放行。排除某一项制造计划并不取消已有科技。授权组合和实机目录证据见[实测](Metatorio-2.0-Components.md)。
 
 ## 物理口径和反例
 

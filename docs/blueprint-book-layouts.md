@@ -159,7 +159,7 @@ python scripts/blueprint_patterns.py --dump $dump $modBook --details
 在仓库根目录执行。用独立目录保存每次结果。测太空探索订单时去掉默认订单的筛选参数，把 `--mod-directory` 指向配套模组目录，另加 `--lab-surface` 和 `--matrix docs/blueprint-se-network-matrix.json` 等相应矩阵。
 
 ```powershell
-cargo +nightly build -p metatorio-blueprint --release --bin factorio_verify
+cargo +nightly build -p metatorio-blueprint-plugin --release --bin factorio_verify
 $dest = Join-Path 'target' ('book-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 & target/release/factorio_verify.exe --factorio-exe $env:FACTORIO_EXE `
     --filter '=s19_multifluid_robot_frames,=s20_vulcanus_molten_blue_circuits,=s23_substation_blue_science,=s24_modules3_em_chain,=s25_six_sciences' `

@@ -65,9 +65,9 @@ fn saved_limit(scope: ReadScope<'_>) -> Result<(Option<String>, bool), RuntimeEr
 
 ## 通过 MCP 读取和编辑
 
-先用 `get_planning_state` 给出 `project` 查看项目默认值，再加 `factory` 或 `universe`。工厂查询的 `effective.settings` 和 `effective.planning` 给出合并结果，本地内置字段在 `factory_document.overrides` 或 `universe.overrides`。完全继承时可以省略 `overrides`。列表可能分页，不能把第一页当成完整覆盖表。单行 `mechanic` 与 `check_machines` 子查询有独立的响应格式。
+先用 `get_planning_state` 给出 `project` 查看项目默认值，再加 `target`，如 `{"factory":2}` 或 `{"universe":4}`。工厂查询的 `effective.settings` 和 `effective.planning` 给出合并结果，本地内置字段在 `scope.overrides`。完全继承时可以省略 `overrides`。列表可能分页，不能把第一页当成完整覆盖表。单行 `mechanic` 与 `check_machines` 子查询有独立的响应格式。
 
-普通工厂离线时只能按文档合并，无法推断隐含的最低品质。宇宙工厂查询需要加载已绑定的数据，绑定失效时可能先返回错误。
+两种工厂的详情在 `context_error` 存在时都只能按文档合并，无法推断隐含的最低品质。试配、展开与求解仍需安装匹配的目录。
 
 以下示例都是完整的 `AppMessage`。调用 `dispatch` 时把消息放在 `message`，把读到的 `edit_guard` 原样放在同级 `expected`。每次提交后重新读取，再准备下一次编辑。文中的编号和科技 ID 只作示例。
 

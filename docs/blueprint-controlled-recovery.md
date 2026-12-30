@@ -19,7 +19,7 @@
 
 ## 复现实机观测
 
-在工作区根目录构建 `cargo +nightly build --release -p metatorio-blueprint --bin factorio_verify`。下面的 PowerShell 示例从环境变量读取 Factorio 2.1.25 程序路径，验证器另建配置、模组目录和空白测试地图。
+在工作区根目录构建 `cargo +nightly build --release -p metatorio-blueprint-plugin --bin factorio_verify`。下面的 PowerShell 示例从环境变量读取 Factorio 2.1.25 程序路径，验证器另建配置、模组目录和空白测试地图。
 
 ```powershell
 $verify = 'target/release/factorio_verify.exe'

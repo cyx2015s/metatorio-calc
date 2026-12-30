@@ -44,5 +44,5 @@
 实机使用 Factorio 2.1.25，预填上限 32400 tick，预热 64800 tick，两个 36000 tick 窗口，再持续 72000 tick。每个窗口均要求达到目标的 95%。太空探索矩阵另加 `--lab-surface --mod-directory <mods>`。可替换下列矩阵路径复测。
 
 ```sh
-cargo +nightly run --release -p metatorio-blueprint --bin factorio_verify -- --matrix docs/blueprint-vanilla-interlock-matrix.json --factorio-exe <factorio> --out-dir <output> --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000
+cargo +nightly run --release -p metatorio-blueprint-plugin --bin factorio_verify -- --matrix docs/blueprint-vanilla-interlock-matrix.json --factorio-exe <factorio> --out-dir <output> --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000
 ```

@@ -43,7 +43,7 @@ $dir = (Resolve-Path 'crates/metatorio-blueprint/tests/transfer').Path
 $run = @('--factorio-exe', $env:FACTORIO_EXE, '--diagnose', '--prefill-timeout-ticks', '32400')
 $window = @('--warmup-ticks', '72000', '--window-ticks', '108000', '--sustain-ticks', '216000')
 $long = @('--warmup-ticks', '72000', '--window-ticks', '864000', '--sustain-ticks', '1728000')
-cargo +nightly build --release -p metatorio-blueprint --bin factorio_verify
+cargo +nightly build --release -p metatorio-blueprint-plugin --bin factorio_verify
 $exe = 'target/release/factorio_verify.exe'
 foreach ($set in @('feed', 'stacked')) {
     & $exe @run @window --matrix "$dir/$set.json" --out-dir "target/transfer/$set"

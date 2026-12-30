@@ -21,7 +21,7 @@
 
 ## 需求与位置
 
-[ProductionDemand](../crates/metatorio-blueprint/src/demand.rs) 直接借用普通工厂求解时的 `FactoryFrame`、结果、游戏状态、原型和物理表。求解帧保留有序机制、地表、目标、外供、严格供需和预算。蓝图标签单独取自快照的工厂名。跨地点运输和其他游戏的活动目录没有默认的 Factorio 放置语义，宇宙工厂也不能直接铺在一张平面图上。
+[ProductionDemand](../crates/metatorio-blueprint/src/demand.rs) 从[交付凭证](../crates/metatorio-factorio-output/src/lib.rs)借用完整解、活动、游戏状态、原型和物理表。运行时负责关联有序行、地表、目标与外供，并保留能按实际负荷复核预算的接口。布局器不需要编辑器或文件 DTO。蓝图标签单独取自快照的工厂名。跨地点运输和其他游戏的活动目录没有默认的 Factorio 放置语义，宇宙工厂也不能直接铺在一张平面图上。
 
 - `rows()` 保留原始机制、稳定 ID、原求解量及燃料分配后剩余量。`activities()` 只列还有物理义务的活动。来源恰好全部分配的燃料转换行仍然可追溯。
 - `ports()` 返回每秒总量，负为输入，正为输出。每项携带完整 `DualVar`。同一种催化剂的投入和返还分别保留，物品品质、流体温区、污染物名称均参与识别。
@@ -64,7 +64,7 @@
 
 ## 通过游戏命令只读生成
 
-桌面和离线调用都为所选普通工厂构造快照，随后共用求解、布局和验收入口。宿主启用 Factorio 的 `blueprint` 服务时，[原型导入步骤](../crates/metatorio-blueprint/src/plugin.rs)从当前 dump 附加设备接口与库存等物理表。项目的星球、地表、科技范围和物流选项只在本次调用生效。桌面缓存命中时仍会检查磁盘数据与已装载目录的身份。离线调用只使用本次提供的工程和原型，不补读桌面活动目录。
+桌面和离线调用都为所选普通工厂构造快照，随后共用求解、布局和验收入口。宿主启用 Factorio 的 `blueprint` 服务时，由[交接服务](../crates/metatorio-blueprint-plugin/src/ports.rs)从已安装的原型组件取得设备接口与库存。无需再解析一份 dump。项目的星球、地表、科技范围和物流选项只在本次调用生效。桌面缓存命中时仍会检查磁盘数据与已装载目录的身份。离线调用只使用本次提供的工程和原型，不补读桌面活动目录。
 
 无头程序默认不带蓝图服务。编译启用 `blueprint` 后，可用 `games` 查看当前安装的实现和输入参数。下例选择普通工厂 2 的太阳能阵列，要求工程使用同一份原型数据，且解中确实有太阳能负荷。
 
@@ -80,29 +80,33 @@ cargo run -p metatorio-headless --features blueprint -- game factorio factory.me
 
 - `blueprint_string` 可导入游戏。`boundary` 列出本地、场外和已分摊负荷的来源与流量，`installations` 列出本次独立设备分配。
 - `verification_passed` 说明本次布置的静态核验结论。`covers_all_activities` 还要求没有待交接的场外生产活动。外购供给仍需自行落实。
-- `warnings` 和 `assumptions` 说明未验证项与使用条件。例如同一工厂的太阳能区和待腐区各自布置时，两个结果都留有场外活动。[离线命令回归](../crates/metatorio-blueprint/src/plugin/tests.rs)展示了如何从同一只读会话取这两张图。
+- `warnings` 和 `assumptions` 说明未验证项与使用条件。例如同一工厂的太阳能区和待腐区各自布置时，两个结果都留有场外活动。[离线命令回归](../crates/metatorio-blueprint-plugin/src/tests.rs)展示了如何从同一只读会话取这两张图。
 
 ## 开发入口
 
 [规划器接口](../crates/metatorio-blueprint/src/planner.rs) 和 [验收与导出](../crates/metatorio-blueprint/src/planner/host.rs) 都在 Factorio 蓝图包内。已有普通工厂求解快照的 Rust 调用方可以显式选择。
 
 ```rust
-use metatorio_blueprint::{ProductionDemand, build_with_planners, standard_planners};
+use metatorio_blueprint::{FluidPortRegistry, ProductionDemand, build_with_planners, standard_planners};
 
-let (result, game) = snapshot.solve_with_environment(&snapshot.resolve_accessibility())
+let (result, game) = snapshot.solve_with_environment()
     .map_err(|e| e.to_string())?;
-let demand = ProductionDemand::from_snapshot(&snapshot, &result, ports, &game)
+let delivery = snapshot.delivery(&result, &game)?;
+let ports = FluidPortRegistry::for_store(delivery.store);
+let demand = ProductionDemand::from_solution(delivery, &ports)
     .map_err(|e| e.to_string())?;
 let result = build_with_planners(
     &demand, options, &standard_planners(), Some("factorio.solar-array"),
 )?;
 ```
 
-`from_snapshot` 核对项目、工厂、文档版本、可达性与目录代次。不同工作区可能使用相同编号和版本，调用方仍须保证结果、游戏状态和物理表来自同一工作区的这次求解。调用 `demand.production_plan(options)` 可以先看物理需求，再用同一份数据选择布局。
+[`SolveSnapshot::delivery`](../crates/metatorio-runtime/src/delivery.rs) 核对项目、工厂、文档版本、可达性与目录代次。不同工作区可能使用相同编号和版本，调用方仍须保证结果、游戏状态和物理表来自同一工作区的这次求解。调用 `demand.production_plan(options)` 可以先看物理需求，再用同一份数据选择布局。
 
-独立试算可将 `FactoryFrame` 和完整 `SolveResult` 交给 `from_result`，逐温级核对转换量和求解净值。仅有 `SolveStatus` 的底层调用方仍可用 `extract`。该路径只能根据流量估计显热差额，会省略 `transfers`。完整结果的空数组则表示没有用到资源转换。
+已有完整 `SolveResult` 和独立工厂帧时，用 `frame.delivery(&result, store, game)`。跳过工作区检查的调用方自行保证这几者来自同一次求解。设备与负荷按身份配对，保留交易、温度转换和明确的场外活动。只有 `SolveStatus` 时无法从净平衡重建购买与返还的归属，不足以作为生产交付凭证。
 
-自定义策略实现 `Planner`，以稳定 ID 和名称注册。返回 `Ok(None)` 表示不适用，返回 `Err` 表示布置失败。可以向上述调用传入自己的 `Arc<dyn Planner>` 列表。已选定的单个规划器可直接交给 `build_with_planner`，沿用同一验收。使用共享宿主时，在应用装配阶段调用 [metatorio_blueprint::plugin::register](../crates/metatorio-blueprint/src/plugin.rs)，宿主负责筛选已启用的实现。
+[独立布局包](../crates/metatorio-blueprint/Cargo.toml)的正式依赖中没有工作区 runtime。与之分开的[宿主插件](../crates/metatorio-blueprint-plugin)负责安装、解的捕获、展示和命令行。开发测试仍可借用真实运行时组装输入。可对照[外部生产设备示例](../crates/metatorio-blueprint/tests/process_delivery.rs)和[命令行调用](../crates/metatorio-blueprint-plugin/src/bin/solved/mod.rs)。
+
+自定义策略实现 `Planner`，以稳定 ID 和名称注册。返回 `Ok(None)` 表示不适用，返回 `Err` 表示布置失败。可以向上述调用传入自己的 `Arc<dyn Planner>` 列表。已选定的单个规划器可直接交给 `build_with_planner`，沿用同一验收。使用共享宿主时，在应用装配阶段调用 [metatorio_blueprint_plugin::register](../crates/metatorio-blueprint-plugin/src/lib.rs)，宿主负责筛选已启用的实现。
 
 - `Proposal::material` 接受原物料计划的另一种布局。公开接口要求保留原覆盖。改变覆盖需要内置搜索器提供的额外复核信息。
 - `Proposal::equipment` 接收独立设备的实体与来源配对，按同种设备均摊。`Proposal::assigned` 允许明确选择布置范围和逐台负荷。两者都由宿主重新核对数量、原型、位置、连接和场外剩余。
@@ -123,6 +127,6 @@ let result = build_with_planners(
 ```sh
 cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --test equipment_contract
 cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --lib physical::
-cargo test --offline -p metatorio-blueprint --no-default-features --features highs,specta --lib plugin::
+cargo test --offline -p metatorio-blueprint-plugin --no-default-features --features highs,specta --lib tests::
 cargo test --offline -p metatorio-shell --no-default-features --features highs,specta,blueprint --lib app::catalog::tests::blueprint
 ```

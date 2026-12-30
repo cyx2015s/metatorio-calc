@@ -12,6 +12,12 @@
 
 ---
 
+## 2.0 实验分支
+
+本分支同时提供 Factorio 工程工作区、[原版戴森球计划](docs/Metatorio-2.0-DSP.md)和两种独立接入样例。DSP 读取本机安装目录，支持连续稳态规划、分馏、喷涂、设备与物流约束。Foundry 是独立工坊样例，`catalog` 用于原生适配器和冻结目录。游戏与可选算法可以分别构建，详见[最小程序](docs/Metatorio-2.0-Games.md)。
+
+工程请先保留副本。新文件使用[能力声明](docs/project-files.md)。接受正式旧版 1、2 及旧 egui 工程，实验编号 3 至 9 已撤下。下文的游戏机制和界面示例主要介绍 Factorio。
+
 ## 功能概览
 
 - **四种可选线性规划（LP）后端**：
@@ -184,8 +190,9 @@ pnpm tauri build
 - [**Lua 方案检查器**](docs/lua-inspectors.md) 给现有工厂添加只读分析，使用 `metatorio-headless analyze` 在离线环境核对普通工厂和宇宙工厂的采购成本。
 - [**Lua 游戏加载器**](docs/lua-adapters.md) 演示如何安装本地脚本、声明编辑字段和生产逻辑、复算冻结的活动目录。编译包含 Lua 的宿主需本机 C 编译器。
 - [**设置作用域**](docs/settings-scopes.md) 可按字段选择项目默认值或普通、宇宙工厂覆盖，也可注册扩展的检查参数。
-- [**Metatorio 2.0 架构与验证**](docs/Metatorio-2.0-Architecture.md) 记录 World、数学内核、可选功能的分工、反例和实测结果。另见[第一阶段记录](docs/Metatorio-2.0-Implementation.md)和[剩余工作](docs/Metatorio-2.0-TODO.md)。
+- [**Metatorio 2.0 架构与验证**](docs/Metatorio-2.0-Components.md) 记录 World、数学内核、可选功能的分工、反例和实测结果。另见[第一阶段记录](docs/Metatorio-2.0-Implementation.md)和[剩余工作](docs/Metatorio-2.0-TODO.md)。
 - [**注册独立游戏**](docs/Metatorio-2.0-Games.md) 演示原生文档、编辑、命令行和 MCP 的组合方式。`python scripts/check-architecture.py --standalone` 可在仅有通用库的临时工作区中运行测试。
+- [**技术决策与早期方案**](docs/Metatorio-2.0-Technical-Decisions.md) 比较当前方案与最初设想。布局及其物理证据见[蓝图交付](docs/Metatorio-2.0-Blueprint.md)。
 - [**候选生成与定价**](docs/Metatorio-2.0-Pricing.md) 说明游戏如何选择求解接口、控制增列和验证定价覆盖。
 - [**Rust 原生编辑器**](docs/native-editor.md) 可单独运行黄铜试算台，或导入 Factorio 工程副本，比较两种桌面界面的编辑与求解表现。
 - [**Factorio 规则副本**](docs/factorio-profiles.md) 从存档中的已解析选择生成独立上下文，原数据保持不变。

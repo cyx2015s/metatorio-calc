@@ -126,7 +126,7 @@
 
 ## 复现
 
-在仓库根目录构建 `cargo +nightly build --release -p metatorio-blueprint --bin factorio_verify`。设置 `FACTORIO_EXE` 指向本机 Factorio 2.1.25。每次选择一个新输出目录。
+在仓库根目录构建 `cargo +nightly build --release -p metatorio-blueprint-plugin --bin factorio_verify`。设置 `FACTORIO_EXE` 指向本机 Factorio 2.1.25。每次选择一个新输出目录。
 
 ```powershell
 $verify = 'target/release/factorio_verify.exe'

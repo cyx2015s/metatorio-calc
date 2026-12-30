@@ -1,5 +1,7 @@
 # Metatorio 2.0 实施决策 · 游戏、文档与数学内核
 
+> 阶段记录。当前设计和实测见[12 月 30 日实施决策](Metatorio-2.0-Components.md)。工程写入规则以[能力声明](project-files.md)为准。下文的接口和结果按原阶段理解。
+
 本轮基于 `43e3d07e`，在 `codex/metatorio-2-architecture` 上继续。这里记录已实施的取舍，原先的[设计草案](Metatorio-2.0-Technical-Decisions.md)和[World 迁移记录](Metatorio-2.0-World.md)保留作对照。复测范围、已知缺口和后续工作见[待办](Metatorio-2.0-TODO.md)。
 
 **本轮结论**　保留 CECS 的 World 和 App。把通用游戏接口、文档会话、线性代数和具体生产模型分开。产品装配决定随附哪些游戏和功能。第三方可只拿文档和工具协议，也可以只用求解器。Factorio 的专用工作区、自动规划与定价尚未完全分开编译。优先阅读[依赖分工](#5-沿-crate-依赖图重新分工)、[实测结果](#6-回归证据与代价)和[复核清单](#7-复核清单)。
@@ -59,7 +61,7 @@
 
 [班次编辑器](../crates/metatorio-runtime/tests/game_parameters.rs)可以在选定范围连续分派命令，读取中间 World，拿不到可替换工作区的 `&mut Runtime`。即使插件忽略一次写入失败，整份提议仍会被拒绝。工厂编辑可能按游戏规则联动共享设置，调用方不能直接把另一个工厂或整个项目当作写目标。
 
-[设备复核插件](../crates/metatorio-insights/src/review.rs)又暴露了一处缺口。编辑器之前只能发送核心定义的消息，无法为第三方的行关联赋值。现在能借用当前草稿的快照，在其中验证行实体和所属范围，写入带类型的复核状态、备注及关联。普通工厂与宇宙工厂可双向关联。删除后引用断开，隐藏目标不等于删除。作者替换筛选器后界面和实际写入都检查同一策略。设备复核不需要给宿主、MCP 和 TypeScript 增加复核专用指令。涉及生产约束的扩展不能用显示组件绕过缺插件检查。
+[设备复核插件](../crates/metatorio-factorio-insights/src/review.rs)又暴露了一处缺口。编辑器之前只能发送核心定义的消息，无法为第三方的行关联赋值。现在能借用当前草稿的快照，在其中验证行实体和所属范围，写入带类型的复核状态、备注及关联。普通工厂与宇宙工厂可双向关联。删除后引用断开，隐藏目标不等于删除。作者替换筛选器后界面和实际写入都检查同一策略。设备复核不需要给宿主、MCP 和 TypeScript 增加复核专用指令。涉及生产约束的扩展不能用显示组件绕过缺插件检查。
 
 ### 后台任务、显示和撤销
 
@@ -94,7 +96,7 @@
 | 表达式中的非零系数 | 参与联合等式，包括负系数和极小系数。无法可靠装载时明确失败 |
 | 单价为零的外供 | 明确允许采购，实际购买量可进入预算和物料图 |
 
-在无设备、无输入的严格供给工厂，`0 × 600°C + 1 × 500°C = 60000 W` 原本可免费供热。原因是目标端口先登记成员再丢弃零项，600°C 侧的守恒被解除了。普通、宇宙两条直接求解都返回 600°C 处 −60000 W、500°C 处 +60000 W。这里不能用同一个错误模型上的全枚举与列生成一致来证明正确。[反例](../crates/metatorio-runtime/tests/zero_terms.rs)分别对照删除零项。现在编译后的稀疏方程、温度转换、候选与定价、燃料分流、品质计算和网络边界都遵循同一有效项规则。编辑和文件仍校验资源形状与重复。`v6` 是这项语义的迁移分界。更早的文件含零项会提示重新检查并阻止自动覆盖原件。项目现在统一写 `v8`，旧版只在导入时解释。旧格式本身有升级提示，能否自动保存还要检查具体的迁移警告。
+在无设备、无输入的严格供给工厂，`0 × 600°C + 1 × 500°C = 60000 W` 原本可免费供热。原因是目标端口先登记成员再丢弃零项，600°C 侧的守恒被解除了。普通、宇宙两条直接求解都返回 600°C 处 −60000 W、500°C 处 +60000 W。这里不能用同一个错误模型上的全枚举与列生成一致来证明正确。[反例](../crates/metatorio-runtime/tests/zero_terms.rs)分别对照删除零项。现在编译后的稀疏方程、温度转换、候选与定价、燃料分流、品质计算和网络边界都遵循同一有效项规则。编辑和文件仍校验资源形状与重复。当前写入 `inactive-zero-terms` 必需能力。正式旧档含零项会提示重新检查并阻止自动覆盖原件。本阶段的数字文件版本已撤下。
 
 直接订单的浮点加总也有顺序问题。例如 `10¹⁶, 1, −10¹⁶` 的业务总量是 1。现在按资源分组，组内用确定顺序和补偿求和，冷模型与复用矩阵采用同一算法。无需改变稀疏行的首次出现次序，纯移动也无需使任务过期。相同正负数量都接近浮点上限时先配对异号项。测试还覆盖真实溢出和不能由零判据吞掉的极小残量。
 
@@ -102,7 +104,7 @@
 
 ### 从解中取得真实交易
 
-机器净产量不足以判断外购量。例子中生产订单需要 3 份矿，直接反向订单带来 2 份矿，显式购买 1 份。网络应分别显示反向目标、采购和生产，不能猜成购买了 3 份。求解器适配层现在保留采购和处置的真实决策，热启动与普通求解走同一份输出。严格区分无报价的宽松输入、零价采购、反向订单、弃置和剩余。[网络测试](../crates/metatorio-network/tests/cluster_materials.rs)还检查组合目标的实际分配、跨品位转换和交易回执缺失。早期记录的七项失败中有一项是测试夹具缺失流体箱，不能计作产品缺陷。网络图只承诺与已解净流、设备端口和交易相容。供应者与消费者之间的分配并非 LP 唯一确定的物流路线。
+机器净产量不足以判断外购量。例子中生产订单需要 3 份矿，直接反向订单带来 2 份矿，显式购买 1 份。网络应分别显示反向目标、采购和生产，不能猜成购买了 3 份。求解器适配层现在保留采购和处置的真实决策，热启动与普通求解走同一份输出。严格区分无报价的宽松输入、零价采购、反向订单、弃置和剩余。[网络测试](../crates/metatorio-factorio-network/tests/cluster_materials.rs)还检查组合目标的实际分配、跨品位转换和交易回执缺失。早期记录的七项失败中有一项是测试夹具缺失流体箱，不能计作产品缺陷。网络图只承诺与已解净流、设备端口和交易相容。供应者与消费者之间的分配并非 LP 唯一确定的物流路线。
 
 ### 可选的规划与预算
 
@@ -164,8 +166,8 @@ Factorio 推荐 / 网络 / 浏览 / 检查 / 蓝图 ──→ runtime ──→ 
 - [game-mcp](../crates/metatorio-game-mcp/src/lib.rs) 提供可独立挂载的 `GameServer` 与供已有服务合并的 `GameTools`。发现、运行、导出副本、编辑和取消共用一组处理函数。[窑炉测试](../crates/metatorio-game-mcp/tests/workshop.rs)使用非 UTF-8 托盘数据、带前导零的原始订单和超过双精度安全范围的整数。首次实现丢了编辑前的迁移警告。现在 `source_warnings` 说明原件，`saved.warnings` 说明副本。传输和监听地址留给宿主。
 - [extensions](../crates/metatorio-extensions/src/lib.rs) 装配带 Factorio 工作区、活动目录和检查器的应用。`Extensions::assemble` 从调用方的 App 冻结各组，`Distribution` 保存宿主选定的装配函数。`with_local_dump` 使用当前实例的原型导入步骤。分离式读取要显式传入 `CatalogPasses`。外部裸读的规则目录缺少溯源列时，要求溯源的宿主拒绝挂载。两个不同安装只有在插件明确验证既有列时才能共享该目录。
 - [bundle](../crates/metatorio-bundle/src/lib.rs) 选择随附游戏、默认算法、检查器和示例。`BUNDLED.install()` 不读环境，产品启动时显式用 `AppState::configured(BUNDLED)`。共享 shell 的普通依赖不包含 bundle，集成测试通过开发依赖验证发行组合。旧的静态默认安装只保留在测试夹具。产品提供的启动示例不会自动出现在外部宿主。
-- [推荐实现](../crates/metatorio-recommend/src/lib.rs) 与[网络实现](../crates/metatorio-network/src/lib.rs) 分别依赖游戏公开的 [Recommendations](../crates/metatorio-runtime/src/suggestion.rs) 和 [Network](../crates/metatorio-runtime/src/factorio/network.rs)。只注册契约时可以用自己的实现。推荐没有实现、被禁用、没有匹配项有不同的返回。网络先选定提供者，再做一次求解，传入同一次的解、环境和快照。运行时仍检查返回的设备身份。内置分区器可以不进入构建。
-- [原型浏览](../crates/metatorio-browser/src/lib.rs) 默认只有响应结构、名称和富文本等接口，`details` 打开随附计算。检查器接口归属 [runtime 的只读分析](../crates/metatorio-runtime/src/analysis/inspection.rs)，预置检查器和行复核位于 [insights](../crates/metatorio-insights/src/lib.rs)。[蓝图插件](../crates/metatorio-blueprint/src/plugin.rs) 自己注册导入步骤、布局选择和报告。宿主保留文件身份和任务调度。布局中的跨区评分直接使用原权重，不再要求安装网络分析。
+- [推荐实现](../crates/metatorio-recommend/src/lib.rs) 与[网络实现](../crates/metatorio-factorio-network/src/lib.rs) 分别依赖游戏公开的 [Recommendations](../crates/metatorio-runtime/src/suggestion.rs) 和 [Network](../crates/metatorio-runtime/src/factorio/network.rs)。只注册契约时可以用自己的实现。推荐没有实现、被禁用、没有匹配项有不同的返回。网络先选定提供者，再做一次求解，传入同一次的解、环境和快照。运行时仍检查返回的设备身份。内置分区器可以不进入构建。
+- [原型浏览](../crates/metatorio-factorio-browser/src/lib.rs) 默认只有响应结构、名称和富文本等接口，`details` 打开随附计算。检查器接口归属 [runtime 的只读分析](../crates/metatorio-runtime/src/analysis/inspection.rs)，预置检查器和行复核位于 [insights](../crates/metatorio-factorio-insights/src/lib.rs)。[蓝图插件](../crates/metatorio-blueprint-plugin/src/lib.rs) 自己注册导入步骤、布局选择和报告。宿主保留文件身份和任务调度。布局中的跨区评分直接使用原权重，不再要求安装网络分析。
 
 **仍有边界没有拆完。** 历史名称 `data`、`core`、`runtime` 指向 Factorio 领域。`shell` 仍服务于这个游戏的完整工作区，并非独立游戏必需的底座。`factorio::install_game` 只挂文档与基础计算。`factorio::install` 还安装参数、候选、规划和构建中可用的定价算法。它们能在装配时替换，编译单元仍然共用。完整 GUI 还会带上蓝图代码。在这个阶段，给内置算法再套一个只调用 `job.minimize()` 的外部包，仍然无法裁掉编译和数据依赖，故没有把这种转发算成一次拆分。
 

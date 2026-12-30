@@ -2,6 +2,8 @@
 
 | 想做的事 | 打开什么文件 | 去哪里用 |
 | --- | --- | --- |
+| 给 Factorio 增加脚本设备、工作点、编辑和规划 | [Lua 分拣机](sorter/README.md) | 用合成目录验证普通工厂和宇宙工厂，不需要游戏安装 |
+| 给戴森球计划增加可保存的进料容量规则 | [独立进料约束](../../crates/metatorio-dsp-logistics/examples/feeder) | 分别由 Lua 与 Rust 编写，共用原生执行器 |
 | 没装原作者的插件也能取回工程并复算 | [织带订单](weaving.mactivity) | 按[恢复说明](../../docs/activity-projects.md)取回 `ribbon 8`，冻结复算应为每小时 13 |
 | 从已解方案核对本地和跨星球的外供集中度 | [Lua 检查器](se-exposure.lua)和[样例工程](purchases/) | 按[检查器指南](../../docs/lua-inspectors.md)用桌面、MCP 或离线命令运行 |
 | 让脚本产线和原厂按成本与应力上限共同分担产量 | [轧机与铁板工厂](line-exchange/) | 按[联合试算指南](../../docs/factory-exchange.md)连接三个单向端口 |
@@ -25,7 +27,7 @@ cargo run --locked --release -p metatorio-native --features desktop -- --process
 ```
 
 ```sh
-cargo build --locked -p metatorio-headless --no-default-features --features microlp
+cargo build --locked -p metatorio-headless --no-default-features --features catalog,foundry,microlp
 ./target/debug/metatorio-headless activities example/extensions/ore-washing/washing.json --preview
 ./target/debug/metatorio-headless activities example/extensions/ore-washing/washing.json --solver microlp
 ./target/debug/metatorio-headless activities crates/metatorio-foundry/fixtures/brass.activities.json --allow-approximate

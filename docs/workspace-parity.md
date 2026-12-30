@@ -31,8 +31,8 @@
   改写成“候选无可行解”。前端诊断、搜索和复制保留这些对象。
 - 宇宙结果复用完整 `SolveDiagnostics` 转换，保留相对误差、容差、证书、间隙与候选规划报告；
   `amount/rate/scale` 与普通工厂使用同一口径。规划候选与回写后问题的证据分别归属。
-- `dispatch.universe_solve` 和 MCP 命令回执包含实际宇宙求解结果；GUI 同时接收有地点作用域的
-  结果事件。`get_planning_state` 可用 `project + universe` 查询，且与 `factory` 互斥。
+- 两种工厂用同一份 `solve` 回执和作用域事件。`get_planning_state` 查询使用
+  `{"project":1,"target":{"universe":3}}`。沿用索引里的 `target`，工厂明细都在 `scope`。
 
 ## 前端
 

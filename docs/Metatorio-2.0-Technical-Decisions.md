@@ -1,6 +1,26 @@
 # Metatorio 2.0 技术决策报告
 
-> 本轮已实施的决定见[游戏、文档与数学内核](Metatorio-2.0-Architecture.md)。下文保留 12 月 25 日评审时的候选方案。实际入口、验证结果和未完成的工作以[游戏开发指南](Metatorio-2.0-Games.md)、[定价](Metatorio-2.0-Pricing.md)、[蓝图物理契约](Metatorio-2.0-Blueprint.md)和[待办](Metatorio-2.0-TODO.md)为准。
+## 当前实施结论 · 2026-12-30
+
+实现、反例和测量见[从游戏接入到物理交付](Metatorio-2.0-Components.md)。上一篇[游戏、文档与数学内核](Metatorio-2.0-Architecture.md)记录此前阶段。本文下半保留 12 月 25 日讨论时的候选方案，方便比较哪些设想落地、哪些被推翻。
+
+| 问题 | 现在的决定 | 可直接核对的证据 |
+| --- | --- | --- |
+| 一个独立游戏应依赖什么 | 游戏拥有原生数据与解释。应用选择游戏再选择工具。软开关只作用于已装游戏 | [游戏接入和精简程序](Metatorio-2.0-Games.md)、[构建边界](../scripts/check-architecture.py)、[Factorio 游戏包](../crates/metatorio-factorio) |
+| ECS 用到哪里 | 保留 CECS 的 World 和 App。工程 World 是编辑与历史的权威，安装目录共享只读组件，求解消费冻结的紧凑列 | [World 迁移](Metatorio-2.0-World.md)、[文件能力](project-files.md)、[作用域](settings-scopes.md) |
+| 两套求解器如何收口 | 统一阶段控制、原始矩阵校验与分析。保留有限活动编译和动态交易平衡两种建模入口。DSP 复用生产交付 | [定价协议](Metatorio-2.0-Pricing.md)、[主问题](../crates/metatorio-solver/src/master/driver.rs)、[原版 DSP](Metatorio-2.0-DSP.md) |
+| 增加一种机制 | 旧 `Mechanic` 仅解码旧形状。内置角色组合绑定物理运算，有限工作点由作者定义，界面从角色和作者筛选项生成。内生连续物理仍可能要加原生代码 | [脚本分拣机](../example/extensions/sorter)、[地格限制](../example/extensions/shore)、[共享进料](../crates/metatorio-dsp-logistics/examples/feeder) |
+| 哪些分析能跨游戏 | 原型关系、解后网络和经济对偶分别采用适合的信息。保留原生名称、键、版本和单位，不能靠格式化名称反解 | [目录](../crates/metatorio-browser)、[网络](../crates/metatorio-network)、[边际](../crates/metatorio-insights)、[准入传播](../crates/metatorio-reachability) |
+| 如何交付蓝图 | 从同一次解恢复活动、毛端口、负荷和边界，分开声明所需功能、布局选择及其证据 | [物理需求](Metatorio-2.0-Blueprint.md)、[交付协议](../crates/metatorio-factorio-output)、[Foundry 独立布局](../crates/metatorio-foundry-layout) |
+| 是否立即更换 GUI | 保留 Svelte 工作区和原生对照。统一作用域调度、版本化文档与字段来源。真实输入体验尚需对照 | [实际 WebView2 操作](typed-ipc.md)、[原生编辑器](native-editor.md)、[MCP](mcp-design.md) |
+
+**明确的兼容性决策。** 读取已经发布的数字格式 1、2、缺版本的现代旧工程及更早的 egui 工程。数字 3 至 9 是未发布的实验形状，拒绝导入。新工程按实际使用的语义声明能力。存档能读不代表能无警告覆盖。正吞吐费、重复项与零系数的处理见[迁移规则](project-files.md)。
+
+**复核时优先看真实工程的差额。** 28 目标样例的总成本升高约 0.28%。列生成与枚举一致仍不足以解释差额。在目录副本恢复假设的流体出口后，313 项设备负荷与旧枚举逐项吻合，剩余差额正好等于海泵占地修正。另一个双预算端点的旧功率上限已不足，原始数值失败原因仍需分离。完整步骤及适用范围见[实测与反例](Metatorio-2.0-Components.md)。未完成的工作以[待办](Metatorio-2.0-TODO.md)为准。
+
+---
+
+## 早期研究材料
 
 **切向量化工具 · 架构评审草案 0.1 · 2026-12-25**
 

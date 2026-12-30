@@ -7,7 +7,7 @@
 蓝图窗口的选项说明见[读图和接驳](blueprint-options-backlog.md)。两个约束可以分别启用。下面的命令只检查蓝图结构，使用仓库原版原型和已有的太空探索上下文。将 `$dump` 指向所选上下文中的 `data-raw-dump.json`。
 
 ```powershell
-cargo +nightly build --locked --release -p metatorio-blueprint --bin factorio_verify
+cargo +nightly build --locked --release -p metatorio-blueprint-plugin --bin factorio_verify
 $verify = '.\target\release\factorio_verify.exe'
 $common = @('--skip-factorio', '--diagnose', '--roboport', 'auto')
 & $verify @common --input-side same --matrix docs/blueprint-vanilla-site-matrix.json --out-dir target/site-smelting
@@ -129,7 +129,7 @@ Factorio 2.1.28 中，`shop` 三种布局均有 11 台组装机，其中一台�
 
 ```powershell
 cargo test --locked --release -p metatorio-blueprint -p metatorio-shell
-cargo build --locked --release -p metatorio-blueprint --bin factorio_verify
+cargo build --locked --release -p metatorio-blueprint-plugin --bin factorio_verify
 $verify = '.\target\release\factorio_verify.exe'
 $env:FACTORIO_EXE = 'D:\异星工厂\Factorio_2.1\bin\x64\factorio.exe'
 $root = Join-Path $PWD ('target\blueprints-' + (Get-Date -Format yyyyMMdd-HHmmss))
@@ -232,7 +232,7 @@ Factorio 2.1.25，SE 0.7.64 推荐包，种子 42。预填最多 3 分钟，启�
 [原版逐台布局](blueprint-vanilla-floorplan-matrix.json)和 [SE 逐台布局](blueprint-se-floorplan-matrix.json)各有 32 个从空白工厂求解的自动规划需求。运行下列命令时将 `$mods` 设为本地启用的太空探索模组目录。测试使用独立配置和存档。
 
 ```powershell
-cargo build --locked --release -p metatorio-blueprint --bin factorio_verify
+cargo build --locked --release -p metatorio-blueprint-plugin --bin factorio_verify
 $exe = 'target/release/factorio_verify.exe'
 $timing = @('--diagnose', '--warmup-ticks', '64800', '--window-ticks', '36000')
 $matrix = 'docs/blueprint-vanilla-floorplan-matrix.json'
@@ -464,7 +464,7 @@ H07 的总线方案分为六个独立区，外框 697×374，636 台机器、1,6
 `--renewal` 单独选择 G01–G26。每组重新自动规划。改变农业科技包的目标速率、变质物的出口量和传送带等级，覆盖单侧满载、一个配方刚好多出一台机器、两路营养素汇成整带、取消余料出口等情况。
 
 ```sh
-cargo run --release -p metatorio-blueprint --bin factorio_verify -- --renewal --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/renewal
+cargo run --release -p metatorio-blueprint-plugin --bin factorio_verify -- --renewal --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/renewal
 ```
 
 Factorio 2.1.25 太空时代，地图种子 42。预填最多 9 分钟。启动后预热 18 分钟，连续计收 10、10、20 分钟。物料充足，所有出口同时放行。每个指定目标在每段的实收率均须达到 95%。副产物有计划的外排、现场意外变质和清理箱中的存货分开看。
@@ -504,8 +504,8 @@ S19 的 3.5 倍实测中，保留读数后机器人构架在三个窗口的交�
 自动规划测试矩阵的 `targets` 可以混写 `"fluid:light-oil": 15` 和 `"battery": 2`。前缀标记流体，需求温度取该模组的原型默认值，适用于负温冷却液和高温熔体。拒绝把同一种成品列成免费进口。测试矩阵只约定原料、设备偏好和需求，不写死工艺路线。
 
 ```sh
-cargo run --release -p metatorio-blueprint --bin factorio_verify -- --matrix docs/blueprint-vanilla-fluids-matrix.json --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/vanilla-fluids
-cargo run --release -p metatorio-blueprint --bin factorio_verify -- --matrix docs/blueprint-se-fluids-matrix.json --mod-directory "<SE mods>" --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/se-fluids
+cargo run --release -p metatorio-blueprint-plugin --bin factorio_verify -- --matrix docs/blueprint-vanilla-fluids-matrix.json --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/vanilla-fluids
+cargo run --release -p metatorio-blueprint-plugin --bin factorio_verify -- --matrix docs/blueprint-se-fluids-matrix.json --mod-directory "<SE mods>" --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/se-fluids
 ```
 
 - 测试沙盒把所有外排的无限管道原位换成普通管道，进口保持不变。只从收货点所在管段抽取液体。泵会隔开两个管段，泵前的库存不计为交货。每笔记录保留小数，按坐标、品种和目标属性对照设计。在 Rust 侧从独立收货记录重新计算各窗口的实际速率。游戏生产统计仅供定位原因。
@@ -713,4 +713,4 @@ $cases = @('--filter', 's07_,s12_,s20_,s24_,s25_')
 
 在 Rust 中，修改实体或连线后用 [`verify_generated`](../crates/metatorio-blueprint/src/verify.rs) 重新检查。传入修改后的蓝图、对应布局选项、生成时的 `FactoryPlan` 和 `LayoutReport`、相同的原型库与流体接口注册表。保留报告引用的实体编号。只传蓝图的校验接口可检查几何和部分连接，无法得知计划要求的配方数量、出口、分区流量和限流信号。
 
-实现见[场景和报告](../crates/metatorio-blueprint/src/bin/factorio_verify.rs)、[命令行参数](../crates/metatorio-blueprint/src/bin/factorio_verify/cli.rs)及[游戏内测量脚本](../crates/metatorio-blueprint/src/bin/factorio_verify/control.lua)。
+实现见[场景和报告](../crates/metatorio-blueprint-plugin/src/bin/factorio_verify.rs)、[命令行参数](../crates/metatorio-blueprint-plugin/src/bin/factorio_verify/cli.rs)及[游戏内测量脚本](../crates/metatorio-blueprint-plugin/src/bin/factorio_verify/control.lua)。

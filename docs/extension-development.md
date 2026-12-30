@@ -7,7 +7,7 @@
 | 原生编辑与缺少插件时的恢复 | [生产模型工程包](activity-projects.md) | 保留原生输入和全部活动，校验后可按冻结矩阵独立求解 |
 | 不编译应用，安装另一种游戏的加载器 | [双电网矿磨与 Lua API 1](lua-adapters.md) | 可以。脚本声明完整活动集合，Rust 验证、预览、定价与求解 |
 | 不重编译宿主，在分析完成后运行 Lua | [脚本检查器与离线请求](lua-inspectors.md) | 只读。按需读取单个前沿点内的机制与外供 |
-| 解释已有 Factorio 前沿解 | [设备统计](../crates/metatorio-insights/src/equipment.rs) 或 [SE 实际外供](../crates/metatorio-insights/src/supply.rs) | 只读，只访问本次前沿上已求解的点 |
+| 解释已有 Factorio 前沿解 | [设备统计](../crates/metatorio-factorio-insights/src/equipment.rs) 或 [SE 实际外供](../crates/metatorio-factorio-insights/src/supply.rs) | 只读，只访问本次前沿上已求解的点 |
 | 限制现有工厂或比较多种目标 | [熔炉占地](../example/extensions/furnace-area.json) 或 [SE 脚本外供](../example/extensions/se-script-inputs.json) | 可以。指标由 Rust 投影为当前工厂的列系数 |
 | 采集并改选游戏存档中的升级和设备 | [游戏伴随 Mod 与本地 Lua](factorio-profile-extensions.md) | 可读取原始配方解锁来源，声明可编辑字段并生成版本 2 规则。已知最终状态也可用[静态快照](factorio-profiles.md) |
 | 已知 Mod 选择引发配方替换或改变制造机基础速度与能耗 | [规则副本](factorio-profiles.md) | 可以。项目显示绑定的独立上下文，可切回原始数据 |
@@ -16,12 +16,18 @@
 
 先看[可直接操作的示例](../example/extensions/README.md)。如果要求把一种新机制和现有 Factorio 生产线放进同一个优化问题，请先读本文的“接入边界”。独立活动文件不会自动合并进工厂。
 
+## 选择对接边界
+
+- [独立游戏](Metatorio-2.0-Games.md)可以拥有自己的工程、工作点、求解和命令。带版本的有限活动目录只是一种实现。`catalog` 与 `lua-adapters` 可以独立于 Factorio 构建。使用 `game catalog` 时用 `--selection '{"loader":"…"}'` 选择具体读取器。
+- 在 Factorio 原型目录里增加有限工作点，参见 [Lua 分拣机](../example/extensions/sorter/README.md)。在 DSP 里增加带独立工艺与报价的能力，参见[物流扩展](Metatorio-2.0-DSP.md)。只想提供脚本编辑器，也可以只生成冻结约束。
+- 在现有原生数据上做分析，按用途直接提供原型关系、求解后的边或原单位边际价格。三个接口与验收边界见[实施决策](Metatorio-2.0-Components.md)。
+
 ## 在本机试运行
 
-在工作区根目录用 nightly Rust。下面使用 HiGHS 检查完整建模和列生成。没有 C++ 工具链时可用 `--features microlp`、`--solver microlp` 运行全量路径，跳过列生成。
+在工作区根目录用 nightly Rust。下面使用 HiGHS 检查完整建模和列生成。没有 C++ 工具链时可用 `--features catalog,foundry,microlp`、`--solver microlp` 运行全量路径，跳过列生成。
 
 ```sh
-cargo build --locked -p metatorio-headless --no-default-features --features highs
+cargo build --locked -p metatorio-headless --no-default-features --features catalog,foundry,highs
 ./target/debug/metatorio-headless activities --list-loaders
 ./target/debug/metatorio-headless activities example/extensions/ore-washing/washing.json --preview
 ./target/debug/metatorio-headless activities --loader foundry crates/metatorio-foundry/fixtures/brass.json --fields
@@ -74,8 +80,8 @@ python -B crates/metatorio-activity-io/check_standalone.py
 
 **跨宿主复核。** 默认应用没有 `weaving`。可以直接打开仓库里的[已保存订单](../example/extensions/weaving.mactivity)，取回 `ribbon 8` 并在冻结模式下复算。若要验证可编辑的一侧，请在另一个工作区副本中准备带织带插件的宿主。
 
-1. 在新库中复用 [weaving.rs](../crates/metatorio-activity-io/examples/weaving.rs) 的类型和 `pub fn install`，省略独立演示入口 `main` 及其属性。用上方清单中的三个依赖，后端由宿主指定。将新库作为路径依赖加入该副本的 `metatorio-bundle`，再在 [bundled_catalog](../crates/metatorio-bundle/src/lib.rs) 中调用一次 `ribbon::install(app)`。
-2. 在副本中用 `cargo build -p metatorio-headless --no-default-features --features microlp` 构建，首次需要更新该副本的锁文件。运行 `metatorio-headless activities --list-loaders` 核对有 `weaving`。不要用它替换默认程序。
+1. 在新库中复用 [weaving.rs](../crates/metatorio-activity-io/examples/weaving.rs) 的类型和 `pub fn install`，省略独立演示入口 `main` 及其属性。用上方清单中的三个依赖，后端由宿主指定。将新库作为路径依赖加入该副本的 `metatorio-bundle`，再在 [bundled_catalog](../crates/metatorio-bundle/src/catalog.rs) 中调用一次 `ribbon::install(app)`。
+2. 在副本中用 `cargo build -p metatorio-headless --no-default-features --features catalog,microlp` 构建，首次需要更新该副本的锁文件。运行 `metatorio-headless activities --list-loaders` 核对有 `weaving`。不要用它替换默认程序。
 3. 将 `METATORIO_HEADLESS` 指向常规宿主，将 `METATORIO_WEAVING_HEADLESS` 指向新增插件的宿主。安装 Playwright 和 Chromium 后，在原工程的 `metatorio-app` 中运行 `node tests/activity-project-browser.cjs`。浏览器由测试入口将 IPC 请求交给相应的真实 CLI。附加场景读入 `order.ribbon`，修改需求、撤销、重做，比较重开的成本和工程包字节。常规用例不依赖第二个可执行文件。
 
 ## 写一个原生适配器

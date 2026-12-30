@@ -17,7 +17,7 @@
 在仓库根目录运行。将 `FACTORIO_EXE` 指向带太空时代的游戏程序。每次使用新目录，以免覆盖已有的测试结果。
 
 ```powershell
-cargo +nightly build --release -p metatorio-blueprint --bin factorio_verify
+cargo +nightly build --release -p metatorio-blueprint-plugin --bin factorio_verify
 $stock = Join-Path 'target' ('stock-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 python crates/metatorio-blueprint/tests/transfer/stock.py $stock
 foreach ($matrix in Get-ChildItem -LiteralPath $stock -Filter 'kappa-*.json') {
