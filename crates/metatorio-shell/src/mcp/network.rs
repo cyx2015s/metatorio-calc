@@ -5,7 +5,6 @@ use metatorio_runtime::{EditGuard, FactoryId, ProjectId, factorio::network::Netw
 use rmcp::model::CallToolResult;
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -86,11 +85,8 @@ pub(super) async fn analyze(
     if total <= page.limit {
         return Ok(members(&result, page, None));
     }
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let serial = NEXT
-        .try_update(Relaxed, Relaxed, |n| n.checked_add(1))
-        .map_err(|_| McpError::internal_error("分区结果编号已用尽", None))?;
-    let run_id = format!("network-{}-{serial}", result.analysis.edit_guard.session);
+    let run_id = app::result_ticket("network", &result.analysis.edit_guard.session)
+        .map_err(|e| McpError::internal_error(e, None))?;
     let id = analysis_job(&run_id)?;
     let running = tasks.begin(&id).map_err(invalid)?;
     let answer = members(&result, page, Some(&run_id));

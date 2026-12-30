@@ -65,7 +65,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5377) }, async (browser, 
           revision: p.revision, quotes: args.request.query === 'recipe-quotes',
           candidates: args.request.candidates, small: args.request.candidates && p.small,
         });
-        return report(args.runId);
+        return { report: report(args.runId), frontier_ticket: null };
       }
       if (cmd === 'cancel_analysis') {
         p.cancelled.push(args.runId);

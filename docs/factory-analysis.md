@@ -68,6 +68,8 @@ HiGHS 使用同一次最优求解返回的行对偶值。其余可用后端通�
 4. 「应用此折点」会列出即将发生的变化。确认后，保存预算、将非成本轴的折点值作为硬上限，并按工厂总成本重算。当前启用模式保留机制列表。候选模式写入正活动量的配置并启用严格供给，是否追加由「保留已有机制」控制。一次撤销可回到原工厂。
 5. 只想编辑限额时，使用「仅保存预算并重算」。清空预览预算后保存可以解除限额。实际用量和超限罚值可在生产概览中复核。整数台数和实际场地需要另行验证。
 
+桌面和 MCP 共用宿主保留的前沿预览。宿主为每份预览签发独立的 `frontier_ticket`，桌面会随报告一起保管它。预览被释放、挤出缓存或已经应用后，请重新分析。即使另一份预览使用同一任务名，旧窗口也不能把它写入工程。票据不会写入工程文件或离线分析报告。
+
 | 指标 | 口径 |
 | --- | --- |
 | 总成本 | 正常工厂目标，包括直接成本、输入成本、物流设置与软预算罚值 |
@@ -134,8 +136,8 @@ HiGHS 使用同一次最优求解返回的行对偶值。其余可用后端通�
 
 - 宇宙工厂改用 `"scope": {"universe": 3}`。外供指标必须带地点，例如 `"location": {"kind":"planet","name":"nauvis"}`。太空使用 `{"kind":"space"}`。
 - 其他指标包括 `"cost"`、`"external-cost"`、`"machines"`、`{"machine":{"id":"electric-furnace","quality":"normal"}}` 和 `{"pollution":"pollution"}`。例如 `{"metric":"power","min":null,"max":200,"penalty":null}` 是 200 MW 硬上限。
-- `analyze_factory` 的顶层可传 `point`，仅展开指定折点。随后可反复调用 `inspect_frontier`，例如 `{"run_id":"six-pack","index":1,"offset":0,"limit":50}`，无需再跑前沿。
-- `apply_frontier` 使用 `{"run_id":"six-pack","index":1}` 确认第二个折点。所有索引从零开始。`cancel_analysis` 使用 `{"run_id":"six-pack"}` 取消分析或释放预览。
+- `analyze_factory` 的顶层可传 `point`，仅展开指定折点。保存响应顶层的 `run_id` 和 `frontier_ticket`，随后可反复调用 `inspect_frontier`，例如 `{"run_id":"six-pack","frontier_ticket":"<原样填入返回的票据>","index":1,"offset":0,"limit":50}`，无需再跑前沿。
+- `apply_frontier` 使用 `{"run_id":"six-pack","frontier_ticket":"<原样填入返回的票据>","index":1}` 确认第二个折点。所有索引从零开始。只有这份预览的票据能确认它。`cancel_analysis` 仍用 `{"run_id":"six-pack"}` 取消分析或释放预览。
 - 每个任务使用唯一标识。服务端最多保留最近四份前沿预览。预览只可应用一次，且会检查项目、工厂、规划偏好和原型上下文。分析在运行时锁外执行，取消是协作式的，正在执行的原生求解可能需要返回后才能释放资源。
 - 设置预算用工厂或宇宙作用域的 `{"set-budgets":{"budgets":[...]}}`。候选机制列表只接受服务端预览，不作为可传入的操作参数。
 

@@ -12,7 +12,7 @@
   import { scopeMessage } from "../../runtime/scope";
   import { inspectionValue } from "../../runtime/project-settings";
   import type {
-    AnalysisProgress, AnalysisReport_Serialize as Report, AnalysisRequest_Deserialize as Request,
+    AnalysisProgress, AnalysisRequest_Deserialize as Request,
     Budget_Serialize as Budget, Indicator_Serialize as Indicator, LinearIndicator_Serialize as Definition,
   } from "../../runtime/bindings";
   import { createBackdropClose } from "../modal-backdrop";
@@ -25,6 +25,7 @@
   import QuoteWindow from "./QuoteWindow.svelte";
 
   type Mode = "frontier" | "recipe-loss";
+  type Publication = Awaited<ReturnType<typeof analyzeFactory>>;
   let { mode = $bindable(), close, onRevealMechanic }: {
     mode: Mode | null; close: () => void; onRevealMechanic?: (id: number) => void;
   } = $props();
@@ -85,7 +86,8 @@
   const saving = $derived(commit != null);
   const locked = $derived(saving || reading);
   let progress = $state.raw<AnalysisProgress>();
-  let report = $state.raw<Report>();
+  let publication = $state.raw<Publication>();
+  const report = $derived(publication?.report);
   let quoteRecipe = $state<string | null>(null);
   let error = $state("");
   let hint = $state("");
@@ -212,7 +214,7 @@
   function clear() {
     if (runId) void cancelAnalysis(runId).catch(() => {});
     runId = "";
-    report = undefined;
+    publication = undefined;
     quoteRecipe = null;
     running = false;
     progress = undefined;
@@ -286,28 +288,36 @@
     if (!canPage || running || locked || disposed || previousInputs !== inputs || !runId
       || !report?.result["recipe-loss"]?.quote_window) return;
     const id = runId;
-    await readReport(() => recipeQuoteWindow(id, offset, limit, recipe), recipe, offset);
+    await readReport(async () => ({
+      report: await recipeQuoteWindow(id, offset, limit, recipe), frontier_ticket: null,
+    }), recipe, offset);
   }
 
   // All windows belong to one frozen analysis. Keep the last accepted
   // window on a read failure, never across a cancel, edit or new run.
-  async function readReport(load: () => Promise<Report>, recipe: string | null, offset = 0) {
+  async function readReport(load: () => Promise<Publication>, recipe: string | null, offset = 0) {
     const id = runId, origin = inputs, query = activeQuery, revision = report?.revision;
     previousQuery = query;
     error = "";
     running = true;
     try {
-      const result = await load();
+      const next = await load();
       if (id !== runId || disposed) {
         void cancelAnalysis(id).catch(() => {});
         return;
       }
+      const result = next.report;
       const prices = result.result["recipe-loss"], cursor = prices?.quote_window;
       if (origin !== inputs || !sameKeys(query, activeQuery) || result.revision < (origin.version?.since ?? 0)
         || (revision != null && (revision !== result.revision || !cursor))
         || (cursor && (!canPage || prices?.quotes !== quotes))) {
         clear();
         hint = "分析结果已过期，请重新分析。";
+        return;
+      }
+      if (result.result.frontier && !next.frontier_ticket) {
+        clear();
+        error = "前沿预览缺少确认票据，请重新分析。";
         return;
       }
       if (prices && cursor) {
@@ -321,7 +331,7 @@
         }
       }
       quoteRecipe = recipe;
-      report = result;
+      publication = next;
     } catch (e) {
       if (id === runId) error = diagnosticFrom(e).message;
     } finally {
@@ -331,14 +341,19 @@
 
   async function save(index?: number) {
     if (locked || running || disposed || review || validation || previousInputs !== inputs) return;
-    if (index != null && (!runId || !report?.result.frontier?.points[index])) return;
+    const preview = publication;
+    if (index != null && (!runId || !preview?.report.result.frontier?.points[index])) return;
     commit = index == null ? "budgets" : "frontier";
     error = "";
     hint = "";
     try {
       if (index != null) {
-        await runtime.applyFrontier(runId, index, expected);
+        if (!preview?.frontier_ticket) return;
+        const id = runId;
+        // The host consumes this exact preview. A rejected old ticket must
+        // never cancel a newer analysis by the caller-supplied name.
         runId = "";
+        await runtime.applyFrontier(id, preview.frontier_ticket, index, expected);
       } else {
         const action = { "set-budgets": { budgets: $state.snapshot(budgets), expected } };
         await runtime.send(scopeMessage(owner, action), draftGuard);

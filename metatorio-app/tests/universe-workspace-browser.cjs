@@ -358,10 +358,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      window.__requestedScope=args.request.scope;
      const pricedResource={location:planet('nauvis'),flow};
      const {location,mechanic}=u.mechanics.find(m=>m.id===103);
-     return {revision,solver:'highs',strict_source:true,strict_sink:false,variables:5,constraints:4,
+     return {frontier_ticket:crypto.randomUUID(), report:{revision,solver:'highs',strict_source:true,strict_sink:false,variables:5,constraints:4,
       result:{frontier:{budget:48,tolerance:1e-6,solves:4,pending:0,
        points:[{x:4,y:1,cost:4,exchange:null,mechanics:[{id:103,column:{location,mechanic},amount:1}],
-        supplies:[{resource:pricedResource,amount:1,cost:2}],binding:[pricedResource],limits:[]}]}}};
+        supplies:[{resource:pricedResource,amount:1,cost:2}],binding:[pricedResource],limits:[]}]}}}};
     }
     if(command==='icon'){
      window.__locationIcons.push(args);

@@ -55,7 +55,19 @@ async fn desktop_and_mcp_agree_on_actual_deliveries_and_leave_the_project_untouc
         serde_json::from_value(json!({"run_id":"detail", "point":0, "request":request})).unwrap(),
     );
     let result = payload(mcp.analyze_factory(args).await.unwrap());
-    assert_eq!(result["report"], serde_json::to_value(&report).unwrap());
+    assert_eq!(
+        result["report"],
+        serde_json::to_value(&report.report).unwrap()
+    );
+    let desktop = report.frontier_ticket.unwrap();
+    assert!(app::inspect_frontier(state, "desktop", &desktop, 0).is_ok());
+    let mixed = Parameters(
+        serde_json::from_value(json!({
+            "run_id":result["run_id"], "frontier_ticket":desktop, "index":0
+        }))
+        .unwrap(),
+    );
+    assert!(mcp.inspect_frontier(mixed).await.is_err());
     let point = &result["report"]["result"]["frontier"]["points"][0];
     assert_eq!(point["inspections"].as_array().unwrap().len(), 1);
     let inspection = &point["inspections"][0];
@@ -71,9 +83,84 @@ async fn desktop_and_mcp_agree_on_actual_deliveries_and_leave_the_project_untouc
             .get("inspections")
             .is_none()
     );
-    let cached = app::inspect_frontier(state, "mcp-summary", 0).unwrap();
-    assert_eq!(serde_json::to_value(cached).unwrap(), *point);
+    let page = Parameters(
+        serde_json::from_value(json!({
+            "run_id":"summary", "frontier_ticket":summary["frontier_ticket"], "index":0
+        }))
+        .unwrap(),
+    );
+    let cached = payload(mcp.inspect_frontier(page).await.unwrap());
+    assert_eq!(cached["point"], *point);
+    assert_eq!(cached["frontier_ticket"], summary["frontier_ticket"]);
     assert_eq!(export_for_comparison(state), before);
+}
+
+#[tokio::test]
+async fn an_evicted_frontier_cannot_confirm_another_clients_reused_task_name() {
+    let (mcp, request, mut doc) = fixture(AppState::default());
+    let state = mcp.host.state();
+    let mut second = doc.projects[0].clone();
+    second.id = ProjectId(11);
+    second.factories[0].id = FactoryId(12);
+    second.factories[0].targets[0].amount = 5.;
+    doc.projects.push(second);
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .replace_workspace(RuntimeState::new(doc.clone()).unwrap())
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("second.metatorio");
+    app::prepare_test_destination(&mcp.host, ProjectId(11), &path).await;
+    let analyze = |id: &str, request: &AnalysisRequest| {
+        Parameters(serde_json::from_value(json!({"run_id":id,"request":request})).unwrap())
+    };
+    let old = payload(
+        mcp.analyze_factory(analyze("layout", &request))
+            .await
+            .unwrap(),
+    );
+    // Four unrelated previews evict the first one without changing either project.
+    for id in ["a", "b", "c", "d"] {
+        mcp.analyze_factory(analyze(id, &request)).await.unwrap();
+    }
+    let mut other = request;
+    other.project = ProjectId(11);
+    other.scope = FactoryId(12).into();
+    let new = payload(
+        mcp.analyze_factory(analyze("layout", &other))
+            .await
+            .unwrap(),
+    );
+    let choice = |answer: &Value| {
+        json!({
+            "run_id":answer["run_id"], "index":0, "frontier_ticket":answer["frontier_ticket"]
+        })
+    };
+    assert_ne!(old["frontier_ticket"], new["frontier_ticket"]);
+    assert!(
+        serde_json::from_value::<FrontierSelection>(json!({"run_id":"layout","index":0})).is_err()
+    );
+    assert!(
+        mcp.inspect_frontier(Parameters(serde_json::from_value(choice(&old)).unwrap()))
+            .await
+            .is_err()
+    );
+    let apply = |answer| Parameters(serde_json::from_value(choice(answer)).unwrap());
+    assert!(mcp.apply_frontier(apply(&old)).await.is_err());
+    assert_eq!(export_for_comparison(state), doc);
+    assert!(!path.exists());
+
+    // Rejecting an old confirmation must leave the second preview usable.
+    assert_eq!(
+        payload(mcp.apply_frontier(apply(&new)).await.unwrap())["changed"],
+        true
+    );
+    let saved: AppDocument = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved.projects[0].id, ProjectId(11));
+    assert_eq!(saved.projects[0].factories[0].budgets[0].max, Some(5.));
+    assert_eq!(export_for_comparison(state).projects[0], doc.projects[0]);
 }
 
 #[tokio::test]
@@ -118,7 +205,8 @@ async fn broken_external_loader_cannot_disable_factorio_inspectors() {
         assert!(app::activity_loaders(state).unwrap_err().contains(reason));
         let report = app::analyze_factory(&mcp.host, "isolated".into(), request)
             .await
-            .unwrap();
+            .unwrap()
+            .report;
         let metatorio_runtime::analysis::AnalysisResult::Frontier(frontier) = &report.result else {
             panic!("expected frontier")
         };
@@ -191,11 +279,13 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
             error.contains(if cancel { "取消" } else { "过期" }),
             "{error}"
         );
-        assert!(app::inspect_frontier(state, "slow", 0).is_err());
-        app::analyze_factory(&mcp.host, "slow".into(), request)
+        // Reusing the name proves no retained preview survived rejection.
+        let ticket = app::analyze_factory(&mcp.host, "slow".into(), request)
             .await
+            .unwrap()
+            .frontier_ticket
             .unwrap();
-        assert!(app::inspect_frontier(state, "slow", 0).is_ok());
+        assert!(app::inspect_frontier(state, "slow", &ticket, 0).is_ok());
         assert_eq!(export_for_comparison(state), before);
     }
 }
@@ -247,7 +337,8 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
     let mcp = MetatorioMcp::for_tests(Arc::new(TestHost { state }));
     let desktop = app::analyze_factory(&mcp.host, "direct".into(), request.clone())
         .await
-        .unwrap();
+        .unwrap()
+        .report;
     let AnalysisResult::Frontier(frontier) = &desktop.result else {
         unreachable!()
     };
@@ -286,7 +377,7 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
     );
     let page = Parameters(
         serde_json::from_value(json!({
-            "run_id":"se","index":0,"offset":1,"limit":1
+            "run_id":"se","frontier_ticket":summary["frontier_ticket"],"index":0,"offset":1,"limit":1
         }))
         .unwrap(),
     );
@@ -295,7 +386,13 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         serde_json::to_value(totals).unwrap(),
         result["point"]["inspections"][0]
     );
-    let same = app::inspect_frontier(mcp.host.state(), "mcp-se", 0).unwrap();
+    let same = app::inspect_frontier(
+        mcp.host.state(),
+        &analysis_job("se").unwrap(),
+        summary["frontier_ticket"].as_str().unwrap(),
+        0,
+    )
+    .unwrap();
     assert_eq!(
         serde_json::to_value(&same.inspections).unwrap(),
         serde_json::to_value(&point.inspections).unwrap()
@@ -362,7 +459,8 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     assert!(app::activity_loaders(mcp.host.state()).is_err());
     let mut report = app::analyze_factory(&mcp.host, "scripted".into(), request.clone())
         .await
-        .unwrap();
+        .unwrap()
+        .report;
     let args = Parameters(
         serde_json::from_value(json!({"run_id":"details", "point":0, "request":request})).unwrap(),
     );
@@ -481,7 +579,8 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
         );
         let report = app::analyze_factory(&mcp.host, "fault".into(), request)
             .await
-            .unwrap();
+            .unwrap()
+            .report;
         let AnalysisResult::Frontier(frontier) = &report.result else {
             unreachable!()
         };

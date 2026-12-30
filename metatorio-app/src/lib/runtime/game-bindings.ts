@@ -61,6 +61,8 @@ export type CapabilityDescriptor_Serialize = {
 	providers: ProviderDescriptor[],
 };
 
+export type CellInput = { kind: "number"; unit: string } | { kind: "choice"; list: string };
+
 export type DocumentDescriptor = DocumentDescriptor_Serialize | DocumentDescriptor_Deserialize;
 
 export type DocumentDescriptor_Deserialize = {
@@ -118,6 +120,7 @@ export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTick
 export type GameDocumentTicket_Deserialize = {
 	session: string,
 	warnings: string[],
+	unavailable: UnavailableCommand[],
 	data_name?: string | null,
 	can_undo: boolean,
 	can_redo: boolean,
@@ -128,6 +131,7 @@ export type GameDocumentTicket_Deserialize = {
 export type GameDocumentTicket_Serialize = {
 	session: string,
 	warnings: string[],
+	unavailable?: UnavailableCommand[],
 	data_name: string | null,
 	can_undo: boolean,
 	can_redo: boolean,
@@ -147,6 +151,7 @@ export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
  */
 export type GameQuery_Deserialize = {
 	raw: string,
+	worksheet?: Worksheet_Deserialize | null,
 	view?: ReportView_Deserialize | null,
 	/**
 	 *  Interactive alternatives. The actual versions and editor inputs stay
@@ -161,6 +166,7 @@ export type GameQuery_Deserialize = {
  */
 export type GameQuery_Serialize = {
 	raw: string,
+	worksheet?: Worksheet_Serialize,
 	view: ReportView_Serialize | null,
 	/**
 	 *  Interactive alternatives. The actual versions and editor inputs stay
@@ -297,6 +303,22 @@ export type ReportView_Serialize = {
 	edits?: ProposedEdit[],
 };
 
+export type RowEdit = RowEdit_Serialize | RowEdit_Deserialize;
+
+export type RowEdit_Deserialize =
+/**
+ *  None inserts a new row. Send every field of just this record,
+ *  including empty optional fields. The editor validates all values.
+ */
+{ kind: "set"; group: string; row?: string | null; values: { [key in string]: string } } | { kind: "remove"; group: string; row: string };
+
+export type RowEdit_Serialize =
+/**
+ *  None inserts a new row. Send every field of just this record,
+ *  including empty optional fields. The editor validates all values.
+ */
+{ kind: "set"; group: string; row: string | null; values: { [key in string]: string } } | { kind: "remove"; group: string; row: string };
+
 export type SavedDocument = {
 	document: string,
 	/**  JSON text like [Request::selection]. Large IDs never pass via f64. */
@@ -304,7 +326,117 @@ export type SavedDocument = {
 	warnings: string[],
 };
 
+export type SheetChoice = {
+	value: string,
+	title: string,
+};
+
+export type SheetField = {
+	id: string,
+	title: string,
+	initial: string,
+	/**  Empty text is allowed for an optional input, e.g. an uncapped limit. */
+	optional: boolean,
+	input: CellInput,
+};
+
+export type SheetGroup = SheetGroup_Serialize | SheetGroup_Deserialize;
+
+export type SheetGroup_Deserialize = {
+	id: string,
+	title: string,
+	description: string,
+	fields: SheetField[],
+	rows: SheetRow[],
+	/**  Label for inserting a record. None for a fixed set of rows. */
+	add?: string | null,
+	expanded: boolean,
+};
+
+export type SheetGroup_Serialize = {
+	id: string,
+	title: string,
+	description: string,
+	fields: SheetField[],
+	rows: SheetRow[],
+	/**  Label for inserting a record. None for a fixed set of rows. */
+	add: string | null,
+	expanded: boolean,
+};
+
+export type SheetRow = {
+	id: string,
+	title: string,
+	values: { [key in string]: string },
+	removable: boolean,
+};
+
+export type SolvePreset = SolvePreset_Serialize | SolvePreset_Deserialize;
+
+export type SolvePreset_Deserialize = {
+	id: string,
+	title: string,
+	description: string,
+	/**  Opaque arguments for this game's native solve. No client-side merging. */
+	input: string,
+	/**
+	 *  Request explicit approval before the first solve of this preset
+	 *  for the current open project (for example a known approximation).
+	 */
+	consent?: string | null,
+};
+
+export type SolvePreset_Serialize = {
+	id: string,
+	title: string,
+	description: string,
+	/**  Opaque arguments for this game's native solve. No client-side merging. */
+	input: string,
+	/**
+	 *  Request explicit approval before the first solve of this preset
+	 *  for the current open project (for example a known approximation).
+	 */
+	consent: string | null,
+};
+
+/**
+ *  Only exceptions to host discovery travel with a document. A provider
+ *  which cannot serve this version stays installed for other documents.
+ *  An unavailable default never silently falls back to a different provider.
+ */
+export type UnavailableCommand = {
+	capability: string,
+	provider: string,
+	reason: string,
+};
+
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**
+ *  All rows in a group use the same fields. Lists are shared, for example
+ *  by purchases and deliveries. The first solve preset is the default.
+ */
+export type Worksheet = Worksheet_Serialize | Worksheet_Deserialize;
+
+/**
+ *  All rows in a group use the same fields. Lists are shared, for example
+ *  by purchases and deliveries. The first solve preset is the default.
+ */
+export type Worksheet_Deserialize = {
+	presets: SolvePreset_Deserialize[],
+	lists: { [key in string]: SheetChoice[] },
+	groups: SheetGroup_Deserialize[],
+};
+
+/**
+ *  All rows in a group use the same fields. Lists are shared, for example
+ *  by purchases and deliveries. The first solve preset is the default.
+ */
+export type Worksheet_Serialize = {
+	presets: SolvePreset_Serialize[],
+	lists: { [key in string]: SheetChoice[] },
+	groups: SheetGroup_Serialize[],
+};
 
 /**
  *  How a document can be changed. The operation, its inputs and the
@@ -313,5 +445,7 @@ export type Value = null | boolean | number | string | Value[] | { [key in strin
 export type WriteMode =
 /**  Read a document-specific form, then submit its answers. */
 "editor" |
+/**  Edit named records next to a live native solve. */
+"worksheet" |
 /**  Run once with the operation input and review the exact native draft. */
 "proposal";

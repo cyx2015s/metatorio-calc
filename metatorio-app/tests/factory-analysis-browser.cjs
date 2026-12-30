@@ -135,7 +135,8 @@ withBrowser({
         return definition;
       }
       if (!['analyze_factory','cancel_analysis','apply_frontier'].includes(cmd)) return base(cmd,args);
-      window.analysisCalls.push({cmd,args:structuredClone(args)});
+      const call = {cmd,args:structuredClone(args)};
+      window.analysisCalls.push(call);
       if (cmd === 'cancel_analysis') return;
       if (cmd === 'apply_frontier') {
         if (JSON.stringify(args.expected) !== JSON.stringify(factory.budgets ?? [])) {
@@ -151,7 +152,8 @@ withBrowser({
       }
       const report = args.request.query === 'recipe-quotes' ? data.quotes
         : args.request.query === 'recipe-loss' ? data.prices : data.frontier;
-      return { ...report, revision: captured };
+      call.ticket = report === data.frontier ? crypto.randomUUID() : null;
+      return { report:{...report, revision:captured}, frontier_ticket:call.ticket };
     };
   },fixtures());
   // A cold Vite start can compile the entire app before mounting the first
@@ -299,7 +301,7 @@ withBrowser({
     assert.equal(runs.at(-2).args.request.query.frontier.budgets[0].max,600);
     assert.equal(runs.at(-1).args.request.query.frontier.budgets.length,0);
     assert.equal(calls.at(-1).cmd,'apply_frontier');
-    assert.deepEqual(calls.at(-1).args,{runId:runs.at(-1).args.runId,index:1,expected:[]});
+    assert.deepEqual(calls.at(-1).args,{runId:runs.at(-1).args.runId,frontierTicket:runs.at(-1).ticket,index:1,expected:[]});
     assert.ok(calls.some(c=>c.cmd==='cancel_analysis'));
     // Importing a definition is a preview. Only a saved budget embeds it
     // into the factory, and names cannot silently acquire a different meaning.

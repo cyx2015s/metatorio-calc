@@ -735,6 +735,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     let choice = || {
         Parameters(FrontierSelection {
             run_id: "layout".into(),
+            frontier_ticket: result["frontier_ticket"].as_str().unwrap().to_owned(),
             index: 0,
         })
     };

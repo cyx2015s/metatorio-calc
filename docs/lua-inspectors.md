@@ -28,7 +28,7 @@ $env:METATORIO_LUA_INSPECTORS = (Resolve-Path example/extensions/se-exposure.jso
 
 - `METATORIO_LUA_INSPECTORS` 是绝对路径列表。Windows 用分号，其他系统用冒号。可同时设置 `METATORIO_LUA_ADAPTERS`。组与组之间不传递命令或分析结果。
 - 从同一个环境启动桌面版，在游戏数据面板导入 `purchases/dump.json`，打开 `sample.metatorio`，核对绑定，进入「帕累托前沿」。本例只有外供需求，选择「当前启用」，将横轴设为总成本、纵轴设为外部输入成本，点击「开始分析」。本例的两个坐标都来自采购支出，只有一个折点。如应用已运行，请先正常退出，单实例转发不会重新读取环境。
-- 桌面和 MCP 调用同一份分析。MCP 的 `analyze_factory` 请求指定 `point` 时能看到该点的详细结果。只取概要时不重复携带统计，用 `inspect_frontier` 和原 `run_id` 分页获取。应用替换了工程或计算条件后，旧结果不可提交。
+- 桌面和 MCP 调用同一份分析。MCP 的 `analyze_factory` 请求指定 `point` 时能看到该点的详细结果。只取概要时不重复携带统计，随后可将响应中的 `run_id` 和 `frontier_ticket` 一起传给 [`inspect_frontier`](mcp-design.md#查看和应用前沿) 分页查看。应用替换了工程或计算条件后，旧结果不可提交。
 - 离线命令的 `--request` 是 `analyze_factory` 的 `request` 对象。省去 `run_id` 与分页参数，使用 `-` 可从 UTF-8 标准输入读取。结果包含上下文 ID、请求、`replaces_budgets`、报告和存在时的 `import_notices`。传入与已绑定上下文 ID 不同的原型会失败。
 - `project` 与 `scope` 使用文件中的编号。匹配的项目、项目下指定类型的工厂都必须唯一。不同类型的对象允许在旧文件中重号，导入时会重新分配运行时编号。返回的 `request` 和检查器的 `point.id` 保留请求中的编号。若选中对象改号，`remapped-scope` 提示会列出新编号。报告里的机制行号只对本次导入有效。老式工程没有文档编号时，使用迁移后的编号。
 - 前沿的 `budgets` 是**本次预览完整采用的约束**。每一项都须用对象写明 `metric` 以及 `min` 或 `max`。位置数组不能用于新请求。传空数组会在预览里清空已存预算，`replaces_budgets` 表示两者是否不同，不会写回。`budget` 是求解次数上限，检查 `pending` 确定是否仍有未细分的区间。`recipe-loss` 与 `recipe-quotes` 不执行折点检查器。

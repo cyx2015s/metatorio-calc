@@ -389,10 +389,12 @@ await call("dispatch", {
 }
 ```
 
-1. 查看 `report.result.frontier.points`。`point` 指定本页要展开的折点，其余点只给摘要。未展开的空列表不能解释成零用量。`pending` 非零时仍有待细分区间。
-2. 再次查看时调用 `inspect_frontier`，例如 `{"run_id":"cost-machines-1","index":0,"offset":0,"limit":50}`。索引从零开始，可分页读取机制、外供、紧约束、预算和只读检查结果 `inspections`。
-3. 确认写入时调用 `apply_frontier`，只传 `{"run_id":"cost-machines-1","index":0}`。宿主从[保留的分析运行](../crates/metatorio-runtime/src/analysis/publication.rs)取回原始查询和所选折点，在同一次提交中复核输入。客户端修改过的报告、分页结果和检查器注解不能指定写入内容。
-4. 应用会用试算的预算替换工程预算，并为非总成本轴增加或收紧硬上限。`candidates: false` 保留现有机制，`true` 同时应用该点的规划方案。MCP 不会校验桌面编辑器尚未提交的预算草稿。有效下标的预览在尝试应用时即取走，失败需重新分析。成功后检查 `changed`、`revision` 和 `history`，可用 `get_planning_state` 加 `recompute: true` 核实当前解。若放弃应用，用 `cancel_analysis` 释放预览。
+1. 保存响应顶层的 `run_id` 和 `frontier_ticket`，查看 `report.result.frontier.points`。`point` 指定本页要展开的折点，其余点只给摘要。未展开的空列表不能解释成零用量。`pending` 非零时仍有待细分区间。
+2. 再次查看时调用 `inspect_frontier`，例如 `{"run_id":"cost-machines-1","frontier_ticket":"<原样填入返回的票据>","index":0,"offset":0,"limit":50}`。索引从零开始，可分页读取机制、外供、紧约束、预算和只读检查结果 `inspections`。
+3. 确认写入时用同一份预览的 `{"run_id":"cost-machines-1","frontier_ticket":"<原样填入返回的票据>","index":0}` 调用 `apply_frontier`。宿主从[保留的分析运行](../crates/metatorio-runtime/src/analysis/publication.rs)取回原始查询和所选折点，在同一次提交中复核输入。客户端修改过的报告、分页结果和检查器注解不能指定写入内容。
+4. 应用会用试算的预算替换工程预算，并为非总成本轴增加或收紧硬上限。`candidates: false` 保留现有机制，`true` 同时应用该点的规划方案。MCP 不会校验桌面编辑器尚未提交的预算草稿。票据和下标都有效时，宿主在尝试应用前取走预览，失败需重新分析。成功后检查 `changed`、`revision` 和 `history`，可用 `get_planning_state` 加 `recompute: true` 核实当前解。若放弃应用，用 `cancel_analysis` 传原 `run_id` 释放预览。
+
+桌面和 MCP 的每份保留预览都会获得新票据。旧客户端仅传 `run_id` 和 `index` 会被拒绝。票据失效后，即使另一个客户端用相同的任务名重新分析，旧请求也无法查看、应用或取走新的预览。取消仍按任务名执行，请为每次计算分配独立的 `run_id`。配方报价不提供前沿票据，旧工程文件无需转换。
 
 长任务的锁与发布条件见 [Runtime 并发与锁纪律](runtime-concurrency.md)。
 

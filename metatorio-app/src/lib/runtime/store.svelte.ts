@@ -643,8 +643,8 @@ class RuntimeStore {
     return this.commitDispatch(() => dispatch(message, guard), solve ? "solve" : "banner");
   }
 
-  async applyFrontier(runId: string, index: number, expected: Budget_Deserialize[]): Promise<DispatchResult> {
-    return this.commitDispatch(() => applyFrontier(runId, index, expected), "modal");
+  async applyFrontier(runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[]): Promise<DispatchResult> {
+    return this.commitDispatch(() => applyFrontier(runId, frontierTicket, index, expected), "modal");
   }
 
   private async commitDispatch(

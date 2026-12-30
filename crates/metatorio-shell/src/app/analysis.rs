@@ -7,7 +7,10 @@ use metatorio_runtime::DispatchResult;
 use metatorio_runtime::analysis::{
     AnalysisReport, AnalysisRequest, AnalysisResult, AnalysisRun, AnalysisSnapshot, Budget,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 pub mod exchange;
 pub mod offline;
@@ -221,11 +224,29 @@ fn evaluate(
     Ok(run)
 }
 
+/// Only a frontier can be inspected or applied later. The ticket belongs
+/// to this host publication, never to the portable analysis report.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, serde::Serialize)]
+pub struct AnalysisPublication {
+    pub report: AnalysisReport,
+    pub frontier_ticket: Option<String>,
+}
+
+impl AnalysisPublication {
+    pub(crate) fn read_only(report: AnalysisReport) -> Self {
+        Self {
+            report,
+            frontier_ticket: None,
+        }
+    }
+}
+
 pub async fn analyze_factory(
     host: &Arc<dyn Host>,
     run_id: String,
     request: AnalysisRequest,
-) -> Result<AnalysisReport, String> {
+) -> Result<AnalysisPublication, String> {
     if PriceMode::for_request(&request).is_some() {
         return read_quotes(
             host,
@@ -235,8 +256,33 @@ pub async fn analyze_factory(
             Some(quotes::INITIAL_ROWS),
             None,
         )
-        .await;
+        .await
+        .map(AnalysisPublication::read_only);
     }
+    analyze_snapshot(host, run_id, request, None).await
+}
+
+// A task name can be reused after release or eviction. Bind confirmation
+// to one retained result even if every input is still current.
+struct Preview {
+    run: AnalysisRun,
+    ticket: String,
+}
+
+pub(crate) fn result_ticket(kind: &str, session: &str) -> Result<String, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let serial = NEXT
+        .try_update(Relaxed, Relaxed, |n| n.checked_add(1))
+        .map_err(|_| "分析结果编号已用尽")?;
+    Ok(format!("{kind}-{session}-{serial}"))
+}
+
+pub(crate) async fn analyze_snapshot(
+    host: &Arc<dyn Host>,
+    run_id: String,
+    request: AnalysisRequest,
+    point: Option<usize>,
+) -> Result<AnalysisPublication, String> {
     let state = host.state();
     let running = state.tasks().begin(&run_id)?;
     let inspections = state.inspections.clone();
@@ -245,6 +291,7 @@ pub async fn analyze_factory(
         r.analysis_task(request.project, request.scope)
             .map_err(|e| e.to_string())
     })?;
+    let workspace = task.version().workspace_id();
     let worker = host.clone();
     let token = running.token().clone();
     let job = run_id.clone();
@@ -280,12 +327,27 @@ pub async fn analyze_factory(
     if !current() {
         return Err("工厂、项目或游戏数据已变化，已丢弃过期结果".into());
     }
-    if !matches!(run.report().result, AnalysisResult::Frontier(_)) {
-        return Ok(run.into_report());
+    let AnalysisResult::Frontier(frontier) = &run.report().result else {
+        return Ok(AnalysisPublication::read_only(run.into_report()));
+    };
+    // Reject before retaining. Cancelling by name after the running guard
+    // drops could release a newer request with the same name.
+    if point.is_some_and(|i| i >= frontier.points.len()) {
+        return Err("折点索引超出范围".into());
     }
+    let ticket = result_ticket("frontier", &workspace.wire_session())?;
     let report = run.report().clone();
-    running.retain(Arc::new(run), 4)?;
-    Ok(report)
+    running.retain(
+        Arc::new(Preview {
+            run,
+            ticket: ticket.clone(),
+        }),
+        4,
+    )?;
+    Ok(AnalysisPublication {
+        report,
+        frontier_ticket: Some(ticket),
+    })
 }
 
 /// Also releases a completed preview when the dialog closes or inputs change.
@@ -293,10 +355,11 @@ pub fn cancel_analysis(state: &AppState, run_id: &str) -> Result<(), String> {
     state.tasks().cancel(run_id)
 }
 
-fn frontier_preview(state: &AppState, run_id: &str) -> Result<Arc<AnalysisRun>, String> {
+fn frontier_preview(state: &AppState, run_id: &str, ticket: &str) -> Result<Arc<Preview>, String> {
     state
         .tasks()
-        .get::<AnalysisRun>(run_id)?
+        .get::<Preview>(run_id)?
+        .filter(|preview| preview.ticket == ticket)
         .ok_or_else(|| "预览已过期，请重新计算".into())
 }
 
@@ -305,14 +368,15 @@ fn frontier_preview(state: &AppState, run_id: &str) -> Result<Arc<AnalysisRun>, 
 pub(crate) fn inspect_frontier(
     state: &AppState,
     run_id: &str,
+    ticket: &str,
     index: usize,
 ) -> Result<metatorio_runtime::analysis::PlanPoint, String> {
-    let preview = frontier_preview(state, run_id)?;
-    let current = with_runtime(state, |r| Ok(preview.report_check(r)))?;
+    let preview = frontier_preview(state, run_id, ticket)?;
+    let current = with_runtime(state, |r| Ok(preview.run.report_check(r)))?;
     if !current() {
         return Err("工厂、项目或游戏数据已变化，请重新计算".into());
     }
-    let AnalysisResult::Frontier(frontier) = &preview.report().result else {
+    let AnalysisResult::Frontier(frontier) = &preview.run.report().result else {
         return Err("此结果没有前沿折点".into());
     };
     frontier
@@ -325,12 +389,13 @@ pub(crate) fn inspect_frontier(
 pub async fn apply_frontier(
     host: &Arc<dyn Host>,
     run_id: &str,
+    ticket: &str,
     index: usize,
     expected: Option<Vec<Budget>>,
 ) -> Result<DispatchResult, String> {
     let state = host.state();
-    let preview = frontier_preview(state, run_id)?;
-    let AnalysisResult::Frontier(frontier) = &preview.report().result else {
+    let preview = frontier_preview(state, run_id, ticket)?;
+    let AnalysisResult::Frontier(frontier) = &preview.run.report().result else {
         return Err("只有前沿方案可以应用".into());
     };
     if index >= frontier.points.len() {
@@ -340,6 +405,7 @@ pub async fn apply_frontier(
         return Err("预览已过期，请重新计算".into());
     }
     let commit = preview
+        .run
         .prepare_point(index, expected)
         .map_err(|e| e.to_string())?;
     // Checking the snapshot and committing its transaction share one runtime lock.

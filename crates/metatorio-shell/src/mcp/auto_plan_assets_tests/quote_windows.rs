@@ -90,6 +90,8 @@ async fn shared_windows(candidates: bool) {
     let initial = app::analyze_factory(host, "desktop".into(), request.clone())
         .await
         .unwrap();
+    assert!(initial.frontier_ticket.is_none());
+    let initial = initial.report;
     let AnalysisResult::RecipeLoss(first) = initial.result else {
         panic!()
     };
@@ -203,7 +205,8 @@ async fn packed_candidates_keep_the_physical_order_but_charge_the_load_only_once
     request.query = AnalysisQuery::RecipeLoss;
     let initial = app::analyze_factory(&mcp.host, "wide".into(), request)
         .await
-        .unwrap();
+        .unwrap()
+        .report;
     let AnalysisResult::RecipeLoss(first) = initial.result else {
         panic!()
     };

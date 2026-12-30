@@ -56,9 +56,9 @@ export const commands = {
 	inspectActivityProject: (runId: string, json: string) => __TAURI_INVOKE<ActivityRecovery_Serialize>("inspect_activity_project", { runId, json }),
 	parseExchangePorts: (text: string) => __TAURI_INVOKE<ExchangePort_Serialize[]>("parse_exchange_ports", { text }),
 	analyzeExchange: (runId: string, project: ProjectId, factory: FactoryId, input: FactoryExchangeInput_Deserialize, expected: EditGuard) => __TAURI_INVOKE<FactoryExchangeOutput_Serialize>("analyze_exchange", { runId, project, factory, input, expected }),
-	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisReport_Serialize>("analyze_factory", { runId, request }),
+	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisPublication_Serialize>("analyze_factory", { runId, request }),
 	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
-	applyFrontier: (runId: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, index, expected }),
+	applyFrontier: (runId: string, frontierTicket: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, frontierTicket, index, expected }),
 	solveScope: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<SolutionEvent<ScopedSolution_Serialize>>("solve_scope", { project, target }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId, provider: string | null, expected: EditGuard | null) => __TAURI_INVOKE<FactoryClusterAnalysis_Serialize>("analyze_factory_clusters", { project, factory, provider, expected }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<WorkspaceSync_Serialize>("sync_document", { base }),
@@ -323,6 +323,30 @@ export type AnalysisProgress = {
 };
 
 export type AnalysisProgressEvent = AnalysisProgress;
+
+/**
+ *  Only a frontier can be inspected or applied later. The ticket belongs
+ *  to this host publication, never to the portable analysis report.
+ */
+export type AnalysisPublication = AnalysisPublication_Serialize | AnalysisPublication_Deserialize;
+
+/**
+ *  Only a frontier can be inspected or applied later. The ticket belongs
+ *  to this host publication, never to the portable analysis report.
+ */
+export type AnalysisPublication_Deserialize = {
+	report: AnalysisReport_Deserialize,
+	frontier_ticket?: string | null,
+};
+
+/**
+ *  Only a frontier can be inspected or applied later. The ticket belongs
+ *  to this host publication, never to the portable analysis report.
+ */
+export type AnalysisPublication_Serialize = {
+	report: AnalysisReport_Serialize,
+	frontier_ticket: string | null,
+};
 
 export type AnalysisQuery = AnalysisQuery_Serialize | AnalysisQuery_Deserialize;
 
@@ -988,6 +1012,8 @@ export type CatalogStamp_Serialize = {
 	installation: number,
 	locale: number | null,
 };
+
+export type CellInput = { kind: "number"; unit: string } | { kind: "choice"; list: string };
 
 export type CleanupAction =
 /**  移除用量**恰为 0** 的机制（后端只给精确顶点解，未用到的就是精确 0）。 */
@@ -2337,6 +2363,7 @@ export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTick
 export type GameDocumentTicket_Deserialize = {
 	session: string,
 	warnings: string[],
+	unavailable: UnavailableCommand[],
 	data_name?: string | null,
 	can_undo: boolean,
 	can_redo: boolean,
@@ -2347,6 +2374,7 @@ export type GameDocumentTicket_Deserialize = {
 export type GameDocumentTicket_Serialize = {
 	session: string,
 	warnings: string[],
+	unavailable?: UnavailableCommand[],
 	data_name: string | null,
 	can_undo: boolean,
 	can_redo: boolean,
@@ -2366,6 +2394,7 @@ export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
  */
 export type GameQuery_Deserialize = {
 	raw: string,
+	worksheet?: Worksheet_Deserialize | null,
 	view?: ReportView_Deserialize | null,
 	/**
 	 *  Interactive alternatives. The actual versions and editor inputs stay
@@ -2380,6 +2409,7 @@ export type GameQuery_Deserialize = {
  */
 export type GameQuery_Serialize = {
 	raw: string,
+	worksheet?: Worksheet_Serialize,
 	view: ReportView_Serialize | null,
 	/**
 	 *  Interactive alternatives. The actual versions and editor inputs stay
@@ -4647,6 +4677,22 @@ export type Resource_Serialize = {
 /**  No default. An unknown or numerical effect cannot be downgraded to a note. */
 export type RowAnnotationKind = "display";
 
+export type RowEdit = RowEdit_Serialize | RowEdit_Deserialize;
+
+export type RowEdit_Deserialize =
+/**
+ *  None inserts a new row. Send every field of just this record,
+ *  including empty optional fields. The editor validates all values.
+ */
+{ kind: "set"; group: string; row?: string | null; values: { [key in string]: string } } | { kind: "remove"; group: string; row: string };
+
+export type RowEdit_Serialize =
+/**
+ *  None inserts a new row. Send every field of just this record,
+ *  including empty optional fields. The editor validates all values.
+ */
+{ kind: "set"; group: string; row: string | null; values: { [key in string]: string } } | { kind: "remove"; group: string; row: string };
+
 /**  提交后仍需宿主执行的操作。品质和设备修复已在本次编辑中完成。 */
 export type RuntimeCommand = RuntimeCommand_Serialize | RuntimeCommand_Deserialize;
 
@@ -4959,6 +5005,51 @@ export type ShadowPrice_Serialize = {
 	price: number | null,
 };
 
+export type SheetChoice = {
+	value: string,
+	title: string,
+};
+
+export type SheetField = {
+	id: string,
+	title: string,
+	initial: string,
+	/**  Empty text is allowed for an optional input, e.g. an uncapped limit. */
+	optional: boolean,
+	input: CellInput,
+};
+
+export type SheetGroup = SheetGroup_Serialize | SheetGroup_Deserialize;
+
+export type SheetGroup_Deserialize = {
+	id: string,
+	title: string,
+	description: string,
+	fields: SheetField[],
+	rows: SheetRow[],
+	/**  Label for inserting a record. None for a fixed set of rows. */
+	add?: string | null,
+	expanded: boolean,
+};
+
+export type SheetGroup_Serialize = {
+	id: string,
+	title: string,
+	description: string,
+	fields: SheetField[],
+	rows: SheetRow[],
+	/**  Label for inserting a record. None for a fixed set of rows. */
+	add: string | null,
+	expanded: boolean,
+};
+
+export type SheetRow = {
+	id: string,
+	title: string,
+	values: { [key in string]: string },
+	removable: boolean,
+};
+
 /**
  *  The optional site belongs to one editable resource. Terms in the
  *  same expression can refer to different places.
@@ -5127,6 +5218,34 @@ export type SolveError_Serialize = {
 	revision: number,
 	context_generation?: number,
 	diagnostic: Diagnostic_Serialize,
+};
+
+export type SolvePreset = SolvePreset_Serialize | SolvePreset_Deserialize;
+
+export type SolvePreset_Deserialize = {
+	id: string,
+	title: string,
+	description: string,
+	/**  Opaque arguments for this game's native solve. No client-side merging. */
+	input: string,
+	/**
+	 *  Request explicit approval before the first solve of this preset
+	 *  for the current open project (for example a known approximation).
+	 */
+	consent?: string | null,
+};
+
+export type SolvePreset_Serialize = {
+	id: string,
+	title: string,
+	description: string,
+	/**  Opaque arguments for this game's native solve. No client-side merging. */
+	input: string,
+	/**
+	 *  Request explicit approval before the first solve of this preset
+	 *  for the current open project (for example a known approximation).
+	 */
+	consent: string | null,
 };
 
 export type SolveReport = {
@@ -5465,6 +5584,17 @@ export type TimeScale = "seconds" | "minutes" | "hours";
 /**  Direction is shared by the document component, pricing and the public wire tag. */
 export type Transport = "rocket-export" | "orbital-drop";
 
+/**
+ *  Only exceptions to host discovery travel with a document. A provider
+ *  which cannot serve this version stays installed for other documents.
+ *  An unavailable default never silently falls back to a different provider.
+ */
+export type UnavailableCommand = {
+	capability: string,
+	provider: string,
+	reason: string,
+};
+
 /**  A complete physical preview is independent of document identity. */
 export type UnitExpansion = UnitExpansion_Serialize | UnitExpansion_Deserialize;
 
@@ -5601,6 +5731,32 @@ export type WorkingWindow_Serialize = {
 };
 
 /**
+ *  All rows in a group use the same fields. Lists are shared, for example
+ *  by purchases and deliveries. The first solve preset is the default.
+ */
+export type Worksheet = Worksheet_Serialize | Worksheet_Deserialize;
+
+/**
+ *  All rows in a group use the same fields. Lists are shared, for example
+ *  by purchases and deliveries. The first solve preset is the default.
+ */
+export type Worksheet_Deserialize = {
+	presets: SolvePreset_Deserialize[],
+	lists: { [key in string]: SheetChoice[] },
+	groups: SheetGroup_Deserialize[],
+};
+
+/**
+ *  All rows in a group use the same fields. Lists are shared, for example
+ *  by purchases and deliveries. The first solve preset is the default.
+ */
+export type Worksheet_Serialize = {
+	presets: SolvePreset_Serialize[],
+	lists: { [key in string]: SheetChoice[] },
+	groups: SheetGroup_Serialize[],
+};
+
+/**
  *  Desktop snapshot. Keep host-local destinations out of the document and
  *  the portable runtime. Paths change independently of document revision.
  */
@@ -5635,6 +5791,8 @@ export type WorkspaceSync_Serialize = {
 export type WriteMode =
 /**  Read a document-specific form, then submit its answers. */
 "editor" |
+/**  Edit named records next to a live native solve. */
+"worksheet" |
 /**  Run once with the operation input and review the exact native draft. */
 "proposal";
 

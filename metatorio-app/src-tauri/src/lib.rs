@@ -456,7 +456,7 @@ async fn analyze_factory(
     host: HostState<'_>,
     run_id: String,
     request: metatorio_runtime::analysis::AnalysisRequest,
-) -> Result<metatorio_runtime::analysis::AnalysisReport, String> {
+) -> Result<metatorio_shell::app::AnalysisPublication, String> {
     metatorio_shell::app::analyze_factory(&host_of(&host), run_id, request).await
 }
 
@@ -477,10 +477,18 @@ async fn recipe_quote_window(
 async fn apply_frontier(
     host: HostState<'_>,
     run_id: String,
+    frontier_ticket: String,
     index: usize,
     expected: Option<Vec<metatorio_runtime::analysis::Budget>>,
 ) -> Result<DispatchResult, String> {
-    metatorio_shell::app::apply_frontier(&host_of(&host), &run_id, index, expected).await
+    metatorio_shell::app::apply_frontier(
+        &host_of(&host),
+        &run_id,
+        &frontier_ticket,
+        index,
+        expected,
+    )
+    .await
 }
 
 #[tauri::command]

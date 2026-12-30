@@ -20,9 +20,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5376) }, async (browser, 
         cost: 100, inputs: 0, outputs: 99 - index, budget_cost: 0, burden: 100,
         reduced_cost: index + 1, loss: (index + 1) / 100, terms: [],
       }));
-      return { revision: 1, solver: 'highs', strict_source: true, strict_sink: false, variables: 51, constraints: 1,
+      return { frontier_ticket: null, report: { revision: 1, solver: 'highs', strict_source: true, strict_sink: false, variables: 51, constraints: 1,
         result: { 'recipe-loss': { recipes, quotes: false, prices: [], target_prices: [], budgets: [],
-          cost: 0, dual_cost: 0, max_complementarity: 0, max_dual_violation: 0 } } };
+          cost: 0, dual_cost: 0, max_complementarity: 0, max_dual_violation: 0 } } } };
     };
   });
   await page.goto(url, { timeout: 90000 });

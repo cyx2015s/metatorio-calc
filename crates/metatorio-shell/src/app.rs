@@ -3938,13 +3938,27 @@ mod tests {
             },
         };
         let preview = |id: &str| analyze_factory(&host, id.into(), request.clone());
-        preview("old").await.unwrap();
+        let cancelled = preview("old").await.unwrap().frontier_ticket.unwrap();
         assert!(preview("old").await.is_err());
         let frame = || state.runtime.lock().unwrap().state().read_snapshot();
         assert_eq!(frame().export_document(), original);
         cancel_analysis(state, "old").unwrap();
-        assert!(apply_frontier(&host, "old", 0, None).await.is_err());
-        preview("old").await.unwrap();
+        assert!(
+            apply_frontier(&host, "old", &cancelled, 0, None)
+                .await
+                .is_err()
+        );
+        // The next reader uses the same name, workspace, query and revision.
+        // Only the publication ticket distinguishes the two proposals.
+        let old = preview("old").await.unwrap().frontier_ticket.unwrap();
+        assert!(inspect_frontier(state, "old", &cancelled, 0).is_err());
+        assert!(
+            apply_frontier(&host, "old", &cancelled, 0, None)
+                .await
+                .is_err()
+        );
+        assert!(inspect_frontier(state, "old", &old, 0).is_ok());
+        assert_eq!(frame().export_document(), original);
         state
             .runtime
             .lock()
@@ -3956,9 +3970,13 @@ mod tests {
             })
             .unwrap();
         let edited = frame();
-        assert!(apply_frontier(&host, "old", 0, Some(vec![])).await.is_err());
+        assert!(
+            apply_frontier(&host, "old", &old, 0, Some(vec![]))
+                .await
+                .is_err()
+        );
         assert_eq!(frame().export_document(), edited.export_document());
-        assert!(inspect_frontier(state, "old", 0).is_err());
+        assert!(inspect_frontier(state, "old", &old, 0).is_err());
         assert!(
             frame()
                 .scope(project, AnalysisScope::Factory(factory))
@@ -3966,21 +3984,32 @@ mod tests {
                 .budgets()
                 .is_empty()
         );
-        preview("chosen").await.unwrap();
+        let chosen = preview("chosen").await.unwrap().frontier_ticket.unwrap();
         assert_eq!(
-            inspect_frontier(state, "chosen", 0).unwrap().supplies.len(),
+            inspect_frontier(state, "chosen", &chosen, 0)
+                .unwrap()
+                .supplies
+                .len(),
             1
         );
-        assert!(inspect_frontier(state, "chosen", 1).is_err());
-        assert!(apply_frontier(&host, "chosen", 1, None).await.is_err());
+        assert!(inspect_frontier(state, "chosen", &chosen, 1).is_err());
         assert!(
-            apply_frontier(&host, "chosen", 0, Some(vec![]))
+            apply_frontier(&host, "chosen", &chosen, 1, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            apply_frontier(&host, "chosen", &chosen, 0, Some(vec![]))
                 .await
                 .unwrap()
                 .changed
         );
-        assert!(apply_frontier(&host, "chosen", 0, None).await.is_err());
-        assert!(inspect_frontier(state, "chosen", 0).is_err());
+        assert!(
+            apply_frontier(&host, "chosen", &chosen, 0, None)
+                .await
+                .is_err()
+        );
+        assert!(inspect_frontier(state, "chosen", &chosen, 0).is_err());
         assert_eq!(
             frame()
                 .scope(project, AnalysisScope::Factory(factory))
@@ -3992,14 +4021,14 @@ mod tests {
         // Another open editor was still showing an empty budget list when
         // "chosen" committed. Its next preview starts on a *current* snapshot.
         let current = frame();
-        preview("late").await.unwrap();
+        let late = preview("late").await.unwrap().frontier_ticket.unwrap();
         assert!(
-            apply_frontier(&host, "late", 0, Some(vec![]))
+            apply_frontier(&host, "late", &late, 0, Some(vec![]))
                 .await
                 .is_err()
         );
         assert_eq!(frame().export_document(), current.export_document());
-        assert!(inspect_frontier(state, "late", 0).is_err());
+        assert!(inspect_frontier(state, "late", &late, 0).is_err());
     }
 
     #[test]

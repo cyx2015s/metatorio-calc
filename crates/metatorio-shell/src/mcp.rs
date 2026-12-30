@@ -230,7 +230,7 @@ struct LocalizedNamesParams {
 
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct AnalysisParams {
-    /// 每次查询的唯一标识。前沿查询成功后，用同一标识选择折点。
+    /// 每次查询的唯一标识。前沿成功后同时保留返回的 frontier_ticket。
     run_id: String,
     request: metatorio_runtime::analysis::AnalysisRequest,
     /// 仅展开这个折点的机器、供给与紧约束明细，索引从 0 开始。
@@ -248,14 +248,19 @@ struct AnalysisParams {
 }
 
 #[derive(Debug, serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct FrontierSelection {
     run_id: String,
+    /// analyze_factory 对这份前沿签发的票据，必须原样传回。
+    frontier_ticket: String,
     index: usize,
 }
 
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct FrontierInspection {
     run_id: String,
+    /// analyze_factory 对这份前沿签发的票据，必须原样传回。
+    frontier_ticket: String,
     index: usize,
     #[serde(flatten)]
     page: PageParams,
@@ -762,7 +767,7 @@ impl MetatorioMcp {
     }
 
     #[tool(
-        description = "只读分析普通或宇宙工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选。recipe-loss 且 candidates=true 重算候选最优解。两种候选报价均按物理顺序分页，等效配置可能共用求解变量，用量只归入实际选中的配置。用相同 run_id 和 resume_quotes=true 在同一组影子价格下翻页或按 recipe 原型 ID 子串筛选，完成后调用 cancel_analysis。也可用 frontier 请求两项最小化指标。轴和预算可嵌入 linear 版本 1 指标，宇宙工厂每项需指定地点。candidates=true 展开自动规划候选并严格供给。流量为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。"
+        description = "只读分析普通或宇宙工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选。recipe-loss 且 candidates=true 重算候选最优解。两种候选报价均按物理顺序分页，等效配置可能共用求解变量，用量只归入实际选中的配置。用相同 run_id 和 resume_quotes=true 在同一组影子价格下翻页或按 recipe 原型 ID 子串筛选，完成后调用 cancel_analysis。也可用 frontier 请求两项最小化指标。轴和预算可嵌入 linear 版本 1 指标，宇宙工厂每项需指定地点。candidates=true 展开自动规划候选并严格供给。流量为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。保留返回的 run_id 和 frontier_ticket 以查看或应用这份前沿。"
     )]
     async fn analyze_factory(
         &self,
@@ -770,10 +775,13 @@ impl MetatorioMcp {
     ) -> Result<CallToolResult, McpError> {
         let page = params.page.resolve();
         let id = analysis_job(&params.run_id)?;
-        let mut report = if crate::app::PriceMode::for_request(&params.request).is_some() {
+        let AnalysisPublication {
+            mut report,
+            frontier_ticket,
+        } = if crate::app::PriceMode::for_request(&params.request).is_some() {
             crate::app::read_quotes(
                 &self.host,
-                id.clone(),
+                id,
                 crate::app::QuoteRead::Tool {
                     request: params.request,
                     resume: params.resume_quotes.unwrap_or(page.offset != 0),
@@ -783,6 +791,7 @@ impl MetatorioMcp {
                 params.recipe.clone(),
             )
             .await
+            .map(AnalysisPublication::read_only)
         } else {
             if params.resume_quotes.is_some() {
                 return Err(McpError::invalid_params(
@@ -790,7 +799,7 @@ impl MetatorioMcp {
                     None,
                 ));
             }
-            crate::app::analyze_factory(&self.host, id.clone(), params.request).await
+            crate::app::analyze_snapshot(&self.host, id, params.request, params.point).await
         }
         .map_err(|e| McpError::invalid_params(e, None))?;
         use metatorio_runtime::analysis::AnalysisResult;
@@ -810,10 +819,6 @@ impl MetatorioMcp {
                 pages.trim(&mut prices.budgets, "budgets", page);
             }
             AnalysisResult::Frontier(f) => {
-                if params.point.is_some_and(|i| i >= f.points.len()) {
-                    let _ = crate::app::cancel_analysis(self.host.state(), &id);
-                    return Err(McpError::invalid_params("折点索引超出范围", None));
-                }
                 for (index, point) in f.points.iter_mut().enumerate() {
                     if params.point == Some(index) {
                         pages.trim_point(point, page);
@@ -827,13 +832,17 @@ impl MetatorioMcp {
                 }
             }
         }
-        Ok(CallToolResult::structured(serde_json::json!({
+        let mut answer = serde_json::json!({
             "run_id":params.run_id, "report":report, "detail_index":params.point, "page":pages.value(page),
-        })))
+        });
+        if let Some(ticket) = frontier_ticket {
+            answer["frontier_ticket"] = ticket.into();
+        }
+        Ok(CallToolResult::structured(answer))
     }
 
     #[tool(
-        description = "用 analyze_factory 返回的 run_id 与从 0 起的 index 分页查看前沿折点，不重算也不修改工厂。"
+        description = "用 analyze_factory 返回的 run_id、frontier_ticket 与从 0 起的 index 分页查看前沿折点，不重算也不修改工厂。"
     )]
     async fn inspect_frontier(
         &self,
@@ -843,18 +852,20 @@ impl MetatorioMcp {
         let mut point = crate::app::inspect_frontier(
             self.host.state(),
             &analysis_job(&params.run_id)?,
+            &params.frontier_ticket,
             params.index,
         )
         .map_err(|e| McpError::invalid_params(e, None))?;
         let mut pages = PageReport::default();
         pages.trim_point(&mut point, page);
         Ok(CallToolResult::structured(serde_json::json!({
-            "run_id": params.run_id, "index": params.index, "point": point, "page": pages.value(page),
+            "run_id": params.run_id, "frontier_ticket": params.frontier_ticket,
+            "index": params.index, "point": point, "page": pages.value(page),
         })))
     }
 
     #[tool(
-        description = "明确确认后才应用一次已有的前沿预览。传入 analyze_factory 的 run_id 和从 0 起的 index。会修改工厂并重解，可以一次撤销。"
+        description = "明确确认后才应用一次已有的前沿预览。传入 analyze_factory 的 run_id、frontier_ticket 和从 0 起的 index。会修改工厂并重解，可以一次撤销。"
     )]
     async fn apply_frontier(
         &self,
@@ -863,6 +874,7 @@ impl MetatorioMcp {
         let result = crate::app::apply_frontier(
             &self.host,
             &analysis_job(&params.run_id)?,
+            &params.frontier_ticket,
             params.index,
             None,
         )

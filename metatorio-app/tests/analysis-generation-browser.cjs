@@ -13,7 +13,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
     const project = window.__layoutDocument.projects[0], factory = project.factories[0];
     factory.budgets = [{metric:'power', min:null, max:10, penalty:null}];
     project.factories.push({...structuredClone(factory), id:3, name:'另一座工厂'});
-    const state = window.originTest = {game:1, rev:1, generation:1, jobs:[], cancelled:[], edits:[], applied:[]};
+    const state = window.originTest = {game:1, rev:1, generation:1, jobs:[], tickets:[], cancelled:[], edits:[], applied:[]};
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__catalogSource = () => ({session:'analysis', installation:state.game});
     const reply = {revision:1, changed:true, created:{}, commands:[], history:{can_undo:true, can_redo:false}};
@@ -29,15 +29,17 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
       if (cmd === 'cancel_analysis') { state.cancelled.push(args.runId); return; }
       if (cmd === 'analyze_factory') {
         const variables = state.jobs.push(args.runId);
+        const ticket = crypto.randomUUID();
+        state.tickets.push(ticket);
         const revision = state.reportRevision ?? state.rev;
         if (state.hold) {
           state.hold = false;
           await new Promise(resolve => state.resume = resolve);
         }
         const point = {cost:2, exchange:null, mechanics:[], supplies:[], binding:[], limits:[]};
-        return {revision, variables, solver:'highs', constraints:2, strict_source:true, strict_sink:false,
+        return {frontier_ticket:ticket, report:{revision, variables, solver:'highs', constraints:2, strict_source:true, strict_sink:false,
           result:{frontier:{budget:48, tolerance:1e-6, solves:5, pending:0,
-            points:[{...point,x:1,y:3}, {...point,x:2,y:2}]}}};
+            points:[{...point,x:1,y:3}, {...point,x:2,y:2}]}}}};
       }
       if (cmd === 'dispatch' && args.message.action.action?.['set-budgets']) {
         state.edits.push(structuredClone(args));
@@ -136,7 +138,13 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
   assert.ok(await dialog.locator('button.columns').nth(1).isDisabled());
   await page.evaluate(() => window.originTest.release());
   await dialog.waitFor({state:'detached'});
-  assert.equal(await page.evaluate(() => window.originTest.applied[0].index), 0);
+  const applied = await page.evaluate(() => {
+    const {jobs, tickets, applied} = window.originTest;
+    return {choice:applied[0], id:jobs.at(-1), ticket:tickets.at(-1)};
+  });
+  assert.equal(applied.choice.index, 0);
+  assert.equal(applied.choice.runId, applied.id);
+  assert.equal(applied.choice.frontierTicket, applied.ticket);
 
   // Renaming the project changes its edit generation without changing the
   // visible budget, solve generation, settings, planning or factory.

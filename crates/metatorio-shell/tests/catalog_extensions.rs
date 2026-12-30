@@ -467,7 +467,7 @@ async fn import_projection_restart_and_detached_analysis_share_the_checked_colum
         .report;
     let point =
         |report| serde_json::to_value(report).unwrap()["result"]["frontier"]["points"][0].clone();
-    let local = point(result);
+    let local = point(result.report);
     let file = point(offline);
     assert_eq!(local["cost"], file["cost"]);
     fn stats<'a>(p: &'a Value, id: &str) -> &'a Value {
