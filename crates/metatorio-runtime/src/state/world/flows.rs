@@ -2,8 +2,7 @@
 //! changes on insert/delete/move. In particular a term is neither its parent
 //! expression nor a reason to invalidate a pending edit of the constant.
 use super::*;
-use crate::{ExternalPrice, UniverseId, flow::FlowKey, supply};
-use metatorio_core::{DualVar, LocatedDualVar};
+use crate::{ExternalPrice, flow::FlowKey, supply};
 use rows::Constant;
 use std::collections::HashSet;
 
@@ -21,18 +20,6 @@ impl read::ReadScope<'_> {
             }
         }
     }
-}
-
-/// Both entry points use the same operations. Binding the flow type to
-/// the scope ID keeps an unlocated row out of a located component column.
-pub(in crate::state) trait TableId: Copy + Into<AnalysisScope> {
-    type Flow: FlowKey;
-}
-impl TableId for FactoryId {
-    type Flow = DualVar;
-}
-impl TableId for UniverseId {
-    type Flow = LocatedDualVar;
 }
 
 struct Tables<'a, 'tx, S> {

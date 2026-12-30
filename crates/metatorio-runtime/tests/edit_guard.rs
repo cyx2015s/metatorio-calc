@@ -274,8 +274,8 @@ fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
     let opened = r.edit_guard(P).unwrap();
     r.dispatch(project(
         P,
-        ProjectAction::RemoveFactory {
-            factory: FactoryId(2),
+        ProjectAction::RemoveScope {
+            target: FactoryId(2).into(),
         },
     ))
     .unwrap();

@@ -285,27 +285,17 @@ pub enum ProjectAction {
     AddFactory {
         name: String,
     },
-    CloneFactory {
-        factory: FactoryId,
-    },
-    RemoveFactory {
-        factory: FactoryId,
-    },
-    ReorderFactory {
-        factory: FactoryId,
-        position: usize,
-    },
     AddUniverse {
         name: String,
     },
-    CloneUniverse {
-        universe: UniverseId,
+    CloneScope {
+        target: AnalysisScope,
     },
-    RemoveUniverse {
-        universe: UniverseId,
+    RemoveScope {
+        target: AnalysisScope,
     },
-    ReorderUniverse {
-        universe: UniverseId,
+    ReorderScope {
+        target: AnalysisScope,
         position: usize,
     },
     /// 把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。

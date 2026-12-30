@@ -124,7 +124,7 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     assert_eq!(flow, &metatorio_core::DualVar::Heat);
     dispatch(
         &mut runtime,
-        json!({"scope":"project","action":{"project":p,"action":{"clone-universe":{"universe":u}}}}),
+        json!({"scope":"project","action":{"project":p,"action":{"clone-scope":{"target":{"universe":u}}}}}),
     );
     let frame = runtime.state().read_snapshot();
     let (_, cloned) = frame.project(p).unwrap().universes().nth(1).unwrap();

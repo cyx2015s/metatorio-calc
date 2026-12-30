@@ -589,7 +589,7 @@ fn planning_cannot_pump_planet_water_in_orbit_but_preserves_explicit_manual_exce
         .unwrap()
         .created;
     let project = created.projects[0];
-    let factory = created.factories[0];
+    let factory = created.single_factory().unwrap();
     runtime
         .dispatch(AppMessage::Settings {
             project,

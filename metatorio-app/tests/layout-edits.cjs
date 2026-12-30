@@ -140,7 +140,7 @@ function installLayoutEdits(host = globalThis) {
       project.factories = [{...project.factories[0], id:id+1, mechanics:[], targets:[], external_inputs:[], target_expressions:[]}];
       projects.push(project);
       created.projects = [id];
-      created.factories = [id+1];
+      created.scopes = [{factory:id+1}];
       return publish(project, true, project.factories);
     }
     if (!address?.action) return publish();

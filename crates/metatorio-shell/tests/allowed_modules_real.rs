@@ -133,7 +133,8 @@ async fn allowed_modules_filters_by_machine_and_recipe() {
     .await
     .unwrap()
     .created
-    .factories[0];
+    .single_factory()
+    .unwrap();
     let mechanic = dispatch(
         &host,
         AppMessage::edit(

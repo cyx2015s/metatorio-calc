@@ -11,6 +11,21 @@ pub(in crate::state) trait Key: Copy + Eq + Hash + Send + Sync + 'static {
     fn children(_: &World, _: Entity, _: &mut Vec<Entity>) {}
 }
 
+/// A scope key determines both the live flow columns and the frozen
+/// activity cache. Edits and subtree copies must agree on these types.
+pub(in crate::state) trait TableId: Key + From<u64> + Into<AnalysisScope> {
+    type Flow: crate::flow::FlowKey;
+    type Entry: Node<Id = MechanicId> + Clone + Send + Sync + 'static;
+}
+impl TableId for FactoryId {
+    type Flow = metatorio_core::DualVar;
+    type Entry = MechanicEntry;
+}
+impl TableId for UniverseId {
+    type Flow = metatorio_core::LocatedDualVar;
+    type Entry = crate::document::UniverseMechanicEntry;
+}
+
 impl Key for ProjectId {
     fn children(w: &World, id: Entity, out: &mut Vec<Entity>) {
         collect::<FactoryId>(w, id, out);

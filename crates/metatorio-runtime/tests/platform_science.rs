@@ -26,7 +26,7 @@ fn setup() -> (Runtime, ProjectId, FactoryId) {
         .unwrap()
         .created;
     let project = created.projects[0];
-    let factory = created.factories[0];
+    let factory = created.single_factory().unwrap();
     runtime
         .dispatch(AppMessage::Settings {
             project,

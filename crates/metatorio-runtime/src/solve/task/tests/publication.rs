@@ -232,8 +232,8 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
         let receipt = rt
             .dispatch(AppMessage::Project {
                 project: P,
-                action: ProjectAction::RemoveFactory {
-                    factory: FactoryId(4),
+                action: ProjectAction::RemoveScope {
+                    target: FactoryId(4).into(),
                 },
             })
             .unwrap();

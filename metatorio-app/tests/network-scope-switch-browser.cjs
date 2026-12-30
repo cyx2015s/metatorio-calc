@@ -21,7 +21,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
       const id=next++;
       const universe={id,name:a['add-universe'].name,mechanics:[],targets:[],external_inputs:[],target_expressions:[],strict_source:true,strict_sink:false};
       project.universes.push(universe);
-      created.universes=[id];
+      created.scopes=[{universe:id}];
       edits.publishChange(project,[universe]);
      }
      else if(args.message.scope==='edit' && a['add-mechanic']?.mechanic?.kind==='item-fuel'){

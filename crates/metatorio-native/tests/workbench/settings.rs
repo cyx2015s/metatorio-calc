@@ -758,22 +758,7 @@ fn offline_number_edit_preserves_value_and_never_rounds_an_invalid_input_to_zero
 #[test]
 fn removing_a_scope_keeps_the_input_visible_but_never_applies_it_to_the_surviving_scope() {
     let [factory, universe] = scopes();
-    for (removed, remaining, action) in [
-        (
-            factory,
-            universe,
-            ProjectAction::RemoveFactory {
-                factory: FactoryId(2),
-            },
-        ),
-        (
-            universe,
-            factory,
-            ProjectAction::RemoveUniverse {
-                universe: UniverseId(21),
-            },
-        ),
-    ] {
+    for (removed, remaining) in [(factory, universe), (universe, factory)] {
         let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
         let mut ui = opened(&runtime, removed);
         ui.click("候选机器数量");
@@ -782,7 +767,9 @@ fn removing_a_scope_keeps_the_input_visible_but_never_applies_it_to_the_survivin
         runtime
             .dispatch(AppMessage::Project {
                 project: removed.project,
-                action,
+                action: ProjectAction::RemoveScope {
+                    target: removed.target,
+                },
             })
             .unwrap();
         ui.view = View::capture(&runtime);

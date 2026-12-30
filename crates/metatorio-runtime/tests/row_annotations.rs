@@ -343,20 +343,24 @@ fn clone_relinks_within_the_copied_set_and_preserves_external_links() {
         let links = |x, y| note(vec![Some(x), Some(y), Some(external)]);
         s.set_row_annotation(&s.read_snapshot(), owner, Some(links(owner, sibling)))
             .unwrap();
-        let created = s
-            .dispatch(AppMessage::Project {
-                project: P,
-                action: match scope {
-                    AnalysisScope::Factory(factory) => ProjectAction::CloneFactory { factory },
-                    AnalysisScope::Universe(universe) => ProjectAction::CloneUniverse { universe },
-                },
-            })
-            .unwrap()
-            .created;
-        let copy: AnalysisScope = match scope {
-            AnalysisScope::Factory(_) => created.factories[0].into(),
-            AnalysisScope::Universe(_) => created.universes[0].into(),
+        let project = |action| AppMessage::Project { project: P, action };
+        let receipt = s
+            .dispatch(project(ProjectAction::CloneScope { target: scope }))
+            .unwrap();
+        let &[copy] = receipt.created.scopes.as_slice() else {
+            panic!("unexpected copy of {scope:?}: {:?}", receipt.created);
         };
+        assert_eq!(
+            receipt
+                .commands
+                .iter()
+                .filter(|c| matches!(c, RuntimeCommand::Recompute { .. }))
+                .collect::<Vec<_>>(),
+            [&RuntimeCommand::Recompute {
+                project: P,
+                target: copy
+            }]
+        );
         let inspect = |s: &RuntimeState| {
             let one = row(s, copy, 0);
             assert_eq!(read(s, one), Some(links(one, row(s, copy, 1))));
@@ -396,6 +400,34 @@ fn clone_relinks_within_the_copied_set_and_preserves_external_links() {
                 Some(row(&fork, other, 1))
             ]))
         );
+
+        // Both lists have a movable first entry with the same numeric ID.
+        s.dispatch(project(ProjectAction::CloneScope { target: other }))
+            .unwrap();
+        let order = |s: &RuntimeState| {
+            s.read_snapshot()
+                .scopes(P)
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        let mut expected = order(&s);
+        let index = expected.iter().position(|&key| key == scope).unwrap();
+        assert_eq!(expected[index + 1], copy);
+        expected.swap(index, index + 1);
+        s.dispatch(project(ProjectAction::ReorderScope {
+            target: scope,
+            position: 1,
+        }))
+        .unwrap();
+        assert_eq!(order(&s), expected);
+        assert_eq!(row(&s, other, 1), external);
+        let retained = inspect(&s);
+        s.dispatch(project(ProjectAction::RemoveScope { target: scope }))
+            .unwrap();
+        expected.remove(index + 1);
+        assert_eq!(order(&s), expected);
+        assert_eq!(row(&s, other, 1), external);
+        assert_eq!(read(&s, retained), Some(links(retained, row(&s, copy, 1))));
     }
 }
 

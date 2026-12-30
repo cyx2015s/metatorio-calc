@@ -517,7 +517,7 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
             .unwrap(),
     );
     assert_eq!(a["created"]["projects"].as_array().unwrap().len(), 1);
-    assert_eq!(a["created"]["factories"].as_array().unwrap().len(), 1);
+    assert_eq!(a["created"]["scopes"].as_array().unwrap().len(), 1);
     assert_eq!(a["created"], b["created"]);
     assert_eq!(b["idempotent_replay"], true);
     let runtime = mcp.host.state().runtime.lock().unwrap();
@@ -530,7 +530,7 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
     );
     assert_eq!(project.factories().len(), 1);
     let (id, factory) = project.factories().next().unwrap();
-    assert_eq!(id.0, a["created"]["factories"][0].as_u64().unwrap());
+    assert_eq!(id.0, a["created"]["scopes"][0]["factory"].as_u64().unwrap());
     assert!(factory.is_empty());
     assert_eq!(factory.target_count(), 0);
     assert_eq!(factory.external_input_count(), 0);

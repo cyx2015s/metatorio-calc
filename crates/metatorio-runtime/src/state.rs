@@ -549,9 +549,8 @@ impl Edit<'_> {
         match action {
             ApplicationAction::NewProject { name } => {
                 let (id, factory_id) = self.create_project(name, "新工厂".to_string(), active);
-                let mut outcome = Outcome::meta(id);
+                let mut outcome = Outcome::created_scope(id, factory_id.into());
                 outcome.created.project(id);
-                outcome.created.factory(factory_id);
                 Ok(outcome)
             }
             ApplicationAction::OpenProject { path } => {
@@ -641,7 +640,7 @@ impl Edit<'_> {
         project_id: ProjectId,
         action: ProjectAction,
     ) -> Result<Outcome, RuntimeError> {
-        self.world.owner(project_id, None)?;
+        let owner = self.world.owner(project_id, None)?;
 
         match action {
             ProjectAction::SetName { name } => {
@@ -650,54 +649,29 @@ impl Edit<'_> {
             }
             ProjectAction::AddFactory { name } => {
                 let factory_id = self.allocate_id();
-                let owner = self.world.owner(project_id, None)?;
                 self.new_factory(owner, factory_id, name);
-                let mut outcome = Outcome::solve(project_id, AnalysisScope::Factory(factory_id));
-                outcome.created.factory(factory_id);
-                Ok(outcome)
-            }
-            ProjectAction::CloneFactory { factory } => {
-                let clone_id = self.clone_factory(project_id, factory)?;
-                let mut outcome = Outcome::solve(project_id, AnalysisScope::Factory(clone_id));
-                outcome.created.factory(clone_id);
-                Ok(outcome)
-            }
-            ProjectAction::RemoveFactory { factory } => {
-                self.remove_scope(project_id, AnalysisScope::Factory(factory))?;
-                Ok(Outcome {
-                    removed_scope: true,
-                    ..Outcome::meta(project_id)
-                })
-            }
-            ProjectAction::ReorderFactory { factory, position } => {
-                let changed =
-                    self.reorder_scope(project_id, AnalysisScope::Factory(factory), position)?;
-                Ok(Outcome::meta_if(changed, project_id))
+                Ok(Outcome::created_scope(project_id, factory_id.into()))
             }
             ProjectAction::AddUniverse { name } => {
                 let universe_id = self.allocate_id();
-                let owner = self.world.owner(project_id, None)?;
                 self.new_universe(owner, universe_id, name);
-                let mut outcome = Outcome::meta(project_id);
-                outcome.created.universe(universe_id);
+                Ok(Outcome::created_scope(project_id, universe_id.into()))
+            }
+            ProjectAction::CloneScope { target } => {
+                let copy = self.clone_scope(project_id, target)?;
+                let mut outcome = Outcome::solve(project_id, copy);
+                outcome.created.scopes.push(copy);
                 Ok(outcome)
             }
-            ProjectAction::CloneUniverse { universe } => {
-                let clone_id = self.clone_universe(project_id, universe)?;
-                let mut outcome = Outcome::meta(project_id);
-                outcome.created.universe(clone_id);
-                Ok(outcome)
-            }
-            ProjectAction::RemoveUniverse { universe } => {
-                self.remove_scope(project_id, AnalysisScope::Universe(universe))?;
+            ProjectAction::RemoveScope { target } => {
+                self.remove_scope(project_id, target)?;
                 Ok(Outcome {
                     removed_scope: true,
                     ..Outcome::meta(project_id)
                 })
             }
-            ProjectAction::ReorderUniverse { universe, position } => {
-                let changed =
-                    self.reorder_scope(project_id, AnalysisScope::Universe(universe), position)?;
+            ProjectAction::ReorderScope { target, position } => {
+                let changed = self.reorder_scope(project_id, target, position)?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             ProjectAction::SetContext { context } => {
@@ -946,13 +920,10 @@ fn message_label(message: &AppMessage) -> &'static str {
         AppMessage::Project { action, .. } => match action {
             ProjectAction::SetName { .. } => "重命名项目",
             ProjectAction::AddFactory { .. } => "新建工厂",
-            ProjectAction::CloneFactory { .. } => "克隆工厂",
-            ProjectAction::RemoveFactory { .. } => "删除工厂",
-            ProjectAction::ReorderFactory { .. } => "重排工厂",
             ProjectAction::AddUniverse { .. } => "新建宇宙工厂",
-            ProjectAction::CloneUniverse { .. } => "克隆宇宙工厂",
-            ProjectAction::RemoveUniverse { .. } => "删除宇宙工厂",
-            ProjectAction::ReorderUniverse { .. } => "重排宇宙工厂",
+            ProjectAction::CloneScope { .. } => "克隆工厂",
+            ProjectAction::RemoveScope { .. } => "删除工厂",
+            ProjectAction::ReorderScope { .. } => "重排工厂",
             ProjectAction::SetContext { .. } => "切换项目原型",
         },
         AppMessage::Edit {
@@ -988,8 +959,7 @@ fn message_label(message: &AppMessage) -> &'static str {
 #[serde(default)]
 pub struct CreatedIds {
     pub projects: Vec<ProjectId>,
-    pub factories: Vec<FactoryId>,
-    pub universes: Vec<crate::id::UniverseId>,
+    pub scopes: Vec<AnalysisScope>,
     pub mechanics: Vec<MechanicId>,
     pub targets: Vec<TargetId>,
     pub target_expressions: Vec<TargetExpressionId>,
@@ -1000,8 +970,7 @@ pub struct CreatedIds {
 impl CreatedIds {
     pub fn is_empty(&self) -> bool {
         self.projects.is_empty()
-            && self.factories.is_empty()
-            && self.universes.is_empty()
+            && self.scopes.is_empty()
             && self.mechanics.is_empty()
             && self.targets.is_empty()
             && self.target_expressions.is_empty()
@@ -1013,12 +982,18 @@ impl CreatedIds {
         self.projects.push(id);
     }
 
-    fn factory(&mut self, id: FactoryId) {
-        self.factories.push(id);
+    pub fn single_factory(&self) -> Option<FactoryId> {
+        match self.scopes.as_slice() {
+            [AnalysisScope::Factory(id)] => Some(*id),
+            _ => None,
+        }
     }
 
-    fn universe(&mut self, id: crate::id::UniverseId) {
-        self.universes.push(id);
+    pub fn single_universe(&self) -> Option<crate::UniverseId> {
+        match self.scopes.as_slice() {
+            [AnalysisScope::Universe(id)] => Some(*id),
+            _ => None,
+        }
     }
 
     fn mechanic(&mut self, id: MechanicId) {
@@ -1182,6 +1157,14 @@ impl Outcome {
             changed: true,
             ..Self::default()
         }
+    }
+
+    // A new blank scope has no result to refresh. A clone, by contrast,
+    // inherits a complete model and the runtime schedules it on creation.
+    fn created_scope(project: ProjectId, scope: AnalysisScope) -> Self {
+        let mut outcome = Self::meta(project);
+        outcome.created.scopes.push(scope);
+        outcome
     }
 
     fn solve(project: ProjectId, scope: AnalysisScope) -> Self {
@@ -1623,7 +1606,7 @@ mod tests {
         assert_eq!(result.created.projects, vec![project]);
         assert_eq!(owner.factories().len(), 1);
         let (factory_id, factory) = owner.factories().next().unwrap();
-        assert_eq!(result.created.factories, vec![factory_id]);
+        assert_eq!(result.created.scopes, [AnalysisScope::Factory(factory_id)]);
         assert!(factory.is_empty());
         assert_eq!(factory.target_count(), 0);
         assert_eq!(factory.external_input_count(), 0);
@@ -2415,7 +2398,7 @@ mod tests {
                 },
             })
             .unwrap();
-        assert_eq!(outcome.created.factories.len(), 1);
+        assert!(outcome.created.single_factory().is_some());
     }
 
     #[test]
@@ -2849,7 +2832,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let universe = added.created.universes[0];
+        let universe = added.created.single_universe().unwrap();
 
         state
             .dispatch(AppMessage::Universe {

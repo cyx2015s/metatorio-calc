@@ -94,11 +94,12 @@ fn empty() -> (Runtime, [Scope; 2]) {
         })
         .unwrap()
         .created
-        .universes[0];
+        .single_universe()
+        .unwrap();
     (
         rt,
         [
-            Scope::new(project, new.factories[0]),
+            Scope::new(project, new.single_factory().unwrap()),
             Scope::new(project, universe),
         ],
     )

@@ -86,12 +86,11 @@ impl ProjectDraft {
         invalidate(w, factory, rev);
         inspectors.write(w, project, None, &Default::default());
         inspectors.write(w, factory, Some(project), &Default::default());
-        Contents::<MechanicEntry, DualVar>::rekey(w, factory, &mut edit.ids, rev);
+        rekey_scope::<FactoryId>(w, factory, &mut edit.ids, rev);
 
-        let mut out = Outcome::meta(project_key);
+        let mut out = Outcome::created_scope(project_key, factory_key.into());
         let ids = &mut out.created;
         ids.project(project_key);
-        ids.factory(factory_key);
         ids.mechanics = assigned(w, factory).collect();
         ids.targets = assigned(w, factory).collect();
         ids.external_inputs = assigned(w, factory).collect();

@@ -68,7 +68,8 @@ fn setup(
         json!({"scope":"project","action":{"project":p,"action":{"add-universe":{"name":"test"}}}}),
     )
     .created
-    .universes[0];
+    .single_universe()
+    .unwrap();
     let flow = json!({"Item":{"id":"plate","quality":"normal"}});
     if space_input {
         send(

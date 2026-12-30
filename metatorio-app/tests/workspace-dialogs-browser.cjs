@@ -71,7 +71,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5365) }, async (browser, 
         const add = action?.['add-factory'];
         const close = message.scope === 'application' && message.action['close-project'];
         if (add) {
-          created.factories = [7];
+          created.scopes = [{factory:7}];
           a.factories.push({ ...structuredClone(a.factories[0]), id: 7, name: add.name });
           // An unrelated addition can arrive before the next snapshot.
           a.factories.push({ ...structuredClone(a.factories[0]), id: 8, name: '同步添加' });
@@ -253,8 +253,9 @@ async function environmentControls(browser, url) {
         ...await invoke(command, args), revision: probe.revision, context_generations: [[1, probe.game]],
         solve_generations: window.__scopeVersions(doc, probe.revision),
       };
-      if (command === 'solve_scope' && 'universe' in args.target) {
-        probe.solves.push(args.target.universe);
+      if (command === 'solve_scope') {
+        probe.solves.push(args.target.universe ?? args.target.factory);
+        if (!('universe' in args.target)) return invoke(command, args);
         if (probe.solveFails) throw { code: 'no-solution', message: '旧工厂不可解' };
         return {session:'browser',scope:"universe",result:{
           project: 1, universe: args.target.universe, revision: probe.revision, report: { context_generation: probe.game },
@@ -277,14 +278,29 @@ async function environmentControls(browser, url) {
       if (probe.reject) throw Error('约束写入失败');
       if (args.message.scope === 'project') {
         const [key, options] = Object.entries(action)[0];
-        const table = {'add-factory':'factories', 'clone-factory':'factories',
-          'add-universe':'universes', 'clone-universe':'universes'}[key];
-        if (!table) throw Error('Unexpected project edit: ' + key);
-        const rows = project[table], id = probe.nextId++;
-        const source = rows.find(row => row.id === (options.factory ?? options.universe)) ?? rows[0];
+        const copy = key === 'clone-scope' && options.target;
+        const kind = copy ? Object.keys(copy)[0] : {'add-factory':'factory','add-universe':'universe'}[key];
+        const rows = {factory:project.factories, universe:project.universes}[kind];
+        if (!rows) throw Error('Unexpected project edit: ' + key);
+        const source = copy ? rows.find(row => row.id === copy[kind]) : rows[0];
+        if (!source) throw Error('Unknown source: ' + JSON.stringify(copy));
+        const id = probe.nextId++;
         rows.push({ ...structuredClone(source), id, name: options.name ?? '副本' + id });
-        const result = { revision: ++probe.revision, changed: true, created: { [table]: [id] },
+        const result = { revision: ++probe.revision, changed: true, created: { scopes: [{[kind]:id}] },
           commands: [], history: { can_undo: true, can_redo: false } };
+        // Exercise the real result subscriptions before the dialog can
+        // select the copy. Rust tests cover which edit schedules the job.
+        if (copy && !probe.delay) {
+          const receipt = {project:1, revision:probe.revision};
+          if (probe.failCopy) await window.__publishSolveError({
+            ...receipt, target:{[kind]:id}, context_generation:probe.game,
+            diagnostic:{code:'no-solution', message:'副本无可行解'},
+          });
+          else await window.__publishSolve({scope:kind, result:{
+            ...receipt, [kind]:id, report:{context_generation:probe.game},
+            status:{status:'solved', cost:42, mechanics:[], flows:[]},
+          }});
+        }
         if (probe.delay) {
           probe.delay = false;
           await new Promise(resolve => {
@@ -423,8 +439,8 @@ async function delayedCreations(page) {
   assert.equal(await page.evaluate(() => window.probe.solves.includes(20)), false, 'no ghost solve');
 
   for (const [kind, stale, wanted] of [
-    ['clone-factory', 'switch', [null, 2]],
-    ['clone-universe', 'aba', [2, null]],
+    ['copy-local', 'switch', [null, 2]],
+    ['copy-universe', 'aba', [2, null]],
     ['add-universe', 'switch', [null, 2]],
     ['add-factory', 'newer', [2, null]],
   ]) {
@@ -434,7 +450,7 @@ async function delayedCreations(page) {
       probe.delay = true;
       const op = kind === 'add-factory' ? r.addFactory('新工厂')
         : kind === 'add-universe' ? r.addUniverse('新宇宙')
-        : r.cloneFactory({ project: 1, factory: 2, kind: kind === 'clone-universe' ? 'universe' : undefined });
+        : r.cloneScope({ project: 1, factory: 2, kind: kind === 'copy-universe' ? 'universe' : undefined });
       if (stale !== 'newer') await r.selectUniverse(2);
       if (stale === 'aba') await r.selectFactory(2);
       probe.finish(stale);
@@ -448,14 +464,17 @@ async function delayedCreations(page) {
 
   const fresh = await page.evaluate(async () => {
     const p = window.probe, r = p.runtime;
-    await r.cloneFactory({ project: 1, factory: 3 });
-    const factory = r.selectedFactoryId;
+    await r.cloneScope({ project: 1, factory: 3 });
+    const factory = [r.selectedFactoryId, r.solve?.status.cost];
     await r.addUniverse('空宇宙');
     const empty = r.selectedUniverseId;
-    await r.cloneFactory({ project: 1, factory: 2, kind: 'universe' });
-    return [factory, empty, r.selectedUniverseId, p.solves.includes(empty), p.solves.includes(r.selectedUniverseId)];
+    p.failCopy = true;
+    await r.cloneScope({ project: 1, factory: 2, kind: 'universe' });
+    const universe = [r.selectedUniverseId, r.solve, r.solveError];
+    return {factory, empty, universe, duplicate:p.solves.filter(id=>id>=25)};
   });
-  assert.deepEqual(fresh, [25, 26, 27, false, true], 'only the populated clone requests an immediate solve');
+  assert.deepEqual(fresh, {factory:[25,42], empty:26, universe:[27,null,'副本无可行解'], duplicate:[]},
+    'the new tab retains early host answers and does not request a second solve');
   // A → U → U' must not forget A. The old scope's error must not be
   // shown for the newly created empty scope, even though it has no result.
   await page.evaluate(async () => {

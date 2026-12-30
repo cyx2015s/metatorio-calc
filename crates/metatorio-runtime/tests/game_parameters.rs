@@ -458,7 +458,7 @@ mod shifts {
             AppMessage::History(HistoryAction::Undo),
             AppMessage::Project {
                 project,
-                action: ProjectAction::RemoveFactory { factory },
+                action: ProjectAction::RemoveScope { target: scope },
             },
             AppMessage::Application(ApplicationAction::SaveProject { project }),
             AppMessage::edit(project, scope, ScopeAction::Solve(SolveAction::Recompute)),

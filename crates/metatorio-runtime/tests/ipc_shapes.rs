@@ -39,6 +39,11 @@ fn frontend_json_new_project_selects_the_project() {
     assert_eq!(result.revision, 1);
     let project = runtime.state().project_rows().next().unwrap();
     assert_eq!(result.created.projects, [project.id()]);
+    let (factory, _) = project.factories().next().unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap()["created"]["scopes"],
+        json!([{"factory":factory}])
+    );
     assert_eq!(project.name(), "Demo project");
 }
 
@@ -63,7 +68,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
         }),
     );
     let project = r.created.projects[0];
-    let default_factory = r.created.factories[0];
+    let default_factory = r.created.single_factory().unwrap();
     let owner = runtime.state().read_project(project).unwrap();
     assert_eq!(owner.factories().len(), 1);
     assert!(
@@ -84,12 +89,13 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             }
         }),
     );
-    let factory = r.created.factories[0];
+    let factory = r.created.single_factory().unwrap();
     assert_ne!(factory, default_factory);
-    assert!(r.commands.contains(&RuntimeCommand::Recompute {
-        project,
-        target: factory.into()
-    }));
+    assert!(
+        !r.commands
+            .iter()
+            .any(|cmd| matches!(cmd, RuntimeCommand::Recompute { .. }))
+    );
 
     // 3. Add recipe mechanic.
     let added = dispatch(
@@ -103,6 +109,10 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             }
         }),
     );
+    assert!(added.commands.contains(&RuntimeCommand::Recompute {
+        project,
+        target: factory.into()
+    }));
     let mechanic = added.created.mechanics[0];
     let scope = runtime
         .state()
@@ -378,7 +388,7 @@ fn frontend_json_external_price_shortcut_sets_explicit_prices() {
         json!({"scope":"application","action":{"new-project":{"name":"prices"}}}),
     );
     let project = added.created.projects[0];
-    let factory = added.created.factories[0];
+    let factory = added.created.single_factory().unwrap();
     let result = dispatch(
         &mut runtime,
         json!({
@@ -460,7 +470,7 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
         }),
     );
     let project = added.created.projects[0];
-    let factory = added.created.factories[0];
+    let factory = added.created.single_factory().unwrap();
     dispatch(
         &mut runtime,
         json!({

@@ -108,7 +108,7 @@ fn publishing_a_staged_graph_rekeys_only_that_graph_and_replays_once() {
     .unwrap();
     rt.dispatch(AppMessage::Project {
         project: P,
-        action: ProjectAction::CloneFactory { factory: F },
+        action: ProjectAction::CloneScope { target: F.into() },
     })
     .unwrap();
     let before = rt.state().read_snapshot();
@@ -116,7 +116,7 @@ fn publishing_a_staged_graph_rekeys_only_that_graph_and_replays_once() {
     assert_eq!(result.revision, before.revision() + 1);
     let ids = &result.created;
     let p = ids.projects[0];
-    let f = ids.factories[0];
+    let f = ids.single_factory().unwrap();
     assert_ne!(p, P);
     assert_ne!(f, F);
     assert_ne!(ids.target_expressions[0], TargetExpressionId(9876));
@@ -217,7 +217,9 @@ fn new_project_commands_cannot_escape_the_draft_or_schedule_host_work() {
     });
     reject(|project, factory| AppMessage::Project {
         project,
-        action: ProjectAction::CloneFactory { factory },
+        action: ProjectAction::CloneScope {
+            target: factory.into(),
+        },
     });
     reject(|project, _| AppMessage::Settings {
         project: ProjectId(project.0 + 1),

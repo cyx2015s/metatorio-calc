@@ -1051,8 +1051,7 @@ export type CreatedIds = CreatedIds_Serialize | CreatedIds_Deserialize;
 /**  一次 dispatch 新建的对象 id。空表示没有新建任何对象。 */
 export type CreatedIds_Deserialize = {
 	projects?: ProjectId[],
-	factories?: FactoryId[],
-	universes?: UniverseId[],
+	scopes?: AnalysisScope[],
 	mechanics?: MechanicId[],
 	targets?: TargetId[],
 	target_expressions?: TargetExpressionId[],
@@ -1063,8 +1062,7 @@ export type CreatedIds_Deserialize = {
 /**  一次 dispatch 新建的对象 id。空表示没有新建任何对象。 */
 export type CreatedIds_Serialize = {
 	projects: ProjectId[],
-	factories: FactoryId[],
-	universes: UniverseId[],
+	scopes: AnalysisScope[],
 	mechanics: MechanicId[],
 	targets: TargetId[],
 	target_expressions: TargetExpressionId[],
@@ -3943,56 +3941,42 @@ export type ProjectAction = ProjectAction_Serialize | ProjectAction_Deserialize;
 /**  项目身份、结构与原型上下文。字段值使用 [SettingAction]。 */
 export type ProjectAction_Deserialize = ({ "set-name": {
 	name: string,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never } | ({ "add-factory": {
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
 	name: string,
-} }) & { "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-factory": {
-	factory: FactoryId,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-factory": {
-	factory: FactoryId,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-factory": {
-	factory: FactoryId,
-	position: number,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "add-universe": {
+} }) & { "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "add-universe": {
 	name: string,
-} }) & { "add-factory"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-universe": {
-	universe: UniverseId,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-universe": {
-	universe: UniverseId,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-universe": {
-	universe: UniverseId,
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
+	target: AnalysisScope,
+} }) & { "add-factory"?: never; "add-universe"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
+	target: AnalysisScope,
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
+	target: AnalysisScope,
 	position: number,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "set-context"?: never; "set-name"?: never } |
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
 	context: string | null,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-name"?: never };
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
 
 /**  项目身份、结构与原型上下文。字段值使用 [SettingAction]。 */
 export type ProjectAction_Serialize = ({ "set-name": {
 	name: string,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never } | ({ "add-factory": {
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never } | ({ "add-factory": {
 	name: string,
-} }) & { "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-factory": {
-	factory: FactoryId,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-factory": {
-	factory: FactoryId,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-factory": {
-	factory: FactoryId,
-	position: number,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "add-universe": {
+} }) & { "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "add-universe": {
 	name: string,
-} }) & { "add-factory"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-universe": {
-	universe: UniverseId,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-universe": {
-	universe: UniverseId,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-universe": {
-	universe: UniverseId,
+} }) & { "add-factory"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "clone-scope": {
+	target: AnalysisScope,
+} }) & { "add-factory"?: never; "add-universe"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "remove-scope": {
+	target: AnalysisScope,
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "reorder-scope"?: never; "set-context"?: never; "set-name"?: never } | ({ "reorder-scope": {
+	target: AnalysisScope,
 	position: number,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "set-context"?: never; "set-name"?: never } |
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "set-context"?: never; "set-name"?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
 	context: string | null,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-name"?: never };
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-scope"?: never; "remove-scope"?: never; "reorder-scope"?: never; "set-name"?: never };
 
 export type ProjectContent<F, U> = ProjectContent_Serialize<F, U> | ProjectContent_Deserialize<F, U>;
 

@@ -4543,7 +4543,7 @@ mod tests {
                         action: SettingAction::replace::<fields::AllAccessible>(true),
                     })
                     .unwrap();
-                let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.universes[0];
+                let universe=runtime.dispatch(serde_json::from_value(serde_json::json!({"scope":"project","action":{"project":project,"action":{"add-universe":{"name":"test"}}}})).unwrap()).unwrap().created.single_universe().unwrap();
                 let target = if universe_mode {
                     AnalysisScope::Universe(universe)
                 } else {

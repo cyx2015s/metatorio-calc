@@ -207,40 +207,37 @@ impl Edit<'_> {
         project
     }
 
-    fn new_scope<K: Key>(&mut self, parent: Entity, key: K, title: String) -> Entity {
+    fn new_scope<K: TableId>(&mut self, parent: Entity, key: K, title: String) -> Entity {
         let w = &mut self.world.w;
         let id = spawn_key(w, parent, key, self.rev);
         w.insert(id, Title(title));
         w.insert(id, Constraints::default());
         link::<K>(w, parent, id, None);
-        self.touch(parent);
-        id
-    }
-
-    pub(in crate::state) fn new_factory(&mut self, parent: Entity, key: FactoryId, name: String) {
-        let id = self.new_scope(parent, key, non_empty(name, "Unnamed factory"));
-        let rev = self.rev;
-        let w = &mut self.world.w;
-        w.insert(
-            id,
-            crate::FactoryEnvironment {
-                planet: Some("nauvis".into()),
-                ..Default::default()
-            },
-        );
-        finish_scope::<MechanicEntry>(w, id, parent, rev, &Default::default(), &Default::default());
-    }
-
-    pub(in crate::state) fn new_universe(&mut self, parent: Entity, key: UniverseId, name: String) {
-        let id = self.new_scope(parent, key, non_empty(name, "Unnamed universe"));
-        finish_scope::<UniverseMechanicEntry>(
-            &mut self.world.w,
+        finish_scope::<K::Entry>(
+            w,
             id,
             parent,
             self.rev,
             &Default::default(),
             &Default::default(),
         );
+        self.touch(parent);
+        id
+    }
+
+    pub(in crate::state) fn new_factory(&mut self, parent: Entity, key: FactoryId, name: String) {
+        let id = self.new_scope(parent, key, non_empty(name, "Unnamed factory"));
+        self.world.w.insert(
+            id,
+            crate::FactoryEnvironment {
+                planet: Some("nauvis".into()),
+                ..Default::default()
+            },
+        );
+    }
+
+    pub(in crate::state) fn new_universe(&mut self, parent: Entity, key: UniverseId, name: String) {
+        self.new_scope(parent, key, non_empty(name, "Unnamed universe"));
     }
 }
 
@@ -278,25 +275,25 @@ impl<
         install(w, id, self.target_expressions, rev);
         finish_scope::<M>(w, id, parent, rev, self.overrides, self.inspectors);
     }
+}
 
-    /// Reissue file IDs in legacy allocation order after duplicating a
-    /// subtree. The World has already rebound all entity references and
-    /// copied every extension column. Only file IDs and caches remain.
-    fn rekey(w: &mut World, id: Entity, ids: &mut ids::IdSpace, rev: u64) {
-        rekey_table::<TargetId>(w, id, ids, rev, |w, e, key, _| {
-            w.get_mut::<FlowTarget<F>>(e).unwrap().id = key;
+/// Reissue file IDs in legacy allocation order after duplicating a
+/// subtree. The World has already rebound all entity references and
+/// copied every extension column. Only file IDs and caches remain.
+fn rekey_scope<S: TableId>(w: &mut World, id: Entity, ids: &mut ids::IdSpace, rev: u64) {
+    rekey_table::<TargetId>(w, id, ids, rev, |w, e, key, _| {
+        w.get_mut::<FlowTarget<S::Flow>>(e).unwrap().id = key;
+    });
+    rekey_table::<TargetExpressionId>(w, id, ids, rev, |w, e, _, ids| {
+        rekey_table::<TargetTermId>(w, e, ids, rev, |w, t, key, _| {
+            w.get_mut::<TargetTerm<S::Flow>>(t).unwrap().id = key;
         });
-        rekey_table::<TargetExpressionId>(w, id, ids, rev, |w, e, _, ids| {
-            rekey_table::<TargetTermId>(w, e, ids, rev, |w, t, key, _| {
-                w.get_mut::<TargetTerm<F>>(t).unwrap().id = key;
-            });
-        });
-        rekey_table::<ExternalInputId>(w, id, ids, rev, |w, e, key, _| {
-            w.get_mut::<ExternalInput<F>>(e).unwrap().id = key;
-        });
-        rekey_table::<MechanicId>(w, id, ids, rev, |_, _, _, _| {});
-        w.insert(id, FrozenRows::<M>::default());
-    }
+    });
+    rekey_table::<ExternalInputId>(w, id, ids, rev, |w, e, key, _| {
+        w.get_mut::<ExternalInput<S::Flow>>(e).unwrap().id = key;
+    });
+    rekey_table::<MechanicId>(w, id, ids, rev, |_, _, _, _| {});
+    w.insert(id, FrozenRows::<S::Entry>::default());
 }
 
 fn rekey_table<K: Key + From<u64>>(
@@ -317,15 +314,23 @@ fn rekey_table<K: Key + From<u64>>(
 }
 
 impl Edit<'_> {
-    fn duplicate_scope<T: Key>(
+    pub(in crate::state) fn clone_scope(
         &mut self,
         p: ProjectId,
-        s: AnalysisScope,
-    ) -> Result<(T, Entity), RuntimeError>
-    where
-        T: From<u64>,
-    {
-        let source = self.world.owner(p, Some(s))?;
+        scope: AnalysisScope,
+    ) -> Result<AnalysisScope, RuntimeError> {
+        match scope {
+            AnalysisScope::Factory(key) => self.duplicate_scope(p, key),
+            AnalysisScope::Universe(key) => self.duplicate_scope(p, key),
+        }
+    }
+
+    fn duplicate_scope<T: TableId>(
+        &mut self,
+        p: ProjectId,
+        from: T,
+    ) -> Result<AnalysisScope, RuntimeError> {
+        let source = self.world.owner(p, Some(from.into()))?;
         let w = &mut self.world.w;
         let mut group = vec![source];
         T::children(w, source, &mut group);
@@ -337,33 +342,9 @@ impl Edit<'_> {
         w.get_mut::<Title>(id).unwrap().0.push_str(" copy");
         invalidate(w, id, self.rev);
         link::<T>(w, project, id, None);
+        rekey_scope::<T>(w, id, &mut self.ids, self.rev);
         self.touch(project);
-        Ok((key, id))
-    }
-
-    pub(in crate::state) fn clone_factory(
-        &mut self,
-        p: ProjectId,
-        f: FactoryId,
-    ) -> Result<FactoryId, RuntimeError> {
-        let (key, id) = self.duplicate_scope::<FactoryId>(p, AnalysisScope::Factory(f))?;
-        Contents::<MechanicEntry, DualVar>::rekey(&mut self.world.w, id, &mut self.ids, self.rev);
-        Ok(key)
-    }
-
-    pub(in crate::state) fn clone_universe(
-        &mut self,
-        p: ProjectId,
-        u: UniverseId,
-    ) -> Result<UniverseId, RuntimeError> {
-        let (key, id) = self.duplicate_scope::<UniverseId>(p, AnalysisScope::Universe(u))?;
-        Contents::<UniverseMechanicEntry, LocatedDualVar>::rekey(
-            &mut self.world.w,
-            id,
-            &mut self.ids,
-            self.rev,
-        );
-        Ok(key)
+        Ok(key.into())
     }
 }
 

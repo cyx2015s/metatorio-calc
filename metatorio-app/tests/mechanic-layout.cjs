@@ -142,6 +142,9 @@ async function seed(page, count, withHeat = false) {
    async invoke(command,args={}) {
     calls.push({command,args});
     if(command==='plugin:event|listen') {
+     if(args.event==='solve-error') {
+      window.__publishSolveError = error=>callbacks.get(args.handler)?.({payload:{session:'browser',...error}});
+     }
      if(args.event==='solve-result') {
       window.__publishSolve = scoped=>callbacks.get(args.handler)?.({payload:{session:'browser',...scoped}});
       setTimeout(()=>window.__publishSolve({scope:'factory',result:{revision:0,project:1,factory:2,status:{status: 'solved', cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,fuel_draws:[]})),flows:[]}}}),100);

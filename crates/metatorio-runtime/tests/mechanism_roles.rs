@@ -348,7 +348,7 @@ fn new_factories_are_empty_and_explicit_drafts_round_trip_all_roles() {
             },
         })
         .unwrap();
-    let factory = receipt.created.factories[0];
+    let factory = receipt.created.single_factory().unwrap();
     let target = AnalysisScope::Factory(factory);
     assert!(receipt.created.mechanics.is_empty());
     assert!(state.read_scope(PROJECT, target).unwrap().is_empty());

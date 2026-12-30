@@ -96,7 +96,6 @@ import type {
   ProductivityView,
   ProjectId,
   ProjectDocument,
-  ProjectAction,
   SettingAction,
   SolveResult,
   RuntimeDiagnostic,
@@ -215,9 +214,13 @@ class RuntimeStore {
   private dirtyProjects = $state.raw<ReadonlySet<ProjectId>>(new Set());
   // The scope identity selects one cache entry for every consumer. A tab
   // change does not copy the result out of the cache or retire another tab's job.
-  private readonly solveCache = new SvelteMap<string, SolveResult | UniverseSolveResult>();
-  readonly solve = $derived(this.solveCache.get(this.selectedPlanKey) ?? null);
-  solveDiagnostic = $state<RuntimeDiagnostic | null>(null);
+  private readonly solveCache = new SvelteMap<string, {
+    project: ProjectId;
+    solution?: SolveResult | UniverseSolveResult;
+    diagnostic?: RuntimeDiagnostic;
+  }>();
+  readonly solve = $derived(this.solveCache.get(this.selectedPlanKey)?.solution ?? null);
+  readonly solveDiagnostic = $derived(this.solveCache.get(this.selectedPlanKey)?.diagnostic ?? null);
   readonly solveError = $derived(this.solveDiagnostic?.message ?? null);
   private contextGenerations = new Map<ProjectId, number>();
   private refreshGeneration = 0;
@@ -392,7 +395,7 @@ class RuntimeStore {
       if (!this.liveSolve(key, error.project, error.revision, error.context_generation)) return;
       const token = this.requests.get(key);
       if (token) token.notified = true;
-      if (key === this.selectedPlanKey) this.solveDiagnostic = diagnosticFrom(error.diagnostic);
+      this.setSolveDiagnostic(key, error.project, diagnosticFrom(error.diagnostic));
     }));
     onContextsChanged(() => {
       // An unrelated game can be activated while an editor is pinned.
@@ -582,8 +585,6 @@ class RuntimeStore {
     }
     const projectChanged = this.pruneSelection();
     const selectionChanged = projectChanged || previousKey !== this.selectedPlanKey;
-    if (selectionChanged || before.get(previousKey) !== versions.get(previousKey))
-      this.solveDiagnostic = null;
     if (beforeReads) {
       const afterReads = this.settingsReadKeys();
       if (beforeReads.domain !== afterReads.domain || beforeReads.editor !== afterReads.editor) {
@@ -792,8 +793,15 @@ class RuntimeStore {
     if (value.session !== this.session || !this.liveSolve(key, result.project, result.revision, result.report?.context_generation)) return;
     const token = this.requests.get(key);
     if (token) token.notified = true;
-    this.solveCache.set(key, result);
-    if (key === this.selectedPlanKey) this.solveDiagnostic = null;
+    this.solveCache.set(key, { project: result.project, solution: result });
+  }
+
+  // Stamped errors are just as scope-specific as solutions. In particular
+  // a background solve can finish before a new tab is selected.
+  private setSolveDiagnostic(key: string, project: ProjectId, diagnostic?: RuntimeDiagnostic) {
+    const cached = this.solveCache.get(key);
+    if (diagnostic || cached?.diagnostic)
+      this.solveCache.set(key, { project, solution: cached?.solution, diagnostic });
   }
 
   private updateGameVersions(next: Map<ProjectId, number>, newSession: boolean): void {
@@ -821,7 +829,6 @@ class RuntimeStore {
         }
       }
       if (this.selectedProjectId !== project) continue;
-      this.solveDiagnostic = null;
       this.accessibility = null;
       this.accessibilityGeneration++;
       this.clearMechanicFlowCache();
@@ -1328,11 +1335,11 @@ class RuntimeStore {
     }, expected);
   }
 
-  cloneFactory({ project, factory, kind }: MechanicScope, expected?: EditGuard): Promise<void> {
-    const action: ProjectAction = kind === "universe"
-      ? { "clone-universe": { universe: factory } }
-      : { "clone-factory": { factory } };
-    return this.createAndSelect({ scope: "project", action: { project, action } }, expected);
+  cloneScope(scope: MechanicScope, expected?: EditGuard): Promise<void> {
+    return this.createAndSelect({
+      scope: "project",
+      action: { project: scope.project, action: { "clone-scope": { target: scopeTarget(scope) } } },
+    }, expected);
   }
 
   private async createAndSelect(
@@ -1348,23 +1355,13 @@ class RuntimeStore {
       if (this.document?.projects.some(p => p.id === id)) await this.selectProject(id);
       return;
     }
-    const { project, action } = message.action;
-    if (project !== owner.project) return;
-    if ("add-factory" in action || "clone-factory" in action) {
-      const id = result.created.factories[0];
-      if (this.selectedProject?.factories.some(f => f.id === id)) await this.selectFactory(id);
-      return;
-    }
-    // Only a populated clone needs an immediate solve.
-    this.openUniverse(result.created.universes[0], "clone-universe" in action);
-  }
-
-  async removeUniverse(universe: UniverseId, expected?: EditGuard): Promise<void> {
-    const project = expected?.project ?? this.requireProject();
-    await this.send({
-      scope: "project",
-      action: { project, action: { "remove-universe": { universe } } },
-    }, expected);
+    if (message.action.project !== owner.project) return;
+    const [copy] = result.created.scopes;
+    // The edit schedules a cloned model in the host. Results can arrive
+    // on either side of this receipt. Blank scopes have no solve to restore.
+    if (!copy || !scopeDocument(this.projectDefaults, copy)) return;
+    if (copy.universe != null) this.openUniverse(copy.universe, false);
+    else this.openFactory(copy.factory, false);
   }
 
   async selectUniverse(universe: UniverseId | null): Promise<void> {
@@ -1382,12 +1379,11 @@ class RuntimeStore {
     if (solveIfMissing) this.restoreSolveForSelection();
   }
 
-  async removeFactory({ project, factory, kind }: MechanicScope, expected?: EditGuard): Promise<void> {
-    if (project !== this.selectedProjectId) return;
-    if (kind === "universe") return this.removeUniverse(factory, expected);
+  async removeScope(scope: MechanicScope, expected?: EditGuard): Promise<void> {
+    if (scope.project !== this.selectedProjectId) return;
     await this.send({
       scope: "project",
-      action: { project, action: { "remove-factory": { factory } } },
+      action: { project: scope.project, action: { "remove-scope": { target: scopeTarget(scope) } } },
     }, expected);
   }
 
@@ -1412,6 +1408,10 @@ class RuntimeStore {
   }
 
   async selectFactory(factory: FactoryId | null): Promise<void> {
+    this.openFactory(factory, true);
+  }
+
+  private openFactory(factory: FactoryId | null, solveIfMissing: boolean): void {
     const factories = this.selectedProject?.factories ?? [];
     const next = factories.find((entry) => entry.id === factory) ?? factories[0];
     const changed = this.selectedFactoryId !== (next?.id ?? null);
@@ -1421,7 +1421,7 @@ class RuntimeStore {
     this.selectedUniverseId = null;
     this.selectedMechanic = null;
     this.selectionChanged();
-    this.restoreSolveForSelection();
+    if (solveIfMissing) this.restoreSolveForSelection();
     if (changed) this.refreshImplicitSources().catch(() => {});
   }
 
@@ -1443,7 +1443,6 @@ class RuntimeStore {
   }
 
   private selectionChanged(projectChanged = false) {
-    this.solveDiagnostic = null;
     this.accessibility = null;
     this.accessibilityGeneration++;
     if (projectChanged || this.editLocally) this.reloadEditorReads();
@@ -1797,7 +1796,7 @@ class RuntimeStore {
     const token = {project, notified:false};
     const pending = () => this.requests.get(key) === token && !token.notified;
     this.requests.set(key,token);
-    if (key === this.selectedPlanKey) this.solveDiagnostic = null;
+    this.setSolveDiagnostic(key, project);
     try {
       const result = await run();
       if (!result || !pending()) return;
@@ -1817,7 +1816,7 @@ class RuntimeStore {
       const current = this.requests.get(key) === token && version && this.signatures.get(key) === version &&
         game === this.contextGenerations.get(project);
       if (current && !token.notified && key === this.selectedPlanKey && this.selectedTarget === selection)
-        this.solveDiagnostic = diagnosticFrom(error);
+        this.setSolveDiagnostic(key, project, diagnosticFrom(error));
       throw error;
     } finally {
       if (this.requests.get(key) === token) this.requests.delete(key);

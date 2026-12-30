@@ -306,8 +306,9 @@ fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
     // A caller sending either the direct or the old nested shape must fail.
     for command in [
         json!({"set-context":{"context":null}}),
-        json!({"remove-factory":{"factory":3}}),
+        json!({"remove-scope":{"target":B}}),
     ] {
+        serde_json::from_value::<ProjectAction>(command.clone()).unwrap();
         for action in [command.clone(), json!({"set":command})] {
             let wire = json!({"scope":"settings","action":{
                 "project":P,"target":A,"action":action

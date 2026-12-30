@@ -118,7 +118,7 @@
       confirmLabel: "删除",
       danger: true,
       expected: tab.expected,
-      action: () => void runtime.removeFactory(tab.scope, tab.expected).catch(() => {}),
+      action: () => void runtime.removeScope(tab.scope, tab.expected).catch(() => {}),
     });
   }
   let factorySpace = $state(0);
@@ -412,7 +412,7 @@
                 {@const noun = tab.scope.kind === "universe" ? "宇宙工厂" : "工厂"}
                 <div class="menu-label" title={tab.name}>{tab.name}</div>
                 <button onclick={() => { closeMenus(); onRenameFactory(tab); }}>重命名{noun}…</button>
-                <button onclick={() => { closeMenus(); runtime.cloneFactory(tab.scope, tab.expected).catch(() => {}); }}>克隆{noun}</button>
+                <button onclick={() => { closeMenus(); runtime.cloneScope(tab.scope, tab.expected).catch(() => {}); }}>克隆{noun}</button>
                 <button class="danger" onclick={() => confirmRemove(tab)}>删除{noun}…</button>
               {/if}
             </div>

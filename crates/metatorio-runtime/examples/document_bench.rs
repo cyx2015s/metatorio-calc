@@ -566,7 +566,7 @@ fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
             "row" => list(MechanicListAction::Remove { mechanic: row }),
             "factory" => AppMessage::Project {
                 project: P,
-                action: ProjectAction::RemoveFactory { factory: F },
+                action: ProjectAction::RemoveScope { target: F.into() },
             },
             _ => temperature(row, 400),
         };

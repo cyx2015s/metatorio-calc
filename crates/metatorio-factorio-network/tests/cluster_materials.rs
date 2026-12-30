@@ -876,7 +876,7 @@ fn a_tiled_processor_still_receives_the_real_intake_shipment() {
         }))
         .unwrap()
         .created;
-    let (project, factory) = (new.projects[0], new.factories[0]);
+    let (project, factory) = (new.projects[0], new.single_factory().unwrap());
     let add = |action| AppMessage::Factory {
         project,
         factory,

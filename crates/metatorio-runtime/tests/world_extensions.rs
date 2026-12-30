@@ -143,7 +143,7 @@ fn session_history_omits_focus_but_document_removals_keep_the_affected_project()
         },
         AppMessage::Project {
             project: P,
-            action: ProjectAction::RemoveFactory { factory: F },
+            action: ProjectAction::RemoveScope { target: F.into() },
         },
         AppMessage::Application(ApplicationAction::CloseProject {
             project: P,
@@ -294,7 +294,7 @@ fn restoring_a_deleted_subtree_rebinds_extension_links_in_every_snapshot() {
         let (p, first_f, first_m) = entities(s);
         s.dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::RemoveFactory { factory: F },
+            action: ProjectAction::RemoveScope { target: F.into() },
         })
         .unwrap();
         assert!(!s.world().contains(first_m));
@@ -397,11 +397,12 @@ fn old_display_flags_and_migrated_preferences_do_not_enter_frozen_environments()
     let copy = s
         .dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::CloneFactory { factory: F },
+            action: ProjectAction::CloneScope { target: F.into() },
         })
         .unwrap()
         .created
-        .factories[0];
+        .single_factory()
+        .unwrap();
     check(&s, copy);
     s.undo().unwrap();
     check(&s, F);
@@ -542,10 +543,10 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
     let receipt = s
         .dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::CloneFactory { factory: F },
+            action: ProjectAction::CloneScope { target: F.into() },
         })
         .unwrap();
-    let cloned = receipt.created.factories[0];
+    let cloned = receipt.created.single_factory().unwrap();
     let inspect = |s: &RuntimeState| {
         let view = s.read_scope(P, AnalysisScope::Factory(cloned)).unwrap();
         assert_eq!(view.name(), "Solar copy");
@@ -596,13 +597,14 @@ fn duplicating_subtrees_rekeys_files_and_remaps_only_internal_pins() {
     let cloned = s
         .dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::CloneUniverse {
-                universe: UniverseId(8),
+            action: ProjectAction::CloneScope {
+                target: UniverseId(8).into(),
             },
         })
         .unwrap()
         .created
-        .universes[0];
+        .single_universe()
+        .unwrap();
     let scope = s.scope_entity(P, AnalysisScope::Universe(cloned)).unwrap();
     let row = s
         .read_scope(P, AnalysisScope::Universe(cloned))

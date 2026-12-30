@@ -404,24 +404,16 @@ fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, ad
 
 #[test]
 fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_plans() {
-    for universe in [false, true] {
+    for target in [Scope::Factory(FactoryId(5)), Scope::Universe(UniverseId(5))] {
         for online in [false, true] {
-            let mut r = implicit_runtime(universe, false);
+            let mut r = implicit_runtime(matches!(target, Scope::Universe(_)), false);
             let original = r.state().read_snapshot();
             if online {
                 r.install_context("game".into(), game()).unwrap();
             }
             let remove = AppMessage::Project {
                 project: P,
-                action: if universe {
-                    ProjectAction::RemoveUniverse {
-                        universe: UniverseId(5),
-                    }
-                } else {
-                    ProjectAction::RemoveFactory {
-                        factory: FactoryId(5),
-                    }
-                },
+                action: ProjectAction::RemoveScope { target },
             };
             let receipt = r.dispatch(remove.clone()).unwrap();
             if !online {
@@ -482,8 +474,8 @@ fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
     for action in [
         AppMessage::Project {
             project: P,
-            action: ProjectAction::RemoveUniverse {
-                universe: UniverseId(5),
+            action: ProjectAction::RemoveScope {
+                target: UniverseId(5).into(),
             },
         },
         AppMessage::History(HistoryAction::Undo),
@@ -879,8 +871,8 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
     let deletion = r
         .dispatch(AppMessage::Project {
             project: P,
-            action: ProjectAction::RemoveUniverse {
-                universe: UniverseId(5),
+            action: ProjectAction::RemoveScope {
+                target: UniverseId(5).into(),
             },
         })
         .unwrap();

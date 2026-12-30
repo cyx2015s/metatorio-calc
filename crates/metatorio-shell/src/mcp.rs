@@ -312,7 +312,7 @@ impl MetatorioMcp {
         （项目 / 工厂 / 机制 / 求解），返回新的 revision。这是**万能逃生通道**，任何\
         规划动作都能用它完成。  \
         返回里 `created` 是本次调用新建对象的 id。两类工厂的求解结果均见 `solve`，按 limit、offset 分页。`errors` 非空时 `isError` 为真。  \
-        `new-project` 同时创建一个默认空工厂，id 分别位于 `created.projects` 与 `created.factories`。  \
+        `new-project` 同时创建一个默认空工厂，id 分别位于 `created.projects` 与 `created.scopes`。  \
         用 scope=settings 修改默认值或规划偏好，target 传 null 表示项目默认值，传工厂地址表示本地覆盖。  \
         **所有流量都是「每秒」**。项目或工厂的 time_scale 只影响界面显示。  \
         传 `request_id` 让重试幂等（同一个 id 只应用一次，重复调用回放上次的载荷）。  \
@@ -696,7 +696,10 @@ impl MetatorioMcp {
         })
         .map_err(|error| McpError::invalid_params(error, None))?;
         let project = guard.project;
-        let factory = published.created.factories[0];
+        let factory = published
+            .created
+            .single_factory()
+            .expect("published planning factory");
         let created_targets = published.created.targets;
         let created_inputs = published.created.external_inputs;
         let status = "running";

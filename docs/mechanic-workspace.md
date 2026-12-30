@@ -65,7 +65,7 @@
 
 项目与工厂选择由前端维护：刷新时保留仍然有效的选择，缺失或被删除时回退到当前列表的第一项，仅在列表为空时保留空选择。切换项目会选择该项目的第一个工厂，重复点击当前项目则保留其有效工厂选择。导入、新建、撤销/重做与 MCP 外部修改同样遵循这个规则。
 
-`new-project` 在同一次编辑中创建项目和默认空工厂；`dispatch.created.projects`、`dispatch.created.factories` 分别返回其 ID，撤销/重做会同时移除/恢复两者。默认工厂采用现有空工厂设置（Nauvis、无机制与目标）。`auto_plan` 的接口不变，仍只保留其配置后的一个规划工厂。
+`new-project` 在同一次编辑中创建项目和默认空工厂；`dispatch.created.projects` 返回项目 ID，`dispatch.created.scopes` 返回带类型的工厂地址，撤销和重做会同时移除或恢复两者。默认工厂采用现有空工厂设置（Nauvis、无机制与目标）。`auto_plan` 只保留配置后的一个规划工厂。新建空工厂只触发保存。普通工厂和宇宙工厂用同一套 `clone-scope`、`reorder-scope`、`remove-scope` 项目操作。复制后由宿主调度副本求解，切换标签时按工程和工厂地址读取结果或诊断。
 
 ```sh
 cd metatorio-app
