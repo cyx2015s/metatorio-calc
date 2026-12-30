@@ -3556,6 +3556,7 @@ dependencies = [
  "indexmap 2.14.2",
  "metatorio-data",
  "metatorio-json",
+ "metatorio-reachability",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -3599,6 +3600,7 @@ dependencies = [
  "metatorio-json",
  "metatorio-network",
  "metatorio-production",
+ "metatorio-reachability",
  "metatorio-solver",
  "metatorio-tasks",
  "schemars 1.2.3",
@@ -3919,6 +3921,14 @@ dependencies = [
  "metatorio-tasks",
  "serde",
  "specta",
+]
+
+[[package]]
+name = "metatorio-reachability"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "indexmap 2.14.2",
 ]
 
 [[package]]

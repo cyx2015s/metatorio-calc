@@ -7,6 +7,7 @@ edition = "2024"
 specta = ["dep:specta", "metatorio-data/specta"]
 
 [dependencies]
+metatorio-reachability.workspace = true
 specta = { workspace = true, optional = true }
 ahash = "0.8"
 indexmap = "2"

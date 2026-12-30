@@ -289,3 +289,65 @@ fn sparse_changes_round_trip_and_schema_advertises_only_valid_clears() {
         assert!(prop.get("default").is_none());
     }
 }
+
+#[test]
+fn explicit_grants_propagate_into_equipment_without_researching_prerequisites() {
+    // Same numeric IDs across items, methods and research. Two independent
+    // grants can enable construction, but one completed grant has a
+    // prerequisite whose *other* effects are deliberately not authorized.
+    let recipes = [(1, 2), (2, 3)].map(|(id, item)| {
+        json!({"id":id,"name":format!("Make {id}"),
+            "department":"smelt","ticks":60,"non_productive":false,
+            "inputs":[{"item":1,"units":1}],"outputs":[{"item":item,"units":1}]})
+    });
+    let technologies = [1, 2, 3].map(|id| {
+        json!({"id":id,"name":format!("Tech {id}"),"published":true,
+            "hidden":false,"obsolete":false,"level":1,"max_level":1,
+            "prerequisites":if id==2 {vec![1]}else{vec![]},"implicit":[],"discovery_items":[],
+            "unlocks":[if id==1 {1}else{2}]})
+    });
+    let data = serde_json::to_vec(&json!({
+        "format":metatorio_dsp::catalog::FORMAT,
+        "items": (1..=4).map(|id|json!({"id":id,"name":format!("P{id}"),"stack":1,"fluid":false,"productive":false})).collect::<Vec<_>>(),
+        "equipment":[{"item":3,"power":{"work_j_per_tick":1000,"idle_j_per_tick":0}},
+                     {"item":4,"power":{"work_j_per_tick":1000,"idle_j_per_tick":0}}],
+        "fractionation":[],"veins":[],
+        "recipes":recipes,"technologies":technologies
+    })).unwrap();
+    let games = App::new()
+        .add(metatorio_dsp::install)
+        .try_finish(Games::assemble)
+        .unwrap();
+    let session = games
+        .open(
+            "dsp",
+            Source {
+                document: r#"{"targets":[{"item":2,"per_second":1}],"rules":{"exclude":[2]}}"#,
+                data: Some(&data),
+            },
+            "{}",
+        )
+        .unwrap();
+    let access = |s: &Session| {
+        let c = s.read::<metatorio_dsp::Document>().unwrap().context();
+        assert!(!c.permits_process(2));
+        assert!(!c.researched(9999));
+        [
+            c.researched(1),
+            c.researched(2),
+            c.equipment_unlocked(3),
+            c.equipment_unlocked(4),
+        ]
+    };
+    for mask in 0..8 {
+        let ids = (1..=3)
+            .filter(|&id| mask & (1 << (id - 1)) != 0)
+            .collect::<Vec<i32>>();
+        let draft = patch(&session, json!({"rules":{"researched":ids}}));
+        assert_eq!(
+            access(&draft),
+            [mask & 1 != 0, mask & 6 != 0, mask & 6 != 0, false]
+        );
+    }
+    assert_eq!(access(&session), [true; 4]);
+}

@@ -446,7 +446,7 @@ impl Project {
         file.schema_version = Some(file.features().contract());
         file
     }
-    pub fn check(&self, c: &Catalog) -> Result<(), String> {
+    pub(crate) fn check(&self, c: &Catalog) -> Result<crate::catalog::Grants, String> {
         let mut goals = BTreeSet::new();
         for (_, t) in self.world.iter::<Target>() {
             c.item(t.item)?;
@@ -505,7 +505,7 @@ impl Project {
         {
             return Err(format!("设备白名单中 {id} 没有可用的生产设备参数"));
         }
-        if let Some(ids) = &rules.researched {
+        let progress = if let Some(ids) = &rules.researched {
             let mut seen = BTreeSet::new();
             for &id in ids {
                 let t = c.technology(id)?;
@@ -513,14 +513,17 @@ impl Project {
                     return Err(format!("科技 {id} 重复或不可用"));
                 }
             }
-        }
+            Some(seen)
+        } else {
+            None
+        };
         let mut seen = BTreeSet::new();
         for &id in &rules.exclude {
             if !seen.insert(id) || !c.has_process(id) {
                 return Err(format!("被排除的工艺 {id} 重复或不存在"));
             }
         }
-        Ok(())
+        Ok(progress.map(|grants| c.grants(&grants)))
     }
 }
 

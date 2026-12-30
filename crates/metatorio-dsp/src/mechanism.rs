@@ -3,7 +3,7 @@
 //! through the same physical expansion before any matrix is built.
 use crate::{
     GAME,
-    catalog::{BuiltBy, Catalog, Item, Power, TICKS_PER_SECOND, UnlockedBy},
+    catalog::{BuiltBy, Catalog, Grants, Item, Power, TICKS_PER_SECOND},
     order::{Line, Project, positive},
 };
 use metatorio_games::{Capability, Games, Provider};
@@ -20,6 +20,7 @@ use composition::Batches;
 pub struct Context<'a> {
     pub catalog: &'a Catalog,
     pub project: &'a Project,
+    grants: &'a Grants,
     families: &'a Families,
     chain: &'a [&'a str],
     batches: Option<&'a Batches<'a>>,
@@ -28,15 +29,11 @@ pub struct Context<'a> {
 impl Context<'_> {
     /// Explicit grants apply to methods, never to all ways of making an item.
     pub fn researched(self, method: i32) -> bool {
-        if !self.catalog.has_process(method) {
-            return false;
-        }
-        let Some(ids) = &self.project.rules().researched else {
-            return true;
-        };
-        self.catalog
-            .process::<UnlockedBy>(method)
-            .is_none_or(|g| g.0.iter().any(|id| ids.contains(id)))
+        self.catalog.process_entity(method).is_some_and(|entity| {
+            self.grants
+                .as_ref()
+                .is_none_or(|active| active.contains(&entity))
+        })
     }
 
     pub fn permits_process(self, method: i32) -> bool {
@@ -46,12 +43,13 @@ impl Context<'_> {
     /// Construction access is independent of whether the planner should
     /// *produce* buildings. Non-machine infrastructure uses this too.
     pub fn equipment_unlocked(self, item: i32) -> bool {
-        self.catalog
-            .item_component::<BuiltBy>(item)
-            .is_some_and(|b| {
-                self.project.rules().researched.is_none()
-                    || b.0.iter().any(|&method| self.researched(method))
-            })
+        match self.grants {
+            Some(active) => self
+                .catalog
+                .item_entity(item)
+                .is_ok_and(|entity| active.contains(&entity)),
+            None => self.catalog.item_component::<BuiltBy>(item).is_some(),
+        }
     }
 
     pub fn permits_machine(self, item: i32) -> bool {
@@ -386,9 +384,15 @@ pub struct FamilyInfo {
 pub(crate) struct Families(BTreeMap<String, Arc<Family>>);
 
 impl Families {
-    pub(crate) fn context<'a>(&'a self, catalog: &'a Catalog, project: &'a Project) -> Context<'a> {
+    pub(crate) fn context<'a>(
+        &'a self,
+        catalog: &'a Catalog,
+        project: &'a Project,
+        grants: &'a Grants,
+    ) -> Context<'a> {
         Context {
             catalog,
+            grants,
             project,
             families: self,
             chain: &[],

@@ -4,6 +4,7 @@ members = [
     "vendor/ecs",
     "vendor/ecs-app",
     "crates/metatorio-tasks",
+    "crates/metatorio-reachability",
     "crates/metatorio-solver",
     "crates/metatorio-production",
     "crates/metatorio-games",
@@ -60,6 +61,7 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+metatorio-reachability = { path = "crates/metatorio-reachability" }
 metatorio-browser = { path = "crates/metatorio-browser" }
 metatorio-factorio-browser = { path = "crates/metatorio-factorio-browser" }
 metatorio-recommend = { path = "crates/metatorio-recommend" }

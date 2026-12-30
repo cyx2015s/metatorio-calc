@@ -16,8 +16,6 @@
 //!    / [`AccessibilityOptions::forced_inaccessible`]（显式剪枝，永不可达）
 //!    / [`AccessibilityOptions::all_accessible`]（无视一切，全可达）。
 
-mod compiled;
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 
@@ -34,7 +32,7 @@ use crate::dual_var::DualVar;
 use crate::id::NORMAL_QUALITY;
 
 /// 保序哈希集合（与 core 其余部分一致）。
-pub type AIndexSet<T> = indexmap::IndexSet<T, ahash::RandomState>;
+pub use metatorio_reachability::Nodes as AIndexSet;
 
 /// 可达性对象。原型级：物品/实体不携带品质、流体不携带温度——
 /// 可达性是原型属性（品质解锁由 `UnlockQuality` 科技经 [`Accessible::Quality`] 表达）。
@@ -103,17 +101,12 @@ impl Accessible {
     }
 }
 
-/// 依赖声明（ADT）：`All` = 全部子依赖满足；`Any` = 任一子依赖满足；
-/// `Node` = 叶子对象。空 `All` 恒真（根），空 `Any` 恒假（无来源）。
-#[derive(Debug, Clone)]
-pub enum Requirement {
-    All(Vec<Requirement>),
-    Any(Vec<Requirement>),
-    Node(Accessible),
-    /// At least one location that satisfies *all* placement constraints.
-    /// The relax-surface option satisfies this clause only.
-    Sites(Vec<Accessible>),
-}
+/// A surface override can discharge only the placement clause. The
+/// machine, its grade and initial material are independent prerequisites.
+#[derive(Clone, Copy, Debug)]
+pub struct RelaxPlacement;
+pub type Requirement = metatorio_reachability::Requirement<Accessible, RelaxPlacement>;
+type Program = metatorio_reachability::Program<Accessible, RelaxPlacement>;
 
 /// 用户层可达性选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -206,14 +199,14 @@ pub struct GraphData<'a> {
 
 #[derive(Debug)]
 struct Index {
-    rules: compiled::Program,
+    rules: Program,
     unguarded: Vec<Accessible>,
 }
 
 impl Index {
     fn compile(store: &PrototypeStore, extra: &[Accessible]) -> Self {
         let sources = sources(store);
-        let rules = compiled::Program::compile(collect_nodes(store), extra, |node| {
+        let rules = Program::compile(collect_nodes(store), extra, |node| {
             requirements(store, &sources, node)
         });
         let unguarded = store
@@ -270,7 +263,7 @@ impl GraphData<'_> {
         let index = self.index();
         let accessible = index.rules.resolve(
             &options.forced_inaccessible,
-            options.ignore_surface_conditions,
+            |_| options.ignore_surface_conditions,
             |seed| {
                 initial_inputs(store, options, seed);
             },
@@ -514,11 +507,12 @@ impl<'s> Sites<'s> {
             Some(entity) => site.allows_terrain(entity, tile),
             None => site.allows_on(machine, tile),
         };
-        Requirement::Sites(
+        Requirement::Any(
             self.locations
                 .iter()
                 .filter(|(_, surface)| orbit || surface.as_ref().is_some_and(supports))
-                .map(|(location, _)| location.clone())
+                .map(|(location, _)| Requirement::Node(location.clone()))
+                .chain([Requirement::Fact(RelaxPlacement)])
                 .collect(),
         )
     }
@@ -849,7 +843,7 @@ pub fn milestone_order(store: &PrototypeStore, milestones: &[Accessible]) -> Vec
     build_graph(store).milestone_order(milestones)
 }
 
-fn ordered(milestones: &[Accessible], rules: &compiled::Program) -> Vec<Accessible> {
+fn ordered(milestones: &[Accessible], rules: &Program) -> Vec<Accessible> {
     // 依赖图本身存在环：`Any` 节点只需满足其中一支，但闭包会把两支都当作
     // 依赖，于是同一对里程碑可能互相"依赖"。不过真实的解锁链是**更短**的那
     // 条（例如 logistic→automation 直接可达，而 automation→logistic 要绕行整

@@ -62,6 +62,7 @@ CHECKS = [
     ("solver", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games production")),
     ("solver", "", BACKENDS),
     ("solver", "microlp", OTHER_BACKENDS),
+    ("reachability", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms games network browser")),
     ("production", "*", LIBRARY | FACTORIO | ADAPTERS | packages("forms games")),
     ("core", "*", LIBRARY | MATH | ADAPTERS | packages("games")),
     ("games", "*", LIBRARY | MATH | FACTORIO | ADAPTERS | packages("forms")),

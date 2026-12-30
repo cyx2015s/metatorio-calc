@@ -21,6 +21,7 @@ clarabel = ["metatorio-solver/clarabel"]
 cli = ["metatorio-games/cli"]
 
 [dependencies]
+metatorio-reachability.workspace = true
 metatorio-browser = { workspace = true, optional = true }
 metatorio-insights = { path = "../metatorio-insights", optional = true }
 metatorio-games.workspace = true

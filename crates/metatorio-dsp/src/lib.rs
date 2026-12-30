@@ -72,6 +72,7 @@ pub struct Document {
     offers: Arc<[report::Offer]>,
     catalog: Arc<Catalog>,
     project: Arc<Project>,
+    grants: catalog::Grants,
     migrated_lines: bool,
 }
 
@@ -83,7 +84,8 @@ impl Document {
         &self.catalog
     }
     pub fn context(&self) -> Context<'_> {
-        self.families.context(&self.catalog, &self.project)
+        self.families
+            .context(&self.catalog, &self.project, &self.grants)
     }
     pub fn candidates(&self, automatic: bool) -> Result<Choices, String> {
         let ctx = self.context();
@@ -96,7 +98,9 @@ impl Document {
     }
 
     fn checked(mut self, previous: Option<&Project>) -> Result<Self, String> {
-        self.project.check(&self.catalog)?;
+        // Rebuild the derived set for this exact catalog and working
+        // snapshot before any family can inspect the proposal.
+        self.grants = self.project.check(&self.catalog)?;
         let configured = self.candidates(false)?;
         Arc::make_mut(&mut self.project).bind(&configured, previous)?;
         Ok(self)
@@ -123,6 +127,7 @@ impl metatorio_games::Document for Document {
         let catalog = Catalog::read(source.data.ok_or("缺少戴森球计划原型数据")?)?;
         Self {
             games: games.clone(),
+            grants: None,
             families: Arc::new(Families::load(games)?),
             offers: imports.take::<report::Offer>().into(),
             catalog: Arc::new(catalog),
@@ -181,6 +186,7 @@ impl Editable for Document {
             families: self.families.clone(),
             offers: self.offers.clone(),
             catalog: self.catalog.clone(),
+            grants: None,
             project: Arc::new(project),
             migrated_lines: self.migrated_lines,
         }

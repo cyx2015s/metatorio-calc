@@ -5,8 +5,21 @@
 //! when it reaches the front of the queue, even if a different alternative
 //! satisfied that rule. The second traversal preserves the displayed order.
 //! Milestone distance counts a whole rule as one hop, regardless of nesting.
-use super::{AIndexSet, Accessible, Requirement};
-use std::collections::HashMap;
+use std::{collections::HashMap, hash::Hash};
+
+/// Insertion order is significant for UI traversal and deterministic replay.
+pub type Nodes<K> = indexmap::IndexSet<K, ahash::RandomState>;
+
+/// Monotone evidence. Node references participate in the fixed point.
+/// Facts are external predicates, fixed for the duration of a run.
+/// Empty conjunctions are true and empty disjunctions are false.
+#[derive(Clone, Debug)]
+pub enum Requirement<K, F> {
+    Node(K),
+    Fact(F),
+    All(Vec<Self>),
+    Any(Vec<Self>),
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Watch {
@@ -20,9 +33,10 @@ struct Links {
     watches: Vec<Watch>,
 }
 
-#[derive(Default, Debug)]
-pub(super) struct Program {
-    names: AIndexSet<Accessible>,
+/// A frozen set of rules, independent of any one selection of initial inputs.
+#[derive(Debug)]
+pub struct Program<K, F> {
+    names: Nodes<K>,
     links: Vec<Links>,
     // Gate 0..outputs is the root of each declared rule. Additional
     // gates are nested expressions, each with exactly one parent.
@@ -30,18 +44,15 @@ pub(super) struct Program {
     parents: Vec<usize>,
     remaining: Vec<usize>,
     roots: Vec<usize>,
-    // Placement gates alone may be satisfied by relaxing terrain. They
-    // still share the parent All with equipment, grades and materials.
-    placement: Vec<Watch>,
+    external: Vec<(F, Watch)>,
 }
 
-impl Program {
-    pub(super) fn compile(
-        declared: Vec<Accessible>,
-        extra: &[Accessible],
-        rule: impl Fn(&Accessible) -> Requirement,
-    ) -> Self {
-        let mut names: AIndexSet<_> = declared.into_iter().collect();
+impl<K: Eq + Hash + Clone, F> Program<K, F> {
+    /// Each declared output receives one rule. Other names are traversed
+    /// for distances and forcing, but never automatically produced. The
+    /// caller must supply a finite closure of referenced names.
+    pub fn compile(declared: Vec<K>, extra: &[K], rule: impl Fn(&K) -> Requirement<K, F>) -> Self {
+        let mut names: Nodes<_> = declared.into_iter().collect();
         let outputs = names.len();
         // Orphaned references can carry a milestone path or a forced
         // input, but must never acquire their own automatic unlock.
@@ -51,16 +62,20 @@ impl Program {
             names,
             outputs,
             remaining: vec![0; outputs],
-            ..Default::default()
+            parents: Vec::new(),
+            roots: Vec::new(),
+            external: Vec::new(),
         };
         let mut node = 0;
         while node < program.names.len() {
             let requirement = rule(&program.names[node]);
             if node < outputs {
-                if matches!(requirement, Requirement::All(ref list) if list.is_empty()) {
+                program.wire(node, node, requirement);
+                // Constants can occur below the root. A satisfied rule
+                // with no incoming events would otherwise never fire.
+                if program.remaining[node] == 0 {
                     program.roots.push(node);
                 }
-                program.wire(node, node, requirement);
             } else {
                 program.dependencies(node, requirement);
             }
@@ -69,7 +84,7 @@ impl Program {
         program
     }
 
-    fn dependency(&mut self, output: usize, name: Accessible) -> usize {
+    fn dependency(&mut self, output: usize, name: K) -> usize {
         let (input, new) = self.names.insert_full(name);
         if new {
             self.links.push(Links::default());
@@ -78,16 +93,12 @@ impl Program {
         input
     }
 
-    fn dependencies(&mut self, output: usize, rule: Requirement) {
+    fn dependencies(&mut self, output: usize, rule: Requirement<K, F>) {
         match rule {
             Requirement::Node(name) => {
                 self.dependency(output, name);
             }
-            Requirement::Sites(sites) => {
-                for site in sites {
-                    self.dependency(output, site);
-                }
-            }
+            Requirement::Fact(_) => {}
             Requirement::Any(list) | Requirement::All(list) => {
                 for child in list {
                     self.dependencies(output, child);
@@ -96,19 +107,16 @@ impl Program {
         }
     }
 
-    fn wire(&mut self, output: usize, gate: usize, rule: Requirement) {
+    fn wire(&mut self, output: usize, gate: usize, rule: Requirement<K, F>) {
         let (needed, children) = match rule {
             Requirement::All(list) => (list.len(), list),
             Requirement::Any(list) => (1, list),
-            Requirement::Sites(sites) => {
-                self.placement.push(Watch { output, gate });
-                (1, sites.into_iter().map(Requirement::Node).collect())
-            }
-            Requirement::Node(_) => (1, vec![rule]),
+            Requirement::Node(_) | Requirement::Fact(_) => (1, vec![rule]),
         };
         self.remaining[gate] = needed;
         for child in children {
             match child {
+                Requirement::Fact(fact) => self.external.push((fact, Watch { output, gate })),
                 Requirement::Node(name) => {
                     // Keep repeated occurrences. A single input can satisfy
                     // several terms of an All, or several alternative routes.
@@ -129,30 +137,31 @@ impl Program {
         }
     }
 
-    pub(super) fn knows(&self, name: &Accessible) -> bool {
+    pub fn knows(&self, name: &K) -> bool {
         self.names.contains(name)
     }
 
-    pub(super) fn resolve(
+    pub fn resolve(
         &self,
-        blocked: &AIndexSet<Accessible>,
-        ignore_surface_conditions: bool,
-        seeds: impl FnOnce(&mut dyn FnMut(Accessible)),
-    ) -> AIndexSet<Accessible> {
+        blocked: &Nodes<K>,
+        grants: impl Fn(&F) -> bool,
+        seeds: impl FnOnce(&mut dyn FnMut(K)),
+    ) -> Nodes<K> {
         let mut run = Run {
             program: self,
             remaining: self.remaining.clone(),
             seen: vec![false; self.names.len()],
             queue: Vec::new(),
-            visible: AIndexSet::default(),
+            visible: Nodes::default(),
         };
         for name in blocked {
             if let Some(node) = self.names.get_index_of(name) {
                 run.seen[node] = true;
             }
         }
-        if ignore_surface_conditions {
-            for &Watch { output, gate } in &self.placement {
+        for (fact, watch) in &self.external {
+            if grants(fact) {
+                let Watch { output, gate } = *watch;
                 run.satisfy(gate);
                 if run.remaining[output] == 0 {
                     run.enqueue(output);
@@ -183,14 +192,11 @@ impl Program {
     }
 
     /// Forward distances for all origins. Scratch space is reused between
-    /// searches and the caller only receives distances between milestones.
-    pub(super) fn distances(
-        &self,
-        milestones: &[Accessible],
-    ) -> HashMap<Accessible, HashMap<Accessible, usize>> {
+    /// searches. Unknown origins and unreachable targets have no entry.
+    pub fn distances(&self, milestones: &[K]) -> HashMap<K, HashMap<K, usize>> {
         let ids: Vec<_> = milestones
             .iter()
-            .map(|m| self.names.get_index_of(m).unwrap())
+            .filter_map(|m| self.names.get_index_of(m))
             .collect();
         let mut dist = vec![usize::MAX; self.names.len()];
         let mut queue = Vec::new();
@@ -224,15 +230,15 @@ impl Program {
     }
 }
 
-struct Run<'a> {
-    program: &'a Program,
+struct Run<'a, K, F> {
+    program: &'a Program<K, F>,
     remaining: Vec<usize>,
     seen: Vec<bool>,
     queue: Vec<usize>,
-    visible: AIndexSet<Accessible>,
+    visible: Nodes<K>,
 }
 
-impl Run<'_> {
+impl<K: Eq + Hash + Clone, F> Run<'_, K, F> {
     fn enqueue(&mut self, node: usize) {
         if self.seen[node] {
             return;
@@ -266,7 +272,7 @@ mod tests {
 
     #[test]
     fn repeated_alternatives_propagate_once_and_reuse_their_gates() {
-        let item = |name: &str| Accessible::Item(name.into());
+        let item = |name: &str| name.to_owned();
         let a = item("a");
         let b = item("b");
         let c = item("c");
@@ -291,16 +297,49 @@ mod tests {
             }
         });
         for mask in 0..8 {
-            let result = rules.resolve(&AIndexSet::default(), false, |emit| {
-                for (i, x) in inputs.iter().enumerate() {
-                    if mask & (1 << i) != 0 {
-                        emit(x.clone());
-                        emit(x.clone());
+            let result = rules.resolve(
+                &Nodes::default(),
+                |_: &()| false,
+                |emit| {
+                    for (i, x) in inputs.iter().enumerate() {
+                        if mask & (1 << i) != 0 {
+                            emit(x.clone());
+                            emit(x.clone());
+                        }
                     }
-                }
-            });
+                },
+            );
             assert_eq!(result.contains(&d), mask & 4 != 0 && mask & 3 != 0);
         }
         assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn facts_do_not_bypass_other_prerequisites_or_seed_a_cycle() {
+        use Requirement::Fact;
+        let rules = Program::compile(vec![0, 1, 2, 3, 4], &[], |k| match *k {
+            0 => Any(vec![All(vec![])]),
+            1 => All(vec![Fact("permission"), Node(0)]),
+            2 => Any(vec![Node(1), Node(3)]),
+            3 => Node(2),
+            4 => All(vec![Node(3), Node(7)]),
+            _ => All(vec![]),
+        });
+        let visible = |allow, blocked: &[i32], seeds: &[i32]| {
+            rules.resolve(
+                &blocked.iter().copied().collect(),
+                |&p| allow && p == "permission",
+                |emit| {
+                    for &seed in seeds {
+                        emit(seed);
+                    }
+                },
+            )
+        };
+        assert_eq!(visible(false, &[], &[]).as_slice(), &[0]);
+        assert!(visible(true, &[0], &[0]).is_empty());
+        assert_eq!(visible(true, &[], &[]).as_slice(), &[0, 1, 2, 3]);
+        assert!(visible(false, &[], &[7, 3]).contains(&4));
+        assert_eq!(rules.distances(&[0, 4])[&4][&0], 4);
     }
 }

@@ -1,0 +1,11 @@
+[package]
+name = "metatorio-reachability"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Compiled monotone requirements, explicit grants and dependency distances"
+
+[dependencies]
+ahash = "0.8"
+indexmap = "2"

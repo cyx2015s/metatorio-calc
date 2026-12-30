@@ -2,8 +2,10 @@
 //! components of item entities. A machine may have more than one role.
 //! No mandatory column in a universal "recipe" table for sites or return loops.
 use metatorio_ecs::{Entity, World};
+use metatorio_reachability::{Nodes, Program, Requirement};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 pub const FORMAT: &str = "metatorio.dsp.catalog/1";
 pub const TICKS_PER_SECOND: f64 = 60.0;
@@ -236,8 +238,13 @@ pub struct Data {
     pub veins: Vec<Vein>,
 }
 
+/// A catalog-local projection of the selected authorizations. An
+/// unrestricted order never builds the graph or allocates this set.
+pub(crate) type Grants = Option<Arc<Nodes<Entity>>>;
+
 pub struct Catalog {
     world: World,
+    access: OnceLock<Program<Entity, i32>>,
     items: BTreeMap<i32, Entity>,
     technologies: BTreeMap<i32, Entity>,
     processes: BTreeMap<i32, Entity>,
@@ -278,6 +285,7 @@ impl Catalog {
         }
         let mut catalog = Self {
             world: World::packed(),
+            access: OnceLock::new(),
             items: BTreeMap::new(),
             technologies: BTreeMap::new(),
             processes: BTreeMap::new(),
@@ -513,6 +521,35 @@ impl Catalog {
             .get(self.technology_entity(id)?)
             .expect("technology index"))
     }
+    /// A grant authorizes a method. Any permitted *construction*
+    /// method authorizes its equipment. Research prerequisites are history,
+    /// not implicit additional grants. Planning exclusions are independent.
+    pub(crate) fn grants(&self, selected: &BTreeSet<i32>) -> Arc<Nodes<Entity>> {
+        use Requirement::{All, Any, Fact, Node};
+        let program = self.access.get_or_init(|| {
+            let outputs = self
+                .processes
+                .values()
+                .copied()
+                .chain(self.world.iter::<BuiltBy>().map(|(e, _)| e))
+                .collect();
+            Program::compile(outputs, &[], |&e| {
+                if let Some(build) = self.world.get::<BuiltBy>(e) {
+                    Any(build.0.iter().map(|id| Node(self.processes[id])).collect())
+                } else if let Some(techs) = self.world.get::<UnlockedBy>(e) {
+                    Any(techs.0.iter().copied().map(Fact).collect())
+                } else {
+                    All(Vec::new())
+                }
+            })
+        });
+        Arc::new(program.resolve(&Nodes::default(), |tech| selected.contains(tech), |_| {}))
+    }
+
+    pub(crate) fn process_entity(&self, id: i32) -> Option<Entity> {
+        self.processes.get(&id).copied()
+    }
+
     pub fn has_process(&self, id: i32) -> bool {
         self.processes.contains_key(&id)
     }
