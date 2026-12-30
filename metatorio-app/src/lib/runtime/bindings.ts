@@ -2706,20 +2706,12 @@ export type LocatedDualVar_Serialize = {
 export type LocatedMechanicSolution = LocatedMechanicSolution_Serialize | LocatedMechanicSolution_Deserialize;
 
 export type LocatedMechanicSolution_Deserialize = {
-	fuel_draws?: FuelDraw_Deserialize[] | null,
-	mechanic: MechanicId,
 	location: Location,
-	amount: number | null,
-	cost: number | null,
-};
+} & MechanicSolution_Deserialize;
 
 export type LocatedMechanicSolution_Serialize = {
-	fuel_draws?: FuelDraw_Serialize[],
-	mechanic: MechanicId,
 	location: Location,
-	amount: number | null,
-	cost: number | null,
-};
+} & MechanicSolution_Serialize;
 
 /**
  *  物理规划位置。

@@ -153,14 +153,14 @@ async fn split_and_whole_networks_are_real_alternatives_on_one_scoped_solution()
 fn by_machine(input: &Solution<'_>) -> Result<FactoryClusterReport, String> {
     let members = input
         .activities
-        .mechanics()
         .iter()
-        .filter(|m| m.amount > 0.)
-        .map(|m| FactoryClusterMember {
-            mechanic: m.mechanic,
-            name: "mill".into(),
-            machines: m.amount,
-            share: 1.0,
+        .filter_map(|activity| {
+            Some(FactoryClusterMember {
+                mechanic: activity.row.mechanic,
+                name: "mill".into(),
+                machines: activity.machines().filter(|&units| units > 0.)?,
+                share: 1.0,
+            })
         })
         .collect();
     Ok(FactoryClusterReport {

@@ -223,6 +223,46 @@ fn no_hidden_delivery_and_disabled_drop_cannot_satisfy_target() {
     };
     assert_ne!(*drop_id, MechanicId(10));
     let result = r.solve_universe(ProjectId(1), UniverseId(3)).unwrap();
+    let snapshot = r
+        .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
+        .unwrap();
+    let delivered = snapshot.delivery(&result).unwrap();
+    let item = |location| LocatedDualVar::new(location, DualVar::Item(ore()));
+    let source = item(Location::planet("a"));
+    let transit = item(Location::Space);
+    let destination = item(Location::planet("b"));
+    let capacity = LocatedDualVar::new(Location::planet("a"), DualVar::RocketWeightCapacity);
+    let port = |key| delivered.settlement.get(key).unwrap();
+    assert_eq!(port(&source).exchange.purchase, 100.);
+    assert_eq!(port(&destination).goal, Some(100.));
+    assert_eq!(port(&capacity).exchange.purchase, 200_000.);
+    assert_eq!(port(&transit).solved, Some(0.));
+    let rate = |id, key: &LocatedDualVar| {
+        delivered
+            .activities
+            .iter()
+            .find(|a| a.row.mechanic == id)
+            .unwrap()
+            .ports
+            .iter()
+            .find(|(f, _)| *f == key)
+            .unwrap()
+            .1
+    };
+    assert_eq!(rate(MechanicId(10), &source), -100.);
+    assert_eq!(rate(MechanicId(10), &capacity), -200_000.);
+    assert_eq!(rate(MechanicId(10), &transit), 100.);
+    assert_eq!(rate(*drop_id, &transit), -100.);
+    assert_eq!(rate(*drop_id, &destination), 100.);
+    let mut moved = result.clone();
+    if let UniverseSolveStatus::Solved { mechanics, .. } = &mut moved.status {
+        mechanics
+            .iter_mut()
+            .find(|m| m.mechanic == *drop_id)
+            .unwrap()
+            .location = Location::Space;
+    }
+    assert!(snapshot.delivery(&moved).is_err());
     let UniverseSolveStatus::Solved {
         cost, mechanics, ..
     } = result.status

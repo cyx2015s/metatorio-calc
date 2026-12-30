@@ -101,7 +101,7 @@ impl<'a> UniverseInputs<'a> {
         })
     }
 
-    pub(super) fn cached<'g, 'loc>(
+    pub(crate) fn cached<'g, 'loc>(
         &self,
         games: &'g mut HashMap<&'loc Location, GameState>,
         location: &'loc Location,

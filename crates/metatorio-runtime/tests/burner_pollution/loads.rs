@@ -144,6 +144,8 @@ fn only_a_live_converter_can_cover_the_combined_draws_and_still_export_fuel() {
     };
     reject(&|d| d[0].source = MechanicId(999));
     reject(&|d| d[0].source = burner.row.mechanic);
+    // The source supplies 100 kW, but the burner needs only 75 kW.
+    reject(&|d| d[0].watts = 90_000.);
     reject(&|d| d[0].watts = 0.);
     reject(&|d| d[0].watts = -1.);
     reject(&|d| d[0].watts = f64::NAN);

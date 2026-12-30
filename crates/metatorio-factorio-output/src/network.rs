@@ -1,7 +1,7 @@
 //! Read-only Factorio partition contract. Implementing a partition algorithm
 //! needs neither a document host nor a solver.
 use crate::{MechanicId, Solution};
-use metatorio_core::{Context, DualVar, expand::port_flows_components};
+use metatorio_core::DualVar;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -88,15 +88,14 @@ impl FactoryClusterReport {
         if !missing.is_empty() {
             // A returned catalyst can cancel inside a single column, before
             // settlement. Resolve all such references in one lazy pass.
-            let ctx = Context::new(solved.store, &solved.game);
-            for activity in solved.activities.iter().filter(|a| a.row.amount > 0.) {
-                if let Some(ports) = port_flows_components(activity.definition.components(), &ctx) {
-                    for flow in ports.iter().flat_map(|port| port.keys()) {
+            for activity in &solved.activities {
+                for (flow, rate) in activity.ports.iter() {
+                    if rate != 0. {
                         missing.remove(flow);
                     }
-                    if missing.is_empty() {
-                        break;
-                    }
+                }
+                if missing.is_empty() {
+                    break;
                 }
             }
             if !missing.is_empty() {

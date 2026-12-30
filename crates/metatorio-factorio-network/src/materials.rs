@@ -5,8 +5,7 @@
 
 use super::{FactoryGraph, FactoryNode};
 use metatorio_core::{
-    Context, DualVar, IdWithQuality, NORMAL_QUALITY, expand::expand_one,
-    mechanic::MechanicComponents, process::FrozenProcess,
+    DualVar, IdWithQuality, NORMAL_QUALITY, mechanic::MechanicComponents, process::FrozenProcess,
 };
 use metatorio_factorio_output::{Solution, network::FactoryClusterAnchor};
 use metatorio_network::{Role, Routing};
@@ -19,7 +18,7 @@ fn material(flow: &DualVar) -> bool {
 /// amounts use the same enabled row IDs and active transfers as the LP.
 /// Edges estimate transfers between distinct activities. Internal returns
 /// such as a recirculating catalyst are netted at their own device. Delivery
-/// planners must use metatorio_core::expand::port_flows_components for gross loads.
+/// consumers can still read both gross loads on the original activity.
 /// Energy, emissions and rocket capacity are not belt or pipe shipments.
 ///
 /// Purchases, explicit disposals and transfers come from the solved columns.
@@ -33,19 +32,17 @@ pub fn extract_factory_graph(
         return Err("传送带速率必须为正的有限值".into());
     }
     let mut routes = Routing::default();
-    let ctx = Context::new(solved.store, &solved.game);
     for activity in solved.activities.iter() {
         let row = activity.row;
         if row.amount == 0. {
             continue;
         }
         let fields = activity.definition.components();
-        let variable = expand_one((), fields, &ctx)
-            .ok_or_else(|| format!("工厂解中机制 #{} 无法展开为有效生产列", row.mechanic.0))?;
-        let mut terms = variable
-            .flow
-            .into_iter()
-            .filter(|(flow, coefficient)| material(flow) && *coefficient != 0.)
+        let mut terms = activity
+            .ports
+            .iter()
+            .filter(|(flow, rate)| material(flow) && *rate != 0.)
+            .map(|(flow, rate)| (flow.clone(), rate))
             .peekable();
         if terms.peek().is_none() {
             continue;
@@ -53,7 +50,7 @@ pub fn extract_factory_graph(
         // Batches, inventories and conversion rates do not count as
         // buildings. Keep both material sides even without equipment.
         let units = activity.machines().unwrap_or_default();
-        let mode = fields.process.map(|p| p.get(ctx.prototype)).transpose()?;
+        let mode = fields.process.map(|p| p.get(solved.store)).transpose()?;
         // A terrain requirement alone doesn't imply a natural intake.
         let fixed = fields.resource.is_some() || mode.is_some_and(|m| m.intake_rate().is_some());
         let role = if units == 0. || fixed {
@@ -69,7 +66,7 @@ pub fn extract_factory_graph(
             },
             role,
             units,
-            row.amount,
+            1., // realized rates, already scaled by the solved load
             terms,
         )?;
     }

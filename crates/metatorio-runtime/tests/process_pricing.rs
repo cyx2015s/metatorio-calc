@@ -15,8 +15,8 @@ mod policy;
 
 use ecs_app::App;
 use metatorio_core::{
-    Context, DualVar, GameState, IdWithQuality, Location, ProcessKey, Processes,
-    expand::port_flows_components, mechanic::MechanicComponents,
+    DualVar, IdWithQuality, LocatedMechanic, Location, ProcessKey, Processes,
+    mechanic::MechanicComponents,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_games::{Games, Preference, Provider};
@@ -158,7 +158,7 @@ fn check_delivery<const N: usize>(
                      location: Option<&Location>,
                      amount,
                      unit_cost,
-                     ctx: &Context<'_>| {
+                     hanger: [f64; 2]| {
         let Some(i) = choices.iter().position(|key| fields.process == Some(key)) else {
             close(amount, 0.);
             return;
@@ -176,11 +176,21 @@ fn check_delivery<const N: usize>(
             _ => panic!("unexpected rack {rack}"),
         };
         close(unit_cost, price);
-        let [inputs, outputs] = port_flows_components(fields, ctx).unwrap();
-        let hanger = DualVar::Item("hanger".into());
-        close(inputs[&hanger] * amount, -hangers * load);
-        close(outputs[&hanger] * amount, hangers * load);
+        close(hanger[0], -hangers * load);
+        close(hanger[1], hangers * load);
     };
+    fn hangers<K: metatorio_runtime::flow::FlowKey>(
+        ports: &metatorio_factorio_output::ActivityPorts<K>,
+        site: Option<&Location>,
+    ) -> [f64; 2] {
+        let hanger = DualVar::Item("hanger".into());
+        let mut totals = [0.; 2];
+        for (key, rate) in ports.iter().filter(|(k, _)| k.flow() == &hanger) {
+            assert_eq!(key.location(), site);
+            totals[usize::from(rate > 0.)] += rate;
+        }
+        totals
+    }
     match solved {
         ScopedSolution::Factory(s) => {
             let SolveStatus::Solved { cost, .. } = &s.status else {
@@ -201,7 +211,6 @@ fn check_delivery<const N: usize>(
                 .get(&DualVar::Item("blank".into()))
                 .unwrap();
             close(blank.exchange.purchase, 1.);
-            let ctx = Context::new(delivery.store, &delivery.game);
             for activity in delivery.activities.iter() {
                 let m = activity.row;
                 check(
@@ -210,28 +219,29 @@ fn check_delivery<const N: usize>(
                     None,
                     m.amount,
                     m.cost,
-                    &ctx,
+                    hangers(&activity.ports, None),
                 );
             }
         }
         ScopedSolution::Universe(s) => {
-            let UniverseSolveStatus::Solved {
-                cost, mechanics, ..
-            } = &s.status
-            else {
+            let UniverseSolveStatus::Solved { cost, .. } = &s.status else {
                 panic!("{s:?}")
             };
             close(*cost, expected);
-            let rows = rt.state().read_scope(P, scope).unwrap();
-            assert_eq!(s.report.budgets.len(), rows.budgets().len());
-            let game = GameState::default();
-            let ctx = Context::new(rt.context_store_by_id("plating").unwrap(), &game);
-            for m in mechanics {
-                let row = rows.row(rows.index(m.mechanic).unwrap());
-                assert!(row.enabled);
-                assert_eq!(Some(&m.location), row.location);
-                if let Some(fields) = row.local() {
-                    check(m.mechanic, fields, row.location, m.amount, m.cost, &ctx);
+            let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
+            let delivery = snapshot.delivery(s).unwrap();
+            assert_eq!(s.report.budgets.len(), snapshot.frame().budgets.len());
+            for activity in &delivery.activities {
+                let m = activity.row;
+                if let LocatedMechanic::Local(local) = activity.definition {
+                    check(
+                        m.mechanic,
+                        local.mechanic.components(),
+                        Some(&local.location),
+                        m.amount,
+                        m.cost,
+                        hangers(&activity.ports, Some(&local.location)),
+                    );
                 } else {
                     close(m.amount, 0.);
                 }
@@ -452,9 +462,21 @@ fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode()
             close(prices.budgets[2].max_price.unwrap(), -1.);
             let more = limits(&restored, scope, |b| b[2].max = Some(0.5));
             restored.dispatch(more).unwrap();
-            if let ScopedSolution::Factory(old) = &replay {
-                let changed = restored.solve_snapshot_inputs(P, F).unwrap();
-                assert!(changed.delivery(old).is_err());
+            match &replay {
+                ScopedSolution::Factory(old) => assert!(
+                    restored
+                        .solve_snapshot_inputs(P, F)
+                        .unwrap()
+                        .delivery(old)
+                        .is_err()
+                ),
+                ScopedSolution::Universe(old) => assert!(
+                    restored
+                        .universe_snapshot_inputs(P, U)
+                        .unwrap()
+                        .delivery(old)
+                        .is_err()
+                ),
             }
             let new = restored.auto_plan_scope(P, scope).unwrap();
             close(new.report().plan.as_ref().unwrap().objective, 3.5);

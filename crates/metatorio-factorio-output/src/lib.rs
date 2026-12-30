@@ -3,7 +3,7 @@
 //! opening a document, choosing an LP backend, or interpreting budget policy.
 pub mod network;
 mod rows;
-use metatorio_core::{AIndexMap, DualVar, GameState};
+use metatorio_core::{AIndexMap, DualVar, GameState, LocatedDualVar, LocatedMechanic};
 use metatorio_data::store::PrototypeStore;
 pub use rows::*;
 
@@ -75,7 +75,21 @@ pub struct Solution<'a> {
     pub environment: &'a FactoryEnvironment,
     pub store: &'a PrototypeStore,
     pub game: GameState,
-    pub activities: Activities<'a>,
+    pub activities: Vec<SolvedActivity<'a>>,
+    pub enabled: std::collections::HashMap<MechanicId, &'a metatorio_core::LocalActivity>,
     pub transfers: &'a [ResourceTransfer],
     pub settlement: Settlement,
+}
+
+/// Physical delivery from one universe. The location attached to a row
+/// identifies its owner. Each port has its own location, including cargo
+/// received from or dispatched into space.
+pub struct UniverseSolution<'a> {
+    pub universe: UniverseId,
+    pub label: &'a str,
+    pub store: &'a PrototypeStore,
+    pub activities: Vec<SolvedActivity<'a, LocatedMechanic, LocatedDualVar>>,
+    pub enabled: std::collections::HashMap<MechanicId, &'a LocatedMechanic>,
+    pub transfers: &'a [ResourceTransfer],
+    pub settlement: Settlement<LocatedDualVar>,
 }

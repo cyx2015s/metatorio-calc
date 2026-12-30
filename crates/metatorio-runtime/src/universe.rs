@@ -39,16 +39,7 @@ use crate::solve::{SolveDiagnostics, apply_environment_to_game_state, conversion
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UniverseVarId(pub u64);
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LocatedMechanicSolution {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fuel_draws: Option<Vec<crate::solve::FuelDraw>>,
-    pub mechanic: MechanicId,
-    pub location: Location,
-    pub amount: f64,
-    pub cost: f64,
-}
+pub use metatorio_factorio_output::LocatedMechanicSolution;
 
 pub type LocatedFlow = crate::solve::ResourceBalance<LocatedDualVar>;
 pub type UniverseSolveStatus =
@@ -548,11 +539,13 @@ pub(crate) fn universe_result(
                 .into_iter()
                 .map(
                     |(mechanic, (location, amount, cost))| LocatedMechanicSolution {
-                        fuel_draws: receipts.remove(&mechanic),
-                        mechanic,
                         location,
-                        amount,
-                        cost,
+                        load: crate::solve::MechanicSolution {
+                            fuel_draws: receipts.remove(&mechanic),
+                            mechanic,
+                            amount,
+                            cost,
+                        },
                     },
                 )
                 .collect(),

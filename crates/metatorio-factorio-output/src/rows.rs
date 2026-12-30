@@ -1,8 +1,6 @@
-use metatorio_core::{DualVar, LocalActivity, Location, expand::item_fuel_supply};
-use metatorio_data::{ItemComponent, store::PrototypeStore};
+use metatorio_core::{DualVar, LocalActivity, LocatedMechanic, Location};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 
 macro_rules! id_type {
     ($name:ident) => {
@@ -39,6 +37,7 @@ macro_rules! id_type {
 }
 
 id_type!(FactoryId);
+id_type!(UniverseId);
 id_type!(MechanicId);
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -69,6 +68,21 @@ pub struct MechanicSolution {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocatedMechanicSolution {
+    pub location: Location,
+    #[serde(flatten)]
+    pub load: MechanicSolution,
+}
+
+impl std::ops::Deref for LocatedMechanicSolution {
+    type Target = MechanicSolution;
+    fn deref(&self) -> &Self::Target {
+        &self.load
+    }
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceBalance<F> {
     pub flow: F,
     pub amount: f64,
@@ -89,119 +103,50 @@ pub struct ResourceTransfer {
     pub released_heat_watts: f64,
 }
 
-/// A sparse solution must be bound to one unambiguous set of configured
-/// rows. Keep both sides private so the mapping cannot go stale on its
-/// way to a consumer. No copy of a mechanism or solution is required.
-pub struct Activities<'a> {
-    enabled: HashMap<MechanicId, &'a LocalActivity>,
-    mechanics: &'a [MechanicSolution],
+/// Realized signed ports per second. Working inputs and outputs stay
+/// separate even for an item returned unchanged. Concrete energy-source
+/// events are separate from the working connections of the same machine.
+/// Abstract fuel and nominal emissions precede assignment. The row's
+/// FuelDraw values are already totals per second.
+#[derive(Debug)]
+pub struct ActivityPorts<K> {
+    pub working: Vec<(K, f64)>,
+    pub fuel: Vec<(K, f64)>,
 }
 
-impl<'a> Activities<'a> {
-    pub fn bind(
-        enabled: HashMap<MechanicId, &'a LocalActivity>,
-        mechanics: &'a [MechanicSolution],
-        store: &PrototypeStore,
-    ) -> Result<Self, String> {
-        let mut solved = HashSet::with_capacity(mechanics.len());
-        let mut drawn = HashMap::<MechanicId, f64>::new();
-        for row in mechanics {
-            let id = row.mechanic;
-            if !enabled.contains_key(&id) {
-                return Err(format!("已求解的机制 #{} 不存在或未启用。", id.0));
-            }
-            if !solved.insert(id) {
-                return Err(format!(
-                    "已求解的机制 #{} 重复，无法确定对应的物理负载",
-                    id.0
-                ));
-            }
-            if !row.amount.is_finite() || row.amount < 0. {
-                return Err(format!("机制 #{} 的求解用量无效。", id.0));
-            }
-            for draw in row.fuel_draws.iter().flatten() {
-                if row.amount == 0.
-                    || !draw.watts.is_finite()
-                    || draw.watts <= 0.
-                    || draw
-                        .emission_delta
-                        .iter()
-                        .any(|(_, rate)| !rate.is_finite())
-                {
-                    return Err(format!("机制 #{} 的燃料分配或排放修正无效。", id.0));
-                }
-                *drawn.entry(draw.source).or_default() += draw.watts;
-            }
-        }
-        // Metered draws may share a source and precede it in the result.
-        // A converter can also serve a direct energy order. Check only the
-        // upper bound, without reconstructing neutral or unmetered burns.
-        for row in mechanics {
-            if drawn.is_empty() {
-                break;
-            }
-            let Some(watts) = drawn.remove(&row.mechanic) else {
-                continue;
-            };
-            let supply = enabled[&row.mechanic]
-                .components()
-                .solid_fuel_input()
-                .and_then(|fuel| store.item(&fuel.id))
-                .and_then(|record| record.component::<ItemComponent>())
-                .and_then(item_fuel_supply)
-                .map(|(_, joules)| row.amount * joules);
-            if !watts.is_finite()
-                || supply.is_none_or(|available| {
-                    !available.is_finite() || watts - available > 1e-8 * available
-                })
-            {
-                return Err(format!(
-                    "机制 #{} 无法提供已分配的燃料功率。",
-                    row.mechanic.0
-                ));
-            }
-        }
-        if let Some(id) = drawn.keys().next() {
-            return Err(format!("燃料来源 #{} 不在当前工厂的求解结果中。", id.0));
-        }
-        Ok(Self { enabled, mechanics })
-    }
-
-    /// Resolve recorded links, e.g. the source of an assigned burner fuel.
-    pub fn configured(&self, id: MechanicId) -> Option<&'a LocalActivity> {
-        self.enabled.get(&id).copied()
-    }
-
-    /// All enabled providers, including those with no positive duty.
-    pub fn enabled(&self) -> impl Iterator<Item = &'a LocalActivity> + '_ {
-        self.enabled.values().copied()
-    }
-
-    pub fn mechanics(&self) -> &'a [MechanicSolution] {
-        self.mechanics
-    }
-
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = SolvedActivity<'a>> + '_ {
-        self.mechanics.iter().map(|row| SolvedActivity {
-            row,
-            definition: self.enabled[&row.mechanic],
-        })
+impl<K> ActivityPorts<K> {
+    pub fn iter(&self) -> impl Iterator<Item = (&K, f64)> {
+        self.working
+            .iter()
+            .chain(&self.fuel)
+            .map(|(k, rate)| (k, *rate))
     }
 }
 
 /// One bound result row. Its scalar can denote machine equivalents, an
 /// inventory, a conversion rate or a delivery rate, depending on the activity.
-#[derive(Clone, Copy)]
-pub struct SolvedActivity<'a> {
+pub struct SolvedActivity<'a, D = LocalActivity, K = DualVar> {
     pub row: &'a MechanicSolution,
-    pub definition: &'a LocalActivity,
+    pub definition: &'a D,
+    pub ports: ActivityPorts<K>,
 }
 
 impl SolvedActivity<'_> {
-    pub fn machines(self) -> Option<f64> {
+    pub fn machines(&self) -> Option<f64> {
         self.definition
             .components()
             .machine
             .map(|_| self.row.amount)
+    }
+}
+
+impl SolvedActivity<'_, LocatedMechanic, metatorio_core::LocatedDualVar> {
+    pub fn machines(&self) -> Option<f64> {
+        match self.definition {
+            LocatedMechanic::Local(local) => {
+                local.mechanic.components().machine.map(|_| self.row.amount)
+            }
+            LocatedMechanic::Cargo(_) => None,
+        }
     }
 }
