@@ -54,7 +54,7 @@
   let copy = $state.raw<Awaited<ReturnType<typeof saveGameDocument>> | null>(null);
   let cancelling = $state(false);
   const writable = $derived(!!game?.document?.writable);
-  const editable = $derived(operations.some(item => item.editor && !item.unavailable));
+  const editable = $derived(operations.some(item => item.write && !item.unavailable));
   const showHistory = $derived(editable || ticket?.can_undo || ticket?.can_redo);
   const writing = $derived(phase === "writing");
   let error = $state("");
@@ -163,7 +163,7 @@
     clearResult();
     forgetForm();
     provider = id;
-    if (ticket && service?.editor && !unavailable) void run("running", loadForm);
+    if (ticket && service?.write === "editor" && !unavailable) void run("running", loadForm);
   }
 
   function chooseGame(id: string) {
@@ -209,13 +209,13 @@
       if (job === id) {
         ticket = current;
         openedExample = !!current && example;
-        if (ticket && service?.editor && !unavailable) await loadForm(id);
+        if (ticket && service?.write === "editor" && !unavailable) await loadForm(id);
       } else if (current) await closeGameDocument(current.session);
     });
   }
 
   async function loadForm(id: string) {
-    if (!ticket || !service?.editor || unavailable) return;
+    if (!ticket || service?.write !== "editor" || unavailable) return;
     const session = ticket.session;
     const reply = await queryGameDocument(id, session, service.id, provider || null, "{}");
     if (job !== id || ticket?.session !== session) return;
@@ -249,7 +249,7 @@
   }
 
   function apply() {
-    if (!editor || unavailable || !service?.editor) return;
+    if (!editor || unavailable || service?.write !== "editor") return;
     try { write({ kind: "apply", capability: service.id, provider: provider || null, input: editor.argumentText() }); }
     catch (e) { error = String(e); }
   }
@@ -402,10 +402,10 @@
             {/if}
             {#if unavailable}
               <p class="notice">{unavailable}</p>
-              {#if service && !service.editor}
+              {#if service && service.write !== "editor"}
                 <button class="btn primary" disabled>运行{service.label}</button>
               {/if}
-            {:else if service?.editor}
+            {:else if service?.write === "editor"}
               <p>修改只应用于当前副本。切换到基础求解或其他功能即可检查修改后的结果。</p>
               {#if form === undefined && !phase}
                 <button class="btn" onclick={() => run("running", loadForm)}>读取编辑表单</button>
@@ -430,8 +430,8 @@
           {#if error}<div role="alert">{error}</div>{/if}
         </div>
         <div class="output">
-          <h3>{ticket ? service?.editor ? "文档参数" : "运行结果" : "可用功能"}</h3>
-          {#if ticket && service?.editor}
+          <h3>{ticket ? service?.write === "editor" ? "文档参数" : "运行结果" : "可用功能"}</h3>
+          {#if ticket && service?.write === "editor"}
             {#if form !== undefined}
               {#key form}
                 <GameArguments edit bind:this={editor} schema={form} label={service.label}

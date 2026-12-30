@@ -30,9 +30,9 @@ async function connectMcp(page) {
     protocolVersion:'2025-06-18', capabilities:{}, clientInfo:{name:'kiln', version:'1'},
   });
   write(JSON.stringify({jsonrpc:'2.0', method:'notifications/initialized', params:{}}));
-  return async document => {
-    const reply = await request('tools/call', {name:'evaluate_game', arguments:{
-      run_id:'order', request:{game:'kiln'}, document, data:{base64:tray.toString('base64')},
+  return async (document, action) => {
+    const reply = await request('tools/call', {name:action ? 'edit_game_copy' : 'evaluate_game', arguments:{
+      run_id:'order', request:{game:'kiln', ...action}, document, data:{base64:tray.toString('base64')},
     }});
     assert.notEqual(reply.isError, true, JSON.stringify(reply.content));
     return reply.structuredContent;
@@ -144,7 +144,12 @@ async function verify(page, url, file) {
   await tabs.getByRole('button').first().click();
   await adopt.click();
   await panel.getByText('已应用修改', {exact:true}).waitFor();
-  assert.equal(await download('下载文档副本'), '9007199254740996');
+  const filled = await download('下载文档副本');
+  assert.equal(filled, '9007199254740996');
+  const completed = await evaluate(saved, {capability:'fill', input:'{}'});
+  assert.equal(completed.saved.document, filled);
+  assert.deepEqual(completed, JSON.parse(execFileSync(binary, ['game-edit', 'kiln', '-', '--data', file,
+    '--capability', 'fill', '--input', '{}'], {input:saved, encoding:'utf8', windowsHide:true, env, timeout})));
   await button('撤销').click();
   await panel.getByText('已撤销', {exact:true}).waitFor();
   assert.equal(await download('下载文档副本'), large);

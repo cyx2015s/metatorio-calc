@@ -95,7 +95,7 @@ impl Game {
 }
 
 type Preview =
-    fn(&Native, Binding<'_>, &str) -> Result<((Value, Option<ReportView>), Option<Native>), String>;
+    fn(&Native, Binding<'_>, &str, bool) -> Result<(Presentation, Option<Native>), String>;
 
 #[derive(Clone, Copy)]
 pub(super) enum Write {
@@ -107,8 +107,11 @@ pub(super) enum Write {
 }
 
 impl Handler {
-    pub(crate) fn is_editor(&self) -> bool {
-        matches!(self.write, Some(Write::Edit(_)))
+    pub(crate) fn write_mode(&self) -> Option<crate::WriteMode> {
+        self.write.map(|write| match write {
+            Write::Edit(_) => crate::WriteMode::Editor,
+            Write::Propose { .. } => crate::WriteMode::Proposal,
+        })
     }
 }
 
@@ -143,13 +146,13 @@ impl Service {
         let mut service = Self::command::<C>(label, description);
         service.operation.as_mut().expect("installed command").write = Some(Write::Propose {
             label: C::LABEL.trim(),
-            prepare: |document, provider, input| {
+            prepare: |document, provider, input, view| {
                 let document = typed::<C::Document>(document)?;
                 let input = arguments(input)?;
                 let mut answer = None;
                 let next = document.propose(|draft| {
                     answer = Some(
-                        C::prepare(document, draft, provider.typed::<C>(), input)?.encode(true)?,
+                        C::prepare(document, draft, provider.typed::<C>(), input)?.encode(view)?,
                     );
                     Ok(())
                 })?;
@@ -171,7 +174,8 @@ pub struct CopyRequest {
 }
 
 /// A detached native change. Input must be explicit even for an empty edit.
-/// Read the selected provider's current schema via [Games::execute].
+/// Editors use the schema returned by [Games::execute]. Proposals use the
+/// command input schema and return both the answer and its matching copy.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditRequest {
@@ -179,7 +183,7 @@ pub struct EditRequest {
     pub selection: Option<String>,
     pub capability: String,
     pub provider: Option<String>,
-    /// JSON text matching the editor's form for this document and selection.
+    /// JSON text matching the editor form or the proposal's input_schema.
     pub input: String,
 }
 
@@ -189,15 +193,14 @@ pub struct EditReply {
     pub capability: String,
     pub provider: String,
     pub changed: bool,
+    /// Present for proposals, including no-ops. Computed by the same call
+    /// that produced the saved version. No interactive handle is involved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
     /// The detached caller never saw the open receipt. Repairs to that input
     /// still matter even if the new draft has no warnings of its own.
     pub source_warnings: Vec<String>,
     pub saved: SavedDocument,
-}
-
-struct EditorCall<'a> {
-    apply: Apply,
-    selected: Binding<'a>,
 }
 
 impl Game {
@@ -205,17 +208,6 @@ impl Game {
         self.document_reader()?
             .save
             .ok_or_else(|| format!("游戏 {} 未安装原生文档保存入口", self.id))
-    }
-
-    fn editor(&self, capability: &str, provider: Option<&str>) -> Result<EditorCall<'_>, String> {
-        let command = self.named(capability, provider)?;
-        let Some(Write::Edit(apply)) = command.handler.write else {
-            return Err(format!("能力 {}/{} 不支持编辑", self.id, capability));
-        };
-        Ok(EditorCall {
-            apply,
-            selected: command.selected,
-        })
     }
 }
 
@@ -254,23 +246,37 @@ impl Games {
     }
 
     /// Hosts that may block on input (notably stdin) select the actual
-    /// editor first, including the distinction between reading and editing.
+    /// write capability first, before opening the data or loading any plugin input.
     pub(crate) fn prepare_edit<'a>(
         &'a self,
         r: &'a EditRequest,
     ) -> Result<impl FnOnce(Source<'_>) -> Result<EditReply, String> + 'a, String> {
         let index = self.game_index(&r.game)?;
-        let cmd = self.entries[index].editor(&r.capability, r.provider.as_deref())?;
+        let game = &self.entries[index];
+        let cmd = game.named(&r.capability, r.provider.as_deref())?;
+        let write = cmd
+            .handler
+            .write
+            .ok_or_else(|| format!("能力 {}/{} 不支持编辑", game.id, r.capability))?;
+        let save = game.writer()?;
         Ok(move |source: Source<'_>| {
             let doc = self.load(index, source, r.selection.as_deref().unwrap_or("{}"))?;
-            let next = doc.apply(&cmd, &r.input)?;
+            let (result, next) = match write {
+                Write::Edit(apply) => (None, apply(&doc.document, cmd.selected, &r.input)?),
+                Write::Propose { prepare, .. } => {
+                    let ((answer, _), next) =
+                        prepare(&doc.document, cmd.selected, &r.input, false)?;
+                    (Some(answer), next)
+                }
+            };
             Ok(EditReply {
                 game: r.game.clone(),
                 capability: r.capability.clone(),
                 provider: cmd.selected.provider.info.id.clone(),
                 changed: next.is_some(),
+                result,
                 source_warnings: doc.warnings().to_vec(),
-                saved: next.as_ref().unwrap_or(&doc).save()?,
+                saved: save(next.as_ref().unwrap_or(&doc.document))?,
             })
         })
     }
@@ -286,11 +292,11 @@ impl Session {
         input: &str,
     ) -> Result<Option<Self>, String> {
         let game = &self.games.entries[self.game];
-        self.apply(&game.editor(capability, provider)?, input)
-    }
-
-    fn apply(&self, cmd: &EditorCall<'_>, input: &str) -> Result<Option<Self>, String> {
-        Ok((cmd.apply)(&self.document, cmd.selected, input)?.map(|doc| self.version(doc)))
+        let cmd = game.named(capability, provider)?;
+        let Some(Write::Edit(apply)) = cmd.handler.write else {
+            return Err(format!("能力 {}/{} 不支持表单编辑", game.id, capability));
+        };
+        Ok(apply(&self.document, cmd.selected, input)?.map(|doc| self.version(doc)))
     }
 
     fn version(&self, document: Native) -> Self {
@@ -313,7 +319,7 @@ impl Session {
         if let Some(cmd) = &command
             && let Some(Write::Propose { label, prepare }) = cmd.handler.write
         {
-            let (answer, next) = prepare(&self.document, cmd.selected, input)?;
+            let (answer, next) = prepare(&self.document, cmd.selected, input, true)?;
             let query = self.reply(Some(cmd.selected), answer).into_query()?;
             let proposed = next.map(|doc| ProposedVersion {
                 label,

@@ -173,7 +173,12 @@ fn a_catalog_alone_does_not_install_editors() {
         .add(browser::install)
         .try_finish(Games::assemble)
         .unwrap();
-    assert!(g.descriptors()[0].capabilities.iter().all(|c| !c.editor));
+    assert!(
+        g.descriptors()[0]
+            .capabilities
+            .iter()
+            .all(|c| !c.is_editor())
+    );
     let read = |g: &Games| {
         open(g, project())
             .unwrap()

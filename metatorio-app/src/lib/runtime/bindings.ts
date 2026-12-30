@@ -822,8 +822,8 @@ export type CapabilityDescriptor_Deserialize = {
 	unavailable?: string | null,
 	/**  Only explicitly exposed capabilities accept a document command. */
 	input_schema?: Value | null,
-	/**  Invoking an editor reads the schema of a separate, explicit change. */
-	editor: boolean,
+	/**  Absent for read-only capabilities. */
+	write?: WriteMode | null,
 	providers: ProviderDescriptor[],
 };
 
@@ -842,8 +842,8 @@ export type CapabilityDescriptor_Serialize = {
 	unavailable: string | null,
 	/**  Only explicitly exposed capabilities accept a document command. */
 	input_schema: Value | null,
-	/**  Invoking an editor reads the schema of a separate, explicit change. */
-	editor: boolean,
+	/**  Absent for read-only capabilities. */
+	write?: WriteMode,
 	providers: ProviderDescriptor[],
 };
 
@@ -5492,6 +5492,16 @@ export type WorkspaceSync_Serialize = {
 	catalog_stamps: ([string, CatalogStamp_Serialize])[],
 	project_paths: ([ProjectId, string])[],
 } & DocumentSync_Serialize;
+
+/**
+ *  How a document can be changed. The operation, its inputs and the
+ *  implementation are all supplied by the game.
+ */
+export type WriteMode =
+/**  Read a document-specific form, then submit its answers. */
+"editor" |
+/**  Run once with the operation input and review the exact native draft. */
+"proposal";
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

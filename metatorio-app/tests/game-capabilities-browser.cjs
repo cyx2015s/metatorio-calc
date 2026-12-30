@@ -42,7 +42,7 @@ async function verifyIndependentGame(browser, url, standalone) {
         }, {
           id:'cards', label:'卡片', description:'独立文档',
           document:{writable:true, data:null, selection_schema:empty, solve_schema:empty},
-          capabilities:[{id:'rename', label:'卡片名称', description:'更名', editor:true,
+          capabilities:[{id:'rename', label:'卡片名称', description:'更名', write:'editor',
             input_schema:empty, unavailable:null, default_provider:'basic',contributors:['basic'],
             providers:[{id:'other',label:'别名',description:''},{id:'basic', label:'名称', description:''}]}],
         }];
@@ -158,7 +158,7 @@ async function verifyDocumentWriters(browser, url) {
   await page.addInitScript(() => {
     const empty = {type:'object',additionalProperties:false};
     const document = {data:null,writable:true,selection_schema:empty,solve_schema:empty};
-    const editor = {id:'edit',label:'改名',description:'修改记录',editor:true,input_schema:empty,
+    const editor = {id:'edit',label:'改名',description:'修改记录',write:'editor',input_schema:empty,
       unavailable:'服务未启用',default_provider:null,contributors:[],providers:[{id:'local',label:'本地',description:''}]};
     const calls = window.gameCalls = [];
     const warnings = id => ['已修复重复编号 · ' + id];

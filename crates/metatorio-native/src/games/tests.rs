@@ -776,7 +776,7 @@ mod bundled_plugins {
             .iter()
             .position(|s| s.id == "parameters");
         let service = panel.service().unwrap();
-        assert!(service.editor && service.unavailable.is_some());
+        assert!(service.is_editor() && service.unavailable.is_some());
         let view = frame(&mut panel, &ctx, vec![]);
         assert!(visible(&view, "应用修改").is_none());
         assert!(visible(&view, "读取当前字段与可选值").is_none());
@@ -812,7 +812,7 @@ mod bundled_plugins {
         );
         click(&mut panel, &ctx, "基础求解");
         click(&mut panel, &ctx, "调整参数 · parameters");
-        assert!(panel.service().unwrap().editor);
+        assert!(panel.service().unwrap().is_editor());
         const KEY: &str = "orientation/mixer@1";
         assert!(panel.input.is_form());
         assert_eq!(panel.input.text().unwrap(), "{}");

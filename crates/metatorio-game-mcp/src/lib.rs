@@ -109,7 +109,7 @@ pub trait GameTools: Send + Sync + Sized + 'static {
             ))
             .with_route(command(
                 "edit_game_copy",
-                "在提交的原生文档副本上执行一次编辑。仅用于 game_capabilities 中 editor 为 true 的功能。先用 evaluate_game 读取当前表单，再传入 input JSON 字符串。配套数据可用原文或含 base64 字段的对象。返回 changed、原文导入警告 source_warnings、saved.document、saved.selection 和编辑后警告 saved.warnings。请先核对两组警告。不会写入磁盘或更改桌面工程。",
+                "对提交的原生文档副本执行一次编辑或生成方案。查看 game_capabilities 的 write。editor 先用 evaluate_game 读取表单。proposal 按 input_schema 传参，一次生成 result 和对应副本。两者都用 input JSON 字符串。配套数据可用原文或含 base64 字段的对象。返回 changed、原文导入警告 source_warnings、saved.document、saved.selection 和编辑后警告 saved.warnings。请先核对两组警告。不会写入磁盘或更改桌面工程。",
                 Self::edit_game_copy,
             ))
             .with_route(command(

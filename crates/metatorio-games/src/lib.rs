@@ -97,9 +97,28 @@ pub struct CapabilityDescriptor {
     pub unavailable: Option<String>,
     /// Only explicitly exposed capabilities accept a document command.
     pub input_schema: Option<serde_json::Value>,
-    /// Invoking an editor reads the schema of a separate, explicit change.
-    pub editor: bool,
+    /// Absent for read-only capabilities.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write: Option<WriteMode>,
     pub providers: Vec<ProviderDescriptor>,
+}
+
+/// How a document can be changed. The operation, its inputs and the
+/// implementation are all supplied by the game.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WriteMode {
+    /// Read a document-specific form, then submit its answers.
+    Editor,
+    /// Run once with the operation input and review the exact native draft.
+    Proposal,
+}
+
+impl CapabilityDescriptor {
+    pub fn is_editor(&self) -> bool {
+        self.write == Some(WriteMode::Editor)
+    }
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -1032,10 +1051,7 @@ impl Games {
                         }),
                         unavailable: s.check_enabled().err(),
                         input_schema: s.operation.as_ref().map(|op| (op.schema)()),
-                        editor: s
-                            .operation
-                            .as_ref()
-                            .is_some_and(document::Handler::is_editor),
+                        write: s.operation.as_ref().and_then(document::Handler::write_mode),
                         providers: s.providers.iter().map(|p| p.info.clone()).collect(),
                     })
                     .collect(),

@@ -36,8 +36,8 @@ export type CapabilityDescriptor_Deserialize = {
 	unavailable?: string | null,
 	/**  Only explicitly exposed capabilities accept a document command. */
 	input_schema?: Value | null,
-	/**  Invoking an editor reads the schema of a separate, explicit change. */
-	editor: boolean,
+	/**  Absent for read-only capabilities. */
+	write?: WriteMode | null,
 	providers: ProviderDescriptor[],
 };
 
@@ -56,8 +56,8 @@ export type CapabilityDescriptor_Serialize = {
 	unavailable: string | null,
 	/**  Only explicitly exposed capabilities accept a document command. */
 	input_schema: Value | null,
-	/**  Invoking an editor reads the schema of a separate, explicit change. */
-	editor: boolean,
+	/**  Absent for read-only capabilities. */
+	write?: WriteMode,
 	providers: ProviderDescriptor[],
 };
 
@@ -246,3 +246,13 @@ export type SavedDocument = {
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**
+ *  How a document can be changed. The operation, its inputs and the
+ *  implementation are all supplied by the game.
+ */
+export type WriteMode =
+/**  Read a document-specific form, then submit its answers. */
+"editor" |
+/**  Run once with the operation input and review the exact native draft. */
+"proposal";

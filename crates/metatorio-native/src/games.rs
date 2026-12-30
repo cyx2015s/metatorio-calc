@@ -96,7 +96,7 @@ impl GamesPanel {
     }
 
     fn draft(&self) -> bool {
-        self.service().is_some_and(|s| s.editor) && self.input.dirty()
+        self.service().is_some_and(|s| s.is_editor()) && self.input.dirty()
     }
 
     fn reset_input(&mut self) {
@@ -104,7 +104,7 @@ impl GamesPanel {
         let document = self.games[self.game].document.as_ref().unwrap();
         self.input = match self.service() {
             // The editor's static schema describes its read request only.
-            Some(service) if service.editor => Arguments::default(),
+            Some(service) if service.is_editor() => Arguments::default(),
             Some(service) => service
                 .input_schema
                 .as_ref()
@@ -143,7 +143,7 @@ impl GamesPanel {
                     .ticket
                     .as_ref()
                     .is_some_and(|t| t.session == ticket.session);
-                if unchanged && self.service().is_some_and(|s| s.editor) {
+                if unchanged && self.service().is_some_and(|s| s.is_editor()) {
                     // The current schema still applies. A report's proposals,
                     // however, expire even if the edit made no change.
                     self.input.reset();
@@ -184,7 +184,7 @@ impl GamesPanel {
                 .map(|p| service.unwrap().providers[p].id.clone()),
             // An editor's read operation discovers its current fields. Never
             // submit the change text through a read, or auto-apply defaults.
-            fields: service.is_some_and(|s| s.editor),
+            fields: service.is_some_and(|s| s.is_editor()),
             input,
         }
     }
@@ -198,7 +198,7 @@ impl GamesPanel {
             }
         };
         Some(match self.service() {
-            Some(service) if service.editor => Command::Edit(GameDocumentEdit::Apply {
+            Some(service) if service.is_editor() => Command::Edit(GameDocumentEdit::Apply {
                 capability: service.id.clone(),
                 provider: self.provider.map(|p| service.providers[p].id.clone()),
                 input,
@@ -240,7 +240,7 @@ impl GamesPanel {
                         });
                     let output = &mut columns[1];
                     if let Some(answer) = &self.answer {
-                        output.heading(if self.service().is_some_and(|s| s.editor) {
+                        output.heading(if self.service().is_some_and(|s| s.is_editor()) {
                             "当前字段"
                         } else {
                             "运行结果"
@@ -478,7 +478,7 @@ impl GamesPanel {
                 return;
             }
         }
-        let editor = self.service().is_some_and(|s| s.editor);
+        let editor = self.service().is_some_and(|s| s.is_editor());
         if editor
             && (switched
                 || ui

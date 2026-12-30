@@ -42,7 +42,7 @@ async function verifyGameTools(browser, url) {
   games.push({id:'meters',label:'计量表',description:'按编号校准',document:{
     writable:true,data:null,selection_schema:readings,solve_schema:{type:'object',
       properties:{unit:{type:'string'}},oneOf:[{required:['ratio']},{required:['offset']}]}},
-    capabilities:[{...cap,id:'adjust',label:'校准',editor:true,default_provider:'scale',
+    capabilities:[{...cap,id:'adjust',label:'校准',write:'editor',default_provider:'scale',
       providers:[...cap.providers,{id:'batch',label:'批量',description:'按编号'}]}]});
   await seed(page,3);
   const opened = [], requests = [], released = [], canceled = [], edits = [];
@@ -166,7 +166,7 @@ async function verifyGameTools(browser, url) {
   assert.equal((await receiptJSON()).provider,tool.default_provider);
   assert.equal(opened.length,1);
   const edit = foundry.capabilities.find(c => c.id === 'parameters');
-  assert.equal(edit.editor,true);
+  assert.equal(edit.write,'editor');
   await operation.selectOption(edit.id);
   const fields = dialog.locator('.output fieldset');
   // Object property order varies with the author's JSON serializer.

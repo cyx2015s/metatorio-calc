@@ -99,7 +99,7 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
         bare.descriptors()[0]
             .capabilities
             .iter()
-            .all(|c| !c.editor && c.id != "catalog")
+            .all(|c| !c.is_editor() && c.id != "catalog")
     );
     let calls = Arc::new(AtomicUsize::new(0));
     let mut app = application(Jet::default());
@@ -115,7 +115,7 @@ fn optional_editors_cannot_change_the_plan_or_rebind_open_documents() {
             .find(|c| c.id == Reserve::ID)
             .unwrap()
     };
-    assert!(descriptor(&g).editor);
+    assert!(descriptor(&g).is_editor());
     assert_eq!(descriptor(&g).default_provider, None);
     let query = |s: &Session| {
         let answer = s.query(None, None, AUTO).unwrap();

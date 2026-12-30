@@ -62,17 +62,17 @@ pub enum Command {
         #[command(flatten)]
         source: DocumentArgs,
     },
-    /// 编辑一次原生工程，仅向标准输出返回 changed 和 saved（文档、选择及警告），不写文件。
+    /// 对副本执行一次编辑或生成一份方案。返回 changed、saved 及方案的 result，不写文件。
     GameEdit {
         #[command(flatten)]
         source: DocumentArgs,
-        /// games 列出的 editor 为 true 的功能。
+        /// games 中 write 为 editor 或 proposal 的功能。
         #[arg(long)]
         capability: String,
         /// 此次调用的实现 ID。省略时使用宿主选择。
         #[arg(long)]
         provider: Option<String>,
-        /// 编辑参数的原始 JSON 文本。先用 game --capability 查询当前表单。
+        /// 原始 JSON 文本。editor 用 game --capability 查询表单，proposal 直接用 input_schema。
         #[arg(long)]
         input: String,
     },

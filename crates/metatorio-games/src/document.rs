@@ -128,7 +128,8 @@ impl Reply {
         })
     }
 }
-type Encoded = Result<(Value, Option<ReportView>), String>;
+type Presentation = (Value, Option<ReportView>);
+type Encoded = Result<Presentation, String>;
 
 /// A session publishes immutable native content. Evaluate the document's
 /// diagnostics once, on the same worker that constructs it. Ticket creation
@@ -522,7 +523,7 @@ impl Session {
                 edit.game == game.id
                     && game
                         .named(&edit.capability, Some(&edit.provider))
-                        .is_ok_and(|cmd| cmd.handler.is_editor())
+                        .is_ok_and(|cmd| cmd.handler.write_mode() == Some(crate::WriteMode::Editor))
             });
         }
         Reply {

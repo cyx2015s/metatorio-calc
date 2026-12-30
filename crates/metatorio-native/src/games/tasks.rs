@@ -249,7 +249,7 @@ impl GamesPanel {
                 // The receipt publishes a new ticket even on Undo/Redo.
                 // Drop the stale fields before asking for the new schema.
                 let refresh = self.input.is_form()
-                    && self.service().is_some_and(|s| s.editor)
+                    && self.service().is_some_and(|s| s.is_editor())
                     && matches!(&reply, Reply::Edited(next)
                         if self.ticket.as_ref().is_some_and(|t| t.session != next.session));
                 self.receive(reply);
