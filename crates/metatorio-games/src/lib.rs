@@ -41,11 +41,13 @@ mod preferences;
 mod report;
 pub use document::{
     CopyRequest, DataRoot, DirectoryImport, Document, DocumentDescriptor, EditReply, EditRequest,
-    Editable, Editor, Empty, FileContract, FileFeatures, Operation, Reply, Request, SavedDocument,
-    Session, Source, Writable,
+    Editable, Editor, Empty, FileContract, FileFeatures, Operation, Proposal, ProposedVersion,
+    Reply, Request, SavedDocument, Session, Source, Writable,
 };
 pub use preferences::{PROVIDERS, select_providers};
-pub use report::{GameQuery, ProposedEdit, ReportFact, ReportTable, ReportView, Response, present};
+pub use report::{
+    GameQuery, PreparedEdit, ProposedEdit, ReportFact, ReportTable, ReportView, Response, present,
+};
 
 pub use ecs_app::Slots;
 use ecs_app::{App, Slot};

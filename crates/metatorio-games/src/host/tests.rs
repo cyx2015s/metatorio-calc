@@ -85,6 +85,10 @@ fn host() -> DocumentHost {
         "Alternative name",
         Arc::new(()),
     ));
+    app.provide::<Service>(Service::proposal::<Repeat>("Repeat", "Repeat this note"));
+    app.provide::<Provider>(
+        Provider::new::<Repeat>("repeat", "Repeat", "Copy", Arc::default()).preferred(),
+    );
     DocumentHost::new(app.try_finish(Games::assemble).unwrap())
 }
 
@@ -543,4 +547,142 @@ async fn stale_picker_does_not_cancel_an_unrelated_user_of_the_same_id() {
     let replacement = open(&state, "new").await.unwrap();
     assert_eq!(read(&state, &replacement).await.unwrap(), "new");
     assert!(other.check().is_ok());
+}
+
+// Both the result and the request are tiny. The private draft can be much
+// larger than a presentation or an editor suggestion.
+struct Repeat;
+impl Capability for Repeat {
+    const GAME: &'static str = Note::GAME;
+    const ID: &'static str = "repeat";
+    type Provider = std::sync::atomic::AtomicUsize;
+}
+
+impl crate::Operation for Repeat {
+    type Document = Note;
+    type Input = usize;
+    fn invoke<'a>(
+        d: &'a Note,
+        _: crate::Selected<'a, Self>,
+        n: usize,
+    ) -> Result<impl crate::Response + 'a, String> {
+        Ok(d.text.len() * n)
+    }
+}
+
+impl crate::Proposal for Repeat {
+    const LABEL: &'static str = "Use";
+    fn prepare<'a>(
+        d: &'a Note,
+        text: &mut <Self::Document as crate::Editable>::Draft<'_>,
+        selected: crate::Selected<'a, Self>,
+        n: usize,
+    ) -> Result<impl crate::Response + 'a, String> {
+        selected
+            .provider
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wait = d.before_reply.lock().unwrap().take();
+        if let Some(wait) = wait {
+            wait();
+        }
+        *text = d.text.repeat(n);
+        Ok(text.len())
+    }
+}
+
+async fn repeat(
+    state: &DocumentHost,
+    job: &str,
+    ticket: &str,
+    n: usize,
+) -> Result<GameQuery, String> {
+    query_game_document(
+        state,
+        job.into(),
+        ticket.into(),
+        Some(Repeat::ID.into()),
+        None,
+        n.to_string(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn adoption_is_the_exact_authorized_version_without_a_second_call_or_editor_payload() {
+    use GameDocumentEdit::*;
+    let state = host();
+    let ticket = open(&state, "AB").await.unwrap();
+    let games = state.games().unwrap();
+    let calls = games.select::<Repeat>(None).unwrap().provider;
+    let copies = 100_000;
+    let result = repeat(&state, "one", &ticket, copies).await.unwrap();
+    let id = result.prepared.unwrap().id;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result.raw).unwrap()["result"],
+        2 * copies
+    );
+    let saved = save_game_document(&state, "save".into(), ticket.clone())
+        .await
+        .unwrap();
+    assert_eq!(saved.document, "AB");
+    assert!(
+        change(&state, &ticket, Adopt { id: ticket.clone() })
+            .await
+            .is_err()
+    );
+    let adopted = change(&state, &ticket, Adopt { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&state, &adopted.session).await.unwrap(),
+        "AB".repeat(copies)
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let undone = change(&state, &adopted.session, Undo {}).await.unwrap();
+    assert!(change(&state, &undone.session, Adopt { id }).await.is_err());
+    assert!(repeat(&state, "one", &undone.session, 0).await.is_err());
+    assert!(
+        repeat(&state, "one", &undone.session, 1)
+            .await
+            .unwrap()
+            .prepared
+            .is_none()
+    );
+    let redone = change(&state, &undone.session, Redo {}).await.unwrap();
+    assert_eq!(
+        read(&state, &redone.session).await.unwrap(),
+        "AB".repeat(copies)
+    );
+}
+
+#[tokio::test]
+async fn only_the_latest_preview_on_a_ticket_can_be_accepted_even_if_an_older_one_finishes_last() {
+    use GameDocumentEdit::Adopt;
+    let state = host();
+    let ticket = open(&state, "A").await.unwrap();
+    let old = repeat(&state, "show", &ticket, 2)
+        .await
+        .unwrap()
+        .prepared
+        .unwrap();
+    let (pause, started, release) = gate();
+    let reader = current(&state, &ticket).unwrap();
+    *reader.read::<Note>().unwrap().before_reply.lock().unwrap() = Some(pause);
+    let later = async {
+        started.await.unwrap();
+        let latest = repeat(&state, "show", &ticket, 4)
+            .await
+            .unwrap()
+            .prepared
+            .unwrap();
+        release.send(()).unwrap();
+        latest
+    };
+    let (slow, latest) = tokio::join!(repeat(&state, "slow", &ticket, 3), later);
+    assert!(slow.is_err());
+    assert!(change(&state, &ticket, Adopt { id: old.id }).await.is_err());
+    let live = change(&state, &ticket, Adopt { id: latest.id })
+        .await
+        .unwrap();
+    assert_eq!(read(&state, &live.session).await.unwrap(), "AAAA");
 }

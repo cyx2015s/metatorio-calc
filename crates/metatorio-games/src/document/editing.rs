@@ -43,6 +43,27 @@ pub trait Editor: Capability + Sized {
     ) -> Result<(), String>;
 }
 
+/// An operation whose answer can be adopted as an exact new version.
+/// Read-only callers still use `Operation::invoke`. In an interactive host
+/// compute once on the lent draft, using the explicitly selected provider.
+/// The result must describe that version. Never reconstruct it from the view.
+pub trait Proposal: Operation<Document: Editable> {
+    const LABEL: &'static str;
+    fn prepare<'a>(
+        document: &'a Self::Document,
+        draft: &mut <Self::Document as Editable>::Draft<'_>,
+        selected: Selected<'a, Self>,
+        input: Self::Input,
+    ) -> Result<impl Response + 'a, String>;
+}
+
+/// Native content, held by the caller. It is never encoded into an editor
+/// request, and carries no authority to publish on top of a newer version.
+pub struct ProposedVersion {
+    pub label: &'static str,
+    pub next: Session,
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Serialize)]
 pub struct SavedDocument {
@@ -73,9 +94,21 @@ impl Game {
     }
 }
 
+type Preview =
+    fn(&Native, Binding<'_>, &str) -> Result<((Value, Option<ReportView>), Option<Native>), String>;
+
+#[derive(Clone, Copy)]
+pub(super) enum Write {
+    Edit(Apply),
+    Propose {
+        label: &'static str,
+        prepare: Preview,
+    },
+}
+
 impl Handler {
     pub(crate) fn is_editor(&self) -> bool {
-        self.edit.is_some()
+        matches!(self.write, Some(Write::Edit(_)))
     }
 }
 
@@ -94,13 +127,34 @@ impl Service {
                     None,
                 ))
             },
-            edit: Some(|document, provider, input| {
+            write: Some(Write::Edit(|document, provider, input| {
                 let document = typed::<C::Document>(document)?;
                 let change = arguments(input)?;
                 let edited = document
                     .propose(|draft| C::edit(document, draft, provider.typed::<C>(), change))?;
                 Ok(edited.map(Native::new))
-            }),
+            })),
+        });
+        service
+    }
+
+    /// Keep raw evaluation available to ordinary stateless commands.
+    pub fn proposal<C: Proposal>(label: impl Into<String>, description: impl Into<String>) -> Self {
+        let mut service = Self::command::<C>(label, description);
+        service.operation.as_mut().expect("installed command").write = Some(Write::Propose {
+            label: C::LABEL.trim(),
+            prepare: |document, provider, input| {
+                let document = typed::<C::Document>(document)?;
+                let input = arguments(input)?;
+                let mut answer = None;
+                let next = document.propose(|draft| {
+                    answer = Some(
+                        C::prepare(document, draft, provider.typed::<C>(), input)?.encode(true)?,
+                    );
+                    Ok(())
+                })?;
+                Ok((answer.ok_or("原生文档未执行预览")?, next.map(Native::new)))
+            },
         });
         service
     }
@@ -155,11 +209,11 @@ impl Game {
 
     fn editor(&self, capability: &str, provider: Option<&str>) -> Result<EditorCall<'_>, String> {
         let command = self.named(capability, provider)?;
+        let Some(Write::Edit(apply)) = command.handler.write else {
+            return Err(format!("能力 {}/{} 不支持编辑", self.id, capability));
+        };
         Ok(EditorCall {
-            apply: command
-                .handler
-                .edit
-                .ok_or_else(|| format!("能力 {}/{} 不支持编辑", self.id, capability))?,
+            apply,
             selected: command.selected,
         })
     }
@@ -236,14 +290,40 @@ impl Session {
     }
 
     fn apply(&self, cmd: &EditorCall<'_>, input: &str) -> Result<Option<Self>, String> {
-        Ok(
-            (cmd.apply)(&self.document, cmd.selected, input)?.map(|document| Self {
-                games: self.games.clone(),
-                game: self.game,
-                document,
-            }),
-        )
+        Ok((cmd.apply)(&self.document, cmd.selected, input)?.map(|doc| self.version(doc)))
     }
+
+    fn version(&self, document: Native) -> Self {
+        Self {
+            games: self.games.clone(),
+            game: self.game,
+            document,
+        }
+    }
+
+    /// Same provider resolution, result encoding and presentation limits
+    /// as `query`. A proposal is absent for ordinary reads or a semantic no-op.
+    pub fn preview(
+        &self,
+        capability: Option<&str>,
+        provider: Option<&str>,
+        input: &str,
+    ) -> Result<(GameQuery, Option<ProposedVersion>), String> {
+        let command = self.games.entries[self.game].command(capability, provider)?;
+        if let Some(cmd) = &command
+            && let Some(Write::Propose { label, prepare }) = cmd.handler.write
+        {
+            let (answer, next) = prepare(&self.document, cmd.selected, input)?;
+            let query = self.reply(Some(cmd.selected), answer).into_query()?;
+            let proposed = next.map(|doc| ProposedVersion {
+                label,
+                next: self.version(doc),
+            });
+            return Ok((query, proposed));
+        }
+        Ok((self.dispatch(command, input, true)?.into_query()?, None))
+    }
+
     /// Save through the native writer without pricing, export or solving.
     pub fn save(&self) -> Result<SavedDocument, String> {
         let save = self.games.entries[self.game].writer()?;

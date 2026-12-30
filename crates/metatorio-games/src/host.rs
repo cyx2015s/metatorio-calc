@@ -102,6 +102,14 @@ struct OpenGame {
     versions: VecDeque<Arc<Session>>,
     cursor: usize,
     initial: Weak<Session>,
+    review: Option<Review>,
+}
+
+/// Each panel shows a single interactive result. Reserve its identity at
+/// request time, before any work begins. Reusable task names are not IDs.
+struct Review {
+    id: String,
+    next: Option<Arc<Session>>,
 }
 
 // Count native snapshots, not changes to a solver model. The original
@@ -271,6 +279,7 @@ pub async fn open_game_document(
         initial: Arc::downgrade(&session),
         versions: VecDeque::from([session]),
         cursor: 0,
+        review: None,
     };
     let receipt = live.receipt();
     let previous = if replace_panel {
@@ -309,27 +318,36 @@ pub async fn query_game_document(
     provider: Option<String>,
     input: String,
 ) -> Result<GameQuery, String> {
-    read_current(state, &run_id, &session, move |reader| {
-        reader.query(capability.as_deref(), provider.as_deref(), &input)
-    })
-    .await
-}
-
-async fn read_current<T: Send + 'static>(
-    state: &DocumentHost,
-    run_id: &str,
-    session: &str,
-    read: impl FnOnce(&Session) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let reader = current(state, session)?;
-    let reply = state
-        .tasks
-        .begin(run_id)?
-        .compute(move || read(&reader))
+    let running = state.tasks.begin(&run_id)?;
+    let id = next_ticket()?;
+    let (reader, previous) = {
+        let mut documents = state.documents()?;
+        let live = documents.current(&session)?;
+        let previous = live.review.replace(Review {
+            id: id.clone(),
+            next: None,
+        });
+        (live.document().clone(), previous)
+    };
+    // Destruction of a rejected native version may run plugin code.
+    drop(previous);
+    let (mut reply, proposed) = running
+        .compute(move || reader.preview(capability.as_deref(), provider.as_deref(), &input))
         .await?;
-    // Even if undo restored the same Arc, this reply belongs to an
-    // expired publication. Tickets are never recycled.
-    current(state, session)?;
+    let mut documents = state.documents()?;
+    let live = documents.current(&session)?;
+    running.check()?;
+    if let Some(version) = proposed {
+        let Some(review) = live.review.as_mut().filter(|r| r.id == id) else {
+            drop(documents);
+            return Err("已有更新的请求，请使用最新预览".into());
+        };
+        review.next = Some(Arc::new(version.next));
+        reply.prepared = Some(crate::PreparedEdit {
+            id,
+            label: version.label.to_owned(),
+        });
+    }
     Ok(reply)
 }
 
@@ -340,7 +358,16 @@ pub async fn save_game_document(
     run_id: String,
     session: String,
 ) -> Result<SavedDocument, String> {
-    read_current(state, &run_id, &session, Session::save).await
+    let reader = current(state, &session)?;
+    let copy = state
+        .tasks
+        .begin(&run_id)?
+        .compute(move || reader.save())
+        .await?;
+    // Even if undo restored the same Arc, this reply would belong to
+    // an expired publication. A save never displaces an interactive result.
+    current(state, &session)?;
+    Ok(copy)
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -352,12 +379,17 @@ pub enum GameDocumentEdit {
         provider: Option<String>,
         input: String,
     },
+    /// Adopt exactly the native version the host kept with this result.
+    Adopt {
+        id: String,
+    },
     Undo {},
     Redo {},
 }
 
 enum Change {
     Edit(Option<Arc<Session>>),
+    Adopt(String),
     Undo,
     Redo,
 }
@@ -373,6 +405,7 @@ pub async fn edit_game_document(
     let reader = current(state, &session)?;
     let running = state.tasks.begin(&run_id)?;
     let change = match edit {
+        GameDocumentEdit::Adopt { id } => Change::Adopt(id),
         GameDocumentEdit::Undo {} => Change::Undo,
         GameDocumentEdit::Redo {} => Change::Redo,
         GameDocumentEdit::Apply {
@@ -392,35 +425,44 @@ pub async fn edit_game_document(
     }
     let live = jobs.current(&session)?;
     let mut retired = VecDeque::new();
-    if let Change::Edit(None) = &change {
-        return Ok(live.receipt());
-    }
-    let ticket = next_ticket()?;
-    match change {
-        Change::Edit(None) => unreachable!(),
-        Change::Edit(Some(document)) => {
+    if !matches!(change, Change::Edit(None)) {
+        let ticket = next_ticket()?;
+        let append = match change {
+            Change::Undo => {
+                live.cursor = live.cursor.checked_sub(1).ok_or("没有可撤销的文档修改")?;
+                None
+            }
+            Change::Redo => {
+                if live.cursor + 1 >= live.versions.len() {
+                    return Err("没有可重做的文档修改".into());
+                }
+                live.cursor += 1;
+                None
+            }
+            Change::Edit(next) => next,
+            Change::Adopt(id) => Some(
+                live.review
+                    .as_ref()
+                    .filter(|r| r.id == id)
+                    .and_then(|r| r.next.clone())
+                    .ok_or("预览已失效，请重新运行")?,
+            ),
+        };
+        if let Some(document) = append {
             retired = live.versions.split_off(live.cursor + 1);
             live.versions.push_back(document);
             if live.versions.len() > MAX_VERSIONS {
                 retired.push_back(live.versions.pop_front().unwrap());
             }
             live.cursor = live.versions.len() - 1;
-            live.ticket = ticket;
         }
-        Change::Undo if live.cursor > 0 => {
-            live.ticket = ticket;
-            live.cursor -= 1;
-        }
-        Change::Redo if live.cursor + 1 < live.versions.len() => {
-            live.ticket = ticket;
-            live.cursor += 1;
-        }
-        Change::Undo => return Err("没有可撤销的文档修改".into()),
-        Change::Redo => return Err("没有可重做的文档修改".into()),
+        live.ticket = ticket;
     }
+    let reviewed = live.review.take();
     let reply = live.receipt();
     drop(jobs);
     drop(retired);
+    drop(reviewed);
     Ok(reply)
 }
 

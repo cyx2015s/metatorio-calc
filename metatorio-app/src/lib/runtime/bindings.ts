@@ -2252,9 +2252,13 @@ export type GameDescriptor_Serialize = {
 
 export type GameDocumentEdit = GameDocumentEdit_Serialize | GameDocumentEdit_Deserialize;
 
-export type GameDocumentEdit_Deserialize = { kind: "apply"; capability: string; provider?: string | null; input: string } | { kind: "undo" } | { kind: "redo" };
+export type GameDocumentEdit_Deserialize = { kind: "apply"; capability: string; provider?: string | null; input: string } |
+/**  Adopt exactly the native version the host kept with this result. */
+{ kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
 
-export type GameDocumentEdit_Serialize = { kind: "apply"; capability: string; provider: string | null; input: string } | { kind: "undo" } | { kind: "redo" };
+export type GameDocumentEdit_Serialize = { kind: "apply"; capability: string; provider: string | null; input: string } |
+/**  Adopt exactly the native version the host kept with this result. */
+{ kind: "adopt"; id: string } | { kind: "undo" } | { kind: "redo" };
 
 export type GameDocumentTicket = GameDocumentTicket_Serialize | GameDocumentTicket_Deserialize;
 
@@ -2291,6 +2295,8 @@ export type GameQuery = GameQuery_Serialize | GameQuery_Deserialize;
 export type GameQuery_Deserialize = {
 	raw: string,
 	view?: ReportView_Deserialize | null,
+	/**  Only a document host can issue a handle for a native version. */
+	prepared?: PreparedEdit | null,
 };
 
 /**
@@ -2300,6 +2306,8 @@ export type GameQuery_Deserialize = {
 export type GameQuery_Serialize = {
 	raw: string,
 	view: ReportView_Serialize | null,
+	/**  Only a document host can issue a handle for a native version. */
+	prepared?: PreparedEdit,
 };
 
 export type GroupCount = {
@@ -3394,6 +3402,11 @@ export type PlanningPreferences_Serialize = {
 	process_filters: ProcessFilter_Serialize[],
 	enumerate_modules: IdWithQuality[],
 	enumerate_beacons: AutoBeaconPlan_Serialize[],
+};
+
+export type PreparedEdit = {
+	id: string,
+	label: string,
 };
 
 export type PreviewRequest = PreviewRequest_Serialize | PreviewRequest_Deserialize;

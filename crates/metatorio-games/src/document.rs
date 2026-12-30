@@ -16,7 +16,10 @@ mod schema;
 pub use directory::{DataRoot, DirectoryImport};
 use metatorio_json::parse_record as arguments;
 mod editing;
-pub use editing::{CopyRequest, EditReply, EditRequest, Editable, Editor, SavedDocument, Writable};
+pub use editing::{
+    CopyRequest, EditReply, EditRequest, Editable, Editor, Proposal, ProposedVersion,
+    SavedDocument, Writable,
+};
 
 /// Host-provided content. Requests never grant a plugin a host file path.
 /// The companion data can be large and need not be UTF-8 or JSON.
@@ -121,6 +124,7 @@ impl Reply {
         Ok(GameQuery {
             raw,
             view: self.view.map(ReportView::bounded),
+            prepared: None,
         })
     }
 }
@@ -184,7 +188,7 @@ pub(super) struct Handler {
     document: TypeId,
     pub schema: fn() -> Value,
     invoke: fn(&Native, Binding<'_>, &str, bool) -> Encoded,
-    edit: Option<editing::Apply>,
+    write: Option<editing::Write>,
 }
 
 fn schema<T: JsonSchema>() -> Value {
@@ -252,7 +256,7 @@ impl Service {
                 schema::expose_string_choices(&mut schema);
                 schema
             },
-            edit: None,
+            write: None,
             invoke: |document, provider, input, view| {
                 let d = typed::<C::Document>(document)?;
                 C::invoke(d, provider.typed::<C>(), arguments(input)?)?.encode(view)
@@ -270,13 +274,21 @@ impl Service {
                 game.id, self.contract.id
             ));
         }
-        if self.operation.is_some_and(|h| h.is_editor())
-            && game.reader.is_none_or(|r| r.save.is_none())
-        {
-            return Err(format!(
-                "游戏 {} 没有为编辑器 {} 安装原生文档保存入口",
-                game.id, self.contract.id
-            ));
+        if let Some(write) = self.operation.and_then(|h| h.write) {
+            if game.reader.is_none_or(|r| r.save.is_none()) {
+                return Err(format!(
+                    "游戏 {} 没有为编辑器 {} 安装原生文档保存入口",
+                    game.id, self.contract.id
+                ));
+            }
+            if let editing::Write::Propose { label, .. } = write
+                && (label.is_empty() || label.len() > 512)
+            {
+                return Err(format!(
+                    "命令 {}/{} 需要有效的确认按钮标题",
+                    game.id, self.contract.id
+                ));
+            }
         }
         Ok(())
     }
@@ -484,20 +496,25 @@ impl Session {
         input: &str,
         view: bool,
     ) -> Result<Reply, String> {
+        let (selected, response) = if let Some(Command { handler, selected }) = command {
+            (
+                Some(selected),
+                (handler.invoke)(&self.document, selected, input, view)?,
+            )
+        } else {
+            let game = &self.games.entries[self.game];
+            let reader = game.reader.expect("session pinned its reader");
+            (None, (reader.solve)(&self.document, input, view)?)
+        };
+        Ok(self.reply(selected, response))
+    }
+
+    fn reply(
+        &self,
+        selected: Option<Binding<'_>>,
+        (result, mut view): (Value, Option<ReportView>),
+    ) -> Reply {
         let game = &self.games.entries[self.game];
-        let (capability, provider, (result, view)) =
-            if let Some(Command { handler, selected }) = command {
-                let result = (handler.invoke)(&self.document, selected, input, view)?;
-                (
-                    Some(selected.service.contract.id.to_owned()),
-                    Some(selected.provider.info.id.clone()),
-                    result,
-                )
-            } else {
-                let reader = game.reader.expect("session pinned its reader");
-                (None, None, (reader.solve)(&self.document, input, view)?)
-            };
-        let mut view = view;
         if let Some(view) = &mut view {
             // An arbitrary presentation cannot publish a disabled editor or
             // target another game's similarly named operation.
@@ -505,16 +522,16 @@ impl Session {
                 edit.game == game.id
                     && game
                         .named(&edit.capability, Some(&edit.provider))
-                        .is_ok_and(|cmd| cmd.handler.edit.is_some())
+                        .is_ok_and(|cmd| cmd.handler.is_editor())
             });
         }
-        Ok(Reply {
+        Reply {
             game: game.id.clone(),
-            capability,
-            provider,
+            capability: selected.map(|s| s.service.contract.id.to_owned()),
+            provider: selected.map(|s| s.provider.info.id.clone()),
             warnings: self.warnings().to_vec(),
             result,
             view,
-        })
+        }
     }
 }

@@ -215,6 +215,16 @@ impl ReportView {
 pub struct GameQuery {
     pub raw: String,
     pub view: Option<ReportView>,
+    /// Only a document host can issue a handle for a native version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<PreparedEdit>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PreparedEdit {
+    pub id: String,
+    pub label: String,
 }
 
 pub trait Response {

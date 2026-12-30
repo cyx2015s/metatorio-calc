@@ -1,7 +1,62 @@
 //! The game selects a short, text-only summary. Keep raw receipts opaque
 //! until the user requests a preview or copies the exact original.
 use egui::{Grid, ScrollArea, Ui};
-use metatorio_games::{GameQuery, ReportView};
+use metatorio_games::{GameQuery, ReportView, host::GameDocumentEdit};
+
+pub(super) fn proposals(
+    ui: &mut Ui,
+    answer: &GameQuery,
+    game: &str,
+    generation: u64,
+) -> Option<GameDocumentEdit> {
+    let edits = answer
+        .view
+        .as_ref()
+        .map_or(&[][..], |view| view.edits.as_slice());
+    if edits.is_empty() && answer.prepared.is_none() {
+        return None;
+    }
+    let mut choice = None;
+    ScrollArea::vertical()
+        .id_salt(("proposals", generation))
+        .max_height((ui.available_height() * 0.4).max(48.))
+        .show(ui, |ui| {
+            // A prepared version is independent of the optional report view.
+            if let Some(prepared) = &answer.prepared
+                && ui
+                    .push_id(&prepared.id, |ui| ui.button(&prepared.label).clicked())
+                    .inner
+            {
+                choice = Some(GameDocumentEdit::Adopt {
+                    id: prepared.id.clone(),
+                });
+            }
+            for (index, edit) in edits.iter().enumerate() {
+                if edit.game != game {
+                    continue;
+                }
+                let source = format!("{}/{}", edit.capability, edit.provider);
+                let label = if edits.len() == 1 && answer.prepared.is_none() {
+                    edit.label.clone()
+                } else {
+                    format!("{} · {source}", edit.label)
+                };
+                if ui
+                    .push_id((generation, index), |ui| {
+                        ui.button(label).on_hover_text(source).clicked()
+                    })
+                    .inner
+                {
+                    choice = Some(GameDocumentEdit::Apply {
+                        capability: edit.capability.clone(),
+                        provider: Some(edit.provider.clone()),
+                        input: edit.input.clone(),
+                    });
+                }
+            }
+        });
+    choice
+}
 
 pub(super) fn show(ui: &mut Ui, answer: &GameQuery, raw: &mut bool, received: bool) {
     let view = answer

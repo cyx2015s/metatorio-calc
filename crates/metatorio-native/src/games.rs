@@ -34,6 +34,7 @@ pub struct GamesPanel {
     input: Arguments,
     input_generation: u64,
     answer: Option<GameQuery>,
+    answer_generation: u64,
     raw_answer: bool,
     copy: Option<Arc<SavedDocument>>,
     message: String,
@@ -72,6 +73,7 @@ impl GamesPanel {
             input: Arguments::default(),
             input_generation: 0,
             answer: None,
+            answer_generation: 0,
             raw_answer: false,
             copy: None,
             message: String::new(),
@@ -129,6 +131,9 @@ impl GamesPanel {
                     self.input_generation += 1;
                     self.input = form;
                 }
+                // The same ticket and button label can describe a different
+                // proposal on each run. Never carry a pointer press across runs.
+                self.answer_generation += 1;
                 self.answer = Some(answer);
                 self.raw_answer = false;
                 self.copy = None;
@@ -138,7 +143,9 @@ impl GamesPanel {
                     .ticket
                     .as_ref()
                     .is_some_and(|t| t.session == ticket.session);
-                if unchanged {
+                if unchanged && self.service().is_some_and(|s| s.editor) {
+                    // The current schema still applies. A report's proposals,
+                    // however, expire even if the edit made no change.
                     self.input.reset();
                 } else {
                     self.reset_input();
@@ -238,46 +245,16 @@ impl GamesPanel {
                         } else {
                             "运行结果"
                         });
-                        if let (Some(view), Some(ticket)) = (&answer.view, &self.ticket)
-                            && !view.edits.is_empty()
+                        if !self.draft()
+                            && let Some(edit) = report::proposals(
+                                output,
+                                answer,
+                                &self.games[self.game].id,
+                                self.answer_generation,
+                            )
+                            && command.is_none()
                         {
-                            ScrollArea::vertical()
-                                .id_salt("proposals")
-                                .max_height((output.available_height() * 0.4).max(48.))
-                                .show(output, |ui| {
-                                    for edit in &view.edits {
-                                        if edit.game != self.games[self.game].id {
-                                            continue;
-                                        }
-                                        let source =
-                                            format!("{}/{}", edit.capability, edit.provider);
-                                        let label = if view.edits.len() == 1 {
-                                            edit.label.clone()
-                                        } else {
-                                            format!("{} · {source}", edit.label)
-                                        };
-                                        let id = (
-                                            &ticket.session,
-                                            &edit.capability,
-                                            &edit.provider,
-                                            &edit.label,
-                                        );
-                                        if ui
-                                            .push_id(id, |ui| {
-                                                ui.button(label).on_hover_text(source).clicked()
-                                            })
-                                            .inner
-                                            && command.is_none()
-                                        {
-                                            command =
-                                                Some(Command::Edit(GameDocumentEdit::Apply {
-                                                    capability: edit.capability.clone(),
-                                                    provider: Some(edit.provider.clone()),
-                                                    input: edit.input.clone(),
-                                                }));
-                                        }
-                                    }
-                                });
+                            command = Some(Command::Edit(edit));
                         }
                         report::show(output, answer, &mut self.raw_answer, received);
                     } else {

@@ -443,13 +443,20 @@
             {#key response}
               {@const origin = response}
               {@const edits = origin.reply.view?.edits?.filter(e => e.game === gameId) ?? []}
-              {#if ticket?.session === origin.session && edits.length}
+              {@const prepared = origin.reply.prepared}
+              {#if ticket?.session === origin.session && (prepared || edits.length)}
                 <div class="offers" role="group" aria-label="建议修改">
+                  {#if prepared}
+                    <button class="btn primary" disabled={!!phase || pending}
+                      onclick={() => write({kind:"adopt", id:prepared.id}, origin)}>
+                      {prepared.label}
+                    </button>
+                  {/if}
                   {#each edits as edit}
                     {@const source = edit.capability + "/" + edit.provider}
-                    <button class="btn" class:primary={edits.length === 1} title={source} disabled={!!phase || pending}
+                    <button class="btn" class:primary={!prepared && edits.length === 1} title={source} disabled={!!phase || pending}
                       onclick={() => write({kind:"apply",capability:edit.capability,provider:edit.provider,input:edit.input}, origin)}>
-                      {edit.label}{#if edits.length > 1}<small>{source}</small>{/if}
+                      {edit.label}{#if prepared || edits.length > 1}<small>{source}</small>{/if}
                     </button>
                   {/each}
                 </div>

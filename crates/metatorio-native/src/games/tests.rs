@@ -413,7 +413,10 @@ fn a_public_command_keeps_the_installation_index_of_each_active_contributor() {
 
 #[test]
 fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo() {
-    use metatorio_games::{Capability, Editable, Editor, Provider, ReportView, Selected, Service};
+    use metatorio_games::{
+        Capability, Editable, Editor, Operation, Proposal, Provider, ReportView, Response,
+        Selected, Service,
+    };
 
     struct Card(String, Games);
     struct Rename;
@@ -481,9 +484,43 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
             Ok(())
         }
     }
+    // This operation offers a prepared version without an editor or summary.
+    struct Number;
+    impl Capability for Number {
+        const GAME: &'static str = Card::GAME;
+        const ID: &'static str = "number";
+        type Provider = ();
+    }
+    impl Operation for Number {
+        type Document = Card;
+        type Input = u64;
+        fn invoke<'a>(
+            _: &'a Card,
+            _: Selected<'a, Self>,
+            number: u64,
+        ) -> Result<impl Response + 'a, String> {
+            Ok(number)
+        }
+    }
+    impl Proposal for Number {
+        const LABEL: &'static str = "采用编号";
+        fn prepare<'a>(
+            card: &'a Card,
+            draft: &mut <Self::Document as Editable>::Draft<'_>,
+            selected: Selected<'a, Self>,
+            number: u64,
+        ) -> Result<impl Response + 'a, String> {
+            *draft = number.to_string();
+            Self::invoke(card, selected, number)
+        }
+    }
     let mut app = App::new();
     app.provide::<Game>(Game::writable::<Card>("Card", "test"));
     app.provide::<Service>(Service::editor::<Rename>("Rename", "test"));
+    app.provide::<Service>(Service::proposal::<Number>("Number", "test"));
+    app.provide::<Provider>(
+        Provider::new::<Number>("serial", "Serial", "test", Arc::new(())).preferred(),
+    );
     for id in ["north", "east"] {
         app.provide::<Provider>(Provider::new::<Rename>(id, id, "test", Arc::new(())));
     }
@@ -512,6 +549,33 @@ fn independent_proposals_show_the_provider_and_expire_after_selection_and_undo()
     click(&mut panel, &ctx, "采用 · rename/east");
     click(&mut panel, &ctx, "运行");
     assert_eq!(answer(&panel)["result"], "east-E");
+
+    click(&mut panel, &ctx, "基础求解");
+    click(&mut panel, &ctx, "Number · number");
+    replace(&mut panel, &ctx, "{}", "17");
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], 17);
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用编号").is_some());
+    replace(&mut panel, &ctx, "17", "23");
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用编号").is_none());
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], 23);
+    click(&mut panel, &ctx, "采用编号");
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用编号").is_none());
+    click(&mut panel, &ctx, "准备副本");
+    assert_eq!(panel.copy.as_ref().unwrap().document, "23");
+    click(&mut panel, &ctx, "撤销");
+    click(&mut panel, &ctx, "Number");
+    click(&mut panel, &ctx, "基础求解");
+    click(&mut panel, &ctx, "运行");
+    assert_eq!(answer(&panel)["result"], "east-E");
+
+    // A no-op consumes the suggestions but does not destroy the redo branch.
+    click(&mut panel, &ctx, "采用 · rename/east");
+    assert!(visible(&frame(&mut panel, &ctx, vec![]), "采用 · rename/north").is_none());
+    click(&mut panel, &ctx, "重做");
+    click(&mut panel, &ctx, "准备副本");
+    assert_eq!(panel.copy.as_ref().unwrap().document, "23");
 }
 
 #[test]
