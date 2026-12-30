@@ -102,13 +102,14 @@ fn run(state: Arc<AppState>, profile: PathBuf, nonce: u128) -> Result<()> {
                     if let Some(step) = title.strip_prefix("workspace:") {
                         eprintln!("Editor: {step}");
                         *finished.lock().unwrap() = step.into();
-                        if step == "done" || step.starts_with("failed ") {
-                            // Exit after destroying the last WebView. Exiting
-                            // directly inside the title callback leaves the
-                            // Windows profile locked beyond run_return.
+                        let failed = step.starts_with("failed ");
+                        if failed || matches!(step, "cancel close" | "confirm close") {
+                            // Send the same close request as the system menu. Only
+                            // tear the window down unconditionally on a test error.
                             let last = window.clone();
                             std::thread::spawn(move || {
-                                if last.destroy().is_err() {
+                                let result = if failed { last.destroy() } else { last.close() };
+                                if result.is_err() {
                                     last.app_handle().exit(1);
                                 }
                             });
@@ -138,6 +139,7 @@ fn run(state: Arc<AppState>, profile: PathBuf, nonce: u128) -> Result<()> {
     if status != 0 || *outcome != "done" {
         return Err(format!("Workspace test did not finish at {outcome:?}").into());
     }
+    assert_eq!(calls.get("prepare_workspace_exit"), Some(&1));
     for (name, min) in [
         ("catalog_index", 1),
         ("sync_document", 1),

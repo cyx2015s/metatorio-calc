@@ -33,7 +33,7 @@ window.addEventListener("load", async () => {
   const card = mode => wait(mode, () => {
     const node = find(".mech-card");
     return node?.getAttribute("aria-label")?.includes(mode) &&
-      node.querySelectorAll(".flow-strip .flow-chip").length === 3 && node;
+      node.querySelector(".flow-strip .flow-chip") && node;
   });
   async function add() {
     await click('[data-guide="manual"]:enabled');
@@ -90,7 +90,13 @@ window.addEventListener("load", async () => {
       return body?.includes("-500000 W") && body.includes("+0.75/s") && body.includes("输入 1.5/s · 返还 1.5/s");
     });
     fine.click();
-    const row = (await card("细筛")).dataset.mechanicId;
+    const sorter = await card("细筛");
+    const row = sorter.dataset.mechanicId;
+    const ports = [...sorter.querySelectorAll(".flow-strip .flow-chip")].map(chip => chip.getAttribute("aria-label"));
+    const has = (id, rate) => ports.some(port => port.includes(id) && port.endsWith(rate));
+    // Two dies go out and come back per plate, even though net demand is zero.
+    if (!has("ore", "-0.75/s") || !has("fine-plate", "+0.75/s") || !has("", "-500 kW") ||
+        !has("die", "-1.5/s") || !has("die", "+1.5/s")) throw new Error("incomplete sorter ports " + ports);
     report("change and history");
     await click('button[aria-label="更换生产方式"]');
     await choose("筛网", "coarse");
@@ -147,7 +153,22 @@ window.addEventListener("load", async () => {
     await wait("located script", () => process.querySelector('[aria-label="试配结果"]')?.textContent.includes("输入 2/s · 返还 2/s"));
     process.querySelector(".mini-actions .primary").click();
     if ((await card("静音")).dataset.mechanicId !== other) throw new Error("lost location identity");
-    report("done");
+    await wait("ready for exit", () => find('button[aria-label="撤销"]:enabled'));
+    const question = () => find('dialog[aria-label="确认退出"][open]');
+    const confirmExit = async (step, label) => {
+      report(step);
+      const dialog = await wait("unsaved workspace", question);
+      if (!dialog.querySelector("li")?.textContent.includes("矿料分拣"))
+        throw new Error("lost unsaved workspace on close");
+      const button = [...dialog.querySelectorAll("button")].find(b => b.textContent === label);
+      if (!button) throw new Error("no close choice " + label);
+      if (step === "confirm close") report("done");
+      button.click();
+    };
+    await confirmExit("cancel close", "继续编辑");
+    await wait("still editing", () => !question());
+    if ((await card("静音")).dataset.mechanicId !== other) throw new Error("close cancellation lost edit");
+    await confirmExit("confirm close", "放弃并退出");
   } catch (error) {
     report("failed " + String(error).slice(0, 380));
   }
