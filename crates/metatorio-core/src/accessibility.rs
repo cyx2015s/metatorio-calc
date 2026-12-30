@@ -12,7 +12,7 @@
 //! 1. **自动层**：`enabled` 配方/科技（游戏开始可用）与无依赖对象作为根种子，
 //!    递归传播到"前置依赖全部可达"的对象（用户要求的"从没有前置依赖的
 //!    科技开始递归传播可达性，直到遇到不可达科技"）。
-//! 2. **用户层**：[`AccessibilityOptions::forced_accessible`]（显式可达，并入根种子）
+//! 2. **用户层**：[`AccessibilityOptions::forced_accessible`]（显式可达，配方仍须获得制造授权）
 //!    / [`AccessibilityOptions::forced_inaccessible`]（显式剪枝，永不可达）
 //!    / [`AccessibilityOptions::all_accessible`]（无视一切，全可达）。
 
@@ -118,8 +118,8 @@ type Program = metatorio_reachability::Program<Accessible, AccessFact>;
 /// 用户层可达性选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccessibilityOptions {
-    /// **强制可达**的对象（里程碑 `unlocked = true`）：并入根种子传播，
-    /// 且**最终结果保证可达**——自动解析（依赖传播）不能覆盖这个状态。
+    /// **强制可达**的对象（里程碑 `unlocked = true`）。配方可以显式可见，
+    /// 制造和研究仍需配方自身启用、科技解锁或固定配方设备。
     pub forced_accessible: AIndexSet<Accessible>,
     /// **强制不可达**的对象（里程碑 `unlocked = false`）：剪枝（阻断依赖它的
     /// 对象），且**最终结果保证不可达**——自动解析不能覆盖。
@@ -182,6 +182,35 @@ impl Accessibility {
             None => true,
         }
     }
+}
+
+/// An enabled recipe needs no grant. A disabled recipe with no live
+/// sources cannot run, even when its name is visible in the catalog.
+fn required_grants<'a>(
+    record: PrototypeRecord<'a>,
+    recipe: &RecipeComponent,
+) -> Option<impl ExactSizeIterator<Item = Accessible> + use<'a>> {
+    (!recipe.enabled).then(|| Accessible::recipe_grants(record))
+}
+
+fn recipe_gate<'a>(
+    store: &'a PrototypeStore,
+    name: &str,
+) -> Option<impl ExactSizeIterator<Item = Accessible> + use<'a>> {
+    let row = store.get(PrototypeGroup::Recipe, name)?;
+    required_grants(row, row.component()?)
+}
+
+/// Use the same grant edges as the dependency graph. The catalog also
+/// exposes explicit milestones and the unrestricted view to the picker.
+pub fn recipe_available(
+    access: &Accessibility,
+    record: PrototypeRecord<'_>,
+    recipe: &RecipeComponent,
+) -> bool {
+    access.is_accessible(&Accessible::Recipe(record.name.clone()))
+        && required_grants(record, recipe)
+            .is_none_or(|mut grants| grants.any(|source| access.is_accessible(&source)))
 }
 
 /// All handles to one sealed catalog share compilation, including readers
@@ -268,16 +297,20 @@ impl GraphData<'_> {
                 .clone();
         }
         let index = self.index();
-        let accessible = index.rules.resolve(
+        let mut visible_recipes = Vec::new();
+        let mut accessible = index.rules.resolve(
             &options.forced_inaccessible,
             |fact| match fact {
                 AccessFact::RelaxPlacement => options.ignore_surface_conditions,
                 AccessFact::UnknownTrigger(target) => !options.forced_inaccessible.contains(target),
             },
             |seed| {
-                initial_inputs(store, options, seed);
+                initial_inputs(store, options, seed, &mut visible_recipes);
             },
         );
+        // Only a live grant can propagate through a disabled recipe to
+        // its products or to a craft trigger. Keep one gate per recipe.
+        accessible.extend(visible_recipes);
         let ungated_grades = index
             .unguarded
             .iter()
@@ -1048,19 +1081,12 @@ fn requirements(store: &PrototypeStore, graph: &Sources<'_>, node: &Accessible) 
             }
         }
         Accessible::Recipe(name) => {
-            let Some(recipe) = store.get(PrototypeGroup::Recipe, name).filter(|row| {
-                row.component::<RecipeComponent>()
-                    .is_some_and(|r| !r.enabled)
-            }) else {
+            let Some(grants) = recipe_gate(store, name) else {
                 // 原料限制物品生产，不限制配方解锁。已启用的配方（包括隐藏配方）是根。
                 return Requirement::All(Vec::new());
             };
             // 科技或固定配方建筑均能解锁配方。Py 的 bioport 可解锁 guano。
-            Requirement::Any(
-                Accessible::recipe_grants(recipe)
-                    .map(Requirement::Node)
-                    .collect(),
-            )
+            Requirement::Any(grants.map(Requirement::Node).collect())
         }
         Accessible::Item(name) => {
             let mut any = graph.material_routes(node);
@@ -1314,6 +1340,7 @@ fn initial_inputs(
     store: &PrototypeStore,
     options: &AccessibilityOptions,
     seed: &mut dyn FnMut(Accessible),
+    visible_recipes: &mut Vec<Accessible>,
 ) {
     // 强制可达（里程碑 unlocked=true）：并入根种子。
     for node in &options.forced_accessible {
@@ -1327,7 +1354,15 @@ fn initial_inputs(
         } {
             continue;
         }
-        seed(node.clone());
+        if let Accessible::Recipe(name) = node
+            && recipe_gate(store, name).is_some()
+        {
+            if !options.forced_inaccessible.contains(node) {
+                visible_recipes.push(node.clone());
+            }
+        } else {
+            seed(node.clone());
+        }
     }
     // 恒真根：电/热
     seed(Accessible::Electricity);

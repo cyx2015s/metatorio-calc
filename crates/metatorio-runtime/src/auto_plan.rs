@@ -3,6 +3,7 @@
 //! 为每种机制枚举候选实例（配方 × 机器 × 插件组合 × 信塔配置 × 品质），
 //! 在这些候选内优化。按实际槽位枚举全部允许的插件多重集，包括部分填充。
 
+use metatorio_core::accessibility::recipe_available;
 use metatorio_core::{
     Accessibility, Accessible, Context, IdWithQuality, LocalActivity, ModuleConfig, NORMAL_QUALITY,
     Temperature,
@@ -1445,19 +1446,6 @@ pub fn recipe_unlocked(store: &PrototypeStore, accessible: &Accessibility, name:
         return true;
     };
     recipe_available(accessible, record, recipe)
-}
-
-fn recipe_available(
-    access: &Accessibility,
-    record: PrototypeRecord<'_>,
-    recipe: &RecipeComponent,
-) -> bool {
-    // A milestone can prohibit even an enabled recipe. Conversely, a
-    // forced or unrestricted graph node alone must not unlock a disabled
-    // recipe without a live grant. Use the very same edges as the graph.
-    access.is_accessible(&Accessible::Recipe(record.name.clone()))
-        && (recipe.enabled
-            || Accessible::recipe_grants(record).any(|source| access.is_accessible(&source)))
 }
 
 #[cfg(all(test, feature = "highs"))]

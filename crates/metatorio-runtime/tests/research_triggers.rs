@@ -100,6 +100,19 @@ fn editing_a_local_research_grant_bypasses_the_trigger_only_in_that_factory() {
         ))
         .unwrap();
         check(&mut rt, [4., 4.]);
+        // A visible recipe and stocked samples cannot substitute for
+        // the missing extraction grant when choosing the cheap process.
+        let prepare = Recipe("prepare".into());
+        rt.dispatch(change(
+            None,
+            SettingAction::AddMilestone {
+                node: prepare.clone(),
+                unlocked: true,
+            },
+        ))
+        .unwrap();
+        assert!(rt.project_accessibility(P).unwrap().is_accessible(&prepare));
+        check(&mut rt, [4., 4.]);
         let here = Some(AnalysisScope::Factory(F));
         let node = Tech("inspect".into());
         rt.dispatch(change(

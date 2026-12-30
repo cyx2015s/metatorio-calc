@@ -99,6 +99,45 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_casting_recipe_needs_its_technology_to_unlock_steam_power() {
+        let graph = build_graph(&VANILLA);
+        let casting = Recipe("casting-iron".into());
+        let research = Tech("foundry".into());
+        let steam = Tech("steam-power".into());
+        let pipe = Recipe("pipe".into());
+        let mut options = AccessibilityOptions::default();
+        // Keep the foundry and molten iron, but remove smelting and
+        // recycling so casting is the only possible source of plates.
+        options.forced_accessible.extend([
+            casting.clone(),
+            Entity("foundry".into()),
+            Fluid("molten-iron".into()),
+        ]);
+        options.forced_inaccessible.extend([
+            Recipe("iron-plate".into()),
+            Tech("recycling".into()),
+            research.clone(),
+        ]);
+        let access = graph.compute(&options);
+        assert!(access.is_accessible(&casting));
+        assert!(!access.is_item_accessible("iron-plate"));
+        let plates = Item("iron-plate".into());
+        options.forced_accessible.insert(plates.clone());
+        let stocked = graph.compute(&options);
+        assert!(stocked.is_item_accessible("iron-plate"));
+        assert!(!stocked.is_accessible(&steam));
+        assert!(!stocked.is_accessible(&pipe));
+
+        options.forced_accessible.shift_remove(&plates);
+        options.forced_inaccessible.shift_remove(&research);
+        options.forced_accessible.insert(research);
+        let granted = graph.compute(&options);
+        assert!(granted.is_item_accessible("iron-plate"));
+        assert!(granted.is_accessible(&steam));
+        assert!(granted.is_accessible(&pipe));
+    }
+
+    #[test]
     fn vanilla_mining_accepts_either_iceberg_and_needs_acid_to_extract_uranium() {
         let graph = build_graph(&VANILLA);
         let mut options = AccessibilityOptions::default();
