@@ -18,20 +18,20 @@ impl RuntimeState {
     pub(crate) fn commit_plan(
         &mut self,
         project: ProjectId,
-        plan: ProductionPlan,
+        plan: &ProductionPlan,
         store: &PrototypeStore,
         limits: Option<crate::BudgetEdit>,
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
         let (scope, rows, mut label) = match plan {
             ProductionPlan::Factory(id, plan) => (
-                AnalysisScope::Factory(id),
-                edit.install_factory_plan(project, id, plan, store)?,
+                AnalysisScope::Factory(*id),
+                edit.install_factory_plan(project, *id, plan, store)?,
                 "自动规划",
             ),
             ProductionPlan::Universe(id, plan) => (
-                AnalysisScope::Universe(id),
-                edit.install_universe_plan(project, id, plan, store)?,
+                AnalysisScope::Universe(*id),
+                edit.install_universe_plan(project, *id, plan, store)?,
                 "宇宙自动规划",
             ),
         };
@@ -146,7 +146,7 @@ impl Edit<'_> {
         &mut self,
         project: ProjectId,
         factory: FactoryId,
-        plan: Vec<LocalActivity>,
+        plan: &[LocalActivity],
         store: &PrototypeStore,
     ) -> Result<Applied, RuntimeError> {
         let target = AnalysisScope::Factory(factory);
@@ -154,7 +154,7 @@ impl Edit<'_> {
             project,
             target,
             store,
-            &plan,
+            plan,
             |store, m| crate::validate::check_profile_row(store, None, m),
             |ctx, m, r| {
                 r.local()
@@ -170,7 +170,7 @@ impl Edit<'_> {
         &mut self,
         project: ProjectId,
         universe: UniverseId,
-        plan: Vec<LocatedMechanic>,
+        plan: &[LocatedMechanic],
         store: &PrototypeStore,
     ) -> Result<Applied, RuntimeError> {
         let target = AnalysisScope::Universe(universe);
@@ -178,7 +178,7 @@ impl Edit<'_> {
             project,
             target,
             store,
-            &plan,
+            plan,
             |store, m| crate::validate::check_located_profile_row(store, None, m),
             |ctx, m, r| match (m, r.local()) {
                 (LocatedMechanic::Local(s), Some(row)) => {
@@ -242,7 +242,7 @@ impl Edit<'_> {
         project: ProjectId,
         target: AnalysisScope,
         store: &PrototypeStore,
-        plan: Vec<M>,
+        plan: &[M],
         selection: Selection,
         make: impl for<'a> Fn(MechanicId, &'a M) -> ReadRow<'a>,
     ) -> Result<Applied, RuntimeError> {
@@ -253,11 +253,11 @@ impl Edit<'_> {
             Selection::Append(indices) => {
                 let mut order = order::<MechanicId>(self.ecs(), owner).to_vec();
                 let mut wanted = indices.into_iter().peekable();
-                for (i, m) in plan.into_iter().enumerate() {
+                for (i, m) in plan.iter().enumerate() {
                     if wanted.next_if_eq(&i).is_some() {
                         let id = self.allocate_id();
                         result.created.push(id);
-                        let e = make(id, &m).spawn(&mut self.world.w, owner, self.rev);
+                        let e = make(id, m).spawn(&mut self.world.w, owner, self.rev);
                         order.push(e);
                         quality::add_row(&mut self.world.w, owner, e);
                     }
@@ -313,7 +313,7 @@ impl Edit<'_> {
     fn replace_selected<M>(
         &mut self,
         owner: Entity,
-        plan: Vec<M>,
+        plan: &[M],
         selected: Vec<Option<usize>>,
         make: impl for<'a> Fn(MechanicId, &'a M) -> ReadRow<'a>,
     ) -> Vec<MechanicId> {
@@ -321,13 +321,13 @@ impl Edit<'_> {
         assert_eq!(selected.len(), plan.len());
         let mut created = Vec::new();
         let mut order = Vec::with_capacity(plan.len());
-        for (m, index) in plan.into_iter().zip(selected) {
+        for (m, index) in plan.iter().zip(selected) {
             let entity = if let Some(i) = index {
                 old[i].take().expect("one request per selected entity")
             } else {
                 let id = self.allocate_id();
                 created.push(id);
-                make(id, &m).spawn(&mut self.world.w, owner, self.rev)
+                make(id, m).spawn(&mut self.world.w, owner, self.rev)
             };
             order.push(entity);
         }

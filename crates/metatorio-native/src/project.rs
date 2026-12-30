@@ -1,6 +1,7 @@
 //! Borrowed views over the two existing document scopes. A transport row
 //! is never presented to the local mechanic editor as a fictitious recipe.
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::factorio::labels;
 use metatorio_runtime::state::read::ReadSnapshot;
 pub(crate) use metatorio_runtime::state::read::{
     ReadContent as Content, ReadRow as Row, ReadScope as Rows,
@@ -223,113 +224,18 @@ pub(crate) trait RowText<'a> {
     ) -> bool;
 }
 
-fn label(content: Content<'_>) -> &'static str {
-    editor::form(content.activity_kind()).map_or("未知机制", |form| form.label)
-}
-
 impl<'a> RowText<'a> for Row<'a> {
     fn title(self) -> &'a str {
-        let name = match self.content {
-            Content::Cargo(_, c) => Some(&c.id),
-            Content::Local(m) => m
-                .recipe
-                .map(|v| &v.id)
-                .or(m.resource)
-                .or(m.item.map(|v| &v.id))
-                .or(m.machine.map(|v| &v.id))
-                .or(m.fluid),
-        };
-        name.filter(|s| !s.is_empty())
-            .map_or("未配置", String::as_str)
+        labels::title(self.content)
     }
 
     fn detail(self, store: Option<&PrototypeStore>) -> String {
-        let mut parts = vec![];
-        if let Some(location) = self.location {
-            parts.push(location.to_string());
+        let mut parts = labels::details(self.content, store);
+        if parts.is_empty() || matches!(self.content, Content::Cargo(..)) {
+            parts.insert(0, labels::activity(self.content).to_owned());
         }
-        match self.content {
-            Content::Cargo(_, c) => {
-                parts.push(label(self.content).to_owned());
-                if c.quality != "normal" {
-                    parts.push(c.quality.clone());
-                }
-            }
-            Content::Local(m) => {
-                let refs = m.references();
-                if let Some(machine) = refs.machine {
-                    if machine.id != self.title() {
-                        parts.push(machine.id.clone());
-                    }
-                    if machine.quality != "normal" {
-                        parts.push(format!("机器 {}", machine.quality));
-                    }
-                }
-                if let Some(tile) = m.tile {
-                    parts.push(format!("地格 {tile}"));
-                }
-                if let Some(categories) = store.and_then(|store| m.converted_fuel(store)) {
-                    parts.push(format!("燃料转换 {}", categories.join(" / ")));
-                }
-                if m.fluid.is_some_and(String::is_empty)
-                    && let Some(default) = store.and_then(|store| m.inlet_filter(store))
-                {
-                    parts.push(format!("流体 {default}（跟随设备）"));
-                }
-                if let Some(fluid) = m.fluid
-                    && fluid != self.title()
-                    && !fluid.is_empty()
-                {
-                    let role = if m.has_working_fluid(store) {
-                        "流体"
-                    } else {
-                        "未用流体"
-                    };
-                    parts.push(format!("{role} {fluid}"));
-                }
-                if let Some(cell) = m.accumulator
-                    && !cell.id.is_empty()
-                {
-                    parts.push(format!("蓄电器 {} · {}", cell.id, cell.quality));
-                }
-                if let Some(key) = m.process {
-                    if let Some(mode) = store.and_then(|s| key.get(s).ok()) {
-                        parts.push(mode.caption());
-                        if let Some(tile) = mode.required_tile() {
-                            parts.push(format!("地格 {tile}"));
-                        }
-                        parts.push(format!("{} @{}", key.provider, key.revision));
-                    } else {
-                        parts.push(key.to_string());
-                    }
-                }
-                if let Some(product) = refs.recipe.or(refs.item)
-                    && product.quality != "normal"
-                {
-                    parts.push(format!("产物 {}", product.quality));
-                }
-                if let Some(fuel) = refs.fuel {
-                    match fuel {
-                        metatorio_core::Fuel::Item { item } => {
-                            parts.push(format!("燃料 {}", item.id))
-                        }
-                        metatorio_core::Fuel::Fluid { fluid, .. } => {
-                            parts.push(format!("燃料 {fluid}"))
-                        }
-                    }
-                }
-                if let Some(modules) = refs.modules {
-                    if !modules.modules.is_empty() {
-                        parts.push(format!("插件 ×{}", modules.modules.len()));
-                    }
-                    if !modules.beacons.is_empty() {
-                        parts.push(format!("信标组 ×{}", modules.beacons.len()));
-                    }
-                }
-                if parts.is_empty() {
-                    parts.push(label(self.content).to_owned());
-                }
-            }
+        if let Some(location) = self.location {
+            parts.insert(0, location.to_string());
         }
         parts.join("  ·  ")
     }
@@ -342,7 +248,7 @@ impl<'a> RowText<'a> for Row<'a> {
     ) -> bool {
         let contains = |s: &str| s.contains(needle) || s.to_lowercase().contains(needle);
         if contains(self.title())
-            || contains(label(self.content))
+            || contains(labels::activity(self.content))
             || self.location.is_some_and(|loc| contains(&loc.to_string()))
         {
             return true;

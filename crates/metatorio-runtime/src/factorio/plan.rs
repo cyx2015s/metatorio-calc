@@ -4,12 +4,11 @@ use super::{Project, labels};
 use crate::{
     Runtime, RuntimeError,
     analysis::{AnalysisSnapshot, PlanColumn},
-    editor::{self, Reference},
     solve::{
         AutoPlanReport, PlanMethod,
         planning::{Planner, Planning},
     },
-    state::{ProductionPlan, read::ReadContent},
+    state::ProductionPlan,
 };
 use metatorio_games::{Empty, Operation, Proposal, ReportView, Response, Selected, present};
 
@@ -40,18 +39,8 @@ pub(super) fn calculate(
         .planning
         .preserve_existing_mechanics;
     let prepared = source.prepare_with(Some(planner), |_| {})?;
-    let (mechanics, report, changes) = if let Some(runtime) = draft {
-        // Publication consumes the choices. Keep only the selected support
-        // for the answer, never the full candidate pool or the input frame.
-        let mechanics = match prepared.rows() {
-            ProductionPlan::Factory(_, rows) => {
-                rows.iter().cloned().map(PlanColumn::Factory).collect()
-            }
-            ProductionPlan::Universe(_, rows) => {
-                rows.iter().cloned().map(PlanColumn::Universe).collect()
-            }
-        };
-        let applied = prepared.publish(runtime)?;
+    let (rows, report, changes) = if let Some(runtime) = draft {
+        let (applied, rows) = prepared.publish_with_rows(runtime)?;
         let (input, scope) = applied.inputs();
         let changes = Changes {
             created: applied.written.created.mechanics.len(),
@@ -61,16 +50,14 @@ pub(super) fn calculate(
                 .expect("published scope")
                 .len(),
         };
-        (mechanics, applied.report, Some(changes))
+        (rows, applied.report, Some(changes))
     } else {
         let (rows, report) = prepared.into_result();
-        let mechanics = match rows {
-            ProductionPlan::Factory(_, rows) => rows.into_iter().map(PlanColumn::Factory).collect(),
-            ProductionPlan::Universe(_, rows) => {
-                rows.into_iter().map(PlanColumn::Universe).collect()
-            }
-        };
-        (mechanics, report, None)
+        (rows, report, None)
+    };
+    let mechanics = match rows {
+        ProductionPlan::Factory(_, rows) => rows.into_iter().map(PlanColumn::Factory).collect(),
+        ProductionPlan::Universe(_, rows) => rows.into_iter().map(PlanColumn::Universe).collect(),
     };
     Ok(Plan {
         report,
@@ -158,6 +145,12 @@ impl Plan {
             }
             .into(),
         );
+        if !self.preserve && self.mechanics.is_empty() && !scope.is_empty() {
+            view.notes.insert(
+                0,
+                format!("本方案没有生产行，采用后将清空本表的 {} 行。", scope.len()),
+            );
+        }
         if let Some(changes) = &self.changes {
             view.fact("采用后总行数", changes.total);
             view.fact("新增行", changes.created);
@@ -165,47 +158,26 @@ impl Plan {
         }
         view.notes
             .extend(self.report.planning_notices.iter().cloned());
-        let local_site = scope
-            .factory_environment()
-            .and_then(|e| e.planet.as_deref().or(e.surface.as_deref()))
+        let environment = scope.factory_environment();
+        if let Some(surface) = environment.and_then(|e| e.surface.as_deref()) {
+            view.fact("地表", surface);
+        }
+        let local_site = environment
+            .and_then(|e| e.planet.as_deref())
             .unwrap_or("本地");
         view.table_first(
             "方案中的生产方式",
-            ["地点", "类型", "配置"],
+            ["地点", "类型", "对象", "配置"],
             &self.mechanics,
             |row| row.local().is_some_and(|m| m.process.is_some()),
             |row| {
-                let site = row
-                    .location()
-                    .map_or_else(|| local_site.to_owned(), ToString::to_string);
-                let content = match row {
-                    PlanColumn::Factory(m) => ReadContent::Local(m.components()),
-                    PlanColumn::Universe(m) => ReadContent::from_located(m).1,
-                };
-                let form = editor::form(content.activity_kind()).expect("verified activity");
-                let detail = if let Some(key) = row.local().and_then(|m| m.process) {
-                    key.get(document.store()).map_or_else(
-                        |_| key.to_string(),
-                        |mode| {
-                            format!(
-                                "{} · {} · {key}",
-                                mode.caption(),
-                                labels::qualified(mode.machine())
-                            )
-                        },
-                    )
-                } else {
-                    form.selectors
-                        .iter()
-                        .filter_map(|s| match s.reference(content)? {
-                            Reference::Name(name, _) if name.is_empty() => None,
-                            Reference::Name(name, _) => Some(name.to_owned()),
-                            Reference::Graded(id, _) => Some(labels::qualified(id)),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                };
-                [site, form.label.to_owned(), detail]
+                let (location, content) = row.parts();
+                [
+                    location.map_or_else(|| local_site.to_owned(), ToString::to_string),
+                    labels::activity(content).to_owned(),
+                    labels::title(content).to_owned(),
+                    labels::details(content, Some(document.store())).join(" · "),
+                ]
             },
         );
         view

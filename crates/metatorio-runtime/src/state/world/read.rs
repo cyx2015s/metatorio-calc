@@ -158,9 +158,15 @@ impl<'a> ReadRow<'a> {
     /// Borrow the activity's roles for both ordinary and located production.
     /// Orbital transport rows carry cargo instead.
     pub fn local(self) -> Option<MechanicComponents<'a>> {
-        match self.content {
-            ReadContent::Local(components) => Some(components),
-            ReadContent::Cargo(_, _) => None,
+        self.content.local()
+    }
+}
+
+impl<'a> ReadContent<'a> {
+    pub fn local(self) -> Option<MechanicComponents<'a>> {
+        match self {
+            Self::Local(components) => Some(components),
+            Self::Cargo(_, _) => None,
         }
     }
 }

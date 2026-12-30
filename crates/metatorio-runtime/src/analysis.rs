@@ -184,34 +184,38 @@ pub enum PlanColumn {
 }
 
 impl PlanColumn {
-    pub fn local(&self) -> Option<metatorio_core::mechanic::MechanicComponents<'_>> {
+    /// The exact same borrowed roles used by document rows. A selected
+    /// column has neither a persistent row ID nor an enabled flag.
+    pub fn parts(
+        &self,
+    ) -> (
+        Option<&metatorio_core::Location>,
+        crate::state::read::ReadContent<'_>,
+    ) {
+        use crate::state::read::ReadContent;
         match self {
-            Self::Factory(row) => Some(row.components()),
-            Self::Universe(LocatedMechanic::Local(row)) => Some(row.mechanic.components()),
-            _ => None,
+            Self::Factory(row) => (None, ReadContent::Local(row.components())),
+            Self::Universe(row) => {
+                let (location, content) = ReadContent::from_located(row);
+                (Some(location), content)
+            }
         }
     }
 
+    pub fn local(&self) -> Option<metatorio_core::mechanic::MechanicComponents<'_>> {
+        self.parts().1.local()
+    }
+
     pub fn location(&self) -> Option<&metatorio_core::Location> {
-        match self {
-            Self::Factory(_) => None,
-            Self::Universe(row) => Some(row.location()),
-        }
+        self.parts().0
     }
 }
 
 impl Serialize for PlanColumn {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        use crate::state::read::ReadContent;
-        let (location, content) = match self {
-            Self::Factory(row) => (None, ReadContent::Local(row.components())),
-            Self::Universe(row) => {
-                let (location, content) = ReadContent::from_located(row);
-                (Some(location.clone()), content)
-            }
-        };
+        let (location, content) = self.parts();
         crate::editor::PlanSelection {
-            location,
+            location: location.cloned(),
             mechanic: content.editor_components(),
         }
         .serialize(s)

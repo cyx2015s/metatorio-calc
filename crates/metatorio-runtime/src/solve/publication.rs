@@ -150,7 +150,7 @@ impl SolveSnapshot {
         }
         runtime.state.commit_plan(
             self.project,
-            crate::state::ProductionPlan::Factory(self.frame().id, rows),
+            &crate::state::ProductionPlan::Factory(self.frame().id, rows),
             &self.store,
             None,
         )
@@ -174,7 +174,7 @@ impl UniverseSnapshot {
         }
         runtime.state.commit_plan(
             self.project,
-            crate::state::ProductionPlan::Universe(self.frame().id, rows),
+            &crate::state::ProductionPlan::Universe(self.frame().id, rows),
             &self.store,
             None,
         )
@@ -228,10 +228,6 @@ impl AnalysisSnapshot {
 }
 
 impl PreparedAutoPlan {
-    pub(crate) fn rows(&self) -> &crate::state::ProductionPlan {
-        &self.rows
-    }
-
     /// A read-only caller can consume the verified rows without publishing.
     pub(crate) fn into_result(self) -> (crate::state::ProductionPlan, AutoPlanReport) {
         (self.rows, self.report)
@@ -239,6 +235,16 @@ impl PreparedAutoPlan {
 
     /// Single use. Verify before warming caches or opening the World edit.
     pub fn publish(self, runtime: &mut Runtime) -> Result<CommittedAutoPlan, RuntimeError> {
+        self.publish_with_rows(runtime).map(|(applied, _)| applied)
+    }
+
+    /// Private drafts also need to show the exact selected rows. World
+    /// borrows them for matching and installation, so no second copy of
+    /// module and beacon configurations is needed to produce the answer.
+    pub(crate) fn publish_with_rows(
+        self,
+        runtime: &mut Runtime,
+    ) -> Result<(CommittedAutoPlan, crate::state::ProductionPlan), RuntimeError> {
         let Self {
             source,
             rows,
@@ -253,12 +259,15 @@ impl PreparedAutoPlan {
         runtime.cache_accessibility_if_current(input);
         let written = runtime
             .state
-            .commit_plan(input.project, rows, &input.store, None)?;
-        Ok(CommittedAutoPlan {
-            source,
-            written,
-            report,
-        })
+            .commit_plan(input.project, &rows, &input.store, None)?;
+        Ok((
+            CommittedAutoPlan {
+                source,
+                written,
+                report,
+            },
+            rows,
+        ))
     }
 }
 
@@ -311,7 +320,7 @@ impl AnalysisSnapshot {
             if let Some(plan) = plan {
                 return runtime
                     .state
-                    .commit_plan(project, plan, &snapshot.store, Some(edit));
+                    .commit_plan(project, &plan, &snapshot.store, Some(edit));
             }
             runtime.dispatch(AppMessage::edit(
                 project,

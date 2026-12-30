@@ -2071,7 +2071,7 @@ mod tests {
         state
             .commit_plan(
                 project,
-                ProductionPlan::Factory(factory, rows),
+                &ProductionPlan::Factory(factory, rows),
                 &store,
                 None,
             )
