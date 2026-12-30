@@ -360,9 +360,9 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
             "Community",
             "Add operator notes to the catalog suggestions",
             Arc::new(|store, flow, emit| {
-                // Validate the optional notes before publishing the answer.
-                let mut rows = suggest_for_flow(store, flow);
-                for row in &mut rows {
+                // An invalid note rejects the entire answer, including rows
+                // already emitted by this provider.
+                for mut row in suggest_for_flow(store, flow) {
                     if let Some(id) = row.preset.fields.iter().find_map(|field| match field {
                         metatorio_runtime::MechanicAction::Select(SelectionEdit::Recipe(id)) => {
                             Some(id)
@@ -377,8 +377,8 @@ fn community_recommendations_import_recipe_notes_without_replacing_the_service()
                             None => text,
                         });
                     }
+                    emit.push(row);
                 }
-                rows.into_iter().for_each(emit);
                 Ok(())
             }),
         )

@@ -55,7 +55,7 @@ fn an_independent_provider_can_run_on_the_original_project_without_a_catalog_fal
                 {
                     return Err("no approved recipe".into());
                 }
-                emit(Suggestion {
+                emit.push(Suggestion {
                     preset: metatorio_runtime::NewMechanic::new(MechanicKind::Recipe).with(
                         MechanicAction::Select(SelectionEdit::Recipe("smelt".into())),
                     ),

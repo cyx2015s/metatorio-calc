@@ -356,12 +356,16 @@ async fn displayed_facts_cannot_override_editor_facts_or_physics() {
         Arc::new(move |store, flow, emit| {
             unlocked2();
             let mut saw_stamp = false;
-            metatorio_recommend::visit_for_flow(store, flow, &mut |row| {
-                saw_stamp |= row.name == "stamp";
-                if row.role == "consumer" {
-                    emit(row);
-                }
-            });
+            metatorio_recommend::visit_for_flow(
+                store,
+                flow,
+                &mut |row: metatorio_runtime::suggestion::Suggestion| {
+                    saw_stamp |= row.name == "stamp";
+                    if row.role == "consumer" {
+                        emit.push(row);
+                    }
+                },
+            );
             assert!(saw_stamp);
             Ok(())
         }),

@@ -604,6 +604,12 @@ impl Processes {
         self.modes.get_index(row)
     }
 
+    /// Inspect a reference without requesting diagnostics for absent names.
+    /// Use ProcessKey::get for an actual edit or expansion.
+    pub fn by_key(&self, key: &ProcessKey) -> Option<&FrozenProcess> {
+        self.modes.get(key)
+    }
+
     pub fn position(&self, key: &ProcessKey) -> Option<usize> {
         self.modes.get_index_of(key)
     }
@@ -707,8 +713,7 @@ impl ProcessKey {
     pub fn get<'a>(&self, store: &'a PrototypeStore) -> Result<&'a FrozenProcess, String> {
         let active = Processes::active(store);
         active
-            .modes
-            .get(self)
+            .by_key(self)
             .ok_or_else(|| match active.unavailable.get(self) {
                 Some((_, reason)) => reason.clone(),
                 None => format!("找不到生产方式 {self}，请核对已安装的扩展、版本及游戏数据"),

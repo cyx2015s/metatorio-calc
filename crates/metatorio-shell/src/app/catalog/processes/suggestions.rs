@@ -3,8 +3,9 @@
 use super::*;
 use metatorio_core::Fuel;
 use metatorio_runtime::{
-    MechanicAction as Edit, ModuleAction as Module, SelectionEdit, TemperatureEdit, editor::form,
-    suggestion::Recommendations,
+    MechanicAction as Edit, ModuleAction as Module, SelectionEdit, TemperatureEdit,
+    editor::form,
+    suggestion::{Recommendations, Suggestions},
 };
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -90,41 +91,73 @@ impl Query<'_> {
             limit,
         } = self;
         read_catalog(state, id, pin, move |store, labels| {
-            let mut page = SuggestionPage::default();
-            let mut search = ProcessSearch::words(labels, &search);
-            let modes = Processes::active(store);
-            let mut seen = std::collections::HashSet::new();
-            provider(store, flow, &mut |suggestion| {
-                let ordinal = page.total;
-                page.total += 1;
-                if !search
-                    .terms
-                    .iter_mut()
-                    .all(|t| t.preset(labels, modes, &suggestion))
-                {
-                    return;
-                }
-                page.matched += 1;
-                if page.matched <= offset || page.entries.len() == limit {
-                    return;
-                }
-                for edit in &suggestion.preset.fields {
-                    if let Edit::Select(SelectionEdit::Process(key)) = edit
-                        && let Some(i) = modes.position(key)
-                        && seen.insert(i)
-                        && let Some(pair) = modes.at(i)
-                    {
-                        page.processes.push(pair.into());
-                    }
-                }
-                page.entries.push(SuggestionEntry {
-                    ordinal,
-                    suggestion,
-                });
-            })?;
-            Ok(page)
+            let mut rows = Collector {
+                page: SuggestionPage::default(),
+                search: ProcessSearch::words(labels, &search),
+                modes: Processes::active(store),
+                seen: std::collections::HashSet::new(),
+                offset,
+                limit,
+            };
+            provider(store, flow, &mut rows)?;
+            Ok(rows.page)
         })
         .await
+    }
+}
+
+struct Collector<'l, 's> {
+    page: SuggestionPage,
+    search: ProcessSearch<'l, 's>,
+    modes: &'s Processes,
+    seen: std::collections::HashSet<usize>,
+    offset: usize,
+    limit: usize,
+}
+
+impl Collector<'_, '_> {
+    fn visit(&mut self, hit: bool, build: impl FnOnce() -> Suggestion) {
+        let page = &mut self.page;
+        let ordinal = page.total;
+        page.total += 1;
+        if !hit {
+            return;
+        }
+        page.matched += 1;
+        if page.matched <= self.offset || page.entries.len() == self.limit {
+            return;
+        }
+        let suggestion = build();
+        for edit in &suggestion.preset.fields {
+            if let Edit::Select(SelectionEdit::Process(key)) = edit
+                && let Some(i) = self.modes.position(key)
+                && self.seen.insert(i)
+                && let Some(pair) = self.modes.at(i)
+            {
+                page.processes.push(pair.into());
+            }
+        }
+        page.entries.push(SuggestionEntry {
+            ordinal,
+            suggestion,
+        });
+    }
+}
+
+impl Suggestions for Collector<'_, '_> {
+    fn push(&mut self, row: Suggestion) {
+        let labels = self.search.labels;
+        let hit = self
+            .search
+            .terms
+            .iter_mut()
+            .all(|t| t.preset(labels, self.modes, &row));
+        self.visit(hit, || row);
+    }
+
+    fn process(&mut self, key: &ProcessKey, role: &str, note: &dyn Fn() -> Option<String>) {
+        let hit = self.search.terms.is_empty() || self.search.matches(key, self.modes.by_key(key));
+        self.visit(hit, || Suggestion::process(key, role, note()));
     }
 }
 
@@ -135,7 +168,7 @@ impl<'s> Term<'s> {
         modes: &'s Processes,
         row: &Suggestion,
     ) -> bool {
-        if self.text(&row.name) || row.note.as_deref().is_some_and(|n| self.text(n)) {
+        if self.text(&row.name) {
             return true;
         }
         let layout = form(row.preset.kind);
@@ -147,10 +180,7 @@ impl<'s> Term<'s> {
             };
             let hit = match field {
                 Edit::Select(SelectionEdit::Process(key)) => {
-                    let mode = modes
-                        .position(key)
-                        .and_then(|i| modes.at(i))
-                        .map(|(_, mode)| mode);
+                    let mode = modes.by_key(key);
                     if self.point(labels, key, mode) {
                         return true;
                     }

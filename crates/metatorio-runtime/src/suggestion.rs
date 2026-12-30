@@ -1,8 +1,8 @@
 //! Optional, read-only Factorio recommendations. A provider receives the
 //! selected prototype catalog and a flow, never an editable workspace.
 
-use crate::NewMechanic;
-use metatorio_core::DualVar;
+use crate::{MechanicAction, MechanicKind, NewMechanic, SelectionEdit};
+use metatorio_core::{DualVar, ProcessKey};
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 
@@ -15,9 +15,8 @@ pub struct Recommendations;
 impl metatorio_games::Capability for Recommendations {
     const GAME: &'static str = crate::factorio::ID;
     const ID: &'static str = "recommend";
-    type Provider = dyn Fn(&PrototypeStore, DualVar, &mut dyn FnMut(Suggestion)) -> Result<(), String>
-        + Send
-        + Sync;
+    type Provider =
+        dyn Fn(&PrototypeStore, DualVar, &mut dyn Suggestions) -> Result<(), String> + Send + Sync;
 }
 
 impl Recommendations {
@@ -67,4 +66,33 @@ pub struct Suggestion {
     pub role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// Collectors and provider decorators can simply supply a closure. When
+/// the entire preset is a single frozen choice, a paged consumer can
+/// decide whether to retain it before building a command or its notes.
+pub trait Suggestions {
+    fn push(&mut self, row: Suggestion);
+
+    fn process(&mut self, key: &ProcessKey, role: &str, note: &dyn Fn() -> Option<String>) {
+        self.push(Suggestion::process(key, role, note()));
+    }
+}
+
+impl<F: FnMut(Suggestion)> Suggestions for F {
+    fn push(&mut self, row: Suggestion) {
+        self(row);
+    }
+}
+
+impl Suggestion {
+    pub fn process(key: &ProcessKey, role: &str, note: Option<String>) -> Self {
+        let choose = MechanicAction::Select(SelectionEdit::Process(key.clone()));
+        Self {
+            preset: NewMechanic::new(MechanicKind::Process).with(choose),
+            name: key.to_string(),
+            role: role.to_owned(),
+            note,
+        }
+    }
 }

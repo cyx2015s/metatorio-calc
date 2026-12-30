@@ -24,6 +24,16 @@ enum Route {
     Missing,
 }
 
+impl Route {
+    fn note(self) -> &'static str {
+        match self {
+            Self::Direct => "",
+            Self::Cool => "需要降温转换，请核对余热去向。",
+            Self::Missing => "流体原型不完整，仅按名称匹配，无法确认温度和出力。",
+        }
+    }
+}
+
 // A fixed source may cool into an interval. An uncertain supply
 // must fit in full and cannot promise an endpoint.
 fn route(from: [Temperature; 2], to: [Temperature; 2]) -> Option<Route> {
@@ -180,11 +190,7 @@ impl<'a> Ports<'a> {
                 continue;
             };
             let (preset, mut note) = build(point);
-            note.push_str(match path {
-                Route::Direct => "",
-                Route::Cool => "需要降温转换，请核对余热去向。",
-                Route::Missing => "流体原型不完整，仅按名称匹配，无法确认温度和出力。",
-            });
+            note.push_str(path.note());
             emit(Suggestion {
                 preset,
                 name: name.to_string(),
@@ -198,7 +204,7 @@ impl<'a> Ports<'a> {
 // Known, fixed execution modes can distinguish a net change from an
 // internal return. Use the same directional temperature matching as native
 // devices. A balanced catalyst is neither a source nor a disposal route.
-pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn FnMut(Suggestion)) {
+pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn Suggestions) {
     for (key, mode) in metatorio_core::Processes::modes(store) {
         let mut ports = Ports::default();
         if matches!(wanted, DualVar::Fluid { .. }) {
@@ -212,27 +218,28 @@ pub(super) fn fixed(store: &PrototypeStore, wanted: &DualVar, emit: &mut dyn FnM
         if ports.producer.is_none() && ports.consumer.is_none() && returning.is_none() {
             continue;
         }
-        let preset = || {
-            NewMechanic::new(Kind::Process).with(Field::Select(SelectionEdit::Process(key.clone())))
+        let note = |reason: &str| {
+            let mut note = format!("每台 {}（{}）。", mode.machine().id, mode.machine().quality);
+            if let Some(tech) = mode.required_technology() {
+                write!(note, "自动发现需要科技 {tech}。").unwrap();
+            }
+            if let Some((_, input, output)) = returning {
+                write!(note, "每秒输入 {}、返还 {}。", -input, output).unwrap();
+            }
+            note.push_str(reason);
+            Some(note)
         };
-        let mut note = format!("每台 {}（{}）。", mode.machine().id, mode.machine().quality);
-        if let Some(tech) = mode.required_technology() {
-            note.push_str(&format!("自动发现需要科技 {tech}。"));
-        }
-        if let Some((_, input, output)) = returning {
-            note.push_str(&format!("每秒输入 {}、返还 {}。", -input, output));
-            if ports.producer.is_none() && ports.consumer.is_none() {
-                note.push_str("仅内部回流，不能提供净供给或消耗。");
-                emit(Suggestion {
-                    preset: preset(),
-                    name: key.to_string(),
-                    role: "return".into(),
-                    note: Some(note),
-                });
-                continue;
+        if ports.producer.is_none() && ports.consumer.is_none() {
+            emit.process(key, "return", &|| {
+                note("仅内部回流，不能提供净供给或消耗。")
+            });
+        } else {
+            for (role, found) in [("producer", ports.producer), ("consumer", ports.consumer)] {
+                if let Some((path, _)) = found {
+                    emit.process(key, role, &|| note(path.note()));
+                }
             }
         }
-        ports.emit(emit, &key.to_string(), |_| (preset(), note.clone()));
     }
 }
 

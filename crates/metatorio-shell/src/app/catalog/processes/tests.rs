@@ -83,12 +83,25 @@ async fn coast(root: &Path) -> Result<(AppState, CatalogPin, ProcessDirectory), 
                     .with(Edit::Select(Select::Item("brine".into())))
                     .with(Edit::SetLaunch(LaunchChoice::Silo("pad".into()))),
             ] {
-                emit(Suggestion {
+                emit.push(Suggestion {
                     preset,
                     name: "Guide".into(),
                     role: "consumer".into(),
                     note: None,
                 });
+            }
+            Ok(())
+        }),
+    ));
+    // A decorator may materialize every preset. It must not change which
+    // names, ordinal positions and physical references a search can see.
+    app.provide::<Provider>(Provider::new::<Recommendations>(
+        "materialized",
+        "Full presets",
+        "Reference",
+        Arc::new(|store, flow, out| {
+            for row in metatorio_recommend::suggest_for_flow(store, flow) {
+                out.push(row);
             }
             Ok(())
         }),
@@ -215,6 +228,13 @@ async fn suggestions_search_typed_fields_even_with_identical_titles() -> Result<
     };
     let fish = offers(None, "湖面 鲜鱼 稀有").await?;
     assert_eq!(fish.processes[0].process.id, "A");
+    for query in ["", "湖面 鲜鱼 稀有", "coastal/A@3", "coastal@3", "卤水"] {
+        assert_eq!(
+            json!(offers(None, query).await?),
+            json!(offers(Some("materialized"), query).await?),
+            "{query}"
+        );
+    }
     for (text, ordinal) in [
         ("卤水 72.25 ℃", Some(0)),
         ("盐晶 发射井", Some(1)),

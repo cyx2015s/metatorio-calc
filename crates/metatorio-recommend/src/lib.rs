@@ -14,7 +14,7 @@ use metatorio_runtime::SelectionEdit;
 use metatorio_runtime::{
     MechanicAction as Field, MechanicKind as Kind, NewMechanic,
     solve::catalog_game,
-    suggestion::{Recommendations, Suggestion, install_service},
+    suggestion::{Recommendations, Suggestion, Suggestions, install_service},
 };
 
 mod ports;
@@ -56,7 +56,8 @@ pub fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion
 ///
 /// 物品和流体按两侧端口分别收集，能量只列生产者。已知确切回流量的工作点
 /// 按净供需推荐，包含污染物。两侧相等时只报告回流，不能修复供给不足。
-pub fn visit_for_flow(store: &PrototypeStore, flow: DualVar, emit: &mut dyn FnMut(Suggestion)) {
+pub fn visit_for_flow(store: &PrototypeStore, flow: DualVar, out: &mut dyn Suggestions) {
+    let emit = &mut |row| out.push(row);
     let item = |kind, name: &str| Suggestion {
         preset: NewMechanic::new(kind).with(Field::Select(SelectionEdit::Item(name.into()))),
         name: name.to_string(),
@@ -84,7 +85,7 @@ pub fn visit_for_flow(store: &PrototypeStore, flow: DualVar, emit: &mut dyn FnMu
     }
     // Fixed points carry their own keys. Discover them independently of
     // which kinds of stock equipment the catalog knows how to assemble.
-    ports::fixed(store, &flow, emit);
+    ports::fixed(store, &flow, out);
 }
 
 fn item_suggestions(

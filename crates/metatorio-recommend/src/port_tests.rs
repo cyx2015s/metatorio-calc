@@ -493,11 +493,15 @@ fn a_host_can_select_only_stocked_fuels_without_replacing_the_catalog() {
         "库存",
         "只推荐有现货的燃料",
         Arc::new(|store, flow, emit| {
-            visit_for_flow(store, flow, &mut |row| {
-                if row.name == "coal" {
-                    emit(row);
-                }
-            });
+            visit_for_flow(
+                store,
+                flow,
+                &mut |row: metatorio_runtime::suggestion::Suggestion| {
+                    if row.name == "coal" {
+                        emit.push(row);
+                    }
+                },
+            );
             Ok(())
         }),
     ));
@@ -649,7 +653,7 @@ fn returned_catalysts_never_claim_a_net_source_or_sink() {
     ]
     .into_iter();
     let catalog = rt.games().select::<Recommendations>(None).unwrap();
-    (catalog.provider)(&store, DualVar::Item("die".into()), &mut |choice| {
+    (catalog.provider)(&store, DualVar::Item("die".into()), &mut |choice: Suggestion| {
         let (id, role) = expected.next().expect("unexpected extra mode");
         assert_eq!(choice.name, format!("screen/{id}@1"));
         assert_eq!(choice.role, role);
