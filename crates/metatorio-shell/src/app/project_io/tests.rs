@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::{RuntimeCommand, disk_name, dispatch, execute_command};
+use metatorio_runtime::HistoryAction::{Redo, Undo};
 use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, ProjectAction};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
 use tokio::sync::oneshot;
@@ -121,6 +122,10 @@ fn dirty(state: &AppState, project: ProjectId) -> bool {
         .contains(&project)
 }
 
+async fn replay(host: &Arc<dyn Host>, step: metatorio_runtime::HistoryAction) -> DispatchResult {
+    dispatch(host, AppMessage::History(step)).await.unwrap()
+}
+
 // Only disk fixtures need the complete collection. Release the runtime lock
 // before serializing the pinned World into its file representation.
 fn collection_document(state: &AppState) -> metatorio_runtime::AppDocument {
@@ -202,6 +207,103 @@ async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
         .unwrap();
     assert!(opened.reused);
     assert_eq!(opened.projects, [original]);
+}
+
+#[tokio::test]
+async fn replaying_an_import_does_not_save_workspace_ids_over_the_source() {
+    let (host, file, project) = fixture();
+    let original = file.dir.path().join("original.metatorio");
+    let copy = file.dir.path().join("copy.metatorio");
+    persist_project(&host, project, save_as(&original))
+        .await
+        .unwrap();
+    fs::copy(&original, &copy).unwrap();
+    let bytes = fs::read(&copy).unwrap();
+
+    let opened = open_project_file(&host, project_path_text(&copy).unwrap().into())
+        .await
+        .unwrap();
+    assert!(opened.notices.is_empty());
+    let imported = opened.projects[0];
+    assert_ne!(imported, project);
+    replay(&host, Undo).await;
+    assert!(fs::read(&copy).unwrap() == bytes);
+    let replayed = replay(&host, Redo).await;
+    assert!(replayed.commands.iter().any(|command| matches!(
+        command,
+        RuntimeCommand::Recompute { project, .. } if *project == imported
+    )));
+    let disk = metatorio_runtime::ProjectImport::read(&copy)
+        .unwrap()
+        .into_document()
+        .unwrap();
+    assert_eq!(disk.projects[0].id, project);
+    assert!(fs::read(&copy).unwrap() == bytes);
+    assert!(!dirty(&file.state, imported));
+
+    dispatch(
+        &host,
+        AppMessage::Application(ApplicationAction::CloseProject {
+            project: imported,
+            decision: CloseDecision::Discard,
+        }),
+    )
+    .await
+    .unwrap();
+    replay(&host, Undo).await;
+    assert!(fs::read(&copy).unwrap() == bytes);
+    assert!(!dirty(&file.state, imported));
+
+    // Editing the reopened copy, including undo and redo of that edit, still autosaves.
+    dispatch(
+        &host,
+        AppMessage::Project {
+            project: imported,
+            action: ProjectAction::SetName {
+                name: "edited".into(),
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(disk_name(&copy), "edited");
+    replay(&host, Undo).await;
+    assert_eq!(disk_name(&copy), "original");
+    replay(&host, Redo).await;
+    assert_eq!(disk_name(&copy), "edited");
+    assert!(fs::read(original).unwrap() == bytes);
+}
+
+#[tokio::test]
+async fn redo_import_keeps_an_unsaved_copy_if_save_as_claimed_its_file() {
+    let (host, file, owner) = fixture();
+    let path = file.dir.path().join("claimed.metatorio");
+    let mut source = collection_document(&file.state);
+    source.projects[0].name = "imported".into();
+    metatorio_runtime::write_document_file(&source, &path).unwrap();
+    let opened = open_project_file(&host, project_path_text(&path).unwrap().into())
+        .await
+        .unwrap();
+    let copy = opened.projects[0];
+    replay(&host, Undo).await;
+    persist_project(&host, owner, save_as(&path)).await.unwrap();
+    replay(&host, Redo).await;
+    assert_eq!(disk_name(&path), "original");
+    assert_eq!(project_save_path(&file.state, copy), None);
+    assert!(dirty(&file.state, copy));
+    assert!(!dirty(&file.state, owner));
+    assert!(persist_project(&host, copy, save_as(&path)).await.is_err());
+
+    let other = file.dir.path().join("recovered.metatorio");
+    persist_project(&host, copy, save_as(&other)).await.unwrap();
+    replay(&host, Undo).await;
+    replay(&host, Redo).await;
+    assert!(!dirty(&file.state, copy));
+    assert_eq!(
+        project_save_path(&file.state, copy).unwrap(),
+        canonical_destination(&other).unwrap()
+    );
+    assert_eq!(disk_name(&other), "imported");
 }
 
 #[tokio::test]
@@ -849,6 +951,20 @@ async fn bound_file_cross_editor_conflict_keeps_clean_project_open_for_explicit_
     assert!(dirty(&editor.state, b));
     assert_eq!(disk_name(&path), "changed in first editor");
 
+    // Undoing the open does not resolve the conflict. Redo must not retry
+    // that save, nor present the in-memory copy as already saved.
+    replay(&second, Undo).await;
+    assert!(!dirty(&editor.state, b));
+    let restored = replay(&second, Redo).await;
+    assert!(dirty(&editor.state, b));
+    assert!(
+        !restored
+            .commands
+            .iter()
+            .any(|c| matches!(c, RuntimeCommand::Persist { .. }))
+    );
+    assert_eq!(disk_name(&path), "changed in first editor");
+
     // Explicitly naming an existing single-project destination still
     // authorizes replacing it. The other app will detect that revision.
     rename(&editor.state, b, "chosen version");
@@ -1243,6 +1359,7 @@ async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() 
             opened.projects
         );
         assert_ne!(opened.projects, [p]);
+        assert_eq!(dirty(&file.state, p), same_path);
         if same_path {
             assert_eq!(project_save_path(&file.state, p), None);
         }
@@ -1305,6 +1422,10 @@ async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly(
             .iter()
             .any(|d| d.code == "merged-external-price" && d.message.contains("价格 3"))
     );
+    assert_eq!(project_save_path(&file.state, p), None);
+    replay(&host, Undo).await;
+    replay(&host, Redo).await;
+    assert!(!dirty(&file.state, p));
     assert_eq!(project_save_path(&file.state, p), None);
     rename(&file.state, p, "after");
     persist_project(&host, p, SaveTo::Automatic).await.unwrap();

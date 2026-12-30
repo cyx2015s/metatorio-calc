@@ -45,15 +45,20 @@ impl<'a> Edit<'a> {
 
     pub(super) fn publish(self, label: &'static str, delta: Delta) -> &'a mut RuntimeState {
         let state = self.state;
-        state
-            .history
-            .record(&self.world, delta, self.focus, label, self.rev);
+        let clean_closed = self
+            .closed
+            .filter(|id| !state.session.dirty_projects.remove(id));
+        state.history.record(
+            &self.world,
+            delta,
+            self.focus,
+            label,
+            self.rev,
+            clean_closed,
+        );
         state.world = self.world;
         state.session.ids = self.ids;
         state.session.revision = self.rev;
-        if let Some(id) = self.closed {
-            state.session.dirty_projects.remove(&id);
-        }
         state.session.import_notices.extend(self.notices);
         state
     }

@@ -191,6 +191,7 @@ impl Files {
     /// closed project must not reclaim this destination on undo.
     fn bind(
         &mut self,
+        runtime: &mut Runtime,
         path: &str,
         projects: &[ProjectId],
         migrated: bool,
@@ -206,7 +207,7 @@ impl Files {
         } else {
             Binding::Protected
         };
-        self.sources.insert(
+        let displaced = self.sources.insert(
             path.to_owned(),
             Source {
                 projects: projects.to_vec(),
@@ -215,6 +216,13 @@ impl Files {
                 saved_revision,
             },
         );
+        // A superseded owner may still return through undo or redo. It
+        // cannot recover this path or claim the new bytes as its own.
+        if let Some(source) = displaced {
+            for id in source.projects {
+                runtime.mark_unsaved(id);
+            }
+        }
     }
 
     fn conflicts(&self, path: &str, project: ProjectId, runtime: &Runtime) -> bool {
@@ -329,9 +337,14 @@ async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectF
             .collect::<Vec<_>>();
         let notices = import_notices(runtime, &projects);
         if let Some(version) = version {
-            state
-                .files_for(runtime)?
-                .bind(&path, &projects, !notices.is_empty(), version, None);
+            state.files_for(runtime)?.bind(
+                runtime,
+                &path,
+                &projects,
+                !notices.is_empty(),
+                version,
+                None,
+            );
         }
         Ok((projects, false, runtime.state().revision(), notices))
     })?;
@@ -559,6 +572,7 @@ async fn persist_with(
             // A successful Save As switches future writes even if an edit is queued.
             let saved_path = project_path_text(&actual).map_err(|e| e.to_string())?;
             files.bind(
+                runtime,
                 saved_path,
                 &[project],
                 false,
@@ -584,6 +598,8 @@ async fn persist_with(
                 .map_err(|e| e.to_string())?;
             if let Some(source) = files.sources.get_mut(saved_path) {
                 source.binding = Binding::Closed;
+                // Undo of Save and Close restores a detached copy.
+                runtime.mark_unsaved(project);
             }
             Ok(Some(result))
         });

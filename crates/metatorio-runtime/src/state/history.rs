@@ -26,6 +26,16 @@ struct Frame<W = DocumentWorld> {
     /// An override when derived invalidations also stamped unedited peers.
     focus: Option<HistoryFocus>,
     delta: Delta,
+    /// Only projects absent after crossing this edge. Reopening consumes
+    /// these IDs. This never restores file paths, versions or entity handles.
+    clean_on_return: BTreeSet<ProjectId>,
+}
+
+pub(super) struct Step<'a> {
+    pub world: DocumentWorld,
+    pub focus: Option<HistoryFocus>,
+    pub row: Option<row::Address>,
+    pub clean_on_return: &'a mut BTreeSet<ProjectId>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +67,7 @@ impl History {
                     published,
                     focus,
                     delta,
+                    clean_on_return,
                 } = frame;
                 Frame {
                     world: world.snapshot_id(),
@@ -65,6 +76,7 @@ impl History {
                     published: *published,
                     focus: *focus,
                     delta: *delta,
+                    clean_on_return: clean_on_return.clone(),
                 }
             })
             .collect();
@@ -87,6 +99,7 @@ impl History {
                 published: Some(revision),
                 focus: None,
                 delta: Delta::Full,
+                clean_on_return: BTreeSet::new(),
             }],
             cursor: 0,
             replay: DocumentWorld::replay(),
@@ -145,6 +158,7 @@ impl History {
         focus: Option<HistoryFocus>,
         label: &'static str,
         revision: u64,
+        clean_closed: Option<ProjectId>,
     ) {
         self.frames.truncate(self.cursor + 1);
         self.frames.push(Frame {
@@ -152,6 +166,7 @@ impl History {
             authored: revision,
             published: Some(revision),
             delta,
+            clean_on_return: clean_closed.into_iter().collect(),
             focus,
             label,
         });
@@ -180,12 +195,16 @@ impl History {
         self.frames[self.cursor].published = Some(revision);
     }
 
-    pub(super) fn step(
-        &mut self,
-        live: &DocumentWorld,
-        redo: bool,
-        revision: u64,
-    ) -> (DocumentWorld, Option<HistoryFocus>, Option<row::Address>) {
+    pub(super) fn mark_unsaved(&mut self, project: ProjectId) {
+        // A closed project may return through undo, an import through redo.
+        for frame in &mut self.frames {
+            if frame.clean_on_return.remove(&project) {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn step(&mut self, live: &DocumentWorld, redo: bool, revision: u64) -> Step<'_> {
         let later = self.cursor + usize::from(redo);
         let next = if redo { later } else { later - 1 };
         let after = &self.frames[later];
@@ -213,6 +232,11 @@ impl History {
         };
         self.cursor = next;
         self.frames[next].published = Some(revision);
-        (revived, focus, row)
+        Step {
+            world: revived,
+            focus,
+            row,
+            clean_on_return: &mut self.frames[later].clean_on_return,
+        }
     }
 }

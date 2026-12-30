@@ -126,6 +126,8 @@ impl RuntimeState {
     pub(crate) fn mark_unsaved(&mut self, project: ProjectId) {
         if self.read_project(project).is_some() {
             self.session.dirty_projects.insert(project);
+        } else {
+            self.history.mark_unsaved(project);
         }
     }
 }
@@ -335,7 +337,12 @@ impl RuntimeState {
             .revision
             .checked_add(1)
             .expect("session revision exhausted");
-        let (mut next, focus, row) = self.history.step(&self.world, redo, rev);
+        let history::Step {
+            world: mut next,
+            focus,
+            row,
+            clean_on_return,
+        } = self.history.step(&self.world, redo, rev);
         let mut outcome = Outcome {
             changed: true,
             ..Default::default()
@@ -345,17 +352,22 @@ impl RuntimeState {
             .filter(|&p| next.project_changed(p, rev))
             .collect();
         for p in changed {
-            if self.world.project_ids().any(|id| id == p)
-                && self.world.context(p) == next.context(p)
-                && let Some(store) = catalog(next.context(p))
-            {
-                next.publish_implicit_quality(&self.world, p, store, rev);
+            if self.world.owner(p, None).is_ok() {
+                if self.world.context(p) == next.context(p)
+                    && let Some(store) = catalog(next.context(p))
+                {
+                    next.publish_implicit_quality(&self.world, p, store, rev);
+                }
+                self.session.dirty_projects.insert(p);
+                outcome.commands.push(RuntimeCommand::Persist {
+                    project: p,
+                    path: None,
+                });
+            } else if !clean_on_return.remove(&p) {
+                // Restoring workspace membership invalidates edit and solve
+                // receipts without authorizing a write of remapped file IDs.
+                self.session.dirty_projects.insert(p);
             }
-            self.session.dirty_projects.insert(p);
-            outcome.commands.push(RuntimeCommand::Persist {
-                project: p,
-                path: None,
-            });
             // The shell returns the primary solve. If restoring
             // a single row changes the shared quality floor, lead with that
             // row's scope before scheduling its inherited peers.
@@ -372,8 +384,8 @@ impl RuntimeState {
             }
         }
         for p in self.world.project_ids() {
-            if next.owner(p, None).is_err() {
-                self.session.dirty_projects.remove(&p);
+            if next.owner(p, None).is_err() && !self.session.dirty_projects.remove(&p) {
+                clean_on_return.insert(p);
             }
         }
         self.world = next;
@@ -1621,6 +1633,7 @@ mod tests {
         state.redo().unwrap();
         let restored = state.project_rows().next().unwrap();
         assert_eq!(restored.id(), project);
+        assert!(state.dirty_projects().contains(&project));
         let (id, rows) = restored.factories().next().unwrap();
         assert_eq!(id, factory_id);
         assert_ne!(restored.entity(), owner.entity());
@@ -1657,6 +1670,7 @@ mod tests {
         assert_eq!(state.project_rows().len(), 0);
         let undone = state.undo().unwrap();
         assert_eq!(state.project_rows().len(), 1);
+        assert!(state.dirty_projects().contains(&project));
         assert_eq!(
             undone.history.focus.map(|focus| focus.project),
             Some(project)
@@ -1664,21 +1678,26 @@ mod tests {
     }
 
     #[test]
-    fn import_is_undoable() {
+    fn undo_and_redo_import_keep_each_projects_save_status() {
         let mut state = RuntimeState::default();
-        let imported = AppDocument {
-            origin: Default::default(),
-            projects: vec![ProjectDocument {
-                id: ProjectId(1),
-                name: "imported".to_string(),
-                ..ProjectDocument::default()
-            }],
-        };
+        let imported = AppDocument::from_projects(
+            [1, 2]
+                .map(|id| ProjectDocument {
+                    id: ProjectId(id),
+                    ..Default::default()
+                })
+                .into(),
+        );
         state.import_projects(imported).unwrap();
-        assert_eq!(state.project_rows().len(), 1);
+        assert_eq!(state.project_rows().len(), 2);
         assert!(state.history_status().can_undo, "导入应记入历史");
+        state.mark_unsaved(ProjectId(2));
         state.undo().unwrap();
         assert_eq!(state.project_rows().len(), 0, "撤销导入应移除项目");
+        assert!(state.dirty_projects().is_empty());
+        state.redo().unwrap();
+        assert_eq!(state.project_rows().len(), 2);
+        assert_eq!(state.dirty_projects(), &BTreeSet::from([ProjectId(2)]));
     }
 
     #[test]
