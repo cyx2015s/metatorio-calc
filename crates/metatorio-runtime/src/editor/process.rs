@@ -43,6 +43,52 @@ pub struct ProcessMenuChoice {
     pub rows: Vec<usize>,
 }
 
+/// Catalog offsets in installation order. Only the menu is borrowed, so an
+/// editor can discard its selection draft before reading a page of results.
+#[derive(Debug)]
+pub struct ProcessMatches<'a> {
+    positions: std::ops::Range<usize>,
+    lists: Vec<(Option<usize>, &'a [usize])>,
+}
+
+impl Iterator for ProcessMatches<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let Some(((_, first), others)) = self.lists.split_first_mut() else {
+            return self.positions.next();
+        };
+        // All memberships use the same ascending offsets. Walk the shortest
+        // list and advance the other slices only as far as each row requires.
+        'candidate: for i in self.positions.by_ref() {
+            let row = first[i];
+            for (_, rest) in others.iter_mut() {
+                while *rest.first()? < row {
+                    *rest = &rest[1..];
+                }
+                if rest[0] != row {
+                    continue 'candidate;
+                }
+            }
+            return Some(row);
+        }
+        None
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.positions.len();
+        (if self.lists.len() > 1 { 0 } else { n }, Some(n))
+    }
+
+    fn count(self) -> usize {
+        if self.lists.len() <= 1 {
+            self.positions.len()
+        } else {
+            self.fold(0, |n, _| n + 1)
+        }
+    }
+}
+
 // Borrow all vocabulary during construction. Only distinct visible labels
 // and values are copied, even for many aliases of the same physical recipe.
 struct Axis<'a> {
@@ -74,6 +120,60 @@ impl<'a> Axis<'a> {
 }
 
 impl ProcessMenu {
+    /// Common constants are omitted at construction. Keep constant author
+    /// parameters available to saved policies, but hide them in a picker.
+    pub fn distinguishes(&self, axis: &ProcessMenuAxis) -> bool {
+        axis.source.is_none_or(|i| {
+            self.sources
+                .get(i)
+                .zip(axis.choices.first())
+                .is_some_and(|(source, c)| c.rows.len() < source.rows.len())
+        })
+    }
+
+    /// Intersect (axis, choice) offsets from this menu. Author axes require
+    /// their own source unless only one source is installed. Missing facets
+    /// never satisfy a choice, even when that choice has only one value.
+    pub fn matches(
+        &self,
+        source: Option<usize>,
+        choices: impl IntoIterator<Item = (usize, usize)>,
+    ) -> Result<ProcessMatches<'_>, String> {
+        let mut group = match source {
+            Some(i) => Some(self.sources.get(i).ok_or("工作点来源不存在")?),
+            None => None,
+        };
+        let author = source.or_else(|| (self.sources.len() == 1).then_some(0));
+        let mut lists = Vec::new();
+        for (index, choice) in choices {
+            let axis = self.axes.get(index).ok_or("工作点筛选轴不存在")?;
+            if lists.iter().any(|(i, _)| *i == Some(index)) {
+                return Err("工作点筛选轴不能重复".into());
+            }
+            if let Some(owner) = axis.source {
+                if author != Some(owner) {
+                    return Err("工作点筛选轴与所选来源不符".into());
+                }
+                // Every row of an author axis already belongs to this source.
+                group = None;
+            }
+            let selected = axis.choices.get(choice).ok_or("工作点筛选值不存在")?;
+            lists.push((Some(index), selected.rows.as_slice()));
+        }
+        if let Some(group) = group {
+            lists.push((None, group.rows.as_slice()));
+        }
+        lists.sort_unstable_by_key(|(_, rows)| rows.len());
+        let count = lists.first().map_or_else(
+            || self.sources.iter().map(|s| s.rows.len()).sum(),
+            |(_, rows)| rows.len(),
+        );
+        Ok(ProcessMatches {
+            positions: 0..count,
+            lists,
+        })
+    }
+
     /// Build directly for a detached desktop response. A native host can
     /// borrow the same projection lazily with store.projection::<ProcessMenu>().
     pub fn build(store: &PrototypeStore) -> Self {
@@ -153,9 +253,8 @@ mod tests {
     };
     use serde_json::json;
 
-    #[test]
-    fn positions_follow_installed_order_and_optional_parameters_do_not_gain_defaults() {
-        let store = PrototypeStore::load_with(
+    fn batches() -> PrototypeStore {
+        PrototypeStore::load_with(
             &json!({
                 "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
                 "item":{"plate":{"stack_size":10}},
@@ -207,7 +306,12 @@ mod tests {
                 modes.publish(builder)
             },
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn positions_follow_installed_order_and_optional_parameters_do_not_gain_defaults() {
+        let store = batches();
         let menu = store.projection::<ProcessMenu>();
         assert!(std::ptr::eq(menu, store.projection::<ProcessMenu>()));
         assert_eq!(
@@ -244,5 +348,47 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn sparse_matches_preserve_aliases_and_outlive_the_selection() {
+        let store = batches();
+        let menu = store.projection::<ProcessMenu>();
+        assert!(
+            ProcessMenu::default()
+                .matches(None, [])
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        assert!(menu.matches(None, []).unwrap().eq(0..4));
+        assert!(menu.matches(Some(0), []).unwrap().eq(0..3));
+        assert!(menu.matches(None, [(0, 1)]).unwrap().eq([1, 2, 3]));
+        assert!(menu.matches(Some(0), [(0, 1)]).unwrap().eq([1, 2]));
+
+        // A single declared screen value distinguishes a row missing that
+        // attribute. The same screen is constant in the second revision.
+        assert!(menu.distinguishes(&menu.axes[2]));
+        assert!(!menu.distinguishes(&menu.axes[4]));
+        assert!(menu.matches(Some(1), [(4, 0)]).unwrap().eq([3]));
+        assert_eq!(menu.matches(Some(0), [(1, 0), (2, 0)]).unwrap().count(), 0);
+        let rows = {
+            let draft = [(2, 0), (0, 1), (1, 1)];
+            menu.matches(Some(0), draft.iter().copied()).unwrap()
+        };
+        assert!(rows.eq([1, 2]));
+    }
+
+    #[test]
+    fn invalid_or_ambiguous_selections_do_not_broaden_a_search() {
+        let store = batches();
+        let menu = store.projection::<ProcessMenu>();
+        assert!(menu.matches(None, [(1, 0)]).is_err());
+        assert!(menu.matches(Some(1), [(1, 1)]).is_err());
+        assert!(menu.matches(Some(0), [(1, 0), (3, 0)]).is_err());
+        assert!(menu.matches(None, [(0, 1), (0, 0)]).is_err());
+        assert!(menu.matches(Some(2), []).is_err());
+        assert!(menu.matches(None, [(menu.axes.len(), 0)]).is_err());
+        assert!(menu.matches(None, [(0, 2)]).is_err());
     }
 }

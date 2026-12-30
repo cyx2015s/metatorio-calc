@@ -144,16 +144,18 @@ impl Modes {
             self.staged = None;
         }
         let rows = self.matches.get_or_insert_with(Vec::new);
-        let mut modes = Processes::modes(store);
-        self.filters
-            .matching(store.projection::<ProcessMenu>(), modes.len(), rows);
-        if !query.is_empty() {
+        rows.clear();
+        let candidates = self.filters.matching(store.projection::<ProcessMenu>());
+        if query.is_empty() {
+            rows.extend(candidates);
+        } else {
+            let mut modes = Processes::modes(store);
             let mut cursor = 0;
-            rows.retain(|&i| {
+            rows.extend(candidates.filter(|&i| {
                 let entry = modes.nth(i - cursor);
                 cursor = i + 1;
                 entry.is_some_and(|(key, mode)| matches_process(key, Some(mode), labels, &query))
-            });
+            }));
         }
         true
     }

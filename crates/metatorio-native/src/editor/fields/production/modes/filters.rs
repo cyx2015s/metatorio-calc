@@ -2,20 +2,10 @@
 //! dialog. Labels may arrive after opening and never decide identity.
 use super::{CatalogLabels, ProcessKey, PrototypeStore, Ui};
 use egui::ComboBox;
-use metatorio_runtime::editor::{ProcessMenu, ProcessMenuAxis, ProcessMenuChoice};
+use metatorio_runtime::editor::{ProcessMatches, ProcessMenu, ProcessMenuAxis, ProcessMenuChoice};
 
 mod planning;
 pub(in crate::editor) use planning::PlanningFilters;
-
-// Constant author parameters still have a stable meaning in a saved planning
-// policy. In a picker they cannot distinguish any two operating points.
-fn distinguishes(menu: &ProcessMenu, axis: &ProcessMenuAxis) -> bool {
-    axis.source.is_none_or(|i| {
-        axis.choices
-            .first()
-            .is_some_and(|c| c.rows.len() < menu.sources[i].rows.len())
-    })
-}
 
 /// Even two values within the same filter can legitimately share a name.
 fn caption(code: &str, label: &str) -> String {
@@ -123,7 +113,7 @@ impl Filters {
             .enumerate()
             .filter(|(_, axis)| {
                 (menu.sources.len() == 1 || axis.source.is_none() || axis.source == source)
-                    && distinguishes(menu, axis)
+                    && menu.distinguishes(axis)
             })
             .map(|(axis, _)| Field {
                 axis,
@@ -137,33 +127,13 @@ impl Filters {
         }
     }
 
-    // All lists are sorted by the same catalog offset. Intersect in place:
-    // no copies of names or modes and no new set allocation per search.
-    pub(super) fn matching(&self, menu: &ProcessMenu, count: usize, rows: &mut Vec<usize>) {
-        rows.clear();
-        let source = self.source.map(|i| menu.sources[i].rows.as_slice());
-        let picks = self.fields.iter().filter_map(|field| {
-            Some(
-                menu.axes[field.axis].choices[field.selection?]
-                    .rows
-                    .as_slice(),
-            )
-        });
-        let mut lists = source.into_iter().chain(picks);
-        let Some(first) = lists.next() else {
-            rows.extend(0..count);
-            return;
-        };
-        rows.extend_from_slice(first);
-        for list in lists {
-            let mut i = 0;
-            rows.retain(|row| {
-                while i < list.len() && list[i] < *row {
-                    i += 1;
-                }
-                list.get(i) == Some(row)
-            });
-        }
+    pub(super) fn matching<'a>(&self, menu: &'a ProcessMenu) -> ProcessMatches<'a> {
+        let picks = self
+            .fields
+            .iter()
+            .filter_map(|f| Some((f.axis, f.selection?)));
+        menu.matches(self.source, picks)
+            .expect("picker fields belong to the captured process menu")
     }
 
     pub(super) fn show(
@@ -205,7 +175,7 @@ impl Filters {
                 && menu
                     .axes
                     .iter()
-                    .any(|a| a.source.is_some() && distinguishes(menu, a))
+                    .any(|a| a.source.is_some() && menu.distinguishes(a))
             {
                 ui.weak("选择来源后可按该版本的参数筛选。");
             }

@@ -24,9 +24,7 @@ impl Group {
     fn refresh(&mut self, menu: &ProcessMenu) {
         // The same intersection as the manual picker. Only rescan on change
         // and don't retain all matching operating points in a settings form.
-        let mut rows = Vec::new();
-        self.filters.matching(menu, 0, &mut rows);
-        self.count = rows.len();
+        self.count = self.filters.matching(menu).count();
     }
 
     fn restore(&mut self, menu: &ProcessMenu, saved: &ProcessFilter) -> bool {
