@@ -73,11 +73,16 @@ fn local_vanilla_archive() {
                 direct,
                 inserters,
                 attachments,
-                station
             }),
             "device {item}"
         );
+        assert_eq!(
+            c.item_component::<Station>(item).is_some(),
+            station,
+            "station {item}"
+        );
     }
+    check_facilities(&c);
     let coater = c.item_component::<Coater>(2313).unwrap();
     assert_eq!(coater.buffer, 600);
     assert_eq!(coater.agents, [1141, 1142, 1143]);
@@ -136,6 +141,46 @@ fn local_vanilla_archive() {
     check_sessions(path, &bytes, &mut icons);
 }
 
+fn check_facilities(c: &Catalog) {
+    // An entity, a buildable tile and a placeable building are not interchangeable.
+    for item in [5001, 5111, 1131] {
+        assert!(c.item(item).is_ok());
+        assert!(c.item_component::<BuiltBy>(item).is_none());
+    }
+    assert!(c.item_component::<Placement>(2207).is_some());
+    assert!(c.item_component::<BuiltBy>(2207).unwrap().0.is_empty());
+    assert_eq!(c.item_component::<BuiltBy>(2040).unwrap().0, [120]);
+    assert!(c.item_component::<Piler>(2040).is_some());
+    for item in [2020, 2106] {
+        assert_eq!(c.item_component::<Connections>(item).unwrap().direct, 4);
+    }
+    assert!(c.item_component::<Splitter>(2020).is_some());
+    assert!(c.item_component::<Splitter>(2106).is_none());
+    assert!(c.item_component::<Tank>(2106).unwrap().fluid_storage_count > 0);
+    assert!(c.item_component::<Station>(2316).unwrap().vein_collector);
+    assert!(c.item_component::<Placement>(2105).unwrap().build_in_gas);
+    let orbital = c.item_component::<Station>(2105).unwrap();
+    assert!(orbital.collector && orbital.stellar && !orbital.vein_collector);
+    assert_eq!(orbital.collect_speed, 8);
+    let power = |id| c.item_component::<Power>(id).unwrap();
+    assert_eq!(power(2040).grid_kw(), Some((144., 9.)));
+    assert_eq!(power(2105).work_j_per_tick, 500000);
+    assert_eq!(power(2105).grid_kw(), None);
+    assert!(power(2202).charger);
+    assert_eq!(power(2202).grid_kw(), None);
+    for (item, work, stack) in [
+        (2011, 18., false),
+        (2012, 36., false),
+        (2013, 72., true),
+        (2014, 144., true),
+    ] {
+        let inserter = c.item_component::<Inserter>(item).unwrap();
+        assert_eq!(inserter.can_stack, stack);
+        assert_eq!(power(item).grid_kw(), Some((work, 9.)));
+        assert_eq!(c.item_component::<Connections>(item).unwrap().inserters, 0);
+    }
+}
+
 fn check_sessions(path: &std::path::Path, bytes: &[u8], icons: &mut Icons) {
     use metatorio_games::{Games, Source};
     let games = ecs_app::App::new()
@@ -174,6 +219,8 @@ fn check_sessions(path: &std::path::Path, bytes: &[u8], icons: &mut Icons) {
         assert_eq!(hits["technologies"][0]["id"], 1105);
         for (kind, table, id) in [
             (Kind::Item, "item", 1101),
+            (Kind::Item, "item", 2040),
+            (Kind::Item, "item", 2105),
             (Kind::Recipe, "recipe", 1),
             (Kind::Vein, "vein", 1),
             (Kind::Technology, "technology", 1),

@@ -6,7 +6,7 @@ mod outlets;
 use ecs_app::App;
 use metatorio_dsp::{
     Document, GAME,
-    mechanism::{Direction, Material},
+    mechanism::{Context, Direction, Material},
     model::{Answer, Solve},
 };
 use metatorio_games::{Capability, Operation, Provider, Selected, Service};
@@ -76,6 +76,17 @@ pub struct Delivery {
     pub scope: String,
 }
 
+/// Immutable inputs for one routing choice. Equal items/s can describe
+/// different cargo sizes and belts. Construction grants belong to this
+/// same project, including when no catalog browser or editor is installed.
+pub struct Routing<'a> {
+    pub context: Context<'a>,
+    pub plan: &'a Answer,
+    pub cuts: &'a [Cut],
+    pub reference: Transport,
+    pub capacity: f64,
+}
+
 /// A strategy partitions the ordered physical cuts. Cut::line points
 /// into this exact read-only answer, including site, machine and material
 /// evidence. The reference belt is already validated. The host checks
@@ -84,7 +95,7 @@ pub struct DeliveryAnalysis;
 impl Capability for DeliveryAnalysis {
     const GAME: &'static str = GAME;
     const ID: &'static str = "transport";
-    type Provider = dyn Fn(&Answer, &[Cut], f64) -> Result<Vec<Vec<usize>>, String> + Send + Sync;
+    type Provider = dyn Fn(Routing<'_>) -> Result<Vec<Vec<usize>>, String> + Send + Sync;
 }
 
 impl Operation for DeliveryAnalysis {
@@ -286,7 +297,14 @@ pub fn requirements(
             }
         }
     }
-    let trunks = verify(&cuts, capacity, route(&plan, &cuts, capacity)?)?;
+    let groups = route(Routing {
+        context: doc.context(),
+        plan: &plan,
+        cuts: &cuts,
+        reference: input.transport,
+        capacity,
+    })?;
+    let trunks = verify(&cuts, capacity, groups)?;
     Ok(Delivery {
         plan,
         reference: input.transport,
@@ -305,7 +323,7 @@ pub fn requirements(
     })
 }
 
-fn shared(cuts: &[Cut]) -> Result<Vec<Vec<usize>>, String> {
+fn shared(cuts: &[Cut]) -> Vec<Vec<usize>> {
     let mut groups = BTreeMap::<_, Vec<usize>>::new();
     for (i, c) in cuts.iter().enumerate() {
         groups
@@ -313,7 +331,7 @@ fn shared(cuts: &[Cut]) -> Result<Vec<Vec<usize>>, String> {
             .or_default()
             .push(i);
     }
-    Ok(groups.into_values().collect())
+    groups.into_values().collect()
 }
 
 pub fn contract(app: &mut App) {
@@ -329,7 +347,7 @@ pub fn install(app: &mut App) {
             "belts",
             "独立传送带",
             "每个端口单独折算最低带数",
-            Arc::new(|_, cuts, _| Ok((0..cuts.len()).map(|i| vec![i]).collect())),
+            Arc::new(|input| Ok((0..input.cuts.len()).map(|i| vec![i]).collect())),
         )
         .preferred(),
     );
@@ -337,7 +355,7 @@ pub fn install(app: &mut App) {
         "trunks",
         "共享干线",
         "按物品和方向合并独立回路以外的端口",
-        Arc::new(|_, cuts, _| shared(cuts)),
+        Arc::new(|input| Ok(shared(input.cuts))),
     ));
 }
 
@@ -378,12 +396,12 @@ mod tests {
             assert!(verify(&cuts, 10., proposal).is_err());
         }
         let normal = [cut(Direction::Feed, false), cut(Direction::Feed, false)];
-        let plan = verify(&normal, 10., shared(&normal).unwrap()).unwrap();
+        let plan = verify(&normal, 10., shared(&normal)).unwrap();
         assert_eq!(plan[0].minimum_lanes, 2);
 
         let mut distinct = normal;
         distinct[1].material.points = 4;
-        assert_eq!(shared(&distinct).unwrap().len(), 2);
+        assert_eq!(shared(&distinct).len(), 2);
         assert!(verify(&distinct, 10., vec![vec![0, 1]]).is_err());
     }
 }

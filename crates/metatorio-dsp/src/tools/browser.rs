@@ -13,16 +13,9 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct ItemMatch<'a> {
-    pub item: &'a Item,
-    pub assembler: Option<&'a Assembler>,
-    pub miner: Option<&'a Miner>,
-    pub power: Option<&'a Power>,
-    pub belt: Option<&'a Belt>,
-    pub fractionator: Option<&'a Fractionator>,
+    #[serde(flatten)]
+    pub equipment: EquipmentView<'a>,
     pub proliferator: Option<&'a Proliferator>,
-    pub coater: Option<&'a Coater>,
-    pub exchanger: Option<&'a Exchanger>,
-    pub connections: Option<&'a Connections>,
     pub construction: Option<&'a [i32]>,
     pub equipment_unlocked: Option<bool>,
 }
@@ -97,16 +90,8 @@ fn browse(doc: &Document, input: Lookup) -> Result<Matches<'_>, String> {
     for (e, it) in focus.selected(w.iter::<Item>().map(|pair| (pair.0, pair))) {
         let construction = w.get::<BuiltBy>(e).map(|b| b.0.as_slice());
         items.push(ItemMatch {
-            item: it,
-            assembler: w.get(e),
-            miner: w.get(e),
-            power: w.get(e),
-            belt: w.get(e),
-            fractionator: w.get(e),
+            equipment: EquipmentView::inspect(w, e, it),
             proliferator: w.get(e),
-            coater: w.get(e),
-            exchanger: w.get(e),
-            connections: w.get(e),
             construction,
             equipment_unlocked: construction.map(|_| doc.context().equipment_unlocked(it.id)),
         });
@@ -163,23 +148,74 @@ impl Matches<'_> {
         view.fact("相关科技", self.technologies.len());
         view.table_with_icons(
             "物品与设备",
-            ["编号", "名称", "堆叠", "设备解锁"],
+            ["编号", "名称", "堆叠", "建造工艺"],
             &self.items,
             |it| {
                 [
-                    it.item.id.to_string(),
-                    it.item.name.clone(),
-                    it.item.stack.to_string(),
+                    it.equipment.item.id.to_string(),
+                    it.equipment.item.name.clone(),
+                    it.equipment.item.stack.to_string(),
                     match it.equipment_unlocked {
                         None => "—",
+                        _ if it.construction.is_some_and(|ids| ids.is_empty()) => "无直接制造工艺",
                         Some(true) => "可用",
                         Some(false) => "未解锁",
                     }
                     .to_owned(),
                 ]
             },
-            |it| doc.images.get(IconKind::Item, it.item.id),
+            |it| doc.images.get(IconKind::Item, it.equipment.item.id),
         );
+        let devices: Vec<_> = self
+            .items
+            .iter()
+            .filter(|m| m.construction.is_some())
+            .map(|m| &m.equipment)
+            .collect();
+        if !devices.is_empty() {
+            view.table_with_icons(
+                "设备接口与额定用电",
+                [
+                    "名称",
+                    "直连口",
+                    "分拣器位",
+                    "附加接口",
+                    "物流站",
+                    "工作 / 待机",
+                ],
+                &devices,
+                |it| {
+                    let count = |get: fn(&Connections) -> u32| {
+                        it.connections
+                            .map_or_else(|| "—".to_owned(), |c| get(c).to_string())
+                    };
+                    let station = match it.station {
+                        Some(s) if s.collector => "轨道采集",
+                        Some(s) if s.vein_collector => "矿站",
+                        Some(s) if s.stellar => "星际",
+                        Some(_) => "行星内",
+                        None => "—",
+                    };
+                    let load = match it.power {
+                        None => "—".to_owned(),
+                        Some(p) => match p.grid_kw() {
+                            Some((run, idle)) => format!("{} / {} kW", number(run), number(idle)),
+                            None if p.charger => "充电设施".to_owned(),
+                            None => "非普通用电".to_owned(),
+                        },
+                    };
+                    [
+                        it.item.name.clone(),
+                        count(|c| c.direct),
+                        count(|c| c.inserters),
+                        count(|c| c.attachments),
+                        station.into(),
+                        load,
+                    ]
+                },
+                |it| doc.images.get(IconKind::Item, it.item.id),
+            );
+        }
         view.table_with_icons(
             "制造工艺",
             ["编号", "名称", "原料", "产物", "基础秒数", "科技条件"],

@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import queue
+import struct
 import subprocess
 import tempfile
 import threading
@@ -234,6 +235,46 @@ def check_plans(client):
     return iron
 
 
+def check_buildings(client):
+    # Use a real order with no installed lines, no defaults for progress.
+    # Manufacturing access and the list of allowed production machines
+    # are independent. Excluding a craft from planning does not revoke it.
+    def browse(grants):
+        document = {"targets": goals({1101: 1}), "supplies": supply(1101),
+                    "rules": {"researched": grants, "machines": [], "exclude": [120]}}
+        result = client.run(document, {"kind": "item", "direct_only": True}, "catalog")
+        return {it["item"]["id"]: it for it in result["items"]}
+
+    def native(record):
+        # serde_json prints the shortest f32 decimal in the file, but
+        # the report passes through a JSON Value (f64). Compare exact
+        # native bits, including signed zero.
+        return {**record, **{key: struct.pack("<f", record[key])
+                             for key in ("sttf", "delayf")}}
+
+    early = browse([1601, 1120])
+    late = browse([1601, 1607])
+    for item in (2040, 2014):
+        assert not early[item]["equipment_unlocked"] and late[item]["equipment_unlocked"]
+    assert early[2011]["equipment_unlocked"] and early[2106]["equipment_unlocked"]
+    assert not early[2020]["equipment_unlocked"] and not late[2106]["equipment_unlocked"]
+    assert not early[2207]["equipment_unlocked"] and early[2207]["construction"] == []
+    assert all(early[item]["construction"] is None for item in [1131, 5001, 5111])
+    # Check that the World published via the CLI preserves the actual
+    # portable descriptors, including fields unknown to this tool.
+    for device in client.catalog["equipment"]:
+        seen = early[device["item"]]
+        for field, value in device.items():
+            if field == "item":
+                continue
+            observed = seen[field]
+            if field == "inserter":
+                observed, value = native(observed), native(value)
+            assert observed == value, (device["item"], field, observed, value)
+    print("Building roles, connections, energy descriptors and construction grants:",
+          len(client.catalog["equipment"]), "placeable devices")
+
+
 def check_progress(client, iron):
     gates = {m: t["id"] for t in client.catalog["technologies"] for m in t["unlocks"]}
     assert 1 not in gates and (gates[40], gates[115]) == (1142, 1134)
@@ -446,7 +487,7 @@ def check_spraying(client):
     agents = {a["item"]: (a["points"], a["charges"]) for a in client.catalog["proliferators"]}
     assert agents == {1141: (1, 12), 1142: (2, 24), 1143: (4, 60)}
     coater = next(m for m in client.catalog["equipment"] if m["item"] == 2313)
-    assert coater["connections"] == {"direct": 0, "inserters": 0, "station": False, "attachments": 2}
+    assert coater["connections"] == {"direct": 0, "inserters": 0, "attachments": 2}
     assert coater["power"]["work_j_per_tick"] == 1500 and coater["coater"]["buffer"] == 600
 
     def coat(item, agent=1143, own=False):
@@ -710,6 +751,7 @@ def main():
         descriptor = next(g for g in client.call("games")["games"] if g["id"] == "dsp")
         assert descriptor["document"]["data_directory"]
         iron = check_plans(client)
+        check_buildings(client)
         check_progress(client, iron)
         check_transport(client)
         check_outlets(client, iron)

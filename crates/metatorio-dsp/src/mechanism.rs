@@ -3,7 +3,7 @@
 //! through the same physical expansion before any matrix is built.
 use crate::{
     GAME,
-    catalog::{BuiltBy, Catalog, Grants, Item, MAX_CARGO_STACK, Power, TICKS_PER_SECOND},
+    catalog::{BuiltBy, Catalog, Exchanger, Grants, Item, MAX_CARGO_STACK, Power},
     order::{Line, Project, positive},
 };
 use metatorio_games::{Capability, Games, Provider};
@@ -380,9 +380,22 @@ impl Candidate {
                 ));
             }
         }
-        let kw = |v: i64| v as f64 * TICKS_PER_SECOND / 1000.;
-        let rated_kw = kw(power.work_j_per_tick) * process.work_multiplier;
-        if !rated_kw.is_finite() || (power.work_j_per_tick > 0 && rated_kw == 0.) {
+        let (work_kw, idle_kw) = match power.grid_kw() {
+            Some(load) => load,
+            // A native exchanger transfers energy with no rated overhead.
+            None if power.work_j_per_tick == 0
+                && ctx.catalog.item_component::<Exchanger>(machine).is_some() =>
+            {
+                (0., 0.)
+            }
+            None => {
+                return Err(format!(
+                    "设备 {machine} 不是普通电网用电设备，无法按额定功耗结算"
+                ));
+            }
+        };
+        let rated_kw = work_kw * process.work_multiplier;
+        if !rated_kw.is_finite() || (work_kw > 0. && rated_kw == 0.) {
             return Err(format!("设备 {machine} 运行功率超出可表示范围"));
         }
         Ok(Self {
@@ -390,7 +403,7 @@ impl Candidate {
             line,
             process,
             rated_kw,
-            idle_kw: kw(power.idle_j_per_tick),
+            idle_kw,
         })
     }
 }

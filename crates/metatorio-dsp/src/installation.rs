@@ -138,23 +138,27 @@ fn read(
         c.skip_integers()?;
         let fluid = c.flag()?;
         let entity = c.flag()?;
-        c.skip(8)?;
+        let can_build = c.flag()?;
+        let build_in_gas = c.flag()?;
         let icon = c.string()?;
         if let Some(index) = icons.as_deref_mut() {
             index.bind(IconKind::Item, id, icon, None)?;
         }
         c.string()?;
         let model = c.i32()?;
-        // Ammunition and water have effects/projectile models too.
-        // Only entity items represent placeable prefabs.
-        if entity && model != 0 {
-            prefabs.push((id, model));
-        }
         c.skip(4)?; // model count
         let hp = c.i32()?;
         let effect = c.i32()?;
         ability.insert(id, (hp, effect));
-        c.skip(8 + 8 + 4 + 10 * 4)?; // heat, potential, fuel, build fields
+        c.skip(8 + 8 + 4 + 5 * 4)?; // heat, potential, reactor, fuel through craft type
+        c.skip(4)?; // BuildIndex is a menu position. A full accumulator has none.
+        let mode = c.i32()?;
+        c.skip(3 * 4)?; // grid index, unlock key and tech override
+        // Ships are entities but cannot be placed. Foundation is buildable
+        // but does not place an entity. Neither has a building's interfaces.
+        if entity && can_build {
+            prefabs.push((id, model, Placement { mode, build_in_gas }));
+        }
         let productive = c.flag()?;
         c.skip(8 * 4)?;
         c.skip_integers()?;
@@ -180,13 +184,11 @@ fn read(
         Ok(())
     })?;
     let mut equipment = Vec::new();
-    for (item, model) in prefabs {
+    for (item, model, placement) in prefabs {
         let path = models
             .get(&model)
             .ok_or_else(|| invalid(format!("物品 {item} 缺少模型 {model}")))?;
-        if let Some(parts) = equipment_for(&mut assets, item, path)? {
-            equipment.push(parts);
-        }
+        equipment.push(equipment_for(&mut assets, item, path, placement)?);
     }
     // Resolve references only after reading the coater descriptors. Values
     // like the 60 charges of Mk.III are neither belt speeds nor recipe data.

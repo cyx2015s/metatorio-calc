@@ -45,11 +45,11 @@ fn power(c: &mut Cursor<'_>, spec: &mut Equipment) -> Result<()> {
             },
         )?;
     }
-    c.flag()?; // consumer
-    c.flag()?; // charger
     set(
         &mut spec.power,
         Power {
+            consumer: c.flag()?,
+            charger: c.flag()?,
             work_j_per_tick: c.i64()?,
             idle_j_per_tick: c.i64()?,
         },
@@ -94,13 +94,14 @@ pub(super) fn equipment_for(
     assets: &mut Resources,
     item: i32,
     path: &str,
-) -> Result<Option<Equipment>> {
+    placement: Placement,
+) -> Result<Equipment> {
     let mut spec = Equipment {
         item,
+        placement: Some(placement),
         ..Default::default()
     };
     let mut anchors = None;
-    let mut station_desc = None;
     assets.components(path, |name, mut c, archive| {
         match name {
             "AssemblerDesc" => set(
@@ -168,35 +169,59 @@ pub(super) fn equipment_for(
             )?,
             "PowerDesc" => power(&mut c, &mut spec)?,
             "SlotConfig" => set(&mut anchors, slots(&mut c, |id| archive.class(id))?)?,
+            "InserterDesc" => set(
+                &mut spec.inserter,
+                Inserter {
+                    grade: c.i32()?,
+                    sttf: c.f32()?,
+                    delayf: c.f32()?,
+                    can_stack: c.flag()?,
+                    stack_size: c.i32()?,
+                },
+            )?,
+            "SplitterDesc" => set(&mut spec.splitter, Splitter {})?,
+            "PilerDesc" => set(&mut spec.piler, Piler {})?,
+            "TankDesc" => set(
+                &mut spec.tank,
+                Tank {
+                    fluid_storage_count: c.i32()?,
+                },
+            )?,
             "StationDesc" => {
-                c.skip(60)?; // storage, logistics and orbital collection
-                set(&mut station_desc, c.flag()?)?; // isVeinCollector
+                let stellar = c.flag()?;
+                let max_item_count = c.i32()?;
+                let max_item_kinds = c.i32()?;
+                let max_drone_count = c.i32()?;
+                let max_ship_count = c.i32()?;
+                let max_energy_acc = c.i64()?;
+                c.skip(24)?; // drone and ship transform offsets
+                set(
+                    &mut spec.station,
+                    Station {
+                        stellar,
+                        max_item_count,
+                        max_item_kinds,
+                        max_drone_count,
+                        max_ship_count,
+                        max_energy_acc,
+                        collector: c.flag()?,
+                        collect_speed: c.i32()?,
+                        vein_collector: c.flag()?,
+                    },
+                )?;
             }
             _ => return Ok(()),
         }
         c.finish()
     })?;
-    if !spec.production() && spec.belt.is_none() {
-        return Ok(None);
-    }
-    if let Some(vein_collector) = station_desc {
-        let vein_miner = spec
-            .miner
-            .as_ref()
-            .is_some_and(|m| m.source == Extraction::Vein);
-        if vein_collector != vein_miner {
-            return Err(invalid(format!("设备 {item} 物流站与矿机类型不符")));
-        }
-    }
     let (direct, inserters, attachments) =
         anchors.ok_or_else(|| invalid(format!("设备 {item} 缺少接口定义")))?;
     spec.connections = Some(Connections {
         direct,
         inserters,
         attachments,
-        station: station_desc.is_some(),
     });
-    Ok(Some(spec))
+    Ok(spec)
 }
 
 #[cfg(test)]

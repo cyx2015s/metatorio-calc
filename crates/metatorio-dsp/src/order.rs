@@ -2,7 +2,7 @@
 //! A field omitted by a patch is left alone. Replacing a collection only
 //! changes entities of that type, and a rejected draft is simply discarded.
 use crate::{
-    catalog::{Catalog, Extraction, Miner, Power},
+    catalog::{BuiltBy, Catalog, Extraction, Miner},
     constraint::{Constraint, Definition},
 };
 use metatorio_ecs::{Entity, World};
@@ -501,9 +501,9 @@ impl Project {
         if let Some(ids) = &rules.machines
             && let Some(id) = ids
                 .iter()
-                .find(|&&id| c.item_component::<Power>(id).is_none())
+                .find(|&&id| c.item_component::<BuiltBy>(id).is_none())
         {
-            return Err(format!("设备白名单中 {id} 没有可用的生产设备参数"));
+            return Err(format!("设备白名单中 {id} 不是可建造设备"));
         }
         let progress = if let Some(ids) = &rules.researched {
             let mut seen = BTreeSet::new();

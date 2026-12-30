@@ -1,13 +1,19 @@
 //! Frozen companion format and native prototype World. Equipment traits are
 //! components of item entities. A machine may have more than one role.
 //! No mandatory column in a universal "recipe" table for sites or return loops.
+mod facilities;
+pub use facilities::{Inserter, Piler, Placement, Splitter, Station, Tank};
+
 use metatorio_ecs::{Entity, World};
 use metatorio_reachability::{Nodes, Program, Requirement};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-pub const FORMAT: &str = "metatorio.dsp.catalog/1";
+// This is a regenerated installation export, independent of saved orders.
+// A v1 station flag cannot describe native station capabilities or say
+// which other construction items were omitted by that reader.
+pub const FORMAT: &str = "metatorio.dsp.catalog/2";
 pub const TICKS_PER_SECOND: f64 = 60.0;
 /// Items on one belt cargo, independent of an item's inventory stack.
 pub const MAX_CARGO_STACK: u8 = 4;
@@ -73,8 +79,29 @@ pub struct Fractionator {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Power {
+    // Portable catalogs that declare just the two rates describe a grid
+    // load. Native PowerDesc also belongs to generators and gas collectors.
+    #[serde(default = "grid_load")]
+    pub consumer: bool,
+    #[serde(default)]
+    pub charger: bool,
     pub work_j_per_tick: i64,
     pub idle_j_per_tick: i64,
+}
+
+fn grid_load() -> bool {
+    true
+}
+
+impl Power {
+    /// The orbital collector, for example, has positive work energy but
+    /// does not declare grid consumption. Don't bill it as an assembler.
+    pub fn grid_kw(&self) -> Option<(f64, f64)> {
+        self.consumer.then(|| {
+            let kw = |v: i64| v as f64 * TICKS_PER_SECOND / 1000.;
+            (kw(self.work_j_per_tick), kw(self.idle_j_per_tick))
+        })
+    }
 }
 
 /// Energy transferred to or from *items*. A placed accumulator does not
@@ -107,7 +134,7 @@ pub struct Coater {
 }
 
 /// Physical connection sites on one device, not a routing certificate.
-/// Station transport is an additional path, not another direct belt.
+/// A station, if present, has its own [Station] component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Connections {
@@ -117,7 +144,6 @@ pub struct Connections {
     /// throughput. A coater mounts over cargo and a separate agent belt.
     #[serde(default)]
     pub attachments: u32,
-    pub station: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -189,32 +215,139 @@ pub struct UnlockedBy(pub Vec<i32>);
 #[derive(Clone, Debug)]
 pub struct BuiltBy(pub Vec<i32>);
 
-/// Only used for transport. Each populated field becomes an independent
-/// component once opened.
-#[derive(Default, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Equipment {
-    pub item: i32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub assembler: Option<Assembler>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub miner: Option<Miner>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub belt: Option<Belt>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fractionator: Option<Fractionator>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub coater: Option<Coater>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub power: Option<Power>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exchanger: Option<Exchanger>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connections: Option<Connections>,
+// One declaration of native *wire fields*. Generate the owned input,
+// attachment and borrowed view together. There is no role discriminator:
+// a miner and a station on the same entity remain independent queries.
+// Mechanisms, constraints and transport algorithms don't register here.
+macro_rules! equipment_fields {
+    ($($field:ident : $component:ty),* $(,)?) => {
+        /// Portable item components. Consumed when creating the catalog.
+        #[derive(Default, Debug, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct Equipment {
+            pub item: i32,
+            $(
+                #[serde(skip_serializing_if = "Option::is_none")]
+                pub $field: Option<$component>,
+            )*
+        }
+
+        impl Equipment {
+            fn attach(self, world: &mut World, entity: Entity) {
+                $(
+                    if let Some(value) = self.$field {
+                        world.insert(entity, value);
+                    }
+                )*
+            }
+        }
+
+        #[cfg(feature = "browser")]
+        #[derive(Serialize)]
+        pub struct EquipmentView<'a> {
+            pub item: &'a Item,
+            $(
+                #[serde(skip_serializing_if = "Option::is_none")]
+                pub $field: Option<&'a $component>,
+            )*
+        }
+
+        #[cfg(feature = "browser")]
+        impl<'a> EquipmentView<'a> {
+            pub(crate) fn inspect(world: &'a World, entity: Entity, item: &'a Item) -> Self {
+                Self { item, $($field: world.get(entity),)* }
+            }
+        }
+    }
+}
+
+equipment_fields! {
+    placement: Placement,
+    inserter: Inserter,
+    splitter: Splitter,
+    piler: Piler,
+    tank: Tank,
+    station: Station,
+    assembler: Assembler,
+    miner: Miner,
+    belt: Belt,
+    fractionator: Fractionator,
+    coater: Coater,
+    power: Power,
+    exchanger: Exchanger,
+    connections: Connections,
 }
 
 impl Equipment {
-    pub(crate) fn production(&self) -> bool {
+    fn check(&self, catalog: &Catalog) -> Result<(), String> {
+        let id = self.item;
+        if self.production() && self.power.is_none() {
+            return Err(format!("设备 {id} 缺少功耗"));
+        }
+        if let Some(c) = self.connections {
+            if self.coater.is_some() && c.attachments < 2 {
+                return Err(format!("喷涂机 {id} 缺少货物或增产剂挂接点"));
+            }
+            if self.requires_ports() && c.direct == 0 && c.inserters == 0 && self.station.is_none()
+            {
+                return Err(format!("设备 {id} 没有可用的物料接口"));
+            }
+        }
+        if let Some(a) = &self.assembler
+            && !positive(a.speed)
+        {
+            return Err(format!("设备 {id} 生产倍率无效"));
+        }
+        if let Some(m) = &self.miner
+            && m.period_ticks <= 0
+        {
+            return Err(format!("设备 {id} 采集周期无效"));
+        }
+        if let Some(b) = &self.belt
+            && !positive(b.cargo_per_second)
+        {
+            return Err(format!("传送带 {id} 运力无效"));
+        }
+        if let Some(coater) = &self.coater {
+            let mut seen = BTreeSet::new();
+            if coater.buffer <= 0
+                || coater.agents.is_empty()
+                || coater.agents.iter().any(|&a| {
+                    !seen.insert(a) || catalog.item_component::<Proliferator>(a).is_none()
+                })
+            {
+                return Err(format!("喷涂机 {id} 的缓存或增产剂清单无效"));
+            }
+        }
+        if let Some(f) = &self.fractionator {
+            if f.feed_buffer <= 0 || f.product_buffer <= 0 || f.return_buffer <= 0 {
+                return Err(format!("分馏塔 {id} 缓冲区无效"));
+            }
+        }
+        if let Some(e) = self.exchanger {
+            catalog.item_entity(e.empty)?;
+            catalog.item_entity(e.full)?;
+            if e.empty == e.full
+                || e.empty == id
+                || e.full == id
+                || e.joules <= 0
+                || e.joules_per_tick <= 0
+            {
+                return Err(format!("能量枢纽 {id} 的蓄电器或交换参数无效"));
+            }
+        }
+        if let Some(p) = &self.power {
+            if p.idle_j_per_tick < 0
+                || p.idle_j_per_tick > p.work_j_per_tick
+                || (p.consumer && p.work_j_per_tick == 0 && self.exchanger.is_none())
+            {
+                return Err(format!("设备 {id} 功耗无效"));
+            }
+        }
+        Ok(())
+    }
+
+    fn production(&self) -> bool {
         self.requires_ports() || self.coater.is_some()
     }
 
@@ -276,14 +409,17 @@ fn positive(x: f64) -> bool {
 impl Catalog {
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| "原型数据需要 UTF-8 格式")?;
-        let data = metatorio_json::parse_record(text)
-            .map_err(|e| format!("戴森球计划配套数据无效，{e}"))?;
+        let data = metatorio_json::parse_record(text).map_err(|e| {
+            format!("戴森球计划配套数据无效，{e}。需要 {FORMAT}，旧目录请从游戏安装重新导出")
+        })?;
         Self::from_data(data)
     }
 
     pub fn from_data(data: Data) -> Result<Self, String> {
         if data.format != FORMAT || data.items.is_empty() {
-            return Err(format!("需要非空的 {FORMAT} 配套数据"));
+            return Err(format!(
+                "需要非空的 {FORMAT} 配套数据，旧目录请从游戏安装重新导出"
+            ));
         }
         let mut catalog = Self {
             world: World::packed(),
@@ -322,76 +458,8 @@ impl Catalog {
             if !equipped.insert(id) {
                 return Err(format!("重复设备 {id}"));
             }
-            if spec.production() && spec.power.is_none() {
-                return Err(format!("设备 {id} 缺少功耗"));
-            }
-            if let Some(c) = spec.connections {
-                if spec.coater.is_some() && c.attachments < 2 {
-                    return Err(format!("喷涂机 {id} 缺少货物或增产剂挂接点"));
-                }
-                if spec.requires_ports() && c.direct == 0 && c.inserters == 0 && !c.station {
-                    return Err(format!("设备 {id} 没有可用的物料接口"));
-                }
-                catalog.world.insert(entity, c);
-            }
-            if let Some(a) = spec.assembler {
-                if !positive(a.speed) {
-                    return Err(format!("设备 {id} 生产倍率无效"));
-                }
-                catalog.world.insert(entity, a);
-            }
-            if let Some(m) = spec.miner {
-                if m.period_ticks <= 0 {
-                    return Err(format!("设备 {id} 采集周期无效"));
-                }
-                catalog.world.insert(entity, m);
-            }
-            if let Some(b) = spec.belt {
-                if !positive(b.cargo_per_second) {
-                    return Err(format!("传送带 {id} 运力无效"));
-                }
-                catalog.world.insert(entity, b);
-            }
-            if let Some(coater) = spec.coater {
-                let mut seen = BTreeSet::new();
-                if coater.buffer <= 0
-                    || coater.agents.is_empty()
-                    || coater.agents.iter().any(|&a| {
-                        !seen.insert(a) || catalog.item_component::<Proliferator>(a).is_none()
-                    })
-                {
-                    return Err(format!("喷涂机 {id} 的缓存或增产剂清单无效"));
-                }
-                catalog.world.insert(entity, coater);
-            }
-            if let Some(f) = spec.fractionator {
-                if f.feed_buffer <= 0 || f.product_buffer <= 0 || f.return_buffer <= 0 {
-                    return Err(format!("分馏塔 {id} 缓冲区无效"));
-                }
-                catalog.world.insert(entity, f);
-            }
-            if let Some(e) = spec.exchanger {
-                catalog.item_entity(e.empty)?;
-                catalog.item_entity(e.full)?;
-                if e.empty == e.full
-                    || e.empty == id
-                    || e.full == id
-                    || e.joules <= 0
-                    || e.joules_per_tick <= 0
-                {
-                    return Err(format!("能量枢纽 {id} 的蓄电器或交换参数无效"));
-                }
-                catalog.world.insert(entity, e);
-            }
-            if let Some(p) = spec.power {
-                if p.idle_j_per_tick < 0
-                    || p.idle_j_per_tick > p.work_j_per_tick
-                    || (p.work_j_per_tick == 0 && spec.exchanger.is_none())
-                {
-                    return Err(format!("设备 {id} 功耗无效"));
-                }
-                catalog.world.insert(entity, p);
-            }
+            spec.check(&catalog)?;
+            spec.attach(&mut catalog.world, entity);
         }
         let mut builds = BTreeMap::<i32, Vec<i32>>::new();
         for recipe in data.recipes {
@@ -588,6 +656,8 @@ mod tests {
                     item: 3,
                     exchanger,
                     power: Some(Power {
+                        consumer: true,
+                        charger: false,
                         work_j_per_tick: work,
                         idle_j_per_tick: 0,
                     }),

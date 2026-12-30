@@ -1,12 +1,13 @@
 //! An external transport provider can share a collection belt at a mine
 //! without pooling its output with a different mine across the map.
 use super::*;
-use metatorio_dsp::{mechanism::Direction, model::Answer};
-use metatorio_dsp_logistics::delivery::{Cut, DeliveryAnalysis};
+use metatorio_dsp::mechanism::Direction;
+use metatorio_dsp_logistics::delivery::{DeliveryAnalysis, Routing};
 use metatorio_games::Provider;
 use std::{collections::BTreeMap, sync::Arc};
 
-fn by_site(plan: &Answer, cuts: &[Cut], _: f64) -> Result<Vec<Vec<usize>>, String> {
+fn by_site(input: Routing<'_>) -> Result<Vec<Vec<usize>>, String> {
+    let Routing { plan, cuts, .. } = input;
     let mut local = BTreeMap::<_, Vec<usize>>::new();
     let mut dedicated = Vec::new();
     for (i, cut) in cuts.iter().enumerate() {
@@ -24,14 +25,38 @@ fn by_site(plan: &Answer, cuts: &[Cut], _: f64) -> Result<Vec<Vec<usize>>, Strin
     Ok(dedicated)
 }
 
-fn mines(data: &[u8], split: bool) -> Session {
-    let mut app = App::new().add(metatorio_dsp::install_core);
-    app.provide::<Provider>(Provider::new::<DeliveryAnalysis>(
+// This author only pools two local outputs with a researched splitter.
+// The double-stacked variant of this design also needs an automatic piler.
+// These are the policy's own requirements, not universal rules for belts.
+fn merge(input: Routing<'_>) -> Result<Vec<Vec<usize>>, String> {
+    use metatorio_dsp::catalog::{Item, Piler, Splitter};
+    let world = input.context.catalog.world();
+    let available = |e| {
+        world
+            .get::<Item>(e)
+            .is_some_and(|i| input.context.equipment_unlocked(i.id))
+    };
+    let junction = world.iter::<Splitter>().any(|(e, _)| available(e));
+    let stacker = world.iter::<Piler>().any(|(e, _)| available(e));
+    if junction && (input.reference.stack == 1 || stacker) {
+        by_site(input)
+    } else {
+        Ok((0..input.cuts.len()).map(|i| vec![i]).collect())
+    }
+}
+
+fn collector() -> Provider {
+    Provider::new::<DeliveryAnalysis>(
         "local",
         "Local collection",
-        "Share output belts within each site",
-        Arc::new(by_site),
-    ));
+        "Share output belts at an available junction within each site",
+        Arc::new(merge),
+    )
+}
+
+fn mines(data: &[u8], split: bool) -> Session {
+    let mut app = App::new().add(metatorio_dsp::install_core);
+    app.provide::<Provider>(collector());
     let site = |id: &str, positions: u32| {
         json!({"id":id,"positions":positions,
             "deposit":{"kind":"ore","vein":1,"coverage":[{"machine":8,"nodes":6},{"machine":9,"nodes":6}]}
@@ -63,31 +88,36 @@ fn identical_cuts_use_the_solved_sites_and_preserve_the_gross_loop() {
     data["items"]
         .as_array_mut()
         .unwrap()
-        .extend([8, 9, 10].map(item));
+        .extend([8, 9, 10, 11, 12].map(item));
     data["veins"] = json!([{"id":1,"name":"ore","product":1,"mining_ticks":60}]);
     data["fractionation"] =
         json!([{"id":2,"name":"loop","feed":1,"product":2,"successes":1,"trials":4}]);
     let power = json!({"work_j_per_tick":10,"idle_j_per_tick":1});
     data["equipment"].as_array_mut().unwrap().extend([
         json!({"item":8,"power":power,"miner":{"source":"vein","period_ticks":120},
-            "connections":{"direct":1,"inserters":0,"station":false}}),
+            "connections":{"direct":1,"inserters":0}}),
         json!({"item":9,"power":power,"miner":{"source":"vein","period_ticks":60},
-            "connections":{"direct":9,"inserters":0,"station":true}}),
+            "connections":{"direct":9,"inserters":0},
+            "station":{"stellar":false,"max_item_count":5000,"max_item_kinds":1,
+            "max_drone_count":0,"max_ship_count":0,"max_energy_acc":0,"collector":false,
+            "collect_speed":0,"vein_collector":true}}),
         json!({"item":10,"power":power,"fractionator":{"feed_buffer":4,"product_buffer":1,"return_buffer":3}}),
+        json!({"item":11,"splitter":{}}),
+        json!({"item":12,"belt":{"cargo_per_second":5}}),
     ]);
     let data = serde_json::to_vec(&data).unwrap();
-    let run = |session: &Session, provider: &str| {
-        let input = r#"{"solve":{"allow_approximate":true},"transport":{"belt":3},"require_site_capacity":true}"#;
+    let run = |session: &Session, provider: &str, belt, stack| {
+        let input = json!({"solve":{"allow_approximate":true},"transport":{"belt":belt,"stack":stack},"require_site_capacity":true});
         let reply = session
-            .run(Some("transport"), Some(provider), input)
+            .run(Some("transport"), Some(provider), &input.to_string())
             .unwrap();
         assert_eq!(reply.provider.as_deref(), Some(provider));
         reply.result
     };
     let together = mines(&data, false);
     let apart = mines(&data, true);
-    let shared = run(&together, "local");
-    let separate = run(&apart, "local");
+    let shared = run(&together, "local", 3, 1);
+    let separate = run(&apart, "local", 3, 1);
     // These were the entire inputs of a routing provider before it could
     // borrow the active plan. The reference belt carries 10 items/s.
     assert_eq!(shared["capacity"], 10.);
@@ -116,9 +146,69 @@ fn identical_cuts_use_the_solved_sites_and_preserve_the_gross_loop() {
     assert_eq!(mine["per_second"], 9.);
     assert_eq!(mine["minimum_lanes"], 1);
     assert_eq!(separate["trunks"].as_array().unwrap().len(), 5);
+    // Same site and capacity, but the author's double-stack junction
+    // needs a piler which this installation lacks.
+    let stacked = run(&together, "local", 12, 2);
+    for field in ["capacity", "cuts", "plan"] {
+        assert_eq!(stacked[field], shared[field]);
+    }
+    assert_eq!(stacked["trunks"].as_array().unwrap().len(), 5);
     // The built-in unrestricted strategy can pool both sites. Changing
     // the strategy must leave the production solution untouched.
-    let unrestricted = run(&apart, "trunks");
+    let unrestricted = run(&apart, "trunks", 3, 1);
     assert_eq!(unrestricted["plan"], separate["plan"]);
     assert_eq!(unrestricted["trunks"].as_array().unwrap().len(), 4);
+}
+
+#[cfg(feature = "installation")]
+#[test]
+#[ignore = "requires a local unmodified Windows installation in METATORIO_DSP_ROOT"]
+fn independent_merge_tool_uses_buildable_roles_and_the_actual_reference_belt() {
+    use metatorio_dsp_logistics::delivery;
+    let mut app = App::new()
+        .add(metatorio_dsp::install_core)
+        .add(delivery::contract);
+    app.provide::<Provider>(collector().preferred());
+    let host = app.try_finish(Games::assemble).unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("METATORIO_DSP_ROOT").unwrap());
+    let mut order: Value =
+        serde_json::from_str(include_str!("../../../metatorio-dsp/examples/iron.json")).unwrap();
+    order["sites"][0]["positions"] = json!(2);
+    order["targets"] = json!([{"item":1001,"per_second":9}]);
+    let mut miner = order["lines"][0].clone();
+    miner["max_machines"] = json!(1);
+    order["lines"][0] = miner.clone();
+    miner["choice"]["machine"] = json!(2316);
+    order["lines"][1] = miner;
+    let mut proven = None;
+    for (extra, expected) in [
+        (&[][..], [2, 2]),
+        (&[1602], [1, 2]),
+        (&[1602, 1607], [1, 1]),
+    ] {
+        // 1120 unlocks a four-port tank. Counting anchors alone would
+        // wrongly permit merging in the first pair of runs.
+        let mut progress = vec![1001, 1304, 1601, 1603, 1120];
+        progress.extend_from_slice(extra);
+        order["rules"] = json!({"researched":progress});
+        let doc = host
+            .open_directory("dsp", &order.to_string(), &dir, "{}")
+            .unwrap();
+        for ((belt, stack), groups) in [(2002, 1), (2001, 2)].into_iter().zip(expected) {
+            let raw = json!({"transport":{"belt":belt,"stack":stack},"require_site_capacity":true});
+            let output = doc.run(Some("transport"), None, &raw.to_string()).unwrap();
+            assert_eq!(output.provider.as_deref(), Some("local"));
+            let d = output.result;
+            assert_eq!(d["capacity"], 12.);
+            assert_eq!(d["trunks"].as_array().unwrap().len(), groups);
+            let rates: Vec<_> = d["cuts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cut| cut["per_second"].as_f64().unwrap())
+                .collect();
+            assert_eq!(rates, [3., 6.]);
+            assert_eq!(d["plan"], *proven.get_or_insert_with(|| d["plan"].clone()));
+        }
+    }
 }

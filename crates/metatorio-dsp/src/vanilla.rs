@@ -2,7 +2,7 @@
 use crate::{
     catalog::{
         Assembler, Connections, Extraction as Source, MAX_CARGO_STACK, Miner, Recipe, Stack,
-        TICKS_PER_SECOND,
+        Station, TICKS_PER_SECOND,
     },
     mechanism::{Context, Direction, Mechanism, Port, Process, machines, provider},
     order::Site,
@@ -187,7 +187,7 @@ impl Mechanism for Extraction {
         let mut output = Port::plain(item, Direction::Product, per_second);
         if let Some(c) = ctx.catalog.item_component::<Connections>(machine)
             && c.direct > 0
-            && !c.station
+            && ctx.catalog.item_component::<Station>(machine).is_none()
             && c.inserters == 0
         {
             output.direct_stack_limit = direct_stack(m, speed, units);

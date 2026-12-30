@@ -6,7 +6,7 @@
 use super::lanes;
 use metatorio_dsp::{
     Document,
-    catalog::{Belt, Connections, Item, MAX_CARGO_STACK},
+    catalog::{Belt, Connections, Item, MAX_CARGO_STACK, Station},
     mechanism::Direction,
     model::{Answer, SiteMachine},
 };
@@ -140,7 +140,7 @@ pub(super) fn check(doc: &Document, plan: &Answer, strict: bool) -> Result<Vec<S
             let mut amount = group.minimum;
             let name = &ctx.catalog.item(machine)?.name;
             let outlet = match ctx.catalog.item_component::<Connections>(machine) {
-                Some(c) if c.station => {
+                _ if ctx.catalog.item_component::<Station>(machine).is_some() => {
                     notes.push(format!(
                         "{} 的{name}自带物流站，只核对设备占位，未验证运输机吞吐。",
                         site.site
