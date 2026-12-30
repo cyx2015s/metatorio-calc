@@ -62,7 +62,7 @@ pub fn parse_energy(n: &str) -> Option<f64> {
     }
     let numeric: f64 = n[..num_end].parse().ok()?;
     let suffix = &n[num_end..];
-    let mut multiplier = match suffix.chars().next() {
+    let multiplier = match suffix.chars().next() {
         Some('k') => 1_000.0,
         Some('M') => 1_000_000.0,
         Some('G') => 1_000_000_000.0,
@@ -76,10 +76,19 @@ pub fn parse_energy(n: &str) -> Option<f64> {
         Some('μ') => 1e-6,
         _ => 1.0,
     };
-    if suffix.ends_with('W') {
-        multiplier /= 60.0;
-    }
-    Some(numeric * multiplier)
+    // Scale to watts before converting to energy per tick. Doing the
+    // division on the prefix turns e.g. 60kW into 1000.0000000000001 J/tick,
+    // leaving a phantom fuel demand after a balanced return.
+    let amount = numeric * multiplier;
+    Some(if suffix.ends_with('W') {
+        if amount.is_infinite() && numeric.is_finite() {
+            numeric * (multiplier / 60.)
+        } else {
+            amount / 60.
+        }
+    } else {
+        amount
+    })
 }
 
 impl<'de> serde::Deserialize<'de> for EnergyAmount {
@@ -1230,6 +1239,9 @@ mod tests {
 
     #[test]
     fn energy_parsing() {
+        for power in ["60000W", "60kW", "0.06MW"] {
+            assert_eq!(parse_energy(power), Some(1000.), "{power}");
+        }
         assert_eq!(parse_energy("5MJ").unwrap(), 5_000_000.0);
         assert_eq!(parse_energy("300kW").unwrap(), 300_000.0 / 60.0);
         assert_eq!(parse_energy("45kW").unwrap(), 45_000.0 / 60.0);
