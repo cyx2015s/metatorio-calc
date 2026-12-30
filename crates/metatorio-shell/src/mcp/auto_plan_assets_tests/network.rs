@@ -97,6 +97,7 @@ async fn split_and_whole_networks_are_real_alternatives_on_one_scoped_solution()
         .unwrap(),
     );
     assert_eq!(result["provider"], "fafp-ns");
+    assert!(result["run_id"].is_null());
     assert_eq!(result["zones"], 2);
     assert_eq!(result["split_mechanics"], 1);
     assert_eq!(result["inter_zone_links"], 0);
@@ -130,10 +131,18 @@ async fn split_and_whole_networks_are_real_alternatives_on_one_scoped_solution()
     assert_eq!(whole.provider, "attribution");
     assert_eq!(whole.report.split_mechanics, 0);
     assert!(whole.report.inter_zone_transport > 0.0);
+    let first = payload(
+        mcp.analyze_factory_clusters(request(json!({
+            "project":1,"factory":2,"provider":"attribution","limit":1,
+            "expected":result["edit_guard"]
+        })))
+        .await
+        .unwrap(),
+    );
     let page = payload(
         mcp.analyze_factory_clusters(request(json!({
             "project":1,"factory":2,"provider":"attribution","offset":1,"limit":1,
-            "expected":result["edit_guard"]
+            "expected":first["edit_guard"],"run_id":first["run_id"]
         })))
         .await
         .unwrap(),
@@ -194,12 +203,72 @@ fn install(
 }
 
 #[tokio::test]
+async fn pages_hold_one_partition_even_if_the_provider_changes_order() {
+    use rmcp::{
+        RoleServer,
+        model::{CallToolRequestParams, CallToolResponse, NumberOrString},
+        service::{RequestContext, serve_directly},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let mcp = setup();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    install(&mcp, move |input| {
+        let mut report = by_machine(input)?;
+        let members = &mut report.zones[0].members;
+        members.sort_by_key(|m| m.mechanic);
+        if count.fetch_add(1, Relaxed) % 2 == 1 {
+            members.swap(0, 1);
+        }
+        Ok(report)
+    });
+    let (server, _client) = tokio::io::duplex(4096);
+    let session = serve_directly::<RoleServer, _, _, _, _>(mcp.clone(), server, None);
+    let call = async |name: &'static str, args: Value| -> Result<Value, McpError> {
+        let Value::Object(arguments) = args else {
+            unreachable!()
+        };
+        let request = CallToolRequestParams::new(name).with_arguments(arguments);
+        let ctx = RequestContext::new(NumberOrString::Number(1), session.peer().clone());
+        let CallToolResponse::Complete(reply) = mcp.call_tool(request, ctx).await? else {
+            panic!("expected a complete reply")
+        };
+        Ok(payload(reply))
+    };
+    let read = |args| call("analyze_factory_clusters", args);
+    let first = read(json!({"project":1,"factory":2,"limit":1}))
+        .await
+        .unwrap();
+    assert_eq!(first["members"][0]["member"]["mechanic"], 3);
+    let ticket = first["run_id"].as_str().unwrap();
+    let next = json!({"project":1,"factory":2,"run_id":ticket,"offset":1,"limit":2});
+    for (key, value) in [
+        ("factory", json!(8)),
+        ("provider", json!("other")),
+        ("run_id", Value::Null),
+    ] {
+        let mut wrong = next.clone();
+        wrong[key] = value;
+        assert!(read(wrong).await.is_err());
+    }
+    let rest = read(next.clone()).await.unwrap();
+    assert_eq!(rest["run_id"], ticket);
+    assert_eq!(rest["members"][0]["member"]["mechanic"], 4);
+    assert_eq!(rest["members"][1]["member"]["mechanic"], 5);
+    call("cancel_analysis", json!({"run_id":ticket}))
+        .await
+        .unwrap();
+    assert!(read(next).await.is_err());
+    assert_eq!(calls.load(Relaxed), 1);
+}
+
+#[tokio::test]
 async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_algorithm() {
     let mcp = setup();
     install(&mcp, by_machine);
     let read = |provider| {
         mcp.analyze_factory_clusters(request(json!({
-            "project":1,"factory":2,"provider":provider
+            "project":1,"factory":2,"provider":provider,"limit":1
         })))
     };
     let result = payload(read(None).await.unwrap());
@@ -224,6 +293,8 @@ async fn replacement_and_disabled_networks_do_not_silently_restore_the_stock_alg
     let err = read(Some("mill")).await.unwrap_err();
     assert!(err.message.contains("已禁用"), "{err:?}");
     install(&mcp, by_machine);
+    let stale = request(json!({"project":1,"factory":2,"run_id":result["run_id"],"offset":1}));
+    assert!(mcp.analyze_factory_clusters(stale).await.is_err());
     let old = request(json!({"project":1,"factory":2,"expected":result["edit_guard"]}));
     assert!(
         mcp.analyze_factory_clusters(old)

@@ -295,7 +295,7 @@ impl MetatorioMcp {
     }
 
     #[tool(
-        description = "只读分析普通工厂网络分区。provider 可指定 factorio/network 下的实现。使用当前工厂重新求解，返回功能区指标及成员分配（zone_index 为零起始序号，null 为公共设施或边界）。members 按分配记录分页，同一机制可拆至多区。翻页会重新计算，请传上页的 provider 和 edit_guard 作为 expected 的依据。"
+        description = "只读分析普通工厂网络分区。provider 可指定 factorio/network 下的实现。members 按分配记录分页，同一机制可拆至多区（zone_index 从 0 起，null 为公共设施或边界）。首次省略 run_id，从第 0 条开始。结果截断时，用返回的 run_id 和 offset 续读同一份分区，完成后可用 cancel_analysis 释放。宿主保留最近四份分页结果，失效时请重新分析。"
     )]
     async fn analyze_factory_clusters(
         &self,
