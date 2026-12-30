@@ -27,6 +27,7 @@ source.minable = nil
 data:extend{source}
 
 if mods.quality then
+  require("receivers-data")
   data.raw.quality.rare.crafting_machine_energy_usage_multiplier=1.2
   for _,pair in ipairs{{"melec-rare",false},{"melec-rare12","12kW"},{"melec-rare-off",false},{"melec-rare-global",false}} do
     machine(pair[1],pair[2] or nil)

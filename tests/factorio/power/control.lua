@@ -1,5 +1,6 @@
 -- Each pair gets its own electric network. No changes to global player settings.
 local groups = {"assembling-machine-2","melec-limit","melec-zero","melec-base","melec-both"}
+local receivers = require("receivers")
 local phases = {"stock","melec-plus","efficiency-module","speed-module","restored"}
 local warm, ticks = 180, 1200
 local interval = warm + ticks
@@ -43,6 +44,7 @@ local function init(now)
     rows[i+1]=cell
   end
   if script.active_mods.quality then
+    storage.receivers=receivers.setup(surface,place)
     for _,name in ipairs{"melec-rare","melec-rare12","melec-rare-global","melec-rare-off","electric-mining-drill","melec-miner","electric-furnace","rocket-silo"} do
       table.insert(groups,name)
     end
@@ -76,6 +78,14 @@ script.on_event(defines.events.on_tick,function(event)
   local now=event.tick
   if not storage.rows then init(now) end
   local dt=now-storage.start
+  if storage.receivers then
+    if dt==warm then
+      storage.data.receivers={first=receivers.sample(storage.receivers)}
+    elseif dt==interval then
+      storage.data.receivers.last=receivers.sample(storage.receivers)
+      storage.receivers=nil
+    end
+  end
   local n=math.floor(dt/interval)+1
   local t=dt%interval
   local seen={}

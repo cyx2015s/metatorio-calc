@@ -28,7 +28,38 @@ BONUS = {"stock": 0, "melec-plus": .3, "efficiency-module": -.3,
          "speed-module": .5, "restored": 0}
 
 
-def verify(run):
+def verify_receivers(record):
+    # Effective rate, active consumption bonus and connected towers.
+    # All lanes physically own a powered tower (two for the split pair).
+    expected = {
+        "omit": (.75, 0, 0), "empty": (.75, 0, 0), "disabled": (.75, 0, 0),
+        "intrinsic": (.9375, .2, 0), "zero-limit": (.75, 0, 1),
+        "only-speed": (.90, .5, 1), "only-energy": (.75, -.3, 1),
+        "both-effects": (.90, .2, 1), "category": (.75, -.3, 1),
+        "no-category": (.75, 0, 1), "no-speed": (.75, -.3, 1),
+        "only-efficiency": (.75, -.3, 1),
+        # A connected tower with no eligible module still changes the profile.
+        "only-speed-split": (.8625, .375, 2),
+        # Both beneficial effects must be accepted for this one module.
+        "only-speed-combined": (.75, 0, 1), "both-effects-combined": (.975, -.2, 1),
+    }
+    nets = set()
+    assert record["first"].keys() == record["last"].keys() == expected.keys()
+    for name, (speed, bonus, received) in expected.items():
+        a, b = record["first"][name], record["last"][name]
+        assert a["net"] == b["net"] and b["net"] not in nets
+        nets.add(b["net"])
+        placed = 2 if name == "only-speed-split" else 1
+        for point in (a, b):
+            assert (point["received"], point["towers"]) == (received, placed), (name, point)
+            assert abs(point["consumption"] - bonus) < 1e-10 and abs(point["speed"] - speed) < 1e-10
+        assert abs(b["work"] - a["work"] - 40*speed) < 1e-8, name
+        watts = (a["energy"] - b["energy"]) / 20
+        assert abs(watts - (5000 + 150000*(1 + bonus) + placed*480000)) < 1e-5, (name, watts)
+    print(f"Receivers: {len(nets)} networks, module eligibility, tower profiles, work and energy.")
+
+
+def verify(run, *, require_receivers=False):
     path = run / "write-data/script-output/readings.json"
     data = json.loads(path.read_bytes())
     assert (data["warm"], data["ticks"]) == (180, 1200)
@@ -38,6 +69,8 @@ def verify(run):
         groups.update(EXTRA)
         mods.update(quality="2.1.28", recycler="2.1.28")
     assert mods == data["mods"]
+    if require_receivers or "receivers" in data:
+        verify_receivers(data["receivers"])
     pending = set(product(BONUS, groups, (False, True)))
     pending.update((phase, "control", False) for phase in BONUS)
     nets = set()
@@ -102,6 +135,6 @@ if __name__ == "__main__":
         for quality in [False, True] if args.extended else [False]:
             lab = Game(args.game, "power", [HERE / "power"], quality=quality)
             lab.simulate(7000)
-            verify(lab.work)
+            verify(lab.work, require_receivers=quality)
     for run in args.recordings:
         verify(run)
