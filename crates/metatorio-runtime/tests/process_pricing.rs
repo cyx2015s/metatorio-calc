@@ -79,6 +79,10 @@ fn install(provider: Provider, mode: PlanMode) -> Runtime {
     project.universes[0].strict_sink = true;
     project.universes[0].budgets = budgets;
 
+    mount(AppDocument::from_projects(vec![project]), provider, mode)
+}
+
+fn mount(doc: AppDocument, provider: Provider, mode: PlanMode) -> Runtime {
     let data = json!({
         "planet": {"nauvis": {"surface_properties": {"pressure": 1}}},
         "surface": {"space-platform": {"surface_properties": {"pressure": 0}}},
@@ -91,7 +95,7 @@ fn install(provider: Provider, mode: PlanMode) -> Runtime {
     });
     let mut app = App::new().add(factorio::install);
     app.provide::<Provider>(provider);
-    let mut rt = Runtime::from_document(AppDocument::from_projects(vec![project])).unwrap();
+    let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_games(app.try_finish(Games::assemble).unwrap())
         .unwrap();
     mode.install(&mut rt);
@@ -315,6 +319,82 @@ fn equal_net_ports_still_charge_the_actual_hanger_returns() {
             let original = rows.row(index);
             assert!(!original.enabled);
             assert_eq!(original.local().unwrap().process, Some(&rated(0)));
+        }
+    }
+}
+
+#[test]
+fn a_limit_on_one_native_choice_survives_reordering_and_refuses_a_missing_mode() {
+    use metatorio_runtime::{
+        ProjectImport,
+        analysis::{AnalysisQuery, AnalysisResult, LinearIndicator},
+    };
+    // Both racks have the same host, power and material balance. At 1/s
+    // assign 1/4 to rack 0, 3/4 to rack 512. Increasing the quota by one
+    // moves cost from four to three per unit. No derived recipe is needed.
+    for mode in [PlanMode::Physical, PlanMode::Optimized] {
+        let mut rt = install(plating::provider(4..=4, [512, 0]), mode);
+        let save = |rt: &Runtime| serde_json::to_value(rt.document_for_save(P).unwrap()).unwrap();
+        let unmetered = save(&rt);
+        for scope in SCOPES {
+            let mut indicator = LinearIndicator::parse(include_str!(
+                "../../../example/extensions/plating/limit.json"
+            ))
+            .unwrap();
+            if scope == U.into() {
+                indicator.terms[0].location = Some(Location::planet("nauvis"));
+            }
+            let limit = Budget {
+                metric: Indicator::Linear(Box::new(indicator)),
+                min: None,
+                max: Some(0.25),
+                penalty: None,
+            };
+            rt.dispatch(limits(&rt, scope, |rows| rows.push(limit)))
+                .unwrap();
+        }
+        // Even with empty workshops the budget requires a provider key.
+        let metered = save(&rt);
+        let load = |file: &serde_json::Value| {
+            ProjectImport::parse(&file.to_string())
+                .unwrap()
+                .into_document()
+                .unwrap()
+        };
+        for header in [unmetered["schema_version"].clone(), json!(2)] {
+            let mut wrong = metered.clone();
+            wrong["schema_version"] = header;
+            assert!(ProjectImport::parse(&wrong.to_string()).is_err());
+        }
+        let mut unavailable = mount(load(&metered), plating::provider(4..=4, [512]), mode);
+        let before = unavailable.state().read_snapshot();
+        for scope in SCOPES {
+            assert!(unavailable.auto_plan_scope(P, scope).is_err());
+            assert!(before.is_current(unavailable.state()));
+            let solution = rt.auto_plan_scope(P, scope).unwrap();
+            let plan = solution.report().plan.as_ref().unwrap();
+            close(plan.objective, 3.75);
+            close(solution.report().budgets[2].value, 0.25);
+        }
+        let mut restored = mount(load(&save(&rt)), plating::provider(4..=4, [0, 512]), mode);
+        for scope in SCOPES {
+            let prices = restored
+                .analysis_snapshot(P, scope)
+                .unwrap()
+                .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+                .unwrap();
+            let AnalysisResult::RecipeLoss(prices) = prices.result else {
+                panic!()
+            };
+            close(prices.cost, 3.75);
+            close(prices.dual_cost, prices.cost);
+            close(prices.budgets[2].usage.value, 0.25);
+            close(prices.budgets[2].max_price.unwrap(), -1.);
+            let more = limits(&restored, scope, |b| b[2].max = Some(0.5));
+            restored.dispatch(more).unwrap();
+            let new = restored.auto_plan_scope(P, scope).unwrap();
+            close(new.report().plan.as_ref().unwrap().objective, 3.5);
+            close(new.report().budgets[2].value, 0.5);
         }
     }
 }

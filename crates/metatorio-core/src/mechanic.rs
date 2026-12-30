@@ -329,12 +329,12 @@ pub struct FluidHeatMechanic {
     pub temperature: Option<Temperature>,
 }
 
-/// 单个插件塔（插件塔）的配置。
+/// 一组同型插件塔。自动布局模板描述单塔，布局完成后用实际塔数组成一组。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct BeaconConfig {
-    /// 这种插件塔中的插件（数量是塔内插件数，不是塔数量）。
+    /// 每项数量为整组塔中该插件的总数。数量为零保留编辑选择。
     pub modules: Vec<(IdWithQuality, usize)>,
     /// 插件塔本身。
     pub beacon: IdWithQuality,

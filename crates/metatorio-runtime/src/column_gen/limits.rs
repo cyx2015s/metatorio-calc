@@ -229,8 +229,7 @@ impl<'b> GroupRows<'b> {
                         }
                     }
                 }
-                let fields = group.template.references();
-                chunk[i] = evaluator.equipment(location, fields.machine, fields.recipe);
+                chunk[i] = evaluator.equipment(location, group.template.references());
             }
             let scale = metric_scale(
                 activities

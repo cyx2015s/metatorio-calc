@@ -99,6 +99,13 @@ impl ProjectDocument {
         .filter_map(|(label, active)| active.then_some(label))
     }
 
+    fn uses_mode_limits(&self) -> bool {
+        use crate::analysis::{Indicator, Measure};
+        self.factories.iter().flat_map(|f| &f.budgets)
+            .chain(self.universes.iter().flat_map(|u| &u.budgets))
+            .any(|b|matches!(&b.metric,Indicator::Linear(d) if d.terms.iter().any(|t|matches!(t.measure, Measure::Mode(_)))))
+    }
+
     fn uses_filters(&self) -> bool {
         !self.planning.process_filters.is_empty()
             || self
@@ -153,6 +160,10 @@ fn features(projects: &[ProjectDocument]) -> FileFeatures {
         .uses("launch-selection", launch)
         .uses("process-keys", process)
         .uses(
+            "process-measures",
+            projects.iter().any(ProjectDocument::uses_mode_limits),
+        )
+        .uses(
             "process-filters",
             projects.iter().any(ProjectDocument::uses_filters),
         )
@@ -176,12 +187,14 @@ impl<'de> Deserialize<'de> for AppDocument {
         } = File::deserialize(de)?;
         let origin = match schema_version {
             Header::Released(n) => {
-                if projects
-                    .iter()
-                    .any(|p| p.has_local_settings() || p.extensions() || p.uses_filters())
-                {
+                if projects.iter().any(|p| {
+                    p.has_local_settings()
+                        || p.extensions()
+                        || p.uses_filters()
+                        || p.uses_mode_limits()
+                }) {
                     return Err(de::Error::custom(
-                        "本地设置 overrides、扩展记录或工作点限制需要工程能力声明",
+                        "本地设置 overrides、扩展记录、工作点限制或计量需要工程能力声明",
                     ));
                 }
                 FileOrigin { released: Some(n) }

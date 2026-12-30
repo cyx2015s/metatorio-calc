@@ -161,6 +161,14 @@ pub(crate) fn indicators<'a>(
             match &term.measure {
                 Measure::Machine(id) => check(PrototypeGroup::Entity, "机器", id)?,
                 Measure::Recipe(id) => check(PrototypeGroup::Recipe, "配方", id)?,
+                Measure::Mode(key) => {
+                    key.get(store).map_err(|reason| {
+                        RuntimeError::InvalidValue(format!(
+                            "线性指标“{}”（{}）：{reason}",
+                            definition.label, definition.id
+                        ))
+                    })?;
+                }
                 Measure::Process { machine, recipe } => {
                     check(PrototypeGroup::Entity, "机器", machine)?;
                     check(PrototypeGroup::Recipe, "配方", recipe)?;

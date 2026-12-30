@@ -476,7 +476,7 @@
               {/if}
             </div>
             {#key inputs}
-              <LinearIndicators {definitions} {name} bind:loading={reading} locked={saving || running} universe={!!universe}
+              <LinearIndicators {definitions} {name} processes={runtime.processes} bind:loading={reading} locked={saving || running} universe={!!universe}
                 select={choose}
                 addBudget={linear => budgets.push({ metric: { linear }, min: null, max: null, penalty: null })} />
             {/key}

@@ -2,7 +2,7 @@ import { presentFlow, isEnergyFlow } from "../../dual-var.ts";
 import { groupModules, installedModules } from "../../mechanics/inventory.ts";
 import { locationLabel } from "../../mechanics/located.ts";
 import { isCargoKind, mechanicKindLabels, mechanicPrimary } from "../../mechanics/presentation.ts";
-import type { ProcessIndex } from "../../mechanics/processes.ts";
+import { processCaption, processKey, type ProcessIndex } from "../../mechanics/processes.ts";
 import type { Localize } from "../../display-labels.ts";
 import type { IdWithQuality, Location, ModuleConfig } from "../../runtime/types";
 import type {
@@ -102,7 +102,7 @@ export function metricLabel(m: Indicator, name: Localize): string {
   return `净排放 ${name("airborne-pollutant", m.pollution!)} · /s`;
 }
 
-export function termLabel({ measure: m, factor, location }: LinearTerm, name: Localize) {
+export function termLabel({ measure: m, factor, location }: LinearTerm, name: Localize, processes?: ProcessIndex) {
   // Preserve the author's factor exactly, even when it is very small.
   const weight = `${factor} × `;
   if (m.machine) return weight + place(location, name) + "设备台数 · " + qualityName("machine", m.machine, name);
@@ -111,6 +111,13 @@ export function termLabel({ measure: m, factor, location }: LinearTerm, name: Lo
     const equipment = qualityName("machine", m.process.machine, name);
     const recipe = qualityName("recipe", m.process.recipe, name);
     return weight + place(location, name) + equipment + " · " + recipe + " · 台";
+  }
+  if (m.mode) {
+    const option = processes?.get(processKey(m.mode));
+    const label = option
+      ? option.caption + " · " + qualityName("entity", option.machine, name)
+      : processCaption(m.mode, undefined, processes);
+    return weight + place(location, name) + label + " · 台";
   }
   const flow = m.supply ?? m["net-input"] ?? m["net-output"]!;
   const kind = m.supply ? "外供" : m["net-input"] ? "逐机制净消耗" : "逐机制净产出";

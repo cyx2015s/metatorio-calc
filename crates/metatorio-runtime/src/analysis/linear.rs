@@ -5,7 +5,7 @@
 use super::metrics::Origin;
 use super::{Indicator, RuntimeError};
 use crate::flow::FlowKey as Key;
-use metatorio_core::{DualVar, IdWithQuality, Location};
+use metatorio_core::{DualVar, IdWithQuality, Location, ProcessKey, mechanic::MechanicRefs};
 use metatorio_production::FlowSpec;
 use metatorio_solver::CompensatedSum;
 use schemars::JsonSchema;
@@ -75,6 +75,10 @@ pub enum Measure {
         machine: IdWithQuality,
         recipe: IdWithQuality,
     },
+    /// Continuous device load of one provider-defined operating point.
+    /// Compare the entire native key. Different modes may have identical
+    /// hosts, rates, costs and even identical material balances.
+    Mode(ProcessKey),
     NetInput(DualVar),
     NetOutput(DualVar),
     Supply(DualVar),
@@ -195,6 +199,7 @@ pub(super) struct WeightsByKind<'a> {
     machines: Weights<'a, &'a IdWithQuality>,
     recipes: Weights<'a, &'a IdWithQuality>,
     processes: Weights<'a, (&'a IdWithQuality, &'a IdWithQuality)>,
+    modes: Weights<'a, &'a ProcessKey>,
     inputs: Weights<'a, &'a DualVar>,
     outputs: Weights<'a, &'a DualVar>,
     supplies: Weights<'a, &'a DualVar>,
@@ -217,6 +222,7 @@ impl<'a> WeightsByKind<'a> {
             match &term.measure {
                 Measure::Machine(m) => weights.machines.insert((loc, m), f),
                 Measure::Recipe(r) => weights.recipes.insert((loc, r), f),
+                Measure::Mode(key) => weights.modes.insert((loc, key), f),
                 Measure::Process { machine, recipe } => {
                     weights.processes.insert((loc, (machine, recipe)), f)
                 }
@@ -248,9 +254,14 @@ impl<'a> WeightsByKind<'a> {
     pub(super) fn equipment(
         &self,
         loc: Option<&Location>,
-        machine: Option<&IdWithQuality>,
-        recipe: Option<&IdWithQuality>,
+        fields: MechanicRefs<'_>,
     ) -> CompensatedSum {
+        let MechanicRefs {
+            machine,
+            recipe,
+            process,
+            ..
+        } = fields;
         let mut result = CompensatedSum::default();
         if !self.machines.is_empty()
             && let Some(machine) = machine
@@ -270,6 +281,11 @@ impl<'a> WeightsByKind<'a> {
         {
             result.add(*factor);
         }
+        if let Some(key) = process
+            && let Some(weight) = self.modes.get(&(loc, key))
+        {
+            result.add(*weight);
+        }
         result
     }
 
@@ -279,8 +295,7 @@ impl<'a> WeightsByKind<'a> {
         spec: &FlowSpec<K>,
     ) -> Result<f64, RuntimeError> {
         let mut result = if let Some((mechanic, loc)) = origin.and_then(Origin::local) {
-            let refs = mechanic.references();
-            self.equipment(loc, refs.machine, refs.recipe)
+            self.equipment(loc, mechanic.references())
         } else {
             CompensatedSum::default()
         };

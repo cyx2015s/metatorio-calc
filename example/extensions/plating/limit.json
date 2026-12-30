@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "plating:rated-rack",
+  "label": "额定电流与标准挂架",
+  "unit": "台",
+  "assumptions": ["按设备连续负荷计量。备用挂架正常计入整机负荷，不占标准挂架额度。"],
+  "terms": [{
+    "measure": {
+      "mode": { "provider": "plating", "revision": 1, "id": "{\"current\":4,\"rack\":0}" }
+    },
+    "factor": 1
+  }]
+}

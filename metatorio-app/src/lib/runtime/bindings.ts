@@ -655,7 +655,7 @@ export type AutoPlanProgress_Serialize = {
 /**  自动规划所处阶段；矩阵维度在 LP 构建完成后可知。 */
 export type AutoPlanStage = "preparing" | "enumerating" | "building" | "solving";
 
-/**  单个插件塔（插件塔）的配置。 */
+/**  一组同型插件塔。自动布局模板描述单塔，布局完成后用实际塔数组成一组。 */
 export type BeaconConfig = BeaconConfig_Serialize | BeaconConfig_Deserialize;
 
 export type BeaconConfigInput = {
@@ -665,9 +665,9 @@ export type BeaconConfigInput = {
 	share: number | null,
 };
 
-/**  单个插件塔（插件塔）的配置。 */
+/**  一组同型插件塔。自动布局模板描述单塔，布局完成后用实际塔数组成一组。 */
 export type BeaconConfig_Deserialize = {
-	/**  这种插件塔中的插件（数量是塔内插件数，不是塔数量）。 */
+	/**  每项数量为整组塔中该插件的总数。数量为零保留编辑选择。 */
 	modules?: ([IdWithQuality, number])[],
 	/**  插件塔本身。 */
 	beacon?: IdWithQuality,
@@ -680,9 +680,9 @@ export type BeaconConfig_Deserialize = {
 	share?: number | null,
 };
 
-/**  单个插件塔（插件塔）的配置。 */
+/**  一组同型插件塔。自动布局模板描述单塔，布局完成后用实际塔数组成一组。 */
 export type BeaconConfig_Serialize = {
-	/**  这种插件塔中的插件（数量是塔内插件数，不是塔数量）。 */
+	/**  每项数量为整组塔中该插件的总数。数量为零保留编辑选择。 */
 	modules: ([IdWithQuality, number])[],
 	/**  插件塔本身。 */
 	beacon: IdWithQuality,
@@ -2761,10 +2761,16 @@ export type Measure = Measure_Serialize | Measure_Deserialize;
  *  expanded mechanism column. Do not infer gross catalyst throughput from them.
  *  Energy flows are in MW, other flows in their native units per second.
  */
-export type Measure_Deserialize = ({ machine: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; process?: never; recipe?: never; supply?: never } | ({ recipe: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; supply?: never } | ({ process: {
+export type Measure_Deserialize = ({ machine: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ recipe: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; supply?: never } | ({ process: {
 	machine: IdWithQuality,
 	recipe: IdWithQuality,
-} }) & { "net-input"?: never; "net-output"?: never; machine?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar_Deserialize }) & { "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Deserialize }) & { "net-input"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never };
+} }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; recipe?: never; supply?: never } |
+/**
+ *  Continuous device load of one provider-defined operating point.
+ *  Compare the entire native key. Different modes may have identical
+ *  hosts, rates, costs and even identical material balances.
+ */
+({ mode: ProcessKey_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar_Deserialize }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Deserialize }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Deserialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
 
 /**
  *  Process measures the load of one exact machine and recipe pair, including
@@ -2773,10 +2779,16 @@ export type Measure_Deserialize = ({ machine: IdWithQuality }) & { "net-input"?:
  *  expanded mechanism column. Do not infer gross catalyst throughput from them.
  *  Energy flows are in MW, other flows in their native units per second.
  */
-export type Measure_Serialize = ({ machine: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; process?: never; recipe?: never; supply?: never } | ({ recipe: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; supply?: never } | ({ process: {
+export type Measure_Serialize = ({ machine: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ recipe: IdWithQuality }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; supply?: never } | ({ process: {
 	machine: IdWithQuality,
 	recipe: IdWithQuality,
-} }) & { "net-input"?: never; "net-output"?: never; machine?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar_Serialize }) & { "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Serialize }) & { "net-input"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never };
+} }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; recipe?: never; supply?: never } |
+/**
+ *  Continuous device load of one provider-defined operating point.
+ *  Compare the entire native key. Different modes may have identical
+ *  hosts, rates, costs and even identical material balances.
+ */
+({ mode: ProcessKey_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; process?: never; recipe?: never; supply?: never } | ({ "net-input": DualVar_Serialize }) & { "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ "net-output": DualVar_Serialize }) & { "net-input"?: never; machine?: never; mode?: never; process?: never; recipe?: never; supply?: never } | ({ supply: DualVar_Serialize }) & { "net-input"?: never; "net-output"?: never; machine?: never; mode?: never; process?: never; recipe?: never };
 
 /**
  *  修改行上已有的字段。由当前 World 校验字段是否存在及原型限制。

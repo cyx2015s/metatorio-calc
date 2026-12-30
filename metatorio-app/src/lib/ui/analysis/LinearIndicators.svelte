@@ -1,14 +1,16 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import type { ProcessIndex } from "../../mechanics/processes";
   import type { Localize } from "../../display-labels";
   import type { LinearIndicator_Serialize as Definition } from "../../runtime/bindings";
   import { parseLinearIndicator } from "../../runtime/client";
   import { decodeExtension } from "../input";
   import { termLabel } from "./analysis";
 
-  let { definitions, name, locked, loading = $bindable(false), universe, select, addBudget }: {
+  let { definitions, name, processes, locked, loading = $bindable(false), universe, select, addBudget }: {
     definitions: Definition[];
     name: Localize;
+    processes: ProcessIndex;
     locked: boolean;
     loading: boolean;
     universe: boolean;
@@ -62,7 +64,7 @@
       <summary>{m.label} · {m.unit} · {m.id} · {m.terms.length} 项</summary>
       {#each m.assumptions as note}<div>{note}</div>{/each}
       <textarea class="formula" readonly aria-label={m.label + " 计算项"} rows={Math.min(7, m.terms.length)}
-        value={m.terms.map(t => termLabel(t, name)).join("\n")}></textarea>
+        value={m.terms.map(t => termLabel(t, name, processes)).join("\n")}></textarea>
       <button class="btn" disabled={locked || loading} onclick={() => addBudget(m)}>用此指标添加预算</button>
     </details>
   {/each}

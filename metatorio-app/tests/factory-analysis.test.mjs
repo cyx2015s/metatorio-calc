@@ -17,6 +17,13 @@ test('analysis identifies installed process modes by role and retains unavailabl
   assert.equal(usageLabel(local,name,options),'潮汐 · 海面 · 设备 · 稀有');
   assert.equal(usageLabel(placed,name,options),'nauvis · 潮汐 · 海面 · 设备 · 稀有');
   assert.match(usageLabel(placed,name,new Map()),/不可用.*sample\/alt@3/);
+  // The budget and the selected activity refer to the same installed point,
+  // including its site and quality, even though the term has no machine copy.
+  const term = { location:placed.column.location, factor:2, measure:{mode:process} };
+  assert.ok(termLabel(term,name,options).includes(usageLabel(placed,name,options)));
+  const next = indexProcesses([{process:{...process,revision:4},machine,title:'新版本'}],name);
+  assert.equal(termLabel(term,name,next), termLabel(term,name,new Map()));
+  assert.notEqual(termLabel(term,name,next), termLabel(term,name,options));
 });
 
 const row = (id, status, loss, amount = 0) => ({

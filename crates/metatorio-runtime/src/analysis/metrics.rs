@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use metatorio_core::{
     DualVar, IdWithQuality, LocalActivity, LocatedDualVar, LocatedMechanic, Location,
+    mechanic::MechanicRefs,
 };
 use metatorio_production::{
     BalanceModel, ProblemSize, ProductionSolution,
@@ -341,9 +342,6 @@ impl<'a> Origin<'a> {
             _ => None,
         }
     }
-    pub(super) fn machine(self) -> Option<&'a IdWithQuality> {
-        self.local()?.0.references().machine
-    }
     pub(super) fn owned(self) -> PlanColumn {
         match self {
             Self::Factory(m) => PlanColumn::Factory(m.clone()),
@@ -388,7 +386,9 @@ impl<'a> Evaluator<'a> {
                 .filter(|(k, _)| matches!(k.flow(),DualVar::Pollution{name:n} if n==name))
                 .map(|(_, v)| *v)
                 .sum(),
-            Machines | Machine(_) => self.equipment(None, origin.and_then(Origin::machine), None),
+            Machines | Machine(_) => origin
+                .and_then(Origin::local)
+                .map_or(0., |(row, site)| self.equipment(site, row.references())),
             Cost => spec.cost,
             ExternalCost | Supply(_) => 0.,
             Linear(_) => return self.weights.as_ref().unwrap().activity(origin, spec),
@@ -432,20 +432,15 @@ impl<'a> Evaluator<'a> {
 
     /// Part independent of module loadout. Any rate-dependent remainder
     /// must also be priced before accepting a delayed column.
-    pub(crate) fn equipment(
-        &self,
-        location: Option<&Location>,
-        machine: Option<&IdWithQuality>,
-        recipe: Option<&IdWithQuality>,
-    ) -> f64 {
+    pub(crate) fn equipment(&self, location: Option<&Location>, fields: MechanicRefs<'_>) -> f64 {
         match self.kind {
-            Indicator::Machines => f64::from(machine.is_some()),
-            Indicator::Machine(m) => f64::from(machine == Some(m)),
+            Indicator::Machines => f64::from(fields.machine.is_some()),
+            Indicator::Machine(m) => f64::from(fields.machine == Some(m)),
             Indicator::Linear(_) => self
                 .weights
                 .as_ref()
                 .unwrap()
-                .equipment(location, machine, recipe)
+                .equipment(location, fields)
                 .value(),
             _ => 0.,
         }
