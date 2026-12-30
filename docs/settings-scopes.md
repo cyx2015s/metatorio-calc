@@ -183,7 +183,7 @@ fn new_runtime() -> Result<Runtime, RuntimeError> {
 
 - 内置字段的元数据、界面分组和可直接赋值的类型见[字段目录](../crates/metatorio-runtime/src/settings/fields.rs)。[注册表](../crates/metatorio-runtime/src/settings/registry.rs)负责组件读写、类型校验和投影。项目与工厂的消息共用[编辑逻辑](../crates/metatorio-runtime/src/state/settings.rs)。
 - 审查新字段影响哪一类结果。仅影响候选时可以保留人工产线的数值解，但必须让旧计划失效。时间刻度无需重算，旧单位输入仍需拒绝。
-- 保存时，含工厂内置覆盖的工程至少需要 v3，任一层有显式分析设置时需要 v4。详见[工程文件](project-files.md)。
+- 保存时，工厂内置覆盖需要 `scoped-settings`，任一层显式分析设置需要 `extension-records`。写入器从正文重新推导声明，删除最后一项后会自动去掉不再需要的能力。详见[工程文件](project-files.md)。
 
 浏览器用例需要已安装前端依赖、Playwright 和 Chromium。从仓库根目录可以检查[组件读写](../crates/metatorio-runtime/tests/world_settings.rs)、[插件与重绑](../crates/metatorio-runtime/tests/inspection_settings.rs)、[逐字段并发](../crates/metatorio-runtime/tests/settings_scopes.rs)、[品质与历史](../crates/metatorio-runtime/tests/quality_ceiling.rs)及 [Web 交互](../metatorio-app/tests/settings-scope-browser.cjs)。
 

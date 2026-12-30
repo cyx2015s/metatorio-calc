@@ -39,23 +39,35 @@ Windows 可以把一个或多个文件拖到 EXE、快捷方式或已打开的�
 
 求解结果、界面选择、文件路径、撤销历史和导入警告均不随工程保存。实体句柄、会话组件、编辑凭据和工作区身份也不写入工程。固定的游戏数据标识 `context_id` 随项目保存，原型数据本身须另行提供。没有固定标识的项目跟随当前激活的数据。
 
-## 文件版本与旧档
+## 文件能力声明与旧档
 
-现代工程的 `projects` 数组至少包含一个项目。保存时根据**本次写入的内容**选择 `schema_version`。同一工作区的不同项目可以分别保存成不同版本，写整个合集时按其中要求最高的版本保存。
+此页说明 Factorio 工程。保存时由[文件边界](../crates/metatorio-runtime/src/document/format.rs)扫描本次导出的非空 `projects`，写出所需语义的并集。同一工作区单独保存两个项目时，文件头可能不同。例如下面的文件头表示项目有工厂覆盖和插件记录。
 
-| 格式 | 读取和保存规则 |
+```json
+{"schema_version":{"game":"factorio","requires":["scoped-settings","extension-records"]}}
+```
+
+这是头部示意，完整工程还需要 `projects`。保留 `schema_version` 这个旧键是为了让期待整数的已发行读取器明确失败。即使没有附加需求，仍写对象，并把 `requires` 写成空数组。读取规则见[通用文件契约](../crates/metatorio-games/src/document/requirements.rs)。
+
+| 必需能力 | 触发条件 |
 | --- | --- |
-| v2 | 没有内置覆盖和显式分析设置时写 v2。现代格式缺少版本号时按默认 v2 读取。v2 编号不能保证旧程序理解新增的机制或约束 |
-| v3 | 任一普通工厂或宇宙工厂含非空 `overrides` 则至少需要 v3。显式空值、空表和与项目相同的值都算覆盖 |
-| v4 | 项目、普通工厂或宇宙工厂中任一层有非空 `inspection_settings`，包括当前未安装的分析字段。可以同时含内置覆盖 |
-| v1 | 兼容已知的历史空字段和默认值。若逐机制规划带有非默认值，或含有当前无法表示的锁温约束，程序会指出字段路径并停止导入 |
-| 旧版 egui | 以 `proj` 和 `factories` 为顶层字段，按来源游戏数据转换后再用当前格式保存。旧机制的多条实例会分别成为机制行 |
+| `scoped-settings` | 任一工厂显式覆盖内置字段。即使数值等于项目值也要保留覆盖语义 |
+| `extension-records` | 项目或工厂的分析设置、行注解，包括未安装插件留下的记录 |
+| `inactive-zero-terms` | 目标表达式中保留系数为零的项，其资源不参与计算 |
+| `launch-selection` | 行包含发射选择 |
+| `process-keys` | 使用由提供者和修订识别的生产工作点 |
+| `process-filters` | 对工作点设定了非空的规划筛选 |
+| `gross-item-flow` | 项目或任一工厂的物品吞吐费大于零，按本地活动总输入和总输出件数计费 |
 
-含新字段的输入必须显式声明满足要求的版本。v3、v4 均不接受同时填写旧工厂的非空 `settings.major_quality`。删除最后一项显式分析设置后，再保存可回到 v3 或 v2。不要手改版本号或删除约束来兼容旧程序。
+- 错误的游戏、未知或重复的要求、正文缺少必要声明都会阻止打开。认识但已不再使用的声明可读，下次保存自动去掉。停用行和暂未生效的显式设置也属于用户数据。
+- 数字格式只导入已发布的 1、2。缺字段的现代旧档按 2 处理。**实验分支的数字 3 至 9 全部拒绝**，没有串行升级器。不要改数字、删除文件头或删约束绕过检查。
+- 格式 1 保留已知历史默认值，无法表达的逐机制规划配置和锁温约束会报错。旧版 egui 顶层 `proj` 与 `factories` 由旧导入器转换，同一机制的多条实例分别成为工作行。
+- 有迁移警告时先核对，再另存到新文件。旧工程的正吞吐费会按原数值保留，并提示计入所有本地活动及返还物。原来使用这项费用的最优方案有可能改变。
+- 文件能力描述读者必须理解的业务语义。它不代替实际加载的原型、生产插件、分析器或算法版本。仍需在匹配的数据集上校验和求解。
 
 `inspection_settings` 使用带版本的键和 JSON 文本值。例如 `{"inspection_settings":{"example.top@1":"12"}}` 里的 `"12"` 是表示数字 12 的字符串。缺少对应插件时保留该字段原文。嵌入的文本仍需是有效 JSON，重复键会报错。安装插件后会按字段类型和规则检查。详见[项目默认值、工厂覆盖与分析设置](settings-scopes.md)。
 
-遇到过高版本、未识别的约束字段、未知的内置覆盖项、重复 JSON 键或空项目集合时，导入会失败。请保留原件，用支持该格式的版本打开或在副本上按报错字段核对来源。成功离线读取只能证明文件可解析，原型和实际约束仍要在匹配的游戏数据下验证。
+遇到不支持的能力或数字格式、未识别的约束字段、未知的内置覆盖项、重复 JSON 键或空项目集合时，导入会失败。请保留原件，用支持该格式的版本打开或在副本上按报错字段核对来源。成功离线读取只能证明文件可解析，原型和实际约束仍要在匹配的游戏数据下验证。
 
 旧版 egui 工程可以保留尚未选择设备或物品的草稿。已提供的物品和实体引用必须符合历史格式。畸形的引用、插件数组或嵌套插件塔配置会中止导入，并提示错误位置。先前有些无效配置会变成空槽，导致另存后无法恢复。旧版允许省略的默认字段仍按来源版本处理。
 
@@ -69,9 +81,13 @@ Windows 可以把一个或多个文件拖到 EXE、快捷方式或已打开的�
 
 普通工厂可用 `{"external-input":{"set-prices":{"prices":[{"flow":"Electricity","penalty":3}]}}}` 作为工厂动作。宇宙工厂使用同一动作，将 `flow` 的值换为带地点的对象，例如 `{"location":{"kind":"space"},"flow":"Electricity"}`。旧的扁平消息 `set-external-prices` 已移除，旧工程中的外供记录仍由文件读取器处理。
 
+### 目标表达式
+
+同一条表达式内每个资源只能出现一次。旧文件里的重复项保留首项身份与最后生效的系数，列出冲突项并阻止自动覆盖。零系数项留在编辑器，恢复非零后重新参与计算。两条不同的直接目标仍可同时对同一资源提出需求。
+
 ### 主品质、规划偏好与燃料
 
-- 旧工程把主品质放在各工厂上时，如果项目主品质仍为默认的 `normal`，沿用第一厂的非空主品质作为项目默认。其他工厂的不同选择保存在本地覆盖中，保存时可能因此转为 v3。
+- 旧工程把主品质放在各工厂上时，如果项目主品质仍为默认的 `normal`，沿用第一厂的非空主品质作为项目默认。其他工厂的不同选择保存在本地覆盖中，保存时将按实际字段声明 `scoped-settings`。
 - 旧 egui 配方和采矿模板分别保存备选数量、机器偏好、枚举插件和插件塔。各字段首次明确声明的值成为项目默认，其他工厂的差异转为本地覆盖。同一厂有多份相互冲突的声明时，每项使用本厂第一份声明并列出冲突字段。请对照原档确认，另存件只包含选定的值。
 - 旧 egui 的数字品质是从 `normal` 沿 `next` 的**数组下标**。原版传奇是下标 4，原型 `level` 为 5。缺少所需品质、下标越界或链断裂时，按错误中的字段重新检查匹配的游戏数据。旧档没有保存完整品质链，同样长度但顺序不同的模组链无法自动辨别。旧版产能设置按原值迁移，不据此倒推无限科技等级。
 - 旧式指定燃料的第二个数可能是物品品质下标，也可能是流体温度，需要对应设备的能源类型来判定。无法保留的液体燃料锁温、含实例的未知机制会阻止导入。请回到来源版本检查该设备或约束，避免直接删除限制后继续计算。
@@ -141,14 +157,14 @@ fn export_copy(
 }
 ```
 
-- 导出整个非空工作区时，可把 `frame.export_document()` 交给 `stage_document_file` 或 `write_document_file`，两者都会按实际内容重新确定版本。空项目列表会在写入前被拒绝。外部工具若已解码 v2 的工厂品质字段，写入时会在副本上迁移。混用旧品质字段与新覆盖设置会报错。只要单个项目的传输对象时用 `frame.export_project(id)`。
+- 导出整个非空工作区时，可把 `frame.export_document()` 交给 `stage_document_file` 或 `write_document_file`，两者都会按实际内容重新计算文件能力。空项目列表会在写入前被拒绝。外部工具若已解码 v2 的工厂品质字段，写入时会在副本上迁移。混用旧品质字段与新覆盖设置会报错。只要单个项目的传输对象时用 `frame.export_project(id)`。
 - `write_document_file` 和 `runtime.save_document_file(project, path)` 允许替换目标，后者成功时还会标记项目已保存。直接调用这些接口不会执行宿主的路径归属、合集和外部修改检查。`runtime.mark_saved(project)` 与 `runtime.mark_unsaved(project)` 只改内存标记。自建异步写入器要在发布前复核工作区与目标文件，再核对写入的项目版本后更新保存状态。
 - [宿主文件队列](../crates/metatorio-shell/src/app/project_io.rs)串行处理打开、保存和路径切换。排队前记录工作区和项目实体的代次，到达队首后才固定要写出的内容。先在目标目录生成并刷新临时文件，核对磁盘和当前路径的归属，再替换文件并更新绑定。关闭后撤销恢复的项目有新代次，旧写入不能复活。自动保存和另存为都复核字节数和内容指纹，能发现同长度、同时间戳的改写。检查与替换之间仍有很短的并发窗口，请避免多个进程同时编辑一份文件。
 - [桌面启动请求](../metatorio-app/src-tauri/src/project_files.rs)用 `OpenRequests` 暂存文件路径，前端初始化后在 [`openProjectPath`](../metatorio-app/src/lib/runtime/store.svelte.ts) 串行处理。GUI 和 MCP 都使用宿主的 `open_project_file`，按规范路径复用已打开的项目。
 
 ## 验证入口
 
-以下命令在仓库根目录运行，覆盖[文件解析与编号](../crates/metatorio-runtime/tests/project_files.rs)、[版本选择](../crates/metatorio-runtime/tests/scoped_project_files.rs)、[外供价格](../crates/metatorio-runtime/tests/external_prices.rs)和[保存并发与冲突](../crates/metatorio-shell/src/app/project_io/tests.rs)。[旧版品质与燃料](../crates/metatorio-runtime/src/migrate/legacy_tests.rs)另有迁移测试。[界面测试](../metatorio-app/tests/project-files-browser.cjs)需安装前端依赖、Playwright 和 Chromium，使用模拟 IPC 检查批量打开、选择保持和缺失上下文提示。Windows 安装包的文件关联需单独验证。
+以下命令在仓库根目录运行，覆盖[文件解析与编号](../crates/metatorio-runtime/tests/project_files.rs)、[能力声明与迁移](../crates/metatorio-runtime/tests/scoped_project_files.rs)、[外供价格](../crates/metatorio-runtime/tests/external_prices.rs)和[保存并发与冲突](../crates/metatorio-shell/src/app/project_io/tests.rs)。[旧版品质与燃料](../crates/metatorio-runtime/src/migrate/legacy_tests.rs)另有迁移测试。[界面测试](../metatorio-app/tests/project-files-browser.cjs)需安装前端依赖、Playwright 和 Chromium，使用模拟 IPC 检查批量打开、选择保持和缺失上下文提示。Windows 安装包的文件关联需单独验证。
 
 ```sh
 cargo test --locked -p metatorio-runtime --test project_files --test scoped_project_files --test external_prices
